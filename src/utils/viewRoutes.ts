@@ -8,6 +8,7 @@ const CANONICAL_VIEWS: ReadonlySet<string> = new Set([
   "preview",
   "automation",
   "restore",
+  "safe_trash",
   "settings"
 ]);
 

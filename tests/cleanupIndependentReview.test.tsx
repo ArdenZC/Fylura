@@ -1967,7 +1967,7 @@ describe("Cleanup independent review behavior", () => {
   });
 
   it("uses a fixed scope only for an explicit PM-01 browser presentation fixture", async () => {
-    window.history.replaceState({}, "", "/?pm01-cleanup=preview");
+    window.history.replaceState({}, "", "/?browser-mock=1&pm01-cleanup=preview");
     const run = makeRun("run-presentation-scope", "completed", 0, { paths: ["C:/Users/Zen/Downloads"] });
     const startAnalysisRun = vi.fn(async () => run);
     const api = commonApi(run, { startAnalysisRun });

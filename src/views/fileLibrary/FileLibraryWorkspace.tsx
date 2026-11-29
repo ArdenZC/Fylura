@@ -40,8 +40,8 @@ export const layoutForWidth = (width: number): FileLibraryLayout => {
 
 const LIBRARY_TREE_PREFERENCE_KEY = "fylura:file-tree-open";
 const LIBRARY_TREE_WIDTH_KEY = "fylura:file-tree-width";
-const TREE_WIDTH_DEFAULT = 196;
-const TREE_WIDTH_MIN = 168;
+const TREE_WIDTH_DEFAULT = 156;
+const TREE_WIDTH_MIN = 156;
 const TREE_WIDTH_MAX = 340;
 
 export function clampTreeWidth(width: number) {
@@ -156,12 +156,14 @@ function FileLibraryPane() {
     playViewSwap(workspaceRef.current?.querySelector(".file-library-content-slot"));
   }, [viewMode]);
   useEffect(() => {
-    if (columnModeSticky.current && viewMode !== "columns") controller.setViewMode("columns");
-  }, [controller, viewMode]);
+    if (columnModeSticky.current && history.presentation.viewMode === undefined && viewMode !== "columns") {
+      controller.setViewMode("columns");
+    }
+  }, [controller, history.presentation.viewMode, viewMode]);
 
   const closeNavigation = useCallback(() => setNavigationOpen(false), []);
   /**
-   * The directory tree has two presentations: an inline 196px column on wide
+   * The directory tree has two presentations: an inline 156px column on wide
    * layouts and a drawer below that. They keep separate state so resizing does
    * not silently open a drawer, and the inline column's choice is remembered.
    */
@@ -230,7 +232,7 @@ function FileLibraryPane() {
       </div>}
         mode={state.mode}
         targetLabel={targetLabel}
-        canGoBack={history.historyIndex > 0}
+        canGoBack={history.historyIndex > 0 || (state.detachedBrowse && history.currentTarget !== null)}
         canGoForward={history.historyIndex >= 0 && history.historyIndex < history.history.length - 1}
         onBack={() => void controller.back()}
         onForward={() => void controller.forward()}
@@ -244,7 +246,10 @@ function FileLibraryPane() {
         onContextToggle={toggleContext}
         viewMode={viewMode}
         onViewModeChange={changeViewMode}
-        onSyncViewToAllPanes={pane?.wideMultiPane ? pane.syncViewModeToAllPanes : undefined}
+        onSyncViewToAllPanes={pane?.wideMultiPane ? (nextMode) => {
+          columnModeSticky.current = nextMode === "columns";
+          pane.syncViewModeToAllPanes?.(nextMode);
+        } : undefined}
         platform={platform}
         t={t}
       />

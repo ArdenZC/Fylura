@@ -838,6 +838,21 @@
   gap: 10px !important;
 }
 
+.zc-sidebar-expand {
+  display: grid;
+  place-items: center;
+  min-height: 16px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--zc-text-tertiary);
+}
+
+.zc-sidebar-expand:hover {
+  background: var(--zc-surface-hover);
+  color: var(--zc-text-primary);
+}
+
 .zc-sidebar-nav {
   gap: 10px !important;
 }
@@ -1104,17 +1119,11 @@
 }
 
 /* 标签栏右侧工具组微分隔线与「更多操作」毛玻璃菜单质感 */
-.wb-tab-actions .fm-primary-toolbar > button[aria-label*="新建空"],
-.wb-tab-actions .fm-primary-toolbar > button[aria-label*="New empty"],
-.wb-tab-actions .fm-primary-toolbar > button[title*="粘贴"],
-.wb-tab-actions .fm-primary-toolbar > button[title*="Paste"] {
+.wb-tab-actions .fm-primary-toolbar > [data-fm-group-end] {
   position: relative;
   margin-right: 5px;
 }
-.wb-tab-actions .fm-primary-toolbar > button[aria-label*="新建空"]::after,
-.wb-tab-actions .fm-primary-toolbar > button[aria-label*="New empty"]::after,
-.wb-tab-actions .fm-primary-toolbar > button[title*="粘贴"]::after,
-.wb-tab-actions .fm-primary-toolbar > button[title*="Paste"]::after {
+.wb-tab-actions .fm-primary-toolbar > [data-fm-group-end]::after {
   content: "";
   position: absolute;
   right: -4px;

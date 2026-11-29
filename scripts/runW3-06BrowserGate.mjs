@@ -264,7 +264,7 @@ async function runScenario(context, viewport, label, scenario, evidence) {
     if (!url.startsWith(`${appOrigin}/`) && url !== appOrigin) networkViolations.push({ kind: "navigation", url });
   });
   try {
-    await page.goto(`${baseUrl}?${FIXTURE_QUERY}`, { waitUntil: "commit" });
+    await page.goto(`${baseUrl}?browser-mock=1&${FIXTURE_QUERY}`, { waitUntil: "commit" });
     await assertPageIdentity(page, label);
     await scenario(page);
     const lifecycle = await page.evaluate(() => window.__zcW306Browser ? JSON.parse(JSON.stringify(window.__zcW306Browser)) : null);

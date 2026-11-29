@@ -545,7 +545,7 @@ describe("Managed Library browser compatibility boundary", () => {
     try {
       window.history.replaceState(null, "", "/");
       expect(isManagedLibraryBrowserFixture()).toBe(false);
-      window.history.replaceState(null, "", "/?managed-library-test=1");
+      window.history.replaceState(null, "", "/?browser-mock=1&managed-library-test=1");
       expect(isManagedLibraryBrowserFixture()).toBe(true);
       const controller = new FileLibraryExperienceController();
       expect(controller.getState().mode).toBe("library");

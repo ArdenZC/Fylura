@@ -12,7 +12,7 @@ describe("history refinement UI contracts", () => {
     const batchList = read("src/views/history/HistoryBatchList.tsx");
     const inspector = read("src/views/history/HistoryInspector.tsx");
 
-    expect(restore).toContain("zc-neutral-soft");
+    expect(restore).toContain("zc-surface-subtle");
     expect(restore).toContain('t("historySafetyBoundary")');
     expect(restore).toContain("primaryFilterButtons");
     expect(restore).toContain("moreFilterButtons");

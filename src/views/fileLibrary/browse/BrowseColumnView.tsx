@@ -241,7 +241,7 @@ function BrowseColumn({
         ? 0
         : event.key === "End"
           ? total - 1
-          : Math.min(total - 1, Math.max(0, (currentIndex < 0 ? 0 : currentIndex) + (event.key === "ArrowDown" ? 1 : -1)));
+          : Math.min(total - 1, Math.max(0, currentIndex + (event.key === "ArrowDown" ? 1 : -1)));
       focusRow(next);
       return;
     }

@@ -1,5 +1,6 @@
 import {
   Brush,
+  ChevronRight,
   Clock3,
   Cloud,
   Cpu,
@@ -17,6 +18,7 @@ import {
   Settings,
   Sparkles,
   Square,
+  Trash2,
   TriangleAlert,
   X,
   Zap
@@ -513,6 +515,11 @@ export const Sidebar = memo(function Sidebar({
           <span>{t("appTagline")}</span>
         </div>
       </div>
+      {rail && canExpand ? (
+        <button type="button" className={cn("zc-sidebar-expand", focusVisibleState)} aria-label={t("shellExpandSidebar")} onClick={onExpand}>
+          <ChevronRight size={12} aria-hidden="true" />
+        </button>
+      ) : null}
       <nav className="zc-sidebar-nav" aria-label={t("mainNavigationLabel")}>
         {groups.map((group) => (
           <section className="zc-nav-group" data-nav-group={group.id} key={group.id}>
@@ -686,7 +693,7 @@ const AppViewContent = memo(function AppViewContent() {
   else if (view === "organize") content = <OrganizeSuggestionsView />;
   else if (view === "preview") content = <TimelineView />;
   else if (view === "automation") content = <AutomationWorkspace />;
-  else if (view === "restore") content = <RestoreView />;
+  else if (view === "restore" || view === "safe_trash") content = <RestoreView safeTrashOnly={view === "safe_trash"} />;
   else content = <SettingsView />;
   return <Suspense fallback={<div className={softPanel}>{t("loading")}</div>}>{content}</Suspense>;
 });
@@ -777,6 +784,8 @@ function viewDescription(
       return t("automationIntentDescription");
     case "restore":
       return t("viewDescRestore");
+    case "safe_trash":
+      return t("historySafetyBoundary");
     case "settings":
       return t("viewDescSettings");
   }
@@ -795,7 +804,7 @@ export function navGroups(t: Translator): NavGroup[] {
         { id: "library", label: t("filesWorkspace"), icon: Library },
         { id: "organize", label: t("organizeFiles"), icon: Sparkles },
         { id: "cleanup", label: t("storageCleanup"), icon: Brush },
-        { id: "restore", label: t("history"), icon: Clock3 }
+        { id: "safe_trash", label: t("safeTrashNav"), icon: Trash2 }
       ]
     },
     {
@@ -803,13 +812,14 @@ export function navGroups(t: Translator): NavGroup[] {
       label: t("navMaintain"),
       items: [
         { id: "automation", label: t("automation"), icon: Zap },
-        { id: "scanner", label: t("overview"), icon: House }
+        { id: "restore", label: t("history"), icon: Clock3 }
       ]
     },
     {
       id: "settings",
       label: "",
       items: [
+        { id: "scanner", label: t("overview"), icon: House },
         { id: "settings", label: t("settingsPageTitle"), icon: Settings }
       ]
     }
@@ -842,6 +852,7 @@ function topbarContext(view: View, t: Translator) {
     case "organize": return t("topbarOrganizeContext");
     case "cleanup": return t("topbarCleanupContext");
     case "restore": return t("topbarHistoryContext");
+    case "safe_trash": return t("historyRestoreEligibility");
     case "automation": return t("topbarAutomationContext");
     case "preview": return t("topbarPreviewContext");
     case "settings": return t("topbarSettingsContext");

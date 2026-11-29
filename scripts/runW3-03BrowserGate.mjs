@@ -215,7 +215,7 @@ async function runScenario(context, viewport, label, scenario, errors, evidence)
   });
   page.on("pageerror", (error) => errors.push({ label, kind: "pageerror", text: String(error) }));
   try {
-    await page.goto(`${baseUrl}?${FIXTURE_QUERY}`, { waitUntil: "commit" });
+    await page.goto(`${baseUrl}?browser-mock=1&${FIXTURE_QUERY}`, { waitUntil: "commit" });
     await assertPageIdentity(page, label);
     await scenario(page);
     await assertNoHorizontalOverflow(page, `${label} ${viewport.width}x${viewport.height}`);

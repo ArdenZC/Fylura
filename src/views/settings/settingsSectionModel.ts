@@ -8,6 +8,7 @@ export const SETTINGS_SECTION_IDS = [
   "settings-automation",
   "settings-ai",
   "settings-privacy",
+  "settings-storage",
   "settings-about"
 ] as const;
 
@@ -21,18 +22,13 @@ export const PROGRESSIVE_SETTINGS_SECTION_IDS = [
 
 const progressiveSectionIds = new Set<string>(PROGRESSIVE_SETTINGS_SECTION_IDS);
 
-/**
- * 一级分区：10 个小分区并为 6 个。
- * 每个分组保留原来的 section 作为「子标题」，配置项与锚点 id 全部不变，
- * 深链仍然落到原来的 section，只是左侧导航按组选中。
- */
+/** Workbench sections keep their original IDs for Settings search and deep links. */
 export const SETTINGS_SECTION_GROUPS = [
-  { id: "settings-general", members: ["settings-general"] },
-  { id: "settings-files", members: ["settings-files-scan", "settings-automation"] },
-  { id: "settings-search", members: ["settings-search"] },
-  { id: "settings-ai", members: ["settings-global-index", "settings-managed-scopes", "settings-ai"] },
-  { id: "settings-advanced", members: ["settings-platform-diagnostics", "settings-privacy"] },
-  { id: "settings-about", members: ["settings-about"] }
+  { id: "settings-general", label: "settingsNavGeneral", members: ["settings-general", "settings-search"] },
+  { id: "settings-files", label: "settingsNavFiles", members: ["settings-files-scan", "settings-global-index", "settings-managed-scopes"] },
+  { id: "settings-ai", label: "settingsNavAI", members: ["settings-ai", "settings-automation", "settings-privacy"] },
+  { id: "settings-storage", label: "settingsNavStorage", members: ["settings-storage"] },
+  { id: "settings-advanced", label: "settingsNavAdvanced", members: ["settings-platform-diagnostics", "settings-about"] },
 ] as const;
 
 export const SETTINGS_NAV_SECTION_IDS = SETTINGS_SECTION_GROUPS.map((group) => group.id);

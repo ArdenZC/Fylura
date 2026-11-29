@@ -8,7 +8,7 @@ import { buttonSecondary } from "../../../utils/tw";
 import {
   SettingsControlGroup,
   SettingsInlineMessage,
-  SettingsSegmentedRow,
+  SettingsSelect,
   SettingsRow,
   SettingsSection,
   SettingsSwitch
@@ -32,8 +32,6 @@ export interface GeneralSettingsSectionProps {
   onOpenAISettings: () => void;
   folderNamingLanguage: FolderNamingLanguage;
   onFolderNamingLanguage: (value: FolderNamingLanguage) => void;
-  deleteDestination: DeleteDestination;
-  onDeleteDestination: (value: DeleteDestination) => void;
 }
 
 export function GeneralSettingsSection({
@@ -51,14 +49,34 @@ export function GeneralSettingsSection({
   aiSettings,
   onOpenAISettings,
   folderNamingLanguage,
-  onFolderNamingLanguage,
-  deleteDestination,
-  onDeleteDestination
+  onFolderNamingLanguage
 }: GeneralSettingsSectionProps) {
   return (
-    <SettingsSection id="settings-general" title={t("settingsGeneral")} description={t("settingsGeneralDesc")}>
-      <SettingsControlGroup className="zc-settings-interface-group" title={t("settingsInterface")} description={t("settingsInterfaceDesc")}>
-        <SettingsSegmentedRow
+    <SettingsSection id="settings-general" title={t("settingsNavGeneral")} description={t("settingsGeneralDesc")}>
+      <SettingsControlGroup className="zc-settings-interface-group" title={t("settingsInterface")}>
+        <SettingsSelect
+          id="settings-language"
+          label={t("language")}
+          description={t("languageDesc")}
+          value={language}
+          options={[
+            { value: "zh" as const, label: t("languageChinese") },
+            { value: "en" as const, label: t("languageEnglish") }
+          ]}
+          onChange={onLanguage}
+        />
+        <SettingsSelect
+          id="settings-folder-naming"
+          label={t("folderNaming")}
+          description={t("folderNamingDesc")}
+          value={folderNamingLanguage}
+          options={[
+            { value: "en" as const, label: t("englishFolderNames") },
+            { value: "zh" as const, label: t("chineseFolderNames") }
+          ]}
+          onChange={onFolderNamingLanguage}
+        />
+        <SettingsSelect
           id="settings-theme"
           label={t("appearance")}
           description={t("appearanceDesc")}
@@ -70,7 +88,7 @@ export function GeneralSettingsSection({
           ]}
           onChange={onTheme}
         />
-        <SettingsSegmentedRow
+        <SettingsSelect
           id="settings-density"
           label={t("density")}
           description={t("densityDesc")}
@@ -81,14 +99,10 @@ export function GeneralSettingsSection({
           ]}
           onChange={onDensity}
         />
-      </SettingsControlGroup>
-
-      <SettingsControlGroup className="zc-settings-window-group" title={t("settingsWindowBehavior")} description={t("settingsWindowBehaviorDesc")}>
-        <SettingsSegmentedRow
+        <SettingsSelect
           id="settings-close-behavior"
           label={t("closeBehavior")}
           description={t("closeBehaviorDesc")}
-          controlWidth="wide"
           value={closeBehavior}
           options={[
             { value: "ask" as const, label: t("askEveryTime") },
@@ -111,18 +125,6 @@ export function GeneralSettingsSection({
           checked={launchAtLogin}
           onChange={onLaunchAtLogin}
         />
-        <SettingsSegmentedRow
-          id="settings-delete-destination"
-          label={t("settingsDeleteDestination")}
-          description={t("settingsDeleteDestinationDesc")}
-          controlWidth="wide"
-          value={deleteDestination}
-          options={[
-            { value: "fylura_trash" as const, label: t("settingsFyluraTrash") },
-            { value: "system_trash" as const, label: t("settingsSystemTrash") }
-          ]}
-          onChange={onDeleteDestination}
-        />
       </SettingsControlGroup>
 
       <SettingsControlGroup className="zc-settings-ai-group" title={t("settingsAIPrivacy")}>
@@ -140,31 +142,28 @@ export function GeneralSettingsSection({
         </SettingsRow>
       </SettingsControlGroup>
 
-      <SettingsControlGroup className="zc-settings-language-group" title={t("settingsAppearanceLanguage")} description={t("settingsAppearanceLanguageDesc")}>
-        <SettingsSegmentedRow
-          id="settings-language"
-          label={t("language")}
-          description={t("languageDesc")}
-          value={language}
-          options={[
-            { value: "zh" as const, label: t("languageChinese") },
-            { value: "en" as const, label: t("languageEnglish") }
-          ]}
-          onChange={onLanguage}
-        />
-        <SettingsSegmentedRow
-          id="settings-folder-naming"
-          label={t("folderNaming")}
-          description={t("folderNamingDesc")}
-          controlWidth="wide"
-          value={folderNamingLanguage}
-          options={[
-            { value: "en" as const, label: t("englishFolderNames") },
-            { value: "zh" as const, label: t("chineseFolderNames") }
-          ]}
-          onChange={onFolderNamingLanguage}
-        />
-      </SettingsControlGroup>
+    </SettingsSection>
+  );
+}
+
+export function StorageSettingsSection({ t, deleteDestination, onDeleteDestination }: {
+  t: Translator;
+  deleteDestination: DeleteDestination;
+  onDeleteDestination: (value: DeleteDestination) => void;
+}) {
+  return (
+    <SettingsSection id="settings-storage" title={t("settingsNavStorage")}>
+      <SettingsSelect
+        id="settings-delete-destination"
+        label={t("settingsDeleteDestination")}
+        description={t("settingsDeleteDestinationDesc")}
+        value={deleteDestination}
+        options={[
+          { value: "fylura_trash" as const, label: t("settingsFyluraTrash") },
+          { value: "system_trash" as const, label: t("settingsSystemTrash") }
+        ]}
+        onChange={onDeleteDestination}
+      />
     </SettingsSection>
   );
 }

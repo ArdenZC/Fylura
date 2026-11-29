@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { open } from "@tauri-apps/plugin-dialog";
+import { openFolderDialog } from "../../utils/openFolderDialog";
 import { tauriApi } from "../../api/tauriApi";
 import { useOrganizationPlanStore } from "../../store/useOrganizationPlanStore";
 import type { Translator } from "../../types/ui";
@@ -38,7 +38,7 @@ export function useOneOffOrganizeTask(t: Translator, platform: string) {
 
   async function chooseFolder() {
     try {
-      const selection = await open({ directory: true, multiple: false, title: t("browseChooseFolderTitle") });
+      const selection = await openFolderDialog({ directory: true, multiple: false, title: t("browseChooseFolderTitle") });
       const path = Array.isArray(selection) ? selection[0] : selection;
       if (path) setFolderPath(path);
     } catch (error) { setError(taskError(error, true)); }

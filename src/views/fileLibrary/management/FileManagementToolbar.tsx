@@ -3,7 +3,7 @@ import { readSystemClipboardForPaste, writeSystemClipboardForCopy } from "./syst
 import { usePane } from "../workbench/PaneContext";
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { Activity, Brush, Copy, Scissors, ClipboardPaste, FolderInput, PackagePlus, Sparkles, Star, X, FolderOpen, MoreHorizontal, Package, File, FilePlus2, Check, AlertTriangle, ChevronRight, FolderPlus, Pencil, Trash2, ListOrdered } from "lucide-react";
-import { open } from "@tauri-apps/plugin-dialog";
+import { openFolderDialog } from "../../../utils/openFolderDialog";
 import { fileManagementApi as api, type PersistentBasketEntry, type TransferAction, type TransferPreview, type TransferTicket, type SavedPlace } from "../../../api/fileManagementApi";
 import { operationApi } from "../../../api/operationApi";
 import type { BrowseEntryRef } from "../../../types/fileWorkspace";
@@ -182,7 +182,7 @@ export function FileManagementToolbar() {
     const element = panelRef.current;
     element?.querySelector<HTMLElement>("button:not(:disabled), input")?.focus();
     playOverlayEnter(element, "menu", { origin: "top right" });
-    const workspace = element?.closest(".file-library-workspace");
+    const workspace = pane?.rootRef.current ?? element?.closest(".file-library-workspace");
     const fitPanel = () => {
       if (element && workspace) element.style.maxHeight = `${Math.max(80, Math.min(480, workspace.getBoundingClientRect().bottom - element.getBoundingClientRect().top - 8))}px`;
     };
@@ -350,7 +350,7 @@ export function FileManagementToolbar() {
         if (useFileManagementStore.getState().transferActive) throw Error("transfer_busy");
         const sourceContextKey = transferSourceContextKey(current);
         if (!sourceContextKey) throw Error("transfer_selection_changed");
-        const result = await open({ directory: true, multiple: false, title: t("fmDestination") });
+        const result = await openFolderDialog({ directory: true, multiple: false, title: t("fmDestination") });
         const destinationDirectory = Array.isArray(result) ? result[0] : result;
         if (!destinationDirectory) return;
         if (transferSourceContextKey(currentSurface()) !== sourceContextKey) throw Error("transfer_selection_changed");
@@ -452,7 +452,7 @@ export function FileManagementToolbar() {
   }
   async function chooseZipOutputDirectory() {
     try {
-      const selected = await open({ directory: true, multiple: false, title: t("fmChooseZipOutputFolder") });
+      const selected = await openFolderDialog({ directory: true, multiple: false, title: t("fmChooseZipOutputFolder") });
       if (typeof selected === "string") setZipOutputDirectory(selected);
       setZipOutputError("");
     } catch (value) {
@@ -522,7 +522,7 @@ export function FileManagementToolbar() {
     let destination: string | undefined;
     if (zipExtractTarget === "chosen_directory") {
       const selectedPath = isTauri()
-        ? await open({ directory: true, multiple: false, title: t("fmChooseExtractDestination") })
+        ? await openFolderDialog({ directory: true, multiple: false, title: t("fmChooseExtractDestination") })
         : currentSurface()?.routingHint ?? currentPath;
       if (typeof selectedPath !== "string") return;
       destination = selectedPath;
@@ -1147,7 +1147,7 @@ export function FileManagementToolbar() {
       const sourceContextKey = transferSourceContextKey(source ?? undefined);
       if (source?.directorySelection && (source.count ?? 0) > TRANSFER_BATCH_SIZE) {
         if (!sourceContextKey) throw Error("transfer_selection_changed");
-        const result = await open({ directory: true, multiple: false, title: t("fmDestination") });
+        const result = await openFolderDialog({ directory: true, multiple: false, title: t("fmDestination") });
         const destinationDirectory = Array.isArray(result) ? result[0] : result;
         if (!destinationDirectory) return;
         if (transferSourceContextKey(currentSurface()) !== sourceContextKey) throw Error("transfer_selection_changed");
@@ -1159,7 +1159,7 @@ export function FileManagementToolbar() {
         return;
       }
       const tickets = await capturedSelection(); if (!tickets.length) return;
-      const result = await open({ directory: true, multiple: false, title: t("fmDestination") });
+      const result = await openFolderDialog({ directory: true, multiple: false, title: t("fmDestination") });
       const destinationDirectory = Array.isArray(result) ? result[0] : result;
       if (!destinationDirectory) { await releaseUnused(tickets.map((ticket) => ticket.id)); return; }
       if (!sourceContextKey || transferSourceContextKey(currentSurface()) !== sourceContextKey) {
@@ -1631,11 +1631,12 @@ export function FileManagementToolbar() {
   const canOrganizeSelectedBrowseFiles = Boolean(
     surface?.browse
       && !surface.directorySelection
+      && selectedOrganizeFileEntries.length === surface.count
       && selectedOrganizeFileEntries.length > 0
       && selectedOrganizeFileEntries.length === selectedBrowseEntries.length
       && selectedOrganizeFileEntries.length <= 100
   );
-  const activeBrowseFolderPath = (surface?.routingHint || currentPath || "").trim();
+  const activeBrowseFolderPath = surface?.browse ? surface.routingHint?.trim() ?? "" : "";
   function openOrganizeFromWorkspace(bindSelection: boolean) {
     closePanel(false);
     if (activeBrowseFolderPath) {
@@ -1669,10 +1670,10 @@ export function FileManagementToolbar() {
       <span className="fm-selection" data-has-selection={!disabled} aria-live="polite">{t("fmSelection")} <strong>{selected}</strong></span>
       {directorySelectionLimit ? <span className="fm-muted" role="status">{t("fmDirectorySelectionBatchInfo")}</span> : null}
       <button className={buttonGhost} disabled={busy || state.transferActive || !surface?.browse || !surface.routingHint} title={t("fmShortcutNewFolder")} aria-label={t("fmNewFolder")} data-fm-primary-action onClick={createDirectory}><FolderPlus size={14}/><span className="fm-action-label">{t("fmNewFolder")}</span></button>
-      <button className={buttonGhost} disabled={busy || state.transferActive || !surface?.browse || !surface.routingHint} aria-label={t("fmNewFile")} data-fm-primary-action onClick={createEmptyFile}><FilePlus2 size={14}/><span className="fm-action-label">{t("fmNewFile")}</span></button>
+      <button className={buttonGhost} disabled={busy || state.transferActive || !surface?.browse || !surface.routingHint} aria-label={t("fmNewFile")} data-fm-primary-action data-fm-group-end onClick={createEmptyFile}><FilePlus2 size={14}/><span className="fm-action-label">{t("fmNewFile")}</span></button>
       <button className={buttonGhost} disabled={disabled} aria-label={t("fmCopy")} title={directorySelectionLimit ? t("fmDirectorySelectionBatchInfo") : t("fmCopy")} data-fm-primary-action onClick={() => collect("copy")}><Copy size={14}/><span className="fm-action-label">{t("fmCopy")}</span></button>
       <button className={buttonGhost} disabled={disabled} aria-label={t("fmCut")} title={directorySelectionLimit ? t("fmDirectorySelectionBatchInfo") : t("fmCut")} data-fm-primary-action onClick={() => collect("cut")}><Scissors size={14}/><span className="fm-action-label">{t("fmCut")}</span></button>
-      <button className={buttonGhost} disabled={pasteDisabled} aria-label={`${t("fmPaste")}${state.clipboard?.tickets.length ? ` (${state.clipboard.tickets.length})` : ""}`} title={t("fmPaste")} data-fm-primary-action onClick={() => paste()}><ClipboardPaste size={14}/><span className="fm-action-label">{t("fmPaste")}</span>{state.clipboard?.tickets.length ? ` (${state.clipboard.tickets.length})` : ""}</button>
+      <button className={buttonGhost} disabled={pasteDisabled} aria-label={`${t("fmPaste")}${state.clipboard?.tickets.length ? ` (${state.clipboard.tickets.length})` : ""}`} title={t("fmPaste")} data-fm-primary-action data-fm-group-end onClick={() => paste()}><ClipboardPaste size={14}/><span className="fm-action-label">{t("fmPaste")}</span>{state.clipboard?.tickets.length ? ` (${state.clipboard.tickets.length})` : ""}</button>
       <button className={cn(buttonGhost, "fm-basket-trigger")} aria-expanded={state.basketOpen} onClick={(event) => state.basketOpen ? closePanel() : openPanel("basket", event.currentTarget)}><Package size={14}/><span>{t("fmBasket")}</span>{state.basketTotal > 0 && <CountBadge className="fm-count" value={state.basketTotal} />}</button>
       <button className={cn(buttonGhost, "fm-result-trigger")} aria-expanded={panel === "tasks"} onClick={(event) => panel === "tasks" ? closePanel() : openPanel("tasks", event.currentTarget)}><Activity size={14}/><span>{t("fmTasks")}{taskAttentionCount ? ` · ${taskAttentionCount}` : ""}</span></button>
       <button className={cn(buttonGhost, "fm-more-trigger")} aria-expanded={panel === "more"} aria-controls={panelId} onClick={(event) => panel === "more" ? closePanel() : openPanel("more", event.currentTarget)}><MoreHorizontal size={16}/>{t("fmMore")}{state.basketTotal > 0 && <CountBadge className="fm-count" value={state.basketTotal} />}</button>

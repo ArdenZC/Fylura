@@ -37,7 +37,7 @@ export interface BrowseContextProjection {
   readonly selectedCount: number;
   readonly locationLabel: string;
   readonly locationAvailability?: string;
-  readonly locationReadOnly?: boolean;
+  readonly locationAvailabilityLabel?: string;
   readonly size: BrowseContextSizeProjection;
   readonly typeCounts: readonly BrowseContextTypeCount[];
   readonly language: Language;
@@ -82,7 +82,7 @@ export function createBrowseContextProjection({
   selectedIds,
   locationLabel,
   locationAvailability,
-  locationReadOnly,
+  locationAvailabilityLabel,
   language,
   t,
   onPreview,
@@ -96,7 +96,7 @@ export function createBrowseContextProjection({
   selectedIds: ReadonlySet<string>;
   locationLabel: string;
   locationAvailability?: string;
-  locationReadOnly?: boolean;
+  locationAvailabilityLabel?: string;
   language: Language;
   t: Translator;
 }): BrowseContextProjection {
@@ -114,7 +114,7 @@ export function createBrowseContextProjection({
     selectedCount,
     locationLabel,
     locationAvailability,
-    locationReadOnly,
+    locationAvailabilityLabel,
     size,
     typeCounts,
     language,

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { tauriApi } from "../../../api/tauriApi";
-import { open } from "@tauri-apps/plugin-dialog";
+import { openFolderDialog } from "../../../utils/openFolderDialog";
 import { ModalPortal } from "../../../components/modal/ModalPortal";
 import type { FileLibrarySummary, OperationPreview } from "../../../types/domain";
 import type { Translator } from "../../../types/ui";
@@ -41,7 +41,7 @@ export function ManualRenameDialog({ file, t, onClose, onPreview, restoreFocus, 
     if (busy) return;
     setBusy(true);
     try {
-      const selected = await open({ directory: true, multiple: false });
+      const selected = await openFolderDialog({ directory: true, multiple: false });
       if (active.current && typeof selected === "string") { setDirectory(selected); setBlocked(null); setError(""); }
     } catch (failure) {
       if (active.current) setError(localizedStableError(failure, t));

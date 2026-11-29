@@ -46,7 +46,7 @@ async function runScene(viewport) {
   page.on("pageerror", (error) => pageErrors.push(String(error)));
 
   try {
-    await page.goto(`${baseUrl}?w2-04-browser-fixture=source-owner`, { waitUntil: "commit" });
+    await page.goto(`${baseUrl}?browser-mock=1&w2-04-browser-fixture=source-owner`, { waitUntil: "commit" });
     await page.getByRole("button", { name: "Files", exact: true }).click();
     await page.waitForSelector('.file-library-workspace[data-mode="library"]');
     await page.getByRole("tab", { name: "Browse Folder", exact: true }).click();

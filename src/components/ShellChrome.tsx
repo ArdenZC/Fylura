@@ -73,16 +73,11 @@ export function TitlebarTools({
   );
 }
 
-/**
- * Titlebar display controls. v3.40 keeps a single theme entry here; interface
- * density and language are configuration values and live in Settings, so the
- * titlebar does not grow a permanent control strip (§4.2, §9.14).
- */
 export function WorkspaceTopActions() {
   const { theme, setTheme } = useThemeContext();
-  const { t } = useI18nContext();
+  const { language, setLanguage, t } = useI18nContext();
   const nextTheme = nextThemeMode(theme);
-  const themeLabel = themeToggleLabel("zh", theme, nextTheme, t);
+  const themeLabel = themeToggleLabel(language, theme, nextTheme, t);
 
   return (
     <div className="flex items-center gap-1 [-webkit-app-region:no-drag]" aria-label={t("workspaceDisplayControls")}>
@@ -95,6 +90,9 @@ export function WorkspaceTopActions() {
         aria-pressed={theme === "dark"}
       >
         {theme === "dark" ? <Moon size={15} aria-hidden="true" /> : theme === "light" ? <Sun size={15} aria-hidden="true" /> : <Monitor size={15} aria-hidden="true" />}
+      </button>
+      <button type="button" className="zc-titlebar-tool" aria-label={t("language")} onClick={() => setLanguage(language === "zh" ? "en" : "zh")}>
+        {language === "zh" ? "EN" : "中文"}
       </button>
     </div>
   );

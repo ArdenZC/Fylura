@@ -16,7 +16,7 @@ export function useLibraryManagementSurface(source: LibrarySourceOwner) {
   });
 }
 
-export function useBrowseManagementSurface(source: BrowseSourceOwner) {
+export function useBrowseManagementSurface(source: BrowseSourceOwner, enabled: boolean) {
   useFileManagementSurface({
     signature: JSON.stringify(["browse", source.sessionId, source.currentPathRef?.id, source.query, source.selectedEntryRefs, source.directorySelection?.snapshotId, source.directorySelection?.revision, source.collection?.provenance.enumerationId, source.entries.length, source.enumerationState, source.pendingChange, source.changeState]),
     browseSource: source,
@@ -34,5 +34,5 @@ export function useBrowseManagementSurface(source: BrowseSourceOwner) {
     clear: source.clearSelection,
     selectAll: source.selectAllDirectory,
     selectionScope: "directory"
-  });
+  }, enabled);
 }

@@ -139,10 +139,11 @@ export const useFileManagementStore = create<ManagementState>((set, get) => ({
   },
   requestAction: (pendingAction) => set({ pendingAction })
 }));
-export function useFileManagementSurface(surface: ManagementSurface) {
+export function useFileManagementSurface(surface: ManagementSurface, enabled = true) {
   const owner = useId(); const pane = usePane(); const paneId = pane?.id;
   const latest = useRef(surface); latest.current = { ...surface, routingHint: pane?.routingHint, visible: pane?.visible ?? true };
   useEffect(() => {
+    if (!enabled) return;
     const read = () => latest.current;
     if (!paneId) {
       useFileManagementStore.setState({ owner, surface: read });
@@ -157,7 +158,7 @@ export function useFileManagementSurface(surface: ManagementSurface) {
         return { surfaces, ...(state.owner === owner ? { owner: null, surface: null } : {}) };
       });
     };
-  }, [owner, paneId]);
+  }, [enabled, owner, paneId]);
   // Selection updates notify projections without briefly unregistering the live source.
   useEffect(() => {
     if (!paneId) {

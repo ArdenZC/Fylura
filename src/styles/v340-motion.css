@@ -237,12 +237,17 @@ html :is(button, [role="button"], [role="tab"], [role="radio"], summary):focus-v
   html [data-zc-press="release"],
   .file-library-tree-branch,
   .file-library-tree-branch[data-open="true"],
-  .file-library-navigation-group-body,
+  .file-library-navigation-group-body {
+    transition: none !important;
+    animation: none !important;
+    transform: none !important;
+  }
+
+  /* Virtual rows and cells use transforms for positioning. */
   .shared-file-list-row,
   .shared-file-grid-cell {
     transition: none !important;
     animation: none !important;
-    transform: none !important;
   }
 
   .file-library-tree-branch[data-open="true"] {

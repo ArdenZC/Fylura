@@ -4,7 +4,7 @@ import { useOperationQueueStore } from "../../store/useOperationQueueStore";
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { desktopDir, documentDir, downloadDir, tempDir } from "@tauri-apps/api/path";
-import { open } from "@tauri-apps/plugin-dialog";
+import { openFolderDialog } from "../../utils/openFolderDialog";
 import { FolderOpen, History, LoaderCircle, RefreshCw, Search, Sparkles, Trash2, XCircle } from "lucide-react";
 import { tauriApi } from "../../api/tauriApi";
 import { useI18nContext, useNavigationContext } from "../../contexts/AppContexts";
@@ -429,7 +429,7 @@ function StorageCleanupPanel({
   const chooseScope = useCallback(async () => {
     if (interactionLockedRef.current) return;
     try {
-      const selected = await open({ directory: true, multiple: false, title: t("storageCleanupChooseScope") });
+      const selected = await openFolderDialog({ directory: true, multiple: false, title: t("storageCleanupChooseScope") });
       if (typeof selected === "string" && selected.trim()) {
         applyScopeSelection([selected]);
       }

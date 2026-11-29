@@ -68,7 +68,7 @@ export function BrowseMode() {
   });
   const { platform } = useCommandContext();
   const source = useBrowseSourceOwner({ controller, state, t, platform, showHidden });
-  useBrowseManagementSurface(source);
+  useBrowseManagementSurface(source, !state.detachedBrowse && !source.showLocationPicker);
   // Keep row geometry stable between the two clicks of a double-click.
   useEffect(() => setRevealError(null), [source.sessionId, source.currentPathRef?.id]);
   const { controller: previewController, state: previewState } = usePreviewExperience();
@@ -255,7 +255,7 @@ export function BrowseMode() {
     selectedIds: source.selectedIds,
     locationLabel: source.browse?.location.displayName ?? t("fileLibraryModeBrowse"),
     locationAvailability: source.browse?.location.availability,
-    locationReadOnly: source.browse ? !source.browse.location.capabilities.canWrite : false,
+    locationAvailabilityLabel: source.browse ? locationAvailabilityLabel(source.browse.location.availability, t) : undefined,
     language,
     t,
     actionError: revealError,

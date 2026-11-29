@@ -78,7 +78,7 @@ describe("settings view UI", () => {
     expect(settingsModel).toContain('export const SETTINGS_SECTION_GROUPS = [');
     expect(settingsModel).toContain('export const SETTINGS_NAV_SECTION_IDS = SETTINGS_SECTION_GROUPS.map');
     expect(settingsPrimitives).toContain('progressiveDisclosure');
-    expect(settingsSurface).toContain('t("settingsAppearanceLanguage")');
+    expect(settingsSurface).toContain('t("settingsNavGeneral")');
     expect(settingsSurface).toContain('t("settingsScanRoots")');
     expect(settingsSurface).toContain('t("settingsSearch")');
     expect(settingsSurface).toContain('t("settingsOrganizeRoot")');
@@ -87,7 +87,7 @@ describe("settings view UI", () => {
     expect(settingsSurface).toContain("setOrganizeRootPath");
     expect(settingsSurface).toContain('t("organizePreviewStillRequired")');
     expect(settingsSurface).toContain('t("settingsPrivacy")');
-    expect(settingsSurface).toContain('t("settingsWindowBehavior")');
+    expect(settingsSurface).toContain('id="settings-close-behavior"');
     expect(settingsSurface).toContain('t("settingsStartup")');
     expect(settingsSurface).toContain('t("developerMode")');
     expect(settingsView).toContain("settingsSectionsLabel");

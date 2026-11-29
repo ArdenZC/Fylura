@@ -23,7 +23,7 @@ export const windowApi = {
     return invokeCommand<void>("quit_app");
   },
   enterBackground(lastView: View): Promise<void> {
-    return invokeCommand<void>("enter_background", { lastView });
+    return invokeCommand<void>("enter_background", { lastView: lastView === "safe_trash" ? "restore" : lastView });
   },
   activateSearchResult(
     view: View,

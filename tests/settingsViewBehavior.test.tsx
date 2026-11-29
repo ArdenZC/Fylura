@@ -452,8 +452,7 @@ describe("settings view behavior", () => {
     requestSettingsSection("settings-privacy");
     await act(async () => root.render(<SettingsView />));
     await flushEffects();
-    /* 导航按一级分组选中：诊断属于「高级与诊断」组 */
-    expect(container.querySelector('[data-settings-section="settings-advanced"]')?.getAttribute("aria-current")).toBe("location");
+    expect(container.querySelector('[data-settings-section="settings-ai"]')?.getAttribute("aria-current")).toBe("location");
     expect(document.activeElement).toBe(container.querySelector("#settings-privacy-heading"));
   });
 
@@ -702,7 +701,7 @@ describe("settings view behavior", () => {
     await flushEffects();
     expect(keyType()).toBe("password");
 
-    await act(async () => container.querySelector<HTMLButtonElement>('[data-settings-section="settings-about"]')?.click());
+    await act(async () => requestSettingsSection("settings-about"));
     const developerSwitch = container.querySelector<HTMLInputElement>("#settings-developer-mode")!;
     await act(async () => developerSwitch.click());
     expect(container.querySelector<HTMLInputElement>("#settings-ai-api-key")?.type).toBe("password");

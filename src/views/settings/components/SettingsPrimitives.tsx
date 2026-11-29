@@ -45,8 +45,9 @@ export function scrollSettingsSectionIntoView(
   options: SectionChangeOptions = {}
 ) {
   if (!container) return null;
-  const target = container.querySelector<HTMLElement>(`[id="${sectionId}"]`);
-  if (!target) return null;
+  const anchor = container.querySelector<HTMLElement>(`[id="${sectionId}"]`);
+  if (!anchor) return null;
+  const target = anchor.closest("[data-settings-select-control]")?.querySelector<HTMLElement>("[data-settings-select-trigger]") ?? anchor;
   const section = target.closest<HTMLElement>("[data-settings-section-content]") ?? target;
   const disclosure = target.querySelector<HTMLDetailsElement>("details")
     ?? target.closest<HTMLDetailsElement>("details");
@@ -98,7 +99,8 @@ function settingsSearchElementText(element: HTMLElement) {
 
 function settingsSearchTargetId(element: HTMLElement) {
   if (element.matches('button[id], input[id], select[id], textarea[id], [role="radiogroup"][id]') && element.id) return element.id;
-  const nestedControl = element.querySelector<HTMLElement>('button[id], input[id], select[id], textarea[id], [role="radiogroup"][id]');
+  const nestedControl = element.querySelector<HTMLElement>("[data-settings-select-trigger]")
+    ?? element.querySelector<HTMLElement>('button[id], input[id], select[id], textarea[id], [role="radiogroup"][id]');
   return nestedControl?.id || element.id || undefined;
 }
 

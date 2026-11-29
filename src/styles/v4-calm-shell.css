@@ -90,9 +90,8 @@
   box-shadow: 0 0 0 1px var(--zc-divider);
 }
 
-/* 侧栏：设置压到底部，分组标题收一档，品牌区不再像一张大卡 */
 .zc-nav-group[data-nav-group="settings"] {
-  margin-top: auto;
+  border-top: 1px solid var(--zc-divider);
   padding-top: 8px;
 }
 

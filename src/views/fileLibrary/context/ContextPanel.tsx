@@ -12,7 +12,6 @@ import { cn } from "../../../utils/tw";
 import { useContextPanelPresentation } from "./contextPanelPresentation";
 import { restoreFileLibraryFocus } from "../fileLibraryInteraction";
 import {
-  browsePresentationEntryLabel,
   browseSelectedSummaryText,
   type BrowseContextProjection,
   type ContextPanelProjection
@@ -150,15 +149,8 @@ function BrowseContextContent({
         && selected.materialization !== "local"
         && selected.materialization !== "unknown"
     );
-    const hasLocationWarning = Boolean(
-      projection.locationReadOnly
-        || (projection.locationAvailability && projection.locationAvailability !== "available")
-    );
-    const availabilityValue = projection.locationReadOnly
-      ? t("volumeReadOnly")
-      : projection.locationAvailability && projection.locationAvailability !== "available"
-        ? projection.locationAvailability
-        : t("fileLibraryContextLocal");
+    const hasLocationWarning = projection.locationAvailability && projection.locationAvailability !== "available";
+    const availabilityValue = projection.locationAvailabilityLabel ?? t("browseLocationUnknown");
     return (
       <section className="file-library-context-content-inner" aria-labelledby="file-library-context-entry-title">
         {/* 预览块是检查器的视觉主体（原型 150px 高、r14） */}
@@ -185,7 +177,7 @@ function BrowseContextContent({
         <details className="file-library-context-more" data-context-more-attributes>
           <summary>{t("fileLibraryContextMoreAttributes")}</summary>
           <dl className="file-library-context-facts is-nested">
-            <BrowseFact label={t("fileLibraryContextType")} value={browsePresentationEntryLabel(selected)} />
+            <BrowseFact label={t("fileLibraryContextType")} value={typeLabel} />
             <BrowseFact label={t("fileLibraryContextKind")} value={isDirectory ? t("browseFolder") : t("browseFile")} />
             <BrowseFact label={t("fmHiddenAttribute")} value={t(selected.isHidden ? "fmAttributeHidden" : "fmAttributeNotHidden")} />
             <BrowseFact label={t("fileLibraryContextMaterialization")} value={materializationLabel(selected.materialization, t)} />

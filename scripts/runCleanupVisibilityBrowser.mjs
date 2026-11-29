@@ -102,7 +102,7 @@ async function runCase(viewport, density, scenario = "visibility", readiness = "
   const screenshotPrefix = path.join(ARTIFACT_DIR, label);
 
   try {
-    await page.goto(`${baseUrl}/?pm01-cleanup=${scenario}&pm01-readiness=${readiness}`, { waitUntil: "commit" });
+    await page.goto(`${baseUrl}/?browser-mock=1&pm01-cleanup=${scenario}&pm01-readiness=${readiness}`, { waitUntil: "commit" });
     assert((await page.title()).toLowerCase().includes("fylura"), `${label}: unexpected page title ${await page.title()}`);
     await page.getByRole("button", { name: "Storage Cleanup", exact: true }).click();
     await page.locator("[data-analysis-run-id]").waitFor({ state: "visible" });

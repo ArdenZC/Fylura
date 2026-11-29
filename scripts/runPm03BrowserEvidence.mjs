@@ -56,7 +56,9 @@ async function newPage(name, language, viewport, query = "") {
   page.on("console", (message) => {
     if (message.type() === "error") browserErrors.push({ scenario: name, type: "console", message: message.text() });
   });
-  await page.goto(`${baseUrl}${query}`);
+  const url = new URL(query || "/", baseUrl);
+  url.searchParams.set("browser-mock", "1");
+  await page.goto(url.href);
   return { context, page, text: labels(language) };
 }
 

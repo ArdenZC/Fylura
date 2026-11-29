@@ -46,7 +46,7 @@ try {
     page.on("pageerror", (error) => pageErrors.push(String(error)));
 
     try {
-      await page.goto(`${baseUrl}?w2-04-browser-fixture=source-owner&w2-05-browser-fixture=interaction&w2-09-browser-fixture=platform`, { waitUntil: "commit" });
+      await page.goto(`${baseUrl}?browser-mock=1&w2-04-browser-fixture=source-owner&w2-05-browser-fixture=interaction&w2-09-browser-fixture=platform`, { waitUntil: "commit" });
       await page.getByRole("button", { name: "File Library", exact: true }).click();
       await page.waitForSelector('.file-library-workspace[data-mode="library"]');
 

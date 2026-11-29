@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { open } from "@tauri-apps/plugin-dialog";
+import { openFolderDialog } from "../../utils/openFolderDialog";
 import { tauriApi, type GlobalHotkeyStatus } from "../../api/tauriApi";
 import { useCommandContext, useI18nContext, useNavigationContext, useSettingsContext, useThemeContext, useWindowContext } from "../../contexts/AppContexts";
 import {
@@ -73,7 +73,8 @@ import { AISettingsSection } from "./sections/AISettingsSection";
 import { AI_SETTINGS_MODE_REQUEST_KEY } from "./settingsNavigation";
 import { AutomationSettingsSection } from "./sections/AutomationSettingsSection";
 import { FileSourcesSettingsSection } from "./sections/FileSourcesSettingsSection";
-import { GeneralSettingsSection } from "./sections/GeneralSettingsSection";
+import { GeneralSettingsSection, StorageSettingsSection } from "./sections/GeneralSettingsSection";
+import { SETTINGS_SECTION_GROUPS } from "./settingsSectionModel";
 import { GlobalIndexSettingsSection } from "./sections/GlobalIndexSettingsSection";
 import { GlobalSearchSettingsSection } from "./sections/GlobalSearchSettingsSection";
 import { ManagedLibrarySettingsSection } from "./sections/ManagedLibrarySettingsSection";
@@ -361,15 +362,9 @@ export function SettingsView() {
     void loadLibraryDetail(detailRequestId);
   }, [inspectorDetail?.id, inspectorError, inspectorIsLoading, inspectorSelectedId, loadLibraryDetail, selectedLibraryFileId]);
 
-  /* 一级导航 6 组；每组里的原分区继续作为子标题渲染，锚点 id 不变 */
-  const settingsSections = [
-    { id: "settings-general", label: t("settingsGeneral"), memberIds: ["settings-general"] },
-    { id: "settings-files", label: t("settingsNavFiles"), memberIds: ["settings-files-scan", "settings-automation"] },
-    { id: "settings-search", label: t("settingsSearch"), memberIds: ["settings-search"] },
-    { id: "settings-ai", label: t("settingsNavAI"), memberIds: ["settings-global-index", "settings-managed-scopes", "settings-ai"] },
-    { id: "settings-advanced", label: t("settingsNavAdvanced"), memberIds: ["settings-platform-diagnostics", "settings-privacy"] },
-    { id: "settings-about", label: t("settingsAbout"), memberIds: ["settings-about"] }
-  ];
+  const settingsSections = SETTINGS_SECTION_GROUPS.map(({ id, label, members }) => ({
+    id, label: t(label), memberIds: [...members]
+  }));
 
   function setDeveloperModePreference(next: boolean) {
     setDeveloperMode(next);
@@ -447,7 +442,7 @@ export function SettingsView() {
 
   async function pickFolder(title: string) {
     try {
-      const selectedPath = await open({ directory: true, multiple: false, title });
+      const selectedPath = await openFolderDialog({ directory: true, multiple: false, title });
       const path = Array.isArray(selectedPath) ? selectedPath[0] : selectedPath;
       return path?.trim() || null;
     } catch (error) {
@@ -997,8 +992,6 @@ export function SettingsView() {
           onOpenAISettings={() => focusSettingsSection("settings-ai")}
           folderNamingLanguage={folderNamingLanguage}
           onFolderNamingLanguage={(next) => void updateFolderNamingLanguage(next)}
-          deleteDestination={deleteDestination}
-          onDeleteDestination={(next) => void updateSettings({ deleteDestination: next })}
           closeBehavior={closeBehavior}
           onCloseBehavior={(next) => void updateCloseBehavior(next)}
           backgroundIndexOnStartup={backgroundIndexOnStartup}
@@ -1344,6 +1337,7 @@ export function SettingsView() {
           onRestoreRetentionDays={(next) => void updateRestoreRetentionDays(next)}
         />
 
+        <StorageSettingsSection t={t} deleteDestination={deleteDestination} onDeleteDestination={(next) => void updateSettings({ deleteDestination: next })} />
         <AboutSettingsSection t={t} developerMode={developerMode} onDeveloperMode={setDeveloperModePreference} />
       </SettingsLayout>
     </div>

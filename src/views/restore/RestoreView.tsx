@@ -21,6 +21,8 @@ import {
   groupCleanupBatches,
   groupOperationLogs,
   historyTime,
+  isRestorableLog,
+  isSystemTrashOperation,
   resolveCleanupRestoreSelection,
   resolveHistorySummary,
   resolveOperationRestoreSelection,
@@ -56,9 +58,12 @@ function formatDate(value: string, t: Translator) {
   }).format(new Date(timestamp));
 }
 
-export function RestoreView() {
+export function RestoreView({ safeTrashOnly = false }: { safeTrashOnly?: boolean } = {}) {
   const { t } = useI18nContext();
-  const logs = useOperationQueueStore((state) => state.operationLogs);
+  const operationLogs = useOperationQueueStore((state) => state.operationLogs);
+  const logs = useMemo(() => safeTrashOnly
+    ? operationLogs.filter((log) => log.operation_type === "move_to_trash" && !isSystemTrashOperation(log) && isRestorableLog(log))
+    : operationLogs, [operationLogs, safeTrashOnly]);
   const requestedCleanupBatchId = useOperationQueueStore((state) => state.requestedCleanupBatchId);
   const requestedHistoryBatchId = useOperationQueueStore((state) => state.requestedHistoryBatchId);
   const restoreIntent = useOperationQueueStore((state) => state.restoreIntent);
@@ -240,9 +245,10 @@ export function RestoreView() {
   useEffect(() => {
     if (requestedHistoryBatchId && operationBatches.some((batch) => batch.id === requestedHistoryBatchId)) {
       setActiveBatchId(requestedHistoryBatchId);
+      if (isNarrow) setNarrowPane("details");
       useOperationQueueStore.setState({ requestedHistoryBatchId: null });
     }
-  }, [requestedHistoryBatchId, operationBatches]);
+  }, [requestedHistoryBatchId, operationBatches, isNarrow]);
 
   useEffect(() => {
     if (!requestedCleanupBatchId || !cleanupBatches.some((batch) => batch.id === requestedCleanupBatchId)) return;
@@ -432,6 +438,7 @@ export function RestoreView() {
 
         <section className={cn(panelSurface, "grid gap-4 overflow-visible p-4")}>
           <div className={cn("grid min-w-0 content-start gap-3", isNarrow && narrowPane === "details" && "hidden")}>
+            <h2 className="sr-only">{t("historyBatches")}</h2>
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="zc-seg" role="group" aria-label={t("historyWorkspaceTitle")}>
                 <button
@@ -439,7 +446,7 @@ export function RestoreView() {
                   aria-pressed={!showCleanup}
                   onClick={() => { if (showCleanup) changeFilter("all"); }}
                 >
-                  {t("historyBatches")} ({operationBatches.length})
+                  {t(safeTrashOnly ? "operationMoveToFyluraTrash" : "historyBatches")} ({operationBatches.length})
                 </button>
                 <button
                   type="button"

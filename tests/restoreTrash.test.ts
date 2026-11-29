@@ -19,6 +19,6 @@ describe("restore view cleanup safe trash", () => {
     expect(source).toContain("prepareCleanupRestoreIntent");
     expect(source).toContain("confirmCleanupRestore");
     expect(source).toContain("cleanupBatches");
-    expect(source).toContain('t("historyCleanupScope")');
+    expect(read("src/views/history/HistoryInspector.tsx")).toContain('t("historyCleanupScope")');
   });
 });

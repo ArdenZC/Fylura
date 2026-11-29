@@ -5,6 +5,11 @@
 @import "./styles/w6-07-shell-v26.css";
 @import "./views/fileLibrary/fileLibraryV26.css";
 @import "./styles/v340-motion.css";
+@import "./styles/v4-calm-shell.css";
+@import "./styles/v4-pages.css";
+@import "./styles/v6-pages.css";
+@import "./styles/v7-shell.css";
+@import "./styles/v342-flagship.css";
 
 :root {
   color-scheme: light;

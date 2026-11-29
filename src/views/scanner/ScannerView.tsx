@@ -393,6 +393,9 @@ export function ScannerView() {
 
       <OverviewQuickActions actions={quickActions} t={t} />
 
+      {/* v6：原型把「最近文件」放在「下一步」之后，其余诊断信息压到下面 */}
+      <OverviewRecentActivityList activities={activities} t={t} language={language} onOpenHistory={() => setView("restore")} />
+
       <ScanTaskPanel
         state={scanVisualState}
         progress={scanState.progress}
@@ -404,7 +407,6 @@ export function ScannerView() {
 
       <OverviewSpaceSummary summary={summary} t={t} />
       <OverviewSystemCoverage coverage={systemCoverage} t={t} />
-      <OverviewRecentActivityList activities={activities} t={t} language={language} onOpenHistory={() => setView("restore")} />
       <OverviewBackgroundTaskList
         tasks={backgroundTasks}
         t={t}

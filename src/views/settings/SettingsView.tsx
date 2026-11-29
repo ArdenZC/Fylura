@@ -61,6 +61,7 @@ import {
   SettingsInlineMessage,
   SettingsLayout,
   SettingsRow,
+  SettingsSegmentedRow,
   SettingsSelect,
   SettingsSwitch,
   SettingsTextField,
@@ -359,17 +360,14 @@ export function SettingsView() {
     void loadLibraryDetail(detailRequestId);
   }, [inspectorDetail?.id, inspectorError, inspectorIsLoading, inspectorSelectedId, loadLibraryDetail, selectedLibraryFileId]);
 
+  /* 一级导航 6 组；每组里的原分区继续作为子标题渲染，锚点 id 不变 */
   const settingsSections = [
-    { id: "settings-general", label: t("settingsGeneral") },
-    { id: "settings-files-scan", label: t("settingsFilesScan") },
-    { id: "settings-search", label: t("settingsSearch") },
-    { id: "settings-global-index", label: t("globalIndexSettings") },
-    { id: "settings-platform-diagnostics", label: t("platformDiagnosticsNav") },
-    { id: "settings-managed-scopes", label: t("managedScopesTitle") },
-    { id: "settings-automation", label: t("settingsSmartOrganize") },
-    { id: "settings-ai", label: t("settingsAIPrivacy") },
-    { id: "settings-privacy", label: t("settingsDiagnostics") },
-    { id: "settings-about", label: t("settingsAbout") }
+    { id: "settings-general", label: t("settingsGeneral"), memberIds: ["settings-general"] },
+    { id: "settings-files", label: t("settingsNavFiles"), memberIds: ["settings-files-scan", "settings-automation"] },
+    { id: "settings-search", label: t("settingsSearch"), memberIds: ["settings-search"] },
+    { id: "settings-ai", label: t("settingsNavAI"), memberIds: ["settings-global-index", "settings-managed-scopes", "settings-ai"] },
+    { id: "settings-advanced", label: t("settingsNavAdvanced"), memberIds: ["settings-platform-diagnostics", "settings-privacy"] },
+    { id: "settings-about", label: t("settingsAbout"), memberIds: ["settings-about"] }
   ];
 
   function setDeveloperModePreference(next: boolean) {
@@ -1131,10 +1129,11 @@ export function SettingsView() {
                   </SettingsInlineMessage>
                 </div>
               ) : null}
-              <SettingsSelect
+              <SettingsSegmentedRow
                 id="settings-ai-mode"
                 label={t("aiModeLabel")}
                 description={t(aiUserMode(aiSettings) === "off" ? "modeAIDisabledDesc" : aiUserMode(aiSettings) === "local" ? "modeAILocalDesc" : "modeAICloudDesc")}
+                controlWidth="wide"
                 value={aiUserMode(aiSettings)}
                 options={[
                   { value: "off" as const, label: t("modeAIDisabled") },

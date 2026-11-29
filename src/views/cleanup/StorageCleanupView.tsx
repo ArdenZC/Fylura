@@ -1163,14 +1163,9 @@ function StorageCleanupPanel({
         ) : null}
 
         {!loading && !run ? (
-          <section className="v340-panel v340-panel-pad grid gap-4" data-cleanup-empty>
-            <div>
-              <h2 className="v340-section-title">{t("storageCleanupChooseScopeEmptyTitle")}</h2>
-              <p className="v340-page-sub">{t("storageCleanupChooseScopeEmptyDesc")}</p>
-            </div>
-            <div>
-              <Button variant="primary" disabled={!selectedRoots.length || isMutating || isAiWorking} onClick={() => void startScan().catch(() => undefined)}><Search size={15} aria-hidden="true" />{t("storageCleanupScanScope")}</Button>
-            </div>
+          <section className="v340-panel v340-panel-pad grid gap-1.5" data-cleanup-empty>
+            <h2 className="v340-section-title">{t("storageCleanupChooseScopeEmptyTitle")}</h2>
+            <p className="v340-page-sub">{t("storageCleanupChooseScopeEmptyDesc")}</p>
           </section>
         ) : null}
 
@@ -1210,6 +1205,10 @@ function StorageCleanupPanel({
             <section className="v340-panel min-w-0" data-cleanup-findings data-cleanup-findings-virtualized={virtualizeFindings}>
               {loadingFindings && !findings.length ? <DurableTaskStatus state="running" title={t("storageCleanupFindingsLoading")} description={t("storageCleanupFindingsLoadingDesc")} density="compact" /> : null}
               {!loadingFindings && !findings.length ? <StateBlock tone={activeTier === "caution" ? "info" : "neutral"} title={t("storageCleanupNoFindingsTitle")} description={t("storageCleanupNoFindingsDesc")} density="compact" /> : null}
+              {findings.length ? <div className="flex items-center justify-between gap-3 border-b border-[var(--zc-divider)] px-4 py-2 text-[11.5px] font-medium tracking-[0.01em] text-[var(--zc-text-tertiary)]" data-cleanup-findings-header>
+                <span>{t("storageCleanupFindingsHeaderName")}</span>
+                <span>{t("storageCleanupFindingsHeaderSize")}</span>
+              </div> : null}
               {findings.length ? (
                 <div
                   ref={findingListRef}

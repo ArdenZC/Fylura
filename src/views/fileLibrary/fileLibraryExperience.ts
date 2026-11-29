@@ -174,6 +174,16 @@ export class FileLibraryExperienceController {
   }
 
   /**
+   * 回到起始页：清空当前目标（起始页不是位置，历史一并清空）。
+   */
+  clearBrowseTarget() {
+    if (this.disposedValue) return false;
+    const changed = this.workspace.session.clearTarget();
+    if (changed) this.syncFromWorkspace();
+    return changed;
+  }
+
+  /**
    * Presentation-only Context preference. WorkspaceSession keeps it on the
    * current target entry without creating a navigation step or a new store.
    */

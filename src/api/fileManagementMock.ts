@@ -74,6 +74,20 @@ for (const [name, directory] of [["invoice.txt", false], ["notes.txt", false], [
 const tickets = new Map<string, TransferTicket>();
 const previews = new Map<string, TransferPreview>();
 const places: SavedPlace[] = [];
+
+/* 浏览器演示数据：预置两个收藏与三条最近位置，复刻原型的「收藏 / 最近位置」。
+   只在 ?browser-mock=1 / ?devices-fixture 下注入，测试环境为空。 */
+if (typeof globalThis !== "undefined"
+  && /(?:^|[?&])(browser-mock|devices-fixture)(?:=|&|$)/.test(globalThis.location?.search ?? "")) {
+  const seededAt = Date.now();
+  places.push(
+    { id: "place-fav-home", name: "主目录", routingHint: "/mock/home", favorite: true, visitedAt: seededAt - 40 * 60 * 1000, unavailable: false },
+    { id: "place-fav-documents", name: "文档", routingHint: "/mock/home/Documents", favorite: true, visitedAt: seededAt - 3 * 60 * 60 * 1000, unavailable: false },
+    { id: "place-recent-desktop", name: "桌面", routingHint: "/mock/home/Desktop", favorite: false, visitedAt: seededAt - 12 * 60 * 1000, unavailable: false },
+    { id: "place-recent-downloads", name: "下载", routingHint: "/mock/home/Downloads", favorite: false, visitedAt: seededAt - 5 * 60 * 60 * 1000, unavailable: false },
+    { id: "place-recent-images", name: "images-folder", routingHint: "/mock/home/images-folder", favorite: false, visitedAt: seededAt - 28 * 60 * 60 * 1000, unavailable: false }
+  );
+}
 let serial = 0;
 export const managementHistory: OperationLog[] = [];
 const parent = (path: string) => path.slice(0, path.lastIndexOf("/"));

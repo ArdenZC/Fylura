@@ -26,6 +26,7 @@ import { useAppStore } from "../../../store/useAppStore";
 import { useFileManagementStore } from "../management/fileManagementStore";
 import type { LibraryScope } from "../../../types/domain";
 import type { WorkspacePlatform } from "../../../types/fileWorkspace";
+import type { WorkspaceViewMode } from "../../../fileWorkspace";
 import type { PreviewExperienceController } from "../preview/previewExperienceController";
 import { PaneContext, type PaneContextValue } from "./PaneContext";
 import {
@@ -50,6 +51,9 @@ import { useWorkbenchDrag } from "./useWorkbenchDrag";
 import { readableError } from "../../../utils/viewHelpers";
 import { useNativeFileDrop } from "./useNativeFileDrop";
 import "./workbench.css";
+/* v5：文件页复刻层，必须排在工作台与文件库样式之后 */
+import "../../../styles/v5-files.css";
+import "../../../styles/v342-flagship.css";
 /**
  * A 16px glyph that states the current pane arrangement, so the menu trigger
  * communicates the layout without a text label.
@@ -94,7 +98,7 @@ export function FileLibraryWorkbench({
 }) {
   const { controller: rootController } = useFileLibraryExperience();
   const { platform } = useChromeContext();
-  const { t } = useI18nContext();
+  const { language, t } = useI18nContext();
   const tRef = useRef(t);
   tRef.current = t;
   const [model] = useState(() => new FileWorkbenchModel(rootController));
@@ -702,6 +706,8 @@ export function FileLibraryWorkbench({
         >
           <Plus size={17} />
         </button>
+        {/* v5：工作区级操作挂在标签行右侧，和原型一致；由当前焦点窗格 portal 进来 */}
+        <div className="wb-tab-actions" data-wb-tab-actions="" />
         <div className="wb-pane-menu" data-pane-menu data-open={paneMenuOpen ? "true" : "false"}>
           <button
             ref={paneMenuTriggerRef}
@@ -731,6 +737,15 @@ export function FileLibraryWorkbench({
             }}
           >
             <PaneLayoutIcon count={active.paneCount} layout={active.layout} />
+            <span className="wb-pane-menu-text">
+              {active.paneCount === 1
+                ? (language === "en" ? "1 Pane" : "单栏")
+                : active.paneCount === 2
+                  ? (language === "en" ? "2 Panes" : "双栏")
+                  : active.paneCount === 3
+                    ? (language === "en" ? "3 Panes" : "三栏")
+                    : (language === "en" ? "4 Grid" : "四宫格")}
+            </span>
             <span className="wb-pane-menu-count">{active.paneCount}</span>
           </button>
           {paneMenuOpen ? <div
@@ -838,6 +853,35 @@ export function FileLibraryWorkbench({
         </div>
         {active.paneCount === 2 ? <FolderComparison key={active.id} compact={!wide} paneIds={visiblePanes.map((pane) => pane.id)} activate={(id) => focus(active.id, id)} /> : null}
       </header>
+      {active.paneCount > 1 && wide ? (
+        <div className="wb-multi-toolbar" data-wb-multi-toolbar="true" role="region" aria-label={t("fileLibraryToolbarLabel")}>
+          <div className="wb-mt-panes" role="tablist" aria-label={t("wbActivePane")}>
+            {visiblePanes.map((pane, idx) => {
+              const letter = ["A", "B", "C", "D"][idx] ?? String(idx + 1);
+              const shortName = pane.path.split(/[/\\]/).filter(Boolean).at(-1)
+                || pane.controller.getState().workspace.browse?.location.displayName
+                || t("fileLibraryNoFolderOpen");
+              const isSel = pane.id === active.activePaneId;
+              return (
+                <button
+                  key={pane.id}
+                  type="button"
+                  role="tab"
+                  className="wb-mt-pane-btn"
+                  aria-selected={isSel}
+                  disabled={locked}
+                  title={`${letter}: ${pane.path || shortName} (F6)`}
+                  onClick={() => focus(active.id, pane.id)}
+                >
+                  <span className="wb-mt-k">{letter}</span>
+                  <span className="wb-mt-lbl">{shortName}</span>
+                </button>
+              );
+            })}
+          </div>
+          <div className="wb-mt-shared-slot" data-wb-multi-bar-slot="" />
+        </div>
+      ) : null}
       {state.tabs.map((tab) => (
         <div
           key={tab.id}
@@ -859,6 +903,7 @@ export function FileLibraryWorkbench({
               <PaneHost
                 key={pane.id}
                 pane={pane}
+                paneIndex={index}
                 panePath={pane.path}
                 panePathTargetKey={pane.pathTargetKey}
                 Pane={Pane}
@@ -866,6 +911,9 @@ export function FileLibraryWorkbench({
                 retained={workspaceReady}
                 focused={visible && tab.activePaneId === pane.id}
                 wideMultiPane={tab.paneCount > 1 && wide}
+                syncViewModeToAllPanes={(nextMode) => {
+                  tab.panes.slice(0, tab.paneCount).forEach((p) => p.controller.setViewMode(nextMode));
+                }}
                 targetPaneId={tab.id === active.id && pane.id === active.activePaneId ? destinationPane?.id : tab.activePaneId}
                 mutationEpoch={mutationEpochs[pane.id] ?? 0}
                 restoreError={restoreErrors[pane.id] ?? ""}
@@ -917,12 +965,14 @@ export function FileLibraryWorkbench({
  */
 const PaneHost = memo(function PaneHost({
   pane,
+  paneIndex,
   panePath,
   panePathTargetKey,
   Pane,
   mutationEpoch,
   restoreError,
   retained,
+  syncViewModeToAllPanes,
   ...props
 }: Omit<
   PaneContextValue,
@@ -936,6 +986,7 @@ const PaneHost = memo(function PaneHost({
   | "registerPreview"
 > & {
   pane: WorkbenchPane;
+  paneIndex: number;
   /** Primitive snapshot: the pane object is mutated in place by the model, so
    * comparing `pane.path` during memoisation would always see the new value. */
   panePath: string;
@@ -995,6 +1046,8 @@ const PaneHost = memo(function PaneHost({
   const value: PaneContextValue = {
     ...props,
     id: pane.id,
+    paneIndex,
+    syncViewModeToAllPanes,
     rootRef,
     projection: pane.projection,
     scope,
@@ -1046,6 +1099,7 @@ const PaneHost = memo(function PaneHost({
   // pane's stable tab/pane ids; every mutable input they read is compared
   // below, so their identity changes must not invalidate the whole workspace.
   return previous.pane.id === next.pane.id
+    && previous.paneIndex === next.paneIndex
     && previous.panePath === next.panePath
     && previous.panePathTargetKey === next.panePathTargetKey
     && previous.pane.projection === next.pane.projection

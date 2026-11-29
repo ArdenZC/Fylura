@@ -75,8 +75,8 @@ describe("settings view UI", () => {
     expect(settingsModel).toContain('"settings-global-index"');
     expect(settingsModel).toContain('"settings-platform-diagnostics"');
     expect(settingsModel).toContain('"settings-managed-scopes"');
-    expect(settingsModel).toContain('.find((id) => target === id || target.startsWith(`${id}-`))');
-    expect(settingsModel).toContain('export const SETTINGS_NAV_SECTION_IDS = SETTINGS_SECTION_IDS;');
+    expect(settingsModel).toContain('export const SETTINGS_SECTION_GROUPS = [');
+    expect(settingsModel).toContain('export const SETTINGS_NAV_SECTION_IDS = SETTINGS_SECTION_GROUPS.map');
     expect(settingsPrimitives).toContain('progressiveDisclosure');
     expect(settingsSurface).toContain('t("settingsAppearanceLanguage")');
     expect(settingsSurface).toContain('t("settingsScanRoots")');

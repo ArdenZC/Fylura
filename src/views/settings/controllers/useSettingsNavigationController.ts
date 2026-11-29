@@ -3,6 +3,7 @@ import { SETTINGS_SECTION_EVENT } from "../../../components/spotlight/commandReg
 import { scrollSettingsSectionIntoView } from "../components/SettingsPrimitives";
 import {
   isProgressiveSettingsSectionId,
+  settingsNavigationGroupId,
   settingsNavigationSectionId,
   settingsSectionRequestTarget
 } from "../settingsSectionModel";
@@ -22,15 +23,20 @@ export function useSettingsNavigationController() {
 
   const focusSettingsSection = useCallback((sectionId: string, options: SettingsFocusOptions = {}) => {
     const targetId = settingsSectionRequestTarget(sectionId);
-    const navigationId = settingsNavigationSectionId(targetId);
+    const sectionOwnerId = settingsNavigationSectionId(targetId);
+    const navigationId = settingsNavigationGroupId(sectionOwnerId);
     setActiveSettingsSection(navigationId);
+    /* 分组是异步渲染的：等一帧让组内分区真正可见，再滚到目标锚点。
+       单帧会在 React 提交前执行，导致 scrollIntoView 落在 display:none 上。 */
     window.requestAnimationFrame(() => {
-      const container = settingsScrollRef.current;
-      if (!container) return;
-      container.scrollTop = 0;
-      scrollSettingsSectionIntoView(container, targetId, {
-        ...options,
-        revealContent: isProgressiveSettingsSectionId(targetId) || targetId !== navigationId
+      window.requestAnimationFrame(() => {
+        const container = settingsScrollRef.current;
+        if (!container) return;
+        container.scrollTop = 0;
+        scrollSettingsSectionIntoView(container, targetId, {
+          ...options,
+          revealContent: isProgressiveSettingsSectionId(sectionOwnerId) || targetId !== navigationId
+        });
       });
     });
   }, []);

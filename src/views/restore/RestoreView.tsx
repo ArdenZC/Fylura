@@ -416,12 +416,7 @@ export function RestoreView() {
 
   return (
     <div ref={pageScrollRef} className={cn(pageSurface, "overflow-x-hidden overflow-y-auto") }>
-      <div className="mx-auto grid min-h-full max-w-[1500px] content-start gap-5 pb-4">
-        <header className="flex flex-wrap items-center justify-between gap-2">
-          <span className="v340-section-hint">{t("historyWorkspaceTitle")}</span>
-          <div className="flex max-w-xl items-center gap-1.5 rounded-[var(--zc-radius-control)] bg-[var(--zc-neutral-soft)] px-2 py-1 text-xs leading-5 text-[var(--zc-neutral-text)]"><ShieldCheck size={15} className="shrink-0" aria-hidden="true" />{t("historySafetyBoundary")}</div>
-        </header>
-
+      <div className="mx-auto grid min-h-full max-w-[1500px] content-start gap-4 pb-4">
         <div className="v340-kpi">
         <MetricStrip
           ariaLabel={t("historyWorkspaceTitle")}
@@ -435,18 +430,36 @@ export function RestoreView() {
         />
         </div>
 
-        <section className={cn(panelSurface, "grid gap-4 overflow-visible p-4 lg:grid-cols-[minmax(260px,0.8fr)_minmax(0,1.2fr)]")}>
+        <section className={cn(panelSurface, "grid gap-4 overflow-visible p-4")}>
           <div className={cn("grid min-w-0 content-start gap-3", isNarrow && narrowPane === "details" && "hidden")}>
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <h2 className="text-sm font-semibold">{showCleanup ? t("historyCleanupScope") : t("historyBatches")}</h2>
-              <span className="text-xs text-[var(--muted)] tabular-nums">{showCleanup ? cleanup.length : operationBatches.length}</span>
+              <div className="zc-seg" role="group" aria-label={t("historyWorkspaceTitle")}>
+                <button
+                  type="button"
+                  aria-pressed={!showCleanup}
+                  onClick={() => { if (showCleanup) changeFilter("all"); }}
+                >
+                  {t("historyBatches")} ({operationBatches.length})
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={showCleanup}
+                  onClick={() => changeFilter("cleanup")}
+                >
+                  {t("historyFilterCleanup")} ({cleanup.length})
+                </button>
+              </div>
+              <div className="flex max-w-xl items-center gap-1.5 rounded-full border border-[var(--zc-divider)] bg-[var(--zc-surface-subtle)] px-2.5 py-1 text-xs leading-5 text-[var(--zc-text-secondary)]">
+                <ShieldCheck size={14} className="shrink-0 text-[var(--zc-primary)]" aria-hidden="true" />
+                <span>{t("historySafetyBoundary")}</span>
+              </div>
             </div>
             <HistorySearchField mode={showCleanup ? "cleanup" : "operation"} value={query} onChange={(event) => setQuery(event.currentTarget.value)} placeholder={t("historySearchPlaceholder")} />
-            <div className="flex max-w-full flex-wrap items-center gap-1" role="group" aria-label={t("historyBatches")}>
-              {primaryFilterButtons.map(({ value, key }) => <button key={value} type="button" aria-pressed={filter === value} className={cn(buttonGhost, "shrink-0", filter === value && selectedFocusVisibleState, filter === value && selectedSurface)} onClick={() => changeFilter(value)}>{t(key)}</button>)}
+            <div className="flex max-w-full flex-wrap items-center gap-1.5" role="group" aria-label={t("historyBatches")}>
+              {primaryFilterButtons.map(({ value, key }) => <button key={value} type="button" aria-pressed={filter === value} className={cn("zc-filter-chip shrink-0", focusVisibleState, filter === value && "is-on")} onClick={() => changeFilter(value)}>{t(key)}</button>)}
               <div ref={moreFiltersRef} className="relative">
-                <button ref={moreFiltersTriggerRef} type="button" className={cn(buttonGhost, "shrink-0", !primaryFilterButtons.some((item) => item.value === filter) && selectedFocusVisibleState, !primaryFilterButtons.some((item) => item.value === filter) && selectedSurface)} aria-haspopup="dialog" aria-expanded={moreFiltersOpen} aria-controls="history-more-filters" onClick={() => setMoreFiltersOpen((current) => !current)}>
-                  <SlidersHorizontal size={14} aria-hidden="true" />{t("historyMoreFilters")}
+                <button ref={moreFiltersTriggerRef} type="button" className={cn("zc-filter-chip shrink-0", focusVisibleState, !primaryFilterButtons.some((item) => item.value === filter) && "is-on")} aria-haspopup="dialog" aria-expanded={moreFiltersOpen} aria-controls="history-more-filters" onClick={() => setMoreFiltersOpen((current) => !current)}>
+                  <SlidersHorizontal size={13} aria-hidden="true" />{t("historyMoreFilters")}
                 </button>
                 {moreFiltersOpen ? <div id="history-more-filters" role="dialog" aria-label={t("historyMoreFilters")} className="absolute left-0 top-full z-20 mt-2 grid min-w-52 gap-1 rounded-[var(--zc-radius-panel)] border border-[var(--zc-border)] bg-[var(--zc-surface-overlay)] p-2 shadow-[var(--zc-shadow-menu)]">
                   {moreFilterButtons.map(({ value, key }) => <button key={value} type="button" aria-pressed={filter === value} className={cn(buttonGhost, "justify-start", filter === value && selectedFocusVisibleState, filter === value && selectedSurface)} onClick={() => changeMoreFilter(value)}>{t(key)}</button>)}

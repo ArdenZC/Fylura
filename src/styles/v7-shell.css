@@ -1,0 +1,74 @@
+/* ============================================================================
+   v7 · 外壳材质（对标 v3.44 实测值）
+   原型的三块面是「半透明白 + 14px 圆角 + 背景虚化 + 发丝环」，不是纯白实心卡片。
+   之前的 10px + 纯白 #fff 让整个应用看起来是灰底上加了几张白纸。
+   ========================================================================== */
+
+:root:not(.dark) .zc-app-frame {
+  background: #eff3f9;
+}
+
+/* 标题栏：34% 白 + blur(24) saturate(1.8)，仍是 1px 环而不是描边 */
+:root:not(.dark) .zc-titlebar {
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.34);
+  box-shadow:
+    0 0 0 1px rgba(24, 48, 80, 0.07),
+    inset 0 1px 0 rgba(255, 255, 255, 0.55);
+  -webkit-backdrop-filter: blur(24px) saturate(1.8);
+  backdrop-filter: blur(24px) saturate(1.8);
+}
+
+/* 侧栏与工作区：93% 白 + blur(20) saturate(1.25)，14px 圆角 */
+:root:not(.dark) #zc-main-sidebar,
+:root:not(.dark) .zc-app-workspace {
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.93);
+  box-shadow:
+    0 0 0 1px rgba(24, 48, 80, 0.05),
+    0 1px 2px rgba(24, 48, 80, 0.04),
+    0 10px 28px rgba(24, 48, 80, 0.05);
+  -webkit-backdrop-filter: blur(20px) saturate(1.25);
+  backdrop-filter: blur(20px) saturate(1.25);
+}
+
+/* 侧栏比工作区略透，两块面才有前后关系 */
+:root:not(.dark) #zc-main-sidebar {
+  background: rgba(250, 252, 255, 0.86);
+}
+
+/* 深色下同样保持玻璃关系，只是底色换成深色 */
+:root.dark .zc-titlebar {
+  border-radius: 12px;
+  background: rgba(22, 30, 42, 0.55);
+  box-shadow:
+    0 0 0 1px rgba(255, 255, 255, 0.07),
+    inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  -webkit-backdrop-filter: blur(24px) saturate(1.4);
+  backdrop-filter: blur(24px) saturate(1.4);
+}
+
+:root.dark #zc-main-sidebar,
+:root.dark .zc-app-workspace {
+  border-radius: 14px;
+  background: rgba(20, 27, 38, 0.9);
+  box-shadow:
+    0 0 0 1px rgba(255, 255, 255, 0.06),
+    0 10px 28px rgba(0, 0, 0, 0.28);
+  -webkit-backdrop-filter: blur(20px) saturate(1.2);
+  backdrop-filter: blur(20px) saturate(1.2);
+}
+
+/* 面板/卡的圆角与外壳同步到 14，避免「外壳 14、里面 10」的错位 */
+:root:not(.dark) .v340-panel,
+:root:not(.dark) .v340-status-band,
+:root:not(.dark) [data-metric-strip],
+:root:not(.dark) .v340-fact-list {
+  border-radius: 14px;
+}
+
+/* 表头是一条浅色带（原型 名称/类型/修改时间/大小 底下有极浅的蓝底），
+   不是和行一样的纯白 */
+:root:not(.dark) .shared-file-list-header {
+  background: rgba(237, 243, 251, 0.55);
+}

@@ -7,7 +7,7 @@ import { quietText } from "../../shared/ui";
 import {
   SettingsControlGroup,
   SettingsInlineMessage,
-  SettingsSelect,
+  SettingsSegmentedRow,
   SettingsRow,
   SettingsSection,
   SettingsSwitch
@@ -53,7 +53,7 @@ export function GeneralSettingsSection({
   return (
     <SettingsSection id="settings-general" title={t("settingsGeneral")} description={t("settingsGeneralDesc")}>
       <SettingsControlGroup className="zc-settings-interface-group" title={t("settingsInterface")} description={t("settingsInterfaceDesc")}>
-        <SettingsSelect
+        <SettingsSegmentedRow
           id="settings-theme"
           label={t("appearance")}
           description={t("appearanceDesc")}
@@ -65,7 +65,7 @@ export function GeneralSettingsSection({
           ]}
           onChange={onTheme}
         />
-        <SettingsSelect
+        <SettingsSegmentedRow
           id="settings-density"
           label={t("density")}
           description={t("densityDesc")}
@@ -79,10 +79,11 @@ export function GeneralSettingsSection({
       </SettingsControlGroup>
 
       <SettingsControlGroup className="zc-settings-window-group" title={t("settingsWindowBehavior")} description={t("settingsWindowBehaviorDesc")}>
-        <SettingsSelect
+        <SettingsSegmentedRow
           id="settings-close-behavior"
           label={t("closeBehavior")}
           description={t("closeBehaviorDesc")}
+          controlWidth="wide"
           value={closeBehavior}
           options={[
             { value: "ask" as const, label: t("askEveryTime") },
@@ -123,7 +124,7 @@ export function GeneralSettingsSection({
       </SettingsControlGroup>
 
       <SettingsControlGroup className="zc-settings-language-group" title={t("settingsAppearanceLanguage")} description={t("settingsAppearanceLanguageDesc")}>
-        <SettingsSelect
+        <SettingsSegmentedRow
           id="settings-language"
           label={t("language")}
           description={t("languageDesc")}
@@ -134,10 +135,11 @@ export function GeneralSettingsSection({
           ]}
           onChange={onLanguage}
         />
-        <SettingsSelect
+        <SettingsSegmentedRow
           id="settings-folder-naming"
           label={t("folderNaming")}
           description={t("folderNamingDesc")}
+          controlWidth="wide"
           value={folderNamingLanguage}
           options={[
             { value: "en" as const, label: t("englishFolderNames") },

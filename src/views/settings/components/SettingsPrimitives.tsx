@@ -22,6 +22,8 @@ import "../settingsV340.css";
 export type SettingsSectionOption = {
   id: string;
   label: string;
+  /** 一级分组下包含的原分区 id；不填时就是自身的 id */
+  memberIds?: string[];
 };
 
 export type SettingsSearchResult = {
@@ -52,7 +54,12 @@ export function scrollSettingsSectionIntoView(
   const heading = section.querySelector<HTMLElement>("[data-settings-section-heading]");
   const sectionTarget = target === section;
   const visibleTarget = sectionTarget ? section : target;
-  if (options.focusContent !== false) (sectionTarget ? heading ?? target : target).focus({ preventScroll: true });
+  if (options.focusContent !== false) {
+    const focusableTarget = !sectionTarget && target.getAttribute("role") === "radiogroup"
+      ? (target.querySelector<HTMLElement>('[role="radio"][aria-checked="true"]') ?? target)
+      : (sectionTarget ? heading ?? target : target);
+    focusableTarget.focus({ preventScroll: true });
+  }
   const containerRect = container.getBoundingClientRect();
   const targetRect = visibleTarget.getBoundingClientRect();
   if (!sectionTarget && (targetRect.top < containerRect.top + 60 || targetRect.bottom > containerRect.bottom - 24)) {
@@ -89,8 +96,8 @@ function settingsSearchElementText(element: HTMLElement) {
 }
 
 function settingsSearchTargetId(element: HTMLElement) {
-  if (element.matches("button[id], input[id], select[id], textarea[id]") && element.id) return element.id;
-  const nestedControl = element.querySelector<HTMLElement>("button[id], input[id], select[id], textarea[id]");
+  if (element.matches('button[id], input[id], select[id], textarea[id], [role="radiogroup"][id]') && element.id) return element.id;
+  const nestedControl = element.querySelector<HTMLElement>('button[id], input[id], select[id], textarea[id], [role="radiogroup"][id]');
   return nestedControl?.id || element.id || undefined;
 }
 
@@ -158,6 +165,8 @@ export type SettingsSearchCopy = {
 
 type SettingsPageContextValue = {
   activeSectionId: string;
+  /** 当前一级分组下所有可见分区的 id（顺序即渲染顺序） */
+  activeSectionIds: readonly string[];
   counts: Record<string, number>;
   itemCount: (count: number) => string;
 };
@@ -380,7 +389,10 @@ export function SettingsLayout({
     if (!container) return undefined;
     const measure = () => {
       const next: Record<string, number> = {};
-      for (const section of sections) next[section.id] = settingsSectionCount(container, section.id);
+      for (const section of sections) {
+        const members = section.memberIds ?? [section.id];
+        next[section.id] = members.reduce((total, id) => total + settingsSectionCount(container, id), 0);
+      }
       setCounts((current) => sameCounts(current, next) ? current : next);
     };
     measure();
@@ -472,11 +484,17 @@ export function SettingsLayout({
     searchInputRef.current?.focus({ preventScroll: true });
   }
 
+  const activeSectionIds = useMemo(() => {
+    const active = sections.find((section) => section.id === activeSectionId);
+    return active?.memberIds ?? [activeSectionId];
+  }, [activeSectionId, sections]);
+
   const contextValue = useMemo<SettingsPageContextValue>(() => ({
     activeSectionId,
+    activeSectionIds,
     counts,
     itemCount: search?.itemCount ?? ((count: number) => String(count))
-  }), [activeSectionId, counts, search?.itemCount]);
+  }), [activeSectionId, activeSectionIds, counts, search?.itemCount]);
 
   return (
     <div data-settings-v340 data-settings-layout>
@@ -671,12 +689,15 @@ export function SettingsSection({
     ? <span data-settings-section-count className="settings-v340-count">{page?.itemCount(count)}</span>
     : null;
   const sectionClass = cn("settings-v340-section", className);
+  const activeIds = page?.activeSectionIds ?? null;
+  const current = page ? (activeIds ? activeIds.includes(id) : page.activeSectionId === id) : true;
   const sectionData = {
     tabIndex: -1,
     "data-settings-section-content": true,
     "data-settings-search-label": title,
     "data-settings-search-description": description,
-    "data-settings-section-current": page ? String(page.activeSectionId === id) : "true"
+    "data-settings-section-current": String(current),
+    "data-settings-group-first": String(current && !!activeIds && activeIds[0] === id)
   } as const;
 
   if (progressiveDisclosure) {
@@ -780,6 +801,7 @@ export function SettingsRow({
 }
 
 export function SettingsSegmentedControl<T extends string>({
+  id,
   value,
   options,
   ariaLabel,
@@ -787,6 +809,7 @@ export function SettingsSegmentedControl<T extends string>({
   disabled = false,
   layout = "wrap"
 }: {
+  id?: string;
   value: T;
   options: Array<{ value: T; label: string }>;
   ariaLabel: string;
@@ -814,7 +837,9 @@ export function SettingsSegmentedControl<T extends string>({
 
   return (
     <div
+      id={id}
       role="radiogroup"
+      tabIndex={-1}
       data-settings-segmented-control
       aria-label={ariaLabel}
       aria-disabled={disabled || undefined}
@@ -849,6 +874,49 @@ export function SettingsSegmentedControl<T extends string>({
         );
       })}
     </div>
+  );
+}
+
+export function SettingsSegmentedRow<T extends string>({
+  id,
+  label,
+  description,
+  hint,
+  value,
+  options,
+  onChange,
+  disabled = false,
+  controlWidth = "default",
+  stacked = false
+}: {
+  id: string;
+  label: string;
+  description?: string;
+  hint?: string;
+  value: T;
+  options: Array<{ value: T; label: string }>;
+  onChange: (value: T) => void;
+  disabled?: boolean;
+  controlWidth?: "default" | "wide";
+  stacked?: boolean;
+}) {
+  return (
+    <SettingsRow
+      label={label}
+      description={description}
+      hint={hint}
+      controlWidth={controlWidth}
+      className={stacked ? "is-stacked-control" : undefined}
+    >
+      <SettingsSegmentedControl
+        id={id}
+        value={value}
+        options={options}
+        ariaLabel={label}
+        disabled={disabled}
+        onChange={onChange}
+      />
+    </SettingsRow>
   );
 }
 

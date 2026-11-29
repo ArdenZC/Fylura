@@ -6,7 +6,8 @@ import { useVirtualizer } from "@tanstack/react-virtual";
 import type { BrowseSortSpec } from "../../../types/fileWorkspace";
 import type { Language } from "../../../i18n";
 import type { Translator } from "../../../types/ui";
-import { formatBytes, formatDate } from "../../../utils/format";
+import { formatBytes, formatDate, formatRelativeDate } from "../../../utils/format";
+import { entryTypeLabel } from "../presentation/entryTypeLabel";
 import { buttonSecondary, cn, virtualSpacer } from "../../../utils/tw";
 import type {
   BrowsePresentationEntry,
@@ -191,7 +192,7 @@ export function SharedFileList({
   const loadMoreInFlightRef = useRef(false);
   const typeAheadRef = useRef({ text: "", time: 0 });
   const density = useAppStore((state) => state.density);
-  const rowHeight = listRowHeight(density);
+  const rowHeight = listRowHeight(pane?.wideMultiPane ? "compact" : density);
   const shellRef = useRef<HTMLDivElement | null>(null);
   const [containerWidth, setContainerWidth] = useState(0);
   const rowVirtualizer = useVirtualizer({
@@ -422,6 +423,7 @@ export function SharedFileList({
         density === "compact" && "is-compact"
       )}
       data-list-row-height={rowHeight}
+      data-multi-select={loadedSelection.selected > 1 ? "true" : "false"}
       style={{ "--shared-file-list-columns": columnsStyle } as CSSProperties}
     >
       <div className="shared-file-list-header" role="group" aria-label={t("u3Sort")}>
@@ -592,11 +594,16 @@ const SharedFileRow = memo(function SharedFileRow({
   const missingLabel = entry.source === "library" && entry.availability === "missing"
     ? t("libraryFileNotFound")
     : undefined;
-  const details = [
-    missingLabel,
-    entry.typeHint,
-    entry.materialization === undefined || entry.source === "browse" && entry.materialization === "unknown" ? undefined : materializationLabel(entry.materialization, t)
-  ].filter(Boolean).join(" · ");
+  /* v5：行内第二行给「所在目录」，和原型的 Documents / Workspace 一致；
+     没有目录上下文（搜索、资料库）才退回类型与物化状态。 */
+  const locationHint = entry.source === "browse" ? pane?.routingHint : undefined;
+  const details = locationHint
+    ? [locationHint, missingLabel].filter(Boolean).join(" · ")
+    : [
+      missingLabel,
+      entry.typeHint,
+      entry.materialization === undefined || entry.source === "browse" && entry.materialization === "unknown" ? undefined : materializationLabel(entry.materialization, t)
+    ].filter(Boolean).join(" · ");
 
   return (
     <div
@@ -640,12 +647,12 @@ const SharedFileRow = memo(function SharedFileRow({
           {details ? <span className={cn(missingLabel && "shared-file-list-warning")} title={details}>{details}</span> : null}
         </span>
       </span>
-      {showType ? <span className="shared-file-list-kind">{isDirectory ? kindLabel : entry.typeHint ?? entry.extension ?? kindLabel}</span> : null}
+      {showType ? <span className="shared-file-list-kind">{isDirectory ? kindLabel : entryTypeLabel(entry, kindLabel)}</span> : null}
       {showModified ? <time className="shared-file-list-modified" dateTime={entry.modifiedAt === undefined ? undefined : String(entry.modifiedAt)}>
-        {entry.modifiedAt === undefined ? t("browseUnknownValue") : formatDate(String(entry.modifiedAt), language)}
+        {entry.modifiedAt === undefined ? "—" : formatRelativeDate(String(entry.modifiedAt), language)}
       </time> : null}
       {showSize ? <span className="shared-file-list-size">
-        {entry.size === undefined ? t("browseUnknownValue") : formatBytes(entry.size)}
+        {entry.size === undefined ? "—" : formatBytes(entry.size)}
       </span> : null}
       {entry.source === "browse" && isDirectory ? (
         <button

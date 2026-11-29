@@ -1,22 +1,27 @@
 import { networkAvailabilityFromBrowseError, useMountedLocations } from "./mountedLocations";
 import { MountedVolumeList } from "./MountedVolumeList";
+import { useBrowsePlaces } from "../browse/useBrowsePlaces";
 import { workspacePlatformForRuntime } from "../browse/browseSourceOwner";
 import { usePaneQuerySelector, usePane } from "../workbench/PaneContext";
 import {
   Bookmark,
   CircleAlert,
+  Clock3,
   Cloud,
   Folder,
   HardDrive,
+  Home,
   Layers3,
   MapPin,
   Network,
   Shapes,
+  Star,
   Tag,
   type LucideIcon
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Translator } from "../../../types/ui";
+import type { KnownLocation } from "../../../api/fileManagementApi";
 import type { LocationDescriptor, LocationKind } from "../../../types/fileWorkspace";
 import { detectBrowserPlatform } from "../../../utils/viewHelpers";
 import type { FileLibraryExperienceController, FileLibraryExperienceState } from "../fileLibraryExperience";
@@ -146,7 +151,54 @@ export function FileLibraryNavigation({
   useEffect(() => {
     setTreeNavigationError(null);
   }, [currentTargetKey, pane?.routingHint, treeLocation?.ref]);
-  const volumesLabel = platform === "darwin" ? t("filesMountedVolumesMac") : t("filesMountedVolumes");
+  /* 本机卷 → 此电脑；可移动 / 网络 / 云 → 外部设备（原型的分法） */
+  const localVolumes = useMemo(
+    () => mounted.locations.filter((location) => location.volume?.kind !== "removable"
+      && location.volume?.kind !== "network"
+      && location.volume?.kind !== "cloud_provider"),
+    [mounted.locations]
+  );
+  const externalVolumes = useMemo(
+    () => mounted.locations.filter((location) => location.volume?.kind === "removable"
+      || location.volume?.kind === "network"
+      || location.volume?.kind === "cloud_provider"),
+    [mounted.locations]
+  );
+
+  /* 收藏 / 最近位置：与原型的两个分组对应，没有数据时不渲染 */
+  const openPlace = useCallback(async (path: string, displayName: string) => {
+    const runtimePlatform = workspacePlatformForRuntime(platform);
+    if (!runtimePlatform) return false;
+    const response = await controller.openBrowse({ platform: runtimePlatform, routingHint: path, displayHint: displayName });
+    if (!response) return false;
+    pane?.updateLocation(path, workbenchTargetKey(controller.getState().workspace.session.currentTarget));
+    if (layout === "drawer") onClose();
+    return true;
+  }, [controller, layout, onClose, pane, platform]);
+
+  const places = useBrowsePlaces({ enabled: state.mode === "browse", openPath: openPlace, t });
+  const favoritePlaces = places.entries.filter((entry) => entry.kind === "favorite");
+  const recentPlaces = places.entries.filter((entry) => entry.kind === "recent");
+
+  const openVolume = useCallback((location: KnownLocation) => {
+    const runtimePlatform = workspacePlatformForRuntime(platform);
+    if (!runtimePlatform) return;
+    setTreeNavigationError(null);
+    void controller.openBrowse({ platform: runtimePlatform, routingHint: location.path, displayHint: location.displayName }).then((response) => {
+      if (!response) throw Error("browse_directory_unavailable");
+      if (location.volume?.kind === "network") {
+        mounted.recordNetworkBrowse(location.id, location.path, "connected_unverified", response.sessionId);
+      }
+      pane?.updateLocation(location.path, workbenchTargetKey(controller.getState().workspace.session.currentTarget));
+      if (layout === "drawer") onClose();
+    }).catch((error) => {
+      if (location.volume?.kind === "network") {
+        const availability = networkAvailabilityFromBrowseError(error);
+        if (availability !== null) mounted.recordNetworkBrowse(location.id, location.path, availability);
+      }
+      setTreeNavigationError(error);
+    });
+  }, [controller, layout, mounted, onClose, pane, platform]);
   const locationsLabel = platform === "darwin"
     ? t("fileLibraryNavigationLocationsMac")
     : state.mode === "library" ? t("fileLibraryNavigationLibraryLocations") : t("fileLibraryNavigationLocations");
@@ -164,6 +216,21 @@ export function FileLibraryNavigation({
         </div>
       </header> : null}
 
+      {/* 起始页：清空当前目标（没有 target 就是起始页） */}
+      {state.mode === "browse" ? <section className="file-library-navigation-section" aria-label={t("navStart")}>
+        <div className="file-library-navigation-list">
+          <button
+            type="button"
+            className={cn("file-library-navigation-item", state.workspace.session.currentTarget === null && "is-active")}
+            aria-current={state.workspace.session.currentTarget === null ? "page" : undefined}
+            data-file-library-start="true"
+            onClick={() => controller.clearBrowseTarget()}
+          >
+            <Home size={16} aria-hidden="true" /><span>{t("navStart")}</span>
+          </button>
+        </div>
+      </section> : null}
+
       {state.mode === "library" ? <section className="file-library-navigation-section" aria-labelledby="file-library-navigation-library-heading">
         <h3 id="file-library-navigation-library-heading" className="file-library-navigation-section-title">{t("fileLibraryNavigationLibrary")}</h3>
         <div className="file-library-navigation-list">
@@ -176,32 +243,54 @@ export function FileLibraryNavigation({
         </div>
       </section> : null}
 
-      {state.mode === "browse" ? <section className="file-library-navigation-section" aria-label={volumesLabel}>
+      {state.mode === "browse" && favoritePlaces.length > 0 ? <section className="file-library-navigation-section" aria-label={t("navFavorites")}>
         <div className="file-library-navigation-section-heading">
-          <h3 className="file-library-navigation-section-title">{volumesLabel}</h3>
+          <h3 className="file-library-navigation-section-title">{t("navFavorites")}</h3>
+        </div>
+        <div className="file-library-navigation-list">
+          {favoritePlaces.map((entry) => (
+            <button key={entry.key} type="button" className="file-library-navigation-item" disabled={!entry.openable}
+              title={entry.path} onClick={() => void places.openPlace(entry)}>
+              <Star size={16} aria-hidden="true" /><span>{entry.label}</span>
+            </button>
+          ))}
+        </div>
+      </section> : null}
+
+      {state.mode === "browse" && recentPlaces.length > 0 ? <section className="file-library-navigation-section" aria-label={t("navRecent")}>
+        <div className="file-library-navigation-section-heading">
+          <h3 className="file-library-navigation-section-title">{t("navRecent")}</h3>
+        </div>
+        <div className="file-library-navigation-list">
+          {recentPlaces.map((entry) => (
+            <button key={entry.key} type="button" className="file-library-navigation-item" disabled={!entry.openable}
+              title={entry.path} onClick={() => void places.openPlace(entry)}>
+              <Clock3 size={16} aria-hidden="true" /><span>{entry.label}</span>
+            </button>
+          ))}
+        </div>
+      </section> : null}
+
+      {/* v3.44：本机卷与外部/网络位置分成「此电脑」「外部设备」两组，
+          没有数据的组不渲染（原型也不会留一个空标题）。 */}
+      {state.mode === "browse" && localVolumes.length > 0 ? <section className="file-library-navigation-section" aria-label={t("navThisComputer")}>
+        <div className="file-library-navigation-section-heading">
+          <h3 className="file-library-navigation-section-title">{t("navThisComputer")}</h3>
           <button type="button" aria-label={t("filesRefreshVolumes")} disabled={mounted.loading} onClick={() => void mounted.refresh(true)}>↻</button>
         </div>
         {mounted.failed ? <p role="status" className="file-library-navigation-muted">{t("filesVolumesUnavailable")}</p> : null}
         <div className="file-library-navigation-list">
-          <MountedVolumeList mounted={mounted} t={t} onOpen={(location) => {
-              const runtimePlatform = workspacePlatformForRuntime(platform);
-              if (!runtimePlatform) return;
-              setTreeNavigationError(null);
-              void controller.openBrowse({ platform: runtimePlatform, routingHint: location.path, displayHint: location.displayName }).then((response) => {
-                if (!response) throw Error("browse_directory_unavailable");
-                if (location.volume?.kind === "network") {
-                  mounted.recordNetworkBrowse(location.id, location.path, "connected_unverified", response.sessionId);
-                }
-                pane?.updateLocation(location.path, workbenchTargetKey(controller.getState().workspace.session.currentTarget));
-                if (layout === "drawer") onClose();
-              }).catch((error) => {
-                if (location.volume?.kind === "network") {
-                  const availability = networkAvailabilityFromBrowseError(error);
-                  if (availability !== null) mounted.recordNetworkBrowse(location.id, location.path, availability);
-                }
-                setTreeNavigationError(error);
-              });
-            }} />
+          <MountedVolumeList mounted={{ ...mounted, locations: localVolumes }} t={t} onOpen={openVolume} />
+        </div>
+      </section> : null}
+
+      {state.mode === "browse" && externalVolumes.length > 0 ? <section className="file-library-navigation-section" aria-label={t("navExternalDevices")}>
+        <div className="file-library-navigation-section-heading">
+          <h3 className="file-library-navigation-section-title">{t("navExternalDevices")}</h3>
+          {localVolumes.length === 0 ? <button type="button" aria-label={t("filesRefreshVolumes")} disabled={mounted.loading} onClick={() => void mounted.refresh(true)}>↻</button> : null}
+        </div>
+        <div className="file-library-navigation-list">
+          <MountedVolumeList mounted={{ ...mounted, locations: externalVolumes }} t={t} onOpen={openVolume} />
         </div>
       </section> : null}
 

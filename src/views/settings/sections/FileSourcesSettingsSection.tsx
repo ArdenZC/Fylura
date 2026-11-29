@@ -6,7 +6,7 @@ import { buttonIconDanger, buttonSecondary, cn } from "../../../utils/tw";
 import { compactPath, normalizePathLike } from "../../../utils/viewHelpers";
 import { deriveWatcherPresentation } from "../../../utils/watcherPresentation";
 import { compactInteractiveRow, quietText } from "../../shared/ui";
-import { SettingsControlGroup, SettingsEmptyState, SettingsRow, SettingsSection, SettingsSelect, SettingsSwitchControl, settingsField } from "../components/SettingsPrimitives";
+import { SettingsControlGroup, SettingsEmptyState, SettingsRow, SettingsSection, SettingsSegmentedRow, SettingsSwitchControl, settingsField } from "../components/SettingsPrimitives";
 import type { FolderDeleteConfirmState } from "./settingsSectionTypes";
 
 export interface FileSourcesSettingsSectionProps {
@@ -95,11 +95,12 @@ export function FileSourcesSettingsSection({
         </div>
       </SettingsControlGroup>
 
-      <SettingsControlGroup title={t("settingsOrganizeRoot")} description={t("settingsOrganizeRootDesc")}>
-        <SettingsSelect
+      <SettingsControlGroup title={t("settingsOrganizeRoot")}>
+        <SettingsSegmentedRow
           id="settings-organize-root-mode"
-          label={t("settingsOrganizeRoot")}
+          label={t("organizeRootCurrentFolder").includes("folder") ? "Destination directory policy" : "目标目录归档方式"}
           description={`${organizeRootMode === "current_folder" ? t("organizeRootCurrentDesc") : organizeRootMode === "zen_canvas_folder" ? t("organizeRootZenCanvasDesc") : t("organizeRootCustomDesc")} ${t("organizePreviewStillRequired")}`}
+          stacked
           value={organizeRootMode}
           options={[
             { value: "current_folder" as const, label: t("organizeRootCurrentFolder") },

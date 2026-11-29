@@ -16,6 +16,8 @@ export interface BrowsePlaceEntry {
   readonly network: boolean;
   readonly availability?: VolumeAvailability;
   readonly locationId?: string;
+  /** 已知位置里的磁盘卷（起始页的卡片只放文件夹，卷归「位置」） */
+  readonly volume?: boolean;
 }
 
 export interface BrowsePlaceOpenResult {
@@ -148,7 +150,8 @@ export function projectKnownLocations(locations: readonly KnownLocation[], t: Tr
       openable: location.available || network,
       network,
       availability: network ? location.volume?.availability ?? "unknown" : undefined,
-      locationId: network ? location.id : undefined
+      locationId: network ? location.id : undefined,
+      volume: location.kind === "volume"
     };
   });
 }

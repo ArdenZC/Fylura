@@ -1,7 +1,7 @@
 import type { RestoreRetentionDays } from "../../../types/domain";
 import type { Translator } from "../../../types/ui";
 import { quietText } from "../../shared/ui";
-import { SettingsSection, SettingsSelect } from "../components/SettingsPrimitives";
+import { SettingsSection, SettingsSegmentedRow } from "../components/SettingsPrimitives";
 
 export interface PrivacyContentSettingsSectionProps {
   t: Translator;
@@ -13,7 +13,7 @@ export function PrivacyContentSettingsSection({ t, restoreRetentionDays, onResto
   return (
     <SettingsSection id="settings-privacy" title={t("settingsPrivacy")} description={t("settingsPrivacyDesc")}>
       <p className={quietText}>{t("privacyLine")}</p>
-      <SettingsSelect
+      <SettingsSegmentedRow
         id="settings-log-retention"
         label={t("logRetention")}
         description={t("logRetentionDesc")}

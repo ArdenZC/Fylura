@@ -1944,8 +1944,11 @@ function startMockAnalysisRun(request?: StartAnalysisRunRequest): AnalysisRun {
 }
 
 function mockCleanupPresentationScenario(): "none" | "analysis-failure" | "current-assessment" | "request-unavailable" | "preview" | "visibility" | "visibility-many" | "workflow" | "rich" {
-  const value = new URLSearchParams(globalThis.location?.search ?? "").get("pm01-cleanup");
-  return value === "analysis-failure" || value === "current-assessment" || value === "request-unavailable" || value === "preview" || value === "visibility" || value === "visibility-many" || value === "workflow" || value === "rich" ? value : "none";
+  const search = new URLSearchParams(globalThis.location?.search ?? "");
+  const value = search.get("pm01-cleanup");
+  if (value === "analysis-failure" || value === "current-assessment" || value === "request-unavailable" || value === "preview" || value === "visibility" || value === "visibility-many" || value === "workflow" || value === "rich") return value;
+  /* 浏览器演示默认给出完整的清理候选，否则清理页永远停在「没有候选」 */
+  return search.has("browser-mock") ? "rich" : "none";
 }
 
 function makeMockCleanupFinding(
@@ -3741,7 +3744,47 @@ function mockStorageAnalysis(): StorageAnalysis {
       risk_note: "Manual deletion can leave services and shared components behind.",
       trash_allowed: false,
       selected_by_default: false
-    }
+    },
+    /* 演示：下载目录里的候选项，保证「Downloads」快捷范围能扫出结果 */
+    {
+      id: "storage-downloads-installers",
+      path: "C:/Users/Zen/Downloads/Fylura-1.8.0-setup.exe",
+      name: "Fylura-1.8.0-setup.exe",
+      size: 268_000_000,
+      tier: "Review",
+      category: "Old installers",
+      reason: "安装包在升级完成后通常不再需要。",
+      suggested_action: "MoveToTrash",
+      risk_note: "确认没有回滚计划后再移入安全回收站。",
+      trash_allowed: true,
+      selected_by_default: false
+    },
+    {
+      id: "storage-downloads-archive",
+      path: "C:/Users/Zen/Downloads/2025-archive.zip",
+      name: "2025-archive.zip",
+      size: 1_240_000_000,
+      tier: "Review",
+      category: "Archives",
+      reason: "压缩包已解压到文档目录，原始包可以回收。",
+      suggested_action: "MoveToTrash",
+      risk_note: "移入安全回收站后 90 天内仍可恢复。",
+      trash_allowed: true,
+      selected_by_default: false
+    },
+    {
+      id: "storage-downloads-cache",
+      path: "C:/Users/Zen/Downloads/render-cache",
+      name: "render-cache",
+      size: 86_000_000,
+      tier: "Safe",
+      category: "Regenerable cache",
+      reason: "渲染缓存可按需重新生成。",
+      suggested_action: "MoveToTrash",
+      risk_note: "下次渲染会重新占用相同空间。",
+      trash_allowed: true,
+      selected_by_default: true
+    },
   ] satisfies StorageAnalysis["candidates"];
 
   return {

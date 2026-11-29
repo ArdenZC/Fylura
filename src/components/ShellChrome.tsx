@@ -94,7 +94,7 @@ export function WorkspaceTopActions() {
         title={themeLabel}
         aria-pressed={theme === "dark"}
       >
-        <Eye size={16} aria-hidden="true" />
+        {theme === "dark" ? <Moon size={15} aria-hidden="true" /> : theme === "light" ? <Sun size={15} aria-hidden="true" /> : <Monitor size={15} aria-hidden="true" />}
       </button>
     </div>
   );

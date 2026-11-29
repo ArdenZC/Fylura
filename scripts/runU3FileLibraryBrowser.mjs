@@ -106,8 +106,9 @@ try {
   await actions.first().getByRole("button", { name: "Select filtered side", exact: true }).click();
   await actions.first().getByRole("button", { name: "Add to basket", exact: true }).click();
   const toolbar = page.locator("[data-wb-tab-actions]");
-  await toolbar.locator(".fm-count").first().waitFor();
-  assert.equal(await toolbar.locator(".fm-count").first().innerText(), "2");
+  const basketCount = toolbar.locator(".fm-basket-trigger .fm-count");
+  await basketCount.filter({ hasText: /^2$/ }).waitFor();
+  assert.equal(await basketCount.innerText(), "2");
   assert.match(await actions.nth(1).innerText(), /Right pane · 0/);
   await screenshot("03-filtered-selection.png");
   await actions.first().getByRole("button", { name: "Copy to other pane", exact: true }).click();

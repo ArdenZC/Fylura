@@ -12,7 +12,7 @@ import type { AIProductFeatureReadiness, OrganizationPlanGroupSummary, Organizat
 import type { Translator } from "../../types/ui";
 import { useFileMutationUnavailableCode } from "../../utils/fileMutationCapability";
 import { formatBytes } from "../../utils/format";
-import { readableError } from "../../utils/viewHelpers";
+import { pathDirLike, readableError } from "../../utils/viewHelpers";
 import { validateOrganizeFileNameForOriginal } from "./organizeModel";
 import { buttonGhost, cn, focusVisibleState, inputSurface, selectedFocusSurface, selectedFocusVisibleState, selectedSurface } from "../../utils/tw";
 import {
@@ -30,7 +30,7 @@ import {
 } from "../shared/ui";
 import { AIReadinessNotice, organizationPlanReadiness } from "../shared/AIReadinessNotice";
 
-const GROUP_ROW_HEIGHT = 220;
+const GROUP_ROW_HEIGHT = 150;
 const GROUP_PAGE_SIZE = 100;
 
 export function organizationExecutionBatchSummary(executableCount: number, executionBatchLimit: number) {
@@ -265,6 +265,7 @@ export function OrganizeSuggestionsView() {
     count: visibleGroups.length,
     getScrollElement: () => groupListRef.current,
     estimateSize: () => GROUP_ROW_HEIGHT,
+    getItemKey: (index) => visibleGroups[index]?.groupId ?? index,
     overscan: 6
   });
   const virtualRows = virtualizer.getVirtualItems();
@@ -819,9 +820,11 @@ export function OrganizeSuggestionsView() {
                             id={`organization-group-${group.groupId}`}
                             role="option"
                             aria-selected={active}
+                            ref={virtualizer.measureElement}
+                            data-index={virtualRow.index}
                             data-organize-group-row={group.groupId}
-                            className={cn("absolute left-0 top-0 grid w-full gap-2 border-b border-[var(--zc-divider)] px-4 py-3 text-left transition-[background,border-color]", active && selectedFocusSurface)}
-                            style={{ minHeight: virtualRow.size, transform: `translateY(${virtualRow.start}px)` }}
+                            className={cn("absolute left-0 top-0 grid w-full gap-1 border-b border-[var(--zc-divider)] px-3 py-2 text-left transition-[background,border-color]", active && selectedFocusSurface)}
+                            style={{ transform: `translateY(${virtualRow.start}px)` }}
                             onClick={() => openGroup(group)}
                           >
                             <div className="flex min-w-0 items-start justify-between gap-3">
@@ -841,13 +844,13 @@ export function OrganizeSuggestionsView() {
                               {group.staleCount || group.conflictCount ? <span className="text-[var(--zc-warning-text)]">{t("organizeGroupIssues").replace("{stale}", group.staleCount.toLocaleString()).replace("{conflicts}", group.conflictCount.toLocaleString())}</span> : null}
                             </div>
                             {group.sampleItems.length ? <ul className="organize-group-samples" aria-label={t("organizeGroupFiles").replace("{count}", String(group.itemCount))}>
-                              {group.sampleItems.slice(0, 2).map((sample) => (
+                              {group.sampleItems.slice(0, 3).map((sample) => (
                                 <li key={sample.itemId} title={`${sample.sourcePath} → ${group.targetDirectory ?? t("organizeGroupNoDestination")}`}>
                                   <FileText size={12} aria-hidden="true" />
-                                  <span className="organize-group-sample-name">{sample.sourceName}</span>
-                                  <span className="organize-group-sample-source">{sample.sourcePath.slice(0, sample.sourcePath.lastIndexOf("/"))}</span>
-                                  <span className="organize-group-sample-arrow" aria-hidden="true">→</span>
-                                  <span className="organize-group-sample-target">{group.targetDirectory ?? sample.proposedName}</span>
+                                  <span className="organize-group-sample-name">
+                                    {sample.sourceName}{sample.proposedName && sample.proposedName !== sample.sourceName ? ` → ${sample.proposedName}` : ""}
+                                  </span>
+                                  <span className="organize-group-sample-source">{pathDirLike(sample.sourcePath)}</span>
                                 </li>
                               ))}
                             </ul> : null}

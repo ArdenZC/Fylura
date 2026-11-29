@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { makeTranslator } from "../src/i18n";
 import type { AIProductFeatureReadiness, AnalysisFinding, AnalysisRun } from "../src/types/domain";
 import { reconcileAuthoritativeFindingUpdates, StorageCleanupView } from "../src/views/cleanup/StorageCleanupView";
+import { FINDING_ROW_HEIGHT } from "../src/views/cleanup/cleanupModel";
 import { WorkflowSteps } from "../src/views/shared/ui";
 
 const dialogMocks = vi.hoisted(() => ({ open: vi.fn() }));
@@ -2183,7 +2184,7 @@ describe("Cleanup independent review behavior", () => {
       get() {
         const findingId = this.getAttribute("data-analysis-finding-id");
         if (findingId === "finding-0" && this.querySelector("[data-finding-evidence]")) return 420;
-        if (findingId) return 238;
+        if (findingId) return FINDING_ROW_HEIGHT;
         return 600;
       }
     });
@@ -2204,11 +2205,10 @@ describe("Cleanup independent review behavior", () => {
       const virtualList = container.querySelector<HTMLElement>("[data-cleanup-findings] .relative");
       const initialTotalSize = Number.parseFloat(virtualList?.style.height ?? "0");
       const secondRow = container.querySelector<HTMLElement>('[data-analysis-finding-id="finding-1"]');
-      expect(secondRow?.style.transform).toBe("translateY(238px)");
+      expect(secondRow?.style.transform).toBe(`translateY(${FINDING_ROW_HEIGHT}px)`);
 
-      const evidenceButton = [...(container.querySelector('[data-analysis-finding-id="finding-0"]')?.querySelectorAll<HTMLButtonElement>("button") ?? [])].find((button) => button.textContent?.includes("查看证据"));
-      expect(evidenceButton).toBeDefined();
-      await act(async () => evidenceButton?.click());
+      const evidenceButton = findingButton("finding-0", t("storageCleanupFindingEvidence"));
+      await act(async () => evidenceButton.click());
       await flush(8);
 
       expect(container.querySelector('[data-analysis-finding-id="finding-0"] [data-finding-evidence]')).not.toBeNull();

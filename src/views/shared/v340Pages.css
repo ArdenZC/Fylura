@@ -517,16 +517,13 @@
   background: var(--zc-surface-hover);
 }
 
-/* Group summary rows carry the prototype's source → target line: two real
- * sample files, their source folder and the proposed name. The full item list
- * stays in the group review panel. */
+/* The group heading owns the destination. Sample rows show the source and any
+ * proposed rename. The full item list stays in the group review panel. */
 .organize-group-samples {
   display: grid;
   gap: 3px;
   margin: 0;
-  padding: 4px 6px;
-  border-radius: var(--zc-radius-row);
-  background: var(--zc-surface-subtle);
+  padding: 2px 6px;
   list-style: none;
 }
 
@@ -562,20 +559,7 @@
   font-size: 11px;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.organize-group-sample-arrow {
-  flex: none;
-  color: var(--zc-text-tertiary);
-}
-
-.organize-group-sample-target {
-  min-width: 0;
-  max-width: 38%;
-  flex: none;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  text-align: end;
 }
 
 /* --------------------------------------------------- plan boundary strip */

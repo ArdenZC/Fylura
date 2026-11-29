@@ -242,7 +242,7 @@ export function AppShell() {
                       view={view}
                       activeLabel={activeLabel}
                       headingDescription={headingDescription}
-                      actions={view === "restore" ? (
+                      actions={view === "restore" || view === "cleanup" ? (
                         <button type="button" className={cn("zc-quiet-pill", focusVisibleState)} onClick={() => setView("safe_trash")}>
                           {t("openSafeTrash")}
                         </button>

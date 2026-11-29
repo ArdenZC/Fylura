@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { RotateCcw, ShieldCheck, SlidersHorizontal, Trash2 } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { ChevronRight, RotateCcw, ShieldCheck, SlidersHorizontal, Trash2 } from "lucide-react";
 import { tauriApi } from "../../api/tauriApi";
 import { useI18nContext } from "../../contexts/AppContexts";
 import { useMediaQuery } from "../../hooks/useMediaQuery";
@@ -11,7 +11,7 @@ import { useFileMutationUnavailableCode } from "../../utils/fileMutationCapabili
 import { buttonGhost, cn, contentPanel, emptyState, focusVisibleState, buttonPrimary, selectedFocusVisibleState, selectedSurface } from "../../utils/tw";
 import { OperationProgressPanel } from "../timeline/TimelineView";
 import { ConfirmDialog, MetricStrip, mutedText, pageSurface } from "../shared/ui";
-import { HistoryBatchList } from "../history/HistoryBatchList";
+import { HistoryBatchList, operationDisplayName } from "../history/HistoryBatchList";
 import { CleanupInspector, HistoryInspector } from "../history/HistoryInspector";
 import { HistorySearchField } from "../history/HistorySearchField";
 import {
@@ -142,7 +142,7 @@ export function RestoreView({ safeTrashOnly = false }: { safeTrashOnly?: boolean
     () => filterCleanupBatches(groupCleanupBatches(cleanupBatches), query, cleanupPreviewItems, cleanupAuthoritiesById),
     [cleanupAuthoritiesById, cleanupBatches, cleanupPreviewItems, query]
   );
-  const activeBatch = operationBatches.find((batch) => batch.id === activeBatchId) ?? (safeTrashOnly ? operationBatches[0] : undefined);
+  const activeBatch = operationBatches.find((batch) => batch.id === activeBatchId);
   const activeCleanupBatch = cleanup.find((batch) => batch.id === activeCleanupBatchId) ?? (safeTrashOnly ? cleanup[0] : undefined);
   const operationSelection = useMemo(
     () => resolveOperationRestoreSelection(logs, selectedOperationIds),
@@ -480,7 +480,15 @@ export function RestoreView({ safeTrashOnly = false }: { safeTrashOnly?: boolean
             </div>
             {!showCleanup && operationLoadState === "loading" && <div className={cn(emptyState, "gap-2")} role="status" aria-live="polite"><span>{t("historyLoading")}</span></div>}
             {!showCleanup && operationLoadState === "failed" && <div className={cn(emptyState, "grid gap-3")} role="alert"><span>{t("historyLoadFailed")}</span><button type="button" className={buttonGhost} onClick={() => void loadOperationHistory()}>{t("historyRetryLoad")}</button></div>}
-            {!showCleanup && operationLoadState === "ready" && operationBatches.length > 0 && <HistoryBatchList listRef={historyListRef} batches={operationBatches} activeBatchId={activeBatch?.id ?? ""} selectedIds={selectedOperationIds} onActiveBatch={(id) => { setActiveBatchId(id); if (isNarrow) setNarrowPane("details"); }} onToggleBatch={toggleBatch} t={t} />}
+            {!showCleanup && operationLoadState === "ready" && operationBatches.length > 0 && (
+              safeTrashOnly
+                ? <SafeTrashOperationList listRef={historyListRef} batches={operationBatches} activeBatchId={activeBatch?.id}
+                  selectedIds={selectedOperationIds} onToggle={toggleOperation}
+                  onDetails={(id) => { setActiveBatchId((current) => !isNarrow && current === id ? "" : id); if (isNarrow) setNarrowPane("details"); }} t={t} />
+                : <HistoryBatchList listRef={historyListRef} batches={operationBatches} activeBatchId={activeBatch?.id ?? ""}
+                  selectedIds={selectedOperationIds} onActiveBatch={(id) => { setActiveBatchId(id); if (isNarrow) setNarrowPane("details"); }}
+                  onToggleBatch={toggleBatch} t={t} />
+            )}
             {!showCleanup && operationLoadState === "ready" && operationBatches.length === 0 && <div className={emptyState}>{query ? t("historyNoMatches") : t("historyNoRecords")}</div>}
             {showCleanup && cleanupLoadState === "loading" && <div className={cn(emptyState, "gap-2")} role="status" aria-live="polite"><span>{t("historyLoading")}</span></div>}
             {showCleanup && cleanupLoadState === "failed" && <div className={cn(emptyState, "grid gap-3")} role="alert"><span>{t("historyLoadFailed")}</span><button type="button" className={buttonGhost} onClick={() => void refreshCleanup()}>{t("historyRetryLoad")}</button></div>}
@@ -511,6 +519,49 @@ export function RestoreView({ safeTrashOnly = false }: { safeTrashOnly?: boolean
       </div>
 
       <ConfirmDialog disabled={Boolean(mutationUnavailable)} open={confirmOpen} tone={restoreIntent?.source === "cleanup_trash" ? "warning" : "default"} title={t("historyRestoreConfirmTitle")} description={confirmDescription + (confirmError ?? "")} emphasis={restoreIntent ? `${replace(t("historySelectedCount"), { count: restoreIntent.selectedCount })} · ${replace(t("historyExecutableCount"), { count: restoreIntent.executableCount })} · ${replace(t("historyExcludedCount"), { count: restoreIntent.excludedCount })}` : undefined} confirmLabel={replace(t("historyRestoreActionCount"), { count: intentCount })} cancelLabel={t("cancel")} isProcessing={busy} restoreFocus={() => confirmTriggerRef.current} onCancel={cancelConfirmation} onConfirm={() => void confirmRestore()} />
+    </div>
+  );
+}
+
+function SafeTrashOperationList({
+  listRef, batches, activeBatchId, selectedIds, onToggle, onDetails, t
+}: {
+  listRef: RefObject<HTMLDivElement | null>;
+  batches: OperationHistoryBatch[];
+  activeBatchId?: string;
+  selectedIds: ReadonlySet<string>;
+  onToggle: (log: OperationLog, checked: boolean) => void;
+  onDetails: (id: string) => void;
+  t: Translator;
+}) {
+  return (
+    <div ref={listRef} tabIndex={-1} className="min-w-0 rounded-[var(--zc-radius-panel)] border border-[var(--zc-divider)]">
+      <div aria-hidden="true" className="grid grid-cols-[2rem_minmax(0,1fr)_minmax(4rem,auto)_2rem] gap-2 border-b border-[var(--zc-divider)] px-2 py-1.5 text-xs text-[var(--zc-text-tertiary)]">
+        <span />
+        <span>{t("storageCleanupFindingsHeaderName")}</span>
+        <span className="text-right">{t("storageCleanupFindingsHeaderSize")}</span>
+      </div>
+      <ul aria-label={t("safeTrashNav")} className="divide-y divide-[var(--zc-divider)]">
+        {batches.flatMap((batch) => batch.logs.map((log) => {
+          const name = operationDisplayName(log);
+          const originalPath = log.path_before || log.source_path;
+          return (
+            <li key={log.id} className={cn("grid grid-cols-[2rem_minmax(0,1fr)_minmax(4rem,auto)_2rem] items-center gap-2 px-2 py-1.5", selectedIds.has(log.id) && selectedSurface)}>
+              <input type="checkbox" className="justify-self-center" aria-label={`${t("historySelectItem")}: ${name}`}
+                checked={selectedIds.has(log.id)} onChange={(event) => onToggle(log, event.currentTarget.checked)} />
+              <div className="min-w-0">
+                <strong className="block truncate text-[13px]" title={name}>{name}</strong>
+                <span className="block truncate text-xs text-[var(--zc-text-secondary)]" title={originalPath}>{originalPath}</span>
+              </div>
+              <span className="text-right text-xs tabular-nums">{log.source_size == null ? "—" : formatBytes(log.source_size)}</span>
+              <button type="button" className={cn("grid size-8 place-items-center rounded-[var(--zc-radius-control)] hover:bg-[var(--zc-surface-hover)]", focusVisibleState)}
+                aria-label={`${t("historyDetails")}: ${name}`} aria-expanded={activeBatchId === batch.id} onClick={() => onDetails(batch.id)}>
+                <ChevronRight size={15} aria-hidden="true" />
+              </button>
+            </li>
+          );
+        }))}
+      </ul>
     </div>
   );
 }

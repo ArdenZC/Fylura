@@ -93,6 +93,8 @@ function FileLibraryPane() {
       && current.search === surface.search
       && current.actions === surface.actions
       && current.enabled === surface.enabled
+      && current.count === surface.count
+      && current.filterBadges === surface.filterBadges
       ? current
       : surface);
   }, []);
@@ -130,10 +132,10 @@ function FileLibraryPane() {
   }, [pane?.wideMultiPane, history.presentation.contextOpen, controller]);
 
   useEffect(() => {
-    if (layout !== "large" || pane?.wideMultiPane) return;
+    if (state.mode !== "browse" || layout !== "large" || pane?.wideMultiPane) return;
     if (history.presentation.contextOpen !== undefined) return;
     controller.setContextOpen(true);
-  }, [layout, pane?.wideMultiPane, history.presentation.contextOpen, controller]);
+  }, [state.mode, layout, pane?.wideMultiPane, history.presentation.contextOpen, controller]);
   const viewMode = history.presentation.viewMode
     ?? (state.mode === "browse" && platform === "darwin" ? "columns" : "list");
   const targetLabel = state.mode === "library"
@@ -224,7 +226,7 @@ function FileLibraryPane() {
   const subpaneDisplayPath = pane?.routingHint || targetLabel;
 
   const locationRowNode = (
-    <div className={`file-library-location-row${pane?.wideMultiPane ? " is-shared-multi" : ""}`}>
+    <div className={`file-library-location-row${pane?.wideMultiPane ? " is-shared-multi" : ""}`} data-toolbar-pane={pane?.id}>
       <PathBar />
       <WorkspaceCommandBar
         fixtureControls={isManagedLibraryBrowserFixture() && <div className="file-library-mode-switch" role="tablist" aria-label="Managed Library compatibility fixture">

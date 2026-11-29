@@ -55,15 +55,18 @@ try {
     const panes = page.locator('[role="tabpanel"]:not([hidden]) [data-pane-id]');
     for (let i = 0; i < 4; i++) {
         const pane = panes.nth(i);
-        await pane.getByRole('button', { name: 'Edit path (Ctrl/Cmd+L)', exact: true }).click();
-        await pane.getByRole('textbox', { name: 'Folder path', exact: true }).fill(i === 0 ? 'C:/U3/Left' : i === 1 ? 'C:/U3/Right' : `C:/Pane${i + 1}`);
-        await pane.getByRole('textbox', { name: 'Folder path', exact: true }).press('Enter');
+        await pane.locator(".wb-subpane-head").click();
+        await page.getByRole('button', { name: 'Edit path (Ctrl/Cmd+L)', exact: true }).click();
+        await page.getByRole('textbox', { name: 'Folder path', exact: true }).fill(i === 0 ? 'C:/U3/Left' : i === 1 ? 'C:/U3/Right' : `C:/Pane${i + 1}`);
+        await page.getByRole('textbox', { name: 'Folder path', exact: true }).press('Enter');
         await pane.locator('[data-file-entry-kind]').first().waitFor();
     }
     assert.equal(await panes.count(), 4);
-    await panes.first().locator('[data-file-library-query-menu] > summary').click();
-    await panes.first().locator('[data-browse-sort]').selectOption('size');
-    await panes.first().locator('[data-file-library-query-menu] > summary').click();
+    await panes.first().locator(".wb-subpane-head").click();
+    const sharedToolbar = page.locator("[data-wb-multi-bar-slot]");
+    await sharedToolbar.locator('[data-file-library-query-menu] > summary').click();
+    await sharedToolbar.locator('[data-browse-sort]').selectOption('size');
+    await sharedToolbar.locator('[data-file-library-query-menu] > summary').click();
     await panes.nth(2).locator('[data-file-entry-name="notes.md"]').click();
     assert.equal(await panes.nth(2).locator('[aria-selected="true"]').count(), 1);
     await setDestinationPane(page, await panes.nth(3).getAttribute('data-pane-id'));
@@ -76,7 +79,7 @@ try {
     await page.keyboard.press('ArrowRight');
     await page.getByRole('button', { name: 'New tab', exact: true }).click();
     await setPaneCount(page, 3);
-    await page.getByRole('tab').first().click();
+    await page.locator('.wb-tabs').getByRole('tab').first().click();
     assert.equal(await readPaneCount(page), '4');
     await page.setViewportSize({ width: 800, height: 800 });
     await page.waitForTimeout(200);
@@ -91,9 +94,10 @@ try {
     await page.reload();
     await page.locator('[data-workbench-ready="true"]').waitFor();
     assert.equal(await readPaneCount(page), '4');
-    assert.equal(await page.getByRole('tab').count(), 2);
-    assert.equal(await panes.first().locator('[data-browse-sort]').inputValue(), 'size');
-    await panes.first().getByRole('button', { name: 'C:/U3/Left', exact: true }).waitFor();
+    assert.equal(await page.locator('.wb-tabs').getByRole('tab').count(), 2);
+    await panes.first().locator(".wb-subpane-head").click();
+    assert.equal(await sharedToolbar.locator('[data-browse-sort]').inputValue(), 'size');
+    await panes.first().locator('[title="C:/U3/Left"]').first().waitFor();
     await page.waitForTimeout(300);
     assert.equal(await page.locator('[data-pane-id]:visible').count(), 4);
     // A real legacy stored session keeps its hidden second pane through migration.
@@ -112,7 +116,7 @@ try {
     await page.locator('[data-workbench-ready="true"]').waitFor();
     assert.equal(await readPaneCount(page), '1');
     await setPaneCount(page, 2);
-    await panes.nth(1).getByRole('button', { name: 'C:/U3/Right', exact: true }).waitFor();
+    await panes.nth(1).locator('[title="C:/U3/Right"]').first().waitFor();
     console.log(JSON.stringify({ ok: true, output, checks: ['four independent navigation paths', 'pane-local sorting', 'explicit pane 3→4 copy', 'separator keyboard resize', 'per-tab count', 'compact selection retention', 'restart paths/sort/splits', 'legacy single with hidden second pane'], errors }));
     assert.deepEqual(errors, []);
 }

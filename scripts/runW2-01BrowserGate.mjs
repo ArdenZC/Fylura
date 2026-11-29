@@ -108,7 +108,7 @@ async function openOverview(page) {
   // Keep-mounted Files is intentionally hidden when another view is active.
   // Assert the actual user-visible boundary, not React unmount timing.
   await page.locator(".file-library-workspace").waitFor({ state: "hidden", timeout: 10_000 });
-  await page.getByRole("heading", { name: "Overview", exact: true }).waitFor({ state: "visible", timeout: 10_000 });
+  await page.getByRole("heading", { name: /^Good (morning|afternoon|evening)/i }).waitFor({ state: "visible", timeout: 10_000 });
 }
 
 async function collectMeasurement(page, viewport) {

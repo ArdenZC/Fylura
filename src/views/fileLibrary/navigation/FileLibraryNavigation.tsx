@@ -278,6 +278,9 @@ export function FileLibraryNavigation({
           <button type="button" aria-label={t("filesRefreshVolumes")} disabled={mounted.loading} onClick={() => void mounted.refresh(true)}>↻</button>
         </div>
         {mounted.failed ? <p role="status" className="file-library-navigation-muted">{t("filesVolumesUnavailable")}</p> : null}
+        {!mounted.loading && !mounted.failed && mounted.locations.length === 0 ? (
+          <p className="file-library-navigation-muted">{t("filesVolumesEmpty")}</p>
+        ) : null}
         {localVolumes.length > 0 || externalVolumes.length === 0 ? (
           <div className="file-library-navigation-list">
             <MountedVolumeList mounted={{ ...mounted, locations: localVolumes }} t={t} onOpen={openVolume} />

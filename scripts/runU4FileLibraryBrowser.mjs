@@ -117,8 +117,9 @@ try {
   const browseRows = pane.locator('[data-browse-entry-kind]');
   await browseRows.nth(1).click();
   await browseRows.nth(2).click({ modifiers: ["ControlOrMeta"] });
-  await pane.locator('[data-file-library-context-toggle]').click();
-  await pane.getByText("Temporary Browse item:", { exact: false }).waitFor();
+  const browseToggle = pane.locator("[data-file-library-context-toggle]");
+  if (await browseToggle.getAttribute("aria-expanded") !== "true") await browseToggle.click();
+  await pane.locator("[data-file-library-context-content]").waitFor();
   await page.screenshot({ path: path.join(output, "07-browse-selection-light.png") });
   assert.equal(await pane.locator('[data-u4-personal]').count(), 0);
   const before = await pane.locator('[aria-selected="true"]').count();
@@ -133,13 +134,17 @@ try {
   await page.keyboard.press("Escape");
   await setPaneCount(page, 2);
   const right = page.locator('[role="tabpanel"]:not([hidden]) [data-pane-id]').nth(1);
-  await right.getByRole("button", { name: "Edit path (Ctrl/Cmd+L)", exact: true }).click();
-  await right.getByRole("textbox", { name: "Folder path", exact: true }).fill("C:/U3/Right");
-  await right.getByRole("textbox", { name: "Folder path", exact: true }).press("Enter");
-  await right.locator('[data-browse-entry-kind]').nth(1).click();
+  await right.locator(".wb-subpane-head").click();
+  const sharedToolbar = page.locator("[data-wb-multi-bar-slot]");
+  await sharedToolbar.getByRole("button", { name: "Edit path (Ctrl/Cmd+L)", exact: true }).click();
+  await sharedToolbar.getByRole("textbox", { name: "Folder path", exact: true }).fill("C:/U3/Right");
+  await sharedToolbar.getByRole("textbox", { name: "Folder path", exact: true }).press("Enter");
+  const rightRow = right.locator("[data-browse-entry-kind]").nth(1);
+  await rightRow.click();
+  const rightName = await rightRow.getAttribute("data-file-entry-name");
   const leftSelection = await pane.locator('[aria-selected="true"]').count();
-  await right.locator('[data-file-library-context-toggle]').click();
-  await page.getByText("Temporary Browse item:", { exact: false }).waitFor();
+  await sharedToolbar.locator('[data-file-library-context-toggle]').click();
+  await right.getByRole("heading", { name: rightName, exact: true }).waitFor();
   const rightInspector = right.locator('[data-file-library-context-panel]');
   assert.equal(await rightInspector.getAttribute('data-file-library-context-layout'), 'pane-overlay');
   assert.equal(await rightInspector.evaluate((element) => getComputedStyle(element).position), 'absolute');
@@ -160,21 +165,21 @@ try {
   // Preview focus restoration runs after React teardown / the next frame.
   // Wait for the owning pane's target, then retain the strict focus assertion.
   await page.waitForFunction((paneId) => {
-    const target = document.querySelector(`[data-pane-id="${paneId}"] [data-file-library-context-toggle]`);
+    const target = document.querySelector(`[data-toolbar-pane="${paneId}"] [data-file-library-context-toggle]`);
     return target !== null && document.activeElement === target;
   }, await right.getAttribute("data-pane-id"));
   assert.equal(await pane.locator('[aria-selected="true"]').count(), leftSelection);
-  assert.equal(await right.locator('[data-file-library-context-toggle]').evaluate((element) => document.activeElement === element), true);
+  assert.equal(await sharedToolbar.locator('[data-file-library-context-toggle]').evaluate((element) => document.activeElement === element), true);
   checks.push("Dual-pane Inspector preview and Escape return to owning pane; peer selection retained");
   for (const width of [820, 980, 1440, 1600]) {
     await page.setViewportSize({ width, height: 900 });
     assert.equal(await page.evaluate(() => document.body.scrollWidth <= innerWidth), true, `page overflow at ${width}px`);
     if (width >= 1440) {
-      await right.locator('[data-file-library-context-toggle]').click();
+      await sharedToolbar.locator('[data-file-library-context-toggle]').click();
       await rightInspector.waitFor();
       assert.equal(await rightInspector.getAttribute('data-file-library-context-layout'), 'pane-overlay');
       await page.screenshot({ path: path.join(output, `16-dual-inspector-${width}.png`) });
-      await right.locator('[data-file-library-context-toggle]').click();
+      await sharedToolbar.locator('[data-file-library-context-toggle]').click();
     }
   }
   checks.push("820/980/1440/1600 layouts have no horizontal page overflow; wide dual-pane Inspector remains pane-scoped");
@@ -192,7 +197,7 @@ try {
   await chinese.screenshot({ path: path.join(output, "12-chinese-favorites-dark.png") });
   await chinese.close();
   checks.push("Chinese empty favorites and dark layout");
-  await right.locator('[data-file-library-context-toggle]').click();
+  await sharedToolbar.locator('[data-file-library-context-toggle]').click();
   await page.locator('[data-file-library-context-content]').getByRole('button', { name: 'Show in folder', exact: true }).click();
   await page.getByRole('alert').filter({ hasText: 'Cannot show this item in the system file manager.' }).waitFor();
   assert.equal(await right.locator('[data-u4-personal]').count(), 0);

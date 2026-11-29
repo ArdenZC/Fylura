@@ -301,6 +301,43 @@
   border-bottom: 1px solid var(--zc-divider);
   background: var(--zc-surface);
 }
+.file-library-workspace[data-mode="library"] .file-library-location-row {
+  height: auto !important;
+}
+
+@media (max-width: 1100px) {
+  .wb-tabs-row {
+    position: relative;
+  }
+  .wb-tabs-row > .wb-pane-menu {
+    position: static;
+  }
+  .wb-tabs-row .wb-pane-menu-panel {
+    right: 8px;
+    max-width: calc(100% - 16px);
+    max-height: min(480px, calc(100dvh - 150px));
+    overflow-y: auto;
+  }
+  .wb-tabs-row > .wb-tab-actions {
+    flex: 1 1 auto;
+    min-width: 0;
+    max-width: 100%;
+    padding-left: 0;
+  }
+  .wb-tab-actions .fm-workflow,
+  .wb-tab-actions .fm-toolbar {
+    max-width: 100%;
+    height: auto;
+    flex-wrap: wrap;
+  }
+}
+
+.zc-titlebar-language {
+  min-width: max-content;
+  padding-inline: 5px;
+  white-space: nowrap;
+}
+
 .file-library-location-row .file-library-command-target {
   display: none;
 }

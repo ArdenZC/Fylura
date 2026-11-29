@@ -91,7 +91,7 @@ export function WorkspaceTopActions() {
       >
         {theme === "dark" ? <Moon size={15} aria-hidden="true" /> : theme === "light" ? <Sun size={15} aria-hidden="true" /> : <Monitor size={15} aria-hidden="true" />}
       </button>
-      <button type="button" className="zc-titlebar-tool" aria-label={t("language")} onClick={() => setLanguage(language === "zh" ? "en" : "zh")}>
+      <button type="button" className="zc-titlebar-tool zc-titlebar-language" aria-label={t("language")} onClick={() => setLanguage(language === "zh" ? "en" : "zh")}>
         {language === "zh" ? "EN" : "中文"}
       </button>
     </div>

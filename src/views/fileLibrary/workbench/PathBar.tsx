@@ -61,7 +61,9 @@ export function PathBar() {
   const pathId = target?.kind === "browse" ? target.pathRef.id : undefined;
   useEffect(() => {
     let cancelled = false;
-    updateLocation?.("", targetKey);
+    // The shared bar remounts on focus changes. Keep the current pane path
+    // while the same location is being re-read, including during transfer preview.
+    if (pane?.pathTargetKey !== targetKey) updateLocation?.("", targetKey);
     setError("");
     if (sessionId && target?.kind === "browse")
       void fileManagementApi

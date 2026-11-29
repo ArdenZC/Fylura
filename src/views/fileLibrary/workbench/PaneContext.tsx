@@ -36,9 +36,15 @@ export function usePaneProjection() {
 export function usePaneQuerySelector() {
   const pane = usePane();
   return useCallback(
-    (selector: string) =>
-      pane?.rootRef.current?.querySelector<HTMLElement>(selector) ??
-      (!pane ? document.querySelector<HTMLElement>(selector) : null),
-    [pane?.rootRef],
+    (selector: string) => {
+      if (!pane) return document.querySelector<HTMLElement>(selector);
+      const root = pane.rootRef.current;
+      const local = root?.querySelector<HTMLElement>(selector);
+      if (local || !pane.focused) return local ?? null;
+      return root?.closest("[data-workbench]")
+        ?.querySelector(`[data-wb-multi-bar-slot] [data-toolbar-pane="${CSS.escape(pane.id)}"]`)
+        ?.querySelector<HTMLElement>(selector) ?? null;
+    },
+    [pane?.rootRef, pane?.focused, pane?.id],
   );
 }

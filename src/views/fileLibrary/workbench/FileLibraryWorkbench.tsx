@@ -23,6 +23,7 @@ import { playOverlayEnter, playOverlayExit, playPaneEnter, prefersReducedMotion 
 import { defaultFileLibraryProjection } from "../../../store/useFileLibraryV2Store";
 import { useFileLibraryStore } from "../../../store/useFileLibraryStore";
 import { useAppStore } from "../../../store/useAppStore";
+import { useOperationQueueStore } from "../../../store/useOperationQueueStore";
 import { useFileManagementStore } from "../management/fileManagementStore";
 import type { LibraryScope } from "../../../types/domain";
 import type { WorkspacePlatform } from "../../../types/fileWorkspace";
@@ -454,11 +455,10 @@ export function FileLibraryWorkbench({
   const afterMutation = useCallback(
     async (directories: string[]) => {
       // These strings only route projection refresh, never filesystem authorization.
-      const key = (path: string) =>
-        path
-          .replaceAll("\\", "/")
-          .replace(/^\/\/\?\//, "")
-          .replace(/\/+$/, "");
+      const key = (path: string) => {
+        const normalized = path.replaceAll("\\", "/").replace(/^\/\/\?\//, "").replace(/\/+$/, "");
+        return platform === "win32" ? normalized.toLowerCase() : normalized;
+      };
       const touched = new Set(directories.map(key));
       const affected = model
         .getSnapshot()
@@ -476,8 +476,21 @@ export function FileLibraryWorkbench({
         return next;
       });
     },
-    [model],
+    [model, platform],
   );
+  useEffect(() => useOperationQueueStore.subscribe((state, previous) => {
+    const restoredPaths = state.lastRestoreResult === previous.lastRestoreResult ? []
+      : state.lastRestoreResult.flatMap((log) => log.restore_status === "restored" ? [log.path_before, log.path_after] : []);
+    const cleanupPaths = state.cleanupRestoreResult === previous.cleanupRestoreResult ? []
+      : state.cleanupRestoreResult?.logs.flatMap((log) => log.status === "restored" ? [log.originalPath, log.trashPath] : []) ?? [];
+    const affected = new Set<string>();
+    for (const path of [...restoredPaths, ...cleanupPaths]) {
+      const normalized = path.replaceAll("\\", "/");
+      const separator = normalized.lastIndexOf("/");
+      if (separator >= 0) affected.add(normalized.slice(0, separator + 1));
+    }
+    if (affected.size > 0) void afterMutation([...affected]);
+  }), [afterMutation]);
   const focusedSurface = management.surfaces[active.activePaneId]?.read();
   const canTransfer = !!destinationPane?.path && !!focusedSurface && focusedSurface.count !== 0 && !transferLocked;
   const {

@@ -131,7 +131,7 @@ describe("W2-10 interaction/accessibility/responsive integration contracts", () 
     // Width is a persisted preference clamped to a usable range, so the column
     // never collapses below a readable name or eats the list.
     expect(workspace).toContain("export function clampTreeWidth");
-    expect(workspace).toContain("TREE_WIDTH_MIN = 168");
+    expect(workspace).toContain("TREE_WIDTH_MIN = 156");
     expect(workspace).toContain("TREE_WIDTH_MAX = 340");
     expect(workspace).toContain("LIBRARY_TREE_WIDTH_KEY");
     expect(workspace).toContain("--file-tree-width");

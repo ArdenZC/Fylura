@@ -693,7 +693,8 @@ const AppViewContent = memo(function AppViewContent() {
   else if (view === "organize") content = <OrganizeSuggestionsView />;
   else if (view === "preview") content = <TimelineView />;
   else if (view === "automation") content = <AutomationWorkspace />;
-  else if (view === "restore" || view === "safe_trash") content = <RestoreView safeTrashOnly={view === "safe_trash"} />;
+  else if (view === "restore") content = <RestoreView />;
+  else if (view === "safe_trash") content = <RestoreView safeTrashOnly />;
   else content = <SettingsView />;
   return <Suspense fallback={<div className={softPanel}>{t("loading")}</div>}>{content}</Suspense>;
 });

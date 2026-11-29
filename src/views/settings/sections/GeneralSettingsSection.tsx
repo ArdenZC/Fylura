@@ -1,4 +1,4 @@
-import type { AISettings, CloseBehavior, DeleteDestination, FolderNamingLanguage } from "../../../types/domain";
+import type { AISettings, CloseBehavior, FolderNamingLanguage } from "../../../types/domain";
 import type { Language } from "../../../i18n";
 import type { Density, ThemeMode } from "../../../types/ui";
 import type { Translator } from "../../../types/ui";
@@ -141,29 +141,6 @@ export function GeneralSettingsSection({
           <button type="button" className="zc-settings-ai-configure" onClick={onOpenAISettings}>{t("settingsConfigure")}</button>
         </SettingsRow>
       </SettingsControlGroup>
-
-    </SettingsSection>
-  );
-}
-
-export function StorageSettingsSection({ t, deleteDestination, onDeleteDestination }: {
-  t: Translator;
-  deleteDestination: DeleteDestination;
-  onDeleteDestination: (value: DeleteDestination) => void;
-}) {
-  return (
-    <SettingsSection id="settings-storage" title={t("settingsNavStorage")}>
-      <SettingsSelect
-        id="settings-delete-destination"
-        label={t("settingsDeleteDestination")}
-        description={t("settingsDeleteDestinationDesc")}
-        value={deleteDestination}
-        options={[
-          { value: "fylura_trash" as const, label: t("settingsFyluraTrash") },
-          { value: "system_trash" as const, label: t("settingsSystemTrash") }
-        ]}
-        onChange={onDeleteDestination}
-      />
     </SettingsSection>
   );
 }

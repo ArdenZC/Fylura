@@ -236,7 +236,7 @@ export function AppShell() {
                 onExpand={() => { setUserOverrodeRail(true); setSidebarHidden(false); setSidebarRail(false); }}
               />
               <div className="zc-app-workspace">
-                <main data-flush={view === "library" || view === "settings" ? "true" : undefined}>
+                <main data-workspace-view={view} data-flush={view === "library" || view === "settings" ? "true" : undefined}>
                   {view !== "library" && view !== "settings" && view !== "automation" && view !== "scanner" ? (
                     <ShellViewHeading
                       view={view}

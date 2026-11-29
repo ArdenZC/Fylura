@@ -10,6 +10,31 @@
    ========================================================================== */
 
 /* The v3.42 Windows and macOS prototypes share these frame materials. */
+.zc-app-workspace > main:is([data-workspace-view="scanner"], [data-workspace-view="cleanup"]) .v340-page {
+  max-width: none;
+}
+
+[data-history-surface] [data-history-search-field] {
+  min-height: 29px;
+  padding-block: 2px;
+  border-radius: var(--zc-radius-control);
+}
+
+[data-history-surface="timeline"] .v340-timeline {
+  border: 1px solid var(--zc-divider);
+  border-radius: var(--zc-radius-panel);
+}
+
+@media (min-width: 1024px) {
+  .zc-app-workspace > main[data-workspace-view="scanner"] {
+    padding-top: 30px;
+  }
+
+  .zc-app-workspace > main:is([data-workspace-view="organize"], [data-workspace-view="cleanup"], [data-workspace-view="restore"], [data-workspace-view="safe_trash"], [data-workspace-view="automation"]) {
+    padding-top: 26px;
+  }
+}
+
 :root {
   --zc-shell-padding: 10px;
   --zc-ambient-texture-opacity: 0.55;
@@ -1013,14 +1038,14 @@
   transform: scale(0.982);
 }
 
-:root :is(input:not([type="checkbox"]):not([type="radio"]), select, textarea):focus,
-:root :is(input:not([type="checkbox"]):not([type="radio"]), select, textarea):focus-visible {
+:root :is(input:not([type="checkbox"]):not([type="radio"]):not(.command-input), select, textarea):focus,
+:root :is(input:not([type="checkbox"]):not([type="radio"]):not(.command-input), select, textarea):focus-visible {
   outline: none !important;
   border-color: var(--zc-primary) !important;
   box-shadow: 0 0 0 3px rgba(16, 113, 220, 0.16) !important;
 }
-:root.dark :is(input:not([type="checkbox"]):not([type="radio"]), select, textarea):focus,
-:root.dark :is(input:not([type="checkbox"]):not([type="radio"]), select, textarea):focus-visible {
+:root.dark :is(input:not([type="checkbox"]):not([type="radio"]):not(.command-input), select, textarea):focus,
+:root.dark :is(input:not([type="checkbox"]):not([type="radio"]):not(.command-input), select, textarea):focus-visible {
   box-shadow: 0 0 0 3px rgba(74, 158, 255, 0.22) !important;
 }
 

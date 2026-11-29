@@ -999,6 +999,9 @@ export function SettingsView() {
           onBackgroundIndexOnStartup={(next) => void updateBackgroundIndexOnStartup(next)}
           launchAtLogin={launchAtLogin}
           onLaunchAtLogin={(next) => void updateLaunchAtLogin(next)}
+          searchHotkeyLabel={hotkey}
+          folderFilterHotkeyLabel={formatHotkeyLabel("CmdOrCtrl+F", platform)}
+          onOpenSearchSettings={() => focusSettingsSection("settings-search")}
         />
 
         <FileSourcesSettingsSection

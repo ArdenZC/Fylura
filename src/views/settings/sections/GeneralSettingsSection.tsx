@@ -4,7 +4,6 @@ import type { Density, ThemeMode } from "../../../types/ui";
 import type { Translator } from "../../../types/ui";
 import { ShieldCheck } from "lucide-react";
 import { quietText } from "../../shared/ui";
-import { buttonSecondary } from "../../../utils/tw";
 import {
   SettingsControlGroup,
   SettingsInlineMessage,
@@ -32,7 +31,12 @@ export interface GeneralSettingsSectionProps {
   onOpenAISettings: () => void;
   folderNamingLanguage: FolderNamingLanguage;
   onFolderNamingLanguage: (value: FolderNamingLanguage) => void;
+  searchHotkeyLabel: string;
+  folderFilterHotkeyLabel: string;
+  onOpenSearchSettings: () => void;
 }
+
+const shortcutKey = "rounded border border-[var(--zc-divider)] px-1.5 py-0.5 text-[11px] text-[var(--zc-text-secondary)]";
 
 export function GeneralSettingsSection({
   t,
@@ -49,7 +53,10 @@ export function GeneralSettingsSection({
   aiSettings,
   onOpenAISettings,
   folderNamingLanguage,
-  onFolderNamingLanguage
+  onFolderNamingLanguage,
+  searchHotkeyLabel,
+  folderFilterHotkeyLabel,
+  onOpenSearchSettings
 }: GeneralSettingsSectionProps) {
   return (
     <SettingsSection id="settings-general" title={t("settingsNavGeneral")} description={t("settingsGeneralDesc")}>
@@ -111,6 +118,17 @@ export function GeneralSettingsSection({
           ]}
           onChange={onCloseBehavior}
         />
+      </SettingsControlGroup>
+
+      <SettingsControlGroup title={t("settingsWorkspaceSearch")}>
+        <SettingsRow label={t("searchHotkey")} description={t("searchHotkeyDesc")}>
+          <button type="button" className="zc-settings-ai-configure" onClick={onOpenSearchSettings} aria-label={t("settingsEditSearchShortcut")}>
+            <kbd className={shortcutKey}>{searchHotkeyLabel}</kbd>
+          </button>
+        </SettingsRow>
+        <SettingsRow label={t("settingsFolderFilterShortcut")} description={t("settingsFolderFilterShortcutDesc")}>
+          <kbd className={shortcutKey}>{folderFilterHotkeyLabel}</kbd>
+        </SettingsRow>
       </SettingsControlGroup>
 
       <SettingsControlGroup className="zc-settings-workspace-group" title={t("settingsFilesWorkspace")} description={t("settingsScanRootsDesc")}>

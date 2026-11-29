@@ -447,6 +447,27 @@ export class WorkspaceSession {
   }
 
   /**
+   * Return the workspace to its start page (no current target).
+   *
+   * The start page is not a location, so history is emptied instead of pushing
+   * an entry: Back has nowhere meaningful to go. Presentation (view mode and
+   * the context panel preference) carries over so returning home does not reset
+   * the user's layout choices.
+   */
+  clearTarget() {
+    if (this.disposedValue || this.currentEntry() === undefined) return false;
+    const presentation = this.currentPresentation();
+    this.pendingPresentation = {
+      ...(presentation.viewMode === undefined ? {} : { viewMode: presentation.viewMode }),
+      ...(presentation.contextOpen === undefined ? {} : { contextOpen: presentation.contextOpen })
+    };
+    this.historyEntries = [];
+    this.historyIndex = -1;
+    this.advanceRequestEpoch();
+    return true;
+  }
+
+  /**
    * Rebind the current history slot to fresh session-scoped refs while
    * retaining the slot's restore metadata and presentation. This is used when
    * Back/Forward returns to a Browse locator: the locator is re-resolved, but

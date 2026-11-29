@@ -11,6 +11,8 @@ import type { OperationLog, OperationPreview } from "../../../types/domain";
 import type { Translator } from "../../../types/ui";
 import { useChromeContext, useI18nContext, useNavigationContext, useSettingsContext } from "../../../contexts/AppContexts";
 import { useOperationQueueStore } from "../../../store/useOperationQueueStore";
+import { useOrganizationPlanStore } from "../../../store/useOrganizationPlanStore";
+import { requestCleanupScopeHandoff, requestOrganizeScopeHandoff } from "../../../utils/workspaceHandoff";
 import { groupOperationLogs, isSystemTrashOperation, operationBatchUndoEligibility, type OperationHistoryBatch } from "../../history/historyModel";
 import { buttonGhost, buttonPrimary, buttonSecondary, cn } from "../../../utils/tw";
 import { formatBytes } from "../../../utils/format";
@@ -1625,6 +1627,43 @@ export function FileManagementToolbar() {
     </li>)}</ul>
     {!places.some((place) => place.favorite === favorite) && <p className="fm-muted">{t("fmEmptyPlaces")}</p>}
   </section>;
+  const selectedOrganizeFileEntries = selectedBrowseEntries.filter((entry) => entry.entryKind === "file");
+  const canOrganizeSelectedBrowseFiles = Boolean(
+    surface?.browse
+      && !surface.directorySelection
+      && selectedOrganizeFileEntries.length > 0
+      && selectedOrganizeFileEntries.length === selectedBrowseEntries.length
+      && selectedOrganizeFileEntries.length <= 100
+  );
+  const activeBrowseFolderPath = (surface?.routingHint || currentPath || "").trim();
+  function openOrganizeFromWorkspace(bindSelection: boolean) {
+    closePanel(false);
+    if (activeBrowseFolderPath) {
+      requestOrganizeScopeHandoff(activeBrowseFolderPath);
+    }
+    if (bindSelection && canOrganizeSelectedBrowseFiles && surface?.browse) {
+      const folderTitle = activeBrowseFolderPath.replace(/\\/g, "/").split("/").filter(Boolean).at(-1) || undefined;
+      void useOrganizationPlanStore.getState().createPlan(
+        {
+          kind: "one_off",
+          version: 1,
+          sessionId: surface.browse.sessionId,
+          pathRef: surface.browse.pathRef,
+          entries: selectedOrganizeFileEntries.map((entry) => entry.entryRef)
+        },
+        selectedOrganizeFileEntries.length,
+        folderTitle
+      );
+    }
+    setView("organize");
+  }
+  function openCleanupFromWorkspace() {
+    closePanel(false);
+    if (activeBrowseFolderPath) {
+      requestCleanupScopeHandoff(activeBrowseFolderPath);
+    }
+    setView("cleanup");
+  }
   return <section className="fm-workflow" aria-label={t("fmActions")} data-file-management>
     <div className="fm-toolbar fm-primary-toolbar">
       <span className="fm-selection" data-has-selection={!disabled} aria-live="polite">{t("fmSelection")} <strong>{selected}</strong></span>
@@ -1634,9 +1673,14 @@ export function FileManagementToolbar() {
       <button className={buttonGhost} disabled={disabled} aria-label={t("fmCopy")} title={directorySelectionLimit ? t("fmDirectorySelectionBatchInfo") : t("fmCopy")} data-fm-primary-action onClick={() => collect("copy")}><Copy size={14}/><span className="fm-action-label">{t("fmCopy")}</span></button>
       <button className={buttonGhost} disabled={disabled} aria-label={t("fmCut")} title={directorySelectionLimit ? t("fmDirectorySelectionBatchInfo") : t("fmCut")} data-fm-primary-action onClick={() => collect("cut")}><Scissors size={14}/><span className="fm-action-label">{t("fmCut")}</span></button>
       <button className={buttonGhost} disabled={pasteDisabled} aria-label={`${t("fmPaste")}${state.clipboard?.tickets.length ? ` (${state.clipboard.tickets.length})` : ""}`} title={t("fmPaste")} data-fm-primary-action onClick={() => paste()}><ClipboardPaste size={14}/><span className="fm-action-label">{t("fmPaste")}</span>{state.clipboard?.tickets.length ? ` (${state.clipboard.tickets.length})` : ""}</button>
+      <button className={cn(buttonGhost, "fm-basket-trigger")} aria-expanded={state.basketOpen} onClick={(event) => state.basketOpen ? closePanel() : openPanel("basket", event.currentTarget)}><Package size={14}/><span>{t("fmBasket")}</span>{state.basketTotal > 0 && <CountBadge className="fm-count" value={state.basketTotal} />}</button>
       <button className={cn(buttonGhost, "fm-result-trigger")} aria-expanded={panel === "tasks"} onClick={(event) => panel === "tasks" ? closePanel() : openPanel("tasks", event.currentTarget)}><Activity size={14}/><span>{t("fmTasks")}{taskAttentionCount ? ` · ${taskAttentionCount}` : ""}</span></button>
       <button className={cn(buttonGhost, "fm-more-trigger")} aria-expanded={panel === "more"} aria-controls={panelId} onClick={(event) => panel === "more" ? closePanel() : openPanel("more", event.currentTarget)}><MoreHorizontal size={16}/>{t("fmMore")}{state.basketTotal > 0 && <CountBadge className="fm-count" value={state.basketTotal} />}</button>
       {!!state.results.length && <button className={cn(buttonGhost, "fm-result-trigger")} aria-expanded={panel === "results"} onClick={(event) => panel === "results" ? closePanel() : openPanel("results", event.currentTarget)}>{state.results.some((log) => log.status !== "success") ? <AlertTriangle size={14}/> : <Check size={14}/>}<span>{resultsSummary}</span></button>}
+      <button type="button" className="fm-organize-cta" data-fm-primary-organize onClick={() => openOrganizeFromWorkspace(true)}>
+        <Sparkles size={13} aria-hidden="true" />
+        <span>{canOrganizeSelectedBrowseFiles ? t("fmOrganizeSelected").replace("{count}", String(selectedOrganizeFileEntries.length)) : t("fmOrganizeCurrentFolder")}</span>
+      </button>
     </div>
     {focused && (error || notice) && <div className="fm-notice" role={error ? "alert" : "status"}>{error || notice}<button className={buttonGhost} aria-label={t("fmDismiss")} onClick={dismissNotice}><X size={14}/></button></div>}
       {focused && state.activeTransferTask && state.transferRunning && <aside className="fm-task-progress" role="status" aria-live="polite">
@@ -1664,7 +1708,7 @@ export function FileManagementToolbar() {
       <button className={buttonGhost} disabled={!zipSelectionEligible || busy || state.transferActive} title={directorySelectionLimit ? t("fmDirectorySelectionBatchInfo") : undefined} onClick={showZipCreateDialog}><Package size={14}/>{t("fmCompressSelection")}</button>
       {selectedZip ? <button className={buttonGhost} disabled={busy || state.transferActive} onClick={showZipExtractDialog}><FolderOpen size={14}/>{t("fmExtractZip")}</button> : null}
       <button className={buttonGhost} disabled={selectionActionDisabled} title={directorySelectionLimit ? t("fmDirectorySelectionBatchRequired") : t("fmShortcutTrash")} onClick={() => trashSelection()}><Trash2 size={14}/>{t(settings.deleteDestination === "system_trash" ? "fmSystemDelete" : "fmSafeDelete")}</button>
-      <label className="fm-drop-mode"><span>{t("fmExternalDropAction")}</span><select aria-label={t("fmExternalDropAction")} value={state.externalDropAction} disabled={state.transferActive} onChange={(event) => useFileManagementStore.setState({ externalDropAction: event.target.value as TransferAction })}><option value="copy">{t("fmCopy")}</option><option value="move">{t("fmMove")}</option></select></label>
+            <div className="fm-drop-mode relative"><span>{t("fmExternalDropAction")}</span><select aria-label={t("fmExternalDropAction")} tabIndex={-1} aria-hidden="true" className="pointer-events-none absolute h-px w-px overflow-hidden opacity-0" value={state.externalDropAction} disabled={state.transferActive} onChange={(event) => useFileManagementStore.setState({ externalDropAction: event.target.value as TransferAction })}><option value="copy">{t("fmCopy")}</option><option value="move">{t("fmMove")}</option></select><div className="zc-seg" role="group" aria-label={t("fmExternalDropAction")}>{(["copy", "move"] as const).map((act) => <button key={act} type="button" disabled={state.transferActive} aria-pressed={state.externalDropAction === act} onClick={() => useFileManagementStore.setState({ externalDropAction: act })}>{t(act === "copy" ? "fmCopy" : "fmMove")}</button>)}</div></div>
         <hr/>
         <button className={buttonGhost} disabled={selectionActionDisabled} onClick={() => collect("basket")}><PackagePlus size={16}/>{t("fmAddBasket")}</button>
         <button className={buttonGhost} onClick={() => openPanel("basket")}><Package size={16}/>{t("fmBasket")} ({state.basketTotal})<ChevronRight size={14}/></button>
@@ -1672,8 +1716,8 @@ export function FileManagementToolbar() {
         <hr/>
         {/* ADR-0016: the two AI jobs are discoverable from the current folder. */}
         <span className="fm-muted" data-fm-ai-jobs="true">{t("fmAiJobs")}</span>
-        <button className={buttonGhost} data-fm-open-organize onClick={() => { closePanel(); setView("organize"); }}><Sparkles size={16}/>{t("fmOrganizeHere")}</button>
-        <button className={buttonGhost} data-fm-open-cleanup onClick={() => { closePanel(); setView("cleanup"); }}><Brush size={16}/>{t("fmCleanupHere")}</button>
+        <button className={buttonGhost} data-fm-open-organize onClick={() => openOrganizeFromWorkspace(false)}><Sparkles size={16}/>{t("fmOrganizeHere")}</button>
+        <button className={buttonGhost} data-fm-open-cleanup onClick={openCleanupFromWorkspace}><Brush size={16}/>{t("fmCleanupHere")}</button>
         <hr/>
         {surface?.browseSource ? <button className={buttonGhost} disabled={busy || surface.browseSource.currentPageCount === 0} onClick={() => { surface.browseSource?.selectCurrentPage(); closePanel(); }}>{t("fmSelectPageCount").replace("{count}", surface.browseSource.currentPageCount.toLocaleString())}</button> : null}
         <button className={buttonGhost} disabled={busy || !surface?.selectAll} onClick={() => { surface?.selectAll?.(); closePanel(); }}>{t(surface?.selectionScope === "directory" ? "fmSelectDirectory" : surface?.selectionScope === "loaded" ? "fmSelectLoaded" : "fmSelectAll")}</button>

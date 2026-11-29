@@ -174,6 +174,7 @@ export function SearchField({
   label,
   placeholder,
   scopeLabel,
+  shortcutHint,
   loading = false,
   onClear,
   clearLabel,
@@ -185,6 +186,7 @@ export function SearchField({
   onChange: InputHTMLAttributes<HTMLInputElement>["onChange"];
   label: string;
   scopeLabel?: ReactNode;
+  shortcutHint?: ReactNode;
   loading?: boolean;
   onClear?: () => void;
   clearLabel: string;
@@ -205,7 +207,7 @@ export function SearchField({
       "data-search-field": "true",
       "aria-busy": loading || undefined
     },
-    createElement(Search, { size: 16, className: "shrink-0 text-[var(--zc-text-tertiary)]", "aria-hidden": "true" }),
+    createElement(Search, { size: 15, className: "shrink-0 text-[var(--zc-text-tertiary)]", "aria-hidden": "true" }),
     scopeLabel ? createElement("span", { className: "shrink-0 text-xs font-medium text-[var(--zc-text-tertiary)]" }, scopeLabel) : null,
     createElement("label", { className: "sr-only", htmlFor: inputProps.id }, label),
     createElement("input", {
@@ -221,8 +223,21 @@ export function SearchField({
     loading
       ? createElement(LoaderCircle, { size: 15, className: "shrink-0 animate-spin text-[var(--zc-primary)]", "aria-hidden": "true" })
       : onClear && value
-        ? createElement(IconButton, { type: "button", "aria-label": clearLabel, className: "h-8 w-8 border-transparent bg-transparent shadow-none", onClick: onClear }, createElement(X, { size: 15, "aria-hidden": "true" }))
-        : null
+        ? createElement(IconButton, { type: "button", "aria-label": clearLabel, className: "h-7 w-7 border-transparent bg-transparent shadow-none", onClick: onClear }, createElement(X, { size: 14, "aria-hidden": "true" }))
+        : shortcutHint ?? null
+  );
+}
+
+function renderMetricValueWithUnit(value: ReactNode): ReactNode {
+  if (typeof value !== "string") return value;
+  const match = value.match(/^([+-]?[0-9][0-9.,]*)(\s*)(TB|GB|MB|KB|B|秒|天|小时|Days?|hrs?|s)$/i);
+  if (!match) return value;
+  return createElement(
+    "span",
+    null,
+    match[1],
+    match[2],
+    createElement("span", { className: "zc-kpi-unit" }, match[3])
   );
 }
 
@@ -254,7 +269,7 @@ export function MetricStrip({ items, ariaLabel, density = "default" }: { items: 
           "div",
           { key: item.label, className: "min-w-0 px-3 first:pl-0 last:pr-0 sm:px-4" },
           createElement("dt", { className: metricLabel }, item.label),
-          createElement("dd", { className: cn("mt-1 truncate text-lg font-semibold tabular-nums", item.tone ? badgeTone(item.tone).split(" ").find((value) => value.startsWith("text-")) : "text-[var(--zc-text-primary)]") }, item.value),
+          createElement("dd", { className: cn("mt-1 truncate text-lg font-semibold tabular-nums", item.tone ? badgeTone(item.tone).split(" ").find((value) => value.startsWith("text-")) : "text-[var(--zc-text-primary)]") }, renderMetricValueWithUnit(item.value)),
           item.hint ? createElement("span", { className: quietText }, item.hint) : null
         )
       )

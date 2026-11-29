@@ -8,7 +8,7 @@ import {
   SettingsControlGroup,
   SettingsDisclosure,
   SettingsInlineMessage,
-  SettingsSelect,
+  SettingsSegmentedRow,
   SettingsSwitch,
   SettingsTextField,
   settingsField
@@ -113,7 +113,7 @@ export function DeveloperDiagnosticsSection({
       <SettingsControlGroup title={t("aiDiagnosticsTitle")} description={t("aiDiagnosticsDesc")}>
         {!developerMode ? <SettingsInlineMessage tone="info">{t("aiDiagnosticsDeveloperModeRequired")}</SettingsInlineMessage> : (
           <>
-            <SettingsSelect
+            <SettingsSegmentedRow
               id="settings-ai-diagnostics-mode"
               label={t("aiDiagnosticsModeLabel")}
               description={t("aiDiagnosticsModeDesc")}

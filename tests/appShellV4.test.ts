@@ -29,6 +29,7 @@ describe("App Shell v4", () => {
     expect(read("src/views/automation/AutomationWorkspace.tsx")).toContain('import("../rules/RulesView")');
     expect(appShell).toContain('id: "primary"');
     expect(appShell).toContain('id: "advanced"');
+    expect(appShell).toContain('data-nav-group={group.id}');
   });
 
   it("uses the approved v3.40 shell geometry and semantic selected navigation", () => {

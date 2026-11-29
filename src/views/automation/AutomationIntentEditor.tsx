@@ -38,21 +38,23 @@ export function AutomationIntentEditor({ intent, roots, t, busy, onSave, onClose
         <Button type="button" disabled={busy} onClick={copyQuery}>{t("automationUseLibraryFilters")}</Button>
         <p className="text-sm opacity-70">{t("automationFilterHelp")}</p>
         {invalidScope && <p role="alert">{t("automationTemporaryScope")}</p>}
-        <fieldset disabled={busy} className="space-y-2"><legend className="font-medium">{t("automationIntentScope")}</legend>
-          <label className="flex gap-2"><input type="radio" name={`${id}-scope`} checked={query.scope.kind === "all_enabled_roots"} onChange={() => setQuery({ ...query, scope: { kind: "all_enabled_roots" } })} />{t("automationAllRoots")}</label>
-          <label className="flex gap-2"><input type="radio" name={`${id}-scope`} checked={query.scope.kind === "roots"} onChange={() => setQuery({ ...query, scope: { kind: "roots", scanRootIds: [] } })} />{t("automationSelectedRoots")}</label>
-          {query.scope.kind === "roots" && <div className="pl-5 space-y-2">{roots.map((root) => {
+        <fieldset disabled={busy} className="space-y-2.5"><legend className="text-[13px] font-medium text-[var(--zc-text-primary)]">{t("automationIntentScope")}</legend>
+          <div className="zc-radio-seg">
+            <label className="zc-radio-seg-item"><input type="radio" className="sr-only" name={`${id}-scope`} checked={query.scope.kind === "all_enabled_roots"} onChange={() => setQuery({ ...query, scope: { kind: "all_enabled_roots" } })} /><span>{t("automationAllRoots")}</span></label>
+            <label className="zc-radio-seg-item"><input type="radio" className="sr-only" name={`${id}-scope`} checked={query.scope.kind === "roots"} onChange={() => setQuery({ ...query, scope: { kind: "roots", scanRootIds: [] } })} /><span>{t("automationSelectedRoots")}</span></label>
+          </div>
+          {query.scope.kind === "roots" && <div className="rounded-lg border border-[var(--zc-divider)] bg-[var(--zc-surface-subtle)] p-3 space-y-2">{roots.map((root) => {
             const selected = query.scope.kind === "roots" && query.scope.scanRootIds.includes(root.id);
-            return <label key={root.id} className="flex gap-2 break-all"><input type="checkbox" checked={selected} disabled={!root.enabled || root.healthStatus !== "healthy"} onChange={(event) => {
+            return <label key={root.id} className="flex items-center gap-2 break-all text-sm"><input type="checkbox" checked={selected} disabled={!root.enabled || root.healthStatus !== "healthy"} onChange={(event) => {
               const previous = query.scope.kind === "roots" ? query.scope.scanRootIds : [];
               setQuery({ ...query, scope: { kind: "roots", scanRootIds: event.target.checked ? [...previous, root.id] : previous.filter((rootId) => rootId !== root.id) } });
             }} />{root.displayName}</label>;
-          })}{query.scope.scanRootIds.filter((rootId) => !roots.some((root) => root.id === rootId)).map((rootId) => <p key={rootId}>{t("automationUnavailableRoot")}</p>)}{roots.length === 0 && <p>{t("automationNoRoots")}</p>}</div>}
+          })}{query.scope.scanRootIds.filter((rootId) => !roots.some((root) => root.id === rootId)).map((rootId) => <p key={rootId} className="text-xs text-[var(--zc-warning-text)]">{t("automationUnavailableRoot")}</p>)}{roots.length === 0 && <p className="text-xs text-[var(--zc-text-tertiary)]">{t("automationNoRoots")}</p>}</div>}
         </fieldset>
         <AutomationTriggerEditor trigger={trigger} onChange={setTrigger} disabled={busy} t={t} />
-        <label className="flex gap-2"><input type="checkbox" checked={enabled} disabled={busy} onChange={(event) => setEnabled(event.target.checked)} />{t("automationIntentEnabled")}</label>
-        <p className="text-sm opacity-70">{t("automationFixedPolicy")}</p>
-        <div className="flex flex-wrap justify-end gap-2"><Button type="button" disabled={busy} onClick={onClose}>{t("cancel")}</Button><Button type="submit" variant="primary" disabled={!canSave || busy}>{t(busy ? "automationIntentSaving" : "save")}</Button></div>
+        <label className="flex items-center gap-2 text-sm font-medium"><input type="checkbox" checked={enabled} disabled={busy} onChange={(event) => setEnabled(event.target.checked)} />{t("automationIntentEnabled")}</label>
+        <p className="text-xs text-[var(--zc-text-tertiary)]">{t("automationFixedPolicy")}</p>
+        <div className="flex flex-wrap justify-end gap-2 border-t border-[var(--zc-divider)] pt-3"><Button type="button" disabled={busy} onClick={onClose}>{t("cancel")}</Button><Button type="submit" variant="primary" disabled={!canSave || busy}>{t(busy ? "automationIntentSaving" : "save")}</Button></div>
       </form>
     </div>
   </ModalPortal>;

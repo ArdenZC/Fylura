@@ -60,8 +60,18 @@ export function FileLibraryContextMenu({
   const menuRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    itemRefs.current.find((item) => item && !item.disabled)?.focus();
     const menu = menuRef.current;
+    if (menu && typeof window !== "undefined") {
+      const rect = menu.getBoundingClientRect();
+      const vw = Math.max(window.innerWidth || 0, 320);
+      const vh = Math.max(window.innerHeight || 0, 240);
+      const clampedLeft = Math.max(8, Math.min(x, vw - rect.width - 10));
+      const clampedTop = Math.max(8, Math.min(y, vh - rect.height - 10));
+      menu.style.left = `${clampedLeft}px`;
+      menu.style.top = `${clampedTop}px`;
+      menu.style.maxHeight = `${Math.max(160, vh - 16)}px`;
+    }
+    itemRefs.current.find((item) => item && !item.disabled)?.focus();
     const above = y > window.innerHeight / 2;
     const originX = x > window.innerWidth / 2 ? "right" : "left";
     playOverlayEnter(menu, "menu", { above, origin: `${originX} ${above ? "bottom" : "top"}` });
@@ -116,15 +126,15 @@ export function FileLibraryContextMenu({
       data-closing={closing ? "true" : undefined}
       aria-hidden={closing ? true : undefined}
       inert={closing ? true : undefined}
-      className="fixed z-50 grid max-h-screen min-w-52 gap-1 overflow-y-auto overscroll-contain rounded-[var(--zc-radius-floating)] border border-[var(--zc-border-strong)] bg-[var(--zc-surface-overlay)] p-2 shadow-[var(--zc-shadow-menu)]"
-      style={{ left: x, top: y, maxHeight: `calc(100vh - ${y + 8}px)` }}
+      className="zc-context-menu fixed z-50 grid max-h-screen min-w-48 gap-0.5 overflow-y-auto overscroll-contain rounded-[11px] border border-[var(--zc-border-strong)] bg-[color-mix(in_srgb,var(--zc-surface-overlay)_90%,transparent)] p-1.5 shadow-[0_18px_42px_rgba(15,23,42,0.18),0_2px_8px_rgba(15,23,42,0.06)] backdrop-blur-xl"
+      style={{ left: x, top: y, maxHeight: "calc(100vh - 16px)" }}
       role="menu"
       aria-label={ariaLabel}
       tabIndex={-1}
       onKeyDown={handleKeyDown}
       onPointerDown={(event) => event.stopPropagation()}
     >
-      <p className="truncate px-3 py-1 text-xs font-semibold text-[var(--zc-text-tertiary)]" title={title}>
+      <p className="mb-0.5 truncate border-b border-[var(--zc-divider)] px-2.5 pb-1.5 pt-0.5 text-[11px] font-medium text-[var(--zc-text-tertiary)]" title={title}>
         {title}
       </p>
       {items.map((item, index) => (
@@ -138,10 +148,10 @@ export function FileLibraryContextMenu({
           disabled={item.disabled}
           title={item.title}
           className={cn(
-            "flex min-h-9 items-center rounded-[var(--zc-radius-control)] px-3 text-left text-sm text-[var(--zc-text-secondary)]",
-            "hover:bg-[var(--zc-surface-hover)] hover:text-[var(--zc-text-primary)]",
-            "disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-transparent disabled:hover:text-[var(--zc-text-secondary)]",
-            focusVisibleState
+            "zc-context-menuitem flex h-[27px] min-h-[27px] items-center rounded-[6px] px-2.5 text-left text-[12.5px] font-normal text-[var(--zc-text-primary)]",
+            "hover:bg-[var(--zc-primary)] hover:text-white",
+            "focus:bg-[var(--zc-primary)] focus:text-white focus:outline-none",
+            "disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent disabled:hover:text-[var(--zc-text-secondary)]"
           )}
           onClick={(event) => { if (!item.disabled) item.action(event.currentTarget); }}
         >

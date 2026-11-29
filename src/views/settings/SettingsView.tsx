@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
-import { ShieldCheck } from "lucide-react";
 import { tauriApi, type GlobalHotkeyStatus } from "../../api/tauriApi";
 import { useCommandContext, useI18nContext, useNavigationContext, useSettingsContext, useThemeContext, useWindowContext } from "../../contexts/AppContexts";
 import {
@@ -62,6 +61,7 @@ import {
   SettingsInlineMessage,
   SettingsLayout,
   SettingsRow,
+  SettingsSegmentedRow,
   SettingsSelect,
   SettingsSwitch,
   SettingsTextField,
@@ -244,6 +244,7 @@ export function SettingsView() {
       defaultScanFolders,
       restoreRetentionDays,
       launchAtLogin,
+      backgroundIndexOnStartup,
       searchHotkey,
       searchScopeMode,
       customSearchRoots,
@@ -258,6 +259,7 @@ export function SettingsView() {
     setDefaultScanFolders,
     setRestoreRetentionDays,
     setLaunchAtLogin,
+    setBackgroundIndexOnStartup,
     setSearchHotkey,
     setSearchScopeMode,
     setCustomSearchRoots,
@@ -359,17 +361,14 @@ export function SettingsView() {
     void loadLibraryDetail(detailRequestId);
   }, [inspectorDetail?.id, inspectorError, inspectorIsLoading, inspectorSelectedId, loadLibraryDetail, selectedLibraryFileId]);
 
+  /* 一级导航 6 组；每组里的原分区继续作为子标题渲染，锚点 id 不变 */
   const settingsSections = [
-    { id: "settings-general", label: t("settingsGeneral") },
-    { id: "settings-files-scan", label: t("settingsFilesScan") },
-    { id: "settings-search", label: t("settingsSearch") },
-    { id: "settings-global-index", label: t("globalIndexSettings") },
-    { id: "settings-platform-diagnostics", label: t("platformDiagnosticsNav") },
-    { id: "settings-managed-scopes", label: t("managedScopesTitle") },
-    { id: "settings-automation", label: t("settingsSmartOrganize") },
-    { id: "settings-ai", label: t("settingsAIPrivacy") },
-    { id: "settings-privacy", label: t("settingsDiagnostics") },
-    { id: "settings-about", label: t("settingsAbout") }
+    { id: "settings-general", label: t("settingsGeneral"), memberIds: ["settings-general"] },
+    { id: "settings-files", label: t("settingsNavFiles"), memberIds: ["settings-files-scan", "settings-automation"] },
+    { id: "settings-search", label: t("settingsSearch"), memberIds: ["settings-search"] },
+    { id: "settings-ai", label: t("settingsNavAI"), memberIds: ["settings-global-index", "settings-managed-scopes", "settings-ai"] },
+    { id: "settings-advanced", label: t("settingsNavAdvanced"), memberIds: ["settings-platform-diagnostics", "settings-privacy"] },
+    { id: "settings-about", label: t("settingsAbout"), memberIds: ["settings-about"] }
   ];
 
   function setDeveloperModePreference(next: boolean) {
@@ -473,6 +472,13 @@ export function SettingsView() {
 
   async function updateLaunchAtLogin(next: boolean) {
     const saved = await setLaunchAtLogin(next);
+    if (saved) {
+      showStatus(t("settingsSavedInline"));
+    }
+  }
+
+  async function updateBackgroundIndexOnStartup(next: boolean) {
+    const saved = await setBackgroundIndexOnStartup(next);
     if (saved) {
       showStatus(t("settingsSavedInline"));
     }
@@ -987,10 +993,18 @@ export function SettingsView() {
           onTheme={setTheme}
           density={density}
           onDensity={setDensity}
+          aiSettings={aiSettings}
+          onOpenAISettings={() => focusSettingsSection("settings-ai")}
           folderNamingLanguage={folderNamingLanguage}
           onFolderNamingLanguage={(next) => void updateFolderNamingLanguage(next)}
+          deleteDestination={deleteDestination}
+          onDeleteDestination={(next) => void updateSettings({ deleteDestination: next })}
           closeBehavior={closeBehavior}
           onCloseBehavior={(next) => void updateCloseBehavior(next)}
+          backgroundIndexOnStartup={backgroundIndexOnStartup}
+          onBackgroundIndexOnStartup={(next) => void updateBackgroundIndexOnStartup(next)}
+          launchAtLogin={launchAtLogin}
+          onLaunchAtLogin={(next) => void updateLaunchAtLogin(next)}
         />
 
         <FileSourcesSettingsSection
@@ -999,8 +1013,6 @@ export function SettingsView() {
           watcherRootStatuses={watcherRootStatuses}
           organizeRootMode={organizeRootMode}
           organizeRootPath={organizeRootPath ?? null}
-          launchAtLogin={launchAtLogin}
-          deleteDestination={deleteDestination}
           onAddScanFolder={() => void addDefaultScanFolder()}
           onSetScanRootEnabled={(root, next) => void setScanRootEnabled(root, next)}
           onScanRootNow={(root) => void scanRootNow(root)}
@@ -1008,8 +1020,6 @@ export function SettingsView() {
           onOrganizeRootMode={(next) => void updateOrganizeRootMode(next)}
           onOrganizeRootPath={(next) => void updateOrganizeRootPath(next)}
           onChooseOrganizeRootPath={() => void chooseOrganizeRootPath()}
-          onLaunchAtLogin={(next) => void updateLaunchAtLogin(next)}
-          onDeleteDestination={(next) => void updateSettings({ deleteDestination: next })}
         />
 
         <GlobalSearchSettingsSection
@@ -1078,19 +1088,6 @@ export function SettingsView() {
         <AutomationSettingsSection t={t} onOpenAutomation={() => setView("automation")} />
 
         <AISettingsSection t={t}>
-          {aiSettings ? (
-            <div className="py-3" data-settings-ai-privacy-summary>
-              <SettingsInlineMessage tone={aiSettings.enabled && aiSettings.provider !== "ollama" ? "info" : "warning"}>
-                <div className="zc-settings-ai-notice">
-                  <ShieldCheck size={15} aria-hidden="true" />
-                  <div>
-                    <strong>{t(aiSettings.enabled && aiSettings.provider !== "ollama" ? "settingsAIPrivacyCloudOn" : "settingsAIPrivacyCloudOff")}</strong>
-                    <p>{t(aiSettings.enabled && aiSettings.provider !== "ollama" ? "settingsAIPrivacyCloudOnDesc" : "settingsAIPrivacyCloudOffDesc")}</p>
-                  </div>
-                </div>
-              </SettingsInlineMessage>
-            </div>
-          ) : null}
           {isLoadingAISettings || !aiSettings ? (
             <SettingsEmptyState title={t("aiSettingsLoading")} description={t("aiSettingsLoadingDesc")} />
           ) : (
@@ -1135,10 +1132,11 @@ export function SettingsView() {
                   </SettingsInlineMessage>
                 </div>
               ) : null}
-              <SettingsSelect
+              <SettingsSegmentedRow
                 id="settings-ai-mode"
                 label={t("aiModeLabel")}
                 description={t(aiUserMode(aiSettings) === "off" ? "modeAIDisabledDesc" : aiUserMode(aiSettings) === "local" ? "modeAILocalDesc" : "modeAICloudDesc")}
+                controlWidth="wide"
                 value={aiUserMode(aiSettings)}
                 options={[
                   { value: "off" as const, label: t("modeAIDisabled") },

@@ -1,14 +1,17 @@
 import { createContext, useContext, useCallback, type RefObject } from "react";
 import type { LibraryScope } from "../../../types/domain";
+import type { WorkspaceViewMode } from "../../../fileWorkspace";
 import { defaultFileLibraryProjection } from "../../../store/useFileLibraryV2Store";
 import type { PreviewExperienceController } from "../preview/previewExperienceController";
 
 export interface PaneContextValue {
   id: string;
+  paneIndex?: number;
   visible: boolean;
   focused: boolean;
   /** True when this visible pane is part of the wide multi-pane layout. */
   wideMultiPane?: boolean;
+  syncViewModeToAllPanes?: (viewMode: WorkspaceViewMode) => void;
   rootRef: RefObject<HTMLDivElement | null>;
   projection: typeof defaultFileLibraryProjection;
   scope: LibraryScope;

@@ -1,5 +1,5 @@
 import { useRef, useState } from "react";
-import { ArrowLeft, Copy, ExternalLink, FileWarning, Move, RotateCcw, Trash2 } from "lucide-react";
+import { ArrowLeft, ArrowRight, Copy, ExternalLink, FileWarning, Move, RotateCcw, Trash2 } from "lucide-react";
 import { tauriApi } from "../../api/tauriApi";
 import { formatCount } from "../../i18n";
 import type { CleanupRestorePreviewItem, CleanupTrashBatch, CleanupTrashItem, OperationLog, RecoveryAction } from "../../types/domain";
@@ -256,18 +256,19 @@ export function HistoryInspector({
                   <div className="flex flex-wrap items-center gap-2">
                     <strong className="truncate text-sm" title={`${operationDisplayName(log)} · ${formatDisplayPath(currentPath)}`}>{operationDisplayName(log)}</strong>
                     <span className="text-xs text-[var(--muted)]">{operationTypeLabel(log, t)}</span>
-                    <span className="rounded-[var(--zc-radius-control)] border border-[var(--zc-border)] px-2 py-0.5 text-[11px] text-[var(--muted)]">{t("historyOperationStatus")}: {operationExecutionStatusLabel(log, t)}</span>
-                    <span className="rounded-[var(--zc-radius-control)] border border-[var(--zc-border)] px-2 py-0.5 text-[11px] text-[var(--muted)]">{t("historyRestoreStatus")}: {operationRestoreStatusLabel(log, t)}</span>
+                    <span className="text-[11px] text-[var(--muted)]">{operationExecutionStatusLabel(log, t)} · {operationRestoreStatusLabel(log, t)}</span>
                   </div>
                   <dl className="mt-2 grid gap-1.5 sm:grid-cols-2">
                     <DetailRow label={t("historyCreatedAt")} value={formatDate(log.created_at, t)} />
                     <DetailRow label={t("historyRestoreEligibility")} value={restoreEligibilityLabel(log, t)} />
-                    <DetailRow path label={t("historyRestoreDestination")} value={formatDisplayPath(originalPath)} />
-                    <DetailRow path label={t("historyCurrentPath")} value={formatDisplayPath(currentPath)} />
                   </dl>
+                  <div className="mt-1.5 flex min-w-0 items-center gap-2 text-[11px] text-[var(--muted)]">
+                    <span className="min-w-0 truncate font-mono" title={`${t("historyCurrentPath")}: ${formatDisplayPath(currentPath)}`}>{formatDisplayPath(currentPath)}</span>
+                    <ArrowRight size={12} aria-hidden="true" className="shrink-0 opacity-60" />
+                    <span className="min-w-0 truncate font-mono" title={`${t("historyRestoreDestination")}: ${formatDisplayPath(originalPath)}`}>{formatDisplayPath(originalPath)}</span>
+                  </div>
                   {needsRestoreLocationReview && <p className="mt-2 rounded-[var(--zc-radius-control)] border border-[var(--zc-warning-border)] bg-[var(--zc-warning-soft)] px-3 py-2 text-xs leading-5 text-[var(--zc-warning-text)]">{t("historyRestoreOriginalUnavailable")}</p>}
                   <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
-                    <span className={cn("font-medium", eligible ? "text-[var(--zc-success-text)]" : "text-[var(--muted)]")}>{restoreEligibilityLabel(log, t)}</span>
                     {rawError && <button type="button" className="text-[var(--zc-primary)]" aria-expanded={technical} onClick={() => toggleTechnical(log.id)}>{technical ? t("historyRestoreHideTechnical") : t("historyRestoreShowTechnical")}</button>}
                   </div>
                   {systemTrashCompleted && <p className="mt-1 text-xs text-[var(--muted)]">{t("historySystemTrashRestoreNote")}</p>}

@@ -34,13 +34,28 @@ import { useFileManagementStore } from "../management/fileManagementStore";
 import { useBrowseManagementSurface } from "../management/useManagementSurfaces";
 import { useAppStore } from "../../../store/useAppStore";
 import "./browseMode.css";
+/* v4：组件样式之后再压一层，避免被 browseMode.css 覆盖 */
+import "../../../styles/v4-files-ui.css";
 
 export function BrowseMode() {
   const query = usePaneQuerySelector();
   const pane = usePane();
   const currentPath = pane?.routingHint ?? "";
   const [breadcrumbHost, setBreadcrumbHost] = useState<HTMLElement | null>(null);
-  useLayoutEffect(() => { setBreadcrumbHost(pane ? document.getElementById(`wb-crumbs-${pane.id}`) : null); }, [pane?.id]);
+  useLayoutEffect(() => {
+    if (!pane) {
+      setBreadcrumbHost(null);
+      return;
+    }
+    const found = document.getElementById(`wb-crumbs-${pane.id}`);
+    setBreadcrumbHost(found);
+    if (!found && pane.focused) {
+      const raf = window.requestAnimationFrame(() => {
+        setBreadcrumbHost(document.getElementById(`wb-crumbs-${pane.id}`));
+      });
+      return () => window.cancelAnimationFrame(raf);
+    }
+  }, [pane?.id, pane?.wideMultiPane, pane?.focused]);
   const { controller, state } = useFileLibraryExperience();
   const { language, t } = useI18nContext();
   const [revealError, setRevealError] = useState<string | null>(null);
@@ -165,6 +180,7 @@ export function BrowseMode() {
       label={t("browseSearchLabel")}
       clearLabel={t("browseSearchClear")}
       placeholder={t("browseSearchPlaceholder")}
+      shortcutHint={<kbd className="fm-slash-kbd" aria-hidden="true">/</kbd>}
       inputRef={browseSearchInputRef}
       loading={source.enumerationState === "loading" || source.enumerationState === "loading_more"}
       className="file-library-command-search-field"
@@ -172,6 +188,21 @@ export function BrowseMode() {
       data-file-library-local-search-state={source.isQueryActive ? "active" : "idle"}
     />
   ), [source.enumerationState, source.isQueryActive, source.queryText, source.setQueryText, t]);
+
+  const browseFilterBadges = useMemo(() => {
+    const badges: Array<{ key: string; label: string; onClear: () => void }> = [];
+    if (source.queryText.trim()) {
+      badges.push({ key: "q", label: `🔍 ${source.queryText.trim()}`, onClear: () => source.setQueryText("") });
+    }
+    if (source.queryEntryKind !== "all") {
+      badges.push({
+        key: "kind",
+        label: t(source.queryEntryKind === "file" ? "browseFilterFiles" : "browseFilterDirectories"),
+        onClear: () => source.setQueryEntryKind("all")
+      });
+    }
+    return badges;
+  }, [source.queryEntryKind, source.queryText, source.setQueryEntryKind, source.setQueryText, t]);
 
   const browseActions = useMemo(() => (
     <div className="flex min-h-0 flex-wrap items-center gap-1.5" data-browse-query-controls="true" data-browse-query-active={source.queryEntryKind !== "all" || !!source.query.sort}>
@@ -210,7 +241,7 @@ export function BrowseMode() {
     </div>
   ), [source.queryEntryKind, source.setQueryEntryKind, source.query.sort, source.setSort, showHidden, t, changeHiddenVisibility]);
 
-  useRegisterFileLibraryCommandBarSurface("browse", browseSearch, browseSearchInputRef, true, browseActions);
+  useRegisterFileLibraryCommandBarSurface("browse", browseSearch, browseSearchInputRef, true, browseActions, source.loadedCount, browseFilterBadges);
 
   const selectedPreviewEntries = visibleEntries.filter((entry) => source.selectedIds.has(entry.entryRef.entryId)).slice(0, SELECTED_PREVIEW_LIMIT);
   const previewSelected = useSelectedPreview(previewController, selectedPreviewEntries.flatMap((entry) => {
@@ -223,6 +254,8 @@ export function BrowseMode() {
     entries: visibleEntries,
     selectedIds: source.selectedIds,
     locationLabel: source.browse?.location.displayName ?? t("fileLibraryModeBrowse"),
+    locationAvailability: source.browse?.location.availability,
+    locationReadOnly: source.browse ? !source.browse.location.capabilities.canWrite : false,
     language,
     t,
     actionError: revealError,
@@ -236,7 +269,7 @@ export function BrowseMode() {
 
   const restoreContextFocus = () => query("[data-file-library-context-toggle]");
 
-  if (source.showLocationPicker || source.target === null || source.browse === null) {
+  if (state.detachedBrowse || source.showLocationPicker || source.target === null || source.browse === null) {
     return (
       <div className="browse-mode" data-browse-state="location-picker">
         <BrowseLocationPicker detached={state.detachedBrowse} source={source} t={t} />
@@ -288,7 +321,8 @@ export function BrowseMode() {
     : source.enumerationState === "loading_more"
       ? t("browseEnumerationLoadingMore")
       : source.enumerationState === "complete"
-        ? t("browseEnumerationComplete").replace("{loaded}", String(source.loadedCount))
+        /* 数量已经在左侧「N 项」里，完整态不再重复一遍「已读取 N 项」 */
+        ? ""
         : source.enumerationState === "partial"
           ? emptyPartialQuery
             ? t("browseEnumerationSearching")
@@ -741,6 +775,8 @@ export function BrowseLocationPicker({
     <div className="browse-mode" data-browse-source-owner="browse" data-browse-state="locations">
       <header className="browse-mode-header">
         <div className="browse-location-intro min-w-0">
+          {/* v3.44 起始页：图标 → 标题 → 一行说明 */}
+          <span className="browse-start-icon" aria-hidden="true"><Folder size={18} /></span>
           <h2 className="browse-mode-title truncate text-base font-semibold">{detached ? t("fileLibraryBrowseDetachedTitle") : t("browseLocationsTitle")}</h2>
           <p className="browse-mode-description">
             {detached ? t("fileLibraryBrowseDetachedDesc") : t("browseLocationsDesc")}
@@ -851,7 +887,8 @@ function BrowsePlacesSection({
     <section className="browse-places" data-browse-places-state={places.state} aria-label={t("browsePlacesTitle")}>
       <h3 className="browse-location-section-title">{t("browsePlacesTitle")}</h3>
       <div className="browse-location-grid" data-browse-places="true">
-        {places.entries.map((entry) => (
+        {/* 起始页的「常用位置」只放系统文件夹；磁盘卷与收藏/最近位置另有归属 */}
+        {places.entries.filter((entry) => entry.kind === "system" && !entry.volume).map((entry) => (
           <BrowsePlaceCard key={entry.key} entry={entry} places={places} t={t} />
         ))}
       </div>
@@ -874,34 +911,27 @@ function BrowsePlaceCard({
     : entry.kind === "recent"
       ? <Clock3 size={17} aria-hidden="true" />
       : <Folder size={17} aria-hidden="true" />;
+  /* v3.44 的常用位置是整块可点的卡：图标 / 名称 / 状态，没有第二颗按钮 */
   return (
     <article
-      className={`browse-location-card${entry.openable ? "" : " is-unavailable"}`}
+      className={`browse-location-card browse-place-card${entry.openable ? "" : " is-unavailable"}`}
       data-browse-place={entry.kind}
       data-browse-place-openable={entry.openable ? "true" : "false"}
     >
-      <div className="browse-location-card-header">
-        <span className="browse-location-card-icon" aria-hidden="true">{icon}</span>
-        <div className="min-w-0">
-          <strong className="browse-location-title">{entry.label}</strong>
-          <span className={`browse-location-status${entry.openable ? " is-ready" : " is-unavailable"}`}>
-            <span aria-hidden="true">•</span>
-            {browsePlaceStatusLabel(entry, t)}
-          </span>
-        </div>
-      </div>
-      <div className="browse-location-actions">
-        <button
-          className="browse-location-open"
-          type="button"
-          disabled={!entry.openable || places.openingKey !== null}
-          data-browse-place-action="open"
-          onClick={() => void places.openPlace(entry)}
-        >
-          {opening ? <LoaderCircle className="animate-spin" size={15} aria-hidden="true" /> : null}
-          {opening ? t("browseLocationOpening") : t("browseLocationOpen")}
-        </button>
-      </div>
+      <button
+        className="browse-place-button"
+        type="button"
+        disabled={!entry.openable || places.openingKey !== null}
+        data-browse-place-action="open"
+        title={entry.label}
+        onClick={() => void places.openPlace(entry)}
+      >
+        <span className="browse-location-card-icon browse-place-icon" aria-hidden="true">
+          {opening ? <LoaderCircle className="animate-spin" size={16} /> : icon}
+        </span>
+        <strong className="browse-place-name">{entry.label}</strong>
+        <span className="browse-place-meta">{opening ? t("browseLocationOpening") : browsePlaceStatusLabel(entry, t)}</span>
+      </button>
     </article>
   );
 }

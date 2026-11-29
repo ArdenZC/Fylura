@@ -1,0 +1,664 @@
+/* ============================================================================
+   v5 · 文件页按 v3.44 原型复刻
+   数值来自 DESIGN-SPEC 5.4 / 5.6 / 7.1：
+     标签条 41、lib-head 50（内边距 18/22）、目录树 196、行高 46、
+     检查器 288、状态条 31、列宽 22 | 1fr | 96 | 118 | 78。
+   ========================================================================== */
+
+/* ---------------------------------------------------------------- 标签行 */
+
+/* 工作区操作挂到标签行右侧（由当前焦点窗格 portal 进来），
+   这样顶部只留「标签条 + 一行头部」两段，和原型一致。 */
+.wb-tab-actions {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 2px;
+  margin-left: auto;
+  padding-left: 12px;
+  white-space: nowrap;
+}
+
+.wb-tab-actions:empty {
+  display: none;
+}
+
+.wb-tab-actions .fm-workflow {
+  position: relative;
+  display: flex;
+  /* inline-size 容器不会用内容撑宽（在标签行里会被算成 0），这里必须退出容器化 */
+  container-type: normal;
+  width: auto;
+  min-height: 0;
+  height: 24px;
+  align-items: center;
+  gap: 2px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+
+.wb-tab-actions .fm-toolbar {
+  min-height: 0;
+  height: 24px;
+  flex-wrap: nowrap;
+  gap: 2px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+
+.wb-tab-actions .fm-toolbar > button {
+  min-height: 24px;
+  height: 24px;
+  gap: 0;
+  padding: 0 8px;
+  border-color: transparent;
+  border-radius: 6px;
+  background: transparent;
+  font-size: 11.5px;
+  line-height: 1;
+}
+
+/* 原型的操作行是纯文字，不带图标 */
+.wb-tab-actions .fm-toolbar > button > svg {
+  display: none;
+}
+
+.wb-tab-actions .fm-selection {
+  display: none;
+}
+
+.wb-tab-actions .fm-more-trigger,
+.wb-tab-actions .fm-primary-toolbar .fm-more-trigger {
+  margin-left: 0;
+}
+
+.wb-tab-actions .fm-count {
+  margin-left: 4px;
+  padding: 0 4px;
+  border-radius: 4px;
+}
+
+/* ------------------------------------------------------------------ 头部 */
+
+/* 位置行与工具行合并成一行 50px：左路径，右视图/排序/检查器。 */
+.file-library-workspace .file-library-location-row,
+.wb-pane .file-library-workspace .file-library-location-row {
+  min-height: 50px;
+  height: 50px;
+  gap: 10px;
+  padding: 0 22px;
+  border-bottom: 1px solid var(--zc-divider);
+}
+
+.file-library-workspace .file-library-location-row > .wb-path-section,
+.wb-pane .file-library-workspace .file-library-location-row > .wb-path-section {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+/* 兜底：没有标签行插槽时（独立渲染 / 测试），工具行仍是自己的 32px 行 */
+.file-library-workspace > .fm-workflow,
+.wb-pane .file-library-workspace > .fm-workflow {
+  min-height: 34px;
+  padding: 2px 22px;
+}
+
+/* -------------------------------------------------------------- 表格字号 */
+
+/* 行内两行：文件名 13/520 + 所在目录 11.5 t3 */
+.shared-file-list-name-copy {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.shared-file-list-name-copy > strong {
+  font-size: 13px;
+  font-weight: 520;
+  line-height: 1.15;
+  letter-spacing: 0.002em;
+  color: var(--zc-text-primary);
+}
+
+.shared-file-list-name-copy > span {
+  font-size: 11.5px;
+  line-height: 1.2;
+  color: var(--zc-text-tertiary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 类型 12 t3；时间与大小右对齐并使用等宽数字（DESIGN-SPEC 5.4） */
+.shared-file-list-kind {
+  font-size: 12px;
+  color: var(--zc-text-secondary);
+}
+
+.shared-file-list-modified,
+.shared-file-list-size {
+  justify-self: end;
+  font-size: 12px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  color: var(--zc-text-tertiary);
+}
+
+/* 表头右两列同样右对齐，与数值对齐 */
+.shared-file-list-header-cell:has(.shared-file-list-size-heading) {
+  justify-content: flex-end;
+}
+
+/* ------------------------------------------------------------ 目录树密度 */
+
+.file-library-navigation-slot .file-tree-row,
+.file-library-navigation-slot .file-library-tree-row {
+  min-height: 28px;
+}
+
+/* ---------------------------------------------------------- 检查器与状态 */
+
+/* 检查器常驻时，表格与它之间保持一条发丝线，不额外加圆角 */
+.file-library-workspace .file-library-context-panel-inline {
+  border-radius: 0;
+}
+
+/* 状态条 31px（DESIGN-SPEC 7.1 第 16 条） */
+.file-library-workspace ~ .file-library-status-bar,
+.file-library-status-bar {
+  min-height: 31px;
+}
+
+/* ------------------------------------------------------------ 面包屑与工具 */
+
+/* 原型的路径是纯文字，不是一条铺满的输入框底色 */
+.wb-pathbar .wb-crumbs {
+  flex: 0 1 auto;
+  min-height: 24px;
+  padding: 0 2px;
+  border-radius: 0;
+  background: transparent;
+}
+
+/* 分隔符用 ›，和原型一致 */
+.wb-pathbar .wb-crumbs button + button::before {
+  content: "›";
+  margin: 0 3px 0 1px;
+  color: var(--zc-text-tertiary);
+  opacity: 0.75;
+}
+
+.wb-pathbar .wb-crumbs button {
+  padding: 2px 4px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--zc-text-secondary);
+}
+
+.wb-pathbar .wb-crumbs button[aria-current="page"] {
+  color: var(--zc-text-primary);
+  font-weight: 560;
+}
+
+/* 窗格数徽标在标签行里是个实心色块，抢视线：只留图标 */
+.wb-tabs-row .wb-pane-menu-count {
+  display: none;
+}
+
+.wb-tabs-row .wb-pane-menu-trigger {
+  min-width: 28px;
+  width: 28px;
+  height: 24px;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--zc-text-tertiary);
+}
+
+.wb-tabs-row .wb-pane-menu-trigger:hover {
+  background: var(--zc-surface-hover);
+  color: var(--zc-text-secondary);
+}
+
+/* ------------------------------------------------------------ 检查器预览 */
+
+/* 预览块：原型里检查器的视觉主体，150 高、r14（DESIGN-SPEC 5.6） */
+.file-library-context-preview {
+  position: relative;
+  display: grid;
+  place-items: center;
+  height: 150px;
+  margin: 2px 0 14px;
+  border-radius: 14px;
+  background: var(--zc-surface-subtle);
+  color: var(--zc-text-tertiary);
+}
+
+.file-library-context-preview svg {
+  opacity: 0.55;
+}
+
+.file-library-context-preview-tag {
+  position: absolute;
+  right: 11px;
+  bottom: 9px;
+  font-size: 10px;
+  font-weight: 500;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--zc-text-tertiary);
+}
+
+/* 标题行现在没有图标槽，标题直接占满宽度 */
+.file-library-context-content-inner > .file-library-context-entry-heading {
+  align-items: flex-start;
+  gap: 0;
+}
+
+/* 检查器动作：一颗次按钮 + 一颗安静按钮，并排一行（原型是「预览 / 显示位置」） */
+.file-library-context-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.file-library-context-actions > div {
+  display: flex;
+  flex-wrap: nowrap;
+  gap: 8px;
+}
+
+.file-library-context-actions button {
+  flex: 0 0 auto;
+  width: auto;
+  min-height: 30px;
+  height: 30px;
+  padding: 0 12px;
+  font-size: 12px;
+}
+
+.file-library-context-actions button[data-context-action="quiet"] {
+  border-color: transparent;
+  background: transparent;
+  box-shadow: none;
+  color: var(--zc-text-secondary);
+}
+
+.file-library-context-actions button[data-context-action="quiet"]:enabled:hover {
+  background: var(--zc-surface-hover);
+  color: var(--zc-text-primary);
+}
+
+/* -------------------------------------------------------------- 表头对齐 */
+
+/* 「名称」要让到文件名首字（图标 18 + 间距 10），不是对齐图标起点 */
+.shared-file-list-header-cell:nth-child(2) {
+  padding-left: 26px;
+}
+
+/* 最后两列与数值同侧右对齐，否则表头在左、数字在右，中间空一条 */
+.shared-file-list-header-cell:nth-last-child(-n + 2) {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+}
+
+.shared-file-list-header-cell:nth-last-child(-n + 2) > button,
+.shared-file-list-header-cell:nth-last-child(-n + 2) > span:not([role="separator"]) {
+  justify-self: end;
+  text-align: right;
+}
+
+/* 数值列铺满自己的轨道，右对齐才有可对齐的边 */
+.shared-file-list-modified,
+.shared-file-list-size {
+  justify-self: stretch;
+}
+
+/* -------------------------------------------------------------- 状态栏 */
+
+/* 段间用「·」分隔，和原型「8 项 · 共 891 MB」同一口径 */
+.fl-status-count + .fl-status-selection::before,
+.fl-status-count + .fl-status-text::before,
+.fl-status-selection + .fl-status-text::before {
+  content: "·";
+  margin: 0 6px;
+  color: var(--zc-text-tertiary);
+  opacity: 0.7;
+}
+
+.fl-status {
+  font-size: 11.5px;
+  padding-inline: 22px;
+}
+
+/* ------------------------------------------------------ 表格上方的搜索行 */
+
+/* 内容槽不再自带内边距：表格自己吃 12/24/22（DESIGN-SPEC 5.4），
+   否则表格会被推到 14+20 的位置，和原型的 12/24 对不上。 */
+.file-library-workspace .file-library-content-slot {
+  display: flex;
+  min-height: 0;
+  flex-direction: column;
+  padding: 0;
+}
+
+.file-library-workspace .file-library-content-body {
+  display: flex;
+  min-height: 0;
+  flex: 1 1 auto;
+  flex-direction: column;
+}
+
+.file-library-workspace .file-library-content-body > * {
+  min-height: 0;
+  flex: 1 1 auto;
+}
+
+/* 38px：左侧搜索 340×26，右侧留给计数与筛选（DESIGN-SPEC 7.1 第 3 条） */
+.file-library-workspace .file-library-pane-head {
+  display: flex;
+  min-height: 38px;
+  height: 38px;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 8px;
+  padding: 0 10px;
+  border-bottom: 1px solid var(--zc-divider);
+}
+
+.file-library-workspace .file-library-pane-head > [data-search-field="true"],
+.file-library-workspace .file-library-pane-head > .file-library-command-search-field,
+.file-library-workspace .file-library-pane-head > label {
+  width: 340px;
+  max-width: 100%;
+  min-height: 26px;
+}
+
+.file-library-workspace .file-library-pane-head [data-search-field="true"] input,
+.file-library-workspace .file-library-pane-head input {
+  font-size: 12px;
+}
+
+/* ------------------------------------------------------------ 起始页卡片 */
+
+/* 常用位置：四卡横排（原型 131×54，r10，图标→名称→状态），整卡可点 */
+.browse-location-grid[data-browse-places="true"] {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  overflow: visible;
+}
+
+.browse-location-grid[data-browse-places="true"] .browse-place-card {
+  min-height: 54px;
+  padding: 0;
+  border: 1px solid var(--zc-divider);
+  border-bottom: 1px solid var(--zc-divider);
+  border-radius: 10px;
+  background: var(--zc-surface);
+  box-shadow: none;
+}
+
+.browse-location-grid[data-browse-places="true"] .browse-place-card:hover {
+  background: var(--zc-surface);
+  border-color: var(--zc-border-strong);
+}
+
+.browse-place-button {
+  display: flex;
+  width: 100%;
+  min-height: 52px;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 1px;
+  padding: 8px 12px;
+  border-radius: 9px;
+  text-align: left;
+}
+
+.browse-place-icon {
+  display: inline-flex;
+  color: var(--zc-text-secondary);
+}
+
+.browse-place-name {
+  font-size: 12.5px;
+  font-weight: 560;
+  color: var(--zc-text-primary);
+  overflow: hidden;
+  max-width: 100%;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.browse-place-meta {
+  font-size: 10.5px;
+  line-height: 1.35;
+  color: var(--zc-text-tertiary);
+  overflow: hidden;
+  max-width: 100%;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (max-width: 900px) {
+  .browse-location-grid[data-browse-places="true"] {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+/* 起始页标题块：34px 图标砖 → 17/600 标题 → 12.5 说明 */
+.browse-start-icon {
+  display: grid;
+  width: 34px;
+  height: 34px;
+  margin-bottom: 12px;
+  place-items: center;
+  border-radius: 9px;
+  background: var(--zc-surface-subtle);
+  color: var(--zc-text-secondary);
+}
+
+.file-library-workspace .browse-mode-title {
+  font-size: 17px;
+  font-weight: 600;
+  letter-spacing: -0.005em;
+}
+
+.file-library-workspace .browse-mode-description {
+  margin-top: 4px;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--zc-text-tertiary);
+}
+
+/* 卡片按原型的 54px 高收紧：图标 14 → 名称 12.5/14 → 状态 10.5/12 */
+.browse-location-grid[data-browse-places="true"] .browse-place-card {
+  height: 54px;
+  min-height: 54px;
+}
+
+.browse-place-button {
+  display: flex;
+  height: 54px;
+  min-height: 0;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: flex-start;
+  gap: 0;
+  padding: 5px 10px;
+}
+
+.browse-place-icon {
+  height: 13px;
+  margin-bottom: 1px;
+  line-height: 0;
+}
+
+.browse-place-icon svg {
+  width: 14px;
+  height: 14px;
+}
+
+.browse-place-name {
+  font-size: 12.5px;
+  line-height: 15px;
+  font-weight: 560;
+}
+
+.browse-place-meta {
+  font-size: 10.5px;
+  line-height: 12px;
+}
+
+/* --------------------------------------------------------------- 标签页 */
+
+/* 原型：28px 高、r8、选中是白底 + 1px 环 + 极浅影，不是底部蓝线 */
+.file-library-workspace ~ * .wb-tab,
+.wb-tabs-row .wb-tab {
+  border-radius: 8px;
+  background: transparent;
+}
+
+.wb-tabs-row .wb-tab[data-active="true"] {
+  background: var(--zc-surface);
+  box-shadow: inset 0 0 0 1px var(--zc-border), 0 1px 2px rgba(16, 32, 56, 0.05);
+  color: var(--zc-text-primary);
+}
+
+.wb-tabs-row .wb-tab > [role="tab"] {
+  min-height: 28px;
+  padding: 4px 10px;
+  font-size: 12.5px;
+}
+
+/* ------------------------------------------------------------- 表格外框 */
+
+/* 行是绝对定位（left:0 对齐内边距盒），所以左右不能再加内边距，
+   否则表头与行会错开。上下内边距保留。 */
+.file-library-content-body .shared-file-list,
+.file-library-content-body [role="listbox"].shared-file-list {
+  padding: 12px 0 22px;
+}
+
+@media (max-width: 1180px) {
+  .file-library-content-body .shared-file-list,
+  .file-library-content-body [role="listbox"].shared-file-list {
+    padding: 10px 0 18px;
+  }
+}
+
+/* 行与表头左内边距统一为 10，名称列才会落在同一竖线上 */
+.file-library-content-body .shared-file-list-row {
+  padding-left: 10px;
+}
+
+/* 搜索框：原型的浅底处方块（r8 / 26 高 / 无描边），不是白底输入框 */
+.file-library-workspace .file-library-pane-head [data-search-field="true"] {
+  min-height: 26px;
+  height: 26px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: var(--zc-surface-subtle);
+  box-shadow: none;
+}
+
+.file-library-workspace .file-library-pane-head [data-search-field="true"]:focus-within {
+  border-color: var(--zc-primary);
+  background: var(--zc-surface);
+}
+
+.file-library-workspace .file-library-pane-head [data-search-field="true"] input {
+  height: 24px;
+  font-size: 12px;
+}
+
+/* 卡片内三行不允许被压缩：竖排 flex 的 shrink 会把文字挤成半个字高 */
+.browse-place-button > * {
+  flex: 0 0 auto;
+}
+
+.browse-place-icon {
+  display: flex;
+  height: 14px;
+  align-items: center;
+  line-height: 0;
+}
+
+.browse-place-icon svg {
+  display: block;
+  width: 14px;
+  height: 14px;
+}
+
+.browse-place-name {
+  height: 15px;
+}
+
+.browse-place-meta {
+  height: 12px;
+}
+
+/* 卡片图标是裸图标（原型没有 32px 的蓝色图标砖），只有位置行才用图标砖 */
+.browse-place-card .browse-location-card-icon {
+  width: 16px;
+  height: 16px;
+  border-radius: 0;
+  background: transparent;
+  color: var(--zc-text-secondary);
+}
+
+.browse-place-card .browse-location-card-icon svg {
+  width: 15px;
+  height: 15px;
+}
+
+/* 头部计数：11.5 三级字，紧贴排序图标左侧（原型「8 项」） */
+.file-library-command-count {
+  flex: 0 0 auto;
+  margin: 0 2px 0 10px;
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  color: var(--zc-text-tertiary);
+  white-space: nowrap;
+}
+
+/* 树里的状态文案收一档：11 号字在 196px 列里会摊成三行 */
+.file-library-navigation-slot [role="status"],
+.file-library-navigation-slot .file-library-navigation-muted {
+  font-size: 10.5px;
+  line-height: 1.45;
+}
+
+/* 原型的树直接从第一行开始，没有「文件库导航」标题块 */
+.file-library-navigation-slot .file-library-navigation-header {
+  display: none;
+}
+
+/* 树行 28 高 / 12.5 字（DESIGN-SPEC 7.1 第 14 条） */
+.file-library-navigation-slot [role="tree"] > *,
+.file-library-navigation-slot .file-library-tree-row,
+.file-library-navigation-slot .file-library-navigation-list > button {
+  min-height: 28px;
+}
+
+/* 原型里「文件夹」是树的最后一组：用 order 把它压到底，不打乱数据流 */
+.file-library-navigation-slot .file-library-navigation-panel {
+  display: flex;
+  flex-direction: column;
+}
+
+.file-library-navigation-slot .file-library-navigation-panel > * {
+  flex: 0 0 auto;
+}
+
+.file-library-navigation-slot .file-library-navigation-panel > section[data-file-library-directory-tree] {
+  order: 9;
+}

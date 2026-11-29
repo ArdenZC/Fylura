@@ -35,11 +35,11 @@ export function AutomationWorkspace() {
     if (owner.activePlan?.id === planId && owner.activePlanState === "loaded") setView("organize");
     else setOpenError(true);
   };
-  return <div className={`${pageSurface} space-y-5 p-4 sm:p-6`}>
+  return <div className={`${pageSurface} min-h-0 flex-1 overflow-y-auto space-y-5 p-4 sm:p-6`}>
     <div className="flex min-w-0 flex-wrap items-center justify-between gap-3"><h2 className="text-lg font-semibold">{t(advanced ? "automationAdvancedPolicies" : "automationIntents")}</h2>
-      <div className="flex flex-wrap gap-2" role="group" aria-label={t("automationWorkspaceNavigationLabel")}>
-        <Button aria-pressed={!advanced} aria-controls="automation-workspace-panel" onClick={() => setAutomationSurface("intents")}>{t("automationIntents")}</Button>
-        <Button aria-pressed={advanced} aria-controls="automation-workspace-panel" onClick={() => setAutomationSurface("advanced-policies")}>{t("automationAdvancedPolicies")}</Button>
+      <div className="zc-seg" role="group" aria-label={t("automationWorkspaceNavigationLabel")}>
+        <button type="button" aria-pressed={!advanced} aria-controls="automation-workspace-panel" onClick={() => { setEditor(null); setAutomationSurface("intents"); }}>{t("automationIntents")}</button>
+        <button type="button" aria-pressed={advanced} aria-controls="automation-workspace-panel" onClick={() => { setEditor(null); setAutomationSurface("advanced-policies"); }}>{t("automationAdvancedPolicies")}</button>
       </div>
     </div>
     {advanced ? <section id="automation-workspace-panel" aria-label={t("automationAdvancedPolicies")} className="min-w-0 space-y-4">

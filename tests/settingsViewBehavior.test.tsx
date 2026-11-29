@@ -293,13 +293,11 @@ afterEach(() => {
 });
 
 function aiModeTrigger() {
-  return container.querySelector<HTMLButtonElement>("#settings-ai-mode-trigger")!;
+  return container.querySelector<HTMLButtonElement>('#settings-ai-mode [role="radio"][aria-checked="true"]')!;
 }
 
 async function chooseAIMode(label: string) {
-  const trigger = aiModeTrigger();
-  await act(async () => trigger.click());
-  const option = [...document.querySelectorAll<HTMLButtonElement>("[data-settings-select-option]")]
+  const option = [...container.querySelectorAll<HTMLButtonElement>('#settings-ai-mode [role="radio"]')]
     .find((item) => item.textContent?.includes(label));
   if (!option) throw new Error(`AI mode option not found: ${label}`);
   await act(async () => option.click());
@@ -315,7 +313,7 @@ async function chooseSettingSelect(id: string, label: string) {
 }
 
 function aiModeValue() {
-  return container.querySelector<HTMLElement>("#settings-ai-mode-trigger [data-settings-select-value]")?.textContent;
+  return container.querySelector<HTMLElement>('#settings-ai-mode [role="radio"][aria-checked="true"]')?.textContent;
 }
 
 describe("settings view behavior", () => {
@@ -454,7 +452,8 @@ describe("settings view behavior", () => {
     requestSettingsSection("settings-privacy");
     await act(async () => root.render(<SettingsView />));
     await flushEffects();
-    expect(container.querySelector('[data-settings-section="settings-privacy"]')?.getAttribute("aria-current")).toBe("location");
+    /* 导航按一级分组选中：诊断属于「高级与诊断」组 */
+    expect(container.querySelector('[data-settings-section="settings-advanced"]')?.getAttribute("aria-current")).toBe("location");
     expect(document.activeElement).toBe(container.querySelector("#settings-privacy-heading"));
   });
 
@@ -665,12 +664,12 @@ describe("settings view behavior", () => {
     expect(keyType()).toBe("password");
 
     await act(async () => reveal());
-    await act(async () => container.querySelector<HTMLButtonElement>('[data-settings-section="settings-privacy"]')?.click());
+    await act(async () => container.querySelector<HTMLButtonElement>('[data-settings-section="settings-advanced"]')?.click());
     expect(keyType()).toBe("password");
     await act(async () => container.querySelector<HTMLButtonElement>('[data-settings-section="settings-ai"]')?.click());
 
     await act(async () => reveal());
-    await act(async () => container.querySelector<HTMLButtonElement>('[data-settings-section="settings-privacy"]')?.click());
+    await act(async () => container.querySelector<HTMLButtonElement>('[data-settings-section="settings-advanced"]')?.click());
     expect(keyType()).toBe("password");
     await act(async () => container.querySelector<HTMLButtonElement>('[data-settings-section="settings-ai"]')?.click());
 

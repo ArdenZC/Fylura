@@ -4,6 +4,7 @@ import { usePane, usePaneQuerySelector } from "./workbench/PaneContext";
 import { usePreviewExperience } from "./preview/PreviewExperienceProvider";
 import { ArrowLeft, ArrowRight, ChevronRight, Columns3, Grid2X2, List, PanelLeftClose, PanelLeftOpen, PanelRightClose, PanelRightOpen, SlidersHorizontal } from "lucide-react";
 import { lazy, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
+import { createPortal } from "react-dom";
 import { useChromeContext, useI18nContext } from "../../contexts/AppContexts";
 import type { WorkspaceViewMode } from "../../fileWorkspace";
 import { playViewSwap } from "../../utils/motion";
@@ -69,6 +70,12 @@ export function FileLibraryWorkspace({ active = true }: { active?: boolean }) { 
 
 function FileLibraryPane() {
   const pane = usePane();
+  /* v5：工作区操作挂在标签行。插槽只存在一份，只有焦点窗格往里挂；
+     多窗格时其余窗格不渲染，避免某个窗格头上多出一整行。 */
+  const tabActionsSlot = useTabActionsSlot();
+  const ownsTabActions = Boolean(tabActionsSlot) && pane?.focused === true;
+  const multiToolbarSlot = useMultiToolbarSlot(Boolean(pane?.wideMultiPane));
+  const ownsMultiToolbar = Boolean(pane?.wideMultiPane && pane?.focused && multiToolbarSlot);
   const query = usePaneQuerySelector();
   const { controller, state } = useFileLibraryExperience();
   const { t } = useI18nContext();
@@ -111,6 +118,22 @@ function FileLibraryPane() {
 
   const history = state.workspace.session;
   const contextOpen = history.presentation.contextOpen === true;
+
+  /* 检查器是文件页单栏宽屏的常驻右栏（DESIGN-SPEC 5.6）。多窗格并排时自动收起浮动检查器避免遮挡窗格列表，用户仍可点击工具栏按需唤出。 */
+  const prevWideMultiRef = useRef(Boolean(pane?.wideMultiPane));
+  useEffect(() => {
+    const nowMulti = Boolean(pane?.wideMultiPane);
+    if (!prevWideMultiRef.current && nowMulti && history.presentation.contextOpen) {
+      controller.setContextOpen(false);
+    }
+    prevWideMultiRef.current = nowMulti;
+  }, [pane?.wideMultiPane, history.presentation.contextOpen, controller]);
+
+  useEffect(() => {
+    if (layout !== "large" || pane?.wideMultiPane) return;
+    if (history.presentation.contextOpen !== undefined) return;
+    controller.setContextOpen(true);
+  }, [layout, pane?.wideMultiPane, history.presentation.contextOpen, controller]);
   const viewMode = history.presentation.viewMode
     ?? (state.mode === "browse" && platform === "darwin" ? "columns" : "list");
   const targetLabel = state.mode === "library"
@@ -195,6 +218,39 @@ function FileLibraryPane() {
     return () => window.removeEventListener("keydown", handleLocalSearchShortcut);
   }, [commandBarSurface, pane?.focused, pane?.visible]);
 
+  const paneBadgeLetter = ["A", "B", "C", "D"][pane?.paneIndex ?? 0] ?? "A";
+  const subpaneDisplayPath = pane?.routingHint || targetLabel;
+
+  const locationRowNode = (
+    <div className={`file-library-location-row${pane?.wideMultiPane ? " is-shared-multi" : ""}`}>
+      <PathBar />
+      <WorkspaceCommandBar
+        fixtureControls={isManagedLibraryBrowserFixture() && <div className="file-library-mode-switch" role="tablist" aria-label="Managed Library compatibility fixture">
+        {(["library", "browse"] as const).map((mode) => <button className="file-library-mode-button" key={mode} role="tab" aria-selected={state.mode === mode} data-file-library-mode={mode} onClick={() => void controller.switchMode(mode)}>{mode === "library" ? t("fileLibraryModeLibrary") : t("fileLibraryModeBrowse")}</button>)}
+      </div>}
+        mode={state.mode}
+        targetLabel={targetLabel}
+        canGoBack={history.historyIndex > 0}
+        canGoForward={history.historyIndex >= 0 && history.historyIndex < history.history.length - 1}
+        onBack={() => void controller.back()}
+        onForward={() => void controller.forward()}
+        navigationOpen={navigationVisible}
+        onNavigationToggle={toggleNavigation}
+        navigationToggleRef={navigationToggleRef}
+        localSearch={commandBarSurface?.search}
+        sourceActions={commandBarSurface?.actions}
+        count={commandBarSurface?.count}
+        contextOpen={contextOpen}
+        onContextToggle={toggleContext}
+        viewMode={viewMode}
+        onViewModeChange={changeViewMode}
+        onSyncViewToAllPanes={pane?.wideMultiPane ? pane.syncViewModeToAllPanes : undefined}
+        platform={platform}
+        t={t}
+      />
+    </div>
+  );
+
   return (
     <LibraryNavigationSurfaceProvider>
       <FileLibraryCommandBarSurfaceProvider value={{ registerSurface, clearSurface }}>
@@ -212,39 +268,44 @@ function FileLibraryPane() {
             data-layout={layout}
             data-platform={platform}
             data-mode={state.mode}
+            data-wide-multipane={pane?.wideMultiPane ? "true" : "false"}
             data-detached-browse={state.detachedBrowse ? "true" : "false"}
             data-context-open={contextOpen ? "true" : "false"}
             data-file-library-navigation-open={navigationVisible ? "true" : "false"}
             data-tree-inline={treeInline ? "true" : "false"}
             style={layout === "large" ? { "--file-tree-width": `${treeWidth}px` } as React.CSSProperties : undefined}
           >
-            <div className="file-library-location-row">
-            <PathBar />
-            <WorkspaceCommandBar
-              fixtureControls={isManagedLibraryBrowserFixture() && <div className="file-library-mode-switch" role="tablist" aria-label="Managed Library compatibility fixture">
-              {(["library", "browse"] as const).map((mode) => <button className="file-library-mode-button" key={mode} role="tab" aria-selected={state.mode === mode} data-file-library-mode={mode} onClick={() => void controller.switchMode(mode)}>{mode === "library" ? t("fileLibraryModeLibrary") : t("fileLibraryModeBrowse")}</button>)}
-            </div>}
-              mode={state.mode}
-              targetLabel={targetLabel}
-              canGoBack={history.historyIndex > 0}
-              canGoForward={history.historyIndex >= 0 && history.historyIndex < history.history.length - 1}
-              onBack={() => void controller.back()}
-              onForward={() => void controller.forward()}
-              navigationOpen={navigationVisible}
-              onNavigationToggle={toggleNavigation}
-              navigationToggleRef={navigationToggleRef}
-              localSearch={commandBarSurface?.search}
-              sourceActions={commandBarSurface?.actions}
-              contextOpen={contextOpen}
-              onContextToggle={toggleContext}
-              viewMode={viewMode}
-              onViewModeChange={changeViewMode}
-              platform={platform}
-              t={t}
-            />
-            </div>
+            {pane?.wideMultiPane ? (
+              <>
+                {ownsMultiToolbar && multiToolbarSlot ? createPortal(locationRowNode, multiToolbarSlot) : null}
+                <header className="wb-subpane-head" data-subpane-focused={pane.focused ? "true" : "false"}>
+                  <span className="wb-subpane-badge">{paneBadgeLetter}</span>
+                  <span className="wb-subpane-path" title={subpaneDisplayPath}>{subpaneDisplayPath}</span>
+                  {commandBarSurface?.filterBadges?.map((badge) => (
+                    <button
+                      key={badge.key}
+                      type="button"
+                      className="wb-subpane-chip"
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        badge.onClear();
+                      }}
+                    >
+                      <span>{badge.label}</span>
+                      <span aria-hidden="true">×</span>
+                    </button>
+                  ))}
+                  {commandBarSurface?.count !== undefined ? (
+                    <span className="wb-subpane-count">
+                      {t("statusItems").replace("{count}", String(commandBarSurface.count))}
+                    </span>
+                  ) : null}
+                </header>
+              </>
+            ) : locationRowNode}
 
-            <FileManagementToolbar />
+            {tabActionsSlot ? null : <FileManagementToolbar />}
+            {ownsTabActions && tabActionsSlot ? createPortal(<FileManagementToolbar />, tabActionsSlot) : null}
             <ContextPanelPresentationProvider
               layout={layout}
               paneOverlay={pane?.wideMultiPane === true}
@@ -289,9 +350,11 @@ function FileLibraryPane() {
                 ) : null}
 
                 <main className="file-library-content-slot" data-workspace-slot="content">
-                  {state.mode === "library"
-                    ? <LibrarySourceSlot />
-                    : <BrowseMode />}
+                  <div className="file-library-content-body">
+                    {state.mode === "library"
+                      ? <LibrarySourceSlot />
+                      : <BrowseMode />}
+                  </div>
                 </main>
 
               </div>
@@ -304,6 +367,30 @@ function FileLibraryPane() {
       </FileLibraryCommandBarSurfaceProvider>
     </LibraryNavigationSurfaceProvider>
   );
+}
+
+/**
+ * v5：标签行右侧的操作插槽。只有焦点窗格渲染工具条，避免多标签/多窗格
+ * 同时往同一个节点里塞出两三行重复按钮。
+ */
+function useTabActionsSlot() {
+  const [slot, setSlot] = useState<HTMLElement | null>(null);
+  useLayoutEffect(() => {
+    setSlot(document.querySelector<HTMLElement>("[data-wb-tab-actions]"));
+  }, []);
+  return slot;
+}
+
+function useMultiToolbarSlot(active: boolean) {
+  const [slot, setSlot] = useState<HTMLElement | null>(null);
+  useLayoutEffect(() => {
+    if (!active) {
+      setSlot(null);
+      return;
+    }
+    setSlot(document.querySelector<HTMLElement>("[data-wb-multi-bar-slot]"));
+  }, [active]);
+  return slot;
 }
 
 /**
@@ -391,7 +478,8 @@ export function focusLocalFileLibrarySearch(
 ) {
   if (event.isComposing || event.defaultPrevented) return false;
   if (event.altKey || isFileLibraryShortcutExcludedTarget(event.target)) return false;
-  if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== "f") return false;
+  const isSlash = event.key === "/" && !event.ctrlKey && !event.metaKey && !event.shiftKey;
+  if (!isSlash && (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== "f")) return false;
   const input = surface?.enabled ? surface.searchInputRef.current : null;
   if (!input) return false;
   event.preventDefault();
@@ -414,8 +502,11 @@ type WorkspaceCommandBarProps = {
   navigationToggleRef?: RefObject<HTMLButtonElement | null>;
   localSearch?: ReactNode;
   sourceActions?: ReactNode;
+  /** 已载入条目数，头部「N 项」（原型在排序图标左侧） */
+  count?: number;
   viewMode?: WorkspaceViewMode;
   onViewModeChange?: (viewMode: WorkspaceViewMode) => void;
+  onSyncViewToAllPanes?: (viewMode: WorkspaceViewMode) => void;
   /** Passed in rather than read from context so the bar stays renderable in
    * isolation; the column mode is a macOS browsing form. */
   platform?: string;
@@ -444,8 +535,10 @@ export function WorkspaceCommandBar({
   navigationToggleRef,
   localSearch,
   sourceActions,
+  count,
   viewMode = "list",
   onViewModeChange,
+  onSyncViewToAllPanes,
   platform,
   contextOpen = false,
   onContextToggle = () => undefined,
@@ -497,6 +590,11 @@ export function WorkspaceCommandBar({
       </div>
 
       {localSearch ? <div className="file-library-command-search" data-file-library-command-search="true">{localSearch}</div> : null}
+      {count !== undefined ? (
+        <span className="file-library-command-count" data-file-library-command-count={count}>
+          {t("statusItems").replace("{count}", String(count))}
+        </span>
+      ) : null}
       {sourceActions ? mode === "library" ? <div className="file-library-command-actions" data-file-library-source-actions="true">{sourceActions}</div> : <details className="file-library-query-menu" data-file-library-query-menu onBlur={(event) => {
         if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false;
       }} onKeyDown={(event) => {
@@ -506,7 +604,19 @@ export function WorkspaceCommandBar({
         }
       }}>
         <summary className="file-library-command-button" aria-label={t("fileLibrarySortFilter")} title={t("fileLibrarySortFilter")}><SlidersHorizontal size={15} aria-hidden="true" /></summary>
-        <div className="file-library-command-actions" data-file-library-source-actions="true">{sourceActions}</div>
+        <div className="file-library-command-actions" data-file-library-source-actions="true">
+          {sourceActions}
+          {onSyncViewToAllPanes ? (
+            <button
+              type="button"
+              className="file-library-command-button zc-sync-panes-btn"
+              data-wb-sync-views="true"
+              onClick={() => onSyncViewToAllPanes(viewMode)}
+            >
+              <span>⇄ {platform === "darwin" ? "Sync View to All Panes" : "将当前视图同步到全部窗格"}</span>
+            </button>
+          ) : null}
+        </div>
       </details> : null}
 
       <div className="file-library-view-switch" role="group" aria-label={t("fileLibraryViewModeLabel")} data-file-library-view-mode={viewMode}>

@@ -6,6 +6,7 @@ import type { Translator } from "../../../types/ui";
 import { committedLifecycleRecoveryFailure } from "../../../utils/viewHelpers";
 import { focusVisibleState, buttonSecondary } from "../../../utils/tw";
 import { quietText } from "../../shared/ui";
+import { SettingsSegmentedControl } from "../components/SettingsPrimitives";
 
 export function IndexCoverageSettings({ t, sources, disabled, statusText }: { t: Translator; sources: GlobalIndexSource[]; disabled: boolean; statusText?: (status: string) => string }) {
   const [snapshot, setSnapshot] = useState<IndexCoverageSnapshot | null>(null);
@@ -93,11 +94,23 @@ export function IndexCoverageSettings({ t, sources, disabled, statusText }: { t:
   return <fieldset className="grid min-w-0 gap-3 rounded-lg border border-[var(--zc-control-border)] p-3" disabled={disabled || busy} aria-busy={busy}>
     <legend className="px-1 text-sm font-medium">{t("indexCoverageTitle")}</legend>
     <p className={quietText}>{t("indexCoverageAuthorization")}</p>
-    <label className="grid gap-1 text-sm">{t("indexCoverageMode")}
-      <select aria-label={t("indexCoverageMode")} value={mode} disabled={!editable} onChange={(e) => { setMode(e.target.value as IndexCoverageMode); clearPreview(); }} className={`${focusVisibleState} min-h-9 max-w-full rounded border border-[var(--zc-control-border)] bg-[var(--zc-surface)] p-2`}>
+    <div className="relative flex flex-wrap items-center justify-between gap-2 text-sm">
+      <span className="font-medium text-[var(--zc-text-primary)]">{t("indexCoverageMode")}</span>
+      <select tabIndex={-1} aria-hidden="true" value={mode} disabled={!editable} onChange={(e) => { setMode(e.target.value as IndexCoverageMode); clearPreview(); }} className="pointer-events-none absolute h-px w-px overflow-hidden opacity-0">
         <option value="smart_lean">{t("indexCoverageSmart")}</option><option value="broad_coverage">{t("indexCoverageBroad")}</option><option value="custom">{t("indexCoverageCustom")}</option>
       </select>
-    </label>
+      <SettingsSegmentedControl
+        ariaLabel={t("indexCoverageMode")}
+        value={mode}
+        disabled={!editable}
+        options={[
+          { value: "smart_lean" as const, label: t("indexCoverageSmart") },
+          { value: "broad_coverage" as const, label: t("indexCoverageBroad") },
+          { value: "custom" as const, label: t("indexCoverageCustom") }
+        ]}
+        onChange={(next) => { setMode(next); clearPreview(); }}
+      />
+    </div>
     <p className={quietText}>{t("indexCoverageRulesHelp")}</p>
     {mode === "custom" ? <div className="grid min-w-0 gap-2">
       <label className="grid gap-1 text-sm">{t("indexCoverageSource")}<select aria-label={t("indexCoverageSource")} value={sourceId || authorized[0]?.volume.id || ""} onChange={(e) => { setSourceId(e.target.value); clearPreview(); }} className="zc-focus-visible focus-visible:outline-none min-h-9 min-w-0 rounded border border-[var(--zc-control-border)] bg-[var(--zc-surface)] p-2">

@@ -6,7 +6,7 @@ import {
   Cpu,
   House,
   Inbox,
-  Library,
+  Folder,
   LoaderCircle,
   LockKeyhole,
   Minus,
@@ -802,7 +802,7 @@ export function navGroups(t: Translator): NavGroup[] {
         // in Browse without any Managed Library scope or index authorization.
         // Global search deliberately has no rail entry: its only entry point is
         // the titlebar field plus Ctrl/⌘ K (DESIGN-SPEC §4.3).
-        { id: "library", label: t("filesWorkspace"), icon: Library },
+        { id: "library", label: t("filesWorkspace"), icon: Folder },
         { id: "organize", label: t("organizeFiles"), icon: Sparkles },
         { id: "cleanup", label: t("storageCleanup"), icon: Brush },
         { id: "safe_trash", label: t("safeTrashNav"), icon: Trash2 }

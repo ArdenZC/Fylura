@@ -2,7 +2,7 @@ import { SELECTED_PREVIEW_LIMIT } from "../preview/useSelectedPreview";
 import { useEffect, useState } from "react";
 import { buttonSecondary } from "../../../utils/tw";
 import type { Translator } from "../../../types/ui";
-import { File, Folder, Info, X } from "lucide-react";
+import { File, Folder, Info, Package, X } from "lucide-react";
 import { SideSheet } from "../../shared/ui";
 import { libraryRevealLabel } from "../presentation/fileLibraryPresentation";
 import { entryTypeLabel } from "../presentation/entryTypeLabel";
@@ -139,7 +139,7 @@ function BrowseContextContent({
   const selected = projection.selectedEntries[0];
   if (projection.kind === "inspector" && selected) {
     const isDirectory = selected.entryKind === "directory";
-    const Icon = isDirectory ? Folder : File;
+    const Icon = isDirectory ? Folder : /^(zip|tar|gz|7z|rar)$/i.test(selected.extension?.replace(/^\./, "") ?? "") ? Package : File;
     const typeLabel = isDirectory ? t("browseFolder") : entryTypeLabel(selected, t("browseFile"), t);
     const extensionTag = isDirectory
       ? t("browseFolder")

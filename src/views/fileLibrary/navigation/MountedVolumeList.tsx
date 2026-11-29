@@ -51,7 +51,7 @@ export function MountedVolumeList({ mounted, onOpen, t }: {
             <b>{location.displayName || location.path}</b>
             {chip ? <span className={`file-library-device-chip ${chip.variant}`}>{t(chip.key)}</span> : null}
           </span>
-          <small className="file-library-device-detail">{detail}</small>
+          <small className="file-library-device-detail" title={detail}>{detail}</small>
           {usedPercent !== null ? <span className="file-library-device-bar" aria-hidden="true"><i style={{ width: `${usedPercent}%` }} /></span> : null}
         </button>
         {location.volume?.canEject && location.available ? <button type="button" className="file-library-device-eject"

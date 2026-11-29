@@ -24,22 +24,18 @@
 }
 
 :root:not(.dark) .zc-app-frame {
-  background:
-    radial-gradient(46% 44% at 2% -10%, rgba(42, 149, 254, 0.62), transparent 58%),
-    radial-gradient(40% 42% at 104% 0%, rgba(122, 92, 255, 0.34), transparent 60%),
-    radial-gradient(54% 46% at 94% 108%, rgba(32, 196, 222, 0.30), transparent 62%),
-    radial-gradient(52% 42% at 42% 112%, rgba(166, 220, 255, 0.55), transparent 66%),
-    linear-gradient(96deg, rgba(42, 149, 254, 0.26), rgba(42, 149, 254, 0.10) 14%, transparent 30%),
-    radial-gradient(26% 40% at 3% 78%, rgba(72, 132, 255, 0.34), transparent 62%),
-    linear-gradient(164deg, #eef5fd, #dbe7f6);
+  background-color: #eef2f8;
+  background-image:
+    radial-gradient(62% 48% at 10% 0%, rgba(52, 120, 204, 0.14), transparent 72%),
+    radial-gradient(50% 42% at 92% 4%, rgba(108, 128, 162, 0.10), transparent 70%),
+    radial-gradient(55% 48% at 50% 100%, rgba(72, 142, 172, 0.07), transparent 74%);
 }
 
 :root.dark .zc-app-frame {
-  background:
-    radial-gradient(44% 42% at 4% -8%, rgba(42, 149, 254, 0.30), transparent 60%),
-    radial-gradient(38% 40% at 104% 2%, rgba(122, 92, 255, 0.22), transparent 62%),
-    radial-gradient(52% 44% at 92% 106%, rgba(30, 120, 150, 0.28), transparent 66%),
-    linear-gradient(164deg, #101720, #0a0e14);
+  background-color: #0e141c;
+  background-image:
+    radial-gradient(60% 46% at 12% 0%, rgba(44, 108, 196, 0.13), transparent 72%),
+    radial-gradient(48% 40% at 90% 6%, rgba(84, 104, 144, 0.09), transparent 70%);
 }
 
 .zc-shell-body {
@@ -59,8 +55,8 @@
 }
 
 .zc-titlebar {
-  -webkit-backdrop-filter: blur(24px) saturate(1.8);
-  backdrop-filter: blur(24px) saturate(1.8);
+  -webkit-backdrop-filter: blur(22px) saturate(1.18);
+  backdrop-filter: blur(22px) saturate(1.18);
 }
 
 :root:not(.dark) .zc-sidebar {

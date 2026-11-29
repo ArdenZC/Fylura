@@ -1011,17 +1011,17 @@ function StorageCleanupPanel({
   }, [t, updateAiWorkState]);
 
   const virtualizeFindings = findings.length > FINDING_VIRTUALIZATION_THRESHOLD;
-  const virtualizer = useVirtualizer({
+  const virtualizer = useVirtualizer<HTMLDivElement, HTMLElement>({
     count: findings.length,
     getScrollElement: () => findingListRef.current,
     estimateSize: () => FINDING_ROW_HEIGHT,
+    measureElement: (element) => element.offsetHeight,
     overscan: 5,
     getItemKey: (index) => findings[index]?.id ?? index
   });
   useEffect(() => {
     if (!virtualizeFindings) return;
     const frame = requestAnimationFrame(() => {
-      virtualizer.measure();
       findingListRef.current?.querySelectorAll<HTMLElement>("[data-index]").forEach((element) => virtualizer.measureElement(element));
     });
     return () => cancelAnimationFrame(frame);

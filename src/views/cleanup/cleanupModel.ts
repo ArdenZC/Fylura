@@ -10,7 +10,7 @@ import { normalizePathLike } from "../../utils/viewHelpers";
 export type CleanupTier = "safe" | "review" | "caution";
 export const FINDING_PAGE_SIZE = 100;
 export const AI_RECHECK_BATCH_SIZE = 50;
-export const FINDING_ROW_HEIGHT = 64;
+export const FINDING_ROW_HEIGHT = 76;
 
 export function isCleanupPreviewExecutable(preview: OperationPreview): boolean {
   return preview.status === "pending" && preview.is_executable === true && !preview.blocking_reason;

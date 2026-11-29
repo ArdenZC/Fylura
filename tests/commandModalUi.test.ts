@@ -92,7 +92,7 @@ describe("command modal spotlight polish", () => {
     expect(commandModal).toContain('<ShortcutHint badge="↑↓" label={t("commandNavigateHint")} />');
     expect(commandModal).toContain('<ShortcutHint badge="ESC" label={t("commandCloseHint")} />');
     expect(commandModal).toContain('<strong className={commandFileName}>');
-    expect(commandModal).toContain('className="text-[var(--zc-primary)]"');
+    expect(commandModal).toContain('focus-visible:bg-[var(--zc-surface-selected)]');
     expect(commandModal).not.toContain('ShortcutHint badge="↵"');
     expect(commandModal).not.toContain("badge={locateKey}");
     expect(commandModal).not.toContain("badge={sortingPreviewKey}");

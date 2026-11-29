@@ -118,6 +118,11 @@ async function runCase(viewport, density, scenario = "visibility", readiness = "
       const initialRows = await findings.count();
       assert(initialRows > 0 && initialRows < expectedFindingCount, `${label}: expected virtualization to mount only visible rows, got ${initialRows}`);
       const scrollArea = page.locator("[data-cleanup-findings-scroll-owner='virtualizer']");
+      await page.waitForFunction(() => {
+        const rows = [...document.querySelectorAll("[data-cleanup-findings] [data-analysis-finding-id]")]
+          .map((row) => row.getBoundingClientRect());
+        return rows.length > 1 && rows.every((row, index) => index === 0 || rows[index - 1].bottom <= row.top + 1);
+      });
       await scrollArea.evaluate((element) => element.scrollTo({ top: element.scrollHeight, behavior: "instant" }));
       const lastRow = page.locator('[data-analysis-finding-id="storage-safe-node-modules-48"]');
       await lastRow.waitFor({ state: "visible" });

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import type * as React from "react";
-import { Activity, Brush, ChevronRight, Clock3, CornerDownLeft, File as FileIcon, Folder, House, Library, Radar, Search, Settings, Sparkles, X, Zap } from "lucide-react";
+import { Activity, Brush, ChevronRight, Clock3, CornerDownLeft, File as FileIcon, Folder, House, Radar, Search, Settings, Sparkles, Trash2, X, Zap } from "lucide-react";
 import { motion, useReducedMotion } from "motion/react";
 import { searchRuntimeApi } from "../api/searchRuntimeApi";
 import type { SearchWindowSnapshot } from "../api/types";
@@ -68,9 +68,9 @@ const shortcutHint = "inline-flex min-w-0 items-center gap-1 whitespace-nowrap";
 const shortcutHintLabel = "hidden max-w-24 truncate text-[var(--zc-text-secondary)] sm:inline";
 const highlightMark =
   "bg-transparent font-semibold text-[var(--zc-primary-text)]";
-const commandIdleGroups = "grid gap-3 px-4 py-3";
+const commandIdleGroups = "grid gap-3 px-2 py-2";
 const commandIdleGroup = "grid gap-1 border-b border-[var(--zc-divider)] pb-3 last:border-b-0 last:pb-0";
-const commandIdleAction = cn("flex min-h-10 items-center gap-3 rounded-[var(--zc-radius-control)] px-2.5 text-left text-sm text-[var(--zc-text-secondary)] transition-[background,color] hover:bg-[var(--zc-surface-hover)] hover:text-[var(--zc-text-primary)]", focusVisibleState);
+const commandIdleAction = cn("flex min-h-[34px] items-center gap-2.5 rounded-[var(--zc-radius-control)] px-2 text-left text-[12.5px] text-[var(--zc-text-primary)] transition-colors hover:bg-[var(--zc-surface-hover)] focus-visible:bg-[var(--zc-surface-selected)]", focusVisibleState);
 const commandBackgroundStatus = "flex min-h-9 items-center gap-2 border-t border-[var(--zc-divider)] bg-[var(--zc-surface-subtle)] px-4 text-xs text-[var(--zc-text-secondary)]";
 const SEARCH_RESULT_LIMIT = 80;
 const standaloneSearchWindowCollapsedHeight = 160;
@@ -610,6 +610,14 @@ export function CommandModal({
             closeSpotlight();
             return;
           }
+          if (shouldShowIdleState && (event.key === "ArrowDown" || event.key === "ArrowUp")) {
+            const buttons = [...event.currentTarget.querySelectorAll<HTMLButtonElement>("[data-spotlight-idle-action]")];
+            const index = buttons.findIndex((button) => button === event.target);
+            const next = event.key === "ArrowDown" ? Math.min(buttons.length - 1, index + 1) : index - 1;
+            event.preventDefault();
+            (buttons[next] ?? inputRef.current)?.focus();
+            return;
+          }
           // Buttons retain native activation/focus behavior; Enter on Refresh
           // must never open the currently highlighted file.
           if (event.target instanceof Element && event.target.closest("button")) return;
@@ -962,13 +970,14 @@ function CommandIdleGroups({
     <>
       <div className={commandIdleGroups} aria-label={t("commandIdleTitle")}>
         <IdleGroup title={t("spotlightCommonTasks")}>
-          <IdleAction icon={<Library size={16} className="text-[var(--zc-primary)]" aria-hidden="true" />} label={t("filesWorkspace")} onClick={() => onOpen("library")} />
-          <IdleAction icon={<Sparkles size={16} className="text-[var(--zc-primary)]" aria-hidden="true" />} label={t("organizeFiles")} onClick={() => onOpen("organize")} />
-          <IdleAction icon={<Brush size={16} className="text-[var(--zc-primary)]" aria-hidden="true" />} label={t("storageCleanup")} onClick={() => onOpen("cleanup")} />
-          <IdleAction icon={<Clock3 size={16} className="text-[var(--zc-primary)]" aria-hidden="true" />} label={t("history")} onClick={() => onOpen("restore")} />
-          <IdleAction icon={<Zap size={16} className="text-[var(--zc-primary)]" aria-hidden="true" />} label={t("automation")} onClick={() => onOpen("automation")} />
-          <IdleAction icon={<House size={16} className="text-[var(--zc-primary)]" aria-hidden="true" />} label={t("overview")} onClick={() => onOpen("scanner")} />
-          <IdleAction icon={<Settings size={16} className="text-[var(--zc-primary)]" aria-hidden="true" />} label={t("settingsPageTitle")} onClick={() => onOpen("settings")} />
+          <IdleAction icon={<Folder size={15} aria-hidden="true" />} label={t("filesWorkspace")} description={t("spotlightFilesDescription")} onClick={() => onOpen("library")} />
+          <IdleAction icon={<Sparkles size={15} aria-hidden="true" />} label={t("organizeFiles")} description={t("commandOrganizeFilesDesc")} onClick={() => onOpen("organize")} />
+          <IdleAction icon={<Zap size={15} aria-hidden="true" />} label={t("automation")} description={t("automationFixedPolicy")} onClick={() => onOpen("automation")} />
+          <IdleAction icon={<Brush size={15} aria-hidden="true" />} label={t("storageCleanup")} description={t("commandCleanupDesc")} onClick={() => onOpen("cleanup")} />
+          <IdleAction icon={<Trash2 size={15} aria-hidden="true" />} label={t("safeTrashNav")} description={t("historyRestoreEligibility")} onClick={() => onOpen("safe_trash")} />
+          <IdleAction icon={<Clock3 size={15} aria-hidden="true" />} label={t("historyNav")} description={t("commandHistoryDesc")} onClick={() => onOpen("restore")} />
+          <IdleAction icon={<House size={15} aria-hidden="true" />} label={t("overview")} description={t("commandOverviewDesc")} onClick={() => onOpen("scanner")} />
+          <IdleAction icon={<Settings size={15} aria-hidden="true" />} label={t("settingsPageTitle")} description={t("commandSettingsDesc")} onClick={() => onOpen("settings")} />
         </IdleGroup>
       </div>
       <div className={commandFooter}>
@@ -1004,17 +1013,19 @@ function IdleGroup({ title, children }: { title: string; children: React.ReactNo
 function IdleAction({
   icon,
   label,
+  description,
   onClick
 }: {
   icon: React.ReactNode;
   label: string;
+  description: string;
   onClick: () => void;
 }) {
   return (
-    <button className={commandIdleAction} onClick={onClick}>
-      {icon}
-      <span>{label}</span>
-      <ChevronRight size={15} className="ml-auto text-[var(--zc-text-tertiary)]" />
+    <button className={commandIdleAction} data-spotlight-idle-action onClick={onClick} aria-label={label} title={description}>
+      <span className="shrink-0 text-[var(--zc-text-tertiary)]">{icon}</span>
+      <span className="shrink-0">{label}</span>
+      <small className="ml-auto min-w-0 truncate text-[11px] text-[var(--zc-text-tertiary)]" aria-hidden="true">{description}</small>
     </button>
   );
 }

@@ -63,14 +63,17 @@ export function FindingRow({
       data-analysis-finding-id={finding.id}
       data-tier={finding.tier}
     >
-      <div className="grid min-w-0 grid-cols-[32px_minmax(0,1fr)_auto] items-center gap-x-2 gap-y-1">
+      <div className="grid min-w-0 grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-2 gap-y-1">
         <div>
-          {!isCaution && <Button variant="ghost" size="compact" className="w-8 !px-0"
+          {!isCaution && <Button variant={needsAcknowledgement ? "secondary" : "ghost"} size="compact"
+            className={needsAcknowledgement ? "max-w-32 whitespace-normal" : "w-8 !px-0"}
             aria-label={selectionLabel} title={selectionLabel}
             disabled={interactionLocked || (!selectable && !needsAcknowledgement)}
             aria-pressed={selected} onClick={() => onToggle(finding)}>
             {selected ? <Check size={15} aria-hidden="true" /> : <Square size={15} aria-hidden="true" />}
+            {needsAcknowledgement && selectionLabel}
           </Button>}
+          {isCaution && <span className="block w-8" aria-hidden="true" />}
         </div>
         <div className="min-w-0">
           <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
@@ -91,10 +94,9 @@ export function FindingRow({
           {finding.status === "stale" && <Button variant="secondary" size="compact" className="w-8 !px-0" disabled={interactionLocked}
             title={t("storageCleanupFindingRecheck")} aria-label={t("storageCleanupFindingRecheck")} onClick={() => onRevalidate(finding)}><RefreshCw size={14} aria-hidden="true" /></Button>}
         </div>
-        {!evidenceExpanded && <p className="col-start-2 col-end-4 truncate text-xs text-[var(--zc-text-secondary)]" title={riskNote ? `${reason} · ${riskNote}` : reason}>{confidence} · {reason}{riskNote && <span className="text-[var(--zc-warning-text)]"> · {riskNote}</span>}</p>}
+        {!evidenceExpanded && <p className="col-start-2 col-end-4 truncate text-xs text-[var(--zc-text-secondary)]" title={riskNote ? `${reason} · ${riskNote}` : reason}>{confidence} · {t("storageCleanupFindingWhy")} · {reason}{riskNote && <span className="text-[var(--zc-warning-text)]"> · {riskNote}</span>}</p>}
         {!evidenceExpanded && aiAdvice && <p className="col-start-2 col-end-4 truncate text-xs text-[var(--zc-text-secondary)]" data-cleanup-ai-advice title={aiAdvice.reason}>{t("cleanupSavedAIAdvice")} · {aiAdvice.reason}</p>}
         {isCaution && <span className="col-start-2 col-end-4 text-xs text-[var(--zc-warning-text)]">{t("storageCleanupCautionHint")}</span>}
-        {needsAcknowledgement && <span className="col-start-2 col-end-4 text-xs text-[var(--zc-warning-text)]">{selectionLabel}</span>}
       </div>
       {evidenceExpanded && (
         <div className="grid gap-2 rounded-[var(--zc-radius-row)] bg-[var(--zc-surface-subtle)] p-3" data-finding-evidence>

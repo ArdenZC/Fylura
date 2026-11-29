@@ -7,7 +7,7 @@ import type { SearchWindowSnapshot } from "../api/types";
 import type { GlobalIndexStatus, GlobalSearchResult } from "../types/domain";
 import type { Translator, View } from "../types/ui";
 import { formatCount } from "../i18n";
-import { cn, focusVisibleState, focusWithinSurface, selectedFocusSurface } from "../utils/tw";
+import { cn, focusVisibleState, selectedFocusSurface } from "../utils/tw";
 import { compactPath, formatDisplayPath, readableError } from "../utils/viewHelpers";
 import { IconButton } from "./ui/Button";
 import { StateBlock } from "./ui/Notice";
@@ -34,16 +34,15 @@ const commandShellDialogWidth = "max-w-[560px]";
 const commandShellStandaloneExpanded = "w-full max-w-[720px]";
 
 const commandInputRowBase =
-  "relative flex h-13 min-h-13 items-center gap-3 border-b border-[var(--zc-divider)] px-4 transition-colors";
+  "relative flex h-12 min-h-12 items-center gap-[9px] border-b border-[var(--zc-divider)] px-3.5 transition-colors";
 const commandInputRowCollapsed =
   "relative flex h-16 min-h-16 items-center gap-3 border-b-0 px-4 transition-colors";
-const commandInputRowFocused = "";
 
 const commandSearchIcon =
   "grid h-5 w-5 shrink-0 place-items-center text-[var(--zc-text-tertiary)]";
 
 const commandInput =
-  "command-input h-full min-w-0 flex-1 bg-transparent text-[15px] text-[var(--zc-text-primary)] outline-none placeholder:text-[var(--zc-text-tertiary)] focus:outline-none focus-visible:outline-none";
+  "command-input h-full min-w-0 flex-1 bg-transparent text-sm text-[var(--zc-text-primary)] outline-none placeholder:text-[var(--zc-text-tertiary)] focus:outline-none focus-visible:outline-none";
 
 const commandResultsShell = "grid min-h-0 gap-0";
 const commandResultsBody = "max-h-[50vh] overflow-y-auto p-2";
@@ -191,7 +190,6 @@ export function CommandModal({
   const [searchWindowSnapshot, setSearchWindowSnapshot] = useState<SearchWindowSnapshot | null>(null);
   const [revisionRefetchNonce, setRevisionRefetchNonce] = useState(0);
   const [activeIndex, setActiveIndex] = useState(0);
-  const [inputFocused, setInputFocused] = useState(false);
   const [isComposing, setIsComposing] = useState(false);
   const isComposingRef = useRef(false);
   const queryIntentRef = useRef(search);
@@ -676,14 +674,9 @@ export function CommandModal({
           }
         }}
       >
-        <div
-          className={cn(
-            isStandaloneCollapsed ? commandInputRowCollapsed : commandInputRowBase,
-            inputFocused && commandInputRowFocused
-          )}
-        >
+        <div className={isStandaloneCollapsed ? commandInputRowCollapsed : commandInputRowBase}>
           <span className={commandSearchIcon}>
-            <Search size={18} strokeWidth={2.2} />
+            <Search size={16} strokeWidth={2} />
           </span>
           <input
             ref={inputRef}
@@ -722,8 +715,6 @@ export function CommandModal({
               setCommittedSearch(value);
             }}
             onClick={() => inputRef.current?.focus()}
-            onFocus={() => setInputFocused(true)}
-            onBlur={() => setInputFocused(false)}
             className={commandInput}
           />
           {search && (

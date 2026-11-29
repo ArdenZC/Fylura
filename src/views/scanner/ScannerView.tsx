@@ -15,6 +15,7 @@ import { summarizeWatcherHealth, watcherHealthAttentionCount } from "../../utils
 import type { AnalysisRun } from "../../types/domain";
 import { pageSurface } from "../shared/ui";
 import { OverviewPriorityTask } from "../overview/OverviewPriorityTask";
+import { requestOnboardingReopen } from "../../components/onboardingReopen";
 import { ScanTaskPanel } from "../overview/ScanTaskPanel";
 import { ScanCancelDialog } from "../overview/ScanCancelDialog";
 import {
@@ -380,6 +381,8 @@ export function ScannerView() {
     setIsCancelDialogOpen(false);
   }
 
+  const hour = new Date().getHours();
+  const greeting = t(hour < 11 ? "overviewGreetingMorning" : hour < 18 ? "overviewGreetingAfternoon" : "overviewGreetingEvening");
   return (
     <div className={cn(pageSurface, "v340-page")}>
       <OverviewPriorityTask
@@ -389,6 +392,11 @@ export function ScannerView() {
         onChooseFolder={() => void handleChooseFolders()}
         onCancel={() => setIsCancelDialogOpen(true)}
         metrics={overviewMetrics}
+        header={{
+          title: greeting,
+          description: t("overviewWorkspaceSummary").replace("{count}", stats.totalFiles.toLocaleString(language)),
+          secondaryAction: <button type="button" className="zc-quiet-pill" onClick={requestOnboardingReopen}>{t("onboardingReopenIntro")}</button>
+        }}
       />
 
       <OverviewQuickActions actions={quickActions} t={t} />

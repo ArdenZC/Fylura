@@ -312,7 +312,7 @@ function FileLibraryPane() {
             ) : locationRowNode}
 
             {tabActionsSlot ? null : <FileManagementToolbar />}
-            {ownsTabActions && tabActionsSlot ? createPortal(<FileManagementToolbar />, tabActionsSlot) : null}
+            {ownsTabActions && tabActionsSlot ? createPortal(<FileManagementToolbar docked />, tabActionsSlot) : null}
             <ContextPanelPresentationProvider
               layout={layout}
               paneOverlay={pane?.wideMultiPane === true}

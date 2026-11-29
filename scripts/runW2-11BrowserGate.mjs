@@ -413,7 +413,7 @@ async function warmUpInteractionSurface(page, search, list) {
 
   const browseContextToggle = page.locator('[data-file-library-context-toggle="true"]');
   await browseList.locator('[role="option"]').first().click();
-  await browseContextToggle.click();
+  if (await browseContextToggle.getAttribute("aria-expanded") !== "true") await browseContextToggle.click();
   await page.waitForFunction(() => document.querySelector('.file-library-workspace')
     ?.getAttribute("data-context-open") === "true");
   await closeContextPanel(page);

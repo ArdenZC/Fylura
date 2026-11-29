@@ -266,6 +266,14 @@
   display: inline-block;
   margin-right: 4px;
 }
+.wb-tab-actions [data-compact-dock] .fm-more-trigger > svg {
+  display: block;
+}
+
+.wb-tab-actions [data-compact-dock] .fm-more-actions .fm-action-label {
+  display: inline;
+}
+
 .fm-organize-cta {
   display: inline-flex;
   align-items: center;

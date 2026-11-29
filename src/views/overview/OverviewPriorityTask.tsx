@@ -1,5 +1,7 @@
 import { AlertTriangle, ArrowRight, CheckCircle2, FolderSearch, LoaderCircle, RefreshCw, ScanSearch, Sparkles, X } from "lucide-react";
 import type { Translator } from "../../types/ui";
+import type { ReactNode } from "react";
+import { PageHeader } from "../shared/ui";
 import { buttonSecondary, cn, buttonPrimary, buttonGhost } from "../../utils/tw";
 import { formatBytes } from "../../utils/format";
 import type { OverviewPriorityTaskModel } from "./overviewModel";
@@ -10,7 +12,8 @@ export function OverviewPriorityTask({
   onPrimary,
   onChooseFolder,
   onCancel,
-  metrics = []
+  metrics = [],
+  header
 }: {
   task: OverviewPriorityTaskModel;
   t: Translator;
@@ -18,6 +21,7 @@ export function OverviewPriorityTask({
   onChooseFolder: () => void;
   onCancel: () => void;
   metrics?: readonly OverviewMetric[];
+  header?: { title: string; description: string; secondaryAction?: ReactNode };
 }) {
   const content = priorityContent(task, t);
   const showChooseFolder = task.kind === "unindexed"
@@ -25,7 +29,26 @@ export function OverviewPriorityTask({
     || task.kind === "scan-failed"
     || task.kind === "scan-permission"
     || task.kind === "scan-canceled";
-  return (
+  const actions = <>
+        <button data-overview-primary="true" className={buttonPrimary} onClick={onPrimary}>
+          <span>{content.primaryLabel}</span>
+          {!header && <ArrowRight size={17} />}
+        </button>
+        {showChooseFolder ? (
+          <button className={buttonSecondary} onClick={onChooseFolder}>
+            <FolderSearch size={17} />
+            <span>{t("overviewChooseFolder")}</span>
+          </button>
+        ) : null}
+        {task.kind === "scan-active" ? (
+          <button className={buttonGhost} onClick={onCancel}>
+            <X size={17} />
+            <span>{t("cancelScan")}</span>
+          </button>
+        ) : null}
+  </>;
+  return <>
+    {header && <PageHeader title={header.title} description={header.description} actions={<>{header.secondaryAction}{actions}</>} />}
     <section className="v340-status-band" aria-labelledby="overview-priority-title" data-overview-status-strip="true">
       <div className="v340-status-cell">
         <span className="v340-status-label">{task.kind === "orderly" ? t("overviewCurrentStatusLabel") : t("overviewPriorityLabel")}</span>
@@ -42,26 +65,9 @@ export function OverviewPriorityTask({
           {metric.hint ? <span className="v340-status-meta" title={metric.hint}>{metric.hint}</span> : null}
         </div>
       ))}
-      <div className="v340-status-actions">
-        <button data-overview-primary="true" className={buttonPrimary} onClick={onPrimary}>
-          <span>{content.primaryLabel}</span>
-          <ArrowRight size={17} />
-        </button>
-        {showChooseFolder ? (
-          <button className={buttonSecondary} onClick={onChooseFolder}>
-            <FolderSearch size={17} />
-            <span>{t("overviewChooseFolder")}</span>
-          </button>
-        ) : null}
-        {task.kind === "scan-active" ? (
-          <button className={buttonGhost} onClick={onCancel}>
-            <X size={17} />
-            <span>{t("cancelScan")}</span>
-          </button>
-        ) : null}
-      </div>
+      {!header && <div className="v340-status-actions">{actions}</div>}
     </section>
-  );
+  </>;
 }
 
 export interface OverviewMetric {

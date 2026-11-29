@@ -1,6 +1,6 @@
 import { createPortal } from "react-dom";
 import { usePaneQuerySelector, usePane } from "../workbench/PaneContext";
-import { ChevronRight, Clock3, Folder, FolderOpen, LoaderCircle, MapPin, RefreshCw, Star } from "lucide-react";
+import { ArrowUp, ChevronRight, Clock3, Folder, FolderOpen, LoaderCircle, MapPin, RefreshCw, Star } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useLayoutEffect, useState } from "react";
 import { NoticeBanner, SearchField, StateBlock } from "../../shared/ui";
 import { useCommandContext, useI18nContext } from "../../../contexts/AppContexts";
@@ -521,6 +521,12 @@ export function BrowseMode() {
   };
 
   const breadcrumbNavigation = (<nav className="browse-breadcrumbs" data-browse-breadcrumbs="true" aria-label={t("browseBreadcrumbLabel")}>
+          {platform === "win32" && (
+            <button className="wb-icon" type="button" aria-label={t("browseNavigateUp")} title={t("browseNavigateUp")}
+              disabled={source.breadcrumbs.length < 2} onClick={navigateUp}>
+              <ArrowUp size={15} aria-hidden="true" />
+            </button>
+          )}
           {source.breadcrumbs.length === 0
             ? <span className="browse-breadcrumb" aria-current="page">{t("browseCurrentFolder")}</span>
             : source.breadcrumbs.map((breadcrumb, index) => {

@@ -1,12 +1,13 @@
 import { lazy, Suspense, useEffect, useState } from "react";
+import { Plus } from "lucide-react";
 import { tauriApi } from "../../api/tauriApi";
 import type { ScanRootDto } from "../../api/types";
-import { useI18nContext, useNavigationContext } from "../../contexts/AppContexts";
+import { useI18nContext, useNavigationContext, useRulesContext } from "../../contexts/AppContexts";
 import { useOrganizationPlanStore } from "../../store/useOrganizationPlanStore";
 import { useAppStore } from "../../store/useAppStore";
 import type { AutomationIntent } from "../../types/automation";
 import { warningSurface } from "../../utils/tw";
-import { Button, ConfirmDialog, panelSurface, pageSurface } from "../shared/ui";
+import { Button, ConfirmDialog, MetricStrip, PageHeader, panelSurface, pageSurface } from "../shared/ui";
 import { AutomationIntentEditor } from "./AutomationIntentEditor";
 import { useAutomationIntents } from "./useAutomationIntents";
 
@@ -14,6 +15,7 @@ const RulesView = lazy(() => import("../rules/RulesView").then((module) => ({ de
 export function AutomationWorkspace() {
   const { t } = useI18nContext();
   const { setView } = useNavigationContext();
+  const { rules } = useRulesContext();
   const automationSurface = useAppStore((state) => state.automationSurface);
   const setAutomationSurface = useAppStore((state) => state.setAutomationSurface);
   const advanced = automationSurface === "advanced-policies";
@@ -35,18 +37,28 @@ export function AutomationWorkspace() {
     if (owner.activePlan?.id === planId && owner.activePlanState === "loaded") setView("organize");
     else setOpenError(true);
   };
-  return <div className={`${pageSurface} min-h-0 flex-1 overflow-y-auto space-y-5 p-4 sm:p-6`}>
-    <div className="flex min-w-0 flex-wrap items-center justify-between gap-3"><h2 className="text-lg font-semibold">{t(advanced ? "automationAdvancedPolicies" : "automationIntents")}</h2>
+  return <div className={`${pageSurface} min-h-0 flex-1 overflow-y-auto`}>
+    <PageHeader title={t("automationPrototypeTitle")} description={t("automationIntentDescription")} actions={<>
+      {!advanced && <Button variant="ghost" disabled={Boolean(state.busy)} onClick={() => void state.reload()}>{t("automationReload")}</Button>}
       <div className="zc-seg" role="group" aria-label={t("automationWorkspaceNavigationLabel")}>
         <button type="button" aria-pressed={!advanced} aria-controls="automation-workspace-panel" onClick={() => { setEditor(null); setAutomationSurface("intents"); }}>{t("automationIntents")}</button>
         <button type="button" aria-pressed={advanced} aria-controls="automation-workspace-panel" onClick={() => { setEditor(null); setAutomationSurface("advanced-policies"); }}>{t("automationAdvancedPolicies")}</button>
       </div>
-    </div>
+      {!advanced && <Button variant="primary" disabled={Boolean(state.busy)} onClick={() => setEditor("new")}><Plus size={14} aria-hidden="true" />{t("automationCreateIntent")}</Button>}
+    </>} />
+    {!advanced && <div className="v340-kpi mb-3">
+      <MetricStrip ariaLabel={t("automationIntentWorkspaceTitle")} items={[
+        { label: t("automationEnabledIntents"), value: state.loading || state.error ? "—" : state.intents.filter((intent) => intent.enabled).length },
+        { label: t("automationRuleLibrary"), value: rules.filter((rule) => rule.source === "user").length },
+        { label: t("automationRecentRuns"), value: state.loading || state.error ? "—" : state.runs.length },
+        { label: t("automationExecutionSafety"), value: t("automationNoSilentExecution") }
+      ]} />
+    </div>}
     {advanced ? <section id="automation-workspace-panel" aria-label={t("automationAdvancedPolicies")} className="min-w-0 space-y-4">
       <p className="max-w-3xl text-sm opacity-70">{t("automationAdvancedPoliciesDescription")}</p>
       <Suspense fallback={<p>{t("loading")}</p>}><RulesView /></Suspense>
     </section> : <section id="automation-workspace-panel" aria-label={t("automationIntents")} className="min-w-0 space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-3"><p className="text-sm opacity-70">{t("automationFixedPolicy")}</p><div className="flex gap-2"><Button disabled={Boolean(state.busy)} onClick={() => void state.reload()}>{t("automationReload")}</Button><Button variant="primary" disabled={Boolean(state.busy)} onClick={() => setEditor("new")}>{t("automationCreateIntent")}</Button></div></div>
+      <p className="rounded-[var(--zc-radius-control)] border border-[var(--zc-divider)] bg-[var(--zc-surface-subtle)] px-3 py-2 text-xs text-[var(--zc-text-secondary)]">{t("automationFixedPolicy")}</p>
       {(state.error || openError) && <p role="alert" className={`${warningSurface} rounded-xl p-3`}>{t(openError ? "automationOpenFailed" : state.error === "revision" ? "automationRevisionConflict" : "automationActionFailed")}</p>}
       {state.loading ? <p role="status">{t("loading")}</p> : state.intents.length === 0 ? <div className={`${panelSurface} p-8`}><h2 className="font-semibold">{t("automationIntentEmptyTitle")}</h2><p className="mt-2 text-sm opacity-70">{t("automationEmptyDescription")}</p></div> : <div className="space-y-3">{state.intents.map((intent) => {
         const run = state.runs.find((item) => item.intentId === intent.id);

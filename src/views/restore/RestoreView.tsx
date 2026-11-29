@@ -142,8 +142,8 @@ export function RestoreView({ safeTrashOnly = false }: { safeTrashOnly?: boolean
     () => filterCleanupBatches(groupCleanupBatches(cleanupBatches), query, cleanupPreviewItems, cleanupAuthoritiesById),
     [cleanupAuthoritiesById, cleanupBatches, cleanupPreviewItems, query]
   );
-  const activeBatch = operationBatches.find((batch) => batch.id === activeBatchId) ?? operationBatches[0];
-  const activeCleanupBatch = cleanup.find((batch) => batch.id === activeCleanupBatchId) ?? cleanup[0];
+  const activeBatch = operationBatches.find((batch) => batch.id === activeBatchId) ?? (safeTrashOnly ? operationBatches[0] : undefined);
+  const activeCleanupBatch = cleanup.find((batch) => batch.id === activeCleanupBatchId) ?? (safeTrashOnly ? cleanup[0] : undefined);
   const operationSelection = useMemo(
     () => resolveOperationRestoreSelection(logs, selectedOperationIds),
     [logs, selectedOperationIds]
@@ -239,7 +239,7 @@ export function RestoreView({ safeTrashOnly = false }: { safeTrashOnly?: boolean
   }, [loadOperationHistory, refreshCleanup]);
 
   useEffect(() => {
-    if (!activeBatchId || !operationBatches.some((batch) => batch.id === activeBatchId)) setActiveBatchId(operationBatches[0]?.id ?? "");
+    if (activeBatchId && !operationBatches.some((batch) => batch.id === activeBatchId)) setActiveBatchId("");
   }, [activeBatchId, operationBatches]);
 
   useEffect(() => {
@@ -261,7 +261,7 @@ export function RestoreView({ safeTrashOnly = false }: { safeTrashOnly?: boolean
 
   useEffect(() => {
     if (requestedCleanupBatchId) return;
-    if (!activeCleanupBatchId || !cleanup.some((batch) => batch.id === activeCleanupBatchId)) setActiveCleanupBatchId(cleanup[0]?.id ?? "");
+    if (activeCleanupBatchId && !cleanup.some((batch) => batch.id === activeCleanupBatchId)) setActiveCleanupBatchId("");
   }, [activeCleanupBatchId, cleanup, requestedCleanupBatchId]);
 
   useEffect(() => {
@@ -322,6 +322,7 @@ export function RestoreView({ safeTrashOnly = false }: { safeTrashOnly?: boolean
 
   function toggleBatch(batch: OperationHistoryBatch, checked: boolean) {
     invalidateRestoreIntent();
+    if (checked) setActiveBatchId(batch.id);
     setSelectedCleanupIds(new Set());
     setSelectedOperationIds((current) => selectionForOperationBatch(current, batch.logs, checked));
   }
@@ -422,8 +423,8 @@ export function RestoreView({ safeTrashOnly = false }: { safeTrashOnly?: boolean
 
   return (
     <div ref={pageScrollRef} className={cn(pageSurface, "overflow-x-hidden overflow-y-auto") }>
-      <div className="mx-auto grid min-h-full max-w-[1500px] content-start gap-4 pb-4">
-        <div className="v340-kpi">
+      <div className="mx-auto grid min-h-full max-w-[1600px] content-start gap-4 pb-4" data-history-surface={safeTrashOnly ? "trash" : "timeline"}>
+        {safeTrashOnly && <div className="v340-kpi">
         <MetricStrip
           ariaLabel={t("historyWorkspaceTitle")}
           density="compact"
@@ -434,9 +435,9 @@ export function RestoreView({ safeTrashOnly = false }: { safeTrashOnly?: boolean
             { label: t("historySummaryExcluded"), value: summary.unavailable }
           ]}
         />
-        </div>
+        </div>}
 
-        <section className={cn(panelSurface, "grid gap-4 overflow-visible p-4")}>
+        <section className={cn("grid gap-4 overflow-visible", safeTrashOnly && cn(panelSurface, "p-4"))}>
           <div className={cn("grid min-w-0 content-start gap-3", isNarrow && narrowPane === "details" && "hidden")}>
             <h2 className="sr-only">{t("historyBatches")}</h2>
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -456,10 +457,10 @@ export function RestoreView({ safeTrashOnly = false }: { safeTrashOnly?: boolean
                   {t("historyFilterCleanup")} ({cleanup.length})
                 </button>
               </div>
-              <div className="flex max-w-xl items-center gap-1.5 rounded-full border border-[var(--zc-divider)] bg-[var(--zc-surface-subtle)] px-2.5 py-1 text-xs leading-5 text-[var(--zc-text-secondary)]">
+              {safeTrashOnly && <div className="flex max-w-xl items-center gap-1.5 rounded-full border border-[var(--zc-divider)] bg-[var(--zc-surface-subtle)] px-2.5 py-1 text-xs leading-5 text-[var(--zc-text-secondary)]">
                 <ShieldCheck size={14} className="shrink-0 text-[var(--zc-primary)]" aria-hidden="true" />
                 <span>{t("historySafetyBoundary")}</span>
-              </div>
+              </div>}
             </div>
             <HistorySearchField mode={showCleanup ? "cleanup" : "operation"} value={query} onChange={(event) => setQuery(event.currentTarget.value)} placeholder={t("historySearchPlaceholder")} />
             <div className="flex max-w-full flex-wrap items-center gap-1.5" role="group" aria-label={t("historyBatches")}>
@@ -489,11 +490,12 @@ export function RestoreView({ safeTrashOnly = false }: { safeTrashOnly?: boolean
             {showCleanup && cleanupLoadState === "ready" && cleanup.length === 0 && <div className={emptyState}>{query ? t("historyNoMatches") : t("cleanupTrashEmpty")}</div>}
           </div>
 
-          <div className={cn("min-w-0", isNarrow && narrowPane === "list" && "hidden")}>
+          {(showCleanup ? activeCleanupBatch : activeBatch) && <div className={cn("min-w-0", isNarrow && narrowPane === "list" && "hidden")}>
             {showCleanup
               ? <CleanupInspector batch={activeCleanupBatch} previewById={cleanupPreviewById} previewState={activeCleanupBatch ? cleanupPreviewByBatch[activeCleanupBatch.id]?.state ?? "unavailable" : "unavailable"} previewError={activeCleanupBatch ? cleanupPreviewByBatch[activeCleanupBatch.id]?.error : undefined} onRetry={activeCleanupBatch ? () => void loadCleanupPreview(activeCleanupBatch.id) : undefined} onBack={isNarrow ? returnToList : undefined} selectedIds={selectedCleanupIds} onToggle={toggleCleanup} t={t} />
               : <HistoryInspector batch={activeBatch} selectedIds={selectedOperationIds} onToggle={toggleOperation} onRecoveryAction={resolveRecoveryAction} onBack={isNarrow ? returnToList : undefined} t={t} />}
-          </div>
+          </div>}
+          {!safeTrashOnly && <p className={mutedText}>{t("historySafetyBoundary")}</p>}
         </section>
 
         {selectedCount > 0 && <div className="v340-action-bar" data-history-selection-bar><div className="min-w-0"><strong className="block text-sm tabular-nums">{replace(t("historySelectedCount"), { count: selectedCount })}</strong><span className="block text-xs text-[var(--muted)] tabular-nums">{mutationUnavailable ? t("errorMacosFileMutationSourceBindingUnsupported") : `${replace(t("historyExecutableCount"), { count: executableCount })} · ${replace(t("historyExcludedCount"), { count: excludedCount })}`}</span></div>{executableCount > 0 ? <button ref={confirmTriggerRef} type="button" className={buttonPrimary} disabled={busy || Boolean(mutationUnavailable)} title={mutationUnavailable ? t("errorMacosFileMutationSourceBindingUnsupported") : undefined} onClick={() => void prepareConfirmation()}><RotateCcw size={16} />{busy ? t("restoring") : replace(t("historyRestoreActionCount"), { count: executableCount })}</button> : null}</div>}

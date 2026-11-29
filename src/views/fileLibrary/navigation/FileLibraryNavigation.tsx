@@ -8,11 +8,13 @@ import {
   CircleAlert,
   Clock3,
   Cloud,
+  Download,
   Folder,
   HardDrive,
   Home,
   Layers3,
   MapPin,
+  Monitor,
   Network,
   Shapes,
   Star,
@@ -23,6 +25,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Translator } from "../../../types/ui";
 import type { KnownLocation } from "../../../api/fileManagementApi";
 import type { LocationDescriptor, LocationKind } from "../../../types/fileWorkspace";
+
 import { detectBrowserPlatform } from "../../../utils/viewHelpers";
 import type { FileLibraryExperienceController, FileLibraryExperienceState } from "../fileLibraryExperience";
 import { isActivatableLocation, locationAvailabilityLabel } from "../browse/browseSourceOwner";
@@ -43,6 +46,11 @@ import { currentWorkbenchBrowsePath, workbenchTargetKey } from "../workbench/wor
 export type FileLibraryNavigationLayout = "large" | "drawer";
 
 const LOCATION_GROUP_ORDER: readonly LocationKind[] = ["local", "external", "network", "cloud_provider", "unknown"];
+const WINDOWS_QUICK_ACCESS = [
+  { key: "system:desktop", Icon: Monitor },
+  { key: "system:downloads", Icon: Download },
+  { key: "system:documents", Icon: Folder }
+] as const;
 
 export function groupBrowseLocations(locations: readonly LocationDescriptor[]) {
   const groups = new Map<LocationKind, LocationDescriptor[]>();
@@ -177,6 +185,10 @@ export function FileLibraryNavigation({
   }, [controller, layout, onClose, pane, platform]);
 
   const places = useBrowsePlaces({ enabled: state.mode === "browse", openPath: openPlace, t });
+  const windowsQuickAccess = platform === "win32" ? WINDOWS_QUICK_ACCESS.flatMap(({ key, Icon }) => {
+    const entry = places.entries.find((place) => place.key === key);
+    return entry ? [{ entry, Icon }] : [];
+  }) : [];
   const favoritePlaces = places.entries.filter((entry) => entry.kind === "favorite");
   const recentPlaces = places.entries.filter((entry) => entry.kind === "recent");
 
@@ -240,6 +252,18 @@ export function FileLibraryNavigation({
             <LibraryNavigationDisclosure id="saved" label={t("fileLibraryNavigationSaved")} icon={Bookmark} items={librarySurface.savedViews} emptyLabel={t("fileLibraryNavigationSavedEmpty")} />
             <LibraryNavigationDisclosure id="tags" label={t("fileLibraryNavigationTags")} icon={Tag} items={librarySurface.tags} emptyLabel={t("fileLibraryNavigationTagsEmpty")} />
           </> : <p className="file-library-navigation-muted" data-file-library-navigation-library-state="unavailable">{t("fileLibraryNavigationLibraryUnavailable")}</p>}
+        </div>
+      </section> : null}
+
+      {windowsQuickAccess.length > 0 ? <section className="file-library-navigation-section" aria-label={t("navQuickAccess")}>
+        <h3 className="file-library-navigation-section-title">{t("navQuickAccess")}</h3>
+        <div className="file-library-navigation-list">
+          {windowsQuickAccess.map(({ entry, Icon }) => (
+            <button key={entry.key} type="button" className="file-library-navigation-item" disabled={!entry.openable}
+              title={entry.path} onClick={() => void places.openPlace(entry)}>
+              <Icon size={16} aria-hidden="true" /><span>{entry.label}</span>
+            </button>
+          ))}
         </div>
       </section> : null}
 

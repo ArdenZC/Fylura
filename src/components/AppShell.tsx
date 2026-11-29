@@ -138,7 +138,7 @@ export function useNarrowRail() {
 export function AppShell() {
   const { isSearchMode, setIsCommandOpen, hotkeyLabel, isCommandOpen } = useCommandContext();
   const { isCloseChoiceOpen, onCancelCloseChoice, requestClose, resolveCloseChoice } = useWindowContext();
-  const { view } = useNavigationContext();
+  const { view, setView } = useNavigationContext();
   const [hasOpenedLibrary, setHasOpenedLibrary] = useState(view === "library");
   useEffect(() => { if (view === "library") setHasOpenedLibrary(true); }, [view]);
   // The spotlight is not a ModalPortal, so it participates in the same main
@@ -183,20 +183,11 @@ export function AppShell() {
   }, []);
 
   const groups = useMemo(() => navGroups(t), [t]);
-  /* v6：概览页头用「问候 + 工作区说明」，和原型一致（其余页面仍是栏目名） */
-  const greeting = (() => {
-    const hour = new Date().getHours();
-    return hour < 11 ? t("overviewGreetingMorning") : hour < 18 ? t("overviewGreetingAfternoon") : t("overviewGreetingEvening");
-  })();
   const activeLabel = view === "automation"
     ? t("automationIntentWorkspaceTitle")
-    : view === "scanner"
-      ? greeting
-      : groups.flatMap((group) => group.items).find((item) => item.id === view)?.label ?? viewLabel(view, t);
+    : groups.flatMap((group) => group.items).find((item) => item.id === view)?.label ?? viewLabel(view, t);
   const scopeText = libraryScopeLabel(scope, t("allIndexedFiles"), t("noFolderSelected"));
-  const headingDescription = view === "scanner"
-    ? t("overviewWorkspaceSummary").replace("{count}", stats.totalFiles.toLocaleString())
-    : viewDescription(view, stats, scope, scopeText, view === "preview" && executionIntent?.source === "organize" ? executionIntent.allowedPreviewIds.size : previewActionCount, t);
+  const headingDescription = viewDescription(view, stats, scope, scopeText, view === "preview" && executionIntent?.source === "organize" ? executionIntent.allowedPreviewIds.size : previewActionCount, t);
   const storedSidebarMode = resolveSidebarMode(sidebarHidden, sidebarRail);
   const narrow = useNarrowRail();
   const [userOverrodeRail, setUserOverrodeRail] = useState(() => {
@@ -246,14 +237,14 @@ export function AppShell() {
               />
               <div className="zc-app-workspace">
                 <main data-flush={view === "library" || view === "settings" ? "true" : undefined}>
-                  {view !== "library" && view !== "settings" ? (
+                  {view !== "library" && view !== "settings" && view !== "automation" && view !== "scanner" ? (
                     <ShellViewHeading
                       view={view}
                       activeLabel={activeLabel}
                       headingDescription={headingDescription}
-                      actions={view === "scanner" ? (
-                        <button type="button" className={cn("zc-quiet-pill", focusVisibleState)} onClick={requestOnboardingReopen}>
-                          {t("onboardingReopenIntro")}
+                      actions={view === "restore" ? (
+                        <button type="button" className={cn("zc-quiet-pill", focusVisibleState)} onClick={() => setView("safe_trash")}>
+                          {t("openSafeTrash")}
                         </button>
                       ) : undefined}
                     />
@@ -813,7 +804,7 @@ export function navGroups(t: Translator): NavGroup[] {
       label: t("navMaintain"),
       items: [
         { id: "automation", label: t("automation"), icon: Zap },
-        { id: "restore", label: t("history"), icon: Clock3 }
+        { id: "restore", label: t("historyNav"), icon: Clock3 }
       ]
     },
     {

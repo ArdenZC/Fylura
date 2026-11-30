@@ -224,6 +224,7 @@ function FileLibraryPane() {
 
   const paneBadgeLetter = ["A", "B", "C", "D"][pane?.paneIndex ?? 0] ?? "A";
   const subpaneDisplayPath = pane?.routingHint || targetLabel;
+  const browseOwnsLocationRow = platform === "win32" && state.mode === "browse" && layout === "large" && !pane?.wideMultiPane;
 
   const locationRowNode = (
     <div className={`file-library-location-row${pane?.wideMultiPane ? " is-shared-multi" : ""}`} data-toolbar-pane={pane?.id}>
@@ -275,6 +276,7 @@ function FileLibraryPane() {
             data-layout={layout}
             data-platform={platform}
             data-mode={state.mode}
+            data-browse-location-row={browseOwnsLocationRow ? "inline" : undefined}
             data-wide-multipane={pane?.wideMultiPane ? "true" : "false"}
             data-detached-browse={state.detachedBrowse ? "true" : "false"}
             data-context-open={contextOpen ? "true" : "false"}
@@ -309,7 +311,7 @@ function FileLibraryPane() {
                   ) : null}
                 </header>
               </>
-            ) : locationRowNode}
+            ) : browseOwnsLocationRow ? null : locationRowNode}
 
             {tabActionsSlot ? null : <FileManagementToolbar />}
             {ownsTabActions && tabActionsSlot ? createPortal(<FileManagementToolbar docked />, tabActionsSlot) : null}
@@ -360,7 +362,7 @@ function FileLibraryPane() {
                   <div className="file-library-content-body">
                     {state.mode === "library"
                       ? <LibrarySourceSlot />
-                      : <BrowseMode />}
+                      : <BrowseMode locationRow={browseOwnsLocationRow ? locationRowNode : undefined} />}
                   </div>
                 </main>
 
@@ -620,7 +622,8 @@ export function WorkspaceCommandBar({
               data-wb-sync-views="true"
               onClick={() => onSyncViewToAllPanes(viewMode)}
             >
-              <span>⇄ {platform === "darwin" ? "Sync View to All Panes" : "将当前视图同步到全部窗格"}</span>
+              <span aria-hidden="true">⇄</span>
+              <span>{t("fileLibrarySyncViewToAllPanes")}</span>
             </button>
           ) : null}
         </div>

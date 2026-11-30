@@ -55,6 +55,20 @@ try {
   await left.locator("[data-file-library-query-menu] > summary").click();
   await left.locator("[data-browse-sort]").selectOption("size");
   await left.locator('[data-browse-entry-kind="directory"]').first().waitFor();
+  await left.locator('[data-browse-entry-kind="file"]').first().click();
+  const inspector = left.locator('[data-file-library-context-layout="inline"]');
+  await inspector.waitFor();
+  const [tabs, tree, details, location] = await Promise.all([
+    page.locator(".wb-tabs-row").boundingBox(),
+    left.locator('[data-workspace-slot="navigation"]').boundingBox(),
+    inspector.boundingBox(),
+    left.locator(".file-library-location-row").boundingBox()
+  ]);
+  assert.ok(tabs && tree && details && location, "Expected the wide single-pane Files chrome to be visible");
+  const chromeTop = tabs.y + tabs.height;
+  assert.ok([tree, details, location].every((surface) => Math.abs(surface.y - chromeTop) <= 1),
+    "Tree, path controls and Inspector must begin immediately below the tab strip");
+  checks.push("Wide Windows single-pane tree, path controls and Inspector align directly below the tabs");
   const firstFileTop = (await left.locator("[data-browse-entry]").first().boundingBox()).y;
   assert.ok(firstFileTop < 300, `Files must appear in the first viewport: ${firstFileTop}px`);
   await screenshot("01-sorting-light.png");

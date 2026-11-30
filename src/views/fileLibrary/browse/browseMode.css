@@ -166,6 +166,13 @@
   min-width: 0;
 }
 
+.browse-folder-with-location-row {
+  display: flex;
+  min-height: 0;
+  flex-direction: column;
+  overflow: hidden;
+}
+
 .file-library-workspace[data-layout="large"] .browse-mode-body.has-context .file-library-browse-context-layout {
   grid-template-columns: minmax(0, 1fr) minmax(260px, var(--zc-inspector-width));
 }

@@ -1,7 +1,7 @@
 import { createPortal } from "react-dom";
 import { usePaneQuerySelector, usePane } from "../workbench/PaneContext";
 import { ArrowUp, ChevronRight, Clock3, Folder, FolderOpen, LoaderCircle, MapPin, RefreshCw, Star } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useLayoutEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useLayoutEffect, useState, type ReactNode } from "react";
 import { NoticeBanner, SearchField, StateBlock } from "../../shared/ui";
 import { useCommandContext, useI18nContext } from "../../../contexts/AppContexts";
 import type { BrowseSortSpec, LocationDescriptor } from "../../../types/fileWorkspace";
@@ -37,25 +37,12 @@ import "./browseMode.css";
 /* v4：组件样式之后再压一层，避免被 browseMode.css 覆盖 */
 import "../../../styles/v4-files-ui.css";
 
-export function BrowseMode() {
+export function BrowseMode({ locationRow }: { locationRow?: ReactNode } = {}) {
   const query = usePaneQuerySelector();
   const pane = usePane();
   const currentPath = pane?.routingHint ?? "";
+  const hasLocalLocationRow = locationRow != null;
   const [breadcrumbHost, setBreadcrumbHost] = useState<HTMLElement | null>(null);
-  useLayoutEffect(() => {
-    if (!pane) {
-      setBreadcrumbHost(null);
-      return;
-    }
-    const found = document.getElementById(`wb-crumbs-${pane.id}`);
-    setBreadcrumbHost(found);
-    if (!found && pane.focused) {
-      const raf = window.requestAnimationFrame(() => {
-        setBreadcrumbHost(document.getElementById(`wb-crumbs-${pane.id}`));
-      });
-      return () => window.cancelAnimationFrame(raf);
-    }
-  }, [pane?.id, pane?.wideMultiPane, pane?.focused]);
   const { controller, state } = useFileLibraryExperience();
   const { language, t } = useI18nContext();
   const [revealError, setRevealError] = useState<string | null>(null);
@@ -68,6 +55,24 @@ export function BrowseMode() {
   });
   const { platform } = useCommandContext();
   const source = useBrowseSourceOwner({ controller, state, t, platform, showHidden });
+  const showingLocationPicker = state.detachedBrowse || source.showLocationPicker || source.target === null || source.browse === null;
+  const locationUnavailable = source.browse !== null && (source.browse.location.availability !== "available"
+    || !source.browse.location.capabilities.canBrowse);
+  const paneId = pane?.id;
+  const focused = pane?.focused;
+  useLayoutEffect(() => {
+    if (!paneId) {
+      setBreadcrumbHost(null);
+      return;
+    }
+    const id = `wb-crumbs-${paneId}`;
+    const found = document.getElementById(id);
+    setBreadcrumbHost(found);
+    if (!found && focused) {
+      const raf = window.requestAnimationFrame(() => setBreadcrumbHost(document.getElementById(id)));
+      return () => window.cancelAnimationFrame(raf);
+    }
+  }, [paneId, pane?.wideMultiPane, focused, hasLocalLocationRow, showingLocationPicker, locationUnavailable]);
   useBrowseManagementSurface(source, !state.detachedBrowse && !source.showLocationPicker);
   // Keep row geometry stable between the two clicks of a double-click.
   useEffect(() => setRevealError(null), [source.sessionId, source.currentPathRef?.id]);
@@ -269,9 +274,10 @@ export function BrowseMode() {
 
   const restoreContextFocus = () => query("[data-file-library-context-toggle]");
 
-  if (state.detachedBrowse || source.showLocationPicker || source.target === null || source.browse === null) {
+  if (showingLocationPicker) {
     return (
       <div className="browse-mode" data-browse-state="location-picker">
+        {locationRow}
         <BrowseLocationPicker detached={state.detachedBrowse} source={source} t={t} />
         <ContextPanel
           projection={contextProjection}
@@ -283,11 +289,10 @@ export function BrowseMode() {
     );
   }
 
-  const locationUnavailable = source.browse.location.availability !== "available"
-    || !source.browse.location.capabilities.canBrowse;
   if (locationUnavailable) {
     return (
       <div className="browse-mode" data-browse-source-owner="browse" data-browse-state="unavailable">
+        {locationRow}
         <StateBlock
           tone="warning"
           title={locationAvailabilityLabel(source.browse.location.availability, t)}
@@ -548,32 +553,8 @@ export function BrowseMode() {
             })}
         </nav>);
 
-  return (
-    <div
-      className="browse-mode"
-      data-browse-source-owner="browse"
-      data-browse-state="current-folder"
-      data-browse-provenance={source.collection === null ? "pending" : "browse-enumeration"}
-      data-browse-enumeration-completion={completion}
-      data-browse-known-count={source.knownCount === null ? undefined : source.knownCount}
-      data-browse-change-state={source.changeState}
-      data-browse-change-pending={source.pendingChange === null ? "false" : "true"}
-      data-browse-selection-authority="browse-source-local"
-      data-browse-selection-count={source.selectedCount}
-      data-browse-query={source.queryText || undefined}
-      data-browse-query-kind={source.queryEntryKind}
-      data-browse-search-state={source.isQueryActive ? source.enumerationState : "inactive"}
-      data-browse-query-empty-partial={emptyPartialQuery ? "true" : "false"}
-      data-browse-sort-capability="backend-snapshot"
-    >
-
-      {breadcrumbHost ? createPortal(breadcrumbNavigation, breadcrumbHost) : <div className="browse-mode-toolbar">
-        {breadcrumbNavigation}
-        <span className="browse-selection-summary">{selectionText}</span>
-      </div>}
-
-      <div className={cn("browse-mode-body", contextOpen && contextProjection.kind !== "none" && "has-context")}>
-        <div className="file-library-browse-context-layout">
+  const folderContent = (
+    <>
           {source.skippedEntries > 0 ? <NoticeBanner tone="warning" title={t("u3Incomplete")}>{t("u3Skipped").replace("{count}", String(source.skippedEntries))}</NoticeBanner> : null}
           {source.enumerationError ? (
             <StateBlock
@@ -704,6 +685,33 @@ export function BrowseMode() {
               />}
             </section>
           )}
+    </>
+  );
+  return (
+    <div
+      className="browse-mode"
+      data-browse-source-owner="browse"
+      data-browse-state="current-folder"
+      data-browse-provenance={source.collection === null ? "pending" : "browse-enumeration"}
+      data-browse-enumeration-completion={completion}
+      data-browse-known-count={source.knownCount === null ? undefined : source.knownCount}
+      data-browse-change-state={source.changeState}
+      data-browse-change-pending={source.pendingChange === null ? "false" : "true"}
+      data-browse-selection-authority="browse-source-local"
+      data-browse-selection-count={source.selectedCount}
+      data-browse-query={source.queryText || undefined}
+      data-browse-query-kind={source.queryEntryKind}
+      data-browse-search-state={source.isQueryActive ? source.enumerationState : "inactive"}
+      data-browse-query-empty-partial={emptyPartialQuery ? "true" : "false"}
+      data-browse-sort-capability="backend-snapshot"
+    >
+      {breadcrumbHost ? createPortal(breadcrumbNavigation, breadcrumbHost) : <div className="browse-mode-toolbar">
+        {breadcrumbNavigation}
+        <span className="browse-selection-summary">{selectionText}</span>
+      </div>}
+      <div className={cn("browse-mode-body", contextOpen && contextProjection.kind !== "none" && "has-context")}>
+        <div className="file-library-browse-context-layout">
+          {hasLocalLocationRow ? <div className="browse-folder-with-location-row">{locationRow}{folderContent}</div> : folderContent}
           <ContextPanel
             projection={contextProjection}
             open={contextOpen && (pane?.visible ?? true)}

@@ -109,8 +109,98 @@ function userProviderValue(settings: AISettings): AIProviderPresetId | "openai_c
   return "openai_compatible";
 }
 
+function normalizedAIOrigin(baseUrl: string): string | null {
+  try {
+    const parsed = new URL(baseUrl.trim());
+    return parsed.protocol === "http:" || parsed.protocol === "https:" ? parsed.origin : null;
+  } catch {
+    return null;
+  }
+}
+
+function sameAIProviderCredentialSource(left: AISettings, right: AISettings): boolean {
+  const leftOrigin = normalizedAIOrigin(left.baseUrl);
+  const rightOrigin = normalizedAIOrigin(right.baseUrl);
+  return left.provider === right.provider
+    && left.preset === right.preset
+    && (left.activeCustomProfileId ?? null) === (right.activeCustomProfileId ?? null)
+    && leftOrigin !== null
+    && leftOrigin === rightOrigin;
+}
+
+function hasSameCredentialSourceIdentity(left: AISettings, right: AISettings): boolean {
+  if (left.provider !== right.provider
+    || left.preset !== right.preset
+    || (left.activeCustomProfileId ?? null) !== (right.activeCustomProfileId ?? null)) return false;
+  const leftOrigin = normalizedAIOrigin(left.baseUrl);
+  const rightOrigin = normalizedAIOrigin(right.baseUrl);
+  return leftOrigin !== null && rightOrigin !== null
+    ? leftOrigin === rightOrigin
+    : left.baseUrl.trim() === right.baseUrl.trim();
+}
+
+function savedProfile(settings: AISettings | null, profileId: string) {
+  return settings?.customProfiles?.find((profile) => profile.id === profileId);
+}
+
+function profileCredentialSourceMatches(draft: AISettings, persisted: AISettings | null, profileId: string): boolean {
+  const saved = savedProfile(persisted, profileId);
+  const draftProfile = savedProfile(draft, profileId);
+  if (!saved || !draftProfile) return false;
+  const draftBaseUrl = draft.activeCustomProfileId === profileId ? draft.baseUrl : draftProfile.baseUrl;
+  const savedOrigin = normalizedAIOrigin(saved.baseUrl);
+  return savedOrigin !== null && savedOrigin === normalizedAIOrigin(draftBaseUrl);
+}
+
+function aiProfileCredentialConfiguredForDraft(draft: AISettings, persisted: AISettings | null, profileId: string): boolean {
+  const profile = savedProfile(persisted, profileId);
+  const activeSavedCredential = persisted?.activeCustomProfileId === profileId && Boolean(persisted.apiKeyConfigured);
+  return Boolean((profile?.apiKeyConfigured || activeSavedCredential)
+    && profileCredentialSourceMatches(draft, persisted, profileId));
+}
+
+function aiCredentialConfiguredForDraft(draft: AISettings, persisted: AISettings | null): boolean {
+  if (draft.apiKeyAction === "clear") return false;
+  if (draft.apiKey.trim()) return true;
+  if (draft.preset === "custom_openai_compatible" && draft.activeCustomProfileId) {
+    return aiProfileCredentialConfiguredForDraft(draft, persisted, draft.activeCustomProfileId);
+  }
+  return Boolean(persisted?.apiKeyConfigured && sameAIProviderCredentialSource(persisted, draft));
+}
+
+function hasSavedGlobalCredential(settings: AISettings | null): boolean {
+  const isProfileBound = settings?.preset === "custom_openai_compatible" && Boolean(settings.activeCustomProfileId);
+  return Boolean(settings?.apiKeyConfigured && !isProfileBound);
+}
+
+function hasSavedCredentialToClear(draft: AISettings, persisted: AISettings | null): boolean {
+  if (!persisted) return false;
+  if (draft.preset === "custom_openai_compatible" && draft.activeCustomProfileId) {
+    const profile = savedProfile(persisted, draft.activeCustomProfileId);
+    return Boolean(profile?.apiKeyConfigured
+      || (persisted.activeCustomProfileId === draft.activeCustomProfileId && persisted.apiKeyConfigured));
+  }
+  return hasSavedGlobalCredential(persisted);
+}
+
+function hasCredentialSourceMismatch(draft: AISettings, persisted: AISettings | null): boolean {
+  if (!persisted || draft.apiKey.trim() || draft.apiKeyAction === "clear") return false;
+  if (draft.preset === "custom_openai_compatible" && draft.activeCustomProfileId) {
+    const profile = savedProfile(persisted, draft.activeCustomProfileId);
+    const hasSavedProfileKey = Boolean(profile?.apiKeyConfigured
+      || (persisted.activeCustomProfileId === draft.activeCustomProfileId && persisted.apiKeyConfigured));
+    return hasSavedProfileKey && !profileCredentialSourceMatches(draft, persisted, draft.activeCustomProfileId);
+  }
+  const hasSavedGlobalKey = hasSavedGlobalCredential(persisted);
+  const changedSavedProfile = (draft.customProfiles ?? []).some((profile) => {
+    const saved = savedProfile(persisted, profile.id);
+    return Boolean(saved?.apiKeyConfigured && !profileCredentialSourceMatches(draft, persisted, profile.id));
+  });
+  return changedSavedProfile || (hasSavedGlobalKey && !sameAIProviderCredentialSource(persisted, draft));
+}
+
 function applyProviderPreset(settings: AISettings, preset: AIProviderPreset): AISettings {
-  return {
+  const next = {
     ...settings,
     enabled: settings.enabled,
     provider: preset.providerKind,
@@ -119,8 +209,13 @@ function applyProviderPreset(settings: AISettings, preset: AIProviderPreset): AI
     chatPath: preset.defaultChatPath,
     modelsPath: preset.modelsPath ?? null,
     model: preset.defaultModel,
+    activeCustomProfileId: preset.id === "custom_openai_compatible" && settings.preset === "custom_openai_compatible"
+      ? settings.activeCustomProfileId ?? null
+      : null,
     apiKey: settings.apiKey
   };
+  if (hasSameCredentialSourceIdentity(settings, next)) return next;
+  return { ...next, apiKey: "", apiKeyAction: "preserve", apiKeyConfigured: false };
 }
 
 function readDeveloperMode() {
@@ -348,6 +443,9 @@ export function SettingsView() {
 
   const aiSettingsDirty = Boolean(aiSettings && persistedAISettings && !aiSettingsEqual(aiSettings, persistedAISettings));
   const activeAIClassificationPreset = aiSettings ? resolveAIClassificationPreset(aiSettings) : "custom";
+  const aiCredentialConfigured = Boolean(aiSettings && aiCredentialConfiguredForDraft(aiSettings, persistedAISettings));
+  const aiCredentialSourceMismatch = Boolean(aiSettings && hasCredentialSourceMismatch(aiSettings, persistedAISettings));
+  const hasCredentialToClear = Boolean(aiSettings && hasSavedCredentialToClear(aiSettings, persistedAISettings));
   const aiDependentControlsDisabled = !aiSettings?.enabled;
   const runtimeAIUserMode = runtimeAISettings ? aiUserMode(runtimeAISettings) : persistedAISettings ? aiUserMode(persistedAISettings) : "off";
   const draftAIUserMode = aiSettings ? aiUserMode(aiSettings) : "off";
@@ -639,7 +737,16 @@ export function SettingsView() {
     setAiSettingsSaveError(false);
     setAiConnectionStatus(null);
     setAiDebugStatus(null);
-    setAiSettings((current) => current ? { ...current, ...partial } : current);
+    setAiSettings((current) => {
+      if (!current) return current;
+      const next = { ...current, ...partial };
+      if (!hasSameCredentialSourceIdentity(current, next) && !Object.hasOwn(partial, "apiKey")) {
+        next.apiKey = "";
+        next.apiKeyAction = "preserve";
+        next.apiKeyConfigured = false;
+      }
+      return next;
+    });
   }
 
   function applyClassificationPreset(mode: Exclude<AIClassificationPresetId, "custom">) {
@@ -1192,9 +1299,13 @@ export function SettingsView() {
                 disabled={aiDependentControlsDisabled}
                 onChange={(presetId) => { if (presetId !== "custom") applyClassificationPreset(presetId); }}
               />
-              <SettingsInlineMessage tone={aiSettings.enabled && aiSettings.provider !== "ollama" && !aiSettings.apiKeyConfigured ? "warning" : "info"}>
-                {aiSettings.enabled && aiSettings.provider !== "ollama" && !aiSettings.apiKeyConfigured
-                  ? t("aiConfigurationIncomplete")
+              <SettingsInlineMessage tone={aiCredentialSourceMismatch || (aiSettings.enabled && aiSettings.provider !== "ollama" && !aiCredentialConfigured) ? "warning" : "info"}>
+                {aiCredentialSourceMismatch
+                  ? t(aiSettings.preset === "custom_openai_compatible" && aiSettings.activeCustomProfileId
+                    ? "aiProfileCredentialSourceChanged"
+                    : "aiCredentialSourceChanged")
+                  : aiSettings.enabled && aiSettings.provider !== "ollama" && !aiCredentialConfigured
+                    ? t("aiConfigurationIncomplete")
                   : aiSettings.enabled
                     ? t(aiUserMode(aiSettings) === "local" ? "modeAILocalDesc" : "modeAICloudDesc")
                     : t("aiDisabledConfigurationPreserved")}
@@ -1210,7 +1321,14 @@ export function SettingsView() {
                       <SettingsTextField id="settings-ai-base-url" label={t("aiBaseUrlLabel")} value={aiSettings.baseUrl} maxLength={2048} disabled={aiDependentControlsDisabled} onChange={(value) => updateAISettings({ baseUrl: value })} />
                       <SettingsTextField id="settings-ai-chat-path" label={t("aiChatPathLabel")} value={aiSettings.chatPath} maxLength={512} disabled={aiDependentControlsDisabled} onChange={(value) => updateAISettings({ chatPath: value })} />
                       {aiSettings.provider === "ollama" ? (
-                        <span className={quietText}>{t("aiLocalApiKeyHint")}</span>
+                        <div className="grid min-w-0 gap-2">
+                          <span className={quietText}>{t("aiLocalApiKeyHint")}</span>
+                          {hasCredentialToClear ? (
+                            <button className={buttonSecondary} type="button" disabled={aiDependentControlsDisabled} onClick={() => updateAISettings({ apiKey: "", apiKeyAction: "clear" })}>
+                              {t("aiClearApiKey")}
+                            </button>
+                          ) : null}
+                        </div>
                       ) : (
                         <div className="grid min-w-0 gap-2">
                           <SettingsSecretField
@@ -1221,10 +1339,10 @@ export function SettingsView() {
                             showLabel={t("showApiKey")}
                             hideLabel={t("hideApiKey")}
                             onChange={(value) => updateAISettings({ apiKey: value, apiKeyAction: value ? "replace" : "preserve" })}
-                            placeholder={aiSettings.apiKeyConfigured ? t("aiStoredApiKeyPlaceholder") : t("aiEmptyApiKeyPlaceholder")}
-                            resetKey={`${activeSettingsSection}:${draftAIUserMode}:${developerMode}:${aiAdvancedOpen}:${aiSettings.provider}:${aiSettings.preset}:${secretRevealResetVersion}`}
+                            placeholder={aiCredentialConfigured && !aiSettings.apiKey.trim() ? t("aiStoredApiKeyPlaceholder") : t("aiEmptyApiKeyPlaceholder")}
+                            resetKey={`${activeSettingsSection}:${draftAIUserMode}:${developerMode}:${aiAdvancedOpen}:${aiSettings.provider}:${aiSettings.preset}:${normalizedAIOrigin(aiSettings.baseUrl) ?? aiSettings.baseUrl}:${secretRevealResetVersion}`}
                           />
-                          {aiSettings.apiKeyConfigured ? (
+                          {hasCredentialToClear ? (
                             <button className={buttonSecondary} type="button" disabled={aiDependentControlsDisabled} onClick={() => updateAISettings({ apiKey: "", apiKeyAction: "clear" })}>
                               {t("aiClearApiKey")}
                             </button>
@@ -1240,7 +1358,7 @@ export function SettingsView() {
                             description={t("aiCustomProfileDesc")}
                             value={aiSettings.activeCustomProfileId ?? ""}
                             options={[
-                              ...(aiSettings.customProfiles ?? []).map((profile) => ({ value: profile.id, label: `${profile.name}${profile.apiKeyConfigured ? " · ✓" : ""}` })),
+                              ...(aiSettings.customProfiles ?? []).map((profile) => ({ value: profile.id, label: `${profile.name}${aiProfileCredentialConfiguredForDraft(aiSettings, persistedAISettings, profile.id) ? " · ✓" : ""}` })),
                               { value: "", label: t("aiCustomProfileNone") }
                             ]}
                             onChange={(value) => { if (value) selectCustomProfile(value); }}

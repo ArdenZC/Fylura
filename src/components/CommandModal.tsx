@@ -7,6 +7,7 @@ import type { SearchWindowSnapshot } from "../api/types";
 import type { GlobalIndexStatus, GlobalSearchResult } from "../types/domain";
 import type { Translator, View } from "../types/ui";
 import { formatCount } from "../i18n";
+import { globalIndexStatusText } from "../utils/globalIndexStatus";
 import { cn, focusVisibleState, selectedFocusSurface } from "../utils/tw";
 import { compactPath, formatDisplayPath, readableError } from "../utils/viewHelpers";
 import { IconButton } from "./ui/Button";
@@ -1040,16 +1041,7 @@ function ShortcutHint({ badge, label }: { badge: React.ReactNode; label: string 
 }
 
 function globalIndexStatusLabel(status: string, t: Translator) {
-  if (status === "ready") return t("globalIndexStatusReady");
-  if (status === "indexing") return t("globalIndexStatusIndexing");
-  if (status === "syncing") return t("globalIndexStatusSyncing");
-  if (status === "paused") return t("globalIndexStatusPaused");
-  if (status === "partial") return t("globalIndexStatusPartial");
-  if (status === "rebuild_required") return t("globalIndexStatusRebuildRequired");
-  if (status === "permission_required") return t("globalIndexStatusPermissionRequired");
-  if (status === "unavailable") return t("globalIndexStatusUnavailable");
-  if (status === "error") return t("globalIndexStatusError");
-  return t("globalIndexStatusUnknown");
+  return globalIndexStatusText(status, t);
 }
 
 function HighlightText({ text, highlight }: { text: string; highlight: string }) {

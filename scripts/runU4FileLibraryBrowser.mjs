@@ -117,7 +117,8 @@ try {
   const browseRows = pane.locator('[data-browse-entry-kind]');
   await browseRows.nth(1).click();
   await browseRows.nth(2).click({ modifiers: ["ControlOrMeta"] });
-  const browseToggle = pane.locator("[data-file-library-context-toggle]");
+  const browsePaneId = await pane.getAttribute("data-pane-id");
+  const browseToggle = page.locator(`[data-wb-tab-actions] [data-toolbar-pane="${browsePaneId}"] [data-file-library-context-toggle]`);
   if (await browseToggle.getAttribute("aria-expanded") !== "true") await browseToggle.click();
   await pane.locator("[data-file-library-context-content]").waitFor();
   await page.screenshot({ path: path.join(output, "07-browse-selection-light.png") });

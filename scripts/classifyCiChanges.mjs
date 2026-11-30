@@ -178,6 +178,7 @@ function isPackagePath(path) {
     || path === "src-tauri/tauri.windows.package.conf.json"
     || path === "scripts/buildwindowspackage.mjs"
     || path === "scripts/buildwindowsshellmenuhelper.mjs"
+    || path === "scripts/verifywindowsnsislifecycle.ps1"
     || path.startsWith("src-tauri/icons/")
     || path.startsWith("installer/");
 }

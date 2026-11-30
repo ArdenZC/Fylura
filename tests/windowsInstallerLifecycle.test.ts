@@ -503,6 +503,16 @@ describe("W4-04 package NSIS lifecycle", () => {
     );
   });
 
+  it("probes the installed Shell helper through the runtime resolver paths", () => {
+    const lifecycle = normalizeNewlines(fs.readFileSync(nsisLifecycleRuntimeScriptPath, "utf8"));
+    expect(lifecycle).toContain("function Assert-ShellMenuHelper");
+    expect(lifecycle).toContain("fylura-shell-menu-helper-$triple.exe");
+    expect(lifecycle).toContain("shellHelperExecutable = $true");
+    expect(lifecycle).toContain("Invoke-CurrentUserProcess $resolved.path @()");
+    expect(lifecycle).toContain("$shellHelperLocation = Assert-ShellMenuHelper");
+    expect(lifecycle).toContain("$reinstallShellHelperLocation = Assert-ShellMenuHelper");
+  });
+
   it("keeps full cleanup opt-in, direct, and checked before NSIS removes application files", () => {
     const generated = buildFyluraNsisTemplate(fs.readFileSync(upstreamPath, "utf8"));
 

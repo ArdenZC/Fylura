@@ -413,7 +413,7 @@ async function warmUpInteractionSurface(page, search, list) {
 
   const browseContextToggle = page.locator('[data-file-library-context-toggle="true"]');
   await browseList.locator('[role="option"]').first().click();
-  await browseContextToggle.click();
+  if (await browseContextToggle.getAttribute("aria-expanded") !== "true") await browseContextToggle.click();
   await page.waitForFunction(() => document.querySelector('.file-library-workspace')
     ?.getAttribute("data-context-open") === "true");
   await closeContextPanel(page);
@@ -726,7 +726,7 @@ async function runIntegratedScene(viewport, deviceScaleFactor) {
   };
 
   try {
-    await page.goto(`${baseUrl}?${FIXTURE_QUERY}`, { waitUntil: "commit" });
+    await page.goto(`${baseUrl}?browser-mock=1&${FIXTURE_QUERY}`, { waitUntil: "commit" });
     networkDiagnostics.pageUrl = sanitizeRequestUrl(page.url());
     const libraryStart = Date.now();
     const { search, list } = await openLibrary(page);
@@ -976,7 +976,7 @@ async function runDprProbe(viewport, deviceScaleFactor) {
   const page = await context.newPage();
   page.setDefaultTimeout(60_000);
   try {
-    await page.goto(`${baseUrl}?${FIXTURE_QUERY}`, { waitUntil: "commit" });
+    await page.goto(`${baseUrl}?browser-mock=1&${FIXTURE_QUERY}`, { waitUntil: "commit" });
     await openLibrary(page);
     await page.getByRole("button", { name: "Grid", exact: true }).click();
     const grid = page.locator('[data-shared-file-grid="true"][data-shared-file-grid-source="library"]');

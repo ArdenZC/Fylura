@@ -51,6 +51,8 @@ export function PathBar() {
   }, []);
   const updateLocation = pane?.updateLocation;
   const target = state.workspace.session.currentTarget;
+  const activePath = state.detachedBrowse ? "" : pane?.routingHint ?? "";
+  const canGoBack = state.workspace.session.historyIndex > 0 || (state.detachedBrowse && target !== null);
   const targetKey = workbenchTargetKey(target);
   const sessionId =
     target?.kind === "browse" && target.location.kind === "ephemeral"
@@ -59,7 +61,9 @@ export function PathBar() {
   const pathId = target?.kind === "browse" ? target.pathRef.id : undefined;
   useEffect(() => {
     let cancelled = false;
-    updateLocation?.("", targetKey);
+    // The shared bar remounts on focus changes. Keep the current pane path
+    // while the same location is being re-read, including during transfer preview.
+    if (pane?.pathTargetKey !== targetKey) updateLocation?.("", targetKey);
     setError("");
     if (sessionId && target?.kind === "browse")
       void fileManagementApi
@@ -110,7 +114,7 @@ export function PathBar() {
       )
         return;
       event.preventDefault();
-      setValue(pane.routingHint);
+      setValue(activePath);
       setEditing(true);
       requestAnimationFrame(() => {
         input.current?.focus();
@@ -119,7 +123,7 @@ export function PathBar() {
     };
     window.addEventListener("keydown", shortcut);
     return () => window.removeEventListener("keydown", shortcut);
-  }, [pane?.focused, pane?.visible, pane?.routingHint]);
+  }, [pane?.focused, pane?.visible, activePath]);
   async function navigate(path: string) {
     if (busy || !path.trim()) return;
     setBusy(true);
@@ -159,7 +163,7 @@ export function PathBar() {
     }
   }
   const edit = () => {
-    setValue(pane?.routingHint ?? "");
+    setValue(activePath);
     setEditing(true);
   };
   return (
@@ -170,7 +174,7 @@ export function PathBar() {
           className="wb-icon"
           title={t("fileLibraryBack")}
           aria-label={t("fileLibraryBack")}
-          disabled={busy || state.workspace.session.historyIndex <= 0}
+          disabled={busy || !canGoBack}
           onClick={() => void navigateHistory("back")}
         >
           <ArrowLeft size={15} />
@@ -189,8 +193,8 @@ export function PathBar() {
         >
           <ArrowRight size={15} />
         </button>
-        {pane && <div id={`wb-crumbs-${pane.id}`} className="wb-crumbs" hidden={editing || state.mode !== "browse"} />}
-        {!editing && !pane?.routingHint && (
+        {pane && <div id={`wb-crumbs-${pane.id}`} className="wb-crumbs" hidden={editing || state.mode !== "browse" || state.detachedBrowse} />}
+        {!editing && !activePath && (
           <span className="wb-crumbs-empty">{t("fileLibraryNoFolderOpen")}</span>
         )}
         {editing ? (

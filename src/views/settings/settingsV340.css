@@ -98,9 +98,9 @@
   max-width: 300px;
   height: 32px;
   padding: 0 7px 0 10px;
-  border: 1px solid transparent;
+  border: 1px solid var(--zc-divider);
   border-radius: 8px;
-  background: var(--zc-surface-subtle);
+  background: var(--zc-surface);
   transition: background var(--zc-duration-fast) var(--zc-ease-standard), border-color var(--zc-duration-fast) var(--zc-ease-standard);
 }
 
@@ -317,10 +317,6 @@ html.dark [data-settings-v340] .settings-v340-scroll::-webkit-scrollbar-thumb,
 [data-settings-v340] .settings-v340-section-body > [data-settings-row]:last-child,
 [data-settings-v340] .settings-v340-group-rows > [data-settings-row]:last-child {
   border-bottom: 1px solid var(--zc-divider);
-}
-
-[data-settings-v340] .settings-v340-section-body > .settings-v340-row:first-child {
-  border-top: 1px solid var(--zc-divider);
 }
 
 [data-settings-v340] .settings-v340-row {

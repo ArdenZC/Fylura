@@ -1,5 +1,7 @@
 import { AlertTriangle, ArrowRight, CheckCircle2, FolderSearch, LoaderCircle, RefreshCw, ScanSearch, Sparkles, X } from "lucide-react";
 import type { Translator } from "../../types/ui";
+import type { ReactNode } from "react";
+import { PageHeader } from "../shared/ui";
 import { buttonSecondary, cn, buttonPrimary, buttonGhost } from "../../utils/tw";
 import { formatBytes } from "../../utils/format";
 import type { OverviewPriorityTaskModel } from "./overviewModel";
@@ -11,7 +13,7 @@ export function OverviewPriorityTask({
   onChooseFolder,
   onCancel,
   metrics = [],
-  compact = false
+  header
 }: {
   task: OverviewPriorityTaskModel;
   t: Translator;
@@ -19,7 +21,7 @@ export function OverviewPriorityTask({
   onChooseFolder: () => void;
   onCancel: () => void;
   metrics?: readonly OverviewMetric[];
-  compact?: boolean;
+  header?: { title: string; description: string; secondaryAction?: ReactNode };
 }) {
   const content = priorityContent(task, t);
   const showChooseFolder = task.kind === "unindexed"
@@ -27,39 +29,10 @@ export function OverviewPriorityTask({
     || task.kind === "scan-failed"
     || task.kind === "scan-permission"
     || task.kind === "scan-canceled";
-  return (
-    <section className="v340-status-band" aria-labelledby="overview-priority-title" data-overview-status-strip="true">
-      <div className="v340-status-cell">
-        <span className="v340-status-label">{task.kind === "orderly" ? t("overviewCurrentStatusLabel") : t("overviewPriorityLabel")}</span>
-        <div className="v340-status-strong">
-          <span className="v340-dot" data-tone={content.tone} aria-hidden="true" />
-          <h2 id="overview-priority-title" title={content.title}>{content.title}</h2>
-          {compact && task.kind !== "orderly" ? (
-            <button
-              type="button"
-              data-overview-primary="true"
-              className="grid size-6 shrink-0 place-items-center rounded-[6px] text-[var(--zc-text-tertiary)] hover:bg-[var(--zc-surface-hover)] hover:text-[var(--zc-primary)] focus-visible:outline-2 focus-visible:outline-[var(--zc-focus)]"
-              aria-label={content.primaryLabel}
-              title={content.primaryLabel}
-              onClick={onPrimary}
-            >
-              <ArrowRight size={14} aria-hidden="true" />
-            </button>
-          ) : null}
-        </div>
-        <span className="v340-status-meta v340-status-meta-clamp [overflow-wrap:anywhere]" title={content.description}>{content.description}</span>
-      </div>
-      {metrics.map((metric) => (
-        <div key={metric.label} className="v340-status-cell">
-          <span className="v340-status-label">{metric.label}</span>
-          <strong className="v340-status-value" title={metric.value}>{metric.value}</strong>
-          {metric.hint ? <span className="v340-status-meta" title={metric.hint}>{metric.hint}</span> : null}
-        </div>
-      ))}
-      {!compact ? <div className="v340-status-actions" data-overview-priority-actions>
+  const actions = <>
         <button data-overview-primary="true" className={buttonPrimary} onClick={onPrimary}>
           <span>{content.primaryLabel}</span>
-          <ArrowRight size={17} />
+          {!header && <ArrowRight size={17} />}
         </button>
         {showChooseFolder ? (
           <button className={buttonSecondary} onClick={onChooseFolder}>
@@ -73,9 +46,28 @@ export function OverviewPriorityTask({
             <span>{t("cancelScan")}</span>
           </button>
         ) : null}
-      </div> : null}
+  </>;
+  return <>
+    {header && <PageHeader title={header.title} description={header.description} actions={<>{header.secondaryAction}{actions}</>} />}
+    <section className="v340-status-band" aria-labelledby="overview-priority-title" data-overview-status-strip="true">
+      <div className="v340-status-cell">
+        <span className="v340-status-label">{task.kind === "orderly" ? t("overviewCurrentStatusLabel") : t("overviewPriorityLabel")}</span>
+        <div className="v340-status-strong">
+          <span className="v340-dot" data-tone={content.tone} aria-hidden="true" />
+          <h2 id="overview-priority-title" title={content.title}>{content.title}</h2>
+        </div>
+        <span className="v340-status-meta v340-status-meta-clamp [overflow-wrap:anywhere]" title={content.description}>{content.description}</span>
+      </div>
+      {metrics.map((metric) => (
+        <div key={metric.label} className="v340-status-cell">
+          <span className="v340-status-label">{metric.label}</span>
+          <strong className="v340-status-value" title={metric.value}>{metric.value}</strong>
+          {metric.hint ? <span className="v340-status-meta" title={metric.hint}>{metric.hint}</span> : null}
+        </div>
+      ))}
+      {!header && <div className="v340-status-actions">{actions}</div>}
     </section>
-  );
+  </>;
 }
 
 export interface OverviewMetric {

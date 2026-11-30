@@ -60,7 +60,7 @@ async function runScene(viewport) {
   page.on("pageerror", (error) => pageErrors.push(String(error)));
 
   try {
-    await page.goto(`${baseUrl}?w2-05-browser-fixture=interaction&w2-05-browser-stale=true&w2-04-browser-fixture=source-owner&w2-06-browser-fixture=grid`, { waitUntil: "commit" });
+    await page.goto(`${baseUrl}?browser-mock=1&w2-05-browser-fixture=interaction&w2-05-browser-stale=true&w2-04-browser-fixture=source-owner&w2-06-browser-fixture=grid`, { waitUntil: "commit" });
     await page.getByRole("button", { name: "File Library", exact: true }).click();
     await page.waitForSelector('.file-library-workspace[data-mode="library"]');
 

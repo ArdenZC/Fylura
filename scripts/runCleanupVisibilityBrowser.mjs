@@ -102,7 +102,7 @@ async function runCase(viewport, density, scenario = "visibility", readiness = "
   const screenshotPrefix = path.join(ARTIFACT_DIR, label);
 
   try {
-    await page.goto(`${baseUrl}/?pm01-cleanup=${scenario}&pm01-readiness=${readiness}`, { waitUntil: "commit" });
+    await page.goto(`${baseUrl}/?browser-mock=1&pm01-cleanup=${scenario}&pm01-readiness=${readiness}`, { waitUntil: "commit" });
     assert((await page.title()).toLowerCase().includes("fylura"), `${label}: unexpected page title ${await page.title()}`);
     await page.getByRole("button", { name: "Storage Cleanup", exact: true }).click();
     await page.locator("[data-analysis-run-id]").waitFor({ state: "visible" });
@@ -118,6 +118,11 @@ async function runCase(viewport, density, scenario = "visibility", readiness = "
       const initialRows = await findings.count();
       assert(initialRows > 0 && initialRows < expectedFindingCount, `${label}: expected virtualization to mount only visible rows, got ${initialRows}`);
       const scrollArea = page.locator("[data-cleanup-findings-scroll-owner='virtualizer']");
+      await page.waitForFunction(() => {
+        const rows = [...document.querySelectorAll("[data-cleanup-findings] [data-analysis-finding-id]")]
+          .map((row) => row.getBoundingClientRect());
+        return rows.length > 1 && rows.every((row, index) => index === 0 || rows[index - 1].bottom <= row.top + 1);
+      });
       await scrollArea.evaluate((element) => element.scrollTo({ top: element.scrollHeight, behavior: "instant" }));
       const lastRow = page.locator('[data-analysis-finding-id="storage-safe-node-modules-48"]');
       await lastRow.waitFor({ state: "visible" });

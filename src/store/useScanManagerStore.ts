@@ -1,6 +1,6 @@
 import { create } from "zustand";
 import { isScanAdmissionBusy } from "../utils/scanAdmission";
-import { open } from "@tauri-apps/plugin-dialog";
+import { openFolderDialog } from "../utils/openFolderDialog";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import {
   tauriApi,
@@ -303,7 +303,7 @@ async function waitForManagedSession(sessionId: string) {
 
 async function askForScanPath() {
   const t = currentT();
-  const selectedPath = await open({
+  const selectedPath = await openFolderDialog({
     directory: true,
     multiple: false,
     title: t("folderPickerTitle"),

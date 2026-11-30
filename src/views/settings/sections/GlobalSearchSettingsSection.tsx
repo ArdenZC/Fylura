@@ -7,7 +7,7 @@ import { buttonIconDanger, buttonSecondary, cn, focusVisibleState, buttonDefault
 import { compactPath } from "../../../utils/viewHelpers";
 import { formatHotkeyLabel } from "../../../utils/hotkeys";
 import { compactInteractiveRow, quietText } from "../../shared/ui";
-import { SettingsEmptyState, SettingsInlineMessage, SettingsRow, SettingsSection, SettingsSelect, SettingsSwitchControl } from "../components/SettingsPrimitives";
+import { SettingsEmptyState, SettingsInlineMessage, SettingsRow, SettingsSection, SettingsSegmentedRow, SettingsSwitchControl } from "../components/SettingsPrimitives";
 import type { BackgroundRootState, FolderDeleteConfirmState } from "./settingsSectionTypes";
 
 export interface GlobalSearchSettingsSectionProps {
@@ -99,10 +99,11 @@ export function GlobalSearchSettingsSection({
           <button className={buttonSecondary} onClick={() => requestSettingsSection("settings-global-index")}>{t("globalSearchManage")}</button>
         </div>
       </SettingsInlineMessage> : <>
-      <SettingsSelect
+      <SettingsSegmentedRow
         id="settings-search-scope"
         label={t("searchScopeSettings")}
         description={t("searchScopeSettingsDesc")}
+        controlWidth="wide"
         value={searchScopeMode}
         options={[
           { value: "all" as const, label: t("searchScopeAllIndexed") },

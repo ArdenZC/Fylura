@@ -252,7 +252,7 @@ async function exerciseViewport(viewport) {
   page.on("pageerror", (error) => pageErrors.push(String(error)));
 
   try {
-    await page.goto(`${baseUrl}?${FIXTURE_QUERY}`, { waitUntil: "commit" });
+    await page.goto(`${baseUrl}?browser-mock=1&${FIXTURE_QUERY}`, { waitUntil: "commit" });
     const libraryList = await waitForLibrary(page);
     await assertSearchOwnsSpace(page);
     await openPreviewFromSurface(page, libraryList, { assertNoFocus: true });

@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { RotateCcw, SlidersHorizontal, Trash2 } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { ChevronRight, RotateCcw, ShieldCheck, SlidersHorizontal, Trash2 } from "lucide-react";
 import { tauriApi } from "../../api/tauriApi";
 import { useI18nContext } from "../../contexts/AppContexts";
 import { useMediaQuery } from "../../hooks/useMediaQuery";
@@ -10,11 +10,10 @@ import { formatBytes } from "../../utils/format";
 import { useFileMutationUnavailableCode } from "../../utils/fileMutationCapability";
 import { buttonGhost, cn, contentPanel, emptyState, focusVisibleState, buttonPrimary, selectedFocusVisibleState, selectedSurface } from "../../utils/tw";
 import { OperationProgressPanel } from "../timeline/TimelineView";
-import { ConfirmDialog, mutedText, pageSurface } from "../shared/ui";
-import { HistoryBatchList } from "../history/HistoryBatchList";
+import { ConfirmDialog, MetricStrip, mutedText, pageSurface } from "../shared/ui";
+import { HistoryBatchList, operationDisplayName } from "../history/HistoryBatchList";
 import { CleanupInspector, HistoryInspector } from "../history/HistoryInspector";
 import { HistorySearchField } from "../history/HistorySearchField";
-import "../history/historyV340.css";
 import {
   cleanupBatchRestorableCount,
   filterCleanupBatches,
@@ -22,7 +21,10 @@ import {
   groupCleanupBatches,
   groupOperationLogs,
   historyTime,
+  isRestorableLog,
+  isSystemTrashOperation,
   resolveCleanupRestoreSelection,
+  resolveHistorySummary,
   resolveOperationRestoreSelection,
   reconcileRestorableOperationSelection,
   selectionForOperationBatch,
@@ -56,9 +58,12 @@ function formatDate(value: string, t: Translator) {
   }).format(new Date(timestamp));
 }
 
-export function RestoreView() {
+export function RestoreView({ safeTrashOnly = false }: { safeTrashOnly?: boolean } = {}) {
   const { t } = useI18nContext();
-  const logs = useOperationQueueStore((state) => state.operationLogs);
+  const operationLogs = useOperationQueueStore((state) => state.operationLogs);
+  const logs = useMemo(() => safeTrashOnly
+    ? operationLogs.filter((log) => log.operation_type === "move_to_trash" && !isSystemTrashOperation(log) && isRestorableLog(log))
+    : operationLogs, [operationLogs, safeTrashOnly]);
   const requestedCleanupBatchId = useOperationQueueStore((state) => state.requestedCleanupBatchId);
   const requestedHistoryBatchId = useOperationQueueStore((state) => state.requestedHistoryBatchId);
   const restoreIntent = useOperationQueueStore((state) => state.restoreIntent);
@@ -138,7 +143,7 @@ export function RestoreView() {
     [cleanupAuthoritiesById, cleanupBatches, cleanupPreviewItems, query]
   );
   const activeBatch = operationBatches.find((batch) => batch.id === activeBatchId);
-  const activeCleanupBatch = cleanup.find((batch) => batch.id === activeCleanupBatchId);
+  const activeCleanupBatch = cleanup.find((batch) => batch.id === activeCleanupBatchId) ?? (safeTrashOnly ? cleanup[0] : undefined);
   const operationSelection = useMemo(
     () => resolveOperationRestoreSelection(logs, selectedOperationIds),
     [logs, selectedOperationIds]
@@ -156,6 +161,10 @@ export function RestoreView() {
   const selectedCount = selectedResolution.selectedCount;
   const executableCount = selectedResolution.executableCount;
   const excludedCount = selectedResolution.excludedCount;
+  const summary = useMemo(
+    () => resolveHistorySummary(logs, cleanupBatches.flatMap((batch) => batch.items), cleanupPreviewItems, cleanupAuthoritiesById),
+    [cleanupAuthoritiesById, cleanupBatches, cleanupPreviewItems, logs]
+  );
   const restoreProgress = operationProgress?.kind === "restore" ? operationProgress : null;
   const busy = Boolean(restoreProgress) || Boolean(cleanupRestoreProgress) || isPreparing || activeOperationKind === "restore";
   const showCleanup = filter === "cleanup";
@@ -313,6 +322,7 @@ export function RestoreView() {
 
   function toggleBatch(batch: OperationHistoryBatch, checked: boolean) {
     invalidateRestoreIntent();
+    if (checked) setActiveBatchId(batch.id);
     setSelectedCleanupIds(new Set());
     setSelectedOperationIds((current) => selectionForOperationBatch(current, batch.logs, checked));
   }
@@ -391,8 +401,7 @@ export function RestoreView() {
   const primaryFilterButtons: Array<{ value: ViewFilter; key: Parameters<typeof t>[0] }> = [
     { value: "all", key: "historyFilterAll" },
     { value: "restorable", key: "historyFilterRestorable" },
-    { value: "needsReview", key: "historyFilterNeedsAttention" },
-    { value: "cleanup", key: "historyFilterCleanup" }
+    { value: "needsReview", key: "historyFilterNeedsAttention" }
   ];
   const moreFilterButtons: Array<{ value: ViewFilter; key: Parameters<typeof t>[0] }> = [
     { value: "restored", key: "historyFilterRestored" },
@@ -401,7 +410,8 @@ export function RestoreView() {
     { value: "restoreFailed", key: "historyFilterRestoreFailed" },
     { value: "skipped", key: "historyFilterSkipped" },
     { value: "canceled", key: "historyFilterCanceled" },
-    { value: "needsReview", key: "historyFilterNeedsReview" }
+    { value: "needsReview", key: "historyFilterNeedsReview" },
+    { value: "cleanup", key: "historyFilterCleanup" }
   ];
   const intentCount = restoreIntent?.executableCount ?? executableCount;
   const intentExcluded = restoreIntent?.excludedCount ?? excludedCount;
@@ -413,29 +423,72 @@ export function RestoreView() {
 
   return (
     <div ref={pageScrollRef} className={cn(pageSurface, "overflow-x-hidden overflow-y-auto") }>
-      <div className="v340-history-page mx-auto grid min-h-full content-start gap-4 pb-4">
-        <section className={cn("v340-history-workspace grid min-w-0 gap-4 overflow-visible", (showCleanup ? activeCleanupBatch : activeBatch) && "is-detail-open lg:grid-cols-[minmax(300px,0.82fr)_minmax(0,1.18fr)]")} data-history-workspace>
-          <div className={cn("v340-history-list-pane grid min-w-0 content-start gap-3", isNarrow && narrowPane === "details" && "hidden")} data-history-list-pane>
+      <div className="mx-auto grid min-h-full max-w-[1600px] content-start gap-4 pb-4" data-history-surface={safeTrashOnly ? "trash" : "timeline"}>
+        {safeTrashOnly && <div className="v340-kpi">
+        <MetricStrip
+          ariaLabel={t("historyWorkspaceTitle")}
+          density="compact"
+          items={[
+            { label: t("historySummaryOperations"), value: summary.operations },
+            { label: t("historySummaryRestorable"), value: summary.restorable },
+            { label: t("historySummaryRestored"), value: summary.restored },
+            { label: t("historySummaryExcluded"), value: summary.unavailable }
+          ]}
+        />
+        </div>}
+
+        <section className="grid gap-4 overflow-visible">
+          <div className={cn("grid min-w-0 content-start gap-3", isNarrow && narrowPane === "details" && "hidden")}>
             <h2 className="sr-only">{t("historyBatches")}</h2>
-            <div className="flex min-w-0 flex-wrap items-center justify-between gap-2" data-history-toolbar>
-              <div className="v340-history-filter-tabs flex max-w-full flex-1 flex-wrap items-center gap-1" role="group" aria-label={t("historyBatches")} data-history-filter-tabs>
-                {primaryFilterButtons.map(({ value, key }) => <button key={value} type="button" aria-pressed={filter === value} className={cn(buttonGhost, "shrink-0", filter === value && selectedFocusVisibleState, filter === value && selectedSurface)} onClick={() => changeFilter(value)}>{t(key)}</button>)}
-                <div ref={moreFiltersRef} className="relative">
-                  <button ref={moreFiltersTriggerRef} type="button" className={cn(buttonGhost, "shrink-0", !primaryFilterButtons.some((item) => item.value === filter) && selectedFocusVisibleState, !primaryFilterButtons.some((item) => item.value === filter) && selectedSurface)} aria-haspopup="dialog" aria-expanded={moreFiltersOpen} aria-controls="history-more-filters" onClick={() => setMoreFiltersOpen((current) => !current)}>
-                    <SlidersHorizontal size={14} aria-hidden="true" />{t("historyMoreFilters")}
-                  </button>
-                  {moreFiltersOpen ? <div id="history-more-filters" role="dialog" aria-label={t("historyMoreFilters")} className="absolute left-0 top-full z-20 mt-2 grid min-w-52 gap-1 rounded-[var(--zc-radius-panel)] border border-[var(--zc-border)] bg-[var(--zc-surface-overlay)] p-2 shadow-[var(--zc-shadow-menu)]">
-                    {moreFilterButtons.map(({ value, key }) => <button key={value} type="button" aria-pressed={filter === value} className={cn(buttonGhost, "justify-start", filter === value && selectedFocusVisibleState, filter === value && selectedSurface)} onClick={() => changeMoreFilter(value)}>{t(key)}</button>)}
-                  </div> : null}
-                </div>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="zc-seg" role="group" aria-label={t("historyWorkspaceTitle")}>
+                <button
+                  type="button"
+                  aria-pressed={!showCleanup}
+                  onClick={() => { if (showCleanup) changeFilter("all"); }}
+                >
+                  {t(safeTrashOnly ? "operationMoveToFyluraTrash" : "historyBatches")} ({operationBatches.length})
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={showCleanup}
+                  onClick={() => changeFilter("cleanup")}
+                >
+                  {t("historyFilterCleanup")} ({cleanup.length})
+                </button>
               </div>
-              <div className="v340-history-search-wrap">
+              {safeTrashOnly && <div className="flex max-w-xl items-center gap-1.5 rounded-full border border-[var(--zc-divider)] bg-[var(--zc-surface-subtle)] px-2.5 py-1 text-xs leading-5 text-[var(--zc-text-secondary)]">
+                <ShieldCheck size={14} className="shrink-0 text-[var(--zc-primary)]" aria-hidden="true" />
+                <span>{t("historySafetyBoundary")}</span>
+              </div>}
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex max-w-full flex-wrap items-center gap-1.5" role="group" aria-label={t("historyBatches")}>
+              {primaryFilterButtons.map(({ value, key }) => <button key={value} type="button" aria-pressed={filter === value} className={cn("zc-filter-chip shrink-0", focusVisibleState, filter === value && "is-on")} onClick={() => changeFilter(value)}>{t(key)}</button>)}
+              <div ref={moreFiltersRef} className="relative">
+                <button ref={moreFiltersTriggerRef} type="button" className={cn("zc-filter-chip shrink-0", focusVisibleState, !primaryFilterButtons.some((item) => item.value === filter) && "is-on")} aria-haspopup="dialog" aria-expanded={moreFiltersOpen} aria-controls="history-more-filters" onClick={() => setMoreFiltersOpen((current) => !current)}>
+                  <SlidersHorizontal size={13} aria-hidden="true" />{t("historyMoreFilters")}
+                </button>
+                {moreFiltersOpen ? <div id="history-more-filters" role="dialog" aria-label={t("historyMoreFilters")} className="absolute left-0 top-full z-20 mt-2 grid min-w-52 gap-1 rounded-[var(--zc-radius-panel)] border border-[var(--zc-border)] bg-[var(--zc-surface-overlay)] p-2 shadow-[var(--zc-shadow-menu)]">
+                  {moreFilterButtons.map(({ value, key }) => <button key={value} type="button" aria-pressed={filter === value} className={cn(buttonGhost, "justify-start", filter === value && selectedFocusVisibleState, filter === value && selectedSurface)} onClick={() => changeMoreFilter(value)}>{t(key)}</button>)}
+                </div> : null}
+              </div>
+              </div>
+              <div className="w-full sm:w-[300px]">
                 <HistorySearchField mode={showCleanup ? "cleanup" : "operation"} value={query} onChange={(event) => setQuery(event.currentTarget.value)} placeholder={t("historySearchPlaceholder")} />
               </div>
             </div>
             {!showCleanup && operationLoadState === "loading" && <div className={cn(emptyState, "gap-2")} role="status" aria-live="polite"><span>{t("historyLoading")}</span></div>}
             {!showCleanup && operationLoadState === "failed" && <div className={cn(emptyState, "grid gap-3")} role="alert"><span>{t("historyLoadFailed")}</span><button type="button" className={buttonGhost} onClick={() => void loadOperationHistory()}>{t("historyRetryLoad")}</button></div>}
-            {!showCleanup && operationLoadState === "ready" && operationBatches.length > 0 && <HistoryBatchList listRef={historyListRef} batches={operationBatches} activeBatchId={activeBatch?.id ?? ""} selectedIds={selectedOperationIds} onActiveBatch={(id) => { setActiveBatchId(id); if (isNarrow) setNarrowPane("details"); }} onToggleBatch={toggleBatch} t={t} />}
+            {!showCleanup && operationLoadState === "ready" && operationBatches.length > 0 && (
+              safeTrashOnly
+                ? <SafeTrashOperationList listRef={historyListRef} batches={operationBatches} activeBatchId={activeBatch?.id}
+                  selectedIds={selectedOperationIds} onToggle={toggleOperation}
+                  onDetails={(id) => { setActiveBatchId((current) => !isNarrow && current === id ? "" : id); if (isNarrow) setNarrowPane("details"); }} t={t} />
+                : <HistoryBatchList listRef={historyListRef} batches={operationBatches} activeBatchId={activeBatch?.id ?? ""}
+                  selectedIds={selectedOperationIds} onActiveBatch={(id) => { setActiveBatchId(id); if (isNarrow) setNarrowPane("details"); }}
+                  onToggleBatch={toggleBatch} t={t} />
+            )}
             {!showCleanup && operationLoadState === "ready" && operationBatches.length === 0 && <div className={emptyState}>{query ? t("historyNoMatches") : t("historyNoRecords")}</div>}
             {showCleanup && cleanupLoadState === "loading" && <div className={cn(emptyState, "gap-2")} role="status" aria-live="polite"><span>{t("historyLoading")}</span></div>}
             {showCleanup && cleanupLoadState === "failed" && <div className={cn(emptyState, "grid gap-3")} role="alert"><span>{t("historyLoadFailed")}</span><button type="button" className={buttonGhost} onClick={() => void refreshCleanup()}>{t("historyRetryLoad")}</button></div>}
@@ -449,13 +502,12 @@ export function RestoreView() {
             {showCleanup && cleanupLoadState === "ready" && cleanup.length === 0 && <div className={emptyState}>{query ? t("historyNoMatches") : t("cleanupTrashEmpty")}</div>}
           </div>
 
-          {(showCleanup ? activeCleanupBatch : activeBatch) ? (
-            <div className={cn("v340-history-detail-pane min-w-0", isNarrow && narrowPane === "list" && "hidden")} data-history-detail-pane>
-              {showCleanup
-                ? <CleanupInspector batch={activeCleanupBatch} previewById={cleanupPreviewById} previewState={activeCleanupBatch ? cleanupPreviewByBatch[activeCleanupBatch.id]?.state ?? "unavailable" : "unavailable"} previewError={activeCleanupBatch ? cleanupPreviewByBatch[activeCleanupBatch.id]?.error : undefined} onRetry={activeCleanupBatch ? () => void loadCleanupPreview(activeCleanupBatch.id) : undefined} onBack={isNarrow ? returnToList : undefined} selectedIds={selectedCleanupIds} onToggle={toggleCleanup} t={t} />
-                : <HistoryInspector batch={activeBatch} selectedIds={selectedOperationIds} onToggle={toggleOperation} onRecoveryAction={resolveRecoveryAction} onBack={isNarrow ? returnToList : undefined} t={t} />}
-            </div>
-          ) : null}
+          {(showCleanup ? activeCleanupBatch : activeBatch) && <div className={cn("min-w-0", isNarrow && narrowPane === "list" && "hidden")}>
+            {showCleanup
+              ? <CleanupInspector batch={activeCleanupBatch} previewById={cleanupPreviewById} previewState={activeCleanupBatch ? cleanupPreviewByBatch[activeCleanupBatch.id]?.state ?? "unavailable" : "unavailable"} previewError={activeCleanupBatch ? cleanupPreviewByBatch[activeCleanupBatch.id]?.error : undefined} onRetry={activeCleanupBatch ? () => void loadCleanupPreview(activeCleanupBatch.id) : undefined} onBack={isNarrow ? returnToList : undefined} selectedIds={selectedCleanupIds} onToggle={toggleCleanup} t={t} />
+              : <HistoryInspector batch={activeBatch} selectedIds={selectedOperationIds} onToggle={toggleOperation} onRecoveryAction={resolveRecoveryAction} onBack={isNarrow ? returnToList : undefined} t={t} />}
+          </div>}
+          {!safeTrashOnly && <p className={mutedText}>{t("historySafetyBoundary")}</p>}
         </section>
 
         {selectedCount > 0 && <div className="v340-action-bar" data-history-selection-bar><div className="min-w-0"><strong className="block text-sm tabular-nums">{replace(t("historySelectedCount"), { count: selectedCount })}</strong><span className="block text-xs text-[var(--muted)] tabular-nums">{mutationUnavailable ? t("errorMacosFileMutationSourceBindingUnsupported") : `${replace(t("historyExecutableCount"), { count: executableCount })} · ${replace(t("historyExcludedCount"), { count: excludedCount })}`}</span></div>{executableCount > 0 ? <button ref={confirmTriggerRef} type="button" className={buttonPrimary} disabled={busy || Boolean(mutationUnavailable)} title={mutationUnavailable ? t("errorMacosFileMutationSourceBindingUnsupported") : undefined} onClick={() => void prepareConfirmation()}><RotateCcw size={16} />{busy ? t("restoring") : replace(t("historyRestoreActionCount"), { count: executableCount })}</button> : null}</div>}
@@ -467,6 +519,49 @@ export function RestoreView() {
       </div>
 
       <ConfirmDialog disabled={Boolean(mutationUnavailable)} open={confirmOpen} tone={restoreIntent?.source === "cleanup_trash" ? "warning" : "default"} title={t("historyRestoreConfirmTitle")} description={confirmDescription + (confirmError ?? "")} emphasis={restoreIntent ? `${replace(t("historySelectedCount"), { count: restoreIntent.selectedCount })} · ${replace(t("historyExecutableCount"), { count: restoreIntent.executableCount })} · ${replace(t("historyExcludedCount"), { count: restoreIntent.excludedCount })}` : undefined} confirmLabel={replace(t("historyRestoreActionCount"), { count: intentCount })} cancelLabel={t("cancel")} isProcessing={busy} restoreFocus={() => confirmTriggerRef.current} onCancel={cancelConfirmation} onConfirm={() => void confirmRestore()} />
+    </div>
+  );
+}
+
+function SafeTrashOperationList({
+  listRef, batches, activeBatchId, selectedIds, onToggle, onDetails, t
+}: {
+  listRef: RefObject<HTMLDivElement | null>;
+  batches: OperationHistoryBatch[];
+  activeBatchId?: string;
+  selectedIds: ReadonlySet<string>;
+  onToggle: (log: OperationLog, checked: boolean) => void;
+  onDetails: (id: string) => void;
+  t: Translator;
+}) {
+  return (
+    <div ref={listRef} tabIndex={-1} className="min-w-0 rounded-[var(--zc-radius-panel)] border border-[var(--zc-divider)]">
+      <div aria-hidden="true" className="grid grid-cols-[2rem_minmax(0,1fr)_minmax(4rem,auto)_2rem] gap-2 border-b border-[var(--zc-divider)] px-2 py-1.5 text-xs text-[var(--zc-text-tertiary)]">
+        <span />
+        <span>{t("storageCleanupFindingsHeaderName")}</span>
+        <span className="text-right">{t("storageCleanupFindingsHeaderSize")}</span>
+      </div>
+      <ul aria-label={t("safeTrashNav")} className="divide-y divide-[var(--zc-divider)]">
+        {batches.flatMap((batch) => batch.logs.map((log) => {
+          const name = operationDisplayName(log);
+          const originalPath = log.path_before || log.source_path;
+          return (
+            <li key={log.id} className={cn("grid grid-cols-[2rem_minmax(0,1fr)_minmax(4rem,auto)_2rem] items-center gap-2 px-2 py-1.5", selectedIds.has(log.id) && selectedSurface)}>
+              <input type="checkbox" className="justify-self-center" aria-label={`${t("historySelectItem")}: ${name}`}
+                checked={selectedIds.has(log.id)} onChange={(event) => onToggle(log, event.currentTarget.checked)} />
+              <div className="min-w-0">
+                <strong className="block truncate text-[13px]" title={name}>{name}</strong>
+                <span className="block truncate text-xs text-[var(--zc-text-secondary)]" title={originalPath}>{originalPath}</span>
+              </div>
+              <span className="text-right text-xs tabular-nums">{log.source_size == null ? "—" : formatBytes(log.source_size)}</span>
+              <button type="button" className={cn("grid size-8 place-items-center rounded-[var(--zc-radius-control)] hover:bg-[var(--zc-surface-hover)]", focusVisibleState)}
+                aria-label={`${t("historyDetails")}: ${name}`} aria-expanded={activeBatchId === batch.id} onClick={() => onDetails(batch.id)}>
+                <ChevronRight size={15} aria-hidden="true" />
+              </button>
+            </li>
+          );
+        }))}
+      </ul>
     </div>
   );
 }

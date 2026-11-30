@@ -92,7 +92,7 @@ describe("W6-07 Phase 1B Files identity and continuity", () => {
     // Managed Library implementation is retained, just not a presented mode.
     expect(workspace).toContain('state.mode === "library"');
     expect(workspace).toContain('import("./library/LibraryMode")');
-    expect(workspace).toContain('<BrowseMode />');
+    expect(workspace).toMatch(/<BrowseMode\b/);
     expect(workspace).toContain("fixtureControls={isManagedLibraryBrowserFixture() &&");
     expect(english).not.toContain("file-library-mode-switch");
     expect(workspace).not.toContain('import("./browse/BrowseMode")\nconst LibraryMode');

@@ -1,14 +1,17 @@
 import { createContext, useContext, useCallback, type RefObject } from "react";
 import type { LibraryScope } from "../../../types/domain";
+import type { WorkspaceViewMode } from "../../../fileWorkspace";
 import { defaultFileLibraryProjection } from "../../../store/useFileLibraryV2Store";
 import type { PreviewExperienceController } from "../preview/previewExperienceController";
 
 export interface PaneContextValue {
   id: string;
+  paneIndex?: number;
   visible: boolean;
   focused: boolean;
   /** True when this visible pane is part of the wide multi-pane layout. */
   wideMultiPane?: boolean;
+  syncViewModeToAllPanes?: (viewMode: WorkspaceViewMode) => void;
   rootRef: RefObject<HTMLDivElement | null>;
   projection: typeof defaultFileLibraryProjection;
   scope: LibraryScope;
@@ -33,9 +36,20 @@ export function usePaneProjection() {
 export function usePaneQuerySelector() {
   const pane = usePane();
   return useCallback(
-    (selector: string) =>
-      pane?.rootRef.current?.querySelector<HTMLElement>(selector) ??
-      (!pane ? document.querySelector<HTMLElement>(selector) : null),
-    [pane?.rootRef],
+    (selector: string) => {
+      if (!pane) return document.querySelector<HTMLElement>(selector);
+      const root = pane.rootRef.current;
+      const local = root?.querySelector<HTMLElement>(selector);
+      if (local || !pane.focused) return local ?? null;
+      const workbench = root?.closest("[data-workbench]");
+      const owner = `[data-toolbar-pane="${CSS.escape(pane.id)}"]`;
+      const toolbars = workbench?.querySelectorAll(`:is([data-wb-multi-bar-slot], [data-wb-tab-navigation], [data-wb-tab-actions]) ${owner}`);
+      for (const toolbar of toolbars ?? []) {
+        const control = toolbar.querySelector<HTMLElement>(selector);
+        if (control) return control;
+      }
+      return null;
+    },
+    [pane?.rootRef, pane?.focused, pane?.id],
   );
 }

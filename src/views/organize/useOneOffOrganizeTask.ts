@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from "react";
-import { open } from "@tauri-apps/plugin-dialog";
+import { openFolderDialog } from "../../utils/openFolderDialog";
 import { tauriApi } from "../../api/tauriApi";
 import { useOrganizationPlanStore } from "../../store/useOrganizationPlanStore";
 import type { Translator } from "../../types/ui";
 import { readableError } from "../../utils/viewHelpers";
+import { consumeOrganizeScopeHandoff, ORGANIZE_SCOPE_HANDOFF_EVENT } from "../../utils/workspaceHandoff";
 import { withOneOffOrganizeSource } from "./oneOffOrganizeSource";
 
 export function useOneOffOrganizeTask(t: Translator, platform: string) {
@@ -11,7 +12,18 @@ export function useOneOffOrganizeTask(t: Translator, platform: string) {
     const code = readableError(error);
     return t(code.includes("too_large") ? "organizeOneOffTooLarge" : /incomplete|folder_changed/.test(code) ? "organizeOneOffIncomplete" : /source_changed|source_identity/.test(code) ? "organizeOneOffSourceChanged" : source ? "organizeOneOffFolderUnavailable" : "organizeOneOffProviderError");
   }
-  const [folderPath, setFolderPath] = useState("");
+  const [folderPath, setFolderPath] = useState(() => consumeOrganizeScopeHandoff() ?? "");
+  useEffect(() => {
+    const pending = consumeOrganizeScopeHandoff();
+    if (pending) setFolderPath(pending);
+    const onHandoff = (event: Event) => {
+      const nextPath = (event as CustomEvent<string>).detail;
+      const consumed = consumeOrganizeScopeHandoff() ?? nextPath;
+      if (consumed) setFolderPath(consumed);
+    };
+    window.addEventListener(ORGANIZE_SCOPE_HANDOFF_EVENT, onHandoff);
+    return () => window.removeEventListener(ORGANIZE_SCOPE_HANDOFF_EVENT, onHandoff);
+  }, []);
   const [reading, setReading] = useState(false);
   const activePlanId = useOrganizationPlanStore((state) => state.activePlan?.id);
   const [consentPlanId, setConsentPlanId] = useState<string | null>(null);
@@ -26,7 +38,7 @@ export function useOneOffOrganizeTask(t: Translator, platform: string) {
 
   async function chooseFolder() {
     try {
-      const selection = await open({ directory: true, multiple: false, title: t("browseChooseFolderTitle") });
+      const selection = await openFolderDialog({ directory: true, multiple: false, title: t("browseChooseFolderTitle") });
       const path = Array.isArray(selection) ? selection[0] : selection;
       if (path) setFolderPath(path);
     } catch (error) { setError(taskError(error, true)); }

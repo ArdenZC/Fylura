@@ -33,7 +33,9 @@ export function NoticeBanner({
       role: tone === "danger" || tone === "error" ? "alert" : "status",
       "aria-live": tone === "danger" || tone === "error" ? "assertive" : "polite",
       "aria-atomic": "true",
-      "data-density": density
+      "data-density": density,
+      "data-notice-banner": true,
+      "data-notice-tone": tone
     },
     createElement(
       "div",

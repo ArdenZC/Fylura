@@ -1,5 +1,5 @@
 import { useId, useRef, useState } from "react";
-import { Languages, Monitor, Moon, Sun } from "lucide-react";
+import { Eye, Languages, Monitor, Moon, Sun } from "lucide-react";
 import type { Language } from "../i18n";
 import type { ThemeMode, Translator } from "../types/ui";
 import { useI18nContext, useThemeContext } from "../contexts/AppContexts";
@@ -73,18 +73,11 @@ export function TitlebarTools({
   );
 }
 
-/**
- * Titlebar controls follow the prototype: a theme toggle and a compact
- * language switch. Full preference controls remain available in Settings.
- */
 export function WorkspaceTopActions() {
-  const { theme, setTheme, effectiveTheme } = useThemeContext();
+  const { theme, setTheme } = useThemeContext();
   const { language, setLanguage, t } = useI18nContext();
-  const nextTheme: ThemeMode = theme === "system"
-    ? effectiveTheme === "light" ? "dark" : "light"
-    : theme === "light" ? "dark" : "light";
+  const nextTheme = nextThemeMode(theme);
   const themeLabel = themeToggleLabel(language, theme, nextTheme, t);
-  const languageLabel = language === "zh" ? "切换界面语言" : "Switch interface language";
 
   return (
     <div className="flex items-center gap-1 [-webkit-app-region:no-drag]" aria-label={t("workspaceDisplayControls")}>
@@ -94,17 +87,11 @@ export function WorkspaceTopActions() {
         onClick={() => setTheme(nextTheme)}
         aria-label={themeLabel}
         title={themeLabel}
-        aria-pressed={effectiveTheme === "dark"}
+        aria-pressed={theme === "dark"}
       >
-        {themeIcon(nextTheme)}
+        {theme === "dark" ? <Moon size={15} aria-hidden="true" /> : theme === "light" ? <Sun size={15} aria-hidden="true" /> : <Monitor size={15} aria-hidden="true" />}
       </button>
-      <button
-        type="button"
-        className="zc-titlebar-language"
-        onClick={() => setLanguage(language === "zh" ? "en" : "zh")}
-        aria-label={languageLabel}
-        title={languageLabel}
-      >
+      <button type="button" className="zc-titlebar-tool zc-titlebar-language" aria-label={t("language")} onClick={() => setLanguage(language === "zh" ? "en" : "zh")}>
         {language === "zh" ? "EN" : "中文"}
       </button>
     </div>

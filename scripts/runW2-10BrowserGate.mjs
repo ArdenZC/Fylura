@@ -325,7 +325,7 @@ try {
       page.on("console", (message) => { if (message.type() === "error") consoleErrors.push(message.text()); });
       page.on("pageerror", (error) => pageErrors.push(String(error)));
       try {
-        await page.goto(`${baseUrl}?${FIXTURE_QUERY}`, { waitUntil: "commit" });
+        await page.goto(`${baseUrl}?browser-mock=1&${FIXTURE_QUERY}`, { waitUntil: "commit" });
         await exerciseLibrary(page, viewport);
         await exerciseBrowse(page);
         await exerciseBackForward(page);

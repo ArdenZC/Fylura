@@ -28,6 +28,15 @@ import { parsePreviewSnapshot } from "./fileWorkspacePreviewWire";
 import type { GlobalSearchResult } from "../types/domain";
 import type { FolderSummaryPayloadV1 } from "./folderPreviewWire";
 
+/**
+ * 演示用的卷与收藏数据只在浏览器 Mock 里出现：`?browser-mock=1`（默认预览地址）
+ * 或显式的 `?devices-fixture`。测试环境不带这些参数，投影保持为空。
+ */
+function browserDemoDevices(): boolean {
+  const search = new URLSearchParams(globalThis.location?.search ?? "");
+  return search.has("devices-fixture") || search.has("browser-mock");
+}
+
 const FILE_WORKSPACE_COMMANDS = new Set([
   "file_workspace_browse_open",
   "file_workspace_browse_reveal",
@@ -544,8 +553,17 @@ export async function mockFileWorkspaceInvoke<T>(
         { id: "desktop", kind: "folder", displayName: "Desktop", path: "/mock/home/Desktop", available: true },
         { id: "downloads", kind: "folder", displayName: "Downloads", path: "/mock/home/Downloads", available: true },
         { id: "documents", kind: "folder", displayName: "Documents", path: "/mock/home/Documents", available: true },
-        ...(new URLSearchParams(globalThis.location?.search ?? "").has("devices-fixture")
+        ...(browserDemoDevices()
           ? [
+            /* 演示卷：两条本机盘（带容量条）+ 两条外部设备，用来复刻原型的树 */
+            {
+              id: "volume:F:", kind: "volume", displayName: "本机 (F:)", path: "F:/", available: true,
+              volume: { identity: "fixture-local-f", kind: "local", readOnly: false, availableBytes: 128 * 1024 ** 3, totalBytes: 512 * 1024 ** 3, canEject: false, availability: "available" }
+            },
+            {
+              id: "volume:archive", kind: "volume", displayName: "素材盘 (Archive)", path: "G:/", available: true,
+              volume: { identity: "fixture-archive", kind: "local", readOnly: false, availableBytes: Math.round(1.2 * 1024 ** 4), totalBytes: 2 * 1024 ** 4, canEject: true, availability: "available" }
+            },
             {
               id: "volume:E:", kind: "volume", displayName: "Archive SSD", path: "E:/", available: true,
               volume: { identity: "fixture-ssd", kind: "removable", readOnly: true, availableBytes: 60 * 1024 ** 3, totalBytes: 256 * 1024 ** 3, canEject: true, availability: "available" }

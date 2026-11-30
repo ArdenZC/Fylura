@@ -1,14 +1,16 @@
 import {
   Brush,
+  ChevronRight,
   Clock3,
   Cloud,
   Cpu,
-  ChevronLeft,
   House,
-  Library,
+  Inbox,
+  Folder,
   LoaderCircle,
   LockKeyhole,
   Minus,
+  PanelLeft,
   PanelLeftClose,
   PanelLeftOpen,
   Radar,
@@ -16,13 +18,16 @@ import {
   Settings,
   Sparkles,
   Square,
+  Trash2,
   TriangleAlert,
-  X
+  X,
+  Zap
 } from "lucide-react";
 import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { tauriApi } from "../api/tauriApi";
 import { CommandModal } from "./CommandModal";
 import { OnboardingDialog } from "./OnboardingDialog";
+import { requestOnboardingReopen } from "./onboardingReopen";
 import { ViewErrorBoundary } from "./ErrorBoundary";
 import { AmbientMesh, CloseChoiceDialog, WorkspaceTopActions } from "./ShellChrome";
 import { BrandMark } from "./ui/BrandMark";
@@ -80,11 +85,14 @@ function sidebarWindowAction(action: "close" | "minimize" | "maximize") {
 
 type NavItemId = View | "global-search";
 type NavItem = { id: NavItemId; label: string; icon: typeof Radar; action?: "open_search" };
-type NavGroup = { id: "primary" | "workflow" | "advanced"; label: string; items: NavItem[] };
+type NavGroup = { id: "primary" | "advanced" | "settings"; label: string; items: NavItem[] };
 
 /**
- * Three-state sidebar: expanded (216), icon rail (64) and hidden. The titlebar
- * hides/restores the sidebar; the brand-row control switches expanded/rail.
+ * Three-state sidebar: expanded (216), icon rail (64) and hidden.
+ *
+ * The toggle walks expanded → rail → hidden → expanded so every state stays
+ * reachable from one predictable control, and its label always states what
+ * the next click does.
  */
 export type SidebarMode = "expanded" | "rail" | "hidden";
 
@@ -100,7 +108,9 @@ export function nextSidebarMode(mode: SidebarMode): SidebarMode {
 }
 
 export function sidebarToggleLabel(mode: SidebarMode, t: Translator) {
-  return mode === "hidden" ? t("shellShowSidebar") : t("shellHideSidebar");
+  if (mode === "expanded") return t("shellCollapseSidebar");
+  if (mode === "rail") return t("shellHideSidebar");
+  return t("shellShowSidebar");
 }
 
 /**
@@ -128,7 +138,7 @@ export function useNarrowRail() {
 export function AppShell() {
   const { isSearchMode, setIsCommandOpen, hotkeyLabel, isCommandOpen } = useCommandContext();
   const { isCloseChoiceOpen, onCancelCloseChoice, requestClose, resolveCloseChoice } = useWindowContext();
-  const { view } = useNavigationContext();
+  const { view, setView } = useNavigationContext();
   const [hasOpenedLibrary, setHasOpenedLibrary] = useState(view === "library");
   useEffect(() => { if (view === "library") setHasOpenedLibrary(true); }, [view]);
   // The spotlight is not a ModalPortal, so it participates in the same main
@@ -180,18 +190,25 @@ export function AppShell() {
   const headingDescription = viewDescription(view, stats, scope, scopeText, view === "preview" && executionIntent?.source === "organize" ? executionIntent.allowedPreviewIds.size : previewActionCount, t);
   const storedSidebarMode = resolveSidebarMode(sidebarHidden, sidebarRail);
   const narrow = useNarrowRail();
+  const [userOverrodeRail, setUserOverrodeRail] = useState(() => {
+    try { return window.localStorage.getItem("zc-sidebar-rail") !== null; } catch { return false; }
+  });
+  /* 文件页与设置页均自带二级侧栏，默认自动收起外层全局主导航为紧凑图标轨，彻底消除双侧栏套娃 */
+  const autoRail = !userOverrodeRail && (view === "library" || view === "settings");
   const sidebarMode: SidebarMode = storedSidebarMode === "hidden"
     ? "hidden"
-    : narrow ? "rail" : storedSidebarMode;
+    : (narrow || autoRail) ? "rail" : storedSidebarMode;
 
-  const toggleSidebarVisibility = useCallback(() => {
-    setSidebarHidden(!sidebarHidden);
-  }, [setSidebarHidden, sidebarHidden]);
-
-  const toggleSidebarRail = useCallback(() => {
-    setSidebarHidden(false);
-    setSidebarRail(!sidebarRail);
-  }, [setSidebarHidden, setSidebarRail, sidebarRail]);
+  const cycleSidebar = useCallback(() => {
+    // Narrow windows only swap between the rail and full hiding; the rail is
+    // already the widest presentation that fits.
+    const next = narrow
+      ? (sidebarMode === "hidden" ? "rail" : "hidden")
+      : nextSidebarMode(sidebarMode);
+    setUserOverrodeRail(true);
+    setSidebarHidden(next === "hidden");
+    setSidebarRail(next === "rail");
+  }, [narrow, setSidebarHidden, setSidebarRail, sidebarMode]);
 
   return (
     <FileLibraryExperienceProvider active={!isSearchMode && (view === "library" || hasOpenedLibrary)}>
@@ -203,7 +220,7 @@ export function AppShell() {
           <div id={APP_SHELL_CONTENT_ID} className="zc-shell">
             <Titlebar
               mode={sidebarMode}
-              onToggleSidebarVisibility={toggleSidebarVisibility}
+              onCycleSidebar={cycleSidebar}
               activeLabel={activeLabel}
               context={topbarContext(view, t)}
               spotlightTriggerRef={spotlightTriggerRef}
@@ -216,12 +233,21 @@ export function AppShell() {
                 groups={groups}
                 mode={sidebarMode}
                 canExpand={!narrow}
-                onToggleRail={toggleSidebarRail}
+                onExpand={() => { setUserOverrodeRail(true); setSidebarHidden(false); setSidebarRail(false); }}
               />
               <div className="zc-app-workspace">
-                <main data-flush={view === "library" || view === "settings" ? "true" : undefined}>
-                  {view !== "library" && view !== "settings" && view !== "scanner" && view !== "cleanup" ? (
-                    <ShellViewHeading view={view} activeLabel={activeLabel} headingDescription={headingDescription} />
+                <main data-workspace-view={view} data-flush={view === "library" || view === "settings" ? "true" : undefined}>
+                  {view !== "library" && view !== "settings" && view !== "automation" && view !== "scanner" ? (
+                    <ShellViewHeading
+                      view={view}
+                      activeLabel={activeLabel}
+                      headingDescription={headingDescription}
+                      actions={view === "restore" || view === "cleanup" ? (
+                        <button type="button" className={cn("zc-quiet-pill", focusVisibleState)} onClick={() => setView("safe_trash")}>
+                          {t("openSafeTrash")}
+                        </button>
+                      ) : undefined}
+                    />
                   ) : null}
                   <ToastContainer />
                   <div className={viewStageClass} ref={viewStageRef}>
@@ -250,13 +276,13 @@ export function AppShell() {
 
 /**
  * One 44px glass titlebar replaces the previous two stacked bars (a 38px
- * window chrome plus a 46px workspace header). It carries the current route
- * breadcrumb, the only global search entry, display controls and the platform
- * window cluster.
+ * window chrome plus a 46px workspace header). It carries the app mark, the
+ * current route breadcrumb, the only global search entry, display controls and
+ * the platform window cluster.
  */
 export function Titlebar({
   mode,
-  onToggleSidebarVisibility,
+  onCycleSidebar,
   activeLabel,
   context,
   spotlightTriggerRef,
@@ -265,7 +291,7 @@ export function Titlebar({
   t
 }: {
   mode: SidebarMode;
-  onToggleSidebarVisibility: () => void;
+  onCycleSidebar: () => void;
   activeLabel: string;
   context: string;
   spotlightTriggerRef: React.RefObject<HTMLButtonElement | null>;
@@ -288,10 +314,11 @@ export function Titlebar({
           title={label}
           aria-expanded={mode !== "hidden"}
           aria-controls={mode === "hidden" ? undefined : "zc-main-sidebar"}
-          onClick={onToggleSidebarVisibility}
+          onClick={onCycleSidebar}
         >
-          {mode === "hidden" ? <PanelLeftOpen size={16} /> : <PanelLeftClose size={16} />}
+          {mode === "expanded" ? <PanelLeftClose size={16} /> : mode === "rail" ? <PanelLeft size={16} /> : <PanelLeftOpen size={16} />}
         </button>
+        <span className="zc-titlebar-mark" aria-hidden="true"><BrandMark size="micro" decorative /></span>
         <div className="zc-titlebar-crumb">
           <strong>{activeLabel}</strong>
           <span aria-hidden="true">/</span>
@@ -420,12 +447,12 @@ export const Sidebar = memo(function Sidebar({
   groups,
   mode = "expanded",
   canExpand = true,
-  onToggleRail = () => undefined
+  onExpand = () => undefined
 }: {
   groups: NavGroup[];
   mode?: SidebarMode;
   canExpand?: boolean;
-  onToggleRail?: () => void;
+  onExpand?: () => void;
 }) {
   const { view, setView } = useNavigationContext();
   const { t } = useI18nContext();
@@ -436,9 +463,28 @@ export const Sidebar = memo(function Sidebar({
   const loadAIProcessingMode = useAIProcessingModeStore((state) => state.load);
   const rail = mode === "rail";
 
+  const [wsMenuOpen, setWsMenuOpen] = useState(false);
+  const wsMenuRef = useRef<HTMLDivElement | null>(null);
+
   useEffect(() => {
     void loadAIProcessingMode();
   }, [loadAIProcessingMode]);
+
+  useEffect(() => {
+    if (!wsMenuOpen) return undefined;
+    const close = (event: PointerEvent) => {
+      if (event.target instanceof Node && !wsMenuRef.current?.contains(event.target)) setWsMenuOpen(false);
+    };
+    const esc = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setWsMenuOpen(false);
+    };
+    document.addEventListener("pointerdown", close);
+    document.addEventListener("keydown", esc);
+    return () => {
+      document.removeEventListener("pointerdown", close);
+      document.removeEventListener("keydown", esc);
+    };
+  }, [wsMenuOpen]);
 
   function openAISettings() {
     openAIProcessingModeSettings(setView, requestSettingsSection);
@@ -459,22 +505,15 @@ export const Sidebar = memo(function Sidebar({
           <strong>{t("appName")}</strong>
           <span>{t("appTagline")}</span>
         </div>
-        {canExpand && (
-          <button
-            type="button"
-            className="zc-sidebar-mode-toggle"
-            onClick={onToggleRail}
-            aria-label={rail ? t("shellExpandSidebar") : t("shellCollapseSidebar")}
-            title={rail ? t("shellExpandSidebar") : t("shellCollapseSidebar")}
-            aria-expanded={!rail}
-          >
-            <ChevronLeft size={14} aria-hidden="true" />
-          </button>
-        )}
       </div>
+      {rail && canExpand ? (
+        <button type="button" className={cn("zc-sidebar-expand", focusVisibleState)} aria-label={t("shellExpandSidebar")} onClick={onExpand}>
+          <ChevronRight size={12} aria-hidden="true" />
+        </button>
+      ) : null}
       <nav className="zc-sidebar-nav" aria-label={t("mainNavigationLabel")}>
         {groups.map((group) => (
-          <section className="zc-nav-group" key={group.id}>
+          <section className="zc-nav-group" data-nav-group={group.id} key={group.id}>
             {group.label ? <span className="zc-nav-group-label">{group.label}</span> : null}
             {group.items.map((item) => (
               <button
@@ -499,16 +538,39 @@ export const Sidebar = memo(function Sidebar({
           </section>
         ))}
       </nav>
-      <div className="zc-sidebar-footer">
-        <div className="zc-sidebar-account">
-          <span className="zc-sidebar-avatar" aria-hidden="true">ZS</span>
+      <div className="zc-sidebar-footer" ref={wsMenuRef}>
+        {wsMenuOpen ? (
+          <div className="zc-ws-popover" role="menu" aria-label={t("localWorkspace")}>
+            <button type="button" role="menuitem" className={cn("zc-ws-menu-item", focusVisibleState)} onClick={() => { setWsMenuOpen(false); requestOnboardingReopen(); }}>
+              {t("onboardingReopenIntro")}
+            </button>
+            <button type="button" role="menuitem" className={cn("zc-ws-menu-item", focusVisibleState)} onClick={() => { setWsMenuOpen(false); setView("automation"); }}>
+              {t("automation")}
+            </button>
+            <button type="button" role="menuitem" className={cn("zc-ws-menu-item", focusVisibleState)} onClick={() => { setWsMenuOpen(false); openAISettings(); }}>
+              {t("settingsAI")}
+            </button>
+            <button type="button" role="menuitem" className={cn("zc-ws-menu-item", focusVisibleState)} onClick={() => { setWsMenuOpen(false); setView("restore"); }}>
+              {t("history")}
+            </button>
+          </div>
+        ) : null}
+        <button
+          type="button"
+          className={cn("zc-sidebar-account zc-sidebar-account-btn", focusVisibleState)}
+          aria-haspopup="menu"
+          aria-expanded={wsMenuOpen}
+          title={rail ? t("localWorkspace") : undefined}
+          onClick={() => setWsMenuOpen((open) => !open)}
+        >
+          <span className="zc-sidebar-avatar" aria-hidden="true"><Inbox size={13} strokeWidth={1.8} /></span>
           <div className="zc-sidebar-account-text">
             <strong>{t("localWorkspace")}</strong>
             {/* The subtitle states the mode the app actually reports, so it can
                 never contradict the AI status block below it. */}
             <span>{t("localOnly")} · {sidebarMode({ status: aiModeStatus, settings: aiModeSettings, error: aiModeError }, t).title}</span>
           </div>
-        </div>
+        </button>
         <AIProcessingModeStatus
           state={{ status: aiModeStatus, settings: aiModeSettings, error: aiModeError }}
           t={t}
@@ -623,6 +685,7 @@ const AppViewContent = memo(function AppViewContent() {
   else if (view === "preview") content = <TimelineView />;
   else if (view === "automation") content = <AutomationWorkspace />;
   else if (view === "restore") content = <RestoreView />;
+  else if (view === "safe_trash") content = <RestoreView safeTrashOnly />;
   else content = <SettingsView />;
   return <Suspense fallback={<div className={softPanel}>{t("loading")}</div>}>{content}</Suspense>;
 });
@@ -713,6 +776,8 @@ function viewDescription(
       return t("automationIntentDescription");
     case "restore":
       return t("viewDescRestore");
+    case "safe_trash":
+      return t("historySafetyBoundary");
     case "settings":
       return t("viewDescSettings");
   }
@@ -728,24 +793,24 @@ export function navGroups(t: Translator): NavGroup[] {
         // in Browse without any Managed Library scope or index authorization.
         // Global search deliberately has no rail entry: its only entry point is
         // the titlebar field plus Ctrl/⌘ K (DESIGN-SPEC §4.3).
-        { id: "library", label: t("filesWorkspace"), icon: Library },
+        { id: "library", label: t("filesWorkspace"), icon: Folder },
         { id: "organize", label: t("organizeFiles"), icon: Sparkles },
-        { id: "cleanup", label: t("storageCleanup"), icon: Brush }
-      ]
-    },
-    {
-      id: "workflow",
-      label: t("navWorkflow"),
-      items: [
-        { id: "restore", label: t("history"), icon: Clock3 }
+        { id: "cleanup", label: t("storageCleanup"), icon: Brush },
+        { id: "safe_trash", label: t("safeTrashNav"), icon: Trash2 }
       ]
     },
     {
       id: "advanced",
-      label: t("navSystem"),
+      label: t("navMaintain"),
       items: [
-        // Managed Library setup stays available, but it is no longer the entry
-        // point to the ordinary file manager.
+        { id: "automation", label: t("automation"), icon: Zap },
+        { id: "restore", label: t("historyNav"), icon: Clock3 }
+      ]
+    },
+    {
+      id: "settings",
+      label: "",
+      items: [
         { id: "scanner", label: t("overview"), icon: House },
         { id: "settings", label: t("settingsPageTitle"), icon: Settings }
       ]
@@ -779,6 +844,7 @@ function topbarContext(view: View, t: Translator) {
     case "organize": return t("topbarOrganizeContext");
     case "cleanup": return t("topbarCleanupContext");
     case "restore": return t("topbarHistoryContext");
+    case "safe_trash": return t("historyRestoreEligibility");
     case "automation": return t("topbarAutomationContext");
     case "preview": return t("topbarPreviewContext");
     case "settings": return t("topbarSettingsContext");

@@ -1,4 +1,4 @@
-import { HardDrive, ListChecks, FolderOpen, RefreshCw, Sparkles } from "lucide-react";
+import { HardDrive, ListChecks, FolderOpen } from "lucide-react";
 import { useEffect, useState } from "react";
 import { tauriApi, type ManagedScanEvent, type ScanRootDto } from "../../api/tauriApi";
 import { requestSettingsSection } from "../../components/spotlight/commandRegistry";
@@ -8,13 +8,14 @@ import { useFileLibraryStore } from "../../store/useFileLibraryStore";
 import { organizationPlanReviewCount, selectReviewableOrganizationPlan, useOrganizationPlanStore } from "../../store/useOrganizationPlanStore";
 import { useOperationQueueStore } from "../../store/useOperationQueueStore";
 import { useScanManagerStore } from "../../store/useScanManagerStore";
-import { formatBytes, formatDate } from "../../utils/format";
+import { formatBytes } from "../../utils/format";
 import { resolveReclaimableBytes } from "../../utils/reclaimableBytes";
 import { cn } from "../../utils/tw";
 import { summarizeWatcherHealth, watcherHealthAttentionCount } from "../../utils/watcherPresentation";
 import type { AnalysisRun } from "../../types/domain";
-import { Button, pageSurface } from "../shared/ui";
+import { pageSurface } from "../shared/ui";
 import { OverviewPriorityTask } from "../overview/OverviewPriorityTask";
+import { requestOnboardingReopen } from "../../components/onboardingReopen";
 import { ScanTaskPanel } from "../overview/ScanTaskPanel";
 import { ScanCancelDialog } from "../overview/ScanCancelDialog";
 import {
@@ -380,33 +381,10 @@ export function ScannerView() {
     setIsCancelDialogOpen(false);
   }
 
+  const hour = new Date().getHours();
+  const greeting = t(hour < 11 ? "overviewGreetingMorning" : hour < 18 ? "overviewGreetingAfternoon" : "overviewGreetingEvening");
   return (
     <div className={cn(pageSurface, "v340-page")}>
-      <header className="v340-page-head" data-overview-header>
-        <div className="min-w-0">
-          <h1 className="v340-page-title">{t("overview")}</h1>
-          <p className="v340-page-sub">
-            {stats.lastScannedAt
-              ? `${t("lastScan")}: ${formatDate(stats.lastScannedAt, language)}`
-              : t("notScannedYet")}
-          </p>
-        </div>
-        <div className="v340-page-actions">
-          <Button
-            variant="secondary"
-            size="compact"
-            disabled={isScanning || isCancelingScan}
-            onClick={() => selectedFolders.length ? void handleScan() : void handleChooseFolders()}
-          >
-            {selectedFolders.length ? <RefreshCw size={14} aria-hidden="true" /> : <FolderOpen size={14} aria-hidden="true" />}
-            {selectedFolders.length ? t("overviewRetryScan") : t("overviewChooseFolder")}
-          </Button>
-          <Button variant="primary" size="compact" onClick={() => setView("organize")}>
-            <Sparkles size={14} aria-hidden="true" />{t("organizeFiles")}
-          </Button>
-        </div>
-      </header>
-
       <OverviewPriorityTask
         task={priorityTask}
         t={t}
@@ -414,10 +392,17 @@ export function ScannerView() {
         onChooseFolder={() => void handleChooseFolders()}
         onCancel={() => setIsCancelDialogOpen(true)}
         metrics={overviewMetrics}
-        compact
+        header={{
+          title: greeting,
+          description: t("overviewWorkspaceSummary").replace("{count}", stats.totalFiles.toLocaleString(language)),
+          secondaryAction: <button type="button" className="zc-quiet-pill" onClick={requestOnboardingReopen}>{t("onboardingReopenIntro")}</button>
+        }}
       />
 
       <OverviewQuickActions actions={quickActions} t={t} />
+
+      {/* v6：原型把「最近文件」放在「下一步」之后，其余诊断信息压到下面 */}
+      <OverviewRecentActivityList activities={activities} t={t} language={language} onOpenHistory={() => setView("restore")} />
 
       <ScanTaskPanel
         state={scanVisualState}
@@ -428,14 +413,8 @@ export function ScannerView() {
         language={language}
       />
 
-      <OverviewRecentActivityList activities={activities} t={t} language={language} onOpenHistory={() => setView("restore")} />
-      <details className="v340-overview-details">
-        <summary>{t("overviewSystemCoverage")}</summary>
-        <div className="v340-overview-details-content">
-          <OverviewSpaceSummary summary={summary} t={t} />
-          <OverviewSystemCoverage coverage={systemCoverage} t={t} />
-        </div>
-      </details>
+      <OverviewSpaceSummary summary={summary} t={t} />
+      <OverviewSystemCoverage coverage={systemCoverage} t={t} />
       <OverviewBackgroundTaskList
         tasks={backgroundTasks}
         t={t}

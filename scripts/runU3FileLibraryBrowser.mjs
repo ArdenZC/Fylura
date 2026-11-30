@@ -55,6 +55,39 @@ try {
   await left.locator("[data-file-library-query-menu] > summary").click();
   await left.locator("[data-browse-sort]").selectOption("size");
   await left.locator('[data-browse-entry-kind="directory"]').first().waitFor();
+  const sampleFile = left.locator('[data-browse-entry-kind="file"]').first();
+  await sampleFile.click();
+  const inspector = left.locator('[data-file-library-context-layout="inline"]');
+  await inspector.waitFor();
+  const [tabs, tabList, newTab, tree, details, location] = await Promise.all([
+    page.locator(".wb-tabs-row").boundingBox(),
+    page.getByRole("tablist", { name: "File Library tabs", exact: true }).boundingBox(),
+    page.getByRole("button", { name: "New tab", exact: true }).boundingBox(),
+    left.locator('[data-workspace-slot="navigation"]').boundingBox(),
+    inspector.boundingBox(),
+    left.locator(".file-library-location-row").boundingBox()
+  ]);
+  assert.ok(tabs && tabList && newTab && tree && details && location, "Expected the wide single-pane Files chrome to be visible");
+  const chromeTop = tabs.y + tabs.height;
+  assert.ok([tree, details, location].every((surface) => Math.abs(surface.y - chromeTop) <= 1),
+    "Tree, path controls and Inspector must begin immediately below the tab strip");
+  assert.ok(Math.abs(newTab.x - (tabList.x + tabList.width)) <= 8, "New tab must stay adjacent to the tabs");
+  const treeToggle = page.locator("[data-wb-tab-navigation] [data-file-library-nav-toggle]");
+  const inspectorToggle = page.locator("[data-wb-tab-actions] [data-file-library-context-toggle]");
+  assert.equal(await treeToggle.getAttribute("aria-expanded"), "true");
+  await treeToggle.click();
+  await left.locator('[data-workspace-slot="navigation"][aria-hidden="true"]').waitFor({ state: "attached" });
+  await treeToggle.click();
+  await left.locator('[data-workspace-slot="navigation"][aria-hidden="false"]').waitFor();
+  await inspector.locator(".file-library-context-close").focus();
+  await page.keyboard.press("Escape");
+  await inspector.waitFor({ state: "hidden" });
+  await page.locator("[data-wb-tab-actions] [data-file-library-context-toggle]:focus").waitFor();
+  await inspectorToggle.click();
+  await inspector.waitFor();
+  await sampleFile.click({ modifiers: ["Control"] });
+  await left.locator('[data-browse-selection-count="0"]').waitFor();
+  checks.push("Wide Windows single-pane tree, path controls and Inspector align directly below the tabs");
   const firstFileTop = (await left.locator("[data-browse-entry]").first().boundingBox()).y;
   assert.ok(firstFileTop < 300, `Files must appear in the first viewport: ${firstFileTop}px`);
   await screenshot("01-sorting-light.png");
@@ -64,14 +97,16 @@ try {
   await left.locator("[data-file-library-query-menu] > summary").click();
   checks.push("Sort remains pane/tab-local across tab activation");
   await setPaneCount(page, 2);
+  await page.locator("[data-wb-multi-bar-slot] [data-file-library-context-toggle]").waitFor();
   const right = page.locator('[role="tabpanel"]:not([hidden]) [data-pane-id]').nth(1);
-  await right.getByRole("button", { name: "Edit path (Ctrl/Cmd+L)", exact: true }).click();
-  await right.getByRole("textbox", { name: "Folder path", exact: true }).fill("C:/U3/Right");
-  await right.getByRole("textbox", { name: "Folder path", exact: true }).press("Enter");
-  await right.locator("[data-file-library-query-menu] > summary").click();
-  await right.locator("[data-browse-sort]").waitFor();
-  assert.equal(await right.locator("[data-browse-sort]").inputValue(), "native");
-  await right.locator("[data-file-library-query-menu] > summary").click();
+  await right.locator(".wb-subpane-head").click();
+  await page.getByRole("button", { name: "Edit path (Ctrl/Cmd+L)", exact: true }).click();
+  await page.getByRole("textbox", { name: "Folder path", exact: true }).fill("C:/U3/Right");
+  await page.getByRole("textbox", { name: "Folder path", exact: true }).press("Enter");
+  await page.locator("[data-wb-multi-bar-slot] [data-file-library-query-menu] > summary").click();
+  await page.locator("[data-wb-multi-bar-slot] [data-browse-sort]").waitFor();
+  assert.equal(await page.locator("[data-wb-multi-bar-slot] [data-browse-sort]").inputValue(), "native");
+  await page.locator("[data-wb-multi-bar-slot] [data-file-library-query-menu] > summary").click();
   const beforeCompareTop = (await left.locator("[data-browse-entry]").first().boundingBox()).y;
   await page.getByRole("button", { name: "Compare folders", exact: true }).click();
   const compare = page.locator(".u3-comparison");
@@ -104,8 +139,10 @@ try {
   const actions = compare.locator(".u3-batch-actions > div");
   await actions.first().getByRole("button", { name: "Select filtered side", exact: true }).click();
   await actions.first().getByRole("button", { name: "Add to basket", exact: true }).click();
-  await left.locator(".fm-count").first().waitFor();
-  assert.equal(await left.locator(".fm-count").first().innerText(), "2");
+  const toolbar = page.locator("[data-wb-tab-actions]");
+  const basketCount = toolbar.locator(".fm-basket-trigger .fm-count");
+  await basketCount.filter({ hasText: /^2$/ }).waitFor();
+  assert.equal(await basketCount.innerText(), "2");
   assert.match(await actions.nth(1).innerText(), /Right pane · 0/);
   await screenshot("03-filtered-selection.png");
   await actions.first().getByRole("button", { name: "Copy to other pane", exact: true }).click();
@@ -124,8 +161,8 @@ try {
   await dialog.waitFor({ state: "hidden" });
   await openComparison();
   await compare.getByRole("table").waitFor();
-  await right.getByRole("button", { name: "Operation results · 1/1", exact: true }).click();
-  const results = right.locator(".fm-panel");
+  await toolbar.getByRole("button", { name: "Operation results · 1/1", exact: true }).click();
+  const results = toolbar.locator(".fm-panel");
   assert.match(await results.innerText(), /Document-003 \(2\)\.txt/);
   assert.equal(await results.getByRole("button", { name: "History / Restore", exact: true }).count(), 1);
   await screenshot("06-operation-results.png");
@@ -136,17 +173,20 @@ try {
   await compare.getByRole("button", { name: /Visible only on left/u }).click();
   await compare.getByRole("checkbox", { name: "Left pane: Document-001.txt", exact: true }).check();
   await actions.first().getByRole("button", { name: "Move to other pane", exact: true }).click();
-  await right.getByRole("button", { name: "Operation results · 1/1", exact: true }).waitFor();
+  await toolbar.getByRole("button", { name: "Operation results · 1/1", exact: true }).waitFor();
   assert.equal(await page.getByRole("dialog").count(), 0);
   await openComparison();
   await compare.getByRole("button", { name: "Visible only on left 2", exact: true }).waitFor();
+  assert.equal(await page.locator(".fm-notice[role=alert]")
+    .filter({ hasText: "The source selection or destination changed." }).count(), 0);
   checks.push("Explicit no-conflict Move auto-executes without a confirmation dialog and refreshes comparison");
-  await right.getByRole("button", { name: "Operation results · 1/1", exact: true }).click();
-  await right.locator(".fm-panel").getByRole("button", { name: "Dismiss", exact: true }).last().click();
+  await toolbar.getByRole("button", { name: "Operation results · 1/1", exact: true }).click();
+  await toolbar.locator(".fm-panel").getByRole("button", { name: "Dismiss", exact: true }).last().click();
   // Directory eligibility remains a backend-preview decision.
   await openComparison();
   await compare.getByRole("button", { name: "Subfolder · not compared 1", exact: true }).click();
   await actions.first().getByRole("button", { name: "Select filtered side", exact: true }).click();
+  await compare.getByRole("checkbox", { name: "Left pane: Subfolder", exact: true, checked: true }).waitFor();
   await actions.first().getByRole("button", { name: "Copy to other pane", exact: true }).click();
   const errorNotice = page.locator(".fm-notice[role=alert]");
   await errorNotice.waitFor();
@@ -179,17 +219,17 @@ try {
   await openComparison();
   await compare.getByRole("checkbox", { name: "Left pane: MoveFolder", exact: true }).check();
   await actions.first().getByRole("button", { name: "Move to other pane", exact: true }).click();
-  await right.getByRole("button", { name: "Operation results · 1/1", exact: true }).waitFor();
-  await right.locator("button.fm-result-trigger").filter({ hasText: "Tasks" }).click();
-  const taskCenter = right.locator(".fm-panel");
-  await right.getByRole("region", { name: "Tasks", exact: true }).waitFor();
+  await toolbar.getByRole("button", { name: "Operation results · 1/1", exact: true }).waitFor();
+  await toolbar.locator("button.fm-result-trigger").filter({ hasText: "Tasks" }).click();
+  const taskCenter = toolbar.locator(".fm-panel");
+  await toolbar.getByRole("region", { name: "Tasks", exact: true }).waitFor();
   assert.match(await taskCenter.innerText(), /Completed/u);
   await taskCenter.locator(".fm-task-entry details summary").first().click();
   assert.match(await taskCenter.innerText(), /C:\/U3\/Left\/MoveFolder/u);
   assert.match(await taskCenter.innerText(), /C:\/U3\/Right\/MoveFolder/u);
   await screenshot("11-task-center-folder-move.png");
   checks.push("Explicit folder Move feeds the shared task center and displays the resulting Journal/History item (browser-mock filesystem only)");
-  await right.locator("button.fm-result-trigger").filter({ hasText: "Tasks" }).click();
+  await toolbar.locator("button.fm-result-trigger").filter({ hasText: "Tasks" }).click();
   await page.getByRole("button", { name: "History", exact: true }).click();
   await page.getByRole("heading", { name: "Operation batches", exact: true }).waitFor();
   await screenshot("12-history.png");

@@ -174,6 +174,23 @@ export class FileLibraryExperienceController {
   }
 
   /**
+   * 回到起始页（detached browse 视图），保留已有目录导航历史，
+   * 用户可随时点击「后退」回到刚访问的文件夹，或打开新位置追加到历史末尾。
+   */
+  returnToStartPage() {
+    if (this.disposedValue) return false;
+    if (this.modeValue === "browse" && this.detachedBrowseValue) return false;
+    this.modeValue = "browse";
+    this.detachedBrowseValue = true;
+    this.publishProjection();
+    return true;
+  }
+
+  clearBrowseTarget() {
+    return this.returnToStartPage();
+  }
+
+  /**
    * Presentation-only Context preference. WorkspaceSession keeps it on the
    * current target entry without creating a navigation step or a new store.
    */
@@ -200,6 +217,11 @@ export class FileLibraryExperienceController {
 
   async back() {
     if (this.disposedValue || this.workspace.getState().suspended) return false;
+    if (this.detachedBrowseValue && this.workspace.getState().session.currentTarget !== null) {
+      this.detachedBrowseValue = false;
+      this.publishProjection();
+      return true;
+    }
     const before = this.workspace.getState().session.historyIndex;
     await this.workspace.back();
     const after = this.workspace.getState().session.historyIndex;

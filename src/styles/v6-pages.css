@@ -1,0 +1,272 @@
+/* ============================================================================
+   v6 · 页面级共用骨架（对标 DESIGN-SPEC 5.7 / 7.2–7.6）
+   概览 / 整理 / 清理 / 历史 / 设置 共用同一套面板、指标、任务行与操作条，
+   避免每页各写一套，导致密度和圆角对不上文件库。
+   ========================================================================== */
+
+/* ---------------------------------------------------------------- 面板 */
+
+.v340-panel,
+.v340-status-band,
+.v340-fact-list,
+[data-metric-strip] {
+  border-radius: 14px;
+  background: var(--zc-surface);
+  box-shadow: 0 0 0 1px var(--zc-divider), 0 1px 2px rgba(16, 32, 56, 0.035);
+}
+
+/* 面板内部分隔线不做整宽，缩进 16 */
+.v340-panel.divide-y > * + *,
+.v340-fact-list > * + * {
+  border-top-color: var(--zc-divider);
+}
+
+/* ------------------------------------------------------------ 指标条 */
+
+/* 4 等分，单元 15/18/16；标签 11.5 t3，值 20/600，注脚 11.5 t3 */
+[data-metric-strip] dl > div,
+.v340-status-band > * {
+  padding: 15px 18px 16px;
+}
+
+[data-metric-strip] dt,
+.v340-status-cell-label {
+  font-size: 11.5px;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+  color: var(--zc-text-tertiary);
+}
+
+.zc-app-workspace [data-metric-strip] dd,
+.zc-app-workspace [data-metric-strip] .text-3xl {
+  font-size: 20px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  line-height: 1.25;
+  font-variant-numeric: tabular-nums;
+}
+
+[data-metric-strip] dl > div > p,
+[data-metric-strip] dl > div > span:not(.text-3xl) {
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--zc-text-tertiary);
+}
+
+/* ---------------------------------------------------------- 区块标题 */
+
+.v340-section-title,
+.zc-app-workspace h2.text-lg,
+.zc-app-workspace h2.text-xl {
+  font-size: 12.5px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  color: var(--zc-text-secondary);
+}
+
+.v340-section-head {
+  align-items: baseline;
+  margin-bottom: 2px;
+}
+
+.v340-section {
+  gap: 8px;
+}
+
+/* ------------------------------------------------------------ 任务行 */
+
+.v340-task-row {
+  min-height: 54px;
+  padding: 12px 16px;
+  gap: 12px;
+}
+
+.v340-task-icon {
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+}
+
+.v340-task-row .text-sm,
+.v340-task-text > *:first-child {
+  font-size: 13px;
+  font-weight: 540;
+}
+
+.v340-task-row p,
+.v340-task-text > * + * {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--zc-text-tertiary);
+}
+
+/* -------------------------------------------------------- 底部操作条 */
+
+.v340-action-bar {
+  border-radius: 12px;
+  padding: 10px 14px;
+}
+
+/* ------------------------------------------------------------ 状态带 */
+
+/* 首列承载状态（圆点 + 14.5/600），其余三列是计数 */
+.v340-status-band {
+  display: grid;
+  grid-template-columns: 1.35fr repeat(3, minmax(0, 1fr));
+}
+
+.v340-status-band > * + * {
+  border-left: 1px solid var(--zc-divider);
+}
+
+.v340-status-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+}
+
+/* ---------------------------------------------------------- 页头文字 */
+
+.zc-app-workspace > main > header h1 {
+  font-size: 20px;
+  font-weight: 600;
+  letter-spacing: -0.018em;
+  line-height: 1.25;
+}
+
+.zc-app-workspace > main > header p {
+  margin-top: 4px;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--zc-text-tertiary);
+}
+
+/* 概览状态带的操作条：留在带内做底行（右对齐），提到页头会被容器裁切 */
+.v340-status-band > .v340-status-actions {
+  grid-column: 1 / -1;
+  justify-content: flex-end;
+  padding: 8px 16px;
+  border-top: 1px solid var(--zc-divider);
+}
+
+/* 整理页空态：原型是居中的安静卡片，不是一条 760 宽的表单 */
+.zc-app-workspace main .grid.min-h-0.flex-1.content-start {
+  justify-items: center;
+  align-content: start;
+}
+
+.zc-app-workspace .v340-panel.max-w-2xl {
+  max-width: 560px;
+  padding: 22px 24px;
+}
+
+/* 表单控件收到 32 高，和页面按钮同档 */
+.zc-app-workspace .v340-panel.max-w-2xl input:not([type="checkbox"]),
+.zc-app-workspace .v340-panel.max-w-2xl select {
+  min-height: 32px;
+  font-size: 12.5px;
+}
+
+/* 设置行：46 高、标签 12.5、说明 11.5，和文件库的行高节奏一致 */
+[data-settings-v340] .settings-v340-field {
+  min-height: 46px;
+  padding: 9px 14px;
+  gap: 14px;
+}
+
+[data-settings-v340] .settings-v340-field-label {
+  font-size: 12.5px;
+  font-weight: 520;
+}
+
+[data-settings-v340] .settings-v340-field-desc,
+[data-settings-v340] .settings-v340-group-desc {
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+
+[data-settings-v340] .settings-v340-group-title {
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+/* 历史：单列时间线占满宽度（原型没有右侧常驻详情，选中后再展开） */
+.v340-timeline {
+  gap: 0;
+}
+
+.v340-timeline > * {
+  border-bottom: 1px solid var(--zc-divider);
+}
+
+.v340-timeline > *:last-child {
+  border-bottom: 0;
+}
+
+/* ---------------------------------------------------------- 整理：计划区 */
+
+/* 计划骨架收紧：页签贴近面板，不再像独立的一条横带 */
+[data-organize-plan-shell],
+[data-organize-plan-shell] > div {
+  gap: 8px;
+}
+
+/* 空分组不再撑满整屏：原型的空态是一块矮面板，不是一张大白纸 */
+[data-organize-groups][data-organize-empty="true"] {
+  flex: 0 0 auto;
+  min-height: 0;
+}
+
+[data-organize-groups][data-organize-empty="true"] > * {
+  min-height: 0;
+  padding-block: 18px;
+}
+
+[data-organize-groups][data-organize-empty="true"] p:first-of-type {
+  font-size: 13px;
+  font-weight: 540;
+}
+
+[data-organize-groups][data-organize-empty="true"] p + p {
+  margin-top: 2px;
+  font-size: 12px;
+  color: var(--zc-text-tertiary);
+}
+
+/* 计划外壳的内层网格默认会把行拉满：改成按内容排列，空分组面板才会收住 */
+[data-organize-plan-shell] > div {
+  align-content: start;
+}
+
+/* 页签按内容宽度靠左，面板仍占满整行 */
+[data-organize-plan-shell] > div > :first-child {
+  justify-self: start;
+  width: max-content;
+  max-width: 100%;
+}
+
+[data-organize-plan-shell] > div > :nth-child(2) {
+  justify-self: stretch;
+  width: 100%;
+}
+
+/* ------------------------------------------------------------ 设置：行 */
+
+/* 行高 63 → 52：原型的分组行是紧凑列表，不是卡片 */
+.settings-v340-row {
+  min-height: 52px;
+  padding: 11px 12px;
+}
+
+.settings-v340-row > *:first-child {
+  font-size: 13px;
+  font-weight: 520;
+  line-height: 1.45;
+}
+
+.settings-v340-row p,
+.settings-v340-row small {
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--zc-text-tertiary);
+}

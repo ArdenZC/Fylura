@@ -1,0 +1,106 @@
+/*
+ * v4 pages — 把文件库的密度与层级套到概览 / 整理 / 清理 / 历史。
+ *
+ * 注意：这四页并不使用 .v340-page 外壳（标题是 Tailwind 的 text-2xl，
+ * 容器直接挂在 <main> 下），所以选择器按真实 DOM 来写，不能照着类名猜。
+ */
+
+/* 页面标题：24 → 20，和文件库、设置页一致 */
+.zc-app-workspace > main > header h1 {
+  font-size: 20px;
+  font-weight: 600;
+  letter-spacing: -0.018em;
+  line-height: 1.3;
+}
+
+.zc-app-workspace > main > header p {
+  margin-top: 4px;
+  color: var(--zc-text-secondary);
+  font-size: 12.5px;
+  line-height: 1.6;
+}
+
+.zc-app-workspace > main > header {
+  margin-bottom: 14px;
+}
+
+/* 区块标题：18 → 14，页面里不该出现第二个「大标题」 */
+.zc-app-workspace h2.text-lg,
+.v340-section-title {
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: -0.004em;
+}
+
+.v340-section {
+  gap: 6px;
+}
+
+.v340-section-hint {
+  font-size: 11px;
+}
+
+/* 面板：圆角已由令牌收到 10，这里把投影统一成发丝描边 */
+.v340-panel,
+.v340-status-band,
+.v340-kpi [data-metric-strip],
+[data-metric-strip] {
+  border-radius: 10px;
+  box-shadow:
+    0 0 0 1px var(--zc-divider),
+    0 1px 2px rgba(16, 32, 56, 0.03);
+}
+
+/* 指标条：数字 30 → 24，内边距收一档 */
+[data-metric-strip] dl > div {
+  padding: 11px 14px;
+}
+
+.zc-app-workspace [data-metric-strip] dd,
+.zc-app-workspace .text-3xl {
+  font-size: 24px;
+  letter-spacing: -0.02em;
+}
+
+/* 按钮：36 → 32 */
+.zc-btn {
+  height: 32px;
+  padding: 0 12px;
+  border-radius: 7px;
+  font-size: 12.5px;
+}
+
+/* 整理页空态卡：672 的封顶 + 24 内边距，在宽屏里像一座孤岛 */
+.v340-panel.max-w-2xl {
+  max-width: 760px;
+}
+
+.v340-panel.p-6 {
+  padding: 18px;
+}
+
+/* 底部操作条与卡片同一圆角 */
+.v340-action-bar {
+  border-radius: 10px;
+}
+
+/* 提示条：12px 内边距 + 10 圆角，和卡片同一档；不再像一条横幅压在页面上 */
+[data-notice-banner] {
+  border-radius: 10px;
+  padding: 10px 12px;
+  font-size: 12.5px;
+  line-height: 1.6;
+}
+
+/* 浏览器演示说明是脚注，不是正文：拉开一点距离，压一档 */
+[data-ai-readiness-presentation-only] {
+  margin-top: 6px;
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+/* 状态带底部的操作行：按钮靠右，别让它看起来像第一个格子的附属品 */
+.v340-status-actions {
+  justify-content: flex-end;
+  padding: 8px 14px;
+}

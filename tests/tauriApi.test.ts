@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { tauriApi } from "../src/api/tauriApi";
 import { mockInvokeCommand } from "../src/api/browserMockApi";
 import type { FileLibraryScopeV2, LibraryScope } from "../src/types/domain";
@@ -294,7 +294,10 @@ describe("tauriApi", () => {
     });
   });
 
-  it("falls back to browser mock data when the Tauri runtime is unavailable in dev", async () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("falls back to browser mock data only when the demo is enabled", async () => {
+    vi.stubGlobal("location", { search: "?browser-mock=1" });
     apiMocks.invoke.mockRejectedValueOnce(new Error("Cannot read properties of undefined (reading 'invoke')"));
 
     const result = await tauriApi.getPagedFiles(50, 0, "report", { kind: "all" });
@@ -303,7 +306,8 @@ describe("tauriApi", () => {
     expect(result.files[0].name).toContain("report");
   });
 
-  it("treats partial Tauri internals as unavailable in browser preview", async () => {
+  it("treats partial Tauri internals as unavailable in an enabled browser demo", async () => {
+    vi.stubGlobal("location", { search: "?browser-mock=1" });
     (globalThis as typeof globalThis & { __TAURI_INTERNALS__?: { transformCallback?: unknown } }).__TAURI_INTERNALS__ = {};
     apiMocks.invoke.mockRejectedValueOnce(new Error("Cannot read properties of undefined (reading 'transformCallback')"));
 
@@ -313,7 +317,18 @@ describe("tauriApi", () => {
     expect(result.files[0].name).toContain("report");
   });
 
-  it("returns a noop listener when the Tauri event runtime is unavailable in dev", async () => {
+  it("propagates errors without explicit demo opt-in and with a native runtime", async () => {
+    const unavailable = new Error("native invocation unavailable");
+    apiMocks.invoke.mockRejectedValue(unavailable);
+    await expect(tauriApi.getRuntimeCapabilities()).rejects.toBe(unavailable);
+
+    vi.stubGlobal("location", { search: "?browser-mock=1" });
+    vi.stubGlobal("__TAURI_INTERNALS__", { invoke: vi.fn() });
+    await expect(tauriApi.getRuntimeCapabilities()).rejects.toBe(unavailable);
+  });
+
+  it("returns a noop listener in the enabled browser demo", async () => {
+    vi.stubGlobal("location", { search: "?browser-mock=1" });
     const { listen } = await import("@tauri-apps/api/event");
     vi.mocked(listen).mockRejectedValueOnce(new Error("Cannot read properties of undefined (reading 'listen')"));
 

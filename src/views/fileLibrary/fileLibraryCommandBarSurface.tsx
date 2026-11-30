@@ -4,12 +4,22 @@ import type { Translator } from "../../types/ui";
 
 export type FileLibraryCommandBarSurfaceOwner = "library" | "browse";
 
+export interface FileLibraryFilterBadge {
+  key: string;
+  label: string;
+  onClear: () => void;
+}
+
 export interface FileLibraryCommandBarSurface {
   owner: FileLibraryCommandBarSurfaceOwner;
   search: ReactNode;
   actions?: ReactNode;
   searchInputRef: RefObject<HTMLInputElement | null>;
   enabled: boolean;
+  /** 当前已载入的条目数，供头部显示「N 项」 */
+  count?: number;
+  /** 多窗格子格头部展示的局部筛选胶囊 */
+  filterBadges?: FileLibraryFilterBadge[];
 }
 
 interface FileLibraryCommandBarSurfaceContextValue {
@@ -46,13 +56,15 @@ export function useRegisterFileLibraryCommandBarSurface(
   search: ReactNode,
   searchInputRef: RefObject<HTMLInputElement | null>,
   enabled: boolean,
-  actions?: ReactNode
+  actions?: ReactNode,
+  count?: number,
+  filterBadges?: FileLibraryFilterBadge[]
 ) {
   const { registerSurface, clearSurface } = useFileLibraryCommandBarSurface();
   useEffect(() => {
-    registerSurface({ owner, search, actions, searchInputRef, enabled });
+    registerSurface({ owner, search, actions, searchInputRef, enabled, count, filterBadges });
     return () => clearSurface(owner);
-  }, [actions, clearSurface, enabled, owner, registerSurface, search, searchInputRef]);
+  }, [actions, clearSurface, count, enabled, filterBadges, owner, registerSurface, search, searchInputRef]);
 }
 
 export function useFileLibraryLibrarySearchSurface({

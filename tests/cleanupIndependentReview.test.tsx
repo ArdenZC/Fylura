@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { makeTranslator } from "../src/i18n";
 import type { AIProductFeatureReadiness, AnalysisFinding, AnalysisRun } from "../src/types/domain";
 import { reconcileAuthoritativeFindingUpdates, StorageCleanupView } from "../src/views/cleanup/StorageCleanupView";
+import { FINDING_ROW_HEIGHT } from "../src/views/cleanup/cleanupModel";
 import { WorkflowSteps } from "../src/views/shared/ui";
 
 const dialogMocks = vi.hoisted(() => ({ open: vi.fn() }));
@@ -190,8 +191,7 @@ function readyAIReadiness(): AIProductFeatureReadiness {
 }
 
 function scopeButton(): HTMLButtonElement {
-  const section = container.querySelector<HTMLElement>("[data-cleanup-header]")
-    ?? container.querySelector<HTMLElement>("[data-cleanup-scope]");
+  const section = container.querySelector<HTMLElement>("[data-cleanup-scope]");
   const found = [...(section?.querySelectorAll<HTMLButtonElement>("button") ?? [])].find((button) => /扫描|重新扫描/.test(button.textContent ?? ""));
   if (!found) throw new Error("scope scan button not found");
   return found;
@@ -1937,18 +1937,26 @@ describe("Cleanup independent review behavior", () => {
     expect(await listAnalysisRuns.mock.results[0]?.value).toEqual([runA]);
   });
 
-  it("selects a quick scope before scanning without starting an analysis", async () => {
+  it("clears the old run when a quick scope is selected without starting a scan", async () => {
     const runA = makeRun("run-quick-a", "completed", 0, { paths: ["C:/RootA"], safeCount: 1 });
+    const safeFinding = makeSafeFinding(runA, 0);
     const startAnalysisRun = vi.fn(async () => runA);
     const api = commonApi(runA, {
-      listAnalysisRuns: vi.fn(async () => []),
+      listAnalysisRuns: vi.fn(async () => [runA]),
+      getAnalysisRun: vi.fn(async () => runA),
+      listAnalysisFindings: vi.fn(async (request: { tier?: string }) => ({
+        findings: request.tier === "safe" ? [safeFinding] : [],
+        nextCursor: null,
+        limit: 100
+      })),
       startAnalysisRun
     });
     pathMocks.downloadDir.mockResolvedValue("C:/Downloads");
 
     await act(async () => root.render(createElement(CleanupView, { initialRoots: ["C:/RootA"], api, t })));
     await flush(6);
-    expect(container.querySelector(`[data-analysis-run-id="${runA.id}"]`)).toBeNull();
+    expect(container.querySelector(`[data-analysis-run-id="${runA.id}"]`)).not.toBeNull();
+    expect(container.querySelector("[data-cleanup-selection-summary]")).not.toBeNull();
 
     await act(async () => button(t("storageCleanupQuickDownloads")).click());
     await flush(4);
@@ -1960,7 +1968,7 @@ describe("Cleanup independent review behavior", () => {
   });
 
   it("uses a fixed scope only for an explicit PM-01 browser presentation fixture", async () => {
-    window.history.replaceState({}, "", "/?pm01-cleanup=preview");
+    window.history.replaceState({}, "", "/?browser-mock=1&pm01-cleanup=preview");
     const run = makeRun("run-presentation-scope", "completed", 0, { paths: ["C:/Users/Zen/Downloads"] });
     const startAnalysisRun = vi.fn(async () => run);
     const api = commonApi(run, { startAnalysisRun });
@@ -2176,7 +2184,7 @@ describe("Cleanup independent review behavior", () => {
       get() {
         const findingId = this.getAttribute("data-analysis-finding-id");
         if (findingId === "finding-0" && this.querySelector("[data-finding-evidence]")) return 420;
-        if (findingId) return 238;
+        if (findingId) return FINDING_ROW_HEIGHT;
         return 600;
       }
     });
@@ -2197,11 +2205,10 @@ describe("Cleanup independent review behavior", () => {
       const virtualList = container.querySelector<HTMLElement>("[data-cleanup-findings] .relative");
       const initialTotalSize = Number.parseFloat(virtualList?.style.height ?? "0");
       const secondRow = container.querySelector<HTMLElement>('[data-analysis-finding-id="finding-1"]');
-      expect(secondRow?.style.transform).toBe("translateY(238px)");
+      expect(secondRow?.style.transform).toBe(`translateY(${FINDING_ROW_HEIGHT}px)`);
 
-      const evidenceButton = [...(container.querySelector('[data-analysis-finding-id="finding-0"]')?.querySelectorAll<HTMLButtonElement>("button") ?? [])].find((button) => button.textContent?.includes("查看证据"));
-      expect(evidenceButton).toBeDefined();
-      await act(async () => evidenceButton?.click());
+      const evidenceButton = findingButton("finding-0", t("storageCleanupFindingEvidence"));
+      await act(async () => evidenceButton.click());
       await flush(8);
 
       expect(container.querySelector('[data-analysis-finding-id="finding-0"] [data-finding-evidence]')).not.toBeNull();

@@ -1,0 +1,118 @@
+/*
+ * v4 calm shell — 把原型的设计语言落到真实前端的外壳上。
+ *
+ * 真实前端原来在窗口底部铺了 5 层径向渐变（含紫 #7a5cff、青 #20c4de），
+ * 侧栏与标题栏再用 24–34px 的毛玻璃去糊它，结果整屏偏紫灰、层次糊在一起。
+ * 这一层只做三件事，不动结构：
+ *   1. 环境底回到原型的冷白纸面（--zc-canvas + 一道极淡的蓝光）；
+ *   2. 玻璃改成实面，靠 1px 描边分层，不再 blur；
+ *   3. 面板圆角/投影收到原型的 10px / 双层轻投影。
+ */
+
+:root {
+  --zc-shell-padding: 8px;
+  --zc-radius-panel: 10px;
+
+  /* 玻璃 → 实面：颜色仍是原令牌，只是不再透背景 */
+  --zc-glass-titlebar: var(--zc-titlebar);
+  --zc-glass-sidebar: var(--zc-sidebar);
+  --zc-glass-titlebar-blur: none;
+  --zc-glass-sidebar-blur: none;
+
+  --zc-panel-ring: transparent;
+  --zc-panel-highlight: none;
+  --zc-ambient-texture-opacity: 0;
+}
+
+/* 底：冷白纸面 + 左上一点蓝，和原型一致 */
+.zc-app-frame {
+  background: var(--zc-canvas);
+  background-image: radial-gradient(
+    120% 80% at 12% -10%,
+    rgba(42, 149, 254, 0.05),
+    transparent 62%
+  );
+}
+
+:root.dark .zc-app-frame {
+  background: var(--zc-canvas);
+  background-image: radial-gradient(
+    120% 80% at 12% -10%,
+    rgba(102, 176, 255, 0.06),
+    transparent 62%
+  );
+}
+
+/* 去掉那层 64° 细纹理：它在实面上只会显脏 */
+.zc-app-frame::before {
+  display: none;
+}
+
+/* 标题栏：实面 + 一条底线，不再毛玻璃 */
+.zc-titlebar {
+  background: var(--zc-titlebar);
+  box-shadow: 0 0 0 1px var(--zc-divider);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+/* 侧栏：实面 + 发丝描边，投影只留 1px 接触阴影 */
+.zc-sidebar {
+  background: var(--zc-sidebar);
+  box-shadow: 0 0 0 1px var(--zc-divider);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+:root.dark .zc-sidebar {
+  background: var(--zc-sidebar);
+  box-shadow: 0 0 0 1px var(--zc-divider);
+}
+
+/* 主工作区：白卡 + 双层轻投影（原型 .main 的同一条） */
+.zc-app-workspace {
+  background: var(--zc-surface);
+  box-shadow:
+    0 0 0 1px var(--zc-divider),
+    0 1px 2px rgba(16, 32, 56, 0.04),
+    0 8px 20px -14px rgba(16, 32, 56, 0.2);
+}
+
+/* 面板之间的沟槽也收一档，别让三块浮得那么散 */
+.zc-shell-body,
+.zc-app-frame > .zc-app-body {
+  gap: 8px;
+}
+
+/* 背景色一变，深色下的卡片描边要跟着走 */
+:root.dark .zc-titlebar,
+:root.dark .zc-app-workspace {
+  box-shadow: 0 0 0 1px var(--zc-divider);
+}
+
+.zc-nav-group[data-nav-group="settings"] {
+  border-top: 1px solid var(--zc-divider);
+  padding-top: 8px;
+}
+
+.zc-nav-group-label {
+  padding: 8px 8px 4px;
+  font-size: 10.5px;
+  font-weight: 500;
+  letter-spacing: 0.02em;
+  color: var(--zc-text-tertiary);
+}
+
+.zc-sidebar-avatar svg {
+  opacity: 0.85;
+}
+
+.zc-sidebar-brand {
+  border-radius: 9px;
+  padding: 8px 10px;
+}
+
+.zc-nav-item {
+  min-height: 28px;
+  border-radius: 7px;
+}

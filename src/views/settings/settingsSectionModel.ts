@@ -8,6 +8,7 @@ export const SETTINGS_SECTION_IDS = [
   "settings-automation",
   "settings-ai",
   "settings-privacy",
+  "settings-storage",
   "settings-about"
 ] as const;
 
@@ -21,7 +22,21 @@ export const PROGRESSIVE_SETTINGS_SECTION_IDS = [
 
 const progressiveSectionIds = new Set<string>(PROGRESSIVE_SETTINGS_SECTION_IDS);
 
-export const SETTINGS_NAV_SECTION_IDS = SETTINGS_SECTION_IDS;
+/** Workbench sections keep their original IDs for Settings search and deep links. */
+export const SETTINGS_SECTION_GROUPS = [
+  { id: "settings-general", label: "settingsNavGeneral", members: ["settings-general", "settings-search"] },
+  { id: "settings-files", label: "settingsNavFiles", members: ["settings-files-scan", "settings-global-index", "settings-managed-scopes"] },
+  { id: "settings-ai", label: "settingsNavAI", members: ["settings-ai", "settings-automation", "settings-privacy"] },
+  { id: "settings-storage", label: "settingsNavStorage", members: ["settings-storage"] },
+  { id: "settings-advanced", label: "settingsNavAdvanced", members: ["settings-platform-diagnostics", "settings-about"] },
+] as const;
+
+export const SETTINGS_NAV_SECTION_IDS = SETTINGS_SECTION_GROUPS.map((group) => group.id);
+
+export function settingsGroupMemberIds(groupId: string): string[] {
+  const group = SETTINGS_SECTION_GROUPS.find((candidate) => candidate.id === groupId);
+  return group ? [...group.members] : [groupId];
+}
 
 export function isProgressiveSettingsSectionId(sectionId: string) {
   return progressiveSectionIds.has(sectionId);
@@ -33,8 +48,14 @@ export function settingsSectionRequestTarget(sectionId: string) {
 
 export function settingsNavigationSectionId(sectionId: string) {
   const target = settingsSectionRequestTarget(sectionId);
-  const match = [...SETTINGS_SECTION_IDS]
-    .sort((left, right) => right.length - left.length)
-    .find((id) => target === id || target.startsWith(`${id}-`));
-  return match ?? target;
+  const direct = SETTINGS_SECTION_IDS.find((candidate) => target === candidate || target.startsWith(`${candidate}-`));
+  return direct ?? target;
+}
+
+export function settingsNavigationGroupId(sectionId: string) {
+  const target = settingsNavigationSectionId(sectionId);
+  const group = SETTINGS_SECTION_GROUPS.find((candidate) =>
+    (candidate.members as readonly string[]).includes(target)
+  );
+  return group ? group.id : target;
 }

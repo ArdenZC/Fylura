@@ -24,7 +24,7 @@ try {
     }, scenario.language);
     const page = await context.newPage();
     page.on("pageerror", (error) => errors.push({ scenario: scenario.name, message: error.message }));
-    await page.goto(`${baseUrl}?${scenario.query}`);
+    await page.goto(`${baseUrl}?browser-mock=1&${scenario.query}`);
     const en = scenario.language === "en";
     await page.getByRole("button", { name: en ? "Settings" : "设置", exact: true }).first().click();
     await page.getByRole("button", { name: en ? "Automation" : "自动化", exact: true }).first().click();

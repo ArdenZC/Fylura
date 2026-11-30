@@ -163,7 +163,7 @@ async function runRapidSwitchViewport(viewport) {
   page.setDefaultNavigationTimeout(60_000);
   const security = trackPageSecurity(page, appOrigin);
   try {
-    await page.goto(`${baseUrl}?${FIXTURE_QUERY}`, { waitUntil: "commit" });
+    await page.goto(`${baseUrl}?browser-mock=1&${FIXTURE_QUERY}`, { waitUntil: "commit" });
     await waitForApp(page, `W3-10 rapid-switch ${viewport.width}x${viewport.height}`);
     traceW310("rapid-app-ready", `${viewport.width}x${viewport.height}`);
 

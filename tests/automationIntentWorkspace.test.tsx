@@ -13,7 +13,11 @@ import type { AutomationIntent, AutomationRun } from "../src/types/automation";
 const mocks = vi.hoisted(() => ({ setView: vi.fn(), openPlan: vi.fn(), language: "en" as "en" | "zh", owner: { activePlan: { id: "plan" }, activePlanState: "loaded" } }));
 vi.mock("../src/contexts/AppContexts", async () => {
   const { makeTranslator } = await import("../src/i18n");
-  return { useI18nContext: () => ({ t: makeTranslator(mocks.language) }), useNavigationContext: () => ({ setView: mocks.setView }) };
+  return {
+    useI18nContext: () => ({ t: makeTranslator(mocks.language) }),
+    useNavigationContext: () => ({ setView: mocks.setView }),
+    useRulesContext: () => ({ rules: [] })
+  };
 });
 vi.mock("../src/views/rules/RulesView", () => ({ RulesView: () => <div>Existing Rules workspace</div> }));
 vi.mock("../src/store/useOrganizationPlanStore", () => ({ useOrganizationPlanStore: { getState: () => ({ ...mocks.owner, openPlan: mocks.openPlan }) } }));

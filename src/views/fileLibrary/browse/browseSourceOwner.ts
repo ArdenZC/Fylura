@@ -1,6 +1,6 @@
 import { usePane } from "../workbench/PaneContext";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { open } from "@tauri-apps/plugin-dialog";
+import { openFolderDialog } from "../../../utils/openFolderDialog";
 import { fileWorkspaceApi } from "../../../api/fileWorkspaceApi";
 import { useAppStore } from "../../../store/useAppStore";
 import type { Translator } from "../../../types/ui";
@@ -343,7 +343,7 @@ export function useBrowseSourceOwner({
     setAdmissionError(false);
     setLocationError(false);
     try {
-      const selected = await open({
+      const selected = await openFolderDialog({
         directory: true,
         multiple: false,
         title: t("browseChooseFolderTitle")

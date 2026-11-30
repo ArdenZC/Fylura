@@ -1,13 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import type * as React from "react";
-import { Activity, ChevronRight, CornerDownLeft, File as FileIcon, Folder, LayoutGrid, Radar, Search, X } from "lucide-react";
+import { Activity, Brush, ChevronRight, Clock3, CornerDownLeft, File as FileIcon, Folder, House, Radar, Search, Settings, Sparkles, Trash2, X, Zap } from "lucide-react";
 import { motion, useReducedMotion } from "motion/react";
 import { searchRuntimeApi } from "../api/searchRuntimeApi";
 import type { SearchWindowSnapshot } from "../api/types";
 import type { GlobalIndexStatus, GlobalSearchResult } from "../types/domain";
 import type { Translator, View } from "../types/ui";
 import { formatCount } from "../i18n";
-import { cn, focusVisibleState, focusWithinSurface, selectedFocusSurface } from "../utils/tw";
+import { cn, focusVisibleState, selectedFocusSurface } from "../utils/tw";
 import { compactPath, formatDisplayPath, readableError } from "../utils/viewHelpers";
 import { IconButton } from "./ui/Button";
 import { StateBlock } from "./ui/Notice";
@@ -34,44 +34,43 @@ const commandShellDialogWidth = "max-w-[560px]";
 const commandShellStandaloneExpanded = "w-full max-w-[720px]";
 
 const commandInputRowBase =
-  "relative flex h-16 min-h-16 items-center gap-3 border-b border-[var(--zc-divider)] px-4 transition-colors";
+  "relative flex h-12 min-h-12 items-center gap-[9px] border-b border-[var(--zc-divider)] px-3.5 transition-colors";
 const commandInputRowCollapsed =
   "relative flex h-16 min-h-16 items-center gap-3 border-b-0 px-4 transition-colors";
-const commandInputRowFocused = focusWithinSurface;
 
 const commandSearchIcon =
-  "grid h-5 w-5 shrink-0 place-items-center text-[var(--zc-primary)]";
+  "grid h-5 w-5 shrink-0 place-items-center text-[var(--zc-text-tertiary)]";
 
 const commandInput =
-  "command-input h-full min-w-0 flex-1 bg-transparent text-lg text-[var(--zc-text-primary)] outline-none placeholder:text-[var(--zc-text-tertiary)] focus:outline-none focus-visible:outline-none";
+  "command-input h-full min-w-0 flex-1 bg-transparent text-sm text-[var(--zc-text-primary)] outline-none placeholder:text-[var(--zc-text-tertiary)] focus:outline-none focus-visible:outline-none";
 
 const commandResultsShell = "grid min-h-0 gap-0";
 const commandResultsBody = "max-h-[50vh] overflow-y-auto p-2";
 const commandResultsHeader = "flex items-center justify-between px-3 py-2 text-xs font-semibold text-[var(--zc-text-tertiary)]";
 
-const commandResultsList = "flex flex-col gap-1";
+const commandResultsList = "flex flex-col gap-0.5";
 const commandResultItemBase =
-  cn("grid w-full grid-cols-[40px_minmax(0,1fr)_auto] items-center gap-4 rounded-[var(--zc-radius-field)] px-3 py-3 text-left transition-[background,box-shadow] duration-[var(--zc-duration-fast)]", focusVisibleState);
+  cn("zc-spot-item grid w-full grid-cols-[28px_minmax(0,1fr)_auto] items-center gap-3 rounded-[var(--zc-radius-control)] px-3 py-2 text-left transition-[background,box-shadow] duration-[var(--zc-duration-fast)]", focusVisibleState);
 const commandResultItemActive =
   selectedFocusSurface;
 const commandResultItemInactive =
   "hover:bg-[var(--zc-surface-hover)]";
 
 const commandFileIcon =
-  "flex shrink-0 items-center justify-center w-10 h-10 rounded-lg border";
-const commandFileName = "truncate text-sm font-medium text-[var(--zc-text-primary)] transition-colors";
-const commandFileMeta = "truncate text-xs text-[var(--zc-text-secondary)]";
+  "flex shrink-0 items-center justify-center w-7 h-7 rounded-md";
+const commandFileName = "truncate text-[13px] font-medium text-[var(--zc-text-primary)] transition-colors";
+const commandFileMeta = "truncate text-[11.5px] text-[var(--zc-text-tertiary)]";
 
 const commandFooter =
-  "flex items-center justify-between border-t border-[var(--zc-divider)] bg-[var(--zc-surface-subtle)] px-4 py-3 text-xs text-[var(--zc-text-secondary)]";
+  "zc-spot-foot flex items-center justify-between border-t border-[var(--zc-divider)] bg-[var(--zc-surface-subtle)] px-4 py-2 text-[11px] text-[var(--zc-text-tertiary)]";
 const shortcutHints = "flex min-w-0 flex-wrap items-center justify-end gap-x-2 gap-y-1";
 const shortcutHint = "inline-flex min-w-0 items-center gap-1 whitespace-nowrap";
 const shortcutHintLabel = "hidden max-w-24 truncate text-[var(--zc-text-secondary)] sm:inline";
 const highlightMark =
   "bg-transparent font-semibold text-[var(--zc-primary-text)]";
-const commandIdleGroups = "grid gap-3 px-4 py-3";
+const commandIdleGroups = "grid gap-3 px-2 py-2";
 const commandIdleGroup = "grid gap-1 border-b border-[var(--zc-divider)] pb-3 last:border-b-0 last:pb-0";
-const commandIdleAction = cn("flex min-h-10 items-center gap-3 rounded-[var(--zc-radius-control)] px-2.5 text-left text-sm text-[var(--zc-text-secondary)] transition-[background,color] hover:bg-[var(--zc-surface-hover)] hover:text-[var(--zc-text-primary)]", focusVisibleState);
+const commandIdleAction = cn("flex min-h-[34px] items-center gap-2.5 rounded-[var(--zc-radius-control)] px-2 text-left text-[12.5px] text-[var(--zc-text-primary)] transition-colors hover:bg-[var(--zc-surface-hover)] focus-visible:bg-[var(--zc-surface-selected)]", focusVisibleState);
 const commandBackgroundStatus = "flex min-h-9 items-center gap-2 border-t border-[var(--zc-divider)] bg-[var(--zc-surface-subtle)] px-4 text-xs text-[var(--zc-text-secondary)]";
 const SEARCH_RESULT_LIMIT = 80;
 const standaloneSearchWindowCollapsedHeight = 160;
@@ -191,7 +190,6 @@ export function CommandModal({
   const [searchWindowSnapshot, setSearchWindowSnapshot] = useState<SearchWindowSnapshot | null>(null);
   const [revisionRefetchNonce, setRevisionRefetchNonce] = useState(0);
   const [activeIndex, setActiveIndex] = useState(0);
-  const [inputFocused, setInputFocused] = useState(false);
   const [isComposing, setIsComposing] = useState(false);
   const isComposingRef = useRef(false);
   const queryIntentRef = useRef(search);
@@ -612,6 +610,14 @@ export function CommandModal({
             closeSpotlight();
             return;
           }
+          if (shouldShowIdleState && (event.key === "ArrowDown" || event.key === "ArrowUp")) {
+            const buttons = [...event.currentTarget.querySelectorAll<HTMLButtonElement>("[data-spotlight-idle-action]")];
+            const index = buttons.findIndex((button) => button === event.target);
+            const next = event.key === "ArrowDown" ? Math.min(buttons.length - 1, index + 1) : index - 1;
+            event.preventDefault();
+            (buttons[next] ?? inputRef.current)?.focus();
+            return;
+          }
           // Buttons retain native activation/focus behavior; Enter on Refresh
           // must never open the currently highlighted file.
           if (event.target instanceof Element && event.target.closest("button")) return;
@@ -676,14 +682,9 @@ export function CommandModal({
           }
         }}
       >
-        <div
-          className={cn(
-            isStandaloneCollapsed ? commandInputRowCollapsed : commandInputRowBase,
-            inputFocused && commandInputRowFocused
-          )}
-        >
+        <div className={isStandaloneCollapsed ? commandInputRowCollapsed : commandInputRowBase}>
           <span className={commandSearchIcon}>
-            <Search size={18} strokeWidth={2.2} />
+            <Search size={16} strokeWidth={2} />
           </span>
           <input
             ref={inputRef}
@@ -722,8 +723,6 @@ export function CommandModal({
               setCommittedSearch(value);
             }}
             onClick={() => inputRef.current?.focus()}
-            onFocus={() => setInputFocused(true)}
-            onBlur={() => setInputFocused(false)}
             className={commandInput}
           />
           {search && (
@@ -773,6 +772,9 @@ export function CommandModal({
                 activeIndex={activeIndex}
                 highlight={trimmedSearch}
                 t={t}
+                libraryActionPending={isComposing || libraryActionPending}
+                libraryActionButtonRef={libraryActionButtonRef}
+                onRevealInLibrary={(entry) => void showInFileLibrary(entry)}
                 onChoose={chooseResult}
                 onActivate={setActiveIndex}
                 onContextAction={(index) => {
@@ -780,16 +782,6 @@ export function CommandModal({
                   requestAnimationFrame(() => libraryActionButtonRef.current?.focus());
                 }}
               />
-              {visibleResults[activeIndex]?.kind === "global" && (
-                <button ref={libraryActionButtonRef} type="button"
-                  className={cn("mt-2 rounded-md px-3 py-2 text-xs text-[var(--zc-primary-text)] hover:bg-[var(--zc-primary-soft)] disabled:opacity-50", focusVisibleState)}
-                  disabled={isComposing || libraryActionPending}
-                  onClick={() => {
-                    const result = visibleResults[activeIndex];
-                    if (result?.kind === "global") void showInFileLibrary(result.entry);
-                  }}
-                ><Folder size={14} className="mr-1 inline" aria-hidden="true" />{t("globalSearchShowInLibrary")}</button>
-              )}
             </div>
             <div className={commandFooter}>
               <span>{formatCount(t, visibleResults.length, { zero: "matchesFoundZero", one: "matchesFoundOne", other: "matchesFoundOther" })}</span>
@@ -839,6 +831,9 @@ function SpotlightResultGroups({
   activeIndex,
   highlight,
   t,
+  libraryActionPending,
+  libraryActionButtonRef,
+  onRevealInLibrary,
   onChoose,
   onActivate,
   onContextAction
@@ -848,6 +843,9 @@ function SpotlightResultGroups({
   activeIndex: number;
   highlight: string;
   t: Translator;
+  libraryActionPending?: boolean;
+  libraryActionButtonRef?: RefObject<HTMLButtonElement | null>;
+  onRevealInLibrary?: (entry: GlobalSearchResult) => void;
   onChoose: (result: SpotlightResult) => void;
   onActivate: (index: number) => void;
   onContextAction: (index: number) => void;
@@ -873,14 +871,14 @@ function SpotlightResultGroups({
                     onClick={() => onChoose(result)}
                     onMouseMove={() => onActivate(index)}
                   >
-                    <span className="grid h-10 w-10 place-items-center rounded-lg bg-[var(--zc-primary-soft)] text-[var(--zc-primary-text)]">
-                      <Search size={18} />
+                    <span className="grid h-7 w-7 place-items-center rounded-md bg-[var(--zc-primary-soft)] text-[var(--zc-primary-text)]">
+                      <Search size={15} />
                     </span>
-                    <span className="grid min-w-0 gap-1">
+                    <span className="grid min-w-0 gap-0.5">
                       <strong className={commandFileName}><HighlightText text={result.label} highlight={highlight} /></strong>
                       <span className={commandFileMeta}>{result.description}</span>
                     </span>
-                    <ChevronRight className={active ? "text-[var(--zc-primary)]" : "text-[var(--zc-text-tertiary)]"} size={16} />
+                    <ChevronRight className={active ? "text-[var(--zc-primary)]" : "text-[var(--zc-text-tertiary)]"} size={15} />
                   </button>
                 );
               }
@@ -888,37 +886,55 @@ function SpotlightResultGroups({
               const entry = result.entry;
               const extension = entry.extension ? entry.extension.replace(".", "").toUpperCase() : t("spotlightFolders");
               return (
-                <button
-                  key={result.id}
-                  id={`command-result-${index}`}
-                  role="option"
-                  aria-selected={active}
-                  data-result-kind="global"
-                  onContextMenu={(event) => { event.preventDefault(); onContextAction(index); }}
-                  onKeyDown={(event) => {
-                    if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) {
-                      event.preventDefault(); onContextAction(index);
-                    }
-                  }}
-                  className={cn(commandResultItemBase, active ? commandResultItemActive : commandResultItemInactive)}
-                  onMouseMove={() => onActivate(index)}
-                  onClick={() => onChoose(result)}
-                >
-                  <span className={cn(commandFileIcon, "bg-[var(--zc-surface-subtle)] text-[var(--zc-primary)]")}>
-                    {entry.isDirectory ? <Folder size={20} /> : <FileIcon size={20} />}
-                  </span>
-                  <span className="grid min-w-0 gap-1.5 text-left">
-                    <strong className={commandFileName}><HighlightText text={entry.name} highlight={highlight} /></strong>
-                    <span className={commandFileMeta} title={formatDisplayPath(entry.path)}>{compactPath(formatDisplayPath(entry.path), 74)}</span>
-                    <span className="flex min-w-0 flex-wrap items-center gap-1.5">
-                      <span className="text-[10px] font-medium uppercase tracking-[0.08em] text-[var(--zc-text-tertiary)]">{extension}</span>
-                      {entry.managed ? <span className="text-[10px] font-medium text-[var(--zc-primary-text)]">{t("globalSearchManaged")}</span> : null}
+                <div key={result.id} className="zc-spot-row-wrap relative flex items-center">
+                  <button
+                    id={`command-result-${index}`}
+                    role="option"
+                    aria-selected={active}
+                    data-result-kind="global"
+                    onContextMenu={(event) => { event.preventDefault(); onContextAction(index); }}
+                    onKeyDown={(event) => {
+                      if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) {
+                        event.preventDefault(); onContextAction(index);
+                      }
+                    }}
+                    className={cn(commandResultItemBase, active ? "pr-28" : "pr-3", active ? commandResultItemActive : commandResultItemInactive)}
+                    onMouseMove={() => onActivate(index)}
+                    onClick={() => onChoose(result)}
+                  >
+                    <span className={cn(commandFileIcon, "bg-[var(--zc-surface-subtle)] text-[var(--zc-primary)]")}>
+                      {entry.isDirectory ? <Folder size={20} /> : <FileIcon size={20} />}
                     </span>
-                  </span>
-                  <span className="flex items-center gap-1">
-                    <ChevronRight className={active ? "text-[var(--zc-primary)]" : "text-[var(--zc-text-tertiary)]"} size={16} />
-                  </span>
-                </button>
+                    <span className="grid min-w-0 gap-0.5 text-left">
+                      <strong className={commandFileName}><HighlightText text={entry.name} highlight={highlight} /></strong>
+                      <span className="flex min-w-0 items-center gap-1.5">
+                        <span className={commandFileMeta} title={formatDisplayPath(entry.path)}>{compactPath(formatDisplayPath(entry.path), 64)}</span>
+                        <span className="text-[10px] font-medium uppercase tracking-[0.06em] text-[var(--zc-text-tertiary)]">· {extension}</span>
+                        {entry.managed ? <span className="text-[10px] font-medium text-[var(--zc-primary-text)]">· {t("globalSearchManaged")}</span> : null}
+                      </span>
+                    </span>
+                    <span className="zc-spot-chevron flex items-center gap-1">
+                      <ChevronRight className={active ? "text-[var(--zc-primary)]" : "text-[var(--zc-text-tertiary)]"} size={15} />
+                    </span>
+                  </button>
+                  {onRevealInLibrary ? (
+                    <button
+                      ref={active ? libraryActionButtonRef : undefined}
+                      type="button"
+                      data-spot-loc="true"
+                      data-active={active ? "true" : undefined}
+                      disabled={libraryActionPending}
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        onRevealInLibrary(entry);
+                      }}
+                      className={cn("zc-spot-loc-pill", focusVisibleState)}
+                      title={t("globalSearchShowInLibrary")}
+                    >
+                      {t("globalSearchShowInLibrary")}
+                    </button>
+                  ) : null}
+                </div>
               );
             })}
           </div>
@@ -954,16 +970,33 @@ function CommandIdleGroups({
     <>
       <div className={commandIdleGroups} aria-label={t("commandIdleTitle")}>
         <IdleGroup title={t("spotlightCommonTasks")}>
-          <IdleAction icon={<Radar size={17} className="text-[var(--zc-primary)]" aria-hidden="true" />} label={t("overview")} onClick={() => onOpen("scanner")} />
-          <IdleAction icon={<LayoutGrid size={17} className="text-[var(--zc-primary)]" aria-hidden="true" />} label={t("organizeFiles")} onClick={() => onOpen("organize")} />
+          <IdleAction icon={<Folder size={15} aria-hidden="true" />} label={t("filesWorkspace")} description={t("spotlightFilesDescription")} onClick={() => onOpen("library")} />
+          <IdleAction icon={<Sparkles size={15} aria-hidden="true" />} label={t("organizeFiles")} description={t("commandOrganizeFilesDesc")} onClick={() => onOpen("organize")} />
+          <IdleAction icon={<Zap size={15} aria-hidden="true" />} label={t("automation")} description={t("automationFixedPolicy")} onClick={() => onOpen("automation")} />
+          <IdleAction icon={<Brush size={15} aria-hidden="true" />} label={t("storageCleanup")} description={t("commandCleanupDesc")} onClick={() => onOpen("cleanup")} />
+          <IdleAction icon={<Trash2 size={15} aria-hidden="true" />} label={t("safeTrashNav")} description={t("historyRestoreEligibility")} onClick={() => onOpen("safe_trash")} />
+          <IdleAction icon={<Clock3 size={15} aria-hidden="true" />} label={t("historyNav")} description={t("commandHistoryDesc")} onClick={() => onOpen("restore")} />
+          <IdleAction icon={<House size={15} aria-hidden="true" />} label={t("overview")} description={t("commandOverviewDesc")} onClick={() => onOpen("scanner")} />
+          <IdleAction icon={<Settings size={15} aria-hidden="true" />} label={t("settingsPageTitle")} description={t("commandSettingsDesc")} onClick={() => onOpen("settings")} />
         </IdleGroup>
       </div>
-      {backgroundStatus ? (
-        <div className={commandBackgroundStatus} role="status" aria-label={t("spotlightBackgroundTasks")}>
-          <Activity size={15} className={isBackgroundIndexing ? "animate-pulse text-[var(--zc-primary)]" : "text-[var(--zc-text-tertiary)]"} />
-          <span className="min-w-0 truncate">{backgroundDescription}</span>
+      <div className={commandFooter}>
+        <span className="inline-flex min-w-0 items-center gap-1.5 truncate">
+          {backgroundStatus ? (
+            <>
+              <Activity size={13} className={isBackgroundIndexing ? "animate-pulse text-[var(--zc-primary)]" : "text-[var(--zc-text-tertiary)]"} aria-hidden="true" />
+              <span className="truncate">{backgroundDescription}</span>
+            </>
+          ) : (
+            <span>{t("commandIdleTitle")}</span>
+          )}
+        </span>
+        <div className={shortcutHints}>
+          <ShortcutHint badge={<CornerDownLeft className="w-3 h-3" />} label={t("commandOpenHint")} />
+          <ShortcutHint badge="↑↓" label={t("commandNavigateHint")} />
+          <ShortcutHint badge="ESC" label={t("commandCloseHint")} />
         </div>
-      ) : null}
+      </div>
     </>
   );
 }
@@ -980,17 +1013,19 @@ function IdleGroup({ title, children }: { title: string; children: React.ReactNo
 function IdleAction({
   icon,
   label,
+  description,
   onClick
 }: {
   icon: React.ReactNode;
   label: string;
+  description: string;
   onClick: () => void;
 }) {
   return (
-    <button className={commandIdleAction} onClick={onClick}>
-      {icon}
-      <span>{label}</span>
-      <ChevronRight size={15} className="ml-auto text-[var(--zc-text-tertiary)]" />
+    <button className={commandIdleAction} data-spotlight-idle-action onClick={onClick} aria-label={label} title={description}>
+      <span className="shrink-0 text-[var(--zc-text-tertiary)]">{icon}</span>
+      <span className="shrink-0">{label}</span>
+      <small className="ml-auto min-w-0 truncate text-[11px] text-[var(--zc-text-tertiary)]" aria-hidden="true">{description}</small>
     </button>
   );
 }

@@ -1,0 +1,280 @@
+/*
+ * v4 files-ui — 把文件库的「卡片套卡片 + 描边按钮」收成原型那套：
+ * 标题 20/600，位置卡轻描边，操作按钮去边框，列表回到 34px 行高。
+ * 只调外观，不动交互与组件结构。
+ */
+
+/* ---------- 标题层级 ---------- */
+.browse-mode-title {
+  font-size: 20px;
+  font-weight: 600;
+  letter-spacing: -0.018em;
+  line-height: 1.3;
+}
+
+.browse-mode-description {
+  margin-top: 4px;
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--zc-text-secondary);
+}
+
+.browse-mode {
+  gap: 10px;
+}
+
+/* ---------- 操作按钮：默认安静，只有 hover 才出现底 ---------- */
+.browse-action,
+.browse-location-open {
+  min-height: 30px;
+  gap: 5px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  padding: 4px 8px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--zc-text-secondary);
+}
+
+.browse-action:hover:not(:disabled),
+.browse-location-open:hover:not(:disabled) {
+  border-color: transparent;
+  background: var(--zc-surface-hover);
+  color: var(--zc-text-primary);
+}
+
+/* 「选择文件夹…」这类带省略号的仍是主入口，保留一枚描边 */
+.browse-mode-actions .browse-action {
+  border-color: var(--zc-divider);
+  background: var(--zc-surface);
+  color: var(--zc-text-primary);
+}
+
+.browse-mode-actions .browse-action:hover:not(:disabled) {
+  border-color: var(--zc-control-border);
+  background: var(--zc-surface);
+}
+
+.browse-action:disabled,
+.browse-location-open:disabled {
+  opacity: 0.45;
+}
+
+/* ---------- 位置卡：轻描边、收紧留白 ---------- */
+.browse-location-card {
+  border: 1px solid var(--zc-divider);
+  border-radius: 10px;
+  padding: 12px 14px;
+  gap: 10px;
+  box-shadow: 0 1px 2px rgba(16, 32, 56, 0.03);
+}
+
+.browse-location-card:hover {
+  border-color: var(--zc-border);
+}
+
+.browse-location-card.is-unavailable {
+  background: var(--zc-surface-base);
+  border-style: dashed;
+}
+
+.browse-location-grid {
+  gap: 8px;
+}
+
+.browse-location-card-icon {
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+}
+
+.browse-location-title {
+  font-size: 13px;
+  font-weight: 560;
+}
+
+/* ---------- 工具条：不要灰底大圆角 ---------- */
+.browse-mode-toolbar {
+  border-radius: 6px;
+  background: transparent;
+  padding: 0;
+}
+
+/* ---------- 列表：从「每行一张卡」回到表格 ---------- */
+.browse-entry-list {
+  gap: 0;
+  padding: 0;
+}
+
+.browse-entry-row {
+  min-height: 34px;
+  grid-template-columns: 26px minmax(0, 1fr) minmax(120px, auto) 28px;
+  gap: 8px;
+  border: 0;
+  border-bottom: 1px solid var(--zc-divider);
+  border-radius: 0;
+  padding: 4px 8px;
+  background: transparent;
+}
+
+.browse-entry-row:hover {
+  border-color: var(--zc-divider);
+  background: var(--zc-surface-hover);
+}
+
+.browse-entry-row.is-selected,
+.browse-entry-row.is-focused {
+  border-color: var(--zc-divider);
+  background: var(--zc-primary-soft);
+  box-shadow: none;
+}
+
+.browse-entry-row:last-child {
+  border-bottom: 0;
+}
+
+.browse-entry-row .browse-entry-icon {
+  width: 26px;
+  height: 26px;
+}
+
+.browse-entry-name {
+  font-size: 12.5px;
+}
+
+.browse-entry-kind,
+.browse-entry-meta {
+  font-size: 11.5px;
+}
+
+/* 空态的说明文字不要拉满整行 */
+.browse-location-intro {
+  max-width: 64ch;
+}
+
+/* 位置卡改成横向一行：图标 + 名称 + 动作，去掉中间那片空白 */
+.browse-location-card {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 56px;
+  gap: 12px;
+}
+
+.browse-location-card-header {
+  align-items: center;
+  flex: 1 1 auto;
+}
+
+.browse-location-actions {
+  flex: 0 0 auto;
+  flex-wrap: nowrap;
+}
+
+/* 五个位置排三列会留下两个孤儿：改成单列清单，宽度收到 760，读起来更像目录 */
+.browse-location-grid {
+  grid-template-columns: minmax(0, 1fr);
+  max-width: 760px;
+}
+
+/* 设置下拉：文字必须左对齐，箭头靠右且不被挤压（清单 UI-01） */
+[data-settings-v340] .settings-v340-select {
+  display: inline-flex;
+  align-items: center;
+  width: auto;
+  min-width: 136px;
+  max-width: 236px;
+  flex-wrap: nowrap;
+  justify-content: space-between;
+  text-align: left;
+}
+
+[data-settings-v340] .settings-v340-select [data-settings-select-value] {
+  flex: 1 1 auto;
+  min-width: 0;
+  text-align: left;
+}
+
+[data-settings-v340] .settings-v340-select > svg {
+  margin-left: auto;
+  flex: 0 0 auto;
+}
+
+/* 设置：同一分组下的多个分区叠在一起，用一条细线分开（组内首项不加） */
+[data-settings-v340] .settings-v340-section[data-settings-section-current="true"]:not([data-settings-group-first="true"]) {
+  margin-top: 28px;
+  padding-top: 24px;
+  border-top: 1px solid var(--zc-divider);
+}
+
+/* 位置列表：从「每行一张独立卡」改成「一张卡 + 行分隔线」，和设置列表同一套语言 */
+.browse-location-grid {
+  gap: 0;
+  border: 1px solid var(--zc-divider);
+  border-radius: 10px;
+  overflow: hidden;
+  background: var(--zc-surface);
+  box-shadow: 0 1px 2px rgba(16, 32, 56, 0.03);
+}
+
+.browse-location-card {
+  border: 0;
+  border-bottom: 1px solid var(--zc-divider);
+  border-radius: 0;
+  box-shadow: none;
+  padding: 10px 14px;
+  min-height: 52px;
+}
+
+.browse-location-card:last-child {
+  border-bottom: 0;
+}
+
+.browse-location-card:hover {
+  background: var(--zc-surface-hover);
+}
+
+.browse-location-card.is-unavailable {
+  background: transparent;
+  border-bottom-color: var(--zc-divider);
+}
+
+/* 标签页：原型是描边胶囊，不是下划线 */
+.wb-tab {
+  border-radius: 6px;
+}
+
+.wb-tab[data-active="true"] {
+  background: var(--zc-surface);
+  box-shadow: inset 0 0 0 1px var(--zc-border), 0 1px 1px rgba(16, 32, 56, 0.04);
+}
+
+/* 两行命令栏各收 6px，和文件表的 30px 行高更协调 */
+.file-library-workspace[data-layout] {
+  --file-library-command-height: 38px;
+}
+
+/* 位置清单铺满内容宽度：760 的封顶让右侧空出一大块，读起来像没写完 */
+.browse-location-grid {
+  max-width: none;
+  width: 100%;
+}
+
+/* 分组标题：中文不需要 0.08em 的字距和全大写 */
+.browse-location-section-title {
+  font-size: 11.5px;
+  font-weight: 560;
+  letter-spacing: 0.02em;
+  text-transform: none;
+}
+
+/* 文件夹行右侧的「打开」按钮是绝对定位，原来直接压在「大小」上。
+   表头与行同时留出 34px，列宽一起收缩，数值仍然对齐。 */
+.shared-file-list-header {
+  padding-right: 34px;
+}
+
+.shared-file-list-row {
+  padding-right: 34px;
+}

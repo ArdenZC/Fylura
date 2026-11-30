@@ -29,8 +29,11 @@ vi.mock("../src/api/core", () => ({
 vi.mock("../src/contexts/AppContexts", async () => {
   const { makeTranslator } = await import("../src/i18n");
   const { useAppStore } = await import("../src/store/useAppStore");
-  return { useI18nContext: () => ({ t: makeTranslator("en") }),
-    useNavigationContext: () => ({ setView: useAppStore.getState().setView }) };
+  return {
+    useI18nContext: () => ({ t: makeTranslator("en") }),
+    useNavigationContext: () => ({ setView: useAppStore.getState().setView }),
+    useRulesContext: () => ({ rules: [] })
+  };
 });
 
 function deferred<T>() {

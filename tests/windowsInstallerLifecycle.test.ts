@@ -492,6 +492,9 @@ describe("W4-04 package NSIS lifecycle", () => {
     const packageConfig = JSON.parse(
       fs.readFileSync(path.join(repositoryRoot, "src-tauri", "tauri.windows.package.conf.json"), "utf8"),
     );
+    expect(packageConfig.bundle.externalBin).toContain("binaries/fylura-shell-menu-helper");
+    expect(fs.readFileSync(path.join(repositoryRoot, "scripts", "buildWindowsShellMenuHelper.mjs"), "utf8"))
+      .toContain("fylura-shell-menu-helper-${target}.exe");
     expect(packageConfig.bundle.windows.nsis.installerHooks).toBe(
       "windows/installer-lifecycle-wrapper.nsh",
     );

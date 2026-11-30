@@ -398,11 +398,7 @@ export function BrowseMode({ locationRow }: { locationRow?: ReactNode } = {}) {
         // An error may follow a partially completed Shell verb, so refresh
         // even though Fylura cannot report or journal that operation's result.
         shouldRefresh = true;
-        setRevealError(error instanceof Error && error.message === "shell_menu_selection_mixed_folders"
-          ? t("browseShellMenuMixedFolders")
-          : error instanceof Error && error.message === "shell_menu_already_open"
-            ? t("browseShellMenuAlreadyOpen")
-            : t("browseShellMenuUnavailable"));
+        setRevealError(t(browseShellMenuErrorKey(error)));
       })
       .finally(() => {
         window.clearTimeout(slowTimer);
@@ -765,6 +761,31 @@ export function BrowseMode({ locationRow }: { locationRow?: ReactNode } = {}) {
       />
     </div>
   );
+}
+
+function browseShellMenuErrorKey(error: unknown) {
+  const code = error instanceof Error ? error.message : "";
+  switch (code) {
+    case "shell_menu_selection_mixed_folders": return "browseShellMenuMixedFolders";
+    case "shell_menu_selection_limit": return "browseShellMenuSelectionLimit";
+    case "shell_menu_already_open": return "browseShellMenuAlreadyOpen";
+    case "shell_menu_not_packaged":
+    case "shell_menu_helper_not_packaged":
+    case "shell_menu_helper_unavailable": return "browseShellMenuHelperNotPackaged";
+    case "shell_menu_helper_path_invalid": return "browseShellMenuHelperPathInvalid";
+    case "shell_menu_helper_start_failed": return "browseShellMenuHelperStartFailed";
+    case "shell_menu_helper_write_failed": return "browseShellMenuHelperWriteFailed";
+    case "shell_menu_helper_wait_failed": return "browseShellMenuHelperWaitFailed";
+    case "shell_menu_helper_response_invalid": return "browseShellMenuHelperResponseInvalid";
+    case "shell_menu_helper_abnormal_exit": return "browseShellMenuHelperAbnormalExit";
+    case "shell_menu_com_initialization_failed": return "browseShellMenuComFailed";
+    case "shell_menu_create_failed": return "browseShellMenuCreateFailed";
+    case "shell_menu_selection_invalid":
+    case "shell_menu_entry_changed_or_unavailable":
+    case "shell_menu_identity_unavailable": return "browseShellMenuSelectionChanged";
+    case "shell_menu_entry_unavailable": return "browseShellMenuSelectionChanged";
+    default: return "browseShellMenuUnavailable";
+  }
 }
 
 export function BrowseLocationPicker({

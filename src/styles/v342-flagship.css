@@ -243,6 +243,10 @@
   padding-block: 4px;
 }
 
+.wb-workbench:has(.wb-tab-panel:not([hidden]) [data-browse-location-row="inline"]) > .wb-tabs-row > .wb-tabs {
+  flex: 0 1 auto;
+}
+
 .wb-pane:has(> [data-browse-location-row="inline"]) {
   padding-top: 0;
 }

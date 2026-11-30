@@ -26,8 +26,14 @@ export interface GlobalIndexSettingsSectionProps {
 function statusNeedsAttention(status: GlobalIndexStatus | null) {
   return Boolean(
     status?.status === "error"
+      || status?.status === "offline"
+      || status?.status === "unavailable"
+      || status?.status === "busy"
       || status?.status === "database_busy"
       || status?.status === "service_busy"
+      || status?.status === "rebuild_required"
+      || status?.status === "recovery_required"
+      || status?.status === "watcher_unavailable"
       || status?.status === "permission_required"
       || status?.status === "authorization_required"
       || status?.status === "spotlight_not_indexed"
@@ -86,6 +92,7 @@ export function GlobalIndexSettingsSection({
   const attention = !hasEnabledSource || !status || statusNeedsAttention(status);
   const partial = Boolean(
     status?.status === "partial"
+      || status?.status === "partially_searchable"
       || (status && !status.collectionComplete && status.status !== "indexing" && status.status !== "syncing")
       || (status && status.pendingVolumes > 0)
   );
@@ -195,7 +202,7 @@ export function GlobalIndexSettingsSection({
           ) : null}
           {hasSources && hasEnabledSource ? (
             <div className="flex flex-wrap gap-2">
-              {status?.status === "indexing" || status?.status === "syncing" ? (
+              {status?.status === "indexing" || status?.status === "partially_searchable" || status?.status === "syncing" ? (
                 <button className={buttonSecondary} onClick={() => onAction(() => import("../../../api/tauriApi").then(({ tauriApi }) => tauriApi.pauseGlobalIndex()), t("globalIndexPause"))} disabled={isUpdating}>
                   {t("globalIndexPause")}
                 </button>

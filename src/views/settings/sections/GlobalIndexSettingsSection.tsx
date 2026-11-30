@@ -26,8 +26,14 @@ export interface GlobalIndexSettingsSectionProps {
 function statusNeedsAttention(status: GlobalIndexStatus | null) {
   return Boolean(
     status?.status === "error"
+      || status?.status === "offline"
+      || status?.status === "unavailable"
+      || status?.status === "busy"
       || status?.status === "database_busy"
       || status?.status === "service_busy"
+      || status?.status === "rebuild_required"
+      || status?.status === "recovery_required"
+      || status?.status === "watcher_unavailable"
       || status?.status === "permission_required"
       || status?.status === "authorization_required"
       || status?.status === "spotlight_not_indexed"

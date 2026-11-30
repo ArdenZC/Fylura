@@ -49,6 +49,7 @@ import {
 } from "./aiSettingsModel";
 import { acceleratorFromKeyboardEvent, formatHotkeyLabel, isValidSearchHotkey } from "../../utils/hotkeys";
 import { compactPath, localizedStableError, normalizePathLike, readableError } from "../../utils/viewHelpers";
+import { globalIndexStatusText as translateGlobalIndexStatus } from "../../utils/globalIndexStatus";
 import { buttonSecondary, cn } from "../../utils/tw";
 import {
   ConfirmDialog,
@@ -132,29 +133,7 @@ function readDeveloperMode() {
 }
 
 function globalIndexStatusText(status: string, t: Translator) {
-  const statusKeys: Record<string, Parameters<Translator>[0]> = {
-    discovered: "globalIndexStatusDiscovered",
-    authorization_required: "globalIndexStatusAuthorizationRequired",
-    indexing: "globalIndexStatusIndexing",
-    partially_searchable: "globalIndexStatusPartiallySearchable",
-    syncing: "globalIndexStatusSyncing",
-    ready: "globalIndexStatusReady",
-    partial: "globalIndexStatusPartial",
-    paused: "globalIndexStatusPaused",
-    rebuild_required: "globalIndexStatusRebuildRequired",
-    permission_required: "globalIndexStatusPermissionRequired",
-    watcher_unavailable: "globalIndexStatusWatcherUnavailable",
-    database_busy: "globalIndexStatusDatabaseBusy",
-    service_busy: "globalIndexStatusServiceBusy",
-    spotlight_unavailable: "globalIndexStatusSpotlightUnavailable",
-    spotlight_not_indexed: "globalIndexStatusSpotlightNotIndexed",
-    spotlight_external_not_indexed: "globalIndexStatusSpotlightExternalNotIndexed",
-    fsevents_unavailable: "globalIndexStatusFseventsUnavailable",
-    unavailable: "globalIndexStatusUnavailable",
-    error: "globalIndexStatusError"
-  };
-  const key = statusKeys[status] ?? "globalIndexStatusUnknown";
-  return t(key);
+  return translateGlobalIndexStatus(status, t);
 }
 
 export function globalIndexProviderStatusText(status: string | null | undefined, t: Translator) {

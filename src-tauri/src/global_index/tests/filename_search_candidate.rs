@@ -747,6 +747,147 @@ fn transient_and_durable_progress_are_counted_once_between_write_batches() {
 }
 
 #[test]
+fn partially_searchable_requires_a_currently_searchable_persisted_entry() {
+    let (db, _path) = open_candidate_database();
+    db.update_global_volume_state(
+        "gv_test",
+        INDEX_STATUS_INDEXING,
+        None,
+        None,
+        None,
+        None,
+        None,
+    )
+    .expect("mark source collection incomplete");
+    db.upsert_global_entries_batch(&[fixture_entry(
+        "gv_test",
+        r"C:\Global\status-projection-fixture.txt",
+        "status-projection-fixture.txt",
+        "txt",
+        Some(10),
+        false,
+    )])
+    .expect("publish a previously searchable row");
+
+    let searchable = db.global_index_status().expect("read searchable status");
+    assert_eq!(searchable.processed_entries, 1);
+    assert_eq!(searchable.status, "partially_searchable");
+
+    db.conn()
+        .expect("open status fixture database")
+        .execute(
+            "UPDATE global_volumes SET coverage_pending=1 WHERE id='gv_test'",
+            [],
+        )
+        .expect("mark the source coverage policy pending");
+    let coverage_pending = db
+        .global_index_status()
+        .expect("read status while coverage is pending");
+    assert_eq!(coverage_pending.processed_entries, 1);
+    assert_eq!(coverage_pending.status, INDEX_STATUS_INDEXING);
+    assert!(!coverage_pending.collection_complete);
+    assert!(db
+        .search_global_entries("status-projection-fixture", 10, 0)
+        .expect("search while source coverage is pending")
+        .is_empty());
+
+    db.conn()
+        .expect("open status fixture database")
+        .execute(
+            "UPDATE global_volumes SET coverage_pending=0, fts_bulk_build=1 WHERE id='gv_test'",
+            [],
+        )
+        .expect("mark FTS publication in progress");
+    let fts_pending = db
+        .global_index_status()
+        .expect("read status while FTS is being published");
+    assert_eq!(fts_pending.processed_entries, 1);
+    assert_eq!(fts_pending.status, INDEX_STATUS_INDEXING);
+    assert!(db
+        .search_global_entries("status-projection-fixture", 10, 0)
+        .expect("search while FTS is being published")
+        .is_empty());
+
+    db.conn()
+        .expect("open status fixture database")
+        .execute(
+            "UPDATE global_volumes SET fts_bulk_build=0, scope_authorization_state='not_authorized' WHERE id='gv_test'",
+            [],
+        )
+        .expect("revoke source authorization");
+    let revoked = db
+        .global_index_status()
+        .expect("read status after authorization is revoked");
+    assert_eq!(revoked.processed_entries, 1);
+    assert_eq!(revoked.status, "authorization_required");
+    assert!(db
+        .search_global_entries("status-projection-fixture", 10, 0)
+        .expect("search after authorization is revoked")
+        .is_empty());
+}
+
+#[test]
+fn invalidated_transient_catalog_does_not_keep_partially_searchable_status() {
+    let (db, _path) = open_candidate_database();
+    db.update_global_volume_state(
+        "gv_test",
+        INDEX_STATUS_INDEXING,
+        None,
+        None,
+        None,
+        None,
+        None,
+    )
+    .expect("mark source collection incomplete");
+    let owner = claim_transient_test_operation(&db, "invalidated-catalog-operation");
+    let input = fixture_entry(
+        "gv_test",
+        r"C:\Global\transient-status-fixture.txt",
+        "transient-status-fixture.txt",
+        "txt",
+        Some(10),
+        false,
+    );
+    let policy_revision = crate::global_index::coverage::load_policy(&db.conn().unwrap())
+        .expect("read current coverage policy")
+        .revision;
+    db.filename_search
+        .begin_transient_catalog("gv_test", &owner.operation_id);
+    db.filename_search
+        .append_transient_catalog(
+            "gv_test",
+            &owner.operation_id,
+            policy_revision,
+            std::slice::from_ref(&input),
+            &[Decision::Include],
+        )
+        .expect("stage one searchable transient entry");
+
+    let active = db
+        .global_index_status()
+        .expect("read status while the transient catalog is current");
+    assert_eq!(active.status, "partially_searchable");
+    assert_eq!(active.processed_entries, 1);
+
+    db.conn()
+        .expect("open transient status fixture database")
+        .execute(
+            "UPDATE global_volumes SET operation_owner_id='replacement-operation' WHERE id='gv_test'",
+            [],
+        )
+        .expect("invalidate the transient catalog owner");
+    let invalidated = db
+        .global_index_status()
+        .expect("read status after the catalog owner changes");
+    assert_eq!(invalidated.status, INDEX_STATUS_INDEXING);
+    assert_eq!(invalidated.processed_entries, 0);
+    assert!(db
+        .search_global_entries("transient-status-fixture", 10, 0)
+        .expect("search after transient catalog invalidation")
+        .is_empty());
+}
+
+#[test]
 fn transient_persistence_sqlite_full_restores_connection_and_recovers_on_reopen() {
     const ENTRY_COUNT: usize = 16_384;
     let (db, path) = open_candidate_database();

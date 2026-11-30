@@ -221,9 +221,20 @@ pub fn save_ai_settings_with_store(
     let _transaction_guard = AI_SETTINGS_SAVE_LOCK
         .lock()
         .map_err(|_| DbError::Validation("credential_transaction_lock_poisoned".to_string()))?;
-    let previous_profile_ids = stored_custom_profile_ids(db)?;
+    let previous_settings = stored_ai_settings(db)?;
+    let previous_profile_ids = previous_settings
+        .as_ref()
+        .map(|settings| {
+            settings
+                .custom_profiles
+                .iter()
+                .map(|profile| profile.id.clone())
+                .collect::<std::collections::HashSet<_>>()
+        })
+        .unwrap_or_default();
     let mut normalized = normalize_ai_settings(settings.clone());
     validate_ai_settings(&normalized, !cfg!(debug_assertions)).map_err(DbError::Validation)?;
+    validate_preserved_credential_sources(previous_settings.as_ref(), &normalized, credentials)?;
     let next_profile_ids = normalized
         .custom_profiles
         .iter()
@@ -683,7 +694,20 @@ fn persist_ai_settings_in_transaction(
     Ok(())
 }
 
+#[cfg(test)]
 fn stored_custom_profile_ids(db: &Database) -> Result<std::collections::HashSet<String>, DbError> {
+    Ok(stored_ai_settings(db)?
+        .map(|settings| {
+            settings
+                .custom_profiles
+                .into_iter()
+                .map(|profile| profile.id)
+                .collect()
+        })
+        .unwrap_or_default())
+}
+
+fn stored_ai_settings(db: &Database) -> Result<Option<AISettings>, DbError> {
     let conn = db.conn()?;
     let value = conn
         .query_row(
@@ -692,15 +716,79 @@ fn stored_custom_profile_ids(db: &Database) -> Result<std::collections::HashSet<
             |row| row.get::<_, String>(0),
         )
         .optional()?;
-    let Some(value) = value else {
-        return Ok(std::collections::HashSet::new());
-    };
-    let settings = serde_json::from_str::<AISettings>(&value)?;
-    Ok(settings
+    value
+        .map(|value| serde_json::from_str::<AISettings>(&value).map_err(DbError::from))
+        .transpose()
+}
+
+fn validate_preserved_credential_sources(
+    previous: Option<&AISettings>,
+    requested: &AISettings,
+    credentials: &impl CredentialStore,
+) -> Result<(), DbError> {
+    let active_profile = active_profile_id(requested);
+
+    if requested.api_key_action == ApiKeyAction::Preserve {
+        if let Some(profile_id) = active_profile {
+            if credential_get(credentials, Some(profile_id))?.is_some()
+                && !previous
+                    .and_then(|settings| saved_profile(settings, profile_id))
+                    .is_some_and(|profile| {
+                        same_provider_origin(&profile.base_url, &requested.base_url)
+                    })
+            {
+                return Err(DbError::Validation(
+                    "ai_profile_api_key_source_changed_select_profile".to_string(),
+                ));
+            }
+        } else if credential_get(credentials, None)?.is_some()
+            && !previous.is_some_and(|saved| ai_key_source_matches(saved, requested))
+        {
+            return Err(DbError::Validation(
+                "ai_api_key_source_changed_replace_or_clear".to_string(),
+            ));
+        }
+    }
+
+    // Check saved credentials for every configured profile, including profiles
+    // that are not active in this save. A key can only remain attached to the
+    // same profile identity and normalized HTTP(S) origin.
+    for profile in &requested.custom_profiles {
+        if Some(profile.id.as_str()) == active_profile
+            && requested.api_key_action != ApiKeyAction::Preserve
+        {
+            continue;
+        }
+        if credential_get(credentials, Some(&profile.id))?.is_none() {
+            continue;
+        }
+        let unchanged_source = previous
+            .and_then(|settings| saved_profile(settings, &profile.id))
+            .is_some_and(|saved| same_provider_origin(&saved.base_url, &profile.base_url));
+        if !unchanged_source {
+            return Err(DbError::Validation(
+                "ai_profile_api_key_source_changed_select_profile".to_string(),
+            ));
+        }
+    }
+
+    Ok(())
+}
+
+fn saved_profile<'a>(
+    settings: &'a AISettings,
+    profile_id: &str,
+) -> Option<&'a AICustomProviderProfile> {
+    settings
         .custom_profiles
-        .into_iter()
-        .map(|profile| profile.id)
-        .collect())
+        .iter()
+        .find(|profile| profile.id == profile_id)
+}
+
+fn same_provider_origin(left: &str, right: &str) -> bool {
+    normalized_provider_origin(left)
+        .zip(normalized_provider_origin(right))
+        .is_some_and(|(left, right)| left == right)
 }
 
 pub trait CredentialStore {
@@ -1752,18 +1840,73 @@ fn get_ai_settings_for_request(
     db: &Database,
     request_settings: Option<AISettings>,
 ) -> Result<AISettings, String> {
-    if let Some(settings) = request_settings.as_ref() {
-        if !settings.api_key.trim().is_empty() {
-            return Ok(normalize_ai_settings(settings.clone()));
-        }
-    }
-    let saved_settings = get_ai_settings_for_db(db).map_err(|error| error.to_string())?;
-    Ok(resolve_ai_settings_for_request(
-        saved_settings,
-        request_settings,
-    ))
+    get_ai_settings_for_request_with_store(db, request_settings, &SystemCredentialStore)
 }
 
+fn get_ai_settings_for_request_with_store(
+    db: &Database,
+    request_settings: Option<AISettings>,
+    credentials: &impl CredentialStore,
+) -> Result<AISettings, String> {
+    if let Some(settings) = request_settings.as_ref() {
+        let settings = normalize_ai_settings(settings.clone());
+        match settings.api_key_action {
+            ApiKeyAction::Clear => {
+                let mut settings = settings;
+                settings.api_key.clear();
+                settings.api_key_configured = false;
+                return Ok(settings);
+            }
+            ApiKeyAction::Replace => return Ok(settings),
+            ApiKeyAction::Preserve if !settings.api_key.trim().is_empty() => return Ok(settings),
+            ApiKeyAction::Preserve => {}
+        }
+    }
+    let saved_settings =
+        get_ai_settings_with_store(db, credentials).map_err(|error| error.to_string())?;
+    resolve_ai_settings_for_request_with_store(saved_settings, request_settings, credentials)
+}
+
+fn resolve_ai_settings_for_request_with_store(
+    saved_settings: AISettings,
+    request_settings: Option<AISettings>,
+    credentials: &impl CredentialStore,
+) -> Result<AISettings, String> {
+    let Some(request_settings) = request_settings else {
+        return Ok(normalize_ai_settings(saved_settings));
+    };
+    let mut requested = normalize_ai_settings(request_settings);
+    if requested.api_key_action != ApiKeyAction::Preserve || !requested.api_key.is_empty() {
+        return Ok(requested);
+    }
+
+    if let Some(profile_id) = active_profile_id(&requested) {
+        let source_matches = saved_profile(&saved_settings, profile_id)
+            .zip(saved_profile(&requested, profile_id))
+            .is_some_and(|(saved, requested)| {
+                same_provider_origin(&saved.base_url, &requested.base_url)
+            });
+        if source_matches {
+            if let Some(api_key) = credentials
+                .get_profile(profile_id)
+                .map_err(|error| error.to_string())?
+            {
+                requested.api_key = api_key;
+                requested.api_key_configured = true;
+                return Ok(requested);
+            }
+        }
+        return Ok(requested);
+    }
+
+    if ai_key_source_matches(&saved_settings, &requested) {
+        requested.api_key = saved_settings.api_key;
+        requested.api_key_configured = !requested.api_key.is_empty();
+    }
+    Ok(requested)
+}
+
+#[cfg(test)]
 fn resolve_ai_settings_for_request(
     saved_settings: AISettings,
     request_settings: Option<AISettings>,
@@ -1775,7 +1918,13 @@ fn resolve_ai_settings_for_request(
 
     let has_explicit_key = !request_settings.api_key.trim().is_empty();
     let mut request_settings = normalize_ai_settings(request_settings);
-    if !has_explicit_key && ai_key_source_matches(&saved_settings, &request_settings) {
+    if request_settings.api_key_action == ApiKeyAction::Clear {
+        request_settings.api_key.clear();
+        request_settings.api_key_configured = false;
+    } else if request_settings.api_key_action == ApiKeyAction::Preserve
+        && !has_explicit_key
+        && ai_key_source_matches(&saved_settings, &request_settings)
+    {
         request_settings.api_key = saved_settings.api_key;
     }
     request_settings
@@ -1985,6 +2134,188 @@ mod validation_tests {
             }),
         );
         assert_eq!(explicit_key.api_key, "user-entered-key");
+
+        let cleared = resolve_ai_settings_for_request(
+            AISettings {
+                api_key: "saved-key".to_string(),
+                ..AISettings::default()
+            },
+            Some(AISettings {
+                api_key_action: ApiKeyAction::Clear,
+                ..AISettings::default()
+            }),
+        );
+        assert!(cleared.api_key.is_empty());
+    }
+
+    #[test]
+    fn saving_settings_cannot_rebind_a_preserved_global_key_to_a_new_origin() {
+        let database_path = concurrency_test_db_path("preserved-global-source");
+        let db = Database::open(&database_path).expect("credential source database");
+        let credentials = InMemoryCredentialStore::default();
+        let initial = AISettings {
+            preset: AIProviderPresetId::CustomOpenAICompatible,
+            base_url: "http://127.0.0.1:41001/v1".to_string(),
+            api_key: "old-virtual-key".to_string(),
+            api_key_action: ApiKeyAction::Replace,
+            ..AISettings::default()
+        };
+        save_ai_settings_with_store(&db, &initial, &credentials).expect("save initial source");
+
+        let modified = AISettings {
+            base_url: "http://127.0.0.1:41002/v1".to_string(),
+            api_key_action: ApiKeyAction::Preserve,
+            api_key: String::new(),
+            ..initial.clone()
+        };
+        let error = save_ai_settings_with_store(&db, &modified, &credentials)
+            .expect_err("preserved key must stay bound to its prior origin");
+        assert!(error
+            .to_string()
+            .contains("ai_api_key_source_changed_replace_or_clear"));
+        let unchanged = get_ai_settings_with_store(&db, &credentials).expect("read saved source");
+        assert_eq!(unchanged.base_url, initial.base_url);
+        assert_eq!(unchanged.api_key, "old-virtual-key");
+
+        let replacement = AISettings {
+            api_key: "new-virtual-key".to_string(),
+            api_key_action: ApiKeyAction::Replace,
+            ..modified
+        };
+        save_ai_settings_with_store(&db, &replacement, &credentials)
+            .expect("explicit replacement may change origin");
+        let replaced = get_ai_settings_with_store(&db, &credentials).expect("read replacement");
+        assert_eq!(replaced.base_url, "http://127.0.0.1:41002/v1");
+        assert_eq!(replaced.api_key, "new-virtual-key");
+
+        drop(db);
+        let _ = std::fs::remove_file(database_path);
+    }
+
+    #[test]
+    fn saved_custom_profile_keys_remain_bound_for_active_and_inactive_profiles() {
+        let database_path = concurrency_test_db_path("preserved-profile-source");
+        let db = Database::open(&database_path).expect("profile source database");
+        let credentials = InMemoryCredentialStore::default();
+        let mut alpha = custom_profile("alpha");
+        alpha.base_url = "http://127.0.0.1:42001/v1".to_string();
+        let mut beta = custom_profile("beta");
+        beta.base_url = "http://127.0.0.1:42002/v1".to_string();
+        let initial = AISettings {
+            preset: AIProviderPresetId::CustomOpenAICompatible,
+            provider: AIProviderKind::OpenAICompatible,
+            custom_profiles: vec![alpha, beta],
+            active_custom_profile_id: Some("alpha".to_string()),
+            api_key: "alpha-virtual-key".to_string(),
+            api_key_action: ApiKeyAction::Replace,
+            ..AISettings::default()
+        };
+        save_ai_settings_with_store(&db, &initial, &credentials).expect("save alpha source");
+        credentials
+            .set_profile("beta", "beta-virtual-key")
+            .expect("seed inactive profile key");
+
+        let mut changed_inactive = initial.clone();
+        changed_inactive.api_key.clear();
+        changed_inactive.api_key_action = ApiKeyAction::Preserve;
+        changed_inactive.custom_profiles[1].base_url = "http://127.0.0.1:42003/v1".to_string();
+        let error = save_ai_settings_with_store(&db, &changed_inactive, &credentials)
+            .expect_err("changing an inactive profile with a saved key must be explicit");
+        assert!(error
+            .to_string()
+            .contains("ai_profile_api_key_source_changed_select_profile"));
+
+        let mut changed_active = initial.clone();
+        changed_active.api_key.clear();
+        changed_active.api_key_action = ApiKeyAction::Preserve;
+        changed_active.custom_profiles[0].base_url = "http://127.0.0.1:42004/v1".to_string();
+        let error = save_ai_settings_with_store(&db, &changed_active, &credentials)
+            .expect_err("changing the active profile with a saved key must be explicit");
+        assert!(error
+            .to_string()
+            .contains("ai_profile_api_key_source_changed_select_profile"));
+
+        drop(db);
+        let _ = std::fs::remove_file(database_path);
+    }
+
+    #[test]
+    fn saved_and_request_credentials_are_sent_only_to_the_matching_local_origin() {
+        const OLD_KEY: &str = "old-virtual-origin-key";
+        let (origin_a, request_a, server_a) =
+            provider_http_fixture(r#"{"choices":[{"message":{"content":"{\"ok\":true}"}}]}"#);
+        let (origin_b, request_b, server_b) =
+            provider_http_fixture(r#"{"data":[{"id":"fixture-model"}]}"#);
+        let database_path = concurrency_test_db_path("local-origin-headers");
+        let db = Database::open(&database_path).expect("header fixture database");
+        let credentials = InMemoryCredentialStore::default();
+        let saved = AISettings {
+            preset: AIProviderPresetId::CustomOpenAICompatible,
+            base_url: origin_a.clone(),
+            api_key: OLD_KEY.to_string(),
+            api_key_action: ApiKeyAction::Replace,
+            timeout_seconds: 2,
+            ..AISettings::default()
+        };
+        save_ai_settings_with_store(&db, &saved, &credentials).expect("save fixture credential");
+
+        let same_origin = get_ai_settings_for_request_with_store(
+            &db,
+            Some(AISettings {
+                preset: AIProviderPresetId::CustomOpenAICompatible,
+                base_url: format!("{origin_a}/a-different-path"),
+                ..AISettings::default()
+            }),
+            &credentials,
+        )
+        .expect("inherit same-origin key");
+        test_ai_provider_connection_for_settings(same_origin).expect("same-origin probe");
+        let request = request_a
+            .recv_timeout(Duration::from_secs(5))
+            .expect("same-origin request");
+        server_a.join().expect("same-origin fixture");
+        assert!(request
+            .lines()
+            .any(|line| line.eq_ignore_ascii_case(&format!("authorization: Bearer {OLD_KEY}"))));
+
+        let changed_origin = get_ai_settings_for_request_with_store(
+            &db,
+            Some(AISettings {
+                preset: AIProviderPresetId::CustomOpenAICompatible,
+                base_url: origin_b,
+                timeout_seconds: 2,
+                ..AISettings::default()
+            }),
+            &credentials,
+        )
+        .expect("resolve changed origin without inheriting credential");
+        assert!(changed_origin.api_key.is_empty());
+        list_ai_models_for_settings(changed_origin).expect("changed-origin model discovery");
+        let request = request_b
+            .recv_timeout(Duration::from_secs(5))
+            .expect("changed-origin request");
+        server_b.join().expect("changed-origin fixture");
+        assert!(!request
+            .lines()
+            .any(|line| line.to_ascii_lowercase().starts_with("authorization:")));
+        assert!(!request.contains(OLD_KEY));
+
+        let cleared_request = get_ai_settings_for_request_with_store(
+            &db,
+            Some(AISettings {
+                preset: AIProviderPresetId::CustomOpenAICompatible,
+                base_url: origin_a.clone(),
+                api_key_action: ApiKeyAction::Clear,
+                ..AISettings::default()
+            }),
+            &credentials,
+        )
+        .expect("unsaved Clear only applies to this request");
+        assert!(cleared_request.api_key.is_empty());
+        assert_eq!(credentials.get().unwrap().as_deref(), Some(OLD_KEY));
+
+        drop(db);
+        let _ = std::fs::remove_file(database_path);
     }
 
     #[test]

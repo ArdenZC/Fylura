@@ -106,7 +106,7 @@ it("offers manual rename independently of suggestions and hands an unchanged bac
         onClearSelection={vi.fn()} onRename={() => setRename(true)} />;
   }
   await act(async () => root.render(<Harness />));
-  const rename = [...container.querySelectorAll("button")].find((button) => button.textContent === t("libraryManualRename"))!;
+  const rename = [...document.body.querySelectorAll("button")].find((button) => button.textContent === t("libraryManualRename"))!;
   await act(async () => rename.click());
   expect(document.querySelector('[role="dialog"]')).toBeTruthy();
   expect(document.activeElement?.tagName).toBe("INPUT");

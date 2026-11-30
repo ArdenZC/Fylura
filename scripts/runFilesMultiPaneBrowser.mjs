@@ -34,6 +34,51 @@ async function setDestinationPane(page, paneId) {
   // same menu applies to it; choosing that action dismisses the menu.
   await menu.getByRole('combobox', { name: 'Transfer destination pane', exact: true }).selectOption(paneId);
 }
+async function navigatePane(page, pane, path) {
+  if (await pane.locator(".wb-subpane-head").count()) await pane.locator(".wb-subpane-head").click();
+  await page.getByRole('button', { name: 'Edit path (Ctrl/Cmd+L)', exact: true }).click();
+  const input = page.getByRole('textbox', { name: 'Folder path', exact: true });
+  await input.fill(path);
+  await input.press('Enter');
+  await pane.locator('[data-file-entry-name]').first().waitFor();
+}
+async function openContextMenuForPane(page, pane, fileName) {
+  const row = pane.locator(`[data-file-entry-name="${fileName}"]`).first();
+  await row.waitFor();
+  await row.click({ button: 'right' });
+  const menu = page.getByRole('menu');
+  await menu.waitFor();
+  await page.waitForFunction(() => {
+    const element = document.querySelector('[data-context-menu]');
+    if (!element) return false;
+    const rect = element.getBoundingClientRect();
+    return rect.left >= 0 && rect.top >= 0
+      && rect.right <= window.innerWidth + 1
+      && rect.bottom <= window.innerHeight + 1;
+  });
+  assert.equal(await menu.locator('p').first().innerText(), fileName);
+  const bounds = await menu.boundingBox();
+  assert.ok(bounds.x >= 0 && bounds.y >= 0
+    && bounds.x + bounds.width <= 1801
+    && bounds.y + bounds.height <= 1101, 'pane context menu must remain inside the viewport');
+  return menu;
+}
+async function readClipboard(page) {
+  return page.evaluate(async () => {
+    const { useFileManagementStore } = await import('/src/views/fileLibrary/management/fileManagementStore.ts');
+    const clipboard = useFileManagementStore.getState().clipboard;
+    return clipboard ? {
+      action: clipboard.action,
+      paths: clipboard.tickets.map((ticket) => ticket.path)
+    } : null;
+  });
+}
+async function readMockFolder(page, directory) {
+  return page.evaluate(async (path) => {
+    const { managementFixturePage } = await import('/src/api/fileManagementMock.ts');
+    return managementFixturePage('context-menu-test', path, 'context-menu-test')?.map((entry) => entry.name) ?? [];
+  }, directory);
+}
 
 const output = process.env.FILES_MULTIPANE_OUTPUT_DIR ?? path.join(tmpdir(), 'fylura-multipane');
 await mkdir(output, { recursive: true });
@@ -51,8 +96,61 @@ try {
     await page.getByRole('button', { name: 'Files', exact: true }).click();
     await page.locator('[data-workbench-ready="true"]').waitFor();
     assert.equal(await page.title(), 'Fylura');
-    await setPaneCount(page, 4);
     const panes = page.locator('[role="tabpanel"]:not([hidden]) [data-pane-id]');
+    await navigatePane(page, panes.nth(0), 'C:/U3/Left');
+    assert.equal(await readPaneCount(page), '1');
+    let contextMenu = await openContextMenuForPane(page, panes.nth(0), 'Document-000.md');
+    await contextMenu.press('Escape');
+    await contextMenu.waitFor({ state: 'detached' });
+    for (const count of [2, 3, 4]) {
+        await setPaneCount(page, count);
+        assert.equal(await readPaneCount(page), String(count));
+        const index = count - 1;
+        await navigatePane(page, panes.nth(index), count === 2 || count === 4 ? 'C:/U3/Right' : 'C:/U3/Left');
+        contextMenu = await openContextMenuForPane(page, panes.nth(index), 'Document-000.md');
+        await contextMenu.press('Escape');
+        await contextMenu.waitFor({ state: 'detached' });
+    }
+    // Context actions must follow the pane that opened the menu, even when a
+    // different pane held focus immediately before the right-click.
+    const leftPane = panes.nth(0);
+    const rightPane = panes.nth(3);
+    await leftPane.locator('[data-file-entry-name="Document-003.txt"]').click();
+    assert.equal(await leftPane.getAttribute('data-focused'), 'true');
+    contextMenu = await openContextMenuForPane(page, rightPane, 'Document-000.md');
+    assert.equal(await rightPane.getAttribute('data-focused'), 'true');
+    await contextMenu.getByRole('menuitem', { name: 'Rename', exact: true }).click();
+    const renameDialog = page.locator('[data-fm-dialog="name"]');
+    await renameDialog.waitFor();
+    assert.equal(await renameDialog.locator('input').inputValue(), 'Document-000.md');
+    assert.equal(await page.getByRole('menu').count(), 0);
+    await renameDialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await renameDialog.waitFor({ state: 'detached' });
+
+    contextMenu = await openContextMenuForPane(page, rightPane, 'Document-002.md');
+    await contextMenu.getByRole('menuitem', { name: 'Copy', exact: true }).click();
+    await page.waitForFunction(async () => {
+        const { useFileManagementStore } = await import('/src/views/fileLibrary/management/fileManagementStore.ts');
+        return useFileManagementStore.getState().clipboard?.tickets.length === 1;
+    });
+    assert.deepEqual(await readClipboard(page), { action: 'copy', paths: ['C:/U3/Right/Document-002.md'] });
+    contextMenu = await openContextMenuForPane(page, rightPane, 'Document-002.md');
+    await contextMenu.getByRole('menuitem', { name: 'Cut', exact: true }).click();
+    await page.waitForFunction(async () => {
+        const { useFileManagementStore } = await import('/src/views/fileLibrary/management/fileManagementStore.ts');
+        return useFileManagementStore.getState().clipboard?.action === 'move';
+    });
+    assert.deepEqual(await readClipboard(page), { action: 'move', paths: ['C:/U3/Right/Document-002.md'] });
+    contextMenu = await openContextMenuForPane(page, leftPane, 'Document-003.txt');
+    assert.equal(await leftPane.getAttribute('data-focused'), 'true');
+    await contextMenu.getByRole('menuitem', { name: 'Paste', exact: true }).click();
+    await page.getByText('Operation results · 1/1', { exact: true }).first().waitFor();
+    const leftNames = await readMockFolder(page, 'C:/U3/Left');
+    const rightNames = await readMockFolder(page, 'C:/U3/Right');
+    assert.ok(leftNames.includes('Document-002.md'), `context Paste must target C:/U3/Left; found ${leftNames.slice(0, 8).join(', ')}`);
+    assert.ok(!rightNames.includes('Document-002.md'), 'context Cut must remove the source from C:/U3/Right');
+
+    await setPaneCount(page, 4);
     for (let i = 0; i < 4; i++) {
         const pane = panes.nth(i);
         await pane.locator(".wb-subpane-head").click();
@@ -77,7 +175,12 @@ try {
     assert.equal(await page.locator('.wb-layout[data-rows="2"]').count(), 1);
     await page.getByRole('separator', { name: 'Resize panes 1', exact: true }).first().focus();
     await page.keyboard.press('ArrowRight');
+    contextMenu = await openContextMenuForPane(page, panes.nth(0), 'Document-000.md');
+    await focusPane(page, 3);
+    await page.waitForFunction(() => !document.querySelector('[data-context-menu]'));
+    contextMenu = await openContextMenuForPane(page, panes.nth(0), 'Document-000.md');
     await page.getByRole('button', { name: 'New tab', exact: true }).click();
+    await page.waitForFunction(() => !document.querySelector('[data-context-menu]'));
     await setPaneCount(page, 3);
     await page.locator('.wb-tabs').getByRole('tab').first().click();
     assert.equal(await readPaneCount(page), '4');
@@ -117,7 +220,7 @@ try {
     assert.equal(await readPaneCount(page), '1');
     await setPaneCount(page, 2);
     await panes.nth(1).locator('[title="C:/U3/Right"]').first().waitFor();
-    console.log(JSON.stringify({ ok: true, output, checks: ['four independent navigation paths', 'pane-local sorting', 'explicit pane 3→4 copy', 'separator keyboard resize', 'per-tab count', 'compact selection retention', 'restart paths/sort/splits', 'legacy single with hidden second pane'], errors }));
+    console.log(JSON.stringify({ ok: true, output, checks: ['context menus in one/two/three/four panes', 'right-click pane activation', 'rename/copy/cut/paste target ownership', 'pane/tab switch dismissal', 'four independent navigation paths', 'pane-local sorting', 'explicit pane 3→4 copy', 'separator keyboard resize', 'per-tab count', 'compact selection retention', 'restart paths/sort/splits', 'legacy single with hidden second pane'], errors }));
     assert.deepEqual(errors, []);
 }
 catch (e) {

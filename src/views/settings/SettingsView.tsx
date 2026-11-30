@@ -168,6 +168,11 @@ function aiCredentialConfiguredForDraft(draft: AISettings, persisted: AISettings
   return Boolean(persisted?.apiKeyConfigured && sameAIProviderCredentialSource(persisted, draft));
 }
 
+function hasSavedGlobalCredential(settings: AISettings | null): boolean {
+  const isProfileBound = settings?.preset === "custom_openai_compatible" && Boolean(settings.activeCustomProfileId);
+  return Boolean(settings?.apiKeyConfigured && !isProfileBound);
+}
+
 function hasSavedCredentialToClear(draft: AISettings, persisted: AISettings | null): boolean {
   if (!persisted) return false;
   if (draft.preset === "custom_openai_compatible" && draft.activeCustomProfileId) {
@@ -175,7 +180,7 @@ function hasSavedCredentialToClear(draft: AISettings, persisted: AISettings | nu
     return Boolean(profile?.apiKeyConfigured
       || (persisted.activeCustomProfileId === draft.activeCustomProfileId && persisted.apiKeyConfigured));
   }
-  return Boolean(persisted.apiKeyConfigured);
+  return hasSavedGlobalCredential(persisted);
 }
 
 function hasCredentialSourceMismatch(draft: AISettings, persisted: AISettings | null): boolean {
@@ -186,7 +191,7 @@ function hasCredentialSourceMismatch(draft: AISettings, persisted: AISettings | 
       || (persisted.activeCustomProfileId === draft.activeCustomProfileId && persisted.apiKeyConfigured));
     return hasSavedProfileKey && !profileCredentialSourceMatches(draft, persisted, draft.activeCustomProfileId);
   }
-  const hasSavedGlobalKey = Boolean(persisted.apiKeyConfigured);
+  const hasSavedGlobalKey = hasSavedGlobalCredential(persisted);
   const changedSavedProfile = (draft.customProfiles ?? []).some((profile) => {
     const saved = savedProfile(persisted, profile.id);
     return Boolean(saved?.apiKeyConfigured && !profileCredentialSourceMatches(draft, persisted, profile.id));
@@ -204,6 +209,9 @@ function applyProviderPreset(settings: AISettings, preset: AIProviderPreset): AI
     chatPath: preset.defaultChatPath,
     modelsPath: preset.modelsPath ?? null,
     model: preset.defaultModel,
+    activeCustomProfileId: preset.id === "custom_openai_compatible" && settings.preset === "custom_openai_compatible"
+      ? settings.activeCustomProfileId ?? null
+      : null,
     apiKey: settings.apiKey
   };
   if (hasSameCredentialSourceIdentity(settings, next)) return next;

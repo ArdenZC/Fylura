@@ -6,7 +6,7 @@ import { GlobalSearchSettingsSection, type GlobalSearchSettingsSectionProps } fr
 import { makeTranslator } from "../src/i18n";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { AIProviderPreset, AISettings, FileLibraryDetail } from "../src/types/domain";
+import type { AICustomProviderProfile, AIProviderPreset, AISettings, FileLibraryDetail } from "../src/types/domain";
 import { requestSettingsSection } from "../src/components/spotlight/commandRegistry";
 import { AI_SETTINGS_MODE_REQUEST_KEY } from "../src/views/settings/settingsNavigation";
 import { useFileLibraryInspectorStore, useFileLibrarySelectionStore } from "../src/store/useFileLibraryV2Store";
@@ -598,6 +598,69 @@ describe("settings view behavior", () => {
       apiKey: "",
       apiKeyAction: "preserve",
       apiKeyConfigured: false
+    }));
+  });
+
+  it("keeps a saved custom-profile key independent when switching to a built-in provider", async () => {
+    const profile: AICustomProviderProfile = {
+      id: "profile-alpha",
+      name: "Profile Alpha",
+      baseUrl: "https://profile.example/v1",
+      chatPath: "/chat/completions",
+      modelsPath: "/models",
+      model: "profile-model",
+      supportsResponseFormat: false,
+      supportsThinking: false,
+      thinkingParameter: "generic",
+      tokenParameter: "max_tokens",
+      contentPath: "choices[0].message.content",
+      reasoningPath: "choices[0].message.reasoning_content",
+      temperatureMin: 0,
+      temperatureMax: 2,
+      maxOutputTokens: 1024,
+      extraBodyJson: null,
+      apiKeyConfigured: true
+    };
+    const saved = {
+      ...initialAISettings(),
+      preset: "custom_openai_compatible" as const,
+      baseUrl: profile.baseUrl,
+      activeCustomProfileId: profile.id,
+      customProfiles: [profile],
+      apiKeyConfigured: true
+    };
+    mocks.getAISettings.mockResolvedValue(saved);
+    await act(async () => root.render(null));
+    await act(async () => root.render(<SettingsView />));
+    await flushEffects();
+
+    const provider = container.querySelector<HTMLSelectElement>("#settings-ai-provider")!;
+    provider.value = "deepseek";
+    await act(async () => provider.dispatchEvent(new Event("change", { bubbles: true })));
+
+    expect([...container.querySelectorAll("button")].some((button) => button.textContent === "Clear saved API key")).toBe(false);
+    expect(container.textContent).not.toContain("The provider, profile, or service address changed.");
+
+    const savedGlobal = {
+      ...saved,
+      preset: "deepseek" as const,
+      baseUrl: cloudPreset.defaultBaseUrl,
+      model: cloudPreset.defaultModel,
+      activeCustomProfileId: null,
+      apiKeyConfigured: false
+    };
+    mocks.saveAISettings.mockResolvedValue(savedGlobal);
+    mocks.getAISettings.mockResolvedValue(savedGlobal);
+    const save = [...container.querySelectorAll<HTMLButtonElement>("button")]
+      .find((button) => button.textContent === "Save AI settings")!;
+    await act(async () => save.click());
+    await flushEffects();
+
+    expect(mocks.saveAISettings).toHaveBeenCalledWith(expect.objectContaining({
+      preset: "deepseek",
+      activeCustomProfileId: null,
+      apiKeyAction: "preserve",
+      customProfiles: [expect.objectContaining({ id: profile.id, baseUrl: profile.baseUrl, apiKeyConfigured: true })]
     }));
   });
 

@@ -694,6 +694,7 @@ fn persist_ai_settings_in_transaction(
     Ok(())
 }
 
+#[cfg(test)]
 fn stored_custom_profile_ids(db: &Database) -> Result<std::collections::HashSet<String>, DbError> {
     Ok(stored_ai_settings(db)?
         .map(|settings| {
@@ -1905,6 +1906,7 @@ fn resolve_ai_settings_for_request_with_store(
     Ok(requested)
 }
 
+#[cfg(test)]
 fn resolve_ai_settings_for_request(
     saved_settings: AISettings,
     request_settings: Option<AISettings>,

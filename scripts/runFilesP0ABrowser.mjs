@@ -28,7 +28,10 @@ try {
   await pane.getByRole("textbox", { name: "Folder path", exact: true }).fill("C:/U3/Left");
   await pane.getByRole("textbox", { name: "Folder path", exact: true }).press("Enter");
   const header = (field) => pane.locator(`[data-browse-sort-column="${field}"]`);
-  for (const field of ["name", "type", "size", "created", "modified"]) {
+  // The rendered list keeps only the compact detail columns as sortable
+  // headers. Creation time is available from the folder sort control, not as
+  // a visible list column, so exercise those two current UI paths separately.
+  for (const field of ["name", "type", "size", "modified"]) {
     await header(field).click();
     await page.waitForFunction((field) => document.querySelector(`[data-browse-sort-column="${field}"]`)?.getAttribute("aria-pressed") === "true", field);
     assert.match(await header(field).getAttribute("aria-label"), /Ascending/);
@@ -36,10 +39,19 @@ try {
     await page.waitForFunction((field) => document.querySelector(`[data-browse-sort-column="${field}"]`)?.textContent.includes("↓"), field);
     assert.match(await header(field).getAttribute("aria-label"), /Descending/);
   }
-  await header("created").click();
+  const queryMenu = pane.locator("[data-file-library-query-menu]");
+  await queryMenu.locator("summary").click();
+  const sort = queryMenu.locator("[data-browse-sort]");
+  await sort.selectOption("created");
+  await page.waitForFunction(() => document.querySelector("[data-browse-sort]")?.value === "created");
+  assert.equal(await sort.inputValue(), "created");
+  const direction = pane.getByRole("button", { name: "Sort direction", exact: true });
+  await direction.click();
+  await page.waitForFunction(() => document.querySelector("[data-browse-sort]")?.value === "created"
+    && document.querySelector('button[aria-label="Sort direction"]')?.textContent?.includes("Ascending"));
   await page.getByRole("button", { name: "New tab", exact: true }).click();
   await page.getByRole("tab", { name: "Tab: Left", exact: true }).click();
-  assert.equal(await header("created").getAttribute("aria-pressed"), "true");
+  assert.equal(await sort.inputValue(), "created");
   await header("name").click();
   const row = pane.locator('[data-browse-entry][data-file-entry-kind="file"]').first();
   await row.waitFor();
@@ -67,8 +79,17 @@ try {
   await page.setViewportSize({ width: 900, height: 700 });
   await row.click({ button: "right" });
   const menu = page.getByRole("menu");
+  // The menu clamps its measured position in a mount effect. Wait for that
+  // layout pass before checking the final viewport bounds.
+  await page.waitForFunction(() => {
+    const element = document.querySelector("[data-context-menu]");
+    if (!element) return false;
+    const rect = element.getBoundingClientRect();
+    return rect.top >= 0 && rect.bottom <= window.innerHeight + 1;
+  });
   const bounds = await menu.boundingBox();
   assert.ok(bounds.y >= 0 && bounds.y + bounds.height <= 701, "context menu must fit viewport");
+  await menu.evaluate((element) => Promise.all(element.getAnimations().map((animation) => animation.finished.catch(() => undefined))));
   await menu.press("End");
   assert.equal(await menu.getByRole("menuitem").last().evaluate((el) => el === document.activeElement), true);
   await page.screenshot({ path: path.join(output, "narrow-menu.png") });

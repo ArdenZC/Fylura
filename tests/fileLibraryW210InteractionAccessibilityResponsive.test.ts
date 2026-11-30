@@ -2,7 +2,8 @@
 
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { createElement } from "react";
+import { act, createElement } from "react";
+import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import { WorkspaceSession } from "../src/fileWorkspace/workspaceSession";
@@ -65,24 +66,33 @@ describe("W2-10 interaction/accessibility/responsive integration contracts", () 
     expect(html).toContain('aria-pressed="true"');
   });
 
-  it("uses one bounded menu keyboard owner for source context menus", () => {
-    const html = renderToStaticMarkup(createElement(FileLibraryContextMenu, {
-      x: 12,
-      y: 18,
-      title: "notes.txt",
-      ariaLabel: "Browse item menu",
-      items: [
-        { label: "Open context", action: vi.fn() },
-        { label: "Clear selection", action: vi.fn() }
-      ],
-      onClose: vi.fn()
-    }));
+  it("uses one bounded menu keyboard owner for source context menus", async () => {
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    try {
+      await act(async () => root.render(createElement(FileLibraryContextMenu, {
+        x: 12,
+        y: 18,
+        title: "notes.txt",
+        ariaLabel: "Browse item menu",
+        items: [
+          { label: "Open context", action: vi.fn() },
+          { label: "Clear selection", action: vi.fn() }
+        ],
+        onClose: vi.fn()
+      })));
 
-    expect(html).toContain('role="menu"');
-    expect(html).toContain('aria-label="Browse item menu"');
-    expect(html.match(/role="menuitem"/g)?.length).toBe(2);
-    expect(html).toContain("Open context");
-    expect(html).toContain("Clear selection");
+      const menu = document.body.querySelector('[role="menu"]');
+      expect(menu).not.toBeNull();
+      expect(menu?.getAttribute("aria-label")).toBe("Browse item menu");
+      expect(menu?.querySelectorAll('[role="menuitem"]').length).toBe(2);
+      expect(menu?.textContent).toContain("Open context");
+      expect(menu?.textContent).toContain("Clear selection");
+    } finally {
+      await act(async () => root.unmount());
+      host.remove();
+    }
   });
 
   it("keeps focus fallback source-owned and removes delayed local focus chains", () => {

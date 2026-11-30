@@ -8,22 +8,22 @@ Fylura v1 delivers **Files, Global Search, AI Organize and AI Cleanup** on Windo
 
 ## Current initiative
 
-**Fylura v1.0.0 Release Stabilization**
+**File-first product delivery**
 
-Status: **ACTIVE — CODE REMEDIATION; NATIVE RETEST REQUIRED**
+Status: **ACTIVE — IMPLEMENTATION**
 
-Scope: authorized Batch A/B/C work tracked under [#487](https://github.com/ArdenZC/Fylura/issues/487). Preserve application version 1.0.0 and the merged v3.42 UI; do not publish a Release or Tag in this phase.
+Scope: [delivery record](initiatives/file-first-product-delivery.md), [ADR-0016](DECISIONS/0016-file-first-four-core-jobs.md), [ROADMAP](ROADMAP.md).
 
-- Verified base: `master@1a39c724091f2fb6fc51f796955bc6561dcd4314` / tree `154c9afa8f30525de6c38a63799f054c1ac5f363`.
-- Batch A addresses saved AI credential source binding. Batch B contains focused Files diagnostics/brand and clipboard regression coverage; unresolved Finder Paste and History refresh remain native retest items. Batch C contains Global Index/Search code; Spotlight remains gated on native indexed-search and GUI acceptance through Draft #418.
-- Windows and macOS installed-app retest has not been performed in this phase. Keep #487 open; **RELEASE=NO_GO**.
-- File-first product delivery M0–M5 implementation history remains recorded in the [delivery record](initiatives/file-first-product-delivery.md), [ADR-0016](DECISIONS/0016-file-first-four-core-jobs.md) and [ROADMAP](ROADMAP.md).
+- **M0-A complete:** #534 merged; [#527](https://github.com/ArdenZC/Fylura/issues/527) closed. Skippable onboarding, immediate Browse, no ordinary Library/Browse switch.
 
 - **M0-A complete:** #534 merged; [#527](https://github.com/ArdenZC/Fylura/issues/527) closed. Skippable onboarding, immediate Browse, no ordinary Library/Browse switch.
 - **M0-B/C complete:** [#535](https://github.com/ArdenZC/Fylura/pull/535) merged as `6392e66`, required CI passed; stop legacy startup Managed Scan submissions, preserve all managed data/services, archive old status and align milestones. Dormancy review: **2027-01-04**.
 - **M1 code complete:** #536 and #540 merged; final workflow closeout distinguishes partial failure/recovery-required results and verifies cancel → reissue on the existing engine. No new P0/P1 product defect was found in the exercised code workflows; native qualification remains #487. **M2 code complete:** #541 merged as `7b6492b`, exact-head required CI passed; one-off folder → metadata AI → grouped review/edit → batch execution → History/Restore; **M3 code complete:** supported folder → deterministic Finding groups → explicit AI review and exceptions → qualified Safe Trash batch → focused History/Restore; then **M4** Search/Zen Zero/real quality, **M5** Windows/macOS Beta acceptance.
 
 ## Work in progress
+
+- **Active task — Fylura v1.0.0 Release Stabilization:** authorized Batch A/B/C work is tracked under [#487](https://github.com/ArdenZC/Fylura/issues/487). Verified base: `master@1a39c724091f2fb6fc51f796955bc6561dcd4314` / tree `154c9afa8f30525de6c38a63799f054c1ac5f363`. Preserve v1.0.0 and the merged v3.42 UI; no Release or Tag. Windows/macOS installed-app retest remains required; #487 stays open and **RELEASE=NO_GO**.
+- Batch A addresses saved AI credential source binding. Batch B adds focused Files diagnostics/brand and clipboard regression coverage; Finder Paste and History refresh remain native retest items. Batch C carries Global Index/Search candidate code; Spotlight remains gated on native indexed-search and GUI acceptance through Draft #418.
 
 - **Files connected storage #553 — implementation delivered:** #560 adds removable-media read-only/capacity/disconnection projection and identity-checked OS safe eject; #561 adds mounted SMB/client-cloud availability and placeholder guards using existing Browse/Transfer/Journal/Restore. The ordinary-user Windows Cloud Files fixture passes cached Copy, incoming Copy, same-/cross-volume Move/Restore and automatic content-read blocking (CI 42746187259). #562 removes redundant macOS streaming metadata application and extends existing #552 profiles to controlled mounted targets; a hosted same-run 5k metadata pair measured 13,674 → 10,749 ms at `0aa268f` (one fixed-order pair, uncontrolled cache). #564 (merged as `b5d5d8b`) distinguishes WNet connection records from user-verified SMB access; its exact-head CI passed. The Windows 100k multi-round A/B showed no reliable gain, so existing sync/hash/Journal behavior remains; detailed timings are recorded in [#553](https://github.com/ArdenZC/Fylura/issues/553#issuecomment-6786371841). Actual installed-app, USB/SSD/HDD/SD, SMB server and cloud-client hydration/sync/performance qualification remains **UNVERIFIED** under #487. No account-direct cloud backend or second copy engine is introduced.
 

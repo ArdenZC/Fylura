@@ -251,6 +251,27 @@
   padding-top: 0;
 }
 
+.wb-tab-navigation:empty {
+  display: none;
+}
+
+.wb-tab-actions > .wb-tab-panel-control {
+  order: -1;
+}
+
+.wb-tab-panel-control > .file-library-command-button {
+  display: grid;
+  width: 28px;
+  height: 28px;
+  min-height: 28px;
+  place-items: center;
+  padding: 0;
+}
+
+.wb-tab-panel-control > .file-library-command-button > span {
+  display: none;
+}
+
 .wb-tabs-row .wb-tab > [role="tab"] {
   min-height: 28px;
   padding: 0 24px 0 11px !important;

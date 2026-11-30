@@ -1443,7 +1443,9 @@ export function FileManagementToolbar({ docked = false }: { docked?: boolean } =
     });
   }
   useEffect(() => {
-    const pending = state.pendingTransfer;
+    // Claim the live handoff once. An effect replay can still hold a rendered
+    // snapshot after the first invocation has cleared it and started the preview.
+    const pending = useFileManagementStore.getState().pendingTransfer;
     if (!pane || !focused || !pending || pending.paneId !== pane.id) return;
     useFileManagementStore.setState({ pendingTransfer: null });
     const target = useFileManagementStore.getState().surfaces[pending.paneId]?.read();

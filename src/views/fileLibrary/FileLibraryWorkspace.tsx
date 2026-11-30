@@ -72,7 +72,8 @@ function FileLibraryPane() {
   const pane = usePane();
   /* v5：工作区操作挂在标签行。插槽只存在一份，只有焦点窗格往里挂；
      多窗格时其余窗格不渲染，避免某个窗格头上多出一整行。 */
-  const tabActionsSlot = useTabActionsSlot();
+  const tabActionsSlot = useWorkbenchSlot("[data-wb-tab-actions]");
+  const tabNavigationSlot = useWorkbenchSlot("[data-wb-tab-navigation]");
   const ownsTabActions = Boolean(tabActionsSlot) && pane?.focused === true;
   const multiToolbarSlot = useMultiToolbarSlot(Boolean(pane?.wideMultiPane));
   const ownsMultiToolbar = Boolean(pane?.wideMultiPane && pane?.focused && multiToolbarSlot);
@@ -225,6 +226,9 @@ function FileLibraryPane() {
   const paneBadgeLetter = ["A", "B", "C", "D"][pane?.paneIndex ?? 0] ?? "A";
   const subpaneDisplayPath = pane?.routingHint || targetLabel;
   const browseOwnsLocationRow = platform === "win32" && state.mode === "browse" && layout === "large" && !pane?.wideMultiPane;
+  const dockedPanelControls = browseOwnsLocationRow && ownsTabActions && tabActionsSlot && tabNavigationSlot
+    ? { navigation: tabNavigationSlot, inspector: tabActionsSlot }
+    : undefined;
 
   const locationRowNode = (
     <div className={`file-library-location-row${pane?.wideMultiPane ? " is-shared-multi" : ""}`} data-toolbar-pane={pane?.id}>
@@ -247,6 +251,7 @@ function FileLibraryPane() {
         count={commandBarSurface?.count}
         contextOpen={contextOpen}
         onContextToggle={toggleContext}
+        dockedPanelControls={dockedPanelControls}
         viewMode={viewMode}
         onViewModeChange={changeViewMode}
         onSyncViewToAllPanes={pane?.wideMultiPane ? (nextMode) => {
@@ -382,11 +387,11 @@ function FileLibraryPane() {
  * v5：标签行右侧的操作插槽。只有焦点窗格渲染工具条，避免多标签/多窗格
  * 同时往同一个节点里塞出两三行重复按钮。
  */
-function useTabActionsSlot() {
+function useWorkbenchSlot(selector: string) {
   const [slot, setSlot] = useState<HTMLElement | null>(null);
   useLayoutEffect(() => {
-    setSlot(document.querySelector<HTMLElement>("[data-wb-tab-actions]"));
-  }, []);
+    setSlot(document.querySelector<HTMLElement>(selector));
+  }, [selector]);
   return slot;
 }
 
@@ -521,6 +526,7 @@ type WorkspaceCommandBarProps = {
   platform?: string;
   contextOpen?: boolean;
   onContextToggle?: () => void;
+  dockedPanelControls?: { navigation: HTMLElement; inspector: HTMLElement };
   t: ReturnType<typeof useI18nContext>["t"];
 };
 
@@ -551,9 +557,39 @@ export function WorkspaceCommandBar({
   platform,
   contextOpen = false,
   onContextToggle = () => undefined,
+  dockedPanelControls,
   t
 }: WorkspaceCommandBarProps) {
   const pane = usePane();
+  const navigationToggle = (
+    <button
+      ref={navigationToggleRef}
+      className="file-library-command-button file-library-nav-toggle"
+      type="button"
+      aria-label={navigationOpen ? t("fileLibraryNavigationClose") : t("fileLibraryNavigationOpen")}
+      aria-expanded={navigationOpen}
+      aria-controls={pane ? `file-library-navigation-slot-${pane.id}` : "file-library-navigation-slot"}
+      data-file-library-nav-toggle="true"
+      onClick={onNavigationToggle}
+    >
+      {navigationOpen ? <PanelLeftClose size={15} aria-hidden="true" /> : <PanelLeftOpen size={15} aria-hidden="true" />}
+      <span>{t("fileLibraryNavigationLabel")}</span>
+    </button>
+  );
+  const inspectorToggle = (
+    <button
+      className="file-library-command-button file-library-context-toggle"
+      type="button"
+      aria-label={contextOpen ? t("fileLibraryContextClose") : t("fileLibraryContextOpen")}
+      aria-expanded={contextOpen}
+      aria-pressed={contextOpen}
+      data-file-library-context-toggle="true"
+      onClick={onContextToggle}
+    >
+      {contextOpen ? <PanelRightClose size={15} aria-hidden="true" /> : <PanelRightOpen size={15} aria-hidden="true" />}
+      <span>{t("fileLibraryContextLabel")}</span>
+    </button>
+  );
 
   return (
     <div className="file-library-command-bar" role="toolbar" aria-label={t("fileLibraryToolbarLabel")} data-file-library-presented-mode={mode}>
@@ -581,19 +617,10 @@ export function WorkspaceCommandBar({
         </button>
       </div>
 
-      <button
-        ref={navigationToggleRef}
-        className="file-library-command-button file-library-nav-toggle"
-        type="button"
-        aria-label={navigationOpen ? t("fileLibraryNavigationClose") : t("fileLibraryNavigationOpen")}
-        aria-expanded={navigationOpen}
-        aria-controls={pane ? `file-library-navigation-slot-${pane.id}` : "file-library-navigation-slot"}
-        data-file-library-nav-toggle="true"
-        onClick={onNavigationToggle}
-      >
-        {navigationOpen ? <PanelLeftClose size={15} aria-hidden="true" /> : <PanelLeftOpen size={15} aria-hidden="true" />}
-        <span>{t("fileLibraryNavigationLabel")}</span>
-      </button>
+      {dockedPanelControls ? createPortal(
+        <div className="wb-tab-panel-control" data-toolbar-pane={pane?.id}>{navigationToggle}</div>,
+        dockedPanelControls.navigation
+      ) : navigationToggle}
       <div className="file-library-command-target" title={targetLabel} aria-label={targetLabel}>
         <span className="file-library-command-target-label">{targetLabel}</span>
       </div>
@@ -669,18 +696,10 @@ export function WorkspaceCommandBar({
         ) : null}
       </div>
 
-      <button
-        className="file-library-command-button file-library-context-toggle"
-        type="button"
-        aria-label={contextOpen ? t("fileLibraryContextClose") : t("fileLibraryContextOpen")}
-        aria-expanded={contextOpen}
-        aria-pressed={contextOpen}
-        data-file-library-context-toggle="true"
-        onClick={onContextToggle}
-      >
-        {contextOpen ? <PanelRightClose size={15} aria-hidden="true" /> : <PanelRightOpen size={15} aria-hidden="true" />}
-        <span>{t("fileLibraryContextLabel")}</span>
-      </button>
+      {dockedPanelControls ? createPortal(
+        <div className="wb-tab-panel-control" data-toolbar-pane={pane?.id}>{inspectorToggle}</div>,
+        dockedPanelControls.inspector
+      ) : inspectorToggle}
     </div>
   );
 }

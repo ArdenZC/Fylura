@@ -652,6 +652,7 @@ export function FileLibraryWorkbench({
       data-wide={wide}
     >
       <header className="wb-tabs-row">
+        <div className="wb-tab-navigation" data-wb-tab-navigation />
         <div className="wb-tabs" role="tablist" aria-label={t("wbTabs")}>
           {state.tabs.map((tab, index) => (
             <div

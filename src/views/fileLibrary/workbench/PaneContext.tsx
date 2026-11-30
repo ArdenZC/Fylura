@@ -41,9 +41,14 @@ export function usePaneQuerySelector() {
       const root = pane.rootRef.current;
       const local = root?.querySelector<HTMLElement>(selector);
       if (local || !pane.focused) return local ?? null;
-      return root?.closest("[data-workbench]")
-        ?.querySelector(`[data-wb-multi-bar-slot] [data-toolbar-pane="${CSS.escape(pane.id)}"]`)
-        ?.querySelector<HTMLElement>(selector) ?? null;
+      const workbench = root?.closest("[data-workbench]");
+      const owner = `[data-toolbar-pane="${CSS.escape(pane.id)}"]`;
+      const toolbars = workbench?.querySelectorAll(`:is([data-wb-multi-bar-slot], [data-wb-tab-navigation], [data-wb-tab-actions]) ${owner}`);
+      for (const toolbar of toolbars ?? []) {
+        const control = toolbar.querySelector<HTMLElement>(selector);
+        if (control) return control;
+      }
+      return null;
     },
     [pane?.rootRef, pane?.focused, pane?.id],
   );

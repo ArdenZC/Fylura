@@ -72,6 +72,19 @@ try {
   assert.ok([tree, details, location].every((surface) => Math.abs(surface.y - chromeTop) <= 1),
     "Tree, path controls and Inspector must begin immediately below the tab strip");
   assert.ok(Math.abs(newTab.x - (tabList.x + tabList.width)) <= 8, "New tab must stay adjacent to the tabs");
+  const treeToggle = page.locator("[data-wb-tab-navigation] [data-file-library-nav-toggle]");
+  const inspectorToggle = page.locator("[data-wb-tab-actions] [data-file-library-context-toggle]");
+  assert.equal(await treeToggle.getAttribute("aria-expanded"), "true");
+  await treeToggle.click();
+  await left.locator('[data-workspace-slot="navigation"][aria-hidden="true"]').waitFor({ state: "attached" });
+  await treeToggle.click();
+  await left.locator('[data-workspace-slot="navigation"][aria-hidden="false"]').waitFor();
+  await inspector.locator(".file-library-context-close").focus();
+  await page.keyboard.press("Escape");
+  await inspector.waitFor({ state: "hidden" });
+  await page.locator("[data-wb-tab-actions] [data-file-library-context-toggle]:focus").waitFor();
+  await inspectorToggle.click();
+  await inspector.waitFor();
   await sampleFile.click({ modifiers: ["Control"] });
   await left.locator('[data-browse-selection-count="0"]').waitFor();
   checks.push("Wide Windows single-pane tree, path controls and Inspector align directly below the tabs");
@@ -84,6 +97,7 @@ try {
   await left.locator("[data-file-library-query-menu] > summary").click();
   checks.push("Sort remains pane/tab-local across tab activation");
   await setPaneCount(page, 2);
+  await page.locator("[data-wb-multi-bar-slot] [data-file-library-context-toggle]").waitFor();
   const right = page.locator('[role="tabpanel"]:not([hidden]) [data-pane-id]').nth(1);
   await right.locator(".wb-subpane-head").click();
   await page.getByRole("button", { name: "Edit path (Ctrl/Cmd+L)", exact: true }).click();
@@ -163,6 +177,8 @@ try {
   assert.equal(await page.getByRole("dialog").count(), 0);
   await openComparison();
   await compare.getByRole("button", { name: "Visible only on left 2", exact: true }).waitFor();
+  assert.equal(await page.locator(".fm-notice[role=alert]")
+    .filter({ hasText: "The source selection or destination changed." }).count(), 0);
   checks.push("Explicit no-conflict Move auto-executes without a confirmation dialog and refreshes comparison");
   await toolbar.getByRole("button", { name: "Operation results · 1/1", exact: true }).click();
   await toolbar.locator(".fm-panel").getByRole("button", { name: "Dismiss", exact: true }).last().click();

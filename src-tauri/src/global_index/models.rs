@@ -26,6 +26,7 @@ pub const MACOS_FILE_ATTRIBUTE_CLOUD_NOT_LOCAL: i64 = 1_i64 << 61;
 
 pub const INDEX_STATUS_DISCOVERED: &str = "discovered";
 pub const INDEX_STATUS_INDEXING: &str = "indexing";
+pub const INDEX_STATUS_PARTIALLY_SEARCHABLE: &str = "partially_searchable";
 pub const INDEX_STATUS_SYNCING: &str = "syncing";
 pub const INDEX_STATUS_READY: &str = "ready";
 pub const INDEX_STATUS_PAUSED: &str = "paused";

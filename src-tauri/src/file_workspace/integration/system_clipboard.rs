@@ -3,6 +3,7 @@
 use super::FileWorkspaceRuntime;
 use crate::file_ops::manual_transfer::{CaptureRequest, TransferAction, TransferTicket};
 use serde::{Deserialize, Serialize};
+#[cfg(target_os = "macos")]
 use std::path::PathBuf;
 
 const MAX_PATHS: usize = crate::file_ops::manual_transfer::LIMIT;
@@ -41,6 +42,7 @@ struct ClipboardFiles {
     move_files: bool,
 }
 
+#[cfg(target_os = "macos")]
 fn file_url_to_path(value: &str) -> Result<PathBuf, &'static str> {
     url::Url::parse(value)
         .map_err(|_| "workspace_clipboard_invalid_files")?
@@ -190,6 +192,7 @@ mod tests {
         .is_ok());
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
     fn file_url_conversion_preserves_nested_space_and_percent_names() {
         let root = std::env::temp_dir().join(format!(

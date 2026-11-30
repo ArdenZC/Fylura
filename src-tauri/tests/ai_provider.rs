@@ -194,6 +194,34 @@ fn ai_api_key_actions_are_explicit_and_sqlite_never_stores_plaintext() {
     let credentials = InMemoryCredentialStore::default();
     credentials.set("existing-secret").expect("seed key");
 
+    let unbound_preserve = save_ai_settings_with_store(
+        &db,
+        &AISettings {
+            api_key_action: ApiKeyAction::Preserve,
+            ..AISettings::default()
+        },
+        &credentials,
+    )
+    .expect_err("an unbound saved key cannot be silently assigned a provider source");
+    assert!(unbound_preserve
+        .to_string()
+        .contains("ai_api_key_source_changed_replace_or_clear"));
+    assert_eq!(
+        credentials.get().unwrap().as_deref(),
+        Some("existing-secret")
+    );
+
+    save_ai_settings_with_store(
+        &db,
+        &AISettings {
+            api_key: "existing-secret".to_string(),
+            api_key_action: ApiKeyAction::Replace,
+            ..AISettings::default()
+        },
+        &credentials,
+    )
+    .expect("save source for existing key");
+
     let preserved = save_ai_settings_with_store(
         &db,
         &AISettings {

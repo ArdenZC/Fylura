@@ -573,14 +573,32 @@ describe("settings view behavior", () => {
     expect(model.value).toBe("preserved-model");
   });
 
-  it("keeps the API key when the provider changes", async () => {
+  it("clears unsaved API keys when their provider source changes and leaves saved keys clearable", async () => {
     const provider = container.querySelector<HTMLSelectElement>("#settings-ai-provider")!;
     const apiKey = container.querySelector<HTMLInputElement>("#settings-ai-api-key")!;
     expect(apiKey.value).toBe("");
+    await changeInput(apiKey, secret);
     provider.value = "custom";
     await act(async () => provider.dispatchEvent(new Event("change", { bubbles: true })));
     expect(container.querySelector<HTMLInputElement>("#settings-ai-api-key")?.value).toBe("");
     expect([...container.querySelectorAll("button")].some((button) => button.textContent === "Clear saved API key")).toBe(true);
+    expect(container.textContent).toContain("The provider, profile, or service address changed.");
+
+    const baseUrl = container.querySelector<HTMLInputElement>("#settings-ai-base-url")!;
+    await changeInput(container.querySelector<HTMLInputElement>("#settings-ai-api-key")!, secret);
+    await changeInput(baseUrl, "https://different.example/v1");
+    expect(container.querySelector<HTMLInputElement>("#settings-ai-api-key")?.value).toBe("");
+
+    mocks.testAIProviderConnection.mockResolvedValue({ ok: true, message: "ok", model: "custom-model", provider: "openai_compatible", preset: "custom_openai_compatible", elapsedMs: 1 });
+    const testConnection = [...container.querySelectorAll<HTMLButtonElement>("button")]
+      .find((button) => button.textContent === "Test connection")!;
+    await act(async () => testConnection.click());
+    expect(mocks.testAIProviderConnection).toHaveBeenCalledWith(expect.objectContaining({
+      baseUrl: "https://different.example/v1",
+      apiKey: "",
+      apiKeyAction: "preserve",
+      apiKeyConfigured: false
+    }));
   });
 
   it("uses explicit key actions, clears the visible secret, and rejects failed read-back", async () => {

@@ -136,6 +136,7 @@ function globalIndexStatusText(status: string, t: Translator) {
     discovered: "globalIndexStatusDiscovered",
     authorization_required: "globalIndexStatusAuthorizationRequired",
     indexing: "globalIndexStatusIndexing",
+    partially_searchable: "globalIndexStatusPartiallySearchable",
     syncing: "globalIndexStatusSyncing",
     ready: "globalIndexStatusReady",
     partial: "globalIndexStatusPartial",

@@ -687,6 +687,10 @@ fn transient_and_durable_progress_are_counted_once_between_write_batches() {
             "durable and transient rows overlap"
         );
         assert_eq!(status.processed_entries, 4);
+        assert_eq!(
+            status.status, "partially_searchable",
+            "filename-first rows are searchable before the source is fully ready"
+        );
         let results = db
             .search_global_entries("batch-progress-marker", 10, 0)
             .expect("search while later catalog rows remain transient");
@@ -739,6 +743,7 @@ fn transient_and_durable_progress_are_counted_once_between_write_batches() {
         .expect("read status after injected interruption");
     assert_eq!(status_after_interrupt.total_entries, 4);
     assert_eq!(status_after_interrupt.processed_entries, 4);
+    assert_eq!(status_after_interrupt.status, "partially_searchable");
 }
 
 #[test]

@@ -2711,7 +2711,14 @@ fn with_transient_catalog_progress(
     let transient_entries = filename_search.transient_visible_count(conn, policy_revision)?;
     status.processed_entries = status.processed_entries.saturating_add(transient_entries);
     status.total_entries = status.total_entries.saturating_add(transient_entries);
+    project_partially_searchable(&mut status);
     Ok(status)
+}
+
+fn project_partially_searchable(status: &mut GlobalIndexStatus) {
+    if status.status == INDEX_STATUS_INDEXING && status.processed_entries > 0 {
+        status.status = INDEX_STATUS_PARTIALLY_SEARCHABLE.to_string();
+    }
 }
 
 fn global_index_status_with_total(
@@ -2815,7 +2822,7 @@ fn global_index_status_with_total(
     } else {
         INDEX_STATUS_INDEXING
     };
-    Ok(GlobalIndexStatus {
+    let mut status = GlobalIndexStatus {
         platform: std::env::consts::OS.to_string(),
         enabled: indexed_volumes > 0,
         status: status.to_string(),
@@ -2838,7 +2845,9 @@ fn global_index_status_with_total(
         pending_volumes,
         last_sync_at,
         last_error,
-    })
+    };
+    project_partially_searchable(&mut status);
+    Ok(status)
 }
 
 #[cfg(test)]

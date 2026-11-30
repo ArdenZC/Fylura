@@ -55,7 +55,8 @@ try {
   await left.locator("[data-file-library-query-menu] > summary").click();
   await left.locator("[data-browse-sort]").selectOption("size");
   await left.locator('[data-browse-entry-kind="directory"]').first().waitFor();
-  await left.locator('[data-browse-entry-kind="file"]').first().click();
+  const sampleFile = left.locator('[data-browse-entry-kind="file"]').first();
+  await sampleFile.click();
   const inspector = left.locator('[data-file-library-context-layout="inline"]');
   await inspector.waitFor();
   const [tabs, tabList, newTab, tree, details, location] = await Promise.all([
@@ -71,6 +72,8 @@ try {
   assert.ok([tree, details, location].every((surface) => Math.abs(surface.y - chromeTop) <= 1),
     "Tree, path controls and Inspector must begin immediately below the tab strip");
   assert.ok(Math.abs(newTab.x - (tabList.x + tabList.width)) <= 8, "New tab must stay adjacent to the tabs");
+  await sampleFile.click({ modifiers: ["Control"] });
+  await left.locator('[data-browse-selection-count="0"]').waitFor();
   checks.push("Wide Windows single-pane tree, path controls and Inspector align directly below the tabs");
   const firstFileTop = (await left.locator("[data-browse-entry]").first().boundingBox()).y;
   assert.ok(firstFileTop < 300, `Files must appear in the first viewport: ${firstFileTop}px`);
@@ -167,6 +170,7 @@ try {
   await openComparison();
   await compare.getByRole("button", { name: "Subfolder · not compared 1", exact: true }).click();
   await actions.first().getByRole("button", { name: "Select filtered side", exact: true }).click();
+  await compare.getByRole("checkbox", { name: "Left pane: Subfolder", exact: true, checked: true }).waitFor();
   await actions.first().getByRole("button", { name: "Copy to other pane", exact: true }).click();
   const errorNotice = page.locator(".fm-notice[role=alert]");
   await errorNotice.waitFor();

@@ -354,14 +354,14 @@ describe("W2-10 context-menu target and dismissal behavior", () => {
     await act(async () => root!.render(createElement(Harness)));
     const trigger = container.querySelector<HTMLElement>("[data-open-menu]")!;
     await act(async () => trigger.click());
-    const menuItem = container.querySelector<HTMLElement>('[role="menuitem"]');
+    const menuItem = document.body.querySelector<HTMLElement>('[role="menuitem"]');
     expect(menuItem).not.toBeNull();
 
     await act(async () => {
       menuItem!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
       await Promise.resolve();
     });
-    expect(container.querySelector('[role="menu"]')).toBeNull();
+    expect(document.body.querySelector('[role="menu"]')).toBeNull();
     expect(rafCallbacks).toHaveLength(1);
     await act(async () => {
       rafCallbacks.shift()?.(0);
@@ -417,7 +417,7 @@ describe("W2-10 context-menu target and dismissal behavior", () => {
       await Promise.resolve();
     });
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 160)); });
-    expect(container.querySelector('[role="menu"]')).toBeNull();
+    expect(document.body.querySelector('[role="menu"]')).toBeNull();
     expect(rafCallbacks).toHaveLength(1);
     await act(async () => {
       rafCallbacks.shift()?.(0);

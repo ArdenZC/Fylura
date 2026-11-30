@@ -1,4 +1,5 @@
 import { useEffect, useRef, type KeyboardEvent } from "react";
+import { createPortal } from "react-dom";
 import { playOverlayEnter, playOverlayExit } from "../../../utils/motion";
 import type { FileLibrarySummary } from "../../../types/domain";
 import type { Translator } from "../../../types/ui";
@@ -119,7 +120,7 @@ export function FileLibraryContextMenu({
     }
   }
 
-  return (
+  const menu = (
     <div
       ref={menuRef}
       data-context-menu
@@ -160,6 +161,10 @@ export function FileLibraryContextMenu({
       ))}
     </div>
   );
+
+  // Pane workspaces establish fixed-position containing blocks and clipping
+  // boundaries. Keep viewport-positioned context menus outside those panes.
+  return typeof document === "undefined" ? menu : createPortal(menu, document.body);
 }
 
 export function LibraryContextMenu({

@@ -97,12 +97,15 @@ async function openPage(cdpRate, dpr = 1) {
     localStorage.setItem("zc-onboarding-complete", "true");
     localStorage.setItem("zc-language", "zh");
   });
-  await page.goto(`${baseUrl}/?browser-mock=1`);
+  await page.goto(`${baseUrl}/?browser-mock=1&u3-folder-move=1`);
   await page.waitForTimeout(1600);
   await page.locator(".zc-sidebar").getByRole("button", { name: "文件", exact: true }).click();
-  await page.waitForTimeout(1200);
-  await page.getByText("Managed mock root", { exact: false }).first().click();
-  await page.waitForTimeout(1400);
+  const pane = page.locator("[data-pane-id]").first();
+  await pane.locator('button[aria-label*="Ctrl/Cmd+L"]').click();
+  const pathInput = pane.getByRole("textbox", { name: "文件夹路径", exact: true });
+  await pathInput.fill("C:/U3/Left");
+  await pathInput.press("Enter");
+  await pane.locator("[data-browse-entry]").first().waitFor();
   return { context, page, cdp };
 }
 
@@ -167,18 +170,28 @@ const SCENARIOS = [
     run: async (page) => {
       const toggle = page.locator(".zc-titlebar-toggle");
       const widths = [];
-      // Start expanded: expanded → rail → hidden → expanded, twice.
+      const modes = [];
+      // The Files view starts in the compact rail by default. Cycle through
+      // hidden and expanded states twice, returning to the rail.
       for (let index = 0; index < 6; index += 1) {
         await toggle.click();
         await page.waitForTimeout(70);
         widths.push(await page.evaluate(() => document.querySelector(".zc-sidebar")?.getBoundingClientRect().width ?? -1));
+        modes.push(await page.locator(".zc-shell-body").getAttribute("data-sidebar-mode"));
         await page.waitForTimeout(220);
       }
-      const finalWidth = await page.evaluate(() => document.querySelector(".zc-sidebar")?.getBoundingClientRect().width ?? -1);
+      const final = await page.evaluate(() => ({
+        mode: document.querySelector(".zc-shell-body")?.getAttribute("data-sidebar-mode"),
+        width: document.querySelector(".zc-sidebar")?.getBoundingClientRect().width ?? -1
+      }));
       return {
-        verified: widths.some((width) => width > 0 && width < 216) && Math.round(finalWidth) === 216,
+        verified: modes.includes("hidden")
+          && modes.includes("expanded")
+          && modes.includes("rail")
+          && final.mode === "rail"
+          && Math.round(final.width) === 58,
         animation: await transitionOf(page, ".zc-sidebar"),
-        final: { widths, finalWidth }
+        final: { widths, modes, ...final }
       };
     }
   },
@@ -212,11 +225,12 @@ const SCENARIOS = [
     name: "确认层",
     setup: async () => {},
     run: async (page) => {
-      const trigger = page.locator("[data-fm-primary-action]").first();
+      const trigger = page.locator(".fm-more-trigger");
       let animation = null;
       let ghost = false;
       for (let index = 0; index < 3; index += 1) {
         await trigger.click();
+        await page.locator("[data-fm-panel]").getByRole("button", { name: "新建文件夹", exact: true }).click();
         await page.waitForTimeout(40);
         animation = await page.evaluate(() => {
           const card = document.querySelector("[data-confirm-card]");

@@ -199,7 +199,13 @@ async function openFinderColumns(page, { depth = 3, select = "assets-2025.zip", 
     await page.waitForTimeout(350);
   }
   if (inspect) {
-    await page.locator("[data-file-library-context-toggle]").click();
+    const inspectorToggle = page.locator("[data-file-library-context-toggle]").first();
+    const isOpen = (await inspectorToggle.getAttribute("aria-pressed")) === "true";
+    if (isOpen !== inspect) await inspectorToggle.click();
+    await page.waitForTimeout(350);
+  } else {
+    const inspectorToggle = page.locator("[data-file-library-context-toggle]").first();
+    if ((await inspectorToggle.getAttribute("aria-pressed")) === "true") await inspectorToggle.click();
     await page.waitForTimeout(350);
   }
 }
@@ -240,7 +246,7 @@ const STATES = [
   { id: "overview", prepare: async (page) => { await page.locator(".zc-sidebar").getByRole("button", { name: "概览", exact: true }).click(); await page.waitForTimeout(500); } },
   { id: "organize", prepare: async (page) => { await page.locator(".zc-sidebar").getByRole("button", { name: "整理文件", exact: true }).click(); await page.waitForTimeout(500); } },
   { id: "cleanup", prepare: async (page) => { await page.locator(".zc-sidebar").getByRole("button", { name: "空间清理", exact: true }).click(); await page.waitForTimeout(500); } },
-  { id: "history", prepare: async (page) => { await page.locator(".zc-sidebar").getByRole("button", { name: "历史记录", exact: true }).click(); await page.waitForTimeout(500); } },
+  { id: "history", prepare: async (page) => { await page.locator(".zc-sidebar").getByRole("button", { name: "历史", exact: true }).click(); await page.waitForTimeout(500); } },
   { id: "settings", prepare: async (page) => { await page.locator(".zc-sidebar").getByRole("button", { name: "设置", exact: true }).click(); await page.waitForTimeout(500); } },
   { id: "search", prepare: async (page) => {
     const trigger = page.locator(".zc-titlebar-search");
@@ -346,6 +352,7 @@ for (const item of selectedCases) {
       if (state.id !== "files-columns-two" && !metrics.selectedColumnRow) pageFailures.push("finder selected file row missing");
       const previewExpected = expectedColumns >= 3
         && metrics.viewport.w >= 1320
+        && metrics.contextOpen !== "true"
         && state.id !== "files-columns-inspector";
       if (previewExpected && !metrics.columnPreview) pageFailures.push("finder preview column missing");
       if (!previewExpected && metrics.columnPreview) pageFailures.push("finder preview column should be hidden");

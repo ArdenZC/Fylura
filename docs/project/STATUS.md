@@ -1,6 +1,14 @@
 # Fylura Project Status
 
-Last verified: 2026-11-30 against fetched `master@1a39c724` (#614). This snapshot records the authorized Fylura v1.0.0 Release Stabilization work; real Windows/macOS installed-app acceptance remains under #487. Source/CI delivery does not establish native GUI, device, Beta or Release acceptance.
+Last verified: 2026-11-30 against refreshed `origin/master@102be52d1315a31ba71ae822665e287b226fc270`, including the saved-AI-credential provider-source binding fix. This snapshot records the authorized Fylura v1.0.0 Release Stabilization work and PR #618's bounded Files context-menu clipping correction; real Windows/macOS installed-app acceptance remains under #487. Source/CI delivery does not establish native GUI, device, Beta or Release acceptance.
+
+## PR #618 pre-integration v3.42 / v1.0.0 checkpoint — 2026-11-30
+
+- The initial PR #618 candidate `ba06f7850c47bd641f72dda2ba5b539d13e88311` was based on PR #614 merge `1a39c724091f2fb6fc51f796955bc6561dcd4314` / tree `154c9afa8f30525de6c38a63799f054c1ac5f363`. The Owner accepted the v3.42 visual direction; no full UI redesign was in scope.
+- Exact-candidate CI run [46408919935](https://github.com/ArdenZC/Fylura/actions/runs/46408919935) succeeded with 7 jobs passed and 21 skipped by change-scope routing. Frontend/format, Windows/macOS Quality and Performance profile jobs passed; package, release-compile and native-smoke jobs were skipped.
+- On Linux x86_64 with Node 24.19 and Playwright Chromium 151.0.7922.34, `npm run verify:frontend`, governance, focused context-menu tests, P0-A and eight multi-pane checks passed. Responsive browser-mock matrix passed 158/158. P0-A found a narrow-window menu clipped below a 900×700 viewport; the menu was moved to a body portal without changing approved visual tokens or layout.
+- Local Chromium performance remained **UNVERIFIED**: baseline and candidate both varied around/exceeded historical frame thresholds on this non-reference host; no attributable regression was established. Windows/macOS installed-app and GUI/package checks were **UNVERIFIED**; this host has no Rust toolchain or candidate installers. The prior Windows Copy/Paste P1 in #487 had not been revalidated on that candidate.
+- **Formal release recommendation: NO_GO** pending exact-candidate Windows and Apple Silicon installed-app acceptance under #487, including revalidation and resolution of the prior Windows P1.
 
 ## Current product goal
 

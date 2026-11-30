@@ -6864,3 +6864,7 @@ export function makeTranslator(language: Language) {
     return (dict as Record<string, string>)[key] ?? (en as Record<string, string>)[key] ?? key;
   };
 }
+  aiCredentialSourceChanged: "服务商、配置档或服务地址已更改。请为该来源重新输入密钥，或先清除旧密钥。",
+  aiProfileCredentialSourceChanged: "已保存密钥的自定义配置档来源已更改。请先切换到该配置档并重新输入密钥，或清除密钥。",
+  aiCredentialSourceChanged: "The provider, profile, or service address changed. Enter a key for this source, or clear the old key first.",
+  aiProfileCredentialSourceChanged: "A saved custom-profile key would no longer match its source. Select that profile and enter a key again, or clear the key first.",

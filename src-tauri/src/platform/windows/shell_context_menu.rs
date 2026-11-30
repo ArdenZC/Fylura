@@ -519,8 +519,8 @@ pub fn helper_request(owner_hwnd: usize, entries: Vec<HelperMenuEntry>) -> Helpe
 }
 
 pub fn helper_response(bytes: &[u8]) -> Result<(bool, Option<String>), String> {
-    let response: HelperMenuResponse =
-        serde_json::from_slice(bytes).map_err(|_| "shell_menu_helper_failed".to_string())?;
+    let response: HelperMenuResponse = serde_json::from_slice(bytes)
+        .map_err(|_| "shell_menu_helper_response_invalid".to_string())?;
     Ok((response.selected, response.error))
 }
 
@@ -567,7 +567,7 @@ mod tests {
         );
         assert_eq!(
             helper_response(b"").unwrap_err(),
-            "shell_menu_helper_failed"
+            "shell_menu_helper_response_invalid"
         );
     }
 

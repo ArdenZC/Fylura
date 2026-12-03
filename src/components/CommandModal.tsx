@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import type * as React from "react";
-import { Activity, Brush, ChevronRight, Clock3, CornerDownLeft, File as FileIcon, Folder, House, Radar, Search, Settings, Sparkles, Trash2, X, Zap } from "lucide-react";
+import { Activity, Brush, ChevronRight, Clock3, CornerDownLeft, Edit3, File as FileIcon, Folder, House, Radar, Search, Settings, Sparkles, Trash2, X, Zap } from "lucide-react";
 import { motion, useReducedMotion } from "motion/react";
 import { searchRuntimeApi } from "../api/searchRuntimeApi";
 import type { SearchWindowSnapshot } from "../api/types";
@@ -149,6 +149,14 @@ export function isSortingPreviewShortcut(
   return key === "enter" || key === "p";
 }
 
+export type SpotlightRecentFileItem = {
+  id: string;
+  name: string;
+  path: string;
+  extension: string;
+  managed?: boolean;
+};
+
 export function CommandModal({
   inputRef,
   setView,
@@ -161,7 +169,11 @@ export function CommandModal({
   onError,
   standalone = false,
   restoreFocusRef,
-  backgroundStatus
+  backgroundStatus,
+  recentFiles,
+  onOpenRecentFile,
+  onRevealRecentFile,
+  onOpenBatchRename
 }: {
   inputRef: RefObject<HTMLInputElement | null>;
   setView: (view: View) => void;
@@ -179,6 +191,10 @@ export function CommandModal({
     currentRoot: string | null;
     pending: number;
   };
+  recentFiles?: readonly SpotlightRecentFileItem[];
+  onOpenRecentFile?: (file: SpotlightRecentFileItem) => void;
+  onRevealRecentFile?: (file: SpotlightRecentFileItem) => void;
+  onOpenBatchRename?: () => void;
 }) {
   const [search, setSearch] = useState("");
   const [committedSearch, setCommittedSearch] = useState("");
@@ -797,6 +813,10 @@ export function CommandModal({
           <CommandIdleGroups
             t={t}
             backgroundStatus={backgroundStatus}
+            recentFiles={recentFiles}
+            onOpenRecentFile={onOpenRecentFile}
+            onRevealRecentFile={onRevealRecentFile}
+            onOpenBatchRename={onOpenBatchRename}
             onOpen={openIdleDestination}
           />
         )}
@@ -944,9 +964,30 @@ function SpotlightResultGroups({
   );
 }
 
+function spotlightExtToken(extension: string): string {
+  const ext = extension.replace(/^\./, "").toLowerCase();
+  if (["zip", "rar", "7z", "tar", "gz"].includes(ext)) return "archive";
+  if (["xls", "xlsx", "csv"].includes(ext)) return "sheet";
+  if (["pdf"].includes(ext)) return "pdf";
+  if (["png", "jpg", "jpeg", "gif", "webp", "svg", "heic"].includes(ext)) return "image";
+  if (["key", "ppt", "pptx"].includes(ext)) return "slide";
+  if (["mp4", "mov", "mkv"].includes(ext)) return "video";
+  return "doc";
+}
+
+function parentFolderDisplay(filePath: string): string {
+  const normalized = formatDisplayPath(filePath);
+  const slashIndex = Math.max(normalized.lastIndexOf("/"), normalized.lastIndexOf("\\"));
+  return slashIndex > 0 ? compactPath(normalized.slice(0, slashIndex), 48) : normalized;
+}
+
 function CommandIdleGroups({
   t,
   backgroundStatus,
+  recentFiles,
+  onOpenRecentFile,
+  onRevealRecentFile,
+  onOpenBatchRename,
   onOpen
 }: {
   t: Translator;
@@ -955,11 +996,16 @@ function CommandIdleGroups({
     currentRoot: string | null;
     pending: number;
   };
+  recentFiles?: readonly SpotlightRecentFileItem[];
+  onOpenRecentFile?: (file: SpotlightRecentFileItem) => void;
+  onRevealRecentFile?: (file: SpotlightRecentFileItem) => void;
+  onOpenBatchRename?: () => void;
   onOpen: (view: View) => void;
 }) {
   const isBackgroundIndexing = backgroundStatus?.isRunning ?? false;
   const currentBackgroundRoot = backgroundStatus?.currentRoot ?? null;
   const pendingBackgroundRoots = backgroundStatus?.pending ?? 0;
+  const hasActiveBackgroundWork = isBackgroundIndexing || pendingBackgroundRoots > 0;
   const backgroundDescription = isBackgroundIndexing && currentBackgroundRoot
     ? compactPath(formatDisplayPath(currentBackgroundRoot), 42)
     : pendingBackgroundRoots > 0
@@ -968,13 +1014,59 @@ function CommandIdleGroups({
 
   return (
     <>
-      <div className={commandIdleGroups} aria-label={t("commandIdleTitle")}>
+      <div className={cn(commandIdleGroups, "max-h-[56vh] overflow-y-auto")} aria-label={t("commandIdleTitle")}>
+        {recentFiles && recentFiles.length > 0 ? (
+          <IdleGroup title={t("spotlightRecentFiles")}>
+            {recentFiles.slice(0, 5).map((file) => (
+              <div key={file.id} className="zc-spot-row-wrap relative flex items-center">
+                <button
+                  type="button"
+                  data-spotlight-idle-action
+                  className={cn(commandIdleAction, "w-full pr-20")}
+                  onClick={() => onOpenRecentFile?.(file)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter" && (event.ctrlKey || event.metaKey) && onRevealRecentFile) {
+                      event.preventDefault();
+                      event.stopPropagation();
+                      onRevealRecentFile(file);
+                    }
+                  }}
+                >
+                  <span className="zc-spot-ext-icon shrink-0" data-file-kind={spotlightExtToken(file.extension)} aria-hidden="true">
+                    <FileIcon size={15} />
+                  </span>
+                  <span className="min-w-0 truncate font-medium text-[var(--zc-text-primary)]">{file.name}</span>
+                  <small className="ml-auto flex shrink-0 items-center gap-1.5 truncate text-[11px] text-[var(--zc-text-tertiary)]">
+                    <span className="max-w-48 truncate">{parentFolderDisplay(file.path)}</span>
+                    {file.managed !== false ? <span className="text-[var(--zc-primary-text)]">· {t("globalSearchManaged")}</span> : null}
+                  </small>
+                </button>
+                {onRevealRecentFile ? (
+                  <button
+                    type="button"
+                    className={cn("zc-spot-loc-pill", focusVisibleState)}
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      onRevealRecentFile(file);
+                    }}
+                    title={t("globalSearchShowInLibrary")}
+                  >
+                    {t("globalSearchShowInLibrary")}
+                  </button>
+                ) : null}
+              </div>
+            ))}
+          </IdleGroup>
+        ) : null}
         <IdleGroup title={t("spotlightCommonTasks")}>
           <IdleAction icon={<Folder size={15} aria-hidden="true" />} label={t("filesWorkspace")} description={t("spotlightFilesDescription")} onClick={() => onOpen("library")} />
           <IdleAction icon={<Sparkles size={15} aria-hidden="true" />} label={t("organizeFiles")} description={t("commandOrganizeFilesDesc")} onClick={() => onOpen("organize")} />
           <IdleAction icon={<Zap size={15} aria-hidden="true" />} label={t("automation")} description={t("automationFixedPolicy")} onClick={() => onOpen("automation")} />
           <IdleAction icon={<Brush size={15} aria-hidden="true" />} label={t("storageCleanup")} description={t("commandCleanupDesc")} onClick={() => onOpen("cleanup")} />
           <IdleAction icon={<Trash2 size={15} aria-hidden="true" />} label={t("safeTrashNav")} description={t("historyRestoreEligibility")} onClick={() => onOpen("safe_trash")} />
+          {onOpenBatchRename ? (
+            <IdleAction icon={<Edit3 size={15} aria-hidden="true" />} label={t("spotlightBatchRenameLabel")} description={t("spotlightBatchRenameDesc")} onClick={onOpenBatchRename} />
+          ) : null}
           <IdleAction icon={<Clock3 size={15} aria-hidden="true" />} label={t("historyNav")} description={t("commandHistoryDesc")} onClick={() => onOpen("restore")} />
           <IdleAction icon={<House size={15} aria-hidden="true" />} label={t("overview")} description={t("commandOverviewDesc")} onClick={() => onOpen("scanner")} />
           <IdleAction icon={<Settings size={15} aria-hidden="true" />} label={t("settingsPageTitle")} description={t("commandSettingsDesc")} onClick={() => onOpen("settings")} />
@@ -982,13 +1074,13 @@ function CommandIdleGroups({
       </div>
       <div className={commandFooter}>
         <span className="inline-flex min-w-0 items-center gap-1.5 truncate">
-          {backgroundStatus ? (
+          {hasActiveBackgroundWork ? (
             <>
               <Activity size={13} className={isBackgroundIndexing ? "animate-pulse text-[var(--zc-primary)]" : "text-[var(--zc-text-tertiary)]"} aria-hidden="true" />
               <span className="truncate">{backgroundDescription}</span>
             </>
           ) : (
-            <span>{t("commandIdleTitle")}</span>
+            <span>{t("spotlightLocateShortcutHint")}</span>
           )}
         </span>
         <div className={shortcutHints}>

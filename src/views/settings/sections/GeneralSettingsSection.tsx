@@ -1,4 +1,4 @@
-import type { AISettings, CloseBehavior, FolderNamingLanguage } from "../../../types/domain";
+import type { AISettings, CloseBehavior, FolderNamingLanguage, SearchScopeMode } from "../../../types/domain";
 import type { Language } from "../../../i18n";
 import type { Density, ThemeMode } from "../../../types/ui";
 import type { Translator } from "../../../types/ui";
@@ -7,7 +7,7 @@ import { quietText } from "../../shared/ui";
 import {
   SettingsControlGroup,
   SettingsInlineMessage,
-  SettingsSelect,
+  SettingsSegmentedRow,
   SettingsRow,
   SettingsSection,
   SettingsSwitch
@@ -34,9 +34,25 @@ export interface GeneralSettingsSectionProps {
   searchHotkeyLabel: string;
   folderFilterHotkeyLabel: string;
   onOpenSearchSettings: () => void;
+  searchScopeMode?: SearchScopeMode;
+  onSearchScopeMode?: (value: SearchScopeMode) => void;
 }
 
-const shortcutKey = "rounded border border-[var(--zc-divider)] px-1.5 py-0.5 text-[11px] text-[var(--zc-text-secondary)]";
+const shortcutKey = "rounded border border-[var(--zc-divider)] bg-[var(--zc-surface-subtle)] px-1.5 py-0.5 font-mono text-[11px] text-[var(--zc-text-secondary)]";
+
+function ShortcutKeycaps({ label }: { label: string }) {
+  const parts = label.split(/\s*\+\s*|\s+/u).filter(Boolean);
+  return (
+    <span className="inline-flex items-center gap-1">
+      {parts.map((part, idx) => (
+        <span key={`${part}-${idx}`} className="inline-flex items-center gap-1">
+          {idx > 0 ? <span className="text-[11px] text-[var(--zc-text-tertiary)]">+</span> : null}
+          <kbd className={shortcutKey}>{part}</kbd>
+        </span>
+      ))}
+    </span>
+  );
+}
 
 export function GeneralSettingsSection({
   t,
@@ -56,12 +72,14 @@ export function GeneralSettingsSection({
   onFolderNamingLanguage,
   searchHotkeyLabel,
   folderFilterHotkeyLabel,
-  onOpenSearchSettings
+  onOpenSearchSettings,
+  searchScopeMode,
+  onSearchScopeMode
 }: GeneralSettingsSectionProps) {
   return (
     <SettingsSection id="settings-general" title={t("settingsNavGeneral")} description={t("settingsGeneralDesc")}>
       <SettingsControlGroup className="zc-settings-interface-group" title={t("settingsInterface")}>
-        <SettingsSelect
+        <SettingsSegmentedRow
           id="settings-language"
           label={t("language")}
           description={t("languageDesc")}
@@ -72,10 +90,11 @@ export function GeneralSettingsSection({
           ]}
           onChange={onLanguage}
         />
-        <SettingsSelect
+        <SettingsSegmentedRow
           id="settings-folder-naming"
           label={t("folderNaming")}
           description={t("folderNamingDesc")}
+          controlWidth="wide"
           value={folderNamingLanguage}
           options={[
             { value: "en" as const, label: t("englishFolderNames") },
@@ -83,10 +102,11 @@ export function GeneralSettingsSection({
           ]}
           onChange={onFolderNamingLanguage}
         />
-        <SettingsSelect
+        <SettingsSegmentedRow
           id="settings-theme"
           label={t("appearance")}
           description={t("appearanceDesc")}
+          controlWidth="wide"
           value={theme}
           options={[
             { value: "system" as const, label: t("systemTheme") },
@@ -95,7 +115,7 @@ export function GeneralSettingsSection({
           ]}
           onChange={onTheme}
         />
-        <SettingsSelect
+        <SettingsSegmentedRow
           id="settings-density"
           label={t("density")}
           description={t("densityDesc")}
@@ -106,10 +126,11 @@ export function GeneralSettingsSection({
           ]}
           onChange={onDensity}
         />
-        <SettingsSelect
+        <SettingsSegmentedRow
           id="settings-close-behavior"
           label={t("closeBehavior")}
           description={t("closeBehaviorDesc")}
+          controlWidth="wide"
           value={closeBehavior}
           options={[
             { value: "ask" as const, label: t("askEveryTime") },
@@ -121,13 +142,28 @@ export function GeneralSettingsSection({
       </SettingsControlGroup>
 
       <SettingsControlGroup title={t("settingsWorkspaceSearch")}>
+        {searchScopeMode && onSearchScopeMode ? (
+          <SettingsSegmentedRow
+            id="settings-general-search-scope"
+            label={t("searchScopeSettings")}
+            description={t("searchScopeSettingsDesc")}
+            controlWidth="wide"
+            value={searchScopeMode}
+            options={[
+              { value: "all" as const, label: t("searchScopeAllIndexed") },
+              { value: "current_scan" as const, label: t("searchScopeCurrentScan") },
+              { value: "custom_roots" as const, label: t("searchScopeCustomRoots") }
+            ]}
+            onChange={onSearchScopeMode}
+          />
+        ) : null}
         <SettingsRow label={t("searchHotkey")} description={t("searchHotkeyDesc")}>
           <button type="button" className="zc-settings-ai-configure" onClick={onOpenSearchSettings} aria-label={t("settingsEditSearchShortcut")}>
-            <kbd className={shortcutKey}>{searchHotkeyLabel}</kbd>
+            <ShortcutKeycaps label={searchHotkeyLabel} />
           </button>
         </SettingsRow>
         <SettingsRow label={t("settingsFolderFilterShortcut")} description={t("settingsFolderFilterShortcutDesc")}>
-          <kbd className={shortcutKey}>{folderFilterHotkeyLabel}</kbd>
+          <ShortcutKeycaps label={folderFilterHotkeyLabel} />
         </SettingsRow>
       </SettingsControlGroup>
 

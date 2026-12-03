@@ -16,6 +16,7 @@ import {
   type BrowseContextProjection,
   type ContextPanelProjection
 } from "./contextPanelProjection";
+import { BrowsePersonalMarksSection } from "./BrowsePersonalMarksSection";
 
 /** Keeps the 980px minimum window on the modal sheet; 1024px+ splits inline. */
 function useInlineContextWidth() {
@@ -185,6 +186,13 @@ function BrowseContextContent({
           </dl>
         </details>
         {isDirectory && projection.onPreview ? <button type="button" className={buttonSecondary} onClick={(event) => projection.onPreview?.(selected, event.currentTarget)}>{t("fmCalculateFolderSize")}</button> : null}
+        {!isDirectory ? (
+          <BrowsePersonalMarksSection
+            entry={selected}
+            t={t}
+            onOpenPreview={(trigger) => projection.onPreview?.(selected, trigger)}
+          />
+        ) : null}
       </section>
     );
   }

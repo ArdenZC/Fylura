@@ -1,7 +1,9 @@
 import { WorkbenchLayout } from "./WorkbenchLayout";
 import { isTauri } from "@tauri-apps/api/core";
 import { FolderComparison } from "../compare/FolderComparison";
-import { ArrowLeft, Copy, FolderInput, Plus, X } from "lucide-react";
+import { FileLibraryNavigation } from "../navigation/FileLibraryNavigation";
+import { LibraryNavigationSurfaceProvider } from "../library/libraryNavigationSurface";
+import { ArrowLeft, ArrowLeftRight, Copy, FolderInput, PanelLeftClose, PanelLeftOpen, Plus, X } from "lucide-react";
 import {
   useCallback,
   useEffect,
@@ -35,6 +37,7 @@ import {
 } from "../../../fileWorkspace/workspaceSession";
 import {
   FileWorkbenchModel,
+  workbenchTargetKey,
   type WorkbenchPane,
   type WorkbenchTab,
 } from "./workbenchModel";
@@ -60,21 +63,39 @@ import "../../../styles/v342-flagship.css";
  * communicates the layout without a text label.
  */
 function PaneLayoutIcon({ count, layout }: { count: number; layout: "columns" | "grid" }) {
-  const cells = count === 1
-    ? ["0,0,16,16"]
-    : count === 2
-      ? ["0,0,7,16", "9,0,7,16"]
-      : count === 3
-        ? ["0,0,9,7", "0,9,9,7", "11,0,5,16"]
-        : layout === "grid"
-          ? ["0,0,7,7", "9,0,7,7", "0,9,7,7", "9,9,7,7"]
-          : ["0,0,4,16", "6,0,4,16", "12,0,4,16", "0,0,0,0"];
   return (
-    <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true" className="wb-pane-layout-icon">
-      {cells.filter((cell) => cell !== "0,0,0,0").map((cell, index) => {
-        const [x, y, width, height] = cell.split(",").map(Number);
-        return <rect key={index} x={x} y={y} width={width} height={height} rx="1.5" />;
-      })}
+    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className="wb-pane-layout-icon">
+      {count === 1 ? (
+        <>
+          <rect x="1.5" y="2" width="13" height="12" rx="2" />
+          <line x1="5.3" y1="2" x2="5.3" y2="14" />
+        </>
+      ) : count === 2 ? (
+        <>
+          <rect x="1.5" y="2" width="13" height="12" rx="2" />
+          <line x1="8" y1="2" x2="8" y2="14" />
+        </>
+      ) : count === 3 ? (
+        <>
+          <rect x="1.5" y="2" width="13" height="12" rx="2" />
+          <line x1="6" y1="2" x2="6" y2="14" />
+          <line x1="10.5" y1="2" x2="10.5" y2="14" />
+        </>
+      ) : layout === "grid" ? (
+        <>
+          <rect x="1.5" y="1.5" width="5.5" height="5.5" rx="1.4" />
+          <rect x="9" y="1.5" width="5.5" height="5.5" rx="1.4" />
+          <rect x="1.5" y="9" width="5.5" height="5.5" rx="1.4" />
+          <rect x="9" y="9" width="5.5" height="5.5" rx="1.4" />
+        </>
+      ) : (
+        <>
+          <rect x="1.5" y="2" width="13" height="12" rx="2" />
+          <line x1="5" y1="2" x2="5" y2="14" />
+          <line x1="8" y1="2" x2="8" y2="14" />
+          <line x1="11" y1="2" x2="11" y2="14" />
+        </>
+      )}
     </svg>
   );
 }
@@ -574,9 +595,33 @@ export function FileLibraryWorkbench({
 
   const [paneMenuOpen, setPaneMenuOpen] = useState(false);
   const [paneMenuClosing, setPaneMenuClosing] = useState(false);
+  const [multiTreeOpen, setMultiTreeOpen] = useState(true);
   const paneMenuRef = useRef<HTMLDivElement | null>(null);
   const paneMenuTriggerRef = useRef<HTMLButtonElement | null>(null);
   const paneMenuTimerRef = useRef<number | null>(null);
+
+  const changePaneCount = useCallback((tabId: string, nextCount: number) => {
+    const tabBefore = model.getSnapshot().tabs.find((item) => item.id === tabId);
+    const sourcePane = tabBefore?.panes.find((p) => p.id === tabBefore.activePaneId) ?? tabBefore?.panes[0];
+    const sourcePath = sourcePane?.path?.trim() ?? "";
+    model.setPaneCount(tabId, nextCount);
+    if (!sourcePath || nextCount <= 1) return;
+    const tabAfter = model.getSnapshot().tabs.find((item) => item.id === tabId);
+    if (!tabAfter) return;
+    const runtimePlatform: WorkspacePlatform = platform === "darwin" ? "macos" : "windows";
+    tabAfter.panes.slice(0, nextCount).forEach((targetPane) => {
+      if (targetPane.id === sourcePane?.id || targetPane.path.trim()) return;
+      if (targetPane.controller.getState().workspace.session.currentTarget !== null) return;
+      void targetPane.controller.resume().then(() => {
+        if (targetPane.path.trim() || targetPane.controller.getState().workspace.session.currentTarget !== null) return null;
+        return targetPane.controller.openBrowse({ platform: runtimePlatform, routingHint: sourcePath });
+      }).then((res) => {
+        if (res && !targetPane.path.trim()) {
+          model.updatePath(targetPane.id, sourcePath, workbenchTargetKey(targetPane.controller.getState().workspace.session.currentTarget));
+        }
+      }).catch(() => undefined);
+    });
+  }, [model, platform]);
 
   function closePaneMenuNow(restore = false) {
     if (paneMenuTimerRef.current !== null) {
@@ -652,7 +697,23 @@ export function FileLibraryWorkbench({
       data-wide={wide}
     >
       <header className="wb-tabs-row">
-        <div className="wb-tab-navigation" data-wb-tab-navigation />
+        <div className="wb-tab-navigation" data-wb-tab-navigation>
+          {active.paneCount > 1 && wide ? (
+            <div className="wb-tab-panel-control">
+              <button
+                type="button"
+                className="file-library-command-button file-library-nav-toggle"
+                data-file-library-nav-toggle="true"
+                aria-label={multiTreeOpen ? t("fileLibraryNavigationClose") : t("fileLibraryNavigationOpen")}
+                aria-expanded={multiTreeOpen}
+                onClick={() => setMultiTreeOpen((open) => !open)}
+              >
+                {multiTreeOpen ? <PanelLeftClose size={15} aria-hidden="true" /> : <PanelLeftOpen size={15} aria-hidden="true" />}
+                <span>{t("fileLibraryNavigationLabel")}</span>
+              </button>
+            </div>
+          ) : null}
+        </div>
         <div className="wb-tabs" role="tablist" aria-label={t("wbTabs")}>
           {state.tabs.map((tab, index) => (
             <div
@@ -788,7 +849,7 @@ export function FileLibraryWorkbench({
                     disabled={locked}
                     aria-pressed={active.paneCount === count}
                     aria-label={`${t("wbPane")} × ${count}`}
-                    onClick={() => model.setPaneCount(active.id, count)}
+                    onClick={() => changePaneCount(active.id, count)}
                   >
                     {count}
                   </button>
@@ -865,7 +926,19 @@ export function FileLibraryWorkbench({
             ) : null}
           </div> : null}
         </div>
+        {active.paneCount === 1 ? (
+          <button
+            type="button"
+            className="wb-quick-compare-btn"
+            disabled={locked}
+            onClick={() => changePaneCount(active.id, 2)}
+          >
+            <ArrowLeftRight size={13} aria-hidden="true" />
+            <span>{t("wbCompareQuick")}</span>
+          </button>
+        ) : null}
         {active.paneCount === 2 ? <FolderComparison key={active.id} compact={!wide} paneIds={visiblePanes.map((pane) => pane.id)} activate={(id) => focus(active.id, id)} /> : null}
+        <div className="wb-tab-cta" data-wb-tab-cta="" />
       </header>
       {active.paneCount > 1 && wide ? (
         <div className="wb-multi-toolbar" data-wb-multi-toolbar="true" role="region" aria-label={t("fileLibraryToolbarLabel")}>
@@ -896,7 +969,10 @@ export function FileLibraryWorkbench({
           <div className="wb-mt-shared-slot" data-wb-multi-bar-slot="" />
         </div>
       ) : null}
-      {state.tabs.map((tab) => (
+      {state.tabs.map((tab) => {
+        const isMultiTab = tab.paneCount > 1 && wide;
+        const tabFocusedPane = tab.panes.find((p) => p.id === tab.activePaneId) ?? tab.panes[0];
+        return (
         <div
           key={tab.id}
           id={`wb-panel-${tab.id}`}
@@ -904,8 +980,20 @@ export function FileLibraryWorkbench({
           aria-labelledby={`wb-tab-${tab.id}`}
           className="wb-tab-panel"
           hidden={state.activeTabId !== tab.id}
-          data-multiple={tab.paneCount > 1 && wide}
+          data-multiple={isMultiTab}
+          data-multi-tree={isMultiTab && multiTreeOpen ? "open" : undefined}
         >
+          {isMultiTab && multiTreeOpen && state.activeTabId === tab.id && tabFocusedPane ? (
+            <aside className="wb-shared-multi-tree" aria-label={t("fileLibraryNavigationLabel")}>
+              <SharedMultiPaneSidebar
+                pane={tabFocusedPane}
+                paneIndex={tab.panes.indexOf(tabFocusedPane)}
+                platform={platform}
+                t={t}
+                onUpdateLocation={(path, key) => model.updatePath(tabFocusedPane.id, path, key ?? null)}
+              />
+            </aside>
+          ) : null}
           <WorkbenchLayout tab={tab} model={model} wide={wide} revealCount={tab.id === active.id ? revealCount : tab.paneCount} label={t("wbResizePane")} disabled={locked}>
           {tab.panes.map((pane, index) => {
             const tabReveal = tab.id === active.id ? revealCount : tab.paneCount;
@@ -965,10 +1053,69 @@ export function FileLibraryWorkbench({
           })}
           </WorkbenchLayout>
         </div>
-      ))}
+        );
+      })}
     </div>
   );
 }
+
+const SharedMultiPaneSidebar = memo(function SharedMultiPaneSidebar({
+  pane,
+  paneIndex,
+  platform,
+  t,
+  onUpdateLocation
+}: {
+  pane: WorkbenchPane;
+  paneIndex: number;
+  platform: string;
+  t: Translator;
+  onUpdateLocation: (path: string, targetKey?: string | null) => void;
+}) {
+  const subscribe = useCallback((listener: () => void) => pane.controller.subscribe(listener), [pane.controller]);
+  const getSnapshot = useCallback(() => pane.controller.getState(), [pane.controller]);
+  const paneState = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const scope = useFileLibraryStore((s) => s.scope);
+  const setScope = useFileLibraryStore((s) => s.setScope);
+  const navPlatform = platform === "darwin" || platform === "win32" ? platform : "browser";
+  return (
+    <div ref={rootRef} className="wb-shared-multi-tree-inner">
+      <PaneContext.Provider
+        value={{
+          id: pane.id,
+          paneIndex,
+          rootRef,
+          projection: pane.projection,
+          scope: scope as LibraryScope,
+          setScope,
+          routingHint: pane.path,
+          pathTargetKey: pane.pathTargetKey,
+          visible: true,
+          focused: true,
+          wideMultiPane: true,
+          updateLocation: onUpdateLocation,
+          registerPreview: () => undefined,
+          activate: () => undefined,
+          activateTarget: () => undefined,
+          beforeMutation: async () => undefined,
+          afterMutation: async () => undefined
+        }}
+      >
+        <LibraryNavigationSurfaceProvider>
+          <FileLibraryNavigation
+            controller={pane.controller}
+            state={paneState}
+            layout="large"
+            platform={navPlatform}
+            t={t}
+            onClose={() => undefined}
+          />
+        </LibraryNavigationSurfaceProvider>
+      </PaneContext.Provider>
+    </div>
+  );
+});
 /**
  * PaneHost renders a full Files workspace (tree, list, status bar). The
  * workbench re-renders on every pane-count/focus change; without memoisation a

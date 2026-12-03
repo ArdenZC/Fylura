@@ -8,6 +8,8 @@ import type { BrowseSortSpec, LocationDescriptor } from "../../../types/fileWork
 import type { BrowsePresentationEntry } from "../presentation/contracts";
 import { launchBrowseEntry, openBrowseWindowsShellMenu, revealBrowseEntry } from "../../../api/fileWorkspaceApi";
 import { cn } from "../../../utils/tw";
+import { formatBytes } from "../../../utils/format";
+import { useMountedLocations } from "../navigation/mountedLocations";
 import { useFileLibraryExperience } from "../FileLibraryExperienceProvider";
 import {
   isActivatableLocation,
@@ -54,6 +56,7 @@ export function BrowseMode({ locationRow }: { locationRow?: ReactNode } = {}) {
     catch { return false; }
   });
   const { platform } = useCommandContext();
+  const mounted = useMountedLocations(!pane?.wideMultiPane && (pane?.visible ?? true));
   const source = useBrowseSourceOwner({ controller, state, t, platform, showHidden });
   const showingLocationPicker = state.detachedBrowse || source.showLocationPicker || source.target === null || source.browse === null;
   const locationUnavailable = source.browse !== null && (source.browse.location.availability !== "available"
@@ -739,30 +742,40 @@ export function BrowseMode({ locationRow }: { locationRow?: ReactNode } = {}) {
           /> : null}
         </div>
       </div>
-      <FileLibraryStatusBar
-        loadedCount={source.loadedCount}
-        totalCount={source.knownCount}
-        selectionCount={source.selectedCount}
-        selectionScope={source.selectedCount === 0 ? "none" : source.directorySelection ? "directory" : "loaded"}
-        selectedSize={selectedSize}
-        statusText={[changeStatusText ?? statusText].filter(Boolean).join(" · ")}
-        sourceText={`${source.browse.location.displayName} · ${completion === "complete" ? t("browseEnumerationCompleteShort") : t("browseEnumerationPartialShort")}`}
-        live
-        t={t}
-        actions={<>
-          <button type="button" onClick={source.openLocationPicker}>{t("browseLocationsButton")}</button>
-          <button
-            type="button"
-            disabled={source.enumerationState === "loading"
-              || source.enumerationState === "loading_more"
-              || source.changeState === "checking"
-              || source.changeState === "refreshing"}
-            onClick={() => void source.refreshEnumeration()}
-          >
-            {t("browseRefresh")}
-          </button>
-        </>}
-      />
+      {!pane?.wideMultiPane ? (
+        <FileLibraryStatusBar
+          loadedCount={source.loadedCount}
+          totalCount={source.knownCount}
+          selectionCount={source.selectedCount}
+          selectionScope={source.selectedCount === 0 ? "none" : source.directorySelection ? "directory" : "loaded"}
+          selectedSize={selectedSize}
+          statusText={platform === "darwin" && source.breadcrumbs.length > 0
+            ? source.breadcrumbs.map((crumb) => crumb.label).join(" › ")
+            : [changeStatusText ?? statusText].filter(Boolean).join(" · ")}
+          sourceText={(() => {
+            const freeVol = mounted.locations.find((loc) => typeof loc.volume?.availableBytes === "number" && loc.volume.availableBytes > 0);
+            const freeSuffix = freeVol?.volume?.availableBytes
+              ? ` | ${t("statusAvailableDisk").replace("{size}", formatBytes(freeVol.volume.availableBytes))}`
+              : "";
+            return `● ${source.browse.location.displayName} · ${completion === "complete" ? t("browseEnumerationCompleteShort") : t("browseEnumerationPartialShort")}${freeSuffix}`;
+          })()}
+          live
+          t={t}
+          actions={platform === "darwin" ? undefined : <>
+            <button type="button" onClick={source.openLocationPicker}>{t("browseLocationsButton")}</button>
+            <button
+              type="button"
+              disabled={source.enumerationState === "loading"
+                || source.enumerationState === "loading_more"
+                || source.changeState === "checking"
+                || source.changeState === "refreshing"}
+              onClick={() => void source.refreshEnumeration()}
+            >
+              {t("browseRefresh")}
+            </button>
+          </>}
+        />
+      ) : null}
     </div>
   );
 }

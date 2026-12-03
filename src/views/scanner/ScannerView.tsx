@@ -1,18 +1,21 @@
-import { HardDrive, ListChecks, FolderOpen } from "lucide-react";
+import { HardDrive, ListChecks, FolderOpen, RotateCw } from "lucide-react";
 import { useEffect, useState } from "react";
 import { tauriApi, type ManagedScanEvent, type ScanRootDto } from "../../api/tauriApi";
 import { requestSettingsSection } from "../../components/spotlight/commandRegistry";
-import { useI18nContext, useNavigationContext } from "../../contexts/AppContexts";
+import { useCommandContext, useI18nContext, useNavigationContext } from "../../contexts/AppContexts";
 import { useBackgroundIndexerStore } from "../../store/useBackgroundIndexerStore";
 import { useFileLibraryStore } from "../../store/useFileLibraryStore";
+import { useFileLibraryInspectorStore, useFileLibrarySelectionStore } from "../../store/useFileLibraryV2Store";
 import { organizationPlanReviewCount, selectReviewableOrganizationPlan, useOrganizationPlanStore } from "../../store/useOrganizationPlanStore";
 import { useOperationQueueStore } from "../../store/useOperationQueueStore";
 import { useScanManagerStore } from "../../store/useScanManagerStore";
+import { projectAcceptedFileLibraryActivation } from "../../utils/fileLibraryActivation";
 import { formatBytes } from "../../utils/format";
 import { resolveReclaimableBytes } from "../../utils/reclaimableBytes";
-import { cn } from "../../utils/tw";
+import { buttonSecondary, cn } from "../../utils/tw";
 import { summarizeWatcherHealth, watcherHealthAttentionCount } from "../../utils/watcherPresentation";
-import type { AnalysisRun } from "../../types/domain";
+import type { AnalysisRun, FileRecord } from "../../types/domain";
+import { useOptionalFileLibraryExperience } from "../fileLibrary/FileLibraryExperienceProvider";
 import { pageSurface } from "../shared/ui";
 import { OverviewPriorityTask } from "../overview/OverviewPriorityTask";
 import { requestOnboardingReopen } from "../../components/onboardingReopen";
@@ -22,6 +25,7 @@ import {
   OverviewBackgroundTaskList,
   OverviewQuickActions,
   OverviewRecentActivityList,
+  OverviewRecentFilesList,
   OverviewSpaceSummary,
   OverviewSystemCoverage,
   type OverviewQuickAction,
@@ -58,7 +62,11 @@ const OVERVIEW_HEALTH_SAFETY_REFRESH_MS = 60_000;
 export function ScannerView() {
   const { t, language } = useI18nContext();
   const { setView } = useNavigationContext();
+  const { platform } = useCommandContext();
+  const fileLibraryExperience = useOptionalFileLibraryExperience();
+  const setSelectedFileId = useFileLibraryStore((state) => state.setSelectedFileId);
   const [isCancelDialogOpen, setIsCancelDialogOpen] = useState(false);
+  const [recentFiles, setRecentFiles] = useState<FileRecord[]>([]);
   const scope = useFileLibraryStore((state) => state.scope);
   const stats = useFileLibraryStore((state) => state.stats);
   const isClassifyingWithAI = useFileLibraryStore((state) => state.isClassifyingWithAI);
@@ -100,13 +108,14 @@ export function ScannerView() {
     const lastWatcherState = new Map<string, string>();
     const refreshHealth = async () => {
       const refreshEpoch = ++healthRefreshEpoch;
-      const [indexResult, rootsResult, managedScopesResult, analysisResult, analysisRunsResult, contentResult] = await Promise.allSettled([
+      const [indexResult, rootsResult, managedScopesResult, analysisResult, analysisRunsResult, contentResult, pagedFilesResult] = await Promise.allSettled([
         tauriApi.getGlobalIndexStatus(),
         tauriApi.listScanRoots(),
         tauriApi.listManagedScopes(),
         tauriApi.getActiveAnalysisRun(),
         tauriApi.listAnalysisRuns(20),
-        tauriApi.listContentRuns(10)
+        tauriApi.listContentRuns(10),
+        typeof tauriApi.getPagedFiles === "function" ? tauriApi.getPagedFiles(10, 0) : Promise.resolve(null)
       ]);
       const isCurrentRefresh = () => !disposed && refreshEpoch === healthRefreshEpoch;
       if (!isCurrentRefresh()) return;
@@ -116,6 +125,13 @@ export function ScannerView() {
       if (analysisResult.status === "fulfilled") setActiveAnalysisRun(analysisResult.value);
       if (analysisRunsResult.status === "fulfilled") setAnalysisRuns(analysisRunsResult.value);
       if (contentResult.status === "fulfilled") setContentRuns(contentResult.value);
+      if (pagedFilesResult.status === "fulfilled") {
+        const items = (pagedFilesResult.value?.files ?? [])
+          .filter((item) => !item.is_stale)
+          .sort((a, b) => Date.parse(b.modified_at || "") - Date.parse(a.modified_at || ""))
+          .slice(0, 5);
+        setRecentFiles(items);
+      }
       if (rootsResult.status !== "fulfilled") {
         setContentCoverage({ known: false, enabled: 0, total: 0 });
         return;
@@ -310,8 +326,18 @@ export function ScannerView() {
     contentTotal: contentCoverage.total
   };
   const overviewMetrics = [
-    { label: t("overviewMetricFiles"), value: stats.totalFiles.toLocaleString() },
-    { label: t("overviewMetricSuggestions"), value: planReviewCount.toLocaleString() },
+    {
+      label: t("overviewMetricFiles"),
+      value: stats.totalFiles.toLocaleString(),
+      hint: overviewRoots.length > 0
+        ? t("overviewMetricFilesHintRoots").replace("{count}", overviewRoots.length.toLocaleString(language))
+        : t("overviewMetricFilesHintIndexed")
+    },
+    {
+      label: t("overviewMetricSuggestions"),
+      value: planReviewCount.toLocaleString(),
+      hint: planReviewCount > 0 ? t("overviewMetricWaitingReview") : t("overviewMetricAllClear")
+    },
     cleanupMetric
   ];
   const quickActions: OverviewQuickAction[] = [
@@ -381,10 +407,27 @@ export function ScannerView() {
     setIsCancelDialogOpen(false);
   }
 
+  function openRecentFile(file: FileRecord) {
+    const slash = Math.max(file.path.lastIndexOf("/"), file.path.lastIndexOf("\\"));
+    const folderPath = slash > 0 ? file.path.slice(0, slash) : file.path;
+    setSelectedFileId(file.id);
+    projectAcceptedFileLibraryActivation(file.id, {
+      setExplicitSelection: useFileLibrarySelectionStore.getState().setExplicit,
+      loadDetail: useFileLibraryInspectorStore.getState().loadDetail
+    });
+    setView("library");
+    if (fileLibraryExperience?.controller) {
+      void fileLibraryExperience.controller.openBrowse({
+        platform: platform === "darwin" ? "macos" : "windows",
+        routingHint: folderPath
+      }).catch(() => undefined);
+    }
+  }
+
   const hour = new Date().getHours();
   const greeting = t(hour < 11 ? "overviewGreetingMorning" : hour < 18 ? "overviewGreetingAfternoon" : "overviewGreetingEvening");
   return (
-    <div className={cn(pageSurface, "v340-page")}>
+    <div className={cn(pageSurface, "v340-page pb-8")}>
       <OverviewPriorityTask
         task={priorityTask}
         t={t}
@@ -395,14 +438,31 @@ export function ScannerView() {
         header={{
           title: greeting,
           description: t("overviewWorkspaceSummary").replace("{count}", stats.totalFiles.toLocaleString(language)),
-          secondaryAction: <button type="button" className="zc-quiet-pill" onClick={requestOnboardingReopen}>{t("onboardingReopenIntro")}</button>
+          secondaryAction: (
+            <>
+              <button type="button" className="zc-quiet-pill" onClick={requestOnboardingReopen}>{t("onboardingReopenIntro")}</button>
+              <button type="button" className={buttonSecondary} disabled={isScanning} onClick={() => void handleScan()}>
+                <RotateCw size={14} className={isScanning ? "animate-spin" : undefined} aria-hidden="true" />
+                <span>{t("overviewRescanAction")}</span>
+              </button>
+            </>
+          )
         }}
       />
 
       <OverviewQuickActions actions={quickActions} t={t} />
 
-      {/* v6：原型把「最近文件」放在「下一步」之后，其余诊断信息压到下面 */}
-      <OverviewRecentActivityList activities={activities} t={t} language={language} onOpenHistory={() => setView("restore")} />
+      <OverviewRecentFilesList
+        files={recentFiles}
+        t={t}
+        language={language}
+        onOpenFile={openRecentFile}
+        onViewAll={() => setView("library")}
+      />
+
+      {activities.length > 0 ? (
+        <OverviewRecentActivityList activities={activities} t={t} language={language} onOpenHistory={() => setView("restore")} />
+      ) : null}
 
       <ScanTaskPanel
         state={scanVisualState}

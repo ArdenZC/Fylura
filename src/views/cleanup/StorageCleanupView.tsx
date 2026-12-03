@@ -1090,18 +1090,24 @@ function StorageCleanupPanel({
 
   return (
     <>
-      <div className={cn(pageSurface, "v340-page")} data-cleanup-authority="analysis-run-finding" data-cleanup-preview-state={preview ? "ready" : "none"}>
-        <section className="v340-panel grid gap-2 p-3" data-cleanup-scope>
-          <div className="flex flex-wrap items-start justify-between gap-3">
-            <div className="min-w-0">
+      <div className={cn(pageSurface, "v340-page pb-8")} data-cleanup-authority="analysis-run-finding" data-cleanup-preview-state={preview ? "ready" : "none"}>
+        <section className={cn("v340-panel grid gap-2 p-3", run && canReviewFindings && "zc-cleanup-scope-compact")} data-cleanup-scope data-compact={run && canReviewFindings ? "true" : undefined}>
+          <div className="flex flex-wrap items-center justify-between gap-2.5">
+            <div className="flex min-w-0 flex-wrap items-baseline gap-x-2.5 gap-y-0.5">
               <h2 className={sectionHeading}>{t("storageCleanupCurrentScope")}</h2>
-              <p className={sectionDescription}>
+              <p className={cn(sectionDescription, "truncate")}>
                 {selectedRoots.length
                   ? selectedRoots.map((root) => replaceCopy("storageCleanupScopeValue", { path: root })).join(" / ")
                   : t("storageCleanupNoScopeSelected")}
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
+              <div className="flex flex-wrap gap-1.5" aria-label={t("storageCleanupQuickScopesLabel")}>
+                <Button variant="ghost" size="compact" disabled={isMutating || isAiWorking} onClick={() => void chooseQuickScope("downloads").catch(() => undefined)}>{t("storageCleanupQuickDownloads")}</Button>
+                <Button variant="ghost" size="compact" disabled={isMutating || isAiWorking} onClick={() => void chooseQuickScope("desktop").catch(() => undefined)}>{t("storageCleanupQuickDesktop")}</Button>
+                <Button variant="ghost" size="compact" disabled={isMutating || isAiWorking} onClick={() => void chooseQuickScope("documents").catch(() => undefined)}>{t("storageCleanupQuickDocuments")}</Button>
+                <Button variant="ghost" size="compact" disabled={isMutating || isAiWorking} onClick={() => void chooseQuickScope("temp").catch(() => undefined)}>{t("storageCleanupQuickTemp")}</Button>
+              </div>
               <Button variant="secondary" size="compact" disabled={isMutating || isAiWorking} onClick={() => void chooseScope().catch(() => undefined)}>
                 <FolderOpen size={15} aria-hidden="true" />{t("storageCleanupChooseFolder")}
               </Button>
@@ -1115,12 +1121,6 @@ function StorageCleanupPanel({
                 </Button>
               ) : null}
             </div>
-          </div>
-          <div className="flex flex-wrap gap-2" aria-label={t("storageCleanupQuickScopesLabel")}>
-            <Button variant="ghost" size="compact" disabled={isMutating || isAiWorking} onClick={() => void chooseQuickScope("downloads").catch(() => undefined)}>{t("storageCleanupQuickDownloads")}</Button>
-            <Button variant="ghost" size="compact" disabled={isMutating || isAiWorking} onClick={() => void chooseQuickScope("desktop").catch(() => undefined)}>{t("storageCleanupQuickDesktop")}</Button>
-            <Button variant="ghost" size="compact" disabled={isMutating || isAiWorking} onClick={() => void chooseQuickScope("documents").catch(() => undefined)}>{t("storageCleanupQuickDocuments")}</Button>
-            <Button variant="ghost" size="compact" disabled={isMutating || isAiWorking} onClick={() => void chooseQuickScope("temp").catch(() => undefined)}>{t("storageCleanupQuickTemp")}</Button>
           </div>
         </section>
 
@@ -1163,9 +1163,9 @@ function StorageCleanupPanel({
               </NoticeBanner>
             ) : null}
             {!isRunInProgress(run) && !runIsPartial && runState === "completed" ? (
-              run.findingsPublished > 0 ? <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm" role="status">
-                <strong className="text-[var(--zc-text-primary)]">{t("storageCleanupRunCompleted")}</strong>
-                <span className={metadataText}>{replaceCopy("storageCleanupRunCompletedDesc", { detectors: run.detectorsCompleted, findings: run.findingsPublished })}</span>
+              run.findingsPublished > 0 ? <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs" role="status">
+                <strong className="font-medium text-[var(--zc-text-secondary)]">{t("storageCleanupRunCompleted")}</strong>
+                <span className="text-[var(--zc-text-tertiary)]">· {replaceCopy("storageCleanupRunCompletedDesc", { detectors: run.detectorsCompleted, findings: run.findingsPublished })}</span>
               </div> : <NoticeBanner tone="success" title={t("storageCleanupRunCompletedEmptyTitle")}>
                 {t("storageCleanupRunCompletedEmptyDesc")}
               </NoticeBanner>
@@ -1189,37 +1189,35 @@ function StorageCleanupPanel({
 
         {run && canReviewFindings ? (
           <>
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div>
-                <h2 className={sectionHeading}>{t("storageCleanupFindingsTitle")}</h2>
-                <p className={sectionDescription}>{t("storageCleanupFindingsDescription")}</p>
-              </div>
-              {activeTier === "safe" ? <Button variant="secondary" size="compact" disabled={isMutating || isAiWorking || !(groups.find((group) => group.tier === "safe")?.selectableCount ?? run.safeCount)} onClick={() => void selectSafeGroup()}>{t("cleanupSelectSafeGroup").replace("{count}", String(groups.find((group) => group.tier === "safe")?.selectableCount ?? run.safeCount))}</Button> : null}
-              {activeTier === "review" && api.analyzeCleanupCandidatesWithAI ? (
-                <Button variant="secondary" size="compact" disabled={isCheckingAIReadiness || aiWorkState === "canceling" || isMutating || (aiWorkState === "idle" && (!run.reviewCount || aiReadiness?.cleanup.state !== "ready"))} onClick={() => {
-                  if (aiWorkState === "running") cancelAiRecheck();
-                  else if (aiWorkState === "idle") void recheckReviewFindings().catch(() => undefined);
-                }}>
-                  {aiWorkState !== "idle" || isCheckingAIReadiness ? <LoaderCircle size={14} className="animate-spin" aria-hidden="true" /> : <Sparkles size={14} aria-hidden="true" />}
-                  {aiWorkState === "running" ? t("storageCleanupAIRecheckCancel") : aiWorkState === "canceling" ? t("storageCleanupAIRecheckCanceling") : t("storageCleanupAIRecheck")}
-                </Button>
-              ) : null}
-            </div>
             <section className="v340-kpi" aria-label={t("storageCleanupRunMetricsLabel")}>
               <MetricStrip
                 ariaLabel={t("storageCleanupRunMetricsLabel")}
                 density="compact"
                 items={[
-                  { label: t("storageCleanupSummaryCandidates"), value: run.findingsPublished.toLocaleString() },
                   { label: t("storageCleanupSummaryReclaimable"), value: formatBytes(runReclaimable.bytes), tone: "green" },
+                  { label: t("storageCleanupSummaryCandidates"), value: run.findingsPublished.toLocaleString() },
                   { label: t("storageCleanupKpiSelected"), value: selectedFindingIds.size.toLocaleString(), hint: formatBytes(selectedBytes) },
                   { label: t("storageCleanupSummaryRecovery"), value: t("storageCleanupSummaryRecoveryValue") }
                 ]}
               />
             </section>
+            <div className="flex flex-wrap items-center justify-between gap-2.5">
+              <CleanupGroups run={run} groups={groups} active={activeTier} disabled={isMutating || isAiWorking} onChange={changeActiveTier} t={t} />
+              <div className="flex flex-wrap items-center gap-2">
+                {activeTier === "safe" ? <Button variant="secondary" size="compact" disabled={isMutating || isAiWorking || !(groups.find((group) => group.tier === "safe")?.selectableCount ?? run.safeCount)} onClick={() => void selectSafeGroup()}>{t("cleanupSelectSafeGroup").replace("{count}", String(groups.find((group) => group.tier === "safe")?.selectableCount ?? run.safeCount))}</Button> : null}
+                {activeTier === "review" && api.analyzeCleanupCandidatesWithAI ? (
+                  <Button variant="secondary" size="compact" disabled={isCheckingAIReadiness || aiWorkState === "canceling" || isMutating || (aiWorkState === "idle" && (!run.reviewCount || aiReadiness?.cleanup.state !== "ready"))} onClick={() => {
+                    if (aiWorkState === "running") cancelAiRecheck();
+                    else if (aiWorkState === "idle") void recheckReviewFindings().catch(() => undefined);
+                  }}>
+                    {aiWorkState !== "idle" || isCheckingAIReadiness ? <LoaderCircle size={14} className="animate-spin" aria-hidden="true" /> : <Sparkles size={14} aria-hidden="true" />}
+                    {aiWorkState === "running" ? t("storageCleanupAIRecheckCancel") : aiWorkState === "canceling" ? t("storageCleanupAIRecheckCanceling") : t("storageCleanupAIRecheck")}
+                  </Button>
+                ) : null}
+              </div>
+            </div>
             {groupRead !== null ? <div className="flex items-center justify-between gap-2 text-sm" role="status">{t("cleanupGroupReading").replace("{count}", String(groupRead))}<Button variant="secondary" size="compact" onClick={() => groupAbort.current?.abort()}>{t("cancel")}</Button></div> : null}
             {aiStatus ? <NoticeBanner tone="info" title={t("storageCleanupAIRecheck")}>{aiStatus}</NoticeBanner> : null}
-            <CleanupGroups run={run} groups={groups} active={activeTier} disabled={isMutating || isAiWorking} onChange={changeActiveTier} t={t} />
             <section className="v340-panel min-w-0" data-cleanup-findings data-cleanup-findings-virtualized={virtualizeFindings}>
               {loadingFindings && !findings.length ? <DurableTaskStatus state="running" title={t("storageCleanupFindingsLoading")} description={t("storageCleanupFindingsLoadingDesc")} density="compact" /> : null}
               {!loadingFindings && !findings.length ? <StateBlock tone={activeTier === "caution" ? "info" : "neutral"} title={t("storageCleanupNoFindingsTitle")} description={t("storageCleanupNoFindingsDesc")} density="compact" /> : null}

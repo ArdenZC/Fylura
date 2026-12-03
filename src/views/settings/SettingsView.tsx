@@ -1109,6 +1109,8 @@ export function SettingsView() {
           searchHotkeyLabel={hotkey}
           folderFilterHotkeyLabel={formatHotkeyLabel("CmdOrCtrl+F", platform)}
           onOpenSearchSettings={() => focusSettingsSection("settings-search")}
+          searchScopeMode={platform === "win32" ? undefined : searchScopeMode}
+          onSearchScopeMode={platform === "win32" ? undefined : (next) => void updateSearchScopeMode(next)}
         />
 
         <FileSourcesSettingsSection

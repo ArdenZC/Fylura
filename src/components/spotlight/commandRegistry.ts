@@ -37,6 +37,7 @@ export const SPOTLIGHT_COMMAND_CATALOG: readonly SpotlightCommandDefinition[] = 
   definition("cleanup", "storageCleanup", "commandCleanupDesc", ["清理", "空间", "cleanup", "storage", "safe trash"], "actions", "cleanup"),
   definition("history", "history", "commandHistoryDesc", ["历史", "恢复", "history", "restore"], "history", "restore"),
   definition("automation", "automation", "commandAutomationDesc", ["自动化", "规则", "automation", "rules"], "actions", "automation"),
+  definition("batch-rename", "spotlightBatchRenameLabel", "spotlightBatchRenameDesc", ["批量重命名", "重命名", "rename", "batch rename"], "actions", "library"),
   definition("settings", "settings", "commandSettingsDesc", ["设置", "偏好", "settings"], "settings", "settings"),
   definition("search-scope-settings", "searchScopeSettings", "commandSearchScopeDesc", ["搜索范围", "范围设置", "search scope"], "settings", "settings", "all", "settings-search-scope"),
   definition("global-index-settings", "globalIndexSettings", "commandGlobalIndexDesc", ["全局索引", "managed", "global index", "index"], "settings", "settings", "all", "settings-global-index"),
@@ -88,6 +89,17 @@ export function queryCommandRegistry(query: string, registry: SpotlightCommand[]
   );
 }
 
+export const BATCH_RENAME_REQUEST_EVENT = "fylura:request-batch-rename";
+
+export function requestBatchRename() {
+  try {
+    window.sessionStorage.setItem(BATCH_RENAME_REQUEST_EVENT, "1");
+  } catch {
+    // In-memory event handles the current session.
+  }
+  window.dispatchEvent(new CustomEvent(BATCH_RENAME_REQUEST_EVENT));
+}
+
 export function executeSpotlightCommand(
   command: SpotlightCommand,
   actions: {
@@ -98,6 +110,7 @@ export function executeSpotlightCommand(
 ) {
   actions.setView(command.view);
   if (command.settingsSection) actions.requestSettingsSection(command.settingsSection);
+  if (command.id === "batch-rename") requestBatchRename();
   actions.onClose();
 }
 

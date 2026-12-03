@@ -1,7 +1,9 @@
 import { isTauri } from "@tauri-apps/api/core";
 import { readSystemClipboardForPaste, writeSystemClipboardForCopy } from "./systemClipboardTransfer";
 import { usePane } from "../workbench/PaneContext";
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { createPortal } from "react-dom";
+import { BATCH_RENAME_REQUEST_EVENT } from "../../../components/spotlight/commandRegistry";
 import { Activity, Brush, Copy, Scissors, ClipboardPaste, FolderInput, PackagePlus, Sparkles, Star, X, FolderOpen, MoreHorizontal, Package, File, FilePlus2, Check, AlertTriangle, ChevronRight, FolderPlus, Pencil, Trash2, ListOrdered } from "lucide-react";
 import { openFolderDialog } from "../../../utils/openFolderDialog";
 import { fileManagementApi as api, type PersistentBasketEntry, type TransferAction, type TransferPreview, type TransferTicket, type SavedPlace } from "../../../api/fileManagementApi";
@@ -1667,7 +1669,41 @@ export function FileManagementToolbar({ docked = false }: { docked?: boolean } =
     }
     setView("cleanup");
   }
-  const compactDock = docked && platform === "win32";
+  const compactDock = docked && (platform === "win32" || platform === "darwin");
+  const [tabCtaSlot, setTabCtaSlot] = useState<HTMLElement | null>(null);
+  useLayoutEffect(() => {
+    if (!docked) {
+      setTabCtaSlot(null);
+      return;
+    }
+    setTabCtaSlot(document.querySelector<HTMLElement>("[data-wb-tab-cta]"));
+  }, [docked]);
+
+  useEffect(() => {
+    if (!focused) return;
+    const handleSpotlightBatchRename = () => {
+      try { window.sessionStorage.removeItem(BATCH_RENAME_REQUEST_EVENT); } catch { /* ignore */ }
+      if (selectedBrowseEntries.length < 2 && surface?.browseSource && surface.browseSource.currentPageCount >= 2) {
+        surface.browseSource.selectCurrentPage();
+        window.setTimeout(() => batchRenameSelection(), 60);
+      } else {
+        batchRenameSelection();
+      }
+    };
+    if (window.sessionStorage?.getItem(BATCH_RENAME_REQUEST_EVENT) === "1") {
+      handleSpotlightBatchRename();
+    }
+    window.addEventListener(BATCH_RENAME_REQUEST_EVENT, handleSpotlightBatchRename);
+    return () => window.removeEventListener(BATCH_RENAME_REQUEST_EVENT, handleSpotlightBatchRename);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focused, selectedBrowseEntries.length]);
+
+  const organizeCtaButton = (
+    <button type="button" className="fm-organize-cta" data-fm-primary-organize onClick={() => openOrganizeFromWorkspace(true)}>
+      {!compactDock && <Sparkles size={13} aria-hidden="true" />}
+      <span>{canOrganizeSelectedBrowseFiles ? t("fmOrganizeSelected").replace("{count}", String(selectedOrganizeFileEntries.length)) : t("fmOrganizeCurrentFolder")}</span>
+    </button>
+  );
   const basicActions = <>
       <button className={buttonGhost} disabled={busy || state.transferActive || !surface?.browse || !surface.routingHint} title={t("fmShortcutNewFolder")} aria-label={t("fmNewFolder")} data-fm-primary-action onClick={createDirectory}><FolderPlus size={14}/><span className="fm-action-label">{t("fmNewFolder")}</span></button>
       <button className={buttonGhost} disabled={busy || state.transferActive || !surface?.browse || !surface.routingHint} aria-label={t("fmNewFile")} data-fm-primary-action data-fm-group-end onClick={createEmptyFile}><FilePlus2 size={14}/><span className="fm-action-label">{t("fmNewFile")}</span></button>
@@ -1684,10 +1720,7 @@ export function FileManagementToolbar({ docked = false }: { docked?: boolean } =
       <button className={cn(buttonGhost, "fm-result-trigger")} aria-expanded={panel === "tasks"} onClick={(event) => panel === "tasks" ? closePanel() : openPanel("tasks", event.currentTarget)}><Activity size={14}/><span>{t("fmTasks")}{taskAttentionCount ? ` · ${taskAttentionCount}` : ""}</span></button>
       <button className={cn(buttonGhost, "fm-more-trigger")} aria-label={t("fmMore")} title={t("fmMore")} aria-expanded={panel === "more"} aria-controls={panelId} onClick={(event) => panel === "more" ? closePanel() : openPanel("more", event.currentTarget)}><MoreHorizontal size={16}/>{!compactDock && t("fmMore")}{!compactDock && state.basketTotal > 0 && <CountBadge className="fm-count" value={state.basketTotal} />}</button>
       {!!state.results.length && <button className={cn(buttonGhost, "fm-result-trigger")} aria-expanded={panel === "results"} onClick={(event) => panel === "results" ? closePanel() : openPanel("results", event.currentTarget)}>{state.results.some((log) => log.status !== "success") ? <AlertTriangle size={14}/> : <Check size={14}/>}<span>{resultsSummary}</span></button>}
-      <button type="button" className="fm-organize-cta" data-fm-primary-organize onClick={() => openOrganizeFromWorkspace(true)}>
-        {!compactDock && <Sparkles size={13} aria-hidden="true" />}
-        <span>{canOrganizeSelectedBrowseFiles ? t("fmOrganizeSelected").replace("{count}", String(selectedOrganizeFileEntries.length)) : t("fmOrganizeCurrentFolder")}</span>
-      </button>
+      {docked && tabCtaSlot && focused ? createPortal(organizeCtaButton, tabCtaSlot) : organizeCtaButton}
     </div>
     {focused && (error || notice) && <div className="fm-notice" role={error ? "alert" : "status"}>{error || notice}<button className={buttonGhost} aria-label={t("fmDismiss")} onClick={dismissNotice}><X size={14}/></button></div>}
       {focused && state.activeTransferTask && state.transferRunning && <aside className="fm-task-progress" role="status" aria-live="polite">

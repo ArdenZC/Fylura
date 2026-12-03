@@ -1,6 +1,6 @@
 import type { DeleteDestination } from "../../../types/domain";
 import type { Translator } from "../../../types/ui";
-import { SettingsSection, SettingsSelect } from "../components/SettingsPrimitives";
+import { SettingsSection, SettingsSegmentedRow } from "../components/SettingsPrimitives";
 
 export function StorageSettingsSection({ t, deleteDestination, onDeleteDestination }: {
   t: Translator;
@@ -9,10 +9,11 @@ export function StorageSettingsSection({ t, deleteDestination, onDeleteDestinati
 }) {
   return (
     <SettingsSection id="settings-storage" title={t("settingsNavStorage")}>
-      <SettingsSelect
+      <SettingsSegmentedRow
         id="settings-delete-destination"
         label={t("settingsDeleteDestination")}
         description={t("settingsDeleteDestinationDesc")}
+        controlWidth="wide"
         value={deleteDestination}
         options={[
           { value: "fylura_trash" as const, label: t("settingsFyluraTrash") },

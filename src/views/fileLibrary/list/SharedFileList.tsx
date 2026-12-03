@@ -1,6 +1,7 @@
 import { usePane } from "../workbench/PaneContext";
 import { useAppStore } from "../../../store/useAppStore";
-import { AlertTriangle, Check, FileText, Folder, FolderOpen } from "lucide-react";
+import { AlertTriangle, Check, FileText, Folder, FolderOpen, Star } from "lucide-react";
+import { getAllBrowseTags, getBrowseMark, useBrowsePersonalMarksSnapshot } from "../context/browsePersonalMarksStore";
 import { memo, useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent, type PointerEvent as ReactPointerEvent } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import type { BrowseSortSpec } from "../../../types/fileWorkspace";
@@ -183,6 +184,7 @@ export function SharedFileList({
   onSort?: (field: BrowseSortSpec["field"]) => void;
 }) {
   const pane = usePane();
+  useBrowsePersonalMarksSnapshot();
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const resizeRef = useRef<{ index: number; startX: number; initialWidth: number } | null>(null);
   const [columnWidths, setColumnWidths] = useState(readListColumnWidths);
@@ -223,6 +225,7 @@ export function SharedFileList({
         if (currentColumns.showType === nextColumns.showType
           && currentColumns.showModified === nextColumns.showModified
           && currentColumns.showSize === nextColumns.showSize
+          && (current >= 380) === (width >= 380)
           && listNameMinWidth(current) === listNameMinWidth(width)) {
           return current;
         }
@@ -359,7 +362,10 @@ export function SharedFileList({
     }
   }
 
-  const { showType, showModified, showSize } = listColumnSet(containerWidth);
+  const rawColumns = listColumnSet(containerWidth);
+  const showType = !pane?.wideMultiPane && rawColumns.showType;
+  const showModified = pane?.wideMultiPane ? (containerWidth <= 0 || containerWidth >= 380) : rawColumns.showModified;
+  const showSize = rawColumns.showSize;
   const columns: { field: BrowseSortSpec["field"]; label: string; widthIndex?: number }[] = [
     ...(showType ? [{ field: "type" as const, label: t("fileListTypeColumn"), widthIndex: 1 }] : []),
     ...(showModified ? [{ field: "modified" as const, label: t("fileModified"), widthIndex: 2 }] : []),
@@ -643,7 +649,21 @@ const SharedFileRow = memo(function SharedFileRow({
           {missingLabel ? <AlertTriangle className="shared-file-list-warning-icon" size={13} /> : null}
         </span>
         <span className="shared-file-list-name-copy">
-          <strong title={entry.displayName}>{entry.displayName}</strong>
+          <span className="zc-list-name-inline">
+            <strong title={entry.displayName}>{entry.displayName}</strong>
+            {(() => {
+              const mark = entry.source === "browse" ? getBrowseMark(entry.displayPath || entry.displayName) : null;
+              if (!mark) return null;
+              const tags = mark.tagIds.length > 0 ? getAllBrowseTags().filter((tg) => mark.tagIds.includes(tg.id)) : [];
+              return (
+                <>
+                  {mark.starred ? <Star size={11} className="zc-inline-star" fill="currentColor" aria-hidden="true" /> : null}
+                  {tags.map((tg) => <i key={tg.id} className="zc-inline-tag-dot" style={{ backgroundColor: tg.color }} aria-hidden="true" />)}
+                  {mark.note.trim() ? <span className="zc-inline-note-pill">{t("inspectorInlineNoteBadge")}</span> : null}
+                </>
+              );
+            })()}
+          </span>
           {details ? <span className={cn(missingLabel && "shared-file-list-warning")} title={details}>{details}</span> : null}
         </span>
       </span>

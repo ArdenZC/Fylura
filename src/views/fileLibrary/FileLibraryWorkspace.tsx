@@ -225,7 +225,7 @@ function FileLibraryPane() {
 
   const paneBadgeLetter = ["A", "B", "C", "D"][pane?.paneIndex ?? 0] ?? "A";
   const subpaneDisplayPath = pane?.routingHint || targetLabel;
-  const browseOwnsLocationRow = platform === "win32" && state.mode === "browse" && layout === "large" && !pane?.wideMultiPane;
+  const browseOwnsLocationRow = (platform === "win32" || platform === "darwin") && state.mode === "browse" && layout === "large" && !pane?.wideMultiPane;
   const dockedPanelControls = browseOwnsLocationRow && ownsTabActions && tabActionsSlot && tabNavigationSlot
     ? { navigation: tabNavigationSlot, inspector: tabActionsSlot }
     : undefined;

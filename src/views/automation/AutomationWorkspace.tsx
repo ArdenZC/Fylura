@@ -48,25 +48,43 @@ export function AutomationWorkspace() {
     </>} />
     {!advanced && <div className="v340-kpi mb-3">
       <MetricStrip ariaLabel={t("automationIntentWorkspaceTitle")} items={[
-        { label: t("automationEnabledIntents"), value: state.loading || state.error ? "—" : state.intents.filter((intent) => intent.enabled).length },
-        { label: t("automationRuleLibrary"), value: rules.filter((rule) => rule.source === "user").length },
-        { label: t("automationRecentRuns"), value: state.loading || state.error ? "—" : state.runs.length },
-        { label: t("automationExecutionSafety"), value: t("automationNoSilentExecution") }
+        {
+          label: t("automationEnabledIntents"),
+          value: state.loading || state.error ? "—" : state.intents.filter((intent) => intent.enabled).length,
+          hint: state.loading || state.error ? undefined : t("automationIntentsHint")
+            .replace("{total}", String(state.intents.length))
+            .replace("{paused}", String(state.intents.filter((intent) => !intent.enabled).length))
+        },
+        {
+          label: t("automationRuleLibrary"),
+          value: rules.filter((rule) => rule.source === "user").length,
+          hint: t("automationRulesHint").replace("{enabled}", String(rules.filter((rule) => rule.source === "user" && rule.enabled).length))
+        },
+        {
+          label: t("automationRecentRuns"),
+          value: state.loading || state.error ? "—" : state.runs.length,
+          hint: t("automationReviewHint")
+        },
+        {
+          label: t("automationExecutionSafety"),
+          value: t("automationNoSilentExecution"),
+          hint: t("automationSafetyHint")
+        }
       ]} />
     </div>}
     {advanced ? <section id="automation-workspace-panel" aria-label={t("automationAdvancedPolicies")} className="min-w-0 space-y-4">
       <p className="max-w-3xl text-sm opacity-70">{t("automationAdvancedPoliciesDescription")}</p>
       <Suspense fallback={<p>{t("loading")}</p>}><RulesView /></Suspense>
     </section> : <section id="automation-workspace-panel" aria-label={t("automationIntents")} className="min-w-0 space-y-3">
-      <p className="flex items-start gap-2 rounded-[var(--zc-radius-control)] border border-[var(--zc-divider)] bg-[var(--zc-surface-subtle)] px-3 py-2 text-xs leading-5 text-[var(--zc-text-secondary)]">
+      <p className="flex items-start gap-2 rounded-[var(--zc-radius-panel)] border border-[var(--zc-info-border)] bg-[var(--zc-info-soft)] px-3.5 py-2.5 text-xs leading-5 text-[var(--zc-text-secondary)]">
         <ShieldCheck size={15} className="mt-0.5 shrink-0 text-[var(--zc-success-text)]" aria-hidden="true" />
         <span><strong className="font-semibold text-[var(--zc-text-primary)]">{t("automationFixedPolicy")}</strong> · {t("automationPolicyReviewDetail")}</span>
       </p>
       {(state.error || openError) && <p role="alert" className={`${warningSurface} rounded-xl p-3`}>{t(openError ? "automationOpenFailed" : state.error === "revision" ? "automationRevisionConflict" : "automationActionFailed")}</p>}
-      {state.loading ? <p role="status">{t("loading")}</p> : state.intents.length === 0 ? <div className={`${panelSurface} p-8`}><h2 className="font-semibold">{t("automationIntentEmptyTitle")}</h2><p className="mt-2 text-sm opacity-70">{t("automationEmptyDescription")}</p></div> : <div className="space-y-2">{state.intents.map((intent) => {
+      {state.loading ? <p role="status">{t("loading")}</p> : state.intents.length === 0 ? <div className="v340-panel p-7"><h2 className="font-semibold">{t("automationIntentEmptyTitle")}</h2><p className="mt-2 text-sm text-[var(--zc-text-secondary)]">{t("automationEmptyDescription")}</p></div> : <div className="space-y-2.5">{state.intents.map((intent) => {
         const run = state.runs.find((item) => item.intentId === intent.id);
         const isPending = state.busy === intent.id;
-        return <article key={intent.id} className="grid gap-2 rounded-[var(--zc-radius-panel)] border border-[var(--zc-border)] px-4 py-3">
+        return <article key={intent.id} className="v340-panel grid gap-2.5 px-4 py-3.5">
           <div className="flex flex-wrap items-start justify-between gap-2">
             <div className="min-w-0 space-y-1">
               <div className="flex flex-wrap items-center gap-2">

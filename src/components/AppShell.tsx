@@ -25,7 +25,7 @@ import {
 } from "lucide-react";
 import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { tauriApi } from "../api/tauriApi";
-import { CommandModal } from "./CommandModal";
+import { CommandModal, type SpotlightRecentFileItem } from "./CommandModal";
 import { OnboardingDialog } from "./OnboardingDialog";
 import { requestOnboardingReopen } from "./onboardingReopen";
 import { ViewErrorBoundary } from "./ErrorBoundary";
@@ -34,7 +34,7 @@ import { BrandMark } from "./ui/BrandMark";
 import { PressMotion } from "./motion/PressMotion";
 import { CountBadge } from "./motion/CountBadge";
 import { playOverlayEnter, playOverlayExit, playPageEnter, prefersReducedMotion } from "../utils/motion";
-import { requestSettingsSection } from "./spotlight/commandRegistry";
+import { requestBatchRename, requestSettingsSection } from "./spotlight/commandRegistry";
 import { useCommandContext, useI18nContext, useNavigationContext, useWindowContext } from "../contexts/AppContexts";
 import { useAppStore } from "../store/useAppStore";
 import { useWatcherStatusStore } from "../store/useWatcherStatusStore";
@@ -243,9 +243,29 @@ export function AppShell() {
                       activeLabel={activeLabel}
                       headingDescription={headingDescription}
                       actions={view === "restore" || view === "cleanup" ? (
-                        <button type="button" className={cn("zc-quiet-pill", focusVisibleState)} onClick={() => setView("safe_trash")}>
-                          {t("openSafeTrash")}
-                        </button>
+                        <div className="flex flex-wrap items-center gap-2">
+                          {view === "restore" ? (
+                            <button
+                              type="button"
+                              className={cn("zc-quiet-pill", focusVisibleState)}
+                              onClick={() => {
+                                const payload = JSON.stringify(useOperationQueueStore.getState().operationLogs, null, 2);
+                                const blob = new Blob([payload], { type: "application/json;charset=utf-8" });
+                                const url = URL.createObjectURL(blob);
+                                const anchor = document.createElement("a");
+                                anchor.href = url;
+                                anchor.download = `fylura-history-${new Date().toISOString().slice(0, 10)}.json`;
+                                anchor.click();
+                                window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+                              }}
+                            >
+                              {t("historyExportRecords")}
+                            </button>
+                          ) : null}
+                          <button type="button" className={cn("zc-quiet-pill", focusVisibleState)} onClick={() => setView("safe_trash")}>
+                            {t("openSafeTrash")}
+                          </button>
+                        </div>
                       ) : undefined}
                     />
                   ) : null}
@@ -358,11 +378,13 @@ function CommandLauncher({
   const { commandInputRef, setIsCommandOpen, platform } = useCommandContext();
   const { setView, onError } = useNavigationContext();
   const { t } = useI18nContext();
+  const { controller } = useFileLibraryExperience();
   const isBackgroundIndexing = useBackgroundIndexerStore((state) => state.isBackgroundIndexing);
   const currentBackgroundRoot = useBackgroundIndexerStore((state) => state.currentRoot);
   const pendingBackgroundRoots = useBackgroundIndexerStore((state) => state.pendingRoots.length);
   const setSelectedFileId = useFileLibraryStore((state) => state.setSelectedFileId);
   const openGlobalEntry = useOpenSearchParent();
+  const [recentFiles, setRecentFiles] = useState<SpotlightRecentFileItem[]>([]);
   const activateFileLibraryFile = useCallback(
     (fileId: string) => projectAcceptedFileLibraryActivation(fileId, {
       setExplicitSelection: useFileLibrarySelectionStore.getState().setExplicit,
@@ -370,6 +392,27 @@ function CommandLauncher({
     }),
     []
   );
+
+  useEffect(() => {
+    if (standalone) return;
+    let disposed = false;
+    void tauriApi.getPagedFiles(12, 0).then((res) => {
+      if (disposed) return;
+      const items = (res?.files ?? [])
+        .filter((item) => !item.is_stale)
+        .sort((a, b) => Date.parse(b.modified_at || "") - Date.parse(a.modified_at || ""))
+        .slice(0, 5)
+        .map((item) => ({
+          id: item.id,
+          name: item.name,
+          path: item.path,
+          extension: item.extension || "",
+          managed: true
+        }));
+      setRecentFiles(items);
+    }).catch(() => undefined);
+    return () => { disposed = true; };
+  }, [standalone]);
 
   const commandClosingRef = useRef(false);
   function closeCommand() {
@@ -389,6 +432,20 @@ function CommandLauncher({
     void playOverlayExit(dialog, "modal").then(finish);
   }
 
+  const revealRecentInBrowse = useCallback((file: SpotlightRecentFileItem) => {
+    const slash = Math.max(file.path.lastIndexOf("/"), file.path.lastIndexOf("\\"));
+    const folderPath = slash > 0 ? file.path.slice(0, slash) : file.path;
+    setSelectedFileId(file.id);
+    activateFileLibraryFile(file.id);
+    setView("library");
+    void controller.openBrowse({
+      platform: platform === "darwin" ? "macos" : "windows",
+      routingHint: folderPath
+    }).catch(() => undefined);
+    closeCommand();
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activateFileLibraryFile, controller, platform, setSelectedFileId, setView]);
+
   return (
     <CommandModal
       inputRef={commandInputRef}
@@ -402,6 +459,14 @@ function CommandLauncher({
       onError={onError}
       standalone={standalone}
       restoreFocusRef={restoreFocusRef}
+      recentFiles={standalone ? undefined : recentFiles}
+      onOpenRecentFile={standalone ? undefined : revealRecentInBrowse}
+      onRevealRecentFile={standalone ? undefined : revealRecentInBrowse}
+      onOpenBatchRename={standalone ? undefined : () => {
+        setView("library");
+        requestBatchRename();
+        closeCommand();
+      }}
       backgroundStatus={{
         isRunning: isBackgroundIndexing,
         currentRoot: currentBackgroundRoot,
@@ -457,6 +522,8 @@ export const Sidebar = memo(function Sidebar({
   const { view, setView } = useNavigationContext();
   const { t } = useI18nContext();
   const previewActionCount = useOrganizationPlanStore((state) => organizationPlanPendingReview(state.plans, state.activePlan));
+  const operationLogs = useOperationQueueStore((state) => state.operationLogs);
+  const [cleanupTrashItemCount, setCleanupTrashItemCount] = useState(0);
   const aiModeStatus = useAIProcessingModeStore((state) => state.status);
   const aiModeSettings = useAIProcessingModeStore((state) => state.settings);
   const aiModeError = useAIProcessingModeStore((state) => state.error);
@@ -469,6 +536,21 @@ export const Sidebar = memo(function Sidebar({
   useEffect(() => {
     void loadAIProcessingMode();
   }, [loadAIProcessingMode]);
+
+  useEffect(() => {
+    let disposed = false;
+    void tauriApi.listCleanupTrashBatches().then((batches) => {
+      if (!disposed) {
+        setCleanupTrashItemCount(batches.reduce((sum, batch) => sum + (batch.items?.length ?? batch.totalItems ?? 0), 0));
+      }
+    }).catch(() => undefined);
+    return () => { disposed = true; };
+  }, [view]);
+
+  const safeTrashCount = useMemo(() => {
+    const moveLogs = operationLogs.filter((log) => log.operation_type === "move_to_trash" && log.status === "success" && log.restore_status !== "restored").length;
+    return moveLogs + cleanupTrashItemCount;
+  }, [cleanupTrashItemCount, operationLogs]);
 
   useEffect(() => {
     if (!wsMenuOpen) return undefined;
@@ -506,11 +588,6 @@ export const Sidebar = memo(function Sidebar({
           <span>{t("appTagline")}</span>
         </div>
       </div>
-      {rail && canExpand ? (
-        <button type="button" className={cn("zc-sidebar-expand", focusVisibleState)} aria-label={t("shellExpandSidebar")} onClick={onExpand}>
-          <ChevronRight size={12} aria-hidden="true" />
-        </button>
-      ) : null}
       <nav className="zc-sidebar-nav" aria-label={t("mainNavigationLabel")}>
         {groups.map((group) => (
           <section className="zc-nav-group" data-nav-group={group.id} key={group.id}>
@@ -531,6 +608,13 @@ export const Sidebar = memo(function Sidebar({
                     className="zc-nav-badge"
                     value={previewActionCount}
                     label={t("organizePendingBadge").replace("{count}", previewActionCount.toLocaleString())}
+                  />
+                )}
+                {item.id === "safe_trash" && safeTrashCount > 0 && (
+                  <CountBadge
+                    className="zc-nav-badge zc-nav-badge-neutral"
+                    value={safeTrashCount}
+                    label={t("safeTrashPendingBadge").replace("{count}", safeTrashCount.toLocaleString())}
                   />
                 )}
               </button>
@@ -563,7 +647,7 @@ export const Sidebar = memo(function Sidebar({
           title={rail ? t("localWorkspace") : undefined}
           onClick={() => setWsMenuOpen((open) => !open)}
         >
-          <span className="zc-sidebar-avatar" aria-hidden="true"><Inbox size={13} strokeWidth={1.8} /></span>
+          <span className="zc-sidebar-avatar" aria-hidden="true">ZS</span>
           <div className="zc-sidebar-account-text">
             <strong>{t("localWorkspace")}</strong>
             {/* The subtitle states the mode the app actually reports, so it can
@@ -801,7 +885,7 @@ export function navGroups(t: Translator): NavGroup[] {
     },
     {
       id: "advanced",
-      label: t("navMaintain"),
+      label: t("navWorkflow"),
       items: [
         { id: "automation", label: t("automation"), icon: Zap },
         { id: "restore", label: t("historyNav"), icon: Clock3 }
@@ -809,7 +893,7 @@ export function navGroups(t: Translator): NavGroup[] {
     },
     {
       id: "settings",
-      label: "",
+      label: t("navSystem"),
       items: [
         { id: "scanner", label: t("overview"), icon: House },
         { id: "settings", label: t("settingsPageTitle"), icon: Settings }
@@ -840,11 +924,11 @@ function viewLabel(view: View, t: Translator) {
 function topbarContext(view: View, t: Translator) {
   switch (view) {
     case "scanner": return t("topbarOverviewContext");
-    case "library": return t("topbarLibraryContext");
+    case "library": return t("topbarFilesStorageContext");
     case "organize": return t("topbarOrganizeContext");
     case "cleanup": return t("topbarCleanupContext");
     case "restore": return t("topbarHistoryContext");
-    case "safe_trash": return t("historyRestoreEligibility");
+    case "safe_trash": return t("topbarSafeTrashContext");
     case "automation": return t("topbarAutomationContext");
     case "preview": return t("topbarPreviewContext");
     case "settings": return t("topbarSettingsContext");

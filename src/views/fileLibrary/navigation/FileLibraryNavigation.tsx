@@ -5,10 +5,14 @@ import { workspacePlatformForRuntime } from "../browse/browseSourceOwner";
 import { usePaneQuerySelector, usePane } from "../workbench/PaneContext";
 import {
   Bookmark,
+  ChevronDown,
+  ChevronRight,
   CircleAlert,
   Clock3,
   Cloud,
   Download,
+  FileText,
+  Filter,
   Folder,
   HardDrive,
   Home,
@@ -16,11 +20,22 @@ import {
   MapPin,
   Monitor,
   Network,
+  Package,
+  Plus,
   Shapes,
+  Sparkles,
   Star,
   Tag,
   type LucideIcon
 } from "lucide-react";
+import {
+  addCustomBrowseTag,
+  countBrowseMarksByTag,
+  countStarredOrNotedBrowseMarks,
+  getAllBrowseTags,
+  resolveBrowseTagLabel,
+  useBrowsePersonalMarksSnapshot
+} from "../context/browsePersonalMarksStore";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Translator } from "../../../types/ui";
 import type { KnownLocation } from "../../../api/fileManagementApi";
@@ -92,7 +107,27 @@ export function FileLibraryNavigation({
   onClose: () => void;
 }) {
   const pane = usePane();
+  useBrowsePersonalMarksSnapshot();
   const mounted = useMountedLocations(state.mode === "browse" && (pane?.visible ?? true));
+  const [collapsedSections, setCollapsedSections] = useState<Record<string, boolean>>({});
+  const [addingTag, setAddingTag] = useState(false);
+  const [newTagName, setNewTagName] = useState("");
+  const toggleSection = useCallback((id: string) => {
+    setCollapsedSections((prev) => ({ ...prev, [id]: !prev[id] }));
+  }, []);
+  const isSectionOpen = (id: string) => !collapsedSections[id];
+  const tagCounts = countBrowseMarksByTag();
+  const starredOrNotedCount = countStarredOrNotedBrowseMarks();
+  const allBrowseTags = getAllBrowseTags();
+  const applySmartFilter = useCallback((queryText: string) => {
+    const prev = controller.getState().workspace.session.presentation.browseQuery;
+    const currentText = prev?.text ?? "";
+    controller.setBrowseQuery({
+      text: currentText === queryText ? "" : queryText,
+      entryKind: prev?.entryKind ?? "all",
+      sort: prev?.sort
+    });
+  }, [controller]);
   const [locationsLoading, setLocationsLoading] = useState(false);
   const [locationsFailed, setLocationsFailed] = useState(false);
   const [treeNavigationError, setTreeNavigationError] = useState<unknown | null>(null);
@@ -256,56 +291,132 @@ export function FileLibraryNavigation({
       </section> : null}
 
       {windowsQuickAccess.length > 0 ? <section className="file-library-navigation-section" aria-label={t("navQuickAccess")}>
-        <h3 className="file-library-navigation-section-title">{t("navQuickAccess")}</h3>
-        <div className="file-library-navigation-list">
+        <button type="button" className="zc-nav-collapse-head" aria-expanded={isSectionOpen("quick")} onClick={() => toggleSection("quick")}>
+          {isSectionOpen("quick") ? <ChevronDown size={11} aria-hidden="true" /> : <ChevronRight size={11} aria-hidden="true" />}
+          <span className="file-library-navigation-section-title">{t("navQuickAccess")}</span>
+        </button>
+        {isSectionOpen("quick") ? <div className="file-library-navigation-list">
           {windowsQuickAccess.map(({ entry, Icon }) => (
             <button key={entry.key} type="button" className="file-library-navigation-item" disabled={!entry.openable}
               title={entry.path} onClick={() => void places.openPlace(entry)}>
-              <Icon size={16} aria-hidden="true" /><span>{entry.label}</span>
+              <Icon size={15} aria-hidden="true" /><span>{entry.label}</span>
             </button>
           ))}
-        </div>
+        </div> : null}
       </section> : null}
 
       {state.mode === "browse" && favoritePlaces.length > 0 ? <section className="file-library-navigation-section" aria-label={t("navFavorites")}>
-        <div className="file-library-navigation-section-heading">
-          <h3 className="file-library-navigation-section-title">{t("navFavorites")}</h3>
-        </div>
-        <div className="file-library-navigation-list">
+        <button type="button" className="zc-nav-collapse-head" aria-expanded={isSectionOpen("favorites")} onClick={() => toggleSection("favorites")}>
+          {isSectionOpen("favorites") ? <ChevronDown size={11} aria-hidden="true" /> : <ChevronRight size={11} aria-hidden="true" />}
+          <span className="file-library-navigation-section-title">{t("navFavorites")}</span>
+        </button>
+        {isSectionOpen("favorites") ? <div className="file-library-navigation-list">
           {favoritePlaces.map((entry) => (
             <button key={entry.key} type="button" className="file-library-navigation-item" disabled={!entry.openable}
               title={entry.path} onClick={() => void places.openPlace(entry)}>
-              <Star size={16} aria-hidden="true" /><span>{entry.label}</span>
+              <Star size={15} aria-hidden="true" /><span>{entry.label}</span>
             </button>
           ))}
-        </div>
+        </div> : null}
       </section> : null}
 
       {state.mode === "browse" && recentPlaces.length > 0 ? <section className="file-library-navigation-section" aria-label={t("navRecent")}>
-        <div className="file-library-navigation-section-heading">
-          <h3 className="file-library-navigation-section-title">{t("navRecent")}</h3>
-        </div>
-        <div className="file-library-navigation-list">
+        <button type="button" className="zc-nav-collapse-head" aria-expanded={isSectionOpen("recent")} onClick={() => toggleSection("recent")}>
+          {isSectionOpen("recent") ? <ChevronDown size={11} aria-hidden="true" /> : <ChevronRight size={11} aria-hidden="true" />}
+          <span className="file-library-navigation-section-title">{t("navRecent")}</span>
+        </button>
+        {isSectionOpen("recent") ? <div className="file-library-navigation-list">
           {recentPlaces.map((entry) => (
             <button key={entry.key} type="button" className="file-library-navigation-item" disabled={!entry.openable}
               title={entry.path} onClick={() => void places.openPlace(entry)}>
-              <Clock3 size={16} aria-hidden="true" /><span>{entry.label}</span>
+              <Clock3 size={15} aria-hidden="true" /><span>{entry.label}</span>
             </button>
           ))}
+        </div> : null}
+      </section> : null}
+
+      {/* 智能视图（原型一等公民分组：星标与备注、文档、大型媒体、压缩包） */}
+      {state.mode === "browse" ? <section className="file-library-navigation-section" aria-label={t("navSmartViews")}>
+        <div className="file-library-navigation-section-heading">
+          <button type="button" className="zc-nav-collapse-head" aria-expanded={isSectionOpen("smart")} onClick={() => toggleSection("smart")}>
+            {isSectionOpen("smart") ? <ChevronDown size={11} aria-hidden="true" /> : <ChevronRight size={11} aria-hidden="true" />}
+            <span className="file-library-navigation-section-title">{t("navSmartViews")}</span>
+          </button>
         </div>
+        {isSectionOpen("smart") ? <div className="file-library-navigation-list">
+          <button type="button" className="file-library-navigation-item zc-smart-nav-item" onClick={() => applySmartFilter("")}>
+            <Sparkles size={14} aria-hidden="true" />
+            <span>{t("navSmartStarredNotes")}</span>
+            {starredOrNotedCount > 0 ? <small className="zc-nav-item-count">{starredOrNotedCount}</small> : null}
+          </button>
+          <button type="button" className="file-library-navigation-item zc-smart-nav-item" onClick={() => applySmartFilter(".pdf")}>
+            <FileText size={14} aria-hidden="true" />
+            <span>{t("navSmartPendingDocs")}</span>
+          </button>
+          <button type="button" className="file-library-navigation-item zc-smart-nav-item" onClick={() => applySmartFilter(".mp4")}>
+            <Filter size={14} aria-hidden="true" />
+            <span>{t("navSmartLargeMedia")}</span>
+          </button>
+          <button type="button" className="file-library-navigation-item zc-smart-nav-item" onClick={() => applySmartFilter(".zip")}>
+            <Package size={14} aria-hidden="true" />
+            <span>{t("navSmartArchives")}</span>
+          </button>
+        </div> : null}
+      </section> : null}
+
+      {/* 彩色标签（原型一等公民分组：6 色圆点 + 管理新建） */}
+      {state.mode === "browse" ? <section className="file-library-navigation-section" aria-label={t("navColorTags")}>
+        <div className="file-library-navigation-section-heading">
+          <button type="button" className="zc-nav-collapse-head" aria-expanded={isSectionOpen("tags")} onClick={() => toggleSection("tags")}>
+            {isSectionOpen("tags") ? <ChevronDown size={11} aria-hidden="true" /> : <ChevronRight size={11} aria-hidden="true" />}
+            <span className="file-library-navigation-section-title">{t("navColorTags")}</span>
+          </button>
+          <button type="button" className="zc-nav-inline-action" onClick={() => setAddingTag((v) => !v)}>{t("navManageTags")}</button>
+        </div>
+        {addingTag ? (
+          <form
+            className="zc-nav-tag-form"
+            onSubmit={(event) => {
+              event.preventDefault();
+              if (addCustomBrowseTag(newTagName)) {
+                setNewTagName("");
+                setAddingTag(false);
+              }
+            }}
+          >
+            <input value={newTagName} onChange={(event) => setNewTagName(event.target.value)} placeholder={t("inspectorTagsLabel")} />
+            <button type="submit" disabled={!newTagName.trim()} aria-label={t("inspectorAddTag")}><Plus size={12} aria-hidden="true" /></button>
+          </form>
+        ) : null}
+        {isSectionOpen("tags") ? <div className="file-library-navigation-list">
+          {allBrowseTags.map((tag) => {
+            const label = resolveBrowseTagLabel(tag, t);
+            const cnt = tagCounts[tag.id] ?? 0;
+            return (
+              <button key={tag.id} type="button" className="file-library-navigation-item zc-tag-nav-item" onClick={() => applySmartFilter("")}>
+                <i className="zc-tag-dot" style={{ backgroundColor: tag.color }} aria-hidden="true" />
+                <span>{label}</span>
+                {cnt > 0 ? <small className="zc-nav-item-count">{cnt}</small> : null}
+              </button>
+            );
+          })}
+        </div> : null}
       </section> : null}
 
       {/* 本机卷（始终保留分组头与刷新按钮，保证空态/加载失败均可直达刷新）与外部设备分组 */}
       {state.mode === "browse" ? <section className="file-library-navigation-section" aria-label={platform === "darwin" ? t("navThisMac") : t("navThisComputer")}>
         <div className="file-library-navigation-section-heading">
-          <h3 className="file-library-navigation-section-title">{platform === "darwin" ? t("navThisMac") : t("navThisComputer")}</h3>
+          <button type="button" className="zc-nav-collapse-head" aria-expanded={isSectionOpen("volumes")} onClick={() => toggleSection("volumes")}>
+            {isSectionOpen("volumes") ? <ChevronDown size={11} aria-hidden="true" /> : <ChevronRight size={11} aria-hidden="true" />}
+            <span className="file-library-navigation-section-title">{platform === "darwin" ? t("navThisMac") : t("navThisComputer")}</span>
+          </button>
           <button type="button" aria-label={t("filesRefreshVolumes")} disabled={mounted.loading} onClick={() => void mounted.refresh(true)}>↻</button>
         </div>
         {mounted.failed ? <p role="status" className="file-library-navigation-muted">{t("filesVolumesUnavailable")}</p> : null}
         {!mounted.loading && !mounted.failed && mounted.locations.length === 0 ? (
           <p className="file-library-navigation-muted">{t("filesVolumesEmpty")}</p>
         ) : null}
-        {localVolumes.length > 0 || externalVolumes.length === 0 ? (
+        {isSectionOpen("volumes") && (localVolumes.length > 0 || externalVolumes.length === 0) ? (
           <div className="file-library-navigation-list">
             <MountedVolumeList mounted={{ ...mounted, locations: localVolumes }} t={t} onOpen={openVolume} />
           </div>
@@ -314,11 +425,14 @@ export function FileLibraryNavigation({
 
       {state.mode === "browse" && externalVolumes.length > 0 ? <section className="file-library-navigation-section" aria-label={t("navExternalDevices")}>
         <div className="file-library-navigation-section-heading">
-          <h3 className="file-library-navigation-section-title">{t("navExternalDevices")}</h3>
+          <button type="button" className="zc-nav-collapse-head" aria-expanded={isSectionOpen("external")} onClick={() => toggleSection("external")}>
+            {isSectionOpen("external") ? <ChevronDown size={11} aria-hidden="true" /> : <ChevronRight size={11} aria-hidden="true" />}
+            <span className="file-library-navigation-section-title">{t("navExternalDevices")}</span>
+          </button>
         </div>
-        <div className="file-library-navigation-list">
+        {isSectionOpen("external") ? <div className="file-library-navigation-list">
           <MountedVolumeList mounted={{ ...mounted, locations: externalVolumes }} t={t} onOpen={openVolume} />
-        </div>
+        </div> : null}
       </section> : null}
 
       {treeLocation && pane ? <DirectoryTree

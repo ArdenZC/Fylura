@@ -146,6 +146,61 @@
   background: var(--zc-surface-hover);
 }
 
+.zc-sidebar-avatar {
+  display: inline-grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 999px;
+  background: var(--zc-primary-soft);
+  color: var(--zc-primary-text);
+  font-size: 10.5px;
+  font-weight: 650;
+  letter-spacing: 0.02em;
+  flex-shrink: 0;
+}
+
+.zc-nav-badge-neutral {
+  background: var(--zc-surface-subtle) !important;
+  color: var(--zc-text-secondary) !important;
+}
+
+.zc-spot-ext-icon {
+  display: inline-grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  background: var(--zc-surface-subtle);
+  color: var(--zc-primary);
+}
+.zc-spot-ext-icon[data-file-kind="pdf"] {
+  background: rgba(220, 38, 38, 0.09);
+  color: #dc2626;
+}
+.zc-spot-ext-icon[data-file-kind="sheet"],
+.zc-spot-ext-icon[data-file-kind="spreadsheet"] {
+  background: rgba(22, 163, 74, 0.1);
+  color: #16a34a;
+}
+.zc-spot-ext-icon[data-file-kind="archive"] {
+  background: rgba(217, 119, 6, 0.11);
+  color: #d97706;
+}
+.zc-spot-ext-icon[data-file-kind="image"] {
+  background: rgba(124, 58, 237, 0.1);
+  color: #7c3aed;
+}
+.zc-spot-ext-icon[data-file-kind="slide"],
+.zc-spot-ext-icon[data-file-kind="presentation"] {
+  background: rgba(234, 88, 12, 0.11);
+  color: #ea580c;
+}
+.zc-spot-ext-icon[data-file-kind="video"] {
+  background: rgba(225, 29, 72, 0.1);
+  color: #e11d48;
+}
+
 .zc-ws-popover {
   position: absolute;
   left: 4px;
@@ -693,7 +748,7 @@
 
 /* ---- 6. Single-Folder Row Decluttering & Borderless Inspector ----------- */
 /* 单目录浏览时面包屑已展示当前路径，隐藏每行重复的父路径，让文件名单行清爽居中 */
-[data-shared-file-list-source="browse"] .shared-file-list-name-copy > span {
+[data-shared-file-list-source="browse"] .shared-file-list-name-copy > span:not(.zc-list-name-inline) {
   display: none;
 }
 
@@ -1369,3 +1424,847 @@
   transform: translateX(2.5px);
   color: var(--zc-text-primary);
 }
+
+/* ============================================================================
+   9. Prototype v3.41/v3.42 Full Restoration: Files 1-Pane, 4-Pane & Finder
+   ========================================================================== */
+
+/* ---- 9.1 Wireframe Layout Icon, Quick Compare & Rightmost Organize CTA ---- */
+.wb-pane-layout-icon {
+  width: 14px;
+  height: 14px;
+  flex: none;
+  fill: none !important;
+  stroke: currentColor !important;
+}
+
+.wb-quick-compare-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  min-height: 28px;
+  padding: 0 9px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--zc-text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  transition: background-color 120ms var(--zc-ease-standard), color 120ms var(--zc-ease-standard);
+}
+.wb-quick-compare-btn:hover:not(:disabled) {
+  background: var(--zc-surface-hover);
+  color: var(--zc-text-primary);
+}
+.wb-quick-compare-btn svg {
+  flex: none;
+  opacity: 0.85;
+}
+
+.wb-tab-cta {
+  display: inline-flex;
+  align-items: center;
+  flex: 0 0 auto;
+}
+.wb-tab-cta:empty {
+  display: none;
+}
+
+/* 地址栏铅笔按钮平时隐去，悬停地址栏或键盘聚焦时柔和浮现（保持点击响应） */
+.wb-pathbar .wb-path-edit {
+  opacity: 0;
+  transition: opacity 120ms var(--zc-ease-standard), background-color 120ms var(--zc-ease-standard);
+}
+.wb-pathbar:hover .wb-path-edit,
+.wb-pathbar:focus-within .wb-path-edit,
+.wb-pathbar .wb-path-edit:focus-visible {
+  opacity: 0.85;
+}
+
+/* ---- 9.2 Shared Left Directory Tree in Multi-Pane (2/3/4) ---------------- */
+.wb-tab-panel[data-multiple="true"][data-multi-tree="open"]:not([hidden]) {
+  display: grid !important;
+  grid-template-columns: 196px minmax(0, 1fr);
+  min-height: 0;
+  flex: 1 1 auto;
+}
+.wb-shared-multi-tree {
+  min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  border-right: 1px solid var(--zc-divider);
+  background: color-mix(in srgb, var(--zc-surface-subtle) 55%, var(--zc-surface));
+  padding: 8px 6px 14px;
+}
+.wb-shared-multi-tree-inner {
+  min-height: 100%;
+}
+.wb-shared-multi-tree .file-library-navigation-header {
+  display: none;
+}
+.wb-shared-multi-tree .file-library-navigation-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.wb-shared-multi-tree .file-library-navigation-panel > section[data-file-library-directory-tree] {
+  order: 9;
+}
+
+/* 多窗格子格内表格紧凑单行省略，消除换行撑高与拥挤 */
+.wb-tab-panel[data-multiple="true"] .shared-file-list-name-copy > strong {
+  font-size: 12.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wb-tab-panel[data-multiple="true"] .shared-file-list-modified,
+.wb-tab-panel[data-multiple="true"] .shared-file-list-size {
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+
+/* ---- 9.3 Collapsible Sidebar Sections, Smart Views & Color Tags ----------- */
+.file-library-navigation-section > .zc-nav-collapse-head,
+.file-library-navigation-section-heading > .zc-nav-collapse-head {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 4px;
+  margin-left: -2px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--zc-text-tertiary);
+  cursor: pointer;
+  transition: color 120ms ease, background-color 120ms ease;
+}
+.zc-nav-collapse-head:hover {
+  color: var(--zc-text-primary);
+  background: var(--zc-surface-hover);
+}
+.zc-nav-collapse-head > svg {
+  flex: none;
+  opacity: 0.78;
+}
+.zc-nav-inline-action {
+  border: 0;
+  border-radius: 5px;
+  padding: 1px 6px;
+  background: transparent;
+  color: var(--zc-text-tertiary);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.zc-nav-inline-action:hover {
+  color: var(--zc-primary-text);
+  background: var(--zc-primary-soft);
+}
+.zc-nav-tag-form {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 6px 4px;
+}
+.zc-nav-tag-form input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 25px;
+  padding: 0 7px;
+  border-radius: 6px;
+  border: 1px solid var(--zc-border);
+  background: var(--zc-surface);
+  font-size: 11.5px;
+}
+.zc-nav-tag-form button {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  border: 1px solid var(--zc-divider);
+  background: var(--zc-primary);
+  color: #ffffff;
+}
+.zc-nav-tag-form button:disabled {
+  opacity: 0.45;
+}
+.zc-tag-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  flex: none;
+  margin-inline: 3px 2px;
+  box-shadow: inset 0 0 0 0.5px rgba(0, 0, 0, 0.12);
+}
+.zc-nav-item-count {
+  margin-left: auto;
+  padding: 0 5px;
+  height: 16px;
+  line-height: 16px;
+  border-radius: 999px;
+  background: var(--zc-surface-subtle);
+  color: var(--zc-text-tertiary);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---- 9.4 File List Inline Star / Tag Dots / Note Pill --------------------- */
+.zc-list-name-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  max-width: 100%;
+}
+.zc-list-name-inline > strong {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  font-weight: 520;
+  color: var(--zc-text-primary);
+}
+.zc-inline-star {
+  color: #f59e0b;
+  font-size: 11.5px;
+  line-height: 1;
+  flex: none;
+}
+.zc-inline-tag-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  flex: none;
+}
+.zc-inline-note-pill {
+  display: inline-flex;
+  align-items: center;
+  height: 16px;
+  padding: 0 5px;
+  border-radius: 4px;
+  border: 1px solid var(--zc-divider);
+  background: var(--zc-surface-subtle);
+  color: var(--zc-text-tertiary);
+  font-size: 10px;
+  font-weight: 500;
+  flex: none;
+}
+
+/* ---- 9.5 Browse Inspector Personal Marks, Tags, Notes & Bottom Actions ---- */
+.zc-browse-personal-marks {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--zc-divider);
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+}
+.zc-personal-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.zc-personal-label {
+  font-size: 11.5px;
+  font-weight: 540;
+  color: var(--zc-text-tertiary);
+}
+.zc-personal-star-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 999px;
+  border: 1px solid var(--zc-divider);
+  background: var(--zc-surface-subtle);
+  color: var(--zc-text-secondary);
+  font-size: 11.5px;
+  font-weight: 500;
+  transition: all 120ms ease;
+}
+.zc-personal-star-btn:hover {
+  border-color: var(--zc-border-strong);
+  color: var(--zc-text-primary);
+}
+.zc-personal-star-btn.is-active {
+  border-color: rgba(245, 158, 11, 0.38);
+  background: rgba(245, 158, 11, 0.12);
+  color: #b45309;
+}
+:root.dark .zc-personal-star-btn.is-active {
+  color: #fbbf24;
+}
+.zc-personal-tags-block {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.zc-personal-tags-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.zc-personal-add-tag-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 6px;
+  border: 1px solid var(--zc-divider);
+  background: var(--zc-surface);
+  color: var(--zc-text-secondary);
+  font-size: 11px;
+  font-weight: 500;
+}
+.zc-personal-add-tag-btn:hover {
+  border-color: var(--zc-primary-border);
+  background: var(--zc-primary-soft);
+  color: var(--zc-primary-text);
+}
+.zc-personal-tag-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.zc-personal-tag-empty {
+  font-size: 11.5px;
+  color: var(--zc-text-tertiary);
+}
+.zc-personal-tag-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 22px;
+  padding: 0 6px 0 7px;
+  border-radius: 999px;
+  border: 1px solid var(--zc-divider);
+  background: var(--zc-surface-subtle);
+  color: var(--zc-text-primary);
+  font-size: 11px;
+  font-weight: 500;
+}
+.zc-personal-tag-chip button {
+  display: grid;
+  place-items: center;
+  width: 14px;
+  height: 14px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--zc-text-tertiary);
+}
+.zc-personal-tag-chip button:hover {
+  background: var(--zc-surface-hover);
+  color: var(--zc-text-primary);
+}
+.zc-tag-picker-popover {
+  padding: 8px;
+  border-radius: 10px;
+  border: 1px solid var(--zc-border-strong);
+  background: var(--zc-surface-overlay);
+  box-shadow: 0 10px 28px rgba(15, 23, 42, 0.14);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.zc-tag-picker-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.zc-tag-picker-option {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 999px;
+  border: 1px solid var(--zc-divider);
+  background: var(--zc-surface);
+  color: var(--zc-text-secondary);
+  font-size: 11px;
+}
+.zc-tag-picker-option.is-selected {
+  border-color: var(--zc-primary-border);
+  background: var(--zc-primary-soft);
+  color: var(--zc-primary-text);
+  font-weight: 550;
+}
+.zc-tag-picker-create {
+  display: flex;
+  gap: 5px;
+}
+.zc-tag-picker-create input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 26px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--zc-border);
+  background: var(--zc-surface);
+  font-size: 11.5px;
+}
+.zc-tag-picker-create button {
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 6px;
+  border: 0;
+  background: var(--zc-primary);
+  color: #ffffff;
+  font-size: 11px;
+  font-weight: 540;
+}
+.zc-tag-picker-create button:disabled {
+  opacity: 0.45;
+}
+.zc-personal-note-block {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.zc-personal-note-textarea {
+  width: 100%;
+  min-height: 58px;
+  padding: 7px 9px;
+  border-radius: 8px;
+  border: 1px solid var(--zc-divider);
+  background: var(--zc-surface-subtle);
+  color: var(--zc-text-primary);
+  font-size: 12px;
+  line-height: 1.45;
+  resize: vertical;
+}
+.zc-personal-note-textarea:focus {
+  background: var(--zc-surface);
+}
+.zc-personal-note-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.file-library-context-panel .zc-personal-note-hint,
+.zc-personal-note-hint {
+  font-size: 11px !important;
+  line-height: 1.35 !important;
+  font-weight: 400 !important;
+  color: var(--zc-text-tertiary) !important;
+}
+.file-library-context-panel .zc-personal-note-save,
+.zc-personal-note-save {
+  height: 24px !important;
+  min-height: 24px !important;
+  padding: 0 9px !important;
+  border-radius: 6px;
+  border: 1px solid var(--zc-divider);
+  background: var(--zc-surface);
+  color: var(--zc-text-secondary);
+  font-size: 11.5px !important;
+  font-weight: 520 !important;
+}
+.file-library-context-panel details > summary {
+  font-size: 12px;
+  font-weight: 540;
+  color: var(--zc-text-secondary);
+  cursor: pointer;
+  padding: 2px 0;
+}
+.zc-personal-note-save:not(:disabled):hover {
+  border-color: var(--zc-primary-border);
+  background: var(--zc-primary-soft);
+  color: var(--zc-primary-text);
+}
+.zc-personal-note-save:disabled {
+  opacity: 0.5;
+}
+.zc-inspector-bottom-actions {
+  margin-top: 12px;
+  padding-top: 11px;
+  border-top: 1px solid var(--zc-divider);
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 7px;
+}
+.zc-inspector-bottom-actions > button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 30px;
+  min-height: 30px;
+  padding: 0 8px;
+  border-radius: 8px;
+  border: 1px solid var(--zc-divider);
+  background: var(--zc-surface-subtle);
+  color: var(--zc-text-secondary);
+  font-size: 11.5px;
+  font-weight: 520;
+  white-space: nowrap;
+}
+.zc-inspector-bottom-actions > button:hover {
+  border-color: var(--zc-border-strong);
+  background: var(--zc-surface-hover);
+  color: var(--zc-text-primary);
+}
+.zc-inspector-bottom-actions > button > svg {
+  flex: none;
+  color: var(--zc-primary);
+}
+
+/* ---- 9.6 Status Bar Green Ready Dot & macOS Finder Native Polish ---------- */
+.fl-status-ready-dot {
+  color: #10b981;
+  font-size: 9px;
+  margin-right: 5px;
+  vertical-align: 1px;
+}
+
+/* macOS 访达侧栏位置：隐藏 Windows 磁盘进度条，呈现单行紧凑 Finder 宗卷样式 */
+.file-library-workspace[data-platform="darwin"] .file-library-device-bar,
+.wb-shared-multi-tree [data-platform="darwin"] .file-library-device-bar,
+.file-library-workspace[data-platform="darwin"] .file-library-device-detail {
+  display: none !important;
+}
+.file-library-workspace[data-platform="darwin"] .file-library-device-card {
+  padding: 0 !important;
+  border: 0 !important;
+  background: transparent !important;
+  box-shadow: none !important;
+}
+.file-library-workspace[data-platform="darwin"] .file-library-device-row {
+  min-height: 28px !important;
+  padding: 3px 8px !important;
+  border-radius: 7px !important;
+}
+.file-library-workspace[data-platform="darwin"] .file-library-device-row:hover {
+  background: var(--zc-surface-hover) !important;
+}
+
+/* macOS 访达视图切换胶囊 [☰ | ⊞ | ▥] 与底部面包屑路径栏 */
+.file-library-workspace[data-platform="darwin"] .file-library-view-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+  padding: 2px;
+  border-radius: 7px;
+  border: 1px solid var(--zc-divider);
+  background: var(--zc-surface-subtle);
+}
+.file-library-workspace[data-platform="darwin"] .file-library-view-switch > button {
+  min-width: 26px;
+  height: 24px;
+  min-height: 24px;
+  padding: 0 6px;
+  border: 0 !important;
+  border-radius: 5px;
+}
+.file-library-workspace[data-platform="darwin"] .file-library-view-switch > button[aria-pressed="true"] {
+  background: var(--zc-surface) !important;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.1) !important;
+}
+.file-library-workspace[data-platform="darwin"] ~ .fl-status,
+.file-library-workspace[data-platform="darwin"] .fl-status {
+  min-height: 27px;
+  font-size: 11px;
+  background: color-mix(in srgb, var(--zc-surface-subtle) 55%, var(--zc-surface));
+}
+.fl-status-finder-path {
+  color: var(--zc-text-secondary);
+  font-weight: 500;
+}
+
+/* ============================================================================
+   10. Prototype v3.41/v3.42 Full Restoration: Organize, Cleanup, Trash & History
+   ========================================================================== */
+
+/* ---- 10.1 Organize Scope Strip, Group Check Pill & Confidence Badges ----- */
+.zc-organize-scope-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 9px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--zc-primary-border);
+  background: var(--zc-primary-soft);
+  color: var(--zc-primary-text);
+  font-size: 12.5px;
+  font-weight: 520;
+  flex: 0 0 auto;
+}
+.zc-organize-scope-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.zc-organize-scope-link {
+  flex: none;
+  border: 0;
+  background: transparent;
+  color: var(--zc-primary-text);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.zc-organize-scope-link:hover {
+  text-decoration: underline;
+}
+
+.zc-org-check-indicator {
+  display: inline-grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 5px;
+  border: 1.25px solid rgba(100, 116, 139, 0.42);
+  background: var(--zc-surface);
+  color: #ffffff;
+  flex: none;
+  transition: all 120ms ease;
+}
+.zc-org-check-indicator.is-checked {
+  border-color: var(--zc-primary);
+  background: var(--zc-primary);
+}
+
+.zc-org-conf-pill {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 8px;
+  border-radius: 999px;
+  background: rgba(16, 185, 129, 0.12);
+  color: #059669;
+  font-size: 11px;
+  font-weight: 560;
+}
+:root.dark .zc-org-conf-pill {
+  color: #34d399;
+}
+.zc-org-conf-pill.is-warn {
+  background: rgba(245, 158, 11, 0.14);
+  color: #b45309;
+}
+:root.dark .zc-org-conf-pill.is-warn {
+  color: #fbbf24;
+}
+.zc-org-conf-pill.is-danger {
+  background: rgba(239, 68, 68, 0.14);
+  color: #dc2626;
+}
+:root.dark .zc-org-conf-pill.is-danger {
+  color: #f87171;
+}
+
+/* ---- 10.2 Space Cleanup Compact Scope, Tier Pills & Zero Overlap --------- */
+.zc-cleanup-scope-compact {
+  padding: 8px 14px !important;
+  border-radius: 11px !important;
+}
+.zc-cleanup-tier-bar {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.zc-cleanup-tier-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 12px;
+  border-radius: 9px;
+  border: 1px solid var(--zc-divider);
+  background: var(--zc-surface);
+  color: var(--zc-text-secondary);
+  font-size: 12.5px;
+  font-weight: 520;
+  transition: all 120ms var(--zc-ease-standard);
+}
+.zc-cleanup-tier-pill:hover:not(:disabled) {
+  border-color: var(--zc-border-strong);
+  background: var(--zc-surface-hover);
+  color: var(--zc-text-primary);
+}
+.zc-cleanup-tier-pill.is-active {
+  border-color: var(--zc-primary-border);
+  background: var(--zc-primary-soft);
+  color: var(--zc-primary-text);
+  font-weight: 580;
+}
+.zc-cleanup-tier-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  flex: none;
+}
+.zc-cleanup-tier-dot.is-safe { background: #10b981; }
+.zc-cleanup-tier-dot.is-review { background: #f59e0b; }
+.zc-cleanup-tier-dot.is-caution { background: #64748b; }
+.zc-cleanup-tier-count {
+  padding: 0 6px;
+  height: 18px;
+  line-height: 18px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.06);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+:root.dark .zc-cleanup-tier-count {
+  background: rgba(255, 255, 255, 0.1);
+}
+.zc-cleanup-tier-sub {
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  opacity: 0.78;
+}
+
+/* 空间清理列表本身为独立滚动区，底部操作条置于流式下方，彻底根除任何分辨率下的粘性遮挡 */
+[data-cleanup-authority]:has([data-cleanup-selection-summary]) [data-cleanup-findings-scroll-owner] {
+  max-height: min(44vh, 420px) !important;
+}
+[data-cleanup-selection-summary] {
+  position: static !important;
+}
+
+/* ---- 10.3 Unified Safe Trash Table & History Semantic Rows --------------- */
+.zc-trash-table-head,
+.zc-trash-table-row {
+  display: grid;
+  grid-template-columns: 36px minmax(200px, 1fr) 96px 128px 88px 104px;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 14px;
+}
+.zc-trash-table-head {
+  padding-block: 8px;
+  border-bottom: 1px solid var(--zc-divider);
+  background: color-mix(in srgb, var(--zc-surface-subtle) 55%, var(--zc-surface));
+  font-size: 11.5px;
+  font-weight: 540;
+  color: var(--zc-text-tertiary);
+}
+.zc-trash-table-row {
+  min-height: 52px;
+  transition: background-color 120ms ease;
+}
+.zc-trash-table-row:hover {
+  background: var(--zc-surface-hover);
+}
+@media (max-width: 860px) {
+  .zc-trash-table-head,
+  .zc-trash-table-row {
+    grid-template-columns: 32px minmax(0, 1fr) 84px 96px;
+  }
+  .zc-trash-table-head > :nth-child(3),
+  .zc-trash-table-head > :nth-child(4),
+  .zc-trash-table-row > :nth-child(3),
+  .zc-trash-table-row > :nth-child(4) {
+    display: none;
+  }
+}
+.zc-trash-source-pill {
+  display: inline-flex;
+  align-items: center;
+  height: 21px;
+  padding: 0 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 530;
+  white-space: nowrap;
+}
+.zc-trash-source-pill.is-cleanup {
+  background: rgba(16, 113, 220, 0.1);
+  color: var(--zc-primary-text);
+}
+.zc-trash-source-pill.is-delete {
+  background: var(--zc-surface-subtle);
+  border: 1px solid var(--zc-divider);
+  color: var(--zc-text-secondary);
+}
+.zc-trash-restore-btn {
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 6.5px;
+  border: 1px solid var(--zc-divider);
+  background: var(--zc-surface);
+  color: var(--zc-text-primary);
+  font-size: 11.5px;
+  font-weight: 540;
+  transition: all 120ms ease;
+}
+.zc-trash-restore-btn:hover:not(:disabled) {
+  border-color: var(--zc-primary-border);
+  background: var(--zc-primary-soft);
+  color: var(--zc-primary-text);
+}
+.zc-trash-restore-btn:disabled {
+  opacity: 0.45;
+}
+
+.zc-history-batch-icon {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  flex: none;
+  margin-top: 2px;
+}
+.zc-history-batch-icon.is-primary {
+  background: var(--zc-primary-soft);
+  color: var(--zc-primary-text);
+}
+.zc-history-batch-icon.is-warn {
+  background: rgba(245, 158, 11, 0.12);
+  color: #b45309;
+}
+:root.dark .zc-history-batch-icon.is-warn {
+  color: #fbbf24;
+}
+.zc-history-batch-icon.is-success {
+  background: rgba(16, 185, 129, 0.12);
+  color: #059669;
+}
+:root.dark .zc-history-batch-icon.is-success {
+  color: #34d399;
+}
+.zc-history-batch-icon.is-danger {
+  background: rgba(239, 68, 68, 0.12);
+  color: #dc2626;
+}
+.zc-history-pill {
+  display: inline-flex;
+  align-items: center;
+  height: 19px;
+  padding: 0 7px;
+  border-radius: 5px;
+  background: var(--zc-surface-subtle);
+  border: 1px solid var(--zc-divider);
+  font-size: 11px;
+  color: var(--zc-text-secondary);
+}
+.zc-history-pill.is-accent {
+  border-color: var(--zc-primary-border);
+  background: var(--zc-primary-soft);
+  color: var(--zc-primary-text);
+}
+
+

@@ -1,9 +1,13 @@
 import { AlertTriangle, BrainCircuit, ChevronRight, Clock3, FileCog, FolderSync, History, type LucideIcon } from "lucide-react";
+import { FileTypeIcon } from "../../components/FileTypeIcon";
 import type { Language } from "../../i18n";
+import type { FileRecord } from "../../types/domain";
 import type { Translator } from "../../types/ui";
-import { formatDate } from "../../utils/format";
+import { formatBytes, formatDate } from "../../utils/format";
 import { buttonGhost, cn, focusVisibleState } from "../../utils/tw";
 import { compactPath, formatDisplayPath } from "../../utils/viewHelpers";
+import { fileKindToken } from "../fileLibrary/presentation/fileKind";
+import type { PresentationEntry } from "../fileLibrary/presentation/contracts";
 import type { OverviewActivity, OverviewBackgroundTask } from "./overviewModel";
 
 export interface OverviewSystemCoverageModel {
@@ -103,6 +107,75 @@ export function OverviewQuickActions({ actions, t }: { actions: readonly Overvie
           );
         })}
       </div>
+    </section>
+  );
+}
+
+function recentParentDir(filePath: string): string {
+  const display = formatDisplayPath(filePath);
+  const idx = Math.max(display.lastIndexOf("/"), display.lastIndexOf("\\"));
+  return idx > 0 ? compactPath(display.slice(0, idx), 56) : display;
+}
+
+export function OverviewRecentFilesList({
+  files,
+  t,
+  language,
+  onOpenFile,
+  onViewAll
+}: {
+  files: readonly FileRecord[];
+  t: Translator;
+  language?: Language;
+  onOpenFile: (file: FileRecord) => void;
+  onViewAll: () => void;
+}) {
+  return (
+    <section className="v340-section" aria-labelledby="overview-recent-files-title" data-overview-recent-files="true">
+      <div className="v340-section-head">
+        <h2 id="overview-recent-files-title" className="v340-section-title">{t("spotlightRecentFiles")}</h2>
+        <button type="button" className={buttonGhost} onClick={onViewAll}>
+          {t("overviewViewAllFiles")}
+        </button>
+      </div>
+      {files.length > 0 ? (
+        <div className="v340-panel divide-y divide-[var(--zc-divider)]">
+          {files.map((file) => (
+            <button
+              key={file.id}
+              type="button"
+              onClick={() => onOpenFile(file)}
+              className={cn(
+                "flex w-full min-w-0 items-center gap-3 px-4 py-3 text-left transition-colors hover:bg-[var(--zc-surface-hover)]",
+                focusVisibleState
+              )}
+            >
+              <span
+                className="zc-spot-ext-icon grid h-8 w-8 shrink-0 place-items-center rounded-[7px]"
+                data-file-kind={fileKindToken({ extension: file.extension } as PresentationEntry, false)}
+                aria-hidden="true"
+              >
+                <FileTypeIcon file={file} size={16} />
+              </span>
+              <span className="min-w-0 flex-1">
+                <strong className="block truncate text-[13px] font-medium text-[var(--zc-text-primary)]">{file.name}</strong>
+                <span className="block truncate text-xs text-[var(--zc-text-tertiary)] [overflow-wrap:anywhere]">{recentParentDir(file.path)}</span>
+              </span>
+              <time className="shrink-0 text-xs tabular-nums text-[var(--zc-text-tertiary)]" dateTime={file.modified_at}>
+                {formatDate(file.modified_at, language)}
+              </time>
+              <span className="w-16 shrink-0 text-right text-xs tabular-nums text-[var(--zc-text-secondary)]">
+                {formatBytes(file.size)}
+              </span>
+            </button>
+          ))}
+        </div>
+      ) : (
+        <div className="v340-panel v340-panel-pad flex flex-wrap items-center justify-between gap-3">
+          <p className="text-sm text-[var(--zc-text-secondary)] [overflow-wrap:anywhere]">{t("overviewRecentFilesEmpty")}</p>
+          <button type="button" className={buttonGhost} onClick={onViewAll}>{t("overviewViewAllFiles")}</button>
+        </div>
+      )}
     </section>
   );
 }

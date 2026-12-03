@@ -74,7 +74,7 @@ export function TitlebarTools({
 }
 
 export function WorkspaceTopActions() {
-  const { theme, setTheme } = useThemeContext();
+  const { theme, effectiveTheme, setTheme } = useThemeContext();
   const { language, setLanguage, t } = useI18nContext();
   const nextTheme = nextThemeMode(theme);
   const themeLabel = themeToggleLabel(language, theme, nextTheme, t);
@@ -87,9 +87,9 @@ export function WorkspaceTopActions() {
         onClick={() => setTheme(nextTheme)}
         aria-label={themeLabel}
         title={themeLabel}
-        aria-pressed={theme === "dark"}
+        aria-pressed={effectiveTheme === "dark"}
       >
-        {theme === "dark" ? <Moon size={15} aria-hidden="true" /> : theme === "light" ? <Sun size={15} aria-hidden="true" /> : <Monitor size={15} aria-hidden="true" />}
+        {effectiveTheme === "dark" ? <Sun size={15} aria-hidden="true" /> : <Moon size={15} aria-hidden="true" />}
       </button>
       <button type="button" className="zc-titlebar-tool zc-titlebar-language" aria-label={t("language")} onClick={() => setLanguage(language === "zh" ? "en" : "zh")}>
         {language === "zh" ? "EN" : "中文"}

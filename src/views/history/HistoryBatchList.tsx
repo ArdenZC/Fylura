@@ -1,5 +1,5 @@
 import { useEffect, useRef, type RefObject } from "react";
-import { AlertCircle, Check, ChevronRight, Circle, CircleOff, LoaderCircle, MinusCircle, RotateCcw } from "lucide-react";
+import { AlertCircle, Check, ChevronRight, Circle, CircleOff, FolderInput, LoaderCircle, MinusCircle, RotateCcw, Trash2 } from "lucide-react";
 import type { Translator } from "../../types/ui";
 import type { OperationLog } from "../../types/domain";
 import { formatCount } from "../../i18n";
@@ -124,6 +124,12 @@ export function HistoryBatchList({
         const selected = batch.logs.filter((log) => isRestorableLog(log) && selectedIds.has(log.id)).length;
         const active = batch.id === activeBatchId;
         const first = batch.logs[0];
+        const opType = first?.operation_type ?? "";
+        const isTrashOp = opType === "move_to_trash" || opType === "move_to_system_trash";
+        const semanticTitle = `${first ? operationTypeLabel(first, t) : t("historyOperationSourceUnknown")} · ${formatCount(t, batch.total, { zero: "historyBatchItemsZero", one: "historyBatchItemsOne", other: "historyBatchItemsOther" })}`;
+        const formattedTime = historyTime(batch.createdAt)
+          ? new Intl.DateTimeFormat(undefined, { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" }).format(new Date(historyTime(batch.createdAt)))
+          : t("historyTimeUnavailable");
         return (
           <div
             id={`history-batch-${batch.id}`}
@@ -131,29 +137,50 @@ export function HistoryBatchList({
             role="option"
             aria-selected={active}
             className={cn(
-              "grid grid-cols-[auto_minmax(0,1fr)_auto] items-start gap-3 rounded-[var(--zc-radius-field)] border px-3 py-3 text-left transition-colors",
+              "zc-history-batch-row grid grid-cols-[auto_auto_minmax(0,1fr)_auto] items-start gap-3 rounded-[var(--zc-radius-field)] border px-3.5 py-3 text-left transition-colors",
               active
-                 ? selectedFocusSurface
+                ? selectedFocusSurface
                 : "border-transparent hover:border-[var(--zc-border)] hover:bg-[var(--zc-surface-raised)]"
             )}
             onClick={() => onActiveBatch(batch.id)}
           >
-            <BatchCheckbox batch={batch} selectedIds={selectedIds} onChange={(checked) => onToggleBatch(batch, checked)} t={t} />
+            <div className="pt-1">
+              <BatchCheckbox batch={batch} selectedIds={selectedIds} onChange={(checked) => onToggleBatch(batch, checked)} t={t} />
+            </div>
+            <span
+              className={cn(
+                "zc-history-batch-icon",
+                batch.executionState === "failed" || batch.restoreState === "restore_failed"
+                  ? "is-danger"
+                  : batch.restoreState === "restored"
+                    ? "is-success"
+                    : isTrashOp
+                      ? "is-warn"
+                      : "is-primary"
+              )}
+              aria-hidden="true"
+            >
+              {batch.restoreState === "restored" ? <RotateCcw size={14} /> : isTrashOp ? <Trash2 size={14} /> : batch.executionState === "failed" ? <BatchStateIcon state={batch.state} /> : <FolderInput size={14} />}
+            </span>
             <div className="min-w-0">
-              <div className="flex min-w-0 items-center gap-2">
-                <span className={cn("shrink-0", batch.executionState === "failed" || batch.restoreState === "restore_failed" ? "text-[var(--zc-danger-text)]" : batch.restoreState === "restored" ? "text-[var(--zc-success-text)]" : "text-[var(--zc-primary)]")}><BatchStateIcon state={batch.state} /></span>
-                <strong className="truncate text-sm">{historyTime(batch.createdAt) ? new Date(historyTime(batch.createdAt)).toLocaleString() : t("historyTimeUnavailable")}</strong>
+              <div className="flex min-w-0 items-baseline justify-between gap-3">
+                <strong className="truncate text-[13.5px] font-semibold text-[var(--zc-text-primary)]">{semanticTitle}</strong>
+                <time className="shrink-0 text-xs tabular-nums text-[var(--zc-text-tertiary)]">{formattedTime}</time>
               </div>
-              <span className="mt-1 line-clamp-2 block min-w-0 break-words text-xs text-[var(--muted)] [overflow-wrap:anywhere]" title={first?.path_after || first?.target_path} aria-label={first ? formatDisplayPath(first.path_after || first.target_path) : t("historyBatch")}>
+              <span className="mt-0.5 line-clamp-2 block min-w-0 break-words text-xs text-[var(--muted)] [overflow-wrap:anywhere]" title={first?.path_after || first?.target_path} aria-label={first ? formatDisplayPath(first.path_after || first.target_path) : t("historyBatch")}>
                 {first ? compactPath(formatDisplayPath(first.path_after || first.target_path), 88) : t("historyBatch")}
               </span>
-              <span className="mt-1 block text-xs text-[var(--muted)]">
-                {formatCount(t, batch.total, { zero: "historyBatchItemsZero", one: "historyBatchItemsOne", other: "historyBatchItemsOther" })} · {first ? operationTypeLabel(first, t) : t("historyOperationSourceUnknown")} · {executionStateLabel(batch, t)} · {restoreStateLabel(batch, t)} · {batch.restorable} {t("restorable")}
-              </span>
-              {(batch.failed > 0 || batch.skipped > 0 || batch.pending > 0 || batch.noOp > 0) && <span className="mt-1 block text-[11px] tabular-nums text-[var(--muted)]">{batch.failed > 0 ? `${t("historyStatusFailed")}: ${batch.failed}` : ""}{batch.skipped > 0 ? ` · ${t("historyStatusSkipped")}: ${batch.skipped}` : ""}{batch.pending > 0 ? ` · ${t("historyStatusPending")}: ${batch.pending}` : ""}{batch.noOp > 0 ? ` · ${t("historyStatusNoOp")}: ${batch.noOp}` : ""}</span>}
+              <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11.5px] text-[var(--muted)]">
+                <span className="zc-history-pill">{executionStateLabel(batch, t)}</span>
+                <span className="zc-history-pill">{restoreStateLabel(batch, t)}</span>
+                {batch.restorable > 0 ? <span className="zc-history-pill is-accent">{batch.restorable} {t("restorable")}</span> : null}
+                {(batch.failed > 0 || batch.skipped > 0 || batch.pending > 0 || batch.noOp > 0) ? (
+                  <span className="tabular-nums">{batch.failed > 0 ? `${t("historyStatusFailed")}: ${batch.failed}` : ""}{batch.skipped > 0 ? ` · ${t("historyStatusSkipped")}: ${batch.skipped}` : ""}{batch.pending > 0 ? ` · ${t("historyStatusPending")}: ${batch.pending}` : ""}{batch.noOp > 0 ? ` · ${t("historyStatusNoOp")}: ${batch.noOp}` : ""}</span>
+                ) : null}
+              </div>
             </div>
-            <ChevronRight size={16} className="mt-1 text-[var(--muted)]" aria-hidden="true" />
-            {selected > 0 && <span className="col-start-2 text-xs font-medium text-[var(--zc-primary)]">{t("historyBatchSelected").replace("{count}", String(selected))}</span>}
+            <ChevronRight size={16} className="mt-1.5 text-[var(--muted)]" aria-hidden="true" />
+            {selected > 0 && <span className="col-start-3 text-xs font-medium text-[var(--zc-primary)]">{t("historyBatchSelected").replace("{count}", String(selected))}</span>}
           </div>
         );
       })}

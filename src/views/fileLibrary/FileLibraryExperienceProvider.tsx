@@ -80,3 +80,7 @@ export function useFileLibraryExperience() {
   if (!value) throw new Error("useFileLibraryExperience must be used within FileLibraryExperienceProvider.");
   return value;
 }
+
+export function useOptionalFileLibraryExperience() {
+  return useContext(FileLibraryExperienceContext);
+}

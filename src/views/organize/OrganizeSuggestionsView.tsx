@@ -2,7 +2,7 @@ import { requestOrganizationHistoryBatch, useOrganizationOperationProgress } fro
 import { OneOffOrganizeConsent } from "./OneOffOrganizeConsent";
 import { useOneOffOrganizeTask } from "./useOneOffOrganizeTask";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { Check, ChevronRight, CircleMinus, Edit3, FileText, History, ListRestart, LoaderCircle, MoreHorizontal, Play, Plus, RefreshCw, ShieldAlert, Sparkles, X } from "lucide-react";
+import { Check, ChevronRight, CircleMinus, Edit3, FileText, Folder, History, ListRestart, LoaderCircle, MoreHorizontal, Play, Plus, RefreshCw, ShieldAlert, Sparkles, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { tauriApi } from "../../api/tauriApi";
 import { useCommandContext, useI18nContext, useNavigationContext } from "../../contexts/AppContexts";
@@ -702,6 +702,15 @@ export function OrganizeSuggestionsView() {
 
       {plan ? (
         <>
+          <div className="zc-organize-scope-strip">
+            <span className="zc-organize-scope-left">
+              <Sparkles size={13} aria-hidden="true" />
+              <span>{t("organizeCurrentScopeBanner").replace("{title}", plan.title).replace("{count}", plan.materializedCount.toLocaleString())}</span>
+            </span>
+            <button type="button" className="zc-organize-scope-link" onClick={() => setView("library")}>
+              {t("organizeChooseDirLink")}
+            </button>
+          </div>
           <section className="v340-plan-bar v340-kpi shrink-0" data-organize-plan-header>
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="min-w-0">
@@ -823,27 +832,50 @@ export function OrganizeSuggestionsView() {
                             ref={virtualizer.measureElement}
                             data-index={virtualRow.index}
                             data-organize-group-row={group.groupId}
-                            className={cn("absolute left-0 top-0 grid w-full gap-1 border-b border-[var(--zc-divider)] px-3 py-2 text-left transition-[background,border-color]", active && selectedFocusSurface)}
+                            className={cn("zc-organize-group-row absolute left-0 top-0 grid w-full gap-1.5 border-b border-[var(--zc-divider)] px-4 py-3 text-left transition-[background,border-color]", active && selectedFocusSurface)}
                             style={{ transform: `translateY(${virtualRow.start}px)` }}
                             onClick={() => openGroup(group)}
                           >
                             <div className="flex min-w-0 items-start justify-between gap-3">
-                              <div className="min-w-0">
-                                <strong className="block truncate text-sm text-[var(--zc-text-primary)]">{group.targetDirectory ?? t("organizeGroupNoDestination")}</strong>
-                                <p className="mt-1 truncate text-xs text-[var(--zc-text-secondary)]">{proposalKindLabel(group.proposalKind, t)} · {readinessLabel(group.readiness, t)} · {confidenceLabel(group.confidenceBand, t)}</p>
+                              <div className="flex min-w-0 items-start gap-2.5">
+                                <span
+                                  className={cn(
+                                    "zc-org-check-indicator mt-0.5",
+                                    group.acceptedCount > 0 && group.excludedCount === 0 && "is-checked"
+                                  )}
+                                  aria-hidden="true"
+                                >
+                                  {group.acceptedCount > 0 && group.excludedCount === 0 ? <Check size={10} /> : null}
+                                </span>
+                                <div className="min-w-0">
+                                  <div className="flex min-w-0 items-center gap-1.5">
+                                    <Folder size={14} className="shrink-0 text-[#3898ff]" aria-hidden="true" />
+                                    <strong className="truncate text-[13.5px] font-semibold text-[var(--zc-text-primary)]">{group.targetDirectory ?? t("organizeGroupNoDestination")}</strong>
+                                  </div>
+                                  <p className="mt-0.5 truncate text-xs text-[var(--zc-text-secondary)]">
+                                    {group.sampleItems[0]?.reason || `${proposalKindLabel(group.proposalKind, t)} · ${readinessLabel(group.readiness, t)}`}
+                                  </p>
+                                </div>
                               </div>
-                              <ChevronRight size={16} className="mt-1 shrink-0 text-[var(--zc-text-tertiary)]" aria-hidden="true" />
+                              <div className="flex shrink-0 items-center gap-2">
+                                <span className={cn("zc-org-conf-pill", group.readiness === "requires-decision" && "is-warn", group.readiness === "blocked" && "is-danger")}>
+                                  {confidenceLabel(group.confidenceBand, t)}
+                                </span>
+                                <span className="text-xs font-medium tabular-nums text-[var(--zc-text-secondary)]">
+                                  {t("organizeGroupFiles").replace("{count}", group.itemCount.toLocaleString())} · {formatBytes(group.totalBytes)}
+                                </span>
+                                <ChevronRight size={15} className="shrink-0 text-[var(--zc-text-tertiary)]" aria-hidden="true" />
+                              </div>
                             </div>
-                            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs tabular-nums text-[var(--zc-text-secondary)]">
-                              <span>{t("organizeGroupFiles").replace("{count}", group.itemCount.toLocaleString())}</span>
-                              <span>{t("organizeGroupBytes").replace("{size}", formatBytes(group.totalBytes))}</span>
+                            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 pl-6 text-xs tabular-nums text-[var(--zc-text-tertiary)]">
+                              <span>{proposalKindLabel(group.proposalKind, t)}</span>
                               <span>{riskLabel(group.riskLevel, t)}</span>
                               {group.reviewReasonCounts.length ? <span className="text-[var(--zc-warning-text)]">{groupReason(group, t)}</span> : null}
-                              {group.acceptedCount ? <span>{t("organizeGroupAccepted").replace("{count}", group.acceptedCount.toLocaleString())}</span> : null}
+                              {group.acceptedCount ? <span className="text-[var(--zc-success-text)]">{t("organizeGroupAccepted").replace("{count}", group.acceptedCount.toLocaleString())}</span> : null}
                               {group.excludedCount ? <span>{t("organizeGroupExcluded").replace("{count}", group.excludedCount.toLocaleString())}</span> : null}
                               {group.staleCount || group.conflictCount ? <span className="text-[var(--zc-warning-text)]">{t("organizeGroupIssues").replace("{stale}", group.staleCount.toLocaleString()).replace("{conflicts}", group.conflictCount.toLocaleString())}</span> : null}
                             </div>
-                            {group.sampleItems.length ? <ul className="organize-group-samples" aria-label={t("organizeGroupFiles").replace("{count}", String(group.itemCount))}>
+                            {group.sampleItems.length ? <ul className="organize-group-samples pl-6" aria-label={t("organizeGroupFiles").replace("{count}", String(group.itemCount))}>
                               {group.sampleItems.slice(0, 3).map((sample) => (
                                 <li key={sample.itemId} title={`${sample.sourcePath} → ${group.targetDirectory ?? t("organizeGroupNoDestination")}`}>
                                   <FileText size={12} aria-hidden="true" />
@@ -854,8 +886,7 @@ export function OrganizeSuggestionsView() {
                                 </li>
                               ))}
                             </ul> : null}
-                            {group.sampleItems[0]?.reason ? <p className="truncate text-xs text-[var(--zc-text-secondary)]" title={group.sampleItems[0].reason}>{group.sampleItems[0].reason}</p> : null}
-                            <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex flex-wrap items-center justify-between gap-2 pl-6">
                               <div className="flex shrink-0 flex-wrap gap-2" onClick={(event) => event.stopPropagation()}>
                                 {group.groupActions.canAcceptAll ? <Button variant="secondary" size="compact" disabled={isMutating || !canReview} onClick={() => void handleGroupDecision(group, "accepted").catch(() => undefined)}><Check size={13} aria-hidden="true" />{t("organizeGroupInclude")}</Button> : null}
                                 {group.groupActions.canKeepAll ? <Button variant="ghost" size="compact" disabled={isMutating || !canReview} onClick={() => void handleGroupDecision(group, "kept").catch(() => undefined)}><CircleMinus size={13} aria-hidden="true" />{t("organizeGroupKeep")}</Button> : null}

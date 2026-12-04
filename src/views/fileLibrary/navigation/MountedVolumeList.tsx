@@ -41,7 +41,7 @@ export function MountedVolumeList({ mounted, onOpen, t }: {
         : !location.available
           ? t(location.volume?.availability === "permission_required" ? "filesLocationPermission" : location.volume?.availability === "unknown" ? "filesLocationUnknown" : "filesDeviceDisconnected")
           : available !== null
-            ? `${t("filesSpaceAvailable")} ${formatBytes(available)}${total !== null ? ` / ${formatBytes(total)}` : ""}`
+            ? `${t("filesSpaceAvailable")} ${compactVolumeBytes(available)}${total !== null ? ` / ${compactVolumeBytes(total)}` : ""}`
             : t("filesSpaceUnknown");
       return <div key={location.id} className="file-library-device-row" data-device-row data-device-id={location.id} data-device-offline={offline ? "true" : undefined}>
         <Icon size={16} aria-hidden="true" className="file-library-device-icon" />
@@ -60,4 +60,8 @@ export function MountedVolumeList({ mounted, onOpen, t }: {
       </div>;
     })}
   </>;
+}
+
+function compactVolumeBytes(value: number): string {
+  return formatBytes(value).replace(/\.0(?=\s?[A-Z])/, "");
 }

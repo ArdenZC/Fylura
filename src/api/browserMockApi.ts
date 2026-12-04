@@ -1979,7 +1979,7 @@ function makeMockCleanupFinding(
     category: candidate?.category ?? "Browser presentation fixture",
     actionKind: "safe_trash_candidate",
     title: candidate?.name ?? (tier === "safe" ? "node_modules" : "course-video.mp4"),
-    reason: candidate?.reason ?? "Browser presentation fixture only.",
+    reason: "构建产物或依赖缓存通常可以重建；若存在未提交的本地补丁，请先确认。",
     riskNote: candidate?.risk_note ?? null,
     confidence: tier === "safe" ? "exact" : "estimated",
     sizeBytes: candidate?.size ?? 1024,
@@ -3710,7 +3710,7 @@ function mockStorageAnalysis(): StorageAnalysis {
       category: "Regenerable development output",
       reason: "Build output or dependency cache can usually be recreated.",
       suggested_action: "MoveToTrash",
-      risk_note: "Review project context first: dependency folders can contain linked packages or local patches.",
+      risk_note: "依赖目录可能包含软链接或本地补丁，清理前请先确认项目状态。",
       trash_allowed: true,
       selected_by_default: true
     },

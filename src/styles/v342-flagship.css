@@ -3155,3 +3155,38 @@
   .wb-tab { max-width: 150px; }
   .wb-tab-label { overflow: hidden; text-overflow: ellipsis; }
 }
+
+/* 720 高窗口下清理/整理列表被压缩到几十像素：给列表一个可用下限，页面改为滚动 */
+[data-cleanup-findings] {
+  min-height: 300px;
+}
+
+/* 1080 高窗口里吸底栏会压住最后一行：改回流式放在列表之后 */
+[data-cleanup-selection-summary] {
+  position: static !important;
+}
+
+/* 卷容量副文案降到 10.5px，避免 128.0 GB / 512.0 GB 被截断 */
+.file-library-device-detail {
+  font-size: 10.5px !important;
+}
+
+/* 弹出按钮不再常驻占宽：悬停/聚焦时才浮出，卷容量与卷名可获得完整宽度 */
+.file-library-device-row {
+  position: relative;
+}
+.file-library-device-eject {
+  position: absolute !important;
+  right: 4px;
+  top: 50%;
+  transform: translateY(-50%);
+  opacity: 0;
+  pointer-events: none;
+  background: var(--zc-surface);
+  border-radius: 6px;
+}
+.file-library-device-row:hover .file-library-device-eject,
+.file-library-device-row:focus-within .file-library-device-eject {
+  opacity: 1;
+  pointer-events: auto;
+}

@@ -543,7 +543,7 @@ export function RestoreView({ safeTrashOnly = false }: { safeTrashOnly?: boolean
                 </div>
                 <div className="flex items-center gap-2 rounded-[10px] border border-[var(--zc-divider)] bg-[var(--zc-surface-subtle)] px-3 py-2 text-xs leading-5 text-[var(--zc-text-secondary)]">
                   <ShieldCheck size={14} className="shrink-0 text-[var(--zc-primary)]" aria-hidden="true" />
-                  <span>{t("historySafetyBoundary")}</span>
+                  <span>{t("historyRestoreRevalidateHint")}</span>
                 </div>
                 {(operationLoadState === "loading" && cleanupLoadState === "loading") ? (
                   <div className={cn(emptyState, "gap-2")} role="status" aria-live="polite"><span>{t("historyLoading")}</span></div>

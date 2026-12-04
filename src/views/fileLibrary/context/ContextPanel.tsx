@@ -140,7 +140,8 @@ function BrowseContextContent({
   const selected = projection.selectedEntries[0];
   if (projection.kind === "inspector" && selected) {
     const isDirectory = selected.entryKind === "directory";
-    const Icon = isDirectory ? Folder : /^(zip|tar|gz|7z|rar)$/i.test(selected.extension?.replace(/^\./, "") ?? "") ? Package : File;
+    const isArchive = /^(zip|tar|gz|7z|rar)$/i.test(selected.extension?.replace(/^\./, "") ?? "");
+    const Icon = isDirectory ? Folder : isArchive ? ArchiveGlyph : File;
     const typeLabel = isDirectory ? t("browseFolder") : entryTypeLabel(selected, t("browseFile"), t);
     const extensionTag = isDirectory
       ? t("browseFolder")
@@ -214,6 +215,27 @@ function BrowseContextContent({
       </dl>
       <p className="file-library-context-note"><Info size={15} aria-hidden="true" />{t("fileLibraryContextBrowseMultiSafety")}</p>
     </section>
+  );
+}
+
+/** The prototype's 3D archive glyph (f-zip): an isometric box with a dashed seam. */
+function ArchiveGlyph({ size = 46, strokeWidth = 1.25 }: { size?: number; strokeWidth?: number }) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={strokeWidth}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M3.6 8.4 12 4l8.4 4.4v7.2L12 20l-8.4-4.4z" />
+      <path d="M3.6 8.4 12 12.8l8.4-4.4" />
+      <path d="M12 12.8V20" strokeDasharray="2.2 2.2" />
+    </svg>
   );
 }
 

@@ -740,7 +740,7 @@ const zh = {
   browseColumnShowMore: "再显示 {count} 项",
   browseColumnHiddenEmpty: "隐藏文件已关闭，此列没有可见项",
   browseColumnAncestorFileHint: "打开此文件夹后可预览或操作该文件",
-  statusItems: "{count} 项",
+  statusItems: "{count}项",
   statusLoadedOfTotal: "已加载 {loaded} / 共 {total} 项",
   statusNoSelection: "未选择",
   statusSelected: "已选 {count}",

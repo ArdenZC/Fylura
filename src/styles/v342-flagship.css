@@ -2142,10 +2142,13 @@
 
 /* 空间清理列表本身为独立滚动区，底部操作条置于流式下方，彻底根除任何分辨率下的粘性遮挡 */
 [data-cleanup-authority]:has([data-cleanup-selection-summary]) [data-cleanup-findings-scroll-owner] {
-  max-height: min(44vh, 420px) !important;
+  max-height: min(34vh, 330px) !important;
 }
 [data-cleanup-selection-summary] {
-  position: static !important;
+  position: sticky;
+  bottom: 0;
+  z-index: 10;
+  background: var(--zc-surface);
 }
 
 /* ---- 10.3 Unified Safe Trash Table & History Semantic Rows --------------- */
@@ -3021,4 +3024,11 @@
   bottom: 0;
   z-index: 10;
   background: var(--zc-surface);
+}
+
+/* 清理底栏压到 48px，避免吸底时遮挡最后一行 */
+[data-cleanup-selection-summary] {
+  padding: 8px 14px !important;
+  min-height: 48px;
+  align-items: center;
 }

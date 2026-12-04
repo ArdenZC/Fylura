@@ -3114,7 +3114,7 @@
 
 /* 概览页顶部留白对齐原型：标题不再贴住窗口上沿 */
 .zc-app-workspace > main[data-workspace-view="scanner"] .v340-page {
-  padding-top: 12px;
+  padding-top: 28px;
 }
 
 /* 页头与首块之间收紧到原型节奏（18 + 8 = 26px） */

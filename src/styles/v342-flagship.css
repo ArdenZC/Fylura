@@ -3222,3 +3222,9 @@ article[data-analysis-finding-id]:focus-within [data-cleanup-row-actions] button
   opacity: 1;
   pointer-events: auto;
 }
+
+/* 回收站行内“还原”点击区补到 28px */
+.zc-trash-restore-btn {
+  min-height: 28px;
+  padding-inline: 10px;
+}

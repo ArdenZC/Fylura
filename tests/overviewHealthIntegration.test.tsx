@@ -610,14 +610,14 @@ describe("Overview durable health integration", () => {
   it("renders no-data for both no cleanup run and zero reclaimable bytes", async () => {
     configureHealth();
     await renderOverview();
-    expect(reclaimableMetric()).toMatchObject({ value: "—", hint: "" });
+    expect(reclaimableMetric()).toMatchObject({ value: "—", hint: t("overviewMetricNoDataHint") });
 
     act(() => root.unmount());
     container.remove();
     resetStores();
     configureHealth({ analysisRuns: [cleanupRun(2, 0, 0)] });
     await renderOverview();
-    expect(reclaimableMetric()).toMatchObject({ value: "—", hint: "" });
+    expect(reclaimableMetric()).toMatchObject({ value: "—", hint: t("overviewMetricNoDataHint") });
   });
 
   it("uses only durable cleanup counts when the backend returns a run", async () => {

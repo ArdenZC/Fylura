@@ -270,7 +270,6 @@ function StorageCleanupPanel({
     runReclaimable,
     commitSelection,
     resetSelection,
-    selectBackendDefaultSafeFindings,
     buildSelections,
     reconcileUpdatedFindings,
     removeSelectionsForIds,
@@ -380,7 +379,6 @@ function StorageCleanupPanel({
     scopeEpoch,
     runRef,
     scopeHydrated,
-    defaultSelectionRuns,
     setDetectors,
     setRuns,
     setRun,
@@ -393,7 +391,6 @@ function StorageCleanupPanel({
     setLoading,
     setLoadingFindings,
     setUnsupported,
-    selectBackendDefaultSafeFindings,
     reportError
   });
 

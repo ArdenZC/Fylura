@@ -207,6 +207,14 @@ function button(text: string): HTMLButtonElement {
   return found;
 }
 
+async function selectAllSafe() {
+  const prefix = t("cleanupSelectSafeGroup").split("{")[0];
+  const btn = [...container.querySelectorAll<HTMLButtonElement>("button")].find((el) => el.textContent?.includes(prefix));
+  if (!btn) throw new Error("select all safe button not found");
+  await act(async () => btn.click());
+  await flush();
+}
+
 function findingButton(findingId: string, text: string): HTMLButtonElement {
   const row = container.querySelector<HTMLElement>(`[data-analysis-finding-id="${findingId}"]`);
   const found = [...(row?.querySelectorAll<HTMLButtonElement>("button") ?? [])].find((item) => (item.textContent?.includes(text) || item.getAttribute("aria-label")?.includes(text)));
@@ -1004,6 +1012,7 @@ describe("Cleanup independent review behavior", () => {
 
     await act(async () => root.render(createElement(CleanupView, { api, t })));
     await flush(8);
+    await selectAllSafe();
     expect(container.querySelector("[data-cleanup-selection-summary]")).not.toBeNull();
     expect(container.querySelector("[data-cleanup-current-assessment-guidance]")?.textContent).toContain("无需 AI Key");
     expect(button(t("storageCleanupAISelectedAnalyze")).disabled).toBe(false);
@@ -1042,6 +1051,7 @@ describe("Cleanup independent review behavior", () => {
 
     await act(async () => root.render(createElement(CleanupView, { api, t })));
     await flush(8);
+    await selectAllSafe();
     expect(container.querySelector("[data-cleanup-selection-summary]")).not.toBeNull();
     await act(async () => button(t("storageCleanupPreviewSelectedSafeTrash")).click());
     await flush(6);
@@ -1507,6 +1517,7 @@ describe("Cleanup independent review behavior", () => {
 
     await act(async () => root.render(createElement(CleanupView, { api, onNavigate, t })));
     await flush(8);
+    await selectAllSafe();
     expect(container.querySelector("[data-cleanup-selection-summary]")).not.toBeNull();
     await act(async () => button(t("storageCleanupPreviewSelectedSafeTrash")).click());
     await flush(6);
@@ -1917,6 +1928,7 @@ describe("Cleanup independent review behavior", () => {
 
     await act(async () => root.render(createElement(CleanupView, { initialRoots: ["C:/RootA"], api, t })));
     await flush(6);
+    await selectAllSafe();
     expect(container.querySelector(`[data-analysis-run-id="${runA.id}"]`)).not.toBeNull();
     expect(container.querySelector("[data-cleanup-selection-summary]")).not.toBeNull();
     expect(container.textContent).toContain("5 B");

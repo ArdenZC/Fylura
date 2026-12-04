@@ -46,6 +46,6 @@ describe("history refinement UI contracts", () => {
     expect(model).toContain("reconcileRestorableOperationSelection");
     expect(restore).toContain("reconcileRestorableOperationSelection");
     expect(inspector).toContain("disabled={!eligible}");
-    expect(batchList).toContain("batch.logs.filter(isRestorableLog)");
+    expect(batchList).not.toContain("onToggleBatch");
   });
 });

@@ -1,11 +1,11 @@
-import { useEffect, useRef, type RefObject } from "react";
+import { useRef, type RefObject } from "react";
 import { AlertCircle, Check, ChevronRight, Circle, CircleOff, FolderInput, LoaderCircle, MinusCircle, RotateCcw, Trash2 } from "lucide-react";
 import type { Translator } from "../../types/ui";
 import type { OperationLog } from "../../types/domain";
 import { formatCount } from "../../i18n";
 import { cn, selectedFocusSurface } from "../../utils/tw";
 import { compactPath, formatDisplayPath } from "../../utils/viewHelpers";
-import { historyTime, isRestorableLog, operationTypeLabel, type OperationHistoryBatch } from "./historyModel";
+import { historyTime, operationTypeLabel, type OperationHistoryBatch } from "./historyModel";
 
 function executionStateLabel(batch: OperationHistoryBatch, t: Translator) {
   if (batch.executionState === "partial") return t("historyStatusPartial");
@@ -38,51 +38,17 @@ function BatchStateIcon({ state }: { state: OperationHistoryBatch["state"] }) {
   return <Circle size={15} aria-hidden="true" />;
 }
 
-function BatchCheckbox({
-  batch,
-  selectedIds,
-  onChange,
-  t
-}: {
-  batch: OperationHistoryBatch;
-  selectedIds: ReadonlySet<string>;
-  onChange: (checked: boolean) => void;
-  t: Translator;
-}) {
-  const ref = useRef<HTMLInputElement | null>(null);
-  const selectable = batch.logs.filter(isRestorableLog);
-  const selected = selectable.filter((log) => selectedIds.has(log.id)).length;
-  const selectedAny = selectable.some((log) => selectedIds.has(log.id));
-  useEffect(() => {
-    if (ref.current) ref.current.indeterminate = selected > 0 && selected < selectable.length;
-  }, [selectable.length, selected]);
-  return (
-    <input
-      ref={ref}
-      type="checkbox"
-      aria-label={t("historySelectBatch")}
-      checked={selectable.length > 0 && selected === selectable.length}
-      disabled={selectable.length === 0 && !selectedAny}
-      onChange={(event) => onChange(event.currentTarget.checked)}
-      onClick={(event) => event.stopPropagation()}
-    />
-  );
-}
 
 export function HistoryBatchList({
   batches,
   activeBatchId,
-  selectedIds,
   onActiveBatch,
-  onToggleBatch,
   listRef,
   t
 }: {
   batches: readonly OperationHistoryBatch[];
   activeBatchId: string;
-  selectedIds: ReadonlySet<string>;
   onActiveBatch: (id: string) => void;
-  onToggleBatch: (batch: OperationHistoryBatch, checked: boolean) => void;
   listRef?: RefObject<HTMLDivElement | null>;
   t: Translator;
 }) {
@@ -100,7 +66,7 @@ export function HistoryBatchList({
     else if (event.key === "Enter" || event.key === " ") {
       event.preventDefault();
       const batch = batches[activeIndex];
-      if (batch) onToggleBatch(batch, batch.logs.filter(isRestorableLog).some((log) => !selectedIds.has(log.id)));
+      if (batch) onActiveBatch(batch.id);
       return;
     } else return;
     event.preventDefault();
@@ -121,7 +87,6 @@ export function HistoryBatchList({
       onKeyDown={handleKeyDown}
     >
       {batches.map((batch) => {
-        const selected = batch.logs.filter((log) => isRestorableLog(log) && selectedIds.has(log.id)).length;
         const active = batch.id === activeBatchId;
         const first = batch.logs[0];
         const opType = first?.operation_type ?? "";
@@ -137,16 +102,13 @@ export function HistoryBatchList({
             role="option"
             aria-selected={active}
             className={cn(
-              "zc-history-batch-row grid grid-cols-[auto_auto_minmax(0,1fr)_auto] items-start gap-3 rounded-[var(--zc-radius-field)] border px-3.5 py-3 text-left transition-colors",
+              "zc-history-batch-row grid grid-cols-[auto_minmax(0,1fr)] items-start gap-3 rounded-[var(--zc-radius-field)] border px-3.5 py-3 text-left transition-colors",
               active
                 ? selectedFocusSurface
                 : "border-transparent hover:border-[var(--zc-border)] hover:bg-[var(--zc-surface-raised)]"
             )}
             onClick={() => onActiveBatch(batch.id)}
           >
-            <div className="pt-1">
-              <BatchCheckbox batch={batch} selectedIds={selectedIds} onChange={(checked) => onToggleBatch(batch, checked)} t={t} />
-            </div>
             <span
               className={cn(
                 "zc-history-batch-icon",
@@ -180,7 +142,6 @@ export function HistoryBatchList({
               </div>
             </div>
             <ChevronRight size={16} className="mt-1.5 text-[var(--muted)]" aria-hidden="true" />
-            {selected > 0 && <span className="col-start-3 text-xs font-medium text-[var(--zc-primary)]">{t("historyBatchSelected").replace("{count}", String(selected))}</span>}
           </div>
         );
       })}

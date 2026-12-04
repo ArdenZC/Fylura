@@ -143,22 +143,4 @@ describe("Restore More filters", () => {
     expect(document.activeElement).toBe(trigger);
   });
 
-  it("drops a selected history item when refresh makes it non-restorable", async () => {
-    const current = log("refresh-me");
-    apiMocks.getOperationLogs.mockResolvedValue([current]);
-    await act(async () => root.render(createElement(ChromeProvider, { value: chrome, children: createElement(RestoreView) })));
-    await flush();
-
-    const batchCheckbox = container.querySelector<HTMLInputElement>('input[aria-label="选择此批次可恢复项目"]')!;
-    await act(async () => batchCheckbox.click());
-    await flush();
-    expect(container.textContent).toContain("已选择 1 项");
-
-    act(() => useOperationQueueStore.setState({ operationLogs: [log("refresh-me", { can_restore: false })] }));
-    await flush();
-
-    expect(container.textContent).not.toContain("已选择 1 项");
-    expect(container.querySelector<HTMLInputElement>('input[aria-label="选择此批次可恢复项目"]')?.disabled).toBe(true);
-    expect(container.querySelector<HTMLInputElement>('input[aria-label^="选择此操作"]')?.disabled).toBe(true);
-  });
 });

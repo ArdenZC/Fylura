@@ -163,14 +163,14 @@ export function HistoryBatchList({
               {batch.restoreState === "restored" ? <RotateCcw size={14} /> : isTrashOp ? <Trash2 size={14} /> : batch.executionState === "failed" ? <BatchStateIcon state={batch.state} /> : <FolderInput size={14} />}
             </span>
             <div className="min-w-0">
-              <div className="flex min-w-0 items-baseline justify-between gap-3">
-                <strong className="truncate text-[13.5px] font-semibold text-[var(--zc-text-primary)]">{semanticTitle}</strong>
-                <time className="shrink-0 text-xs tabular-nums text-[var(--zc-text-tertiary)]">{formattedTime}</time>
-              </div>
-              <span className="mt-0.5 line-clamp-2 block min-w-0 break-words text-xs text-[var(--muted)] [overflow-wrap:anywhere]" title={first?.path_after || first?.target_path} aria-label={first ? formatDisplayPath(first.path_after || first.target_path) : t("historyBatch")}>
-                {first ? compactPath(formatDisplayPath(first.path_after || first.target_path), 88) : t("historyBatch")}
-              </span>
-              <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11.5px] text-[var(--muted)]">
+              <strong className="block truncate text-[13.5px] font-semibold text-[var(--zc-text-primary)]">{semanticTitle}</strong>
+              <div className="mt-1 flex min-w-0 flex-wrap items-center gap-1.5 text-[11.5px] text-[var(--muted)]">
+                <time className="shrink-0 tabular-nums">{formattedTime}</time>
+                <span aria-hidden="true">·</span>
+                <span className="min-w-0 truncate" title={first?.path_after || first?.target_path} aria-label={first ? formatDisplayPath(first.path_after || first.target_path) : t("historyBatch")}>
+                  {first ? compactPath(friendlyHistoryPath(first.path_after || first.target_path), 56) : t("historyBatch")}
+                </span>
+                <span aria-hidden="true">·</span>
                 <span className="zc-history-pill">{executionStateLabel(batch, t)}</span>
                 <span className="zc-history-pill">{restoreStateLabel(batch, t)}</span>
                 {batch.restorable > 0 ? <span className="zc-history-pill is-accent">{batch.restorable} {t("restorable")}</span> : null}
@@ -186,6 +186,13 @@ export function HistoryBatchList({
       })}
     </div>
   );
+}
+
+function friendlyHistoryPath(path: string): string {
+  return path
+    .replace(/^[A-Za-z]:[\\/]/, "")
+    .replace(/^Users[\\/][^\\/]+[\\/]/i, "")
+    .replace(/\\/g, "/");
 }
 
 export function operationDisplayName(log: OperationLog) {

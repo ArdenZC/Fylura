@@ -3032,3 +3032,25 @@
   min-height: 48px;
   align-items: center;
 }
+
+/* 历史批次行扁平化：分隔线替代卡片，时间并入副行，胶囊降为纯文本 */
+.zc-history-batch-row {
+  border: 0 !important;
+  border-bottom: 1px solid var(--zc-divider) !important;
+  border-radius: 0 !important;
+  padding: 10px 6px !important;
+}
+.zc-history-batch-row:hover {
+  background: var(--zc-surface-hover) !important;
+  border-color: var(--zc-divider) !important;
+}
+.zc-history-batch-row .zc-history-pill {
+  padding: 0 !important;
+  border: 0 !important;
+  background: transparent !important;
+  color: var(--zc-text-tertiary) !important;
+  font-size: 11.5px !important;
+}
+.zc-history-batch-row > .lucide-chevron-right {
+  display: none;
+}

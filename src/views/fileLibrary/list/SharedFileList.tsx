@@ -7,7 +7,7 @@ import { useVirtualizer } from "@tanstack/react-virtual";
 import type { BrowseSortSpec } from "../../../types/fileWorkspace";
 import type { Language } from "../../../i18n";
 import type { Translator } from "../../../types/ui";
-import { formatBytes, formatDate, formatRelativeDate } from "../../../utils/format";
+import { formatBytesCompact, formatDate, formatRelativeDate } from "../../../utils/format";
 import { entryTypeLabel } from "../presentation/entryTypeLabel";
 import { buttonSecondary, cn, virtualSpacer } from "../../../utils/tw";
 import type {
@@ -672,7 +672,7 @@ const SharedFileRow = memo(function SharedFileRow({
         {entry.modifiedAt === undefined ? "—" : formatRelativeDate(String(entry.modifiedAt), language)}
       </time> : null}
       {showSize ? <span className="shared-file-list-size">
-        {entry.size === undefined ? "—" : formatBytes(entry.size)}
+        {entry.size === undefined ? "—" : formatBytesCompact(entry.size)}
       </span> : null}
       {entry.source === "browse" && isDirectory ? (
         <button

@@ -7,7 +7,7 @@ import { SideSheet } from "../../shared/ui";
 import { libraryRevealLabel } from "../presentation/fileLibraryPresentation";
 import { entryTypeLabel } from "../presentation/entryTypeLabel";
 import { FileLibraryInspector } from "../../vault/components/FileLibraryInspector";
-import { formatBytes, formatDate } from "../../../utils/format";
+import { formatBytes, formatBytesCompact, formatDateOnly, formatRelativeDate } from "../../../utils/format";
 import { cn } from "../../../utils/tw";
 import { useContextPanelPresentation } from "./contextPanelPresentation";
 import { restoreFileLibraryFocus } from "../fileLibraryInteraction";
@@ -162,15 +162,15 @@ function BrowseContextContent({
         <div className="file-library-context-entry-heading">
           <div className="min-w-0">
             <h2 id="file-library-context-entry-title" className="break-words text-base font-semibold text-[var(--zc-text-primary)]">{selected.displayName}</h2>
-            <p className="mt-1 text-xs text-[var(--zc-text-secondary)]">{typeLabel} · {projection.locationLabel}</p>
+            <p className="mt-1 text-xs text-[var(--zc-text-secondary)]">{typeLabel} · {isDirectory ? t("browseLocalFolder") : t("browseLocalFile")}</p>
           </div>
         </div>
         {actions}
         <dl className="file-library-context-facts">
-          {selected.displayPath ? <BrowseFact label={t("fileLibraryContextPath")} value={selected.displayPath} /> : null}
-          <BrowseFact label={t("fileLibraryContextSize")} value={selected.size === undefined ? "—" : formatBytes(selected.size)} />
-          <BrowseFact label={t("fileLibraryContextModified")} value={selected.modifiedAt === undefined ? "—" : formatDate(String(selected.modifiedAt), projection.language)} />
-          {selected.createdAt === undefined ? null : <BrowseFact label={t("fileLibraryContextCreated")} value={formatDate(String(selected.createdAt), projection.language)} />}
+          {selected.displayPath ? <BrowseFact label={t("fileLibraryContextLocation")} value={friendlyLocation(selected.displayPath)} /> : null}
+          <BrowseFact label={t("fileLibraryContextSize")} value={selected.size === undefined ? "—" : formatBytesCompact(selected.size)} />
+          <BrowseFact label={t("fileLibraryContextModified")} value={selected.modifiedAt === undefined ? "—" : formatRelativeDate(String(selected.modifiedAt), projection.language)} />
+          {selected.createdAt === undefined ? null : <BrowseFact label={t("fileLibraryContextCreated")} value={formatDateOnly(String(selected.createdAt), projection.language)} />}
           {selected.isHidden ? <BrowseFact label={t("fmHiddenAttribute")} value={t("fmAttributeHidden")} /> : null}
           {nonLocalMaterialization ? <BrowseFact label={t("fileLibraryContextMaterialization")} value={materializationLabel(selected.materialization, t)} /> : null}
           {hasLocationWarning ? <BrowseFact label={t("fileLibraryContextAvailability")} value={availabilityValue} /> : null}
@@ -215,6 +215,16 @@ function BrowseContextContent({
       <p className="file-library-context-note"><Info size={15} aria-hidden="true" />{t("fileLibraryContextBrowseMultiSafety")}</p>
     </section>
   );
+}
+
+/** Inspector location: the parent folder as a readable chain, not the absolute path. */
+function friendlyLocation(path: string) {
+  const normalized = path.replace(/\\/g, "/");
+  const cut = normalized.lastIndexOf("/");
+  const parent = cut > 0 ? normalized.slice(0, cut) : normalized;
+  const withoutDrive = parent.replace(/^[A-Za-z]:/, "").replace(/^\/+/, "");
+  const parts = withoutDrive.split("/").filter(Boolean);
+  return parts.length > 0 ? parts.join(" / ") : parent;
 }
 
 function BrowseFact({ label, value }: { label: string; value: string }) {

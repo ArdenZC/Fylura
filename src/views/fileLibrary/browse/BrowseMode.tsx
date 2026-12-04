@@ -43,6 +43,16 @@ export function BrowseMode({ locationRow }: { locationRow?: ReactNode } = {}) {
   const query = usePaneQuerySelector();
   const pane = usePane();
   const currentPath = pane?.routingHint ?? "";
+  const pathSegments = useMemo(() => {
+    if (!currentPath) return [] as { label: string; path: string }[];
+    const normalized = currentPath.replace(/\\/g, "/").replace(/\/+$/, "");
+    const parts = normalized.split("/").filter(Boolean);
+    return parts.map((label, index) => ({
+      label,
+      path: parts.slice(0, index + 1).join("/") + (index === 0 && /^[A-Za-z]:$/.test(label) ? "/" : "")
+    }));
+  }, [currentPath]);
+
   const hasLocalLocationRow = locationRow != null;
   const [breadcrumbHost, setBreadcrumbHost] = useState<HTMLElement | null>(null);
   const [multiStatusSlot, setMultiStatusSlot] = useState<HTMLElement | null>(null);
@@ -59,6 +69,7 @@ export function BrowseMode({ locationRow }: { locationRow?: ReactNode } = {}) {
   const { platform } = useCommandContext();
   const mounted = useMountedLocations(!pane?.wideMultiPane && (pane?.visible ?? true));
   const source = useBrowseSourceOwner({ controller, state, t, platform, showHidden });
+  const syntheticCrumbs = source.breadcrumbs.length <= 1 && pathSegments.length > 1 ? pathSegments : null;
   const showingLocationPicker = state.detachedBrowse || source.showLocationPicker || source.target === null || source.browse === null;
   const locationUnavailable = source.browse !== null && (source.browse.location.availability !== "available"
     || !source.browse.location.capabilities.canBrowse);
@@ -104,6 +115,18 @@ export function BrowseMode({ locationRow }: { locationRow?: ReactNode } = {}) {
       return;
     }
     const sync = () => setMultiStatusSlot(document.querySelector<HTMLElement>("[data-wb-multi-status-slot]"));
+    sync();
+    const raf = window.requestAnimationFrame(sync);
+    return () => window.cancelAnimationFrame(raf);
+  }, [pane?.wideMultiPane, focused]);
+
+  const [statusHost, setStatusHost] = useState<HTMLElement | null>(null);
+  useLayoutEffect(() => {
+    if (pane?.wideMultiPane || !focused) {
+      setStatusHost(null);
+      return;
+    }
+    const sync = () => setStatusHost(document.querySelector<HTMLElement>("[data-file-library-status-host]"));
     sync();
     const raf = window.requestAnimationFrame(sync);
     return () => window.cancelAnimationFrame(raf);
@@ -548,6 +571,11 @@ export function BrowseMode({ locationRow }: { locationRow?: ReactNode } = {}) {
     { label: t("browseRefresh"), action: () => { setBackgroundMenu(null); void source.refreshEnumeration(); } }
   ];
   const navigateUp = () => {
+    const displayParent = syntheticCrumbs?.at(-2);
+    if (displayParent) {
+      void source.openKnownLocation(displayParent.path, displayParent.label);
+      return;
+    }
     const parent = source.breadcrumbs.at(-2);
     if (parent) source.navigateToBreadcrumb(parent);
     else source.openLocationPicker();
@@ -560,11 +588,33 @@ export function BrowseMode({ locationRow }: { locationRow?: ReactNode } = {}) {
   const breadcrumbNavigation = (<nav className="browse-breadcrumbs" data-browse-breadcrumbs="true" aria-label={t("browseBreadcrumbLabel")}>
           {platform === "win32" && (
             <button className="wb-icon" type="button" aria-label={t("browseNavigateUp")} title={t("browseNavigateUp")}
-              disabled={source.breadcrumbs.length < 2} onClick={navigateUp}>
+              disabled={source.breadcrumbs.length < 2 && !syntheticCrumbs} onClick={navigateUp}>
               <ArrowUp size={15} aria-hidden="true" />
             </button>
           )}
-          {source.breadcrumbs.length === 0
+          {syntheticCrumbs
+            ? syntheticCrumbs.map((crumb, index) => {
+              const current = index === syntheticCrumbs.length - 1;
+              const label = index === 0 && /^[A-Za-z]:$/.test(crumb.label)
+                ? (language === "en" ? "This PC" : "本机")
+                : crumb.label;
+              return (
+                <span className="inline-flex min-w-0 items-center gap-1" key={`syn:${crumb.path}`}>
+                  {index > 0 ? <ChevronRight className="browse-breadcrumb-separator" size={14} aria-hidden="true" /> : null}
+                  <button
+                    className="browse-breadcrumb"
+                    type="button"
+                    disabled={current}
+                    aria-current={current ? "page" : undefined}
+                    title={crumb.path}
+                    onClick={() => void source.openKnownLocation(crumb.path, crumb.label)}
+                  >
+                    {label}
+                  </button>
+                </span>
+              );
+            })
+            : source.breadcrumbs.length === 0
             ? <span className="browse-breadcrumb" aria-current="page">{t("browseCurrentFolder")}</span>
             : source.breadcrumbs.map((breadcrumb, index) => {
               const current = index === source.breadcrumbs.length - 1;
@@ -739,6 +789,7 @@ export function BrowseMode({ locationRow }: { locationRow?: ReactNode } = {}) {
       data-browse-search-state={source.isQueryActive ? source.enumerationState : "inactive"}
       data-browse-query-empty-partial={emptyPartialQuery ? "true" : "false"}
       data-browse-sort-capability="backend-snapshot"
+      data-context-open={contextOpen ? "true" : "false"}
     >
       {breadcrumbHost ? createPortal(breadcrumbNavigation, breadcrumbHost) : <div className="browse-mode-toolbar">
         {breadcrumbNavigation}
@@ -804,7 +855,7 @@ export function BrowseMode({ locationRow }: { locationRow?: ReactNode } = {}) {
         if (pane?.wideMultiPane) {
           return focused && multiStatusSlot ? createPortal(statusBarNode, multiStatusSlot) : null;
         }
-        return statusBarNode;
+        return focused && statusHost ? createPortal(statusBarNode, statusHost) : statusBarNode;
       })()}
     </div>
   );

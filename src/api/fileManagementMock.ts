@@ -26,6 +26,8 @@ if (includeFolderMoveFixture) {
 // Finder-style evidence tree: three real Browse levels (Finder > Documents >
 // Workspace) so Columns can be compared at the same ancestor depth as the
 // macOS prototype. Presentation fixture only — no simulated executor.
+const includeParityFixture = typeof window !== "undefined"
+  && new URLSearchParams(window.location.search).has("v342-parity");
 const includeFinderFixture = typeof window !== "undefined"
   && new URLSearchParams(window.location.search).has("finder-fixture");
 if (includeFinderFixture) {
@@ -87,8 +89,10 @@ if (typeof globalThis !== "undefined"
   const seededAt = Date.now();
   if (includeFinderFixture) {
     places.push(
-      { id: "place-fav-workspace", name: "Workspace", routingHint: "C:/U3/Finder/Documents/Workspace", favorite: true, visitedAt: seededAt - 20 * 60 * 1000, unavailable: false },
-      { id: "place-fav-autumn", name: "2026 Autumn", routingHint: "C:/U3/Finder/Teaching/2026 Autumn", favorite: true, visitedAt: seededAt - 2 * 60 * 60 * 1000, unavailable: false },
+      { id: "place-fav-workspace", name: "Workspace", routingHint: includeParityFixture ? "C:/Documents/Workspace" : "C:/U3/Finder/Documents/Workspace", favorite: true, visitedAt: seededAt - 20 * 60 * 1000, unavailable: false },
+      { id: "place-fav-autumn", name: "2026 Autumn", routingHint: includeParityFixture ? "C:/Teaching/2026 Autumn" : "C:/U3/Finder/Teaching/2026 Autumn", favorite: true, visitedAt: seededAt - 2 * 60 * 60 * 1000, unavailable: false }
+    );
+    if (!includeParityFixture) places.push(
       { id: "place-recent-brand", name: "Brand", routingHint: "C:/U3/Finder/Documents/Brand", favorite: false, visitedAt: seededAt - 12 * 60 * 1000, unavailable: false },
       { id: "place-recent-finance", name: "Finance", routingHint: "C:/U3/Finder/Documents/Finance", favorite: false, visitedAt: seededAt - 4 * 60 * 60 * 1000, unavailable: false },
       { id: "place-recent-archive", name: "Archive", routingHint: "C:/U3/Finder/Documents/Archive", favorite: false, visitedAt: seededAt - 24 * 60 * 60 * 1000, unavailable: false }
@@ -103,12 +107,46 @@ if (typeof globalThis !== "undefined"
     );
   }
 }
+/* v3.42 parity fixture: the exact eight files, sizes and relative times shown
+   by the Windows prototype's Documents / Workspace, so screenshots can be
+   compared pixel by pixel. Presentation only. */
+if (includeParityFixture) {
+  const workspace = "C:/Documents/Workspace";
+  const teaching = "C:/Teaching/2026 Autumn";
+  for (const key of [...files.keys()]) {
+    const dir = key.slice(0, key.lastIndexOf("/"));
+    if (dir === workspace || dir === teaching) files.delete(key);
+  }
+  const at = (daysAgo: number, hour: number, minute: number) => {
+    const date = new Date();
+    date.setDate(date.getDate() - daysAgo);
+    date.setHours(hour, minute, 0, 0);
+    return date.getTime();
+  };
+  const seedParity = (dir: string, name: string, size: number, modified: number) => {
+    files.set(`${dir}/${name}`, { id: `parity-${name}`, version: 1, size, modified, created: modified - 30 * 86_400_000 });
+  };
+  seedParity(workspace, "assets-2025.zip", 880 * 1024 * 1024, at(3, 11, 2));
+  seedParity(workspace, "pricing-draft.xlsx", 210 * 1024, at(2, 16, 40));
+  seedParity(workspace, "Q4-roadmap.key", Math.round(6.8 * 1024 * 1024), at(1, 9, 10));
+  seedParity(workspace, "standup-2026-11-06.md", 9 * 1024, at(1, 18, 22));
+  seedParity(workspace, "launch-cover.png", Math.round(2.4 * 1024 * 1024), at(0, 14, 8));
+  seedParity(workspace, "Design tokens v2.pdf", Math.round(1.2 * 1024 * 1024), at(0, 15, 10));
+  seedParity(workspace, "Release checklist.pdf", 240 * 1024, at(0, 13, 42));
+  seedParity(workspace, "Project notes.md", 8 * 1024, at(0, 12, 16));
+  seedParity(teaching, "reading-list.md", 12 * 1024, at(0, 9, 5));
+  seedParity(teaching, "grades.xlsx", 96 * 1024, at(0, 10, 30));
+  seedParity(teaching, "lecture-06.pdf", Math.round(3.1 * 1024 * 1024), at(0, 10, 12));
+  seedParity(teaching, "course-plan-uml.docx", Math.round(1.2 * 1024 * 1024), at(1, 9, 20));
+}
+
 let serial = 0;
 export const managementHistory: OperationLog[] = [];
 const parent = (path: string) => path.slice(0, path.lastIndexOf("/"));
 export function managementFixturePage(sessionId: string, directory: string, enumerationId: string): BrowseEntry[] | null {
   const normalized = directory.replace(/\\/g, "/").replace(/\/+$/, "");
-  if (!["C:/U1", "C:/U3"].some((root) => normalized === root || normalized.startsWith(`${root}/`))) return null;
+  const roots = includeParityFixture ? ["C:/U1", "C:/U3", "C:/Documents", "C:/Teaching"] : ["C:/U1", "C:/U3"];
+  if (!roots.some((root) => normalized === root || normalized.startsWith(`${root}/`))) return null;
   return [...files].filter(([path]) => parent(path) === normalized).map(([path, file]) => ({
     ref: { kind: "ephemeral", browseSessionId: sessionId, entryId: `${enumerationId}:${file.id}:${file.version}` },
     name: path.slice(path.lastIndexOf("/") + 1), displayPath: path, kind: file.directory ? "directory" : "file",

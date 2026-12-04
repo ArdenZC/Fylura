@@ -3,7 +3,7 @@ import { FileTypeIcon } from "../../components/FileTypeIcon";
 import type { Language } from "../../i18n";
 import type { FileRecord } from "../../types/domain";
 import type { Translator } from "../../types/ui";
-import { formatBytes, formatDate, formatRelativeDate } from "../../utils/format";
+import { formatBytes, formatBytesCompact, formatDate, formatRelativeDate } from "../../utils/format";
 import { buttonGhost, cn, focusVisibleState } from "../../utils/tw";
 import { compactPath, formatDisplayPath } from "../../utils/viewHelpers";
 import { fileKindToken } from "../fileLibrary/presentation/fileKind";
@@ -173,7 +173,7 @@ export function OverviewRecentFilesList({
                 {formatRelativeDate(file.modified_at, language).replace(/^(今天|Today)\s+/, "")}
               </time>
               <span className="w-16 shrink-0 text-right text-xs tabular-nums text-[var(--zc-text-secondary)]">
-                {formatBytes(file.size)}
+                {formatBytesCompact(file.size)}
               </span>
             </button>
           ))}

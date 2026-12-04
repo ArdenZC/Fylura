@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import { Folder, HardDrive } from "lucide-react";
 import { cn } from "../../../utils/tw";
-import { formatBytes } from "../../../utils/format";
+import { formatBytes, formatBytesCompact } from "../../../utils/format";
 import type { Translator } from "../../../types/ui";
 import "./fileLibraryStatusBar.css";
 
@@ -44,8 +44,10 @@ export function FileLibraryStatusBar({
 }) {
   const countText = statusCountText({ loadedCount, totalCount, t });
   const rawSelectionText = statusSelectionText({ selectionCount, selectionScope, selectedSize, t });
-  const selectionText = selectionScope === "none" && folderTotalSize != null && folderTotalSize > 0
-    ? (language === "en" ? `Total ${formatBytes(folderTotalSize)}` : `共 ${formatBytes(folderTotalSize)}`)
+  const showFolderTotal = folderTotalSize != null && folderTotalSize > 0
+    && (selectionScope === "none" || selectionCount === 1);
+  const selectionText = showFolderTotal
+    ? (language === "en" ? `Total ${formatBytesCompact(folderTotalSize)}` : `共 ${formatBytesCompact(folderTotalSize)}`)
     : rawSelectionText;
 
   if (finderMode) {

@@ -386,6 +386,7 @@ function FileLibraryPane() {
                 </main>
 
               </div>
+              {pane?.wideMultiPane ? null : <div className="file-library-status-host" data-file-library-status-host="" />}
             </ContextPanelPresentationProvider>
           </div>
           <PanePreviewLifecycle />

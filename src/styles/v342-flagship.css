@@ -2828,14 +2828,16 @@
   padding: 0 8px;
   border-radius: 8px;
 }
-.file-library-navigation-panel [data-nav-sec="quick"] > .zc-nav-collapse-head > svg {
-  display: none;
-}
 .file-library-navigation-panel [data-nav-sec="quick"] .file-library-navigation-section-title {
   color: var(--zc-text-secondary);
-  font-size: 12.5px;
+  font-size: 13px;
   font-weight: 400;
   letter-spacing: 0;
+}
+/* 原型的树分组是静态标签，不显示折叠箭头；点击仍可折叠 */
+.file-library-navigation-panel .zc-nav-collapse-head > .lucide-chevron-down,
+.file-library-navigation-panel .zc-nav-collapse-head > .lucide-chevron-right {
+  display: none;
 }
 
 /* Finder 单行工具栏：搜索框固定在右端约 210px，不能吃掉中间标题的位置 */
@@ -2844,4 +2846,49 @@
   width: 210px !important;
   max-width: 210px !important;
   margin-left: auto;
+}
+
+/* 原型几何：表格在目录树后留 22px，检查器右侧留 11px；行区距表头 5px */
+.file-library-browse-context-layout {
+  padding-right: 11px;
+}
+.file-library-content-body .shared-file-list,
+.file-library-content-body [role="listbox"].shared-file-list {
+  margin-left: 22px;
+  padding-top: 5px;
+}
+
+/* 状态条横跨目录树 + 内容区，与原型一致（单窗格由工作区底部插槽承载） */
+.file-library-status-host {
+  flex: none;
+  min-height: 31px;
+}
+.file-library-status-host > .fl-status {
+  width: 100%;
+}
+
+/* 检查器打开时，命令行右端止于表格右缘（原型 1119），不压到检查器上方 */
+.browse-mode[data-context-open="true"] .file-library-location-row {
+  padding-right: 11px !important;
+}
+
+/* 命令行右对齐：搜索/计数/排序/视图贴近表格右缘，与原型 816..1110 一致 */
+.browse-mode .file-library-location-row .file-library-command-bar {
+  margin-left: auto !important;
+}
+.browse-mode .file-library-location-row .file-library-command-search {
+  flex: 0 0 122px !important;
+  width: 122px !important;
+  min-width: 0 !important;
+  max-width: 122px !important;
+}
+
+/* 原型命令行为 搜索 / 计数 / 排序 / 列表 / 网格 / 更多；筛选菜单并入搜索，不再占位 */
+.wb-workbench[data-platform="win32"] .file-library-location-row .file-library-query-menu {
+  display: none !important;
+}
+
+/* 原型检查器只保留 位置/大小/修改/创建 + 个人标记；扩展属性默认收起不占位 */
+.file-library-context-more {
+  display: none !important;
 }

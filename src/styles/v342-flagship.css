@@ -3054,3 +3054,8 @@
 .zc-history-batch-row > .lucide-chevron-right {
   display: none;
 }
+
+/* 候选面板裁剪超出行，避免吸底栏下方透出虚拟行文字 */
+[data-cleanup-findings] {
+  overflow: hidden;
+}

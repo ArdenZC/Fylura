@@ -471,8 +471,11 @@ export function RestoreView({ safeTrashOnly = false }: { safeTrashOnly?: boolean
 
   const primaryFilterButtons: Array<{ value: ViewFilter; key: Parameters<typeof t>[0] }> = [
     { value: "all", key: "historyFilterAll" },
-    { value: "restorable", key: "historyFilterRestorable" },
-    { value: "needsReview", key: "historyFilterNeedsAttention" }
+    { value: "organize", key: "historyTypeOrganize" },
+    { value: "cleanupOps", key: "historyTypeCleanup" },
+    { value: "delete", key: "historyTypeDelete" },
+    { value: "restore", key: "historyTypeRestore" },
+    { value: "rename", key: "historyTypeRename" }
   ];
   const moreFilterButtons: Array<{ value: ViewFilter; key: Parameters<typeof t>[0] }> = [
     { value: "restored", key: "historyFilterRestored" },
@@ -481,8 +484,7 @@ export function RestoreView({ safeTrashOnly = false }: { safeTrashOnly?: boolean
     { value: "restoreFailed", key: "historyFilterRestoreFailed" },
     { value: "skipped", key: "historyFilterSkipped" },
     { value: "canceled", key: "historyFilterCanceled" },
-    { value: "needsReview", key: "historyFilterNeedsReview" },
-    { value: "cleanup", key: "historyFilterCleanup" }
+    { value: "needsReview", key: "historyFilterNeedsReview" }
   ];
   const intentCount = restoreIntent?.executableCount ?? executableCount;
   const intentExcluded = restoreIntent?.excludedCount ?? excludedCount;

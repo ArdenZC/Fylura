@@ -3121,3 +3121,37 @@
 .v340-page > header {
   margin-bottom: 8px;
 }
+
+/* 文件树导航减压：收窄内边距、降字号、给分组更多纵向呼吸 */
+.file-library-navigation-panel {
+  padding: 10px 6px 12px !important;
+  font-size: 12px !important;
+}
+.file-library-navigation-panel .file-library-navigation-item {
+  min-height: 28px !important;
+  padding: 0 6px !important;
+  font-size: 12px !important;
+}
+.file-library-navigation-panel .file-library-navigation-section-title {
+  padding: 8px 6px 3px !important;
+  letter-spacing: 0.05em !important;
+}
+
+/* 文件树文字回到主文字色，图标与文字留出 6px 间距，消除“发虚” */
+.file-library-navigation-panel .file-library-navigation-item {
+  color: var(--zc-text-primary) !important;
+}
+.file-library-navigation-panel .file-library-navigation-item > div {
+  gap: 6px !important;
+}
+
+/* 窄窗口下顶部动作行减压：低频入口收成图标，标签行不再挤成一排 */
+@media (max-width: 1240px) {
+  .wb-tabs-row { gap: 4px; }
+  .wb-tab-actions { gap: 2px; }
+  .wb-quick-compare-btn > span,
+  .fm-tasks-trigger > span:not(.fm-count),
+  .fm-basket-trigger > span:not(.fm-count) { display: none; }
+  .wb-tab { max-width: 150px; }
+  .wb-tab-label { overflow: hidden; text-overflow: ellipsis; }
+}

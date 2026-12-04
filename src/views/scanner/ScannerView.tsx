@@ -440,7 +440,7 @@ export function ScannerView() {
           description: t("overviewWorkspaceSummary").replace("{count}", stats.totalFiles.toLocaleString(language)),
           secondaryAction: (
             <>
-              <button type="button" className="zc-quiet-pill" onClick={requestOnboardingReopen}>{t("onboardingReopenIntro")}</button>
+              <button type="button" className="zc-quiet-text-btn" onClick={requestOnboardingReopen}>{t("onboardingReopenIntro")}</button>
               <button type="button" className={buttonSecondary} disabled={isScanning} onClick={() => void handleScan()}>
                 <RotateCw size={14} className={isScanning ? "animate-spin" : undefined} aria-hidden="true" />
                 <span>{t("overviewRescanAction")}</span>

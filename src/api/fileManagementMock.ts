@@ -65,6 +65,10 @@ if (includeFinderFixture) {
   ]) {
     seed(`C:/U3/Finder/Documents/Workspace/${name}`, { size: 880_000, modified: 1_762_400_000 });
   }
+  seed("C:/U3/Finder/Teaching/2026 Autumn", { directory: true });
+  seed("C:/U3/Finder/Teaching/2026 Autumn/lecture-06.pdf", { size: 3_100_000, modified: 1_762_390_000 });
+  seed("C:/U3/Finder/Teaching/2026 Autumn/grades.xlsx", { size: 96_000, modified: 1_762_320_000 });
+  seed("C:/U3/Finder/Teaching/2026 Autumn/reading-list.md", { size: 12_000, modified: 1_762_250_000 });
 }
 files.set("C:/U3/Left/Case.txt", { id: "case-left", version: 1, size: 1, modified: 1 });
 files.set("C:/U3/Right/case.txt", { id: "case-right", version: 1, size: 1, modified: 1 });
@@ -81,13 +85,23 @@ const basket = new Map<string, PersistentBasketEntry>();
 if (typeof globalThis !== "undefined"
   && /(?:^|[?&])(browser-mock|devices-fixture)(?:=|&|$)/.test(globalThis.location?.search ?? "")) {
   const seededAt = Date.now();
-  places.push(
-    { id: "place-fav-home", name: "主目录", routingHint: "/mock/home", favorite: true, visitedAt: seededAt - 40 * 60 * 1000, unavailable: false },
-    { id: "place-fav-documents", name: "文档", routingHint: "/mock/home/Documents", favorite: true, visitedAt: seededAt - 3 * 60 * 60 * 1000, unavailable: false },
-    { id: "place-recent-desktop", name: "桌面", routingHint: "/mock/home/Desktop", favorite: false, visitedAt: seededAt - 12 * 60 * 1000, unavailable: false },
-    { id: "place-recent-downloads", name: "下载", routingHint: "/mock/home/Downloads", favorite: false, visitedAt: seededAt - 5 * 60 * 60 * 1000, unavailable: false },
-    { id: "place-recent-images", name: "images-folder", routingHint: "/mock/home/images-folder", favorite: false, visitedAt: seededAt - 28 * 60 * 60 * 1000, unavailable: false }
-  );
+  if (includeFinderFixture) {
+    places.push(
+      { id: "place-fav-workspace", name: "Workspace", routingHint: "C:/U3/Finder/Documents/Workspace", favorite: true, visitedAt: seededAt - 20 * 60 * 1000, unavailable: false },
+      { id: "place-fav-autumn", name: "2026 Autumn", routingHint: "C:/U3/Finder/Teaching/2026 Autumn", favorite: true, visitedAt: seededAt - 2 * 60 * 60 * 1000, unavailable: false },
+      { id: "place-recent-brand", name: "Brand", routingHint: "C:/U3/Finder/Documents/Brand", favorite: false, visitedAt: seededAt - 12 * 60 * 1000, unavailable: false },
+      { id: "place-recent-finance", name: "Finance", routingHint: "C:/U3/Finder/Documents/Finance", favorite: false, visitedAt: seededAt - 4 * 60 * 60 * 1000, unavailable: false },
+      { id: "place-recent-archive", name: "Archive", routingHint: "C:/U3/Finder/Documents/Archive", favorite: false, visitedAt: seededAt - 24 * 60 * 60 * 1000, unavailable: false }
+    );
+  } else {
+    places.push(
+      { id: "place-fav-home", name: "主目录", routingHint: "/mock/home", favorite: true, visitedAt: seededAt - 40 * 60 * 1000, unavailable: false },
+      { id: "place-fav-documents", name: "文档", routingHint: "/mock/home/Documents", favorite: true, visitedAt: seededAt - 3 * 60 * 60 * 1000, unavailable: false },
+      { id: "place-recent-desktop", name: "桌面", routingHint: "/mock/home/Desktop", favorite: false, visitedAt: seededAt - 12 * 60 * 1000, unavailable: false },
+      { id: "place-recent-downloads", name: "下载", routingHint: "/mock/home/Downloads", favorite: false, visitedAt: seededAt - 5 * 60 * 60 * 1000, unavailable: false },
+      { id: "place-recent-images", name: "images-folder", routingHint: "/mock/home/images-folder", favorite: false, visitedAt: seededAt - 28 * 60 * 60 * 1000, unavailable: false }
+    );
+  }
 }
 let serial = 0;
 export const managementHistory: OperationLog[] = [];

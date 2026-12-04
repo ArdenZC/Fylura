@@ -3,7 +3,7 @@ import { isTauri } from "@tauri-apps/api/core";
 import { FolderComparison } from "../compare/FolderComparison";
 import { FileLibraryNavigation } from "../navigation/FileLibraryNavigation";
 import { LibraryNavigationSurfaceProvider } from "../library/libraryNavigationSurface";
-import { ArrowLeft, ArrowLeftRight, Copy, FolderInput, PanelLeftClose, PanelLeftOpen, Plus, X } from "lucide-react";
+import { ArrowLeft, Copy, FolderInput, List, PanelLeftClose, PanelLeftOpen, Plus, X } from "lucide-react";
 import {
   useCallback,
   useEffect,
@@ -687,12 +687,17 @@ export function FileLibraryWorkbench({
     if (paneMenuTimerRef.current !== null) window.clearTimeout(paneMenuTimerRef.current);
   }, []);
 
+  const isFinderSingle = platform === "darwin" && state.tabs.length === 1 && active.paneCount === 1;
+
   return (
     <div
       ref={root}
       className="wb-workbench"
       data-workbench
       data-workbench-ready={workspaceReady ? "true" : "false"}
+      data-platform={platform}
+      data-tab-count={state.tabs.length}
+      data-finder-single={isFinderSingle ? "true" : undefined}
       data-pane-count={active.paneCount}
       data-wide={wide}
     >
@@ -714,7 +719,7 @@ export function FileLibraryWorkbench({
             </div>
           ) : null}
         </div>
-        <div className="wb-tabs" role="tablist" aria-label={t("wbTabs")}>
+        <div className="wb-tabs" role="tablist" aria-label={t("wbTabs")} data-single-tab={state.tabs.length === 1 ? "true" : undefined}>
           {state.tabs.map((tab, index) => (
             <div
               key={tab.id}
@@ -773,172 +778,173 @@ export function FileLibraryWorkbench({
           ))}
         </div>
         <button
-          className="wb-icon"
+          className="wb-icon wb-new-tab-btn"
           disabled={locked}
           title={t("wbNewTab")}
           aria-label={t("wbNewTab")}
           onClick={add}
         >
-          <Plus size={17} />
+          <Plus size={16} />
         </button>
-        {/* v5：工作区级操作挂在标签行右侧，和原型一致；由当前焦点窗格 portal 进来 */}
-        <div className="wb-tab-actions" data-wb-tab-actions="" />
-        <div className="wb-pane-menu" data-pane-menu data-open={paneMenuOpen ? "true" : "false"}>
-          <button
-            ref={paneMenuTriggerRef}
-            type="button"
-            className="wb-pane-menu-trigger"
-            aria-label={t("wbPaneCount")}
-            aria-expanded={paneMenuOpen}
-            aria-haspopup="dialog"
-            title={`${t("wbPaneCount")}: ${active.paneCount}`}
-            data-pane-count={active.paneCount}
-            onClick={() => {
-              if (paneMenuOpen && (paneMenuClosing || paneMenuTimerRef.current !== null)) {
-                setPaneMenuClosing(false);
-                if (paneMenuTimerRef.current !== null) {
-                  window.clearTimeout(paneMenuTimerRef.current);
-                  paneMenuTimerRef.current = null;
+        <div className="wb-finder-inline-slot" data-wb-finder-inline-slot="" />
+        {/* v5：工作区级操作挂在标签行右侧，按原型精确顺序排列 */}
+        <div className="wb-tab-actions" data-wb-tab-actions="">
+          <div className="wb-tab-actions-portal" data-wb-tab-actions-portal="" />
+          {active.paneCount === 1 && platform !== "darwin" ? (
+            <button
+              type="button"
+              className="wb-quick-compare-btn"
+              disabled={locked}
+              onClick={() => changePaneCount(active.id, 2)}
+            >
+              <List size={13.5} aria-hidden="true" />
+              <span>{t("wbCompareQuick")}</span>
+            </button>
+          ) : null}
+          {active.paneCount === 2 ? <FolderComparison key={active.id} compact={!wide} paneIds={visiblePanes.map((pane) => pane.id)} activate={(id) => focus(active.id, id)} /> : null}
+          <div className="wb-pane-menu" data-pane-menu data-open={paneMenuOpen ? "true" : "false"}>
+            <button
+              ref={paneMenuTriggerRef}
+              type="button"
+              className="wb-pane-menu-trigger"
+              aria-label={t("wbPaneCount")}
+              aria-expanded={paneMenuOpen}
+              aria-haspopup="dialog"
+              title={`${t("wbPaneCount")}: ${active.paneCount}`}
+              data-pane-count={active.paneCount}
+              onClick={() => {
+                if (paneMenuOpen && (paneMenuClosing || paneMenuTimerRef.current !== null)) {
+                  setPaneMenuClosing(false);
+                  if (paneMenuTimerRef.current !== null) {
+                    window.clearTimeout(paneMenuTimerRef.current);
+                    paneMenuTimerRef.current = null;
+                  }
+                  playOverlayEnter(paneMenuRef.current, "menu", { origin: "top right" });
+                  return;
                 }
-                playOverlayEnter(paneMenuRef.current, "menu", { origin: "top right" });
-                return;
-              }
-              if (paneMenuOpen) {
-                dismissPaneMenu(true);
-              } else {
-                setPaneMenuClosing(false);
-                setPaneMenuOpen(true);
-              }
-            }}
-          >
-            <PaneLayoutIcon count={active.paneCount} layout={active.layout} />
-            <span className="wb-pane-menu-text">
-              {active.paneCount === 1
-                ? (language === "en" ? "1 Pane" : "单栏")
-                : active.paneCount === 2
-                  ? (language === "en" ? "2 Panes" : "双栏")
-                  : active.paneCount === 3
-                    ? (language === "en" ? "3 Panes" : "三栏")
-                    : (language === "en" ? "4 Grid" : "四宫格")}
-            </span>
-            <span className="wb-pane-menu-count">{active.paneCount}</span>
-          </button>
-          {paneMenuOpen ? <div
-            ref={paneMenuRef}
-            className="wb-pane-menu-panel"
-            data-closing={paneMenuClosing ? "true" : undefined}
-            aria-hidden={paneMenuClosing ? true : undefined}
-            inert={paneMenuClosing ? true : undefined}
-            role="group"
-            aria-label={t("wbPaneLayoutGroup")}
-            onClick={(event) => {
-              // Choosing an action dismisses the menu; a select keeps it open
-              // so the destination picker is not closed mid-selection.
-              if ((event.target as Element).closest("button")) {
-                closePaneMenuNow(false);
-              }
-            }}
-          >
-            <div className="wb-pane-menu-row">
-              <span className="wb-pane-menu-label">{t("wbPaneCount")}</span>
-              <div className="wb-seg" role="group" aria-label={t("wbPaneCount")}>
-                {[1, 2, 3, 4].map((count) => (
-                  <button
-                    key={count}
-                    type="button"
-                    disabled={locked}
-                    aria-pressed={active.paneCount === count}
-                    aria-label={`${t("wbPane")} × ${count}`}
-                    onClick={() => changePaneCount(active.id, count)}
-                  >
-                    {count}
-                  </button>
-                ))}
-              </div>
-            </div>
-            {active.paneCount === 4 ? (
+                if (paneMenuOpen) {
+                  dismissPaneMenu(true);
+                } else {
+                  setPaneMenuClosing(false);
+                  setPaneMenuOpen(true);
+                }
+              }}
+            >
+              <PaneLayoutIcon count={active.paneCount} layout={active.layout} />
+              <span className="wb-pane-menu-text">
+                {active.paneCount === 1
+                  ? (language === "en" ? "1 Pane" : "单栏")
+                  : active.paneCount === 2
+                    ? (language === "en" ? "2 Panes" : "双栏")
+                    : active.paneCount === 3
+                      ? (language === "en" ? "3 Panes" : "三栏")
+                      : (language === "en" ? "4 Grid" : "四宫格")}
+              </span>
+              <span className="wb-pane-menu-count">{active.paneCount}</span>
+            </button>
+            {paneMenuOpen ? <div
+              ref={paneMenuRef}
+              className="wb-pane-menu-panel"
+              data-closing={paneMenuClosing ? "true" : undefined}
+              aria-hidden={paneMenuClosing ? true : undefined}
+              inert={paneMenuClosing ? true : undefined}
+              role="group"
+              aria-label={t("wbPaneLayoutGroup")}
+              onClick={(event) => {
+                if ((event.target as Element).closest("button")) {
+                  closePaneMenuNow(false);
+                }
+              }}
+            >
               <div className="wb-pane-menu-row">
-                <span className="wb-pane-menu-label">{t("wbLayout")}</span>
-                <div className="wb-seg" role="group" aria-label={t("wbLayout")}>
-                  <button type="button" disabled={locked} aria-pressed={active.layout === "grid"} onClick={() => model.setLayout(active.id, "grid")}>2 × 2</button>
-                  <button type="button" disabled={locked} aria-pressed={active.layout === "columns"} onClick={() => model.setLayout(active.id, "columns")}>{t("wbColumns")}</button>
+                <span className="wb-pane-menu-label">{t("wbPaneCount")}</span>
+                <div className="wb-seg" role="group" aria-label={t("wbPaneCount")}>
+                  {[1, 2, 3, 4].map((count) => (
+                    <button
+                      key={count}
+                      type="button"
+                      disabled={locked}
+                      aria-pressed={active.paneCount === count}
+                      aria-label={`${t("wbPane")} × ${count}`}
+                      onClick={() => changePaneCount(active.id, count)}
+                    >
+                      {count}
+                    </button>
+                  ))}
                 </div>
               </div>
-            ) : null}
-            {active.paneCount > 1 ? (
-              <>
+              {active.paneCount === 4 ? (
                 <div className="wb-pane-menu-row">
-                  <span className="wb-pane-menu-label">{t("wbActivePane")}</span>
-                  <div className="wb-seg" role="group" aria-label={t("wbActivePane")}>
-                    {visiblePanes.map((pane, index) => (
-                      <button
-                        key={pane.id}
-                        type="button"
-                        disabled={locked}
-                        aria-label={`${t("wbPane")} ${index + 1}`}
-                        aria-pressed={active.activePaneId === pane.id}
-                        onClick={() => focus(active.id, pane.id)}
-                      >
-                        {index + 1}
-                      </button>
-                    ))}
+                  <span className="wb-pane-menu-label">{t("wbLayout")}</span>
+                  <div className="wb-seg" role="group" aria-label={t("wbLayout")}>
+                    <button type="button" disabled={locked} aria-pressed={active.layout === "grid"} onClick={() => model.setLayout(active.id, "grid")}>2 × 2</button>
+                    <button type="button" disabled={locked} aria-pressed={active.layout === "columns"} onClick={() => model.setLayout(active.id, "columns")}>{t("wbColumns")}</button>
                   </div>
                 </div>
-                <div className="wb-pane-menu-row">
-                  <span className="wb-pane-menu-label">{t("wbDestinationPane")}</span>
-                  <select
-                    aria-label={t("wbDestinationPane")}
-                    value={destinationPane?.id ?? ""}
-                    disabled={locked}
-                    onChange={(event) => setTargets((current) => ({ ...current, [active.id]: event.target.value }))}
-                  >
-                    {visiblePanes.filter((pane) => pane.id !== active.activePaneId).map((pane) =>
-                      <option key={pane.id} value={pane.id}>{t("wbPane")} {visiblePanes.indexOf(pane) + 1}: {pane.path || t("wbNewFolderTab")}</option>)}
-                  </select>
-                </div>
-                <div className="wb-pane-menu-actions">
-                  <button type="button" disabled={!canTransfer} onClick={() => useFileManagementStore.getState().requestAction("copy_other")}>
-                    <Copy size={14} aria-hidden="true" />{t("wbCopyOther")}
-                  </button>
-                  <button type="button" disabled={!canTransfer} onClick={() => useFileManagementStore.getState().requestAction("move_other")}>
-                    <FolderInput size={14} aria-hidden="true" />{t("wbMoveOther")}
-                  </button>
-                  <button
-                    type="button"
-                    disabled={locked || visiblePanes[0].id === active.activePaneId}
-                    onClick={() => model.movePane(active.id, active.activePaneId, -1)}
-                  >
-                    <ArrowLeft size={14} aria-hidden="true" />{t("wbReorderPane")}
-                  </button>
-                  <button
-                    type="button"
-                    disabled={transferLocked}
-                    onClick={() => {
-                      clearExpandedTreePaths(active.activePaneId);
-                      void model.closePane(active.id, active.activePaneId);
-                    }}
-                  >
-                    <X size={14} aria-hidden="true" />{t("wbClosePane")}
-                  </button>
-                </div>
-                <p className="wb-pane-menu-hint">{!wide ? t("wbCompactPane") : t("wbDragHint")}</p>
-              </>
-            ) : null}
-          </div> : null}
+              ) : null}
+              {active.paneCount > 1 ? (
+                <>
+                  <div className="wb-pane-menu-row">
+                    <span className="wb-pane-menu-label">{t("wbActivePane")}</span>
+                    <div className="wb-seg" role="group" aria-label={t("wbActivePane")}>
+                      {visiblePanes.map((pane, index) => (
+                        <button
+                          key={pane.id}
+                          type="button"
+                          disabled={locked}
+                          aria-label={`${t("wbPane")} ${index + 1}`}
+                          aria-pressed={active.activePaneId === pane.id}
+                          onClick={() => focus(active.id, pane.id)}
+                        >
+                          {index + 1}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <div className="wb-pane-menu-row">
+                    <span className="wb-pane-menu-label">{t("wbDestinationPane")}</span>
+                    <select
+                      aria-label={t("wbDestinationPane")}
+                      value={destinationPane?.id ?? ""}
+                      disabled={locked}
+                      onChange={(event) => setTargets((current) => ({ ...current, [active.id]: event.target.value }))}
+                    >
+                      {visiblePanes.filter((pane) => pane.id !== active.activePaneId).map((pane) =>
+                        <option key={pane.id} value={pane.id}>{t("wbPane")} {visiblePanes.indexOf(pane) + 1}: {pane.path || t("wbNewFolderTab")}</option>)}
+                    </select>
+                  </div>
+                  <div className="wb-pane-menu-actions">
+                    <button type="button" disabled={!canTransfer} onClick={() => useFileManagementStore.getState().requestAction("copy_other")}>
+                      <Copy size={14} aria-hidden="true" />{t("wbCopyOther")}
+                    </button>
+                    <button type="button" disabled={!canTransfer} onClick={() => useFileManagementStore.getState().requestAction("move_other")}>
+                      <FolderInput size={14} aria-hidden="true" />{t("wbMoveOther")}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={locked || visiblePanes[0].id === active.activePaneId}
+                      onClick={() => model.movePane(active.id, active.activePaneId, -1)}
+                    >
+                      <ArrowLeft size={14} aria-hidden="true" />{t("wbReorderPane")}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={transferLocked}
+                      onClick={() => {
+                        clearExpandedTreePaths(active.activePaneId);
+                        void model.closePane(active.id, active.activePaneId);
+                      }}
+                    >
+                      <X size={14} aria-hidden="true" />{t("wbClosePane")}
+                    </button>
+                  </div>
+                  <p className="wb-pane-menu-hint">{!wide ? t("wbCompactPane") : t("wbDragHint")}</p>
+                </>
+              ) : null}
+            </div> : null}
+          </div>
+          <div className="wb-tab-cta" data-wb-tab-cta="" />
         </div>
-        {active.paneCount === 1 ? (
-          <button
-            type="button"
-            className="wb-quick-compare-btn"
-            disabled={locked}
-            onClick={() => changePaneCount(active.id, 2)}
-          >
-            <ArrowLeftRight size={13} aria-hidden="true" />
-            <span>{t("wbCompareQuick")}</span>
-          </button>
-        ) : null}
-        {active.paneCount === 2 ? <FolderComparison key={active.id} compact={!wide} paneIds={visiblePanes.map((pane) => pane.id)} activate={(id) => focus(active.id, id)} /> : null}
-        <div className="wb-tab-cta" data-wb-tab-cta="" />
       </header>
       {active.paneCount > 1 && wide ? (
         <div className="wb-multi-toolbar" data-wb-multi-toolbar="true" role="region" aria-label={t("fileLibraryToolbarLabel")}>
@@ -1055,6 +1061,9 @@ export function FileLibraryWorkbench({
         </div>
         );
       })}
+      {active.paneCount > 1 && wide ? (
+        <div className="wb-multi-status-slot" data-wb-multi-status-slot="" />
+      ) : null}
     </div>
   );
 }

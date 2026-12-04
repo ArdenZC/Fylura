@@ -4,7 +4,7 @@ import { usePane } from "../workbench/PaneContext";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { createPortal } from "react-dom";
 import { BATCH_RENAME_REQUEST_EVENT } from "../../../components/spotlight/commandRegistry";
-import { Activity, Brush, Copy, Scissors, ClipboardPaste, FolderInput, PackagePlus, Sparkles, Star, X, FolderOpen, MoreHorizontal, Package, File, FilePlus2, Check, AlertTriangle, ChevronRight, FolderPlus, Pencil, Trash2, ListOrdered } from "lucide-react";
+import { Activity, Brush, Clock3, Copy, Grid2X2, Scissors, ClipboardPaste, FolderInput, PackagePlus, Sparkles, Star, X, FolderOpen, MoreHorizontal, Package, File, FilePlus2, Check, AlertTriangle, ChevronRight, FolderPlus, Pencil, Trash2, ListOrdered } from "lucide-react";
 import { openFolderDialog } from "../../../utils/openFolderDialog";
 import { fileManagementApi as api, type PersistentBasketEntry, type TransferAction, type TransferPreview, type TransferTicket, type SavedPlace } from "../../../api/fileManagementApi";
 import { operationApi } from "../../../api/operationApi";
@@ -19,6 +19,7 @@ import { groupOperationLogs, isSystemTrashOperation, operationBatchUndoEligibili
 import { buttonGhost, buttonPrimary, buttonSecondary, cn } from "../../../utils/tw";
 import { formatBytes } from "../../../utils/format";
 import { localizedStableError, normalizePathLike, readableError } from "../../../utils/viewHelpers";
+import { isBrowserMockEnabled } from "../../../utils/runtimeMode";
 import { ModalPortal } from "../../../components/modal/ModalPortal";
 import { playExitGhost, playOverlayEnter, playOverlayExit, prefersReducedMotion } from "../../../utils/motion";
 import { CountBadge } from "../../../components/motion/CountBadge";
@@ -1671,13 +1672,24 @@ export function FileManagementToolbar({ docked = false }: { docked?: boolean } =
   }
   const compactDock = docked && (platform === "win32" || platform === "darwin");
   const [tabCtaSlot, setTabCtaSlot] = useState<HTMLElement | null>(null);
+  const [moreSlot, setMoreSlot] = useState<HTMLElement | null>(null);
   useLayoutEffect(() => {
     if (!docked) {
       setTabCtaSlot(null);
+      setMoreSlot(null);
       return;
     }
     setTabCtaSlot(document.querySelector<HTMLElement>("[data-wb-tab-cta]"));
-  }, [docked]);
+    const syncMore = () => setMoreSlot(document.querySelector<HTMLElement>('[data-wb-more-slot="active"]'));
+    syncMore();
+    const raf = window.requestAnimationFrame(syncMore);
+    return () => window.cancelAnimationFrame(raf);
+  }, [docked, focused, pane?.wideMultiPane, platform]);
+
+  useEffect(() => {
+    if (!isBrowserMockEnabled() || useOperationQueueStore.getState().operationLogs.length > 0) return;
+    void useOperationQueueStore.getState().refreshOperationLogs().catch(() => undefined);
+  }, []);
 
   useEffect(() => {
     if (!focused) return;
@@ -1698,10 +1710,18 @@ export function FileManagementToolbar({ docked = false }: { docked?: boolean } =
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [focused, selectedBrowseEntries.length]);
 
+  const taskBadgeCount = taskAttentionCount > 0 ? taskAttentionCount : operationTaskBatches.length;
   const organizeCtaButton = (
     <button type="button" className="fm-organize-cta" data-fm-primary-organize onClick={() => openOrganizeFromWorkspace(true)}>
-      {!compactDock && <Sparkles size={13} aria-hidden="true" />}
+      {(!compactDock || platform === "darwin") && <Sparkles size={13} aria-hidden="true" />}
       <span>{canOrganizeSelectedBrowseFiles ? t("fmOrganizeSelected").replace("{count}", String(selectedOrganizeFileEntries.length)) : t("fmOrganizeCurrentFolder")}</span>
+    </button>
+  );
+  const moreTriggerButton = (
+    <button className={cn(buttonGhost, "fm-more-trigger")} aria-label={t("fmMore")} title={t("fmMore")} aria-expanded={panel === "more"} aria-controls={panelId} onClick={(event) => panel === "more" ? closePanel() : openPanel("more", event.currentTarget)}>
+      <MoreHorizontal size={16}/>
+      {!compactDock && t("fmMore")}
+      {!compactDock && state.basketTotal > 0 && <CountBadge className="fm-count" value={state.basketTotal} />}
     </button>
   );
   const basicActions = <>
@@ -1716,10 +1736,10 @@ export function FileManagementToolbar({ docked = false }: { docked?: boolean } =
       <span className="fm-selection" data-has-selection={!disabled} aria-live="polite">{t("fmSelection")} <strong>{selected}</strong></span>
       {directorySelectionLimit ? <span className="fm-muted" role="status">{t("fmDirectorySelectionBatchInfo")}</span> : null}
       {!compactDock ? basicActions : null}
-      <button className={cn(buttonGhost, "fm-basket-trigger")} aria-label={t("fmBasket")} aria-expanded={state.basketOpen} onClick={(event) => state.basketOpen ? closePanel() : openPanel("basket", event.currentTarget)}><Package size={14}/><span>{t(compactDock ? "fmWorkspaceBasket" : "fmBasket")}</span>{(compactDock || state.basketTotal > 0) && <CountBadge className="fm-count" value={state.basketTotal} />}</button>
-      <button className={cn(buttonGhost, "fm-result-trigger")} aria-expanded={panel === "tasks"} onClick={(event) => panel === "tasks" ? closePanel() : openPanel("tasks", event.currentTarget)}><Activity size={14}/><span>{t("fmTasks")}{taskAttentionCount ? ` · ${taskAttentionCount}` : ""}</span></button>
-      <button className={cn(buttonGhost, "fm-more-trigger")} aria-label={t("fmMore")} title={t("fmMore")} aria-expanded={panel === "more"} aria-controls={panelId} onClick={(event) => panel === "more" ? closePanel() : openPanel("more", event.currentTarget)}><MoreHorizontal size={16}/>{!compactDock && t("fmMore")}{!compactDock && state.basketTotal > 0 && <CountBadge className="fm-count" value={state.basketTotal} />}</button>
-      {!!state.results.length && <button className={cn(buttonGhost, "fm-result-trigger")} aria-expanded={panel === "results"} onClick={(event) => panel === "results" ? closePanel() : openPanel("results", event.currentTarget)}>{state.results.some((log) => log.status !== "success") ? <AlertTriangle size={14}/> : <Check size={14}/>}<span>{resultsSummary}</span></button>}
+      <button className={cn(buttonGhost, "fm-basket-trigger")} aria-label={t("fmBasket")} aria-expanded={state.basketOpen} onClick={(event) => state.basketOpen ? closePanel() : openPanel("basket", event.currentTarget)}><Grid2X2 size={13.5}/><span>{t(compactDock ? "fmWorkspaceBasket" : "fmBasket")}</span>{(compactDock || state.basketTotal > 0) && <CountBadge className="fm-count fm-soft-badge" value={state.basketTotal} />}</button>
+      <button className={cn(buttonGhost, "fm-result-trigger fm-tasks-trigger")} aria-label={t("fmTasks")} aria-expanded={panel === "tasks"} onClick={(event) => panel === "tasks" ? closePanel() : openPanel("tasks", event.currentTarget)}><Clock3 size={13.5}/><span>{t("fmTasks")}</span>{(compactDock || taskBadgeCount > 0) && <CountBadge className="fm-count fm-soft-badge" value={taskBadgeCount} />}</button>
+      {compactDock && moreSlot && focused ? createPortal(moreTriggerButton, moreSlot) : moreTriggerButton}
+      {!!state.results.length && <button className={cn(buttonGhost, "fm-result-trigger fm-op-results-trigger")} aria-expanded={panel === "results"} onClick={(event) => panel === "results" ? closePanel() : openPanel("results", event.currentTarget)}>{state.results.some((log) => log.status !== "success") ? <AlertTriangle size={14}/> : <Check size={14}/>}<span>{resultsSummary}</span></button>}
       {docked && tabCtaSlot && focused ? createPortal(organizeCtaButton, tabCtaSlot) : organizeCtaButton}
     </div>
     {focused && (error || notice) && <div className="fm-notice" role={error ? "alert" : "status"}>{error || notice}<button className={buttonGhost} aria-label={t("fmDismiss")} onClick={dismissNotice}><X size={14}/></button></div>}

@@ -3,7 +3,7 @@ import { FileTypeIcon } from "../../components/FileTypeIcon";
 import type { Language } from "../../i18n";
 import type { FileRecord } from "../../types/domain";
 import type { Translator } from "../../types/ui";
-import { formatBytes, formatDate } from "../../utils/format";
+import { formatBytes, formatDate, formatRelativeDate } from "../../utils/format";
 import { buttonGhost, cn, focusVisibleState } from "../../utils/tw";
 import { compactPath, formatDisplayPath } from "../../utils/viewHelpers";
 import { fileKindToken } from "../fileLibrary/presentation/fileKind";
@@ -112,9 +112,17 @@ export function OverviewQuickActions({ actions, t }: { actions: readonly Overvie
 }
 
 function recentParentDir(filePath: string): string {
-  const display = formatDisplayPath(filePath);
-  const idx = Math.max(display.lastIndexOf("/"), display.lastIndexOf("\\"));
-  return idx > 0 ? compactPath(display.slice(0, idx), 56) : display;
+  const display = formatDisplayPath(filePath).replaceAll("\\", "/");
+  const idx = display.lastIndexOf("/");
+  const folder = idx > 0 ? display.slice(0, idx) : display;
+  const cleaned = folder
+    .replace(/^[A-Za-z]:\/U3\/Finder\//i, "")
+    .replace(/^[A-Za-z]:\/U[0-9]+\//i, "")
+    .replace(/^\/mock\/home\//i, "")
+    .replace(/^[A-Za-z]:\/Users\/[^/]+\//i, "")
+    .replace(/^\/Users\/[^/]+\//i, "");
+  const parts = cleaned.split("/").filter(Boolean);
+  return parts.length > 0 ? compactPath(parts.join(" / "), 56) : compactPath(folder, 56);
 }
 
 export function OverviewRecentFilesList({
@@ -134,19 +142,19 @@ export function OverviewRecentFilesList({
     <section className="v340-section" aria-labelledby="overview-recent-files-title" data-overview-recent-files="true">
       <div className="v340-section-head">
         <h2 id="overview-recent-files-title" className="v340-section-title">{t("spotlightRecentFiles")}</h2>
-        <button type="button" className={buttonGhost} onClick={onViewAll}>
+        <button type="button" className={cn("zc-quiet-text-btn", focusVisibleState)} onClick={onViewAll}>
           {t("overviewViewAllFiles")}
         </button>
       </div>
       {files.length > 0 ? (
         <div className="v340-panel divide-y divide-[var(--zc-divider)]">
-          {files.map((file) => (
+          {files.slice(0, 4).map((file) => (
             <button
               key={file.id}
               type="button"
               onClick={() => onOpenFile(file)}
               className={cn(
-                "flex w-full min-w-0 items-center gap-3 px-4 py-3 text-left transition-colors hover:bg-[var(--zc-surface-hover)]",
+                "flex w-full min-w-0 items-center gap-3 px-4 py-2.5 text-left transition-colors hover:bg-[var(--zc-surface-hover)]",
                 focusVisibleState
               )}
             >
@@ -162,7 +170,7 @@ export function OverviewRecentFilesList({
                 <span className="block truncate text-xs text-[var(--zc-text-tertiary)] [overflow-wrap:anywhere]">{recentParentDir(file.path)}</span>
               </span>
               <time className="shrink-0 text-xs tabular-nums text-[var(--zc-text-tertiary)]" dateTime={file.modified_at}>
-                {formatDate(file.modified_at, language)}
+                {formatRelativeDate(file.modified_at, language).replace(/^(今天|Today)\s+/, "")}
               </time>
               <span className="w-16 shrink-0 text-right text-xs tabular-nums text-[var(--zc-text-secondary)]">
                 {formatBytes(file.size)}

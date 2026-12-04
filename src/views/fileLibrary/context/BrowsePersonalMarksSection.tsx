@@ -89,25 +89,12 @@ export function BrowsePersonalMarksSection({
       </div>
 
       <div className="zc-personal-tags-block">
-        <span className="zc-personal-label">{t("inspectorTagsLabel")}</span>
-        <div className="zc-personal-tags-wrap">
-          {attachedTags.map((tag) => (
-            <span key={tag.id} className="zc-personal-tag-chip">
-              <i className="zc-tag-dot" style={{ backgroundColor: tag.color }} aria-hidden="true" />
-              <span>{resolveBrowseTagLabel(tag, t)}</span>
-              <button
-                type="button"
-                aria-label={`${t("fmRemove")}: ${resolveBrowseTagLabel(tag, t)}`}
-                onClick={() => removeTag(tag.id)}
-              >
-                <X size={10} aria-hidden="true" />
-              </button>
-            </span>
-          ))}
+        <div className="zc-personal-row">
+          <span className="zc-personal-label">{t("inspectorTagsLabel")}</span>
           <div className="relative">
             <button
               type="button"
-              className={cn("zc-personal-add-tag-btn", focusVisibleState)}
+              className={cn("zc-personal-link-btn", focusVisibleState)}
               aria-expanded={tagPickerOpen}
               onClick={() => setTagPickerOpen((open) => !open)}
             >
@@ -151,12 +138,32 @@ export function BrowsePersonalMarksSection({
             ) : null}
           </div>
         </div>
+        {attachedTags.length > 0 ? (
+          <div className="zc-personal-tags-wrap">
+            {attachedTags.map((tag) => (
+              <span key={tag.id} className="zc-personal-tag-chip">
+                <i className="zc-tag-dot" style={{ backgroundColor: tag.color }} aria-hidden="true" />
+                <span>{resolveBrowseTagLabel(tag, t)}</span>
+                <button
+                  type="button"
+                  aria-label={`${t("fmRemove")}: ${resolveBrowseTagLabel(tag, t)}`}
+                  onClick={() => removeTag(tag.id)}
+                >
+                  <X size={10} aria-hidden="true" />
+                </button>
+              </span>
+            ))}
+          </div>
+        ) : null}
       </div>
 
       <div className="zc-personal-note-block">
-        <label className="zc-personal-label" htmlFor="browse-inspector-personal-note">
-          {t("inspectorPersonalNoteLabel")}
-        </label>
+        <div className="zc-personal-row">
+          <label className="zc-personal-label" htmlFor="browse-inspector-personal-note">
+            {t("inspectorPersonalNoteLabel")}
+          </label>
+          <span className="zc-personal-link-btn is-passive">{t("navSmartStarredNotes")}</span>
+        </div>
         <textarea
           id="browse-inspector-personal-note"
           rows={2}
@@ -166,10 +173,10 @@ export function BrowsePersonalMarksSection({
           className="zc-personal-note-textarea"
         />
         <div className="zc-personal-note-foot">
-          <span>{noteSavedFlash ? t("inspectorNoteSaved") : t("inspectorPersonalNoteLocalHint")}</span>
+          <span className="zc-personal-note-hint">{noteSavedFlash ? t("inspectorNoteSaved") : t("inspectorPersonalNoteLocalHint")}</span>
           <button
             type="button"
-            className={cn("zc-personal-save-note-btn", focusVisibleState)}
+            className={cn("zc-personal-link-btn", focusVisibleState)}
             onClick={saveNote}
           >
             {t("inspectorSaveNote")}

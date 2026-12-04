@@ -45,6 +45,7 @@ export function BrowseMode({ locationRow }: { locationRow?: ReactNode } = {}) {
   const currentPath = pane?.routingHint ?? "";
   const hasLocalLocationRow = locationRow != null;
   const [breadcrumbHost, setBreadcrumbHost] = useState<HTMLElement | null>(null);
+  const [multiStatusSlot, setMultiStatusSlot] = useState<HTMLElement | null>(null);
   const { controller, state } = useFileLibraryExperience();
   const { language, t } = useI18nContext();
   const [revealError, setRevealError] = useState<string | null>(null);
@@ -97,6 +98,17 @@ export function BrowseMode({ locationRow }: { locationRow?: ReactNode } = {}) {
     previousColumn.current = { id: currentPathRefId, entries: source.entries };
   }, [currentPathRefId, source.entries]);
 
+  useLayoutEffect(() => {
+    if (!pane?.wideMultiPane || !focused) {
+      setMultiStatusSlot(null);
+      return;
+    }
+    const sync = () => setMultiStatusSlot(document.querySelector<HTMLElement>("[data-wb-multi-status-slot]"));
+    sync();
+    const raf = window.requestAnimationFrame(sync);
+    return () => window.cancelAnimationFrame(raf);
+  }, [pane?.wideMultiPane, focused]);
+
   const selectedSize = useMemo(() => {
     if (source.selectedCount === 0) return null;
     const selected = visibleEntries.filter((entry) => source.selectedIds.has(entry.entryRef.entryId));
@@ -104,6 +116,15 @@ export function BrowseMode({ locationRow }: { locationRow?: ReactNode } = {}) {
     if (selected.some((entry) => entry.size === undefined)) return null;
     return selected.reduce((total, entry) => total + (entry.size ?? 0), 0);
   }, [source.selectedCount, source.selectedIds, visibleEntries]);
+
+  const folderTotalSize = useMemo(() => {
+    if (source.collection?.provenance.completion !== "complete") return null;
+    let sum = 0;
+    for (const entry of visibleEntries) {
+      if (entry.entryKind === "file" && typeof entry.size === "number") sum += entry.size;
+    }
+    return sum > 0 ? sum : null;
+  }, [source.collection?.provenance.completion, visibleEntries]);
 
   const visibleCollection = useMemo(() => source.collection === null ? null : ({
     ...source.collection,
@@ -180,6 +201,14 @@ export function BrowseMode({ locationRow }: { locationRow?: ReactNode } = {}) {
   } = useBrowseContextMenu({ source, restoreFocus: restoreBrowseFocus });
   const viewMode = state.workspace.session.presentation.viewMode ?? (platform === "darwin" ? "columns" : "list");
   const browseSearchInputRef = useRef<HTMLInputElement | null>(null);
+  const paneLetter = ["A", "B", "C", "D"][pane?.paneIndex ?? 0] ?? "A";
+  const currentShortFolder = source.breadcrumbs.at(-1)?.label
+    || currentPath.replaceAll("\\", "/").split("/").filter(Boolean).at(-1)
+    || source.browse?.location.displayName
+    || t("browseCurrentFolder");
+  const dynamicPlaceholder = pane?.wideMultiPane
+    ? (language === "en" ? `Search Pane ${paneLetter} (${currentShortFolder})…` : `搜索格 ${paneLetter} (${currentShortFolder}) …`)
+    : t("browseSearchPlaceholder");
   const browseSearch = useMemo(() => (
     <SearchField
       value={source.queryText}
@@ -187,15 +216,15 @@ export function BrowseMode({ locationRow }: { locationRow?: ReactNode } = {}) {
       onClear={() => source.setQueryText("")}
       label={t("browseSearchLabel")}
       clearLabel={t("browseSearchClear")}
-      placeholder={t("browseSearchPlaceholder")}
-      shortcutHint={<kbd className="fm-slash-kbd" aria-hidden="true">/</kbd>}
+      placeholder={dynamicPlaceholder}
+      shortcutHint={!pane?.wideMultiPane && platform !== "darwin" ? <kbd className="fm-slash-kbd" aria-hidden="true">/</kbd> : undefined}
       inputRef={browseSearchInputRef}
       loading={source.enumerationState === "loading" || source.enumerationState === "loading_more"}
       className="file-library-command-search-field"
       data-file-library-local-search="true"
       data-file-library-local-search-state={source.isQueryActive ? "active" : "idle"}
     />
-  ), [source.enumerationState, source.isQueryActive, source.queryText, source.setQueryText, t]);
+  ), [dynamicPlaceholder, pane?.wideMultiPane, platform, source.enumerationState, source.isQueryActive, source.queryText, source.setQueryText, t]);
 
   const browseFilterBadges = useMemo(() => {
     const badges: Array<{ key: string; label: string; onClear: () => void }> = [];
@@ -539,6 +568,9 @@ export function BrowseMode({ locationRow }: { locationRow?: ReactNode } = {}) {
             ? <span className="browse-breadcrumb" aria-current="page">{t("browseCurrentFolder")}</span>
             : source.breadcrumbs.map((breadcrumb, index) => {
               const current = index === source.breadcrumbs.length - 1;
+              const displayCrumbLabel = index === 0 && breadcrumb.label === "Finder"
+                ? (platform === "darwin" ? "Macintosh HD" : (language === "en" ? "This PC" : "本机"))
+                : breadcrumb.label;
               return (
                 <span className="inline-flex min-w-0 items-center gap-1" key={`${breadcrumb.sessionId}:${breadcrumb.pathRef.id}`}>
                   {index > 0 ? <ChevronRight className="browse-breadcrumb-separator" size={14} aria-hidden="true" /> : null}
@@ -549,7 +581,7 @@ export function BrowseMode({ locationRow }: { locationRow?: ReactNode } = {}) {
                     aria-current={current ? "page" : undefined}
                     onClick={() => source.navigateToBreadcrumb(breadcrumb)}
                   >
-                    {breadcrumb.label}
+                    {displayCrumbLabel}
                   </button>
                 </span>
               );
@@ -585,7 +617,7 @@ export function BrowseMode({ locationRow }: { locationRow?: ReactNode } = {}) {
             />
           ) : (
             <section className="browse-results-panel" aria-label={t("browseCurrentFolder")}>
-              {source.locationError ? (
+              {source.locationError && visibleEntries.length === 0 ? (
                 <NoticeBanner tone="warning" title={t("browseLocationUnavailable")}>
                   {t("browseLocationsDesc")}
                 </NoticeBanner>
@@ -742,40 +774,38 @@ export function BrowseMode({ locationRow }: { locationRow?: ReactNode } = {}) {
           /> : null}
         </div>
       </div>
-      {!pane?.wideMultiPane ? (
-        <FileLibraryStatusBar
-          loadedCount={source.loadedCount}
-          totalCount={source.knownCount}
-          selectionCount={source.selectedCount}
-          selectionScope={source.selectedCount === 0 ? "none" : source.directorySelection ? "directory" : "loaded"}
-          selectedSize={selectedSize}
-          statusText={platform === "darwin" && source.breadcrumbs.length > 0
-            ? source.breadcrumbs.map((crumb) => crumb.label).join(" › ")
-            : [changeStatusText ?? statusText].filter(Boolean).join(" · ")}
-          sourceText={(() => {
-            const freeVol = mounted.locations.find((loc) => typeof loc.volume?.availableBytes === "number" && loc.volume.availableBytes > 0);
-            const freeSuffix = freeVol?.volume?.availableBytes
-              ? ` | ${t("statusAvailableDisk").replace("{size}", formatBytes(freeVol.volume.availableBytes))}`
-              : "";
-            return `● ${source.browse.location.displayName} · ${completion === "complete" ? t("browseEnumerationCompleteShort") : t("browseEnumerationPartialShort")}${freeSuffix}`;
-          })()}
-          live
-          t={t}
-          actions={platform === "darwin" ? undefined : <>
-            <button type="button" onClick={source.openLocationPicker}>{t("browseLocationsButton")}</button>
-            <button
-              type="button"
-              disabled={source.enumerationState === "loading"
-                || source.enumerationState === "loading_more"
-                || source.changeState === "checking"
-                || source.changeState === "refreshing"}
-              onClick={() => void source.refreshEnumeration()}
-            >
-              {t("browseRefresh")}
-            </button>
-          </>}
-        />
-      ) : null}
+      {(() => {
+        const freeVol = mounted.locations.find((loc) => typeof loc.volume?.availableBytes === "number" && loc.volume.availableBytes > 0);
+        const freeBytes = freeVol?.volume?.availableBytes ?? null;
+        const freeSuffix = freeBytes
+          ? ` | ${t("statusAvailableDisk").replace("{size}", formatBytes(freeBytes))}`
+          : "";
+        const locName = source.browse.location.displayName === "Finder"
+          ? (platform === "darwin" ? "Macintosh HD" : (language === "en" ? "This PC" : "本机"))
+          : source.browse.location.displayName;
+        const statusBarNode = (
+          <FileLibraryStatusBar
+            loadedCount={source.loadedCount}
+            totalCount={source.knownCount}
+            selectionCount={source.selectedCount}
+            selectionScope={source.selectedCount === 0 ? "none" : source.directorySelection ? "directory" : "loaded"}
+            selectedSize={selectedSize}
+            folderTotalSize={folderTotalSize}
+            finderMode={platform === "darwin"}
+            finderBreadcrumbs={source.breadcrumbs.map((crumb, idx) => idx === 0 && crumb.label === "Finder" ? "Macintosh HD" : crumb.label)}
+            availableBytes={freeBytes}
+            language={language}
+            statusText={[changeStatusText ?? statusText].filter(Boolean).join(" · ")}
+            sourceText={`● ${locName} · ${completion === "complete" ? t("browseEnumerationCompleteShort") : t("browseEnumerationPartialShort")}${freeSuffix}`}
+            live
+            t={t}
+          />
+        );
+        if (pane?.wideMultiPane) {
+          return focused && multiStatusSlot ? createPortal(statusBarNode, multiStatusSlot) : null;
+        }
+        return statusBarNode;
+      })()}
     </div>
   );
 }

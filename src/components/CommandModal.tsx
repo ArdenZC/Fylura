@@ -812,6 +812,7 @@ export function CommandModal({
         {shouldShowIdleState && (
           <CommandIdleGroups
             t={t}
+            platform={platform}
             backgroundStatus={backgroundStatus}
             recentFiles={recentFiles}
             onOpenRecentFile={onOpenRecentFile}
@@ -976,13 +977,22 @@ function spotlightExtToken(extension: string): string {
 }
 
 function parentFolderDisplay(filePath: string): string {
-  const normalized = formatDisplayPath(filePath);
-  const slashIndex = Math.max(normalized.lastIndexOf("/"), normalized.lastIndexOf("\\"));
-  return slashIndex > 0 ? compactPath(normalized.slice(0, slashIndex), 48) : normalized;
+  const normalized = formatDisplayPath(filePath).replaceAll("\\", "/");
+  const slashIndex = normalized.lastIndexOf("/");
+  const folder = slashIndex > 0 ? normalized.slice(0, slashIndex) : normalized;
+  const cleaned = folder
+    .replace(/^[A-Za-z]:\/U3\/Finder\//i, "")
+    .replace(/^[A-Za-z]:\/U[0-9]+\//i, "")
+    .replace(/^\/mock\/home\//i, "")
+    .replace(/^[A-Za-z]:\/Users\/[^/]+\//i, "")
+    .replace(/^\/Users\/[^/]+\//i, "");
+  const parts = cleaned.split("/").filter(Boolean);
+  return parts.length > 0 ? compactPath(parts.join(" / "), 44) : compactPath(folder, 44);
 }
 
 function CommandIdleGroups({
   t,
+  platform,
   backgroundStatus,
   recentFiles,
   onOpenRecentFile,
@@ -991,6 +1001,7 @@ function CommandIdleGroups({
   onOpen
 }: {
   t: Translator;
+  platform?: NodeJS.Platform | "browser";
   backgroundStatus?: {
     isRunning: boolean;
     currentRoot: string | null;
@@ -1011,18 +1022,22 @@ function CommandIdleGroups({
     : pendingBackgroundRoots > 0
       ? t("spotlightPendingTasks").replace("{count}", String(pendingBackgroundRoots))
       : t("spotlightNoBackgroundTasks");
+  const isEn = t("overview") === "Overview";
+  const goPrefix = isEn ? "Go to: " : "前往：";
+  const actionPrefix = isEn ? "Action: " : "操作：";
+  const modKey = platform === "darwin" ? "⌘" : "Ctrl";
 
   return (
     <>
-      <div className={cn(commandIdleGroups, "max-h-[56vh] overflow-y-auto")} aria-label={t("commandIdleTitle")}>
+      <div className={cn(commandIdleGroups, "max-h-[64vh] overflow-y-auto")} aria-label={t("commandIdleTitle")}>
         {recentFiles && recentFiles.length > 0 ? (
           <IdleGroup title={t("spotlightRecentFiles")}>
-            {recentFiles.slice(0, 5).map((file) => (
+            {recentFiles.slice(0, 4).map((file) => (
               <div key={file.id} className="zc-spot-row-wrap relative flex items-center">
                 <button
                   type="button"
                   data-spotlight-idle-action
-                  className={cn(commandIdleAction, "w-full pr-20")}
+                  className={cn(commandIdleAction, "w-full pr-16")}
                   onClick={() => onOpenRecentFile?.(file)}
                   onKeyDown={(event) => {
                     if (event.key === "Enter" && (event.ctrlKey || event.metaKey) && onRevealRecentFile) {
@@ -1032,13 +1047,13 @@ function CommandIdleGroups({
                     }
                   }}
                 >
-                  <span className="zc-spot-ext-icon shrink-0" data-file-kind={spotlightExtToken(file.extension)} aria-hidden="true">
+                  <span className="zc-spot-ext-icon is-neutral shrink-0" data-file-kind={spotlightExtToken(file.extension)} aria-hidden="true">
                     <FileIcon size={15} />
                   </span>
                   <span className="min-w-0 truncate font-medium text-[var(--zc-text-primary)]">{file.name}</span>
-                  <small className="ml-auto flex shrink-0 items-center gap-1.5 truncate text-[11px] text-[var(--zc-text-tertiary)]">
-                    <span className="max-w-48 truncate">{parentFolderDisplay(file.path)}</span>
-                    {file.managed !== false ? <span className="text-[var(--zc-primary-text)]">· {t("globalSearchManaged")}</span> : null}
+                  <small className="zc-spot-idle-meta ml-auto flex shrink-0 items-center gap-1 truncate text-[11.5px] text-[var(--zc-text-tertiary)]">
+                    <span className="max-w-52 truncate">{parentFolderDisplay(file.path)}</span>
+                    {file.managed !== false ? <span>· {isEn ? "Managed" : "已纳管"}</span> : null}
                   </small>
                 </button>
                 {onRevealRecentFile ? (
@@ -1051,42 +1066,54 @@ function CommandIdleGroups({
                     }}
                     title={t("globalSearchShowInLibrary")}
                   >
-                    {t("globalSearchShowInLibrary")}
+                    {isEn ? "Locate" : "定位"}
                   </button>
                 ) : null}
               </div>
             ))}
           </IdleGroup>
         ) : null}
-        <IdleGroup title={t("spotlightCommonTasks")}>
-          <IdleAction icon={<Folder size={15} aria-hidden="true" />} label={t("filesWorkspace")} description={t("spotlightFilesDescription")} onClick={() => onOpen("library")} />
-          <IdleAction icon={<Sparkles size={15} aria-hidden="true" />} label={t("organizeFiles")} description={t("commandOrganizeFilesDesc")} onClick={() => onOpen("organize")} />
-          <IdleAction icon={<Zap size={15} aria-hidden="true" />} label={t("automation")} description={t("automationFixedPolicy")} onClick={() => onOpen("automation")} />
-          <IdleAction icon={<Brush size={15} aria-hidden="true" />} label={t("storageCleanup")} description={t("commandCleanupDesc")} onClick={() => onOpen("cleanup")} />
-          <IdleAction icon={<Trash2 size={15} aria-hidden="true" />} label={t("safeTrashNav")} description={t("historyRestoreEligibility")} onClick={() => onOpen("safe_trash")} />
+        <IdleGroup title={isEn ? "Commands & Navigation" : "命令与页面跳转"}>
+          <IdleAction icon={<Folder size={15} aria-hidden="true" />} label={`${goPrefix}${t("filesWorkspace")}`} description={t("spotlightFilesDescription")} onClick={() => onOpen("library")} />
+          <IdleAction icon={<Sparkles size={15} aria-hidden="true" />} label={`${goPrefix}${t("organizeFiles")}`} description={isEn ? "AI grouped plan · preview before moving" : "AI 分组计划 · 预览后移动"} onClick={() => onOpen("organize")} />
+          <IdleAction icon={<Zap size={15} aria-hidden="true" />} label={`${goPrefix}${isEn ? "Automation & Rules" : "自动化与规则"}`} description={isEn ? "Scheduled tasks · folder watch · rules" : "计划任务 · 目录变更 · 分类规则"} onClick={() => onOpen("automation")} />
+          <IdleAction icon={<Brush size={15} aria-hidden="true" />} label={`${goPrefix}${t("storageCleanup")}`} description={isEn ? "Reclaim disk space safely" : "安全释放磁盘空间"} onClick={() => onOpen("cleanup")} />
+          <IdleAction icon={<Trash2 size={15} aria-hidden="true" />} label={`${goPrefix}${t("safeTrashNav")}`} description={isEn ? "90-day retention · restorable" : "90 天保留 · 可还原"} onClick={() => onOpen("safe_trash")} />
           {onOpenBatchRename ? (
-            <IdleAction icon={<Edit3 size={15} aria-hidden="true" />} label={t("spotlightBatchRenameLabel")} description={t("spotlightBatchRenameDesc")} onClick={onOpenBatchRename} />
-          ) : null}
-          <IdleAction icon={<Clock3 size={15} aria-hidden="true" />} label={t("historyNav")} description={t("commandHistoryDesc")} onClick={() => onOpen("restore")} />
-          <IdleAction icon={<House size={15} aria-hidden="true" />} label={t("overview")} description={t("commandOverviewDesc")} onClick={() => onOpen("scanner")} />
-          <IdleAction icon={<Settings size={15} aria-hidden="true" />} label={t("settingsPageTitle")} description={t("commandSettingsDesc")} onClick={() => onOpen("settings")} />
+            <IdleAction icon={<Edit3 size={15} aria-hidden="true" />} label={`${actionPrefix}${t("spotlightBatchRenameLabel")}`} description={t("spotlightBatchRenameDesc")} onClick={onOpenBatchRename} />
+          ) : (
+            <IdleAction icon={<Settings size={15} aria-hidden="true" />} label={`${goPrefix}${t("settingsPageTitle")}`} description={t("commandSettingsDesc")} onClick={() => onOpen("settings")} />
+          )}
         </IdleGroup>
       </div>
       <div className={commandFooter}>
-        <span className="inline-flex min-w-0 items-center gap-1.5 truncate">
+        <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
           {hasActiveBackgroundWork ? (
-            <>
+            <span className="inline-flex min-w-0 items-center gap-1.5 truncate">
               <Activity size={13} className={isBackgroundIndexing ? "animate-pulse text-[var(--zc-primary)]" : "text-[var(--zc-text-tertiary)]"} aria-hidden="true" />
               <span className="truncate">{backgroundDescription}</span>
-            </>
+            </span>
           ) : (
-            <span>{t("spotlightLocateShortcutHint")}</span>
+            <>
+              <span className="inline-flex items-center gap-1 whitespace-nowrap">
+                <kbd className={keyBadge}><CornerDownLeft className="w-3 h-3" /></kbd>
+                <span>{isEn ? "Quick Preview" : "快速预览"}</span>
+              </span>
+              <span className="inline-flex items-center gap-1 whitespace-nowrap">
+                <kbd className={keyBadge}>{modKey}</kbd>
+                <kbd className={keyBadge}><CornerDownLeft className="w-3 h-3" /></kbd>
+                <span>{isEn ? "Reveal in folder" : "定位所在目录"}</span>
+              </span>
+              <span className="inline-flex items-center gap-1 whitespace-nowrap">
+                <kbd className={keyBadge}>↑</kbd>
+                <kbd className={keyBadge}>↓</kbd>
+                <span>{isEn ? "Select" : "选择"}</span>
+              </span>
+            </>
           )}
-        </span>
+        </div>
         <div className={shortcutHints}>
-          <ShortcutHint badge={<CornerDownLeft className="w-3 h-3" />} label={t("commandOpenHint")} />
-          <ShortcutHint badge="↑↓" label={t("commandNavigateHint")} />
-          <ShortcutHint badge="ESC" label={t("commandCloseHint")} />
+          <ShortcutHint badge="Esc" label={t("commandCloseHint")} />
         </div>
       </div>
     </>

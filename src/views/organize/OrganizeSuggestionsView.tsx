@@ -33,6 +33,14 @@ import { AIReadinessNotice, organizationPlanReadiness } from "../shared/AIReadin
 const GROUP_ROW_HEIGHT = 150;
 const GROUP_PAGE_SIZE = 100;
 
+function friendlyDir(path: string | null): string {
+  if (!path) return "—";
+  const normalized = path.replace(/\\/g, "/").replace(/^[A-Za-z]:/, "").replace(/^\/+/, "");
+  let parts = normalized.split("/").filter(Boolean);
+  if (parts.length > 2 && /^(users|home)$/i.test(parts[0] ?? "")) parts = parts.slice(2);
+  return parts.length > 0 ? parts.join(" / ") : path;
+}
+
 export function organizationExecutionBatchSummary(executableCount: number, executionBatchLimit: number) {
   const totalCount = Math.max(0, Math.floor(executableCount));
   const batchLimit = Math.max(0, Math.floor(executionBatchLimit));
@@ -198,10 +206,18 @@ export function OrganizeSuggestionsView() {
   const activeGroup = groups.find((group) => group.groupId === activeGroupId) ?? null;
 
   const visibleGroups = useMemo(() => groups.filter((group) => {
-    if (activeTab === "plan") return group.readiness === "ready" || group.readiness === "reviewed";
+    if (activeTab === "plan") return true;
     if (activeTab === "decision") return group.readiness === "requires-decision";
     return group.readiness === "blocked";
   }), [activeTab, groups]);
+  const directoryCount = useMemo(
+    () => new Set(groups.map((group) => group.targetDirectory).filter(Boolean)).size,
+    [groups]
+  );
+  const conflictTotal = useMemo(
+    () => groups.reduce((total, group) => total + group.conflictCount, 0),
+    [groups]
+  );
 
   const activeItem = groupItems.find((item) => item.id === activeItemId) ?? null;
   const canReview = Boolean(plan && ["ready", "partially_completed"].includes(plan.status));
@@ -714,6 +730,12 @@ export function OrganizeSuggestionsView() {
           <section className="v340-plan-bar v340-kpi shrink-0" data-organize-plan-header>
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="min-w-0">
+                <p className="text-sm font-semibold text-[var(--zc-text-primary)]">
+                  {t("organizePlanHeading")}
+                  <span className="ml-2 text-xs font-normal text-[var(--zc-text-tertiary)]">
+                    {t("organizePlanGeneratedAt").replace("{time}", new Date(plan.createdAt).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" }))}
+                  </span>
+                </p>
                 <label className="sr-only" htmlFor="organization-plan-selector">{t("organizePlanSelectorLabel")}</label>
                 <select id="organization-plan-selector" className={cn(inputSurface, "min-h-[var(--zc-control-height-compact)] max-w-full min-w-56 px-2 text-sm")} value={plan.id} onChange={(event) => void openPlan(event.target.value).catch(() => undefined)} aria-label={t("organizePlanSelectorLabel")} disabled={isExecutionInFlight}>
                   {plans.map((item) => <option key={item.id} value={item.id}>{item.title}</option>)}
@@ -721,6 +743,7 @@ export function OrganizeSuggestionsView() {
                 <p className="mt-1 text-xs text-[var(--zc-text-secondary)]">{t("organizePlanStatusLine").replace("{status}", planStatusLabel(plan.status, t)).replace("{count}", plan.materializedCount.toLocaleString())}</p>
               </div>
               <div className="flex flex-wrap items-center gap-2">
+                <span className="text-xs text-[var(--zc-text-tertiary)]">{t("organizePlanGroupBy")}</span>
                 <details className="relative">
                   <summary className={cn(buttonGhost, "cursor-pointer list-none")}>{t("organizePlanActions")} <MoreHorizontal size={14} aria-hidden="true" /></summary>
                   <div className="absolute right-0 z-20 mt-1 grid min-w-52 gap-1 rounded-[var(--zc-radius-field)] border border-[var(--zc-border-strong)] bg-[var(--zc-surface-overlay)] p-1 shadow-[var(--zc-shadow-menu)]" role="menu">
@@ -736,10 +759,10 @@ export function OrganizeSuggestionsView() {
               ariaLabel={t("organizePlanMetricLabel")}
               density="compact"
               items={[
-                { label: t("organizePlanMetricFiles"), value: plan.materializedCount.toLocaleString() },
-                { label: t("organizePlanMetricAccepted"), value: (plan.summary.accepted + plan.summary.edited).toLocaleString(), tone: "green" },
-                { label: t("organizePlanMetricReview"), value: (effectiveSummary?.pendingReview ?? 0).toLocaleString(), tone: "amber" },
-                { label: t("organizePlanMetricBlocked"), value: (effectiveSummary?.blocked ?? 0).toLocaleString(), tone: "red" }
+                { label: t("organizeMetricMove"), value: plan.materializedCount.toLocaleString(), hint: t("organizeMetricMoveHint").replace("{count}", String(directoryCount)) },
+                { label: t("organizeMetricConflicts"), value: conflictTotal.toLocaleString(), hint: t("organizeMetricConflictsHint") },
+                { label: t("organizeMetricDuration"), value: t("organizeMetricDurationValue"), hint: t("organizeMetricDurationHint") },
+                { label: t("organizeMetricDeletes"), value: "0", hint: t("organizeMetricDeletesHint") }
               ]}
             />
           </section>
@@ -803,9 +826,8 @@ export function OrganizeSuggestionsView() {
                 ariaLabel={t("organizePlanTabsLabel")}
                 onChange={setActiveTab}
                 options={[
-                  { value: "plan", label: t("organizePlanTab") },
-                  { value: "decision", label: t("organizeNeedsDecisionTab") },
-                  { value: "blocked", label: t("organizeCannotProcessTab") }
+                  { value: "plan", label: `${t("organizeTabAllGroups")} (${groups.length})` },
+                  { value: "decision", label: `${t("organizeTabNeedsConfirm")} (${effectiveSummary?.pendingReview ?? 0})` }
                 ]}
               />
 
@@ -838,43 +860,52 @@ export function OrganizeSuggestionsView() {
                           >
                             <div className="flex min-w-0 items-start justify-between gap-3">
                               <div className="flex min-w-0 items-start gap-2.5">
-                                <span
+                                <button
+                                  type="button"
                                   className={cn(
                                     "zc-org-check-indicator mt-0.5",
                                     group.acceptedCount > 0 && group.excludedCount === 0 && "is-checked"
                                   )}
-                                  aria-hidden="true"
+                                  aria-pressed={group.acceptedCount > 0 && group.excludedCount === 0}
+                                  aria-label={group.groupActions.canAcceptAll ? t("organizeGroupInclude") : t("organizeGroupDetails")}
+                                  disabled={isMutating || !canReview}
+                                  onClick={(event) => {
+                                    event.stopPropagation();
+                                    const included = group.acceptedCount > 0 && group.excludedCount === 0;
+                                    void handleGroupDecision(group, included ? "undecided" : "accepted").catch(() => undefined);
+                                  }}
                                 >
                                   {group.acceptedCount > 0 && group.excludedCount === 0 ? <Check size={10} /> : null}
-                                </span>
+                                  {group.groupActions.canAcceptAll ? <span className="sr-only">{t("organizeGroupInclude")}</span> : null}
+                                </button>
                                 <div className="min-w-0">
                                   <div className="flex min-w-0 items-center gap-1.5">
                                     <Folder size={14} className="shrink-0 text-[#3898ff]" aria-hidden="true" />
-                                    <strong className="truncate text-[13.5px] font-semibold text-[var(--zc-text-primary)]">{group.targetDirectory ?? t("organizeGroupNoDestination")}</strong>
+                                    <strong className="truncate text-[13.5px] font-semibold text-[var(--zc-text-primary)]">{group.targetDirectory ? friendlyDir(group.targetDirectory) : t("organizeGroupNoDestination")}</strong>
                                   </div>
                                   <p className="mt-0.5 truncate text-xs text-[var(--zc-text-secondary)]">
                                     {group.sampleItems[0]?.reason || `${proposalKindLabel(group.proposalKind, t)} · ${readinessLabel(group.readiness, t)}`}
                                   </p>
                                 </div>
                               </div>
-                              <div className="flex shrink-0 items-center gap-2">
-                                <span className={cn("zc-org-conf-pill", group.readiness === "requires-decision" && "is-warn", group.readiness === "blocked" && "is-danger")}>
-                                  {confidenceLabel(group.confidenceBand, t)}
-                                </span>
+                              <div className="flex shrink-0 items-center gap-3">
                                 <span className="text-xs font-medium tabular-nums text-[var(--zc-text-secondary)]">
-                                  {t("organizeGroupFiles").replace("{count}", group.itemCount.toLocaleString())} · {formatBytes(group.totalBytes)}
+                                  {t("organizeGroupFiles").replace("{count}", group.itemCount.toLocaleString())}
                                 </span>
-                                <ChevronRight size={15} className="shrink-0 text-[var(--zc-text-tertiary)]" aria-hidden="true" />
+                                <button
+                                  type="button"
+                                  className="zc-organize-scope-link"
+                                  onClick={(event) => {
+                                    event.stopPropagation();
+                                    openGroup(group);
+                                  }}
+                                >
+                                  {t("organizeGroupChangeTarget")}
+                                </button>
                               </div>
                             </div>
-                            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 pl-6 text-xs tabular-nums text-[var(--zc-text-tertiary)]">
-                              <span>{proposalKindLabel(group.proposalKind, t)}</span>
-                              <span>{riskLabel(group.riskLevel, t)}</span>
-                              {group.reviewReasonCounts.length ? <span className="text-[var(--zc-warning-text)]">{groupReason(group, t)}</span> : null}
-                              {group.acceptedCount ? <span className="text-[var(--zc-success-text)]">{t("organizeGroupAccepted").replace("{count}", group.acceptedCount.toLocaleString())}</span> : null}
-                              {group.excludedCount ? <span>{t("organizeGroupExcluded").replace("{count}", group.excludedCount.toLocaleString())}</span> : null}
-                              {group.staleCount || group.conflictCount ? <span className="text-[var(--zc-warning-text)]">{t("organizeGroupIssues").replace("{stale}", group.staleCount.toLocaleString()).replace("{conflicts}", group.conflictCount.toLocaleString())}</span> : null}
-                            </div>
+
+                            <span className="sr-only">{`${proposalKindLabel(group.proposalKind, t)} · ${riskLabel(group.riskLevel, t)} · ${readinessLabel(group.readiness, t)}${group.reviewReasonCounts.length ? ` · ${groupReason(group, t)}` : ""}${groupDecisionState(group, t) ? ` · ${groupDecisionState(group, t)}` : ""}`}</span>
                             {group.sampleItems.length ? <ul className="organize-group-samples pl-6" aria-label={t("organizeGroupFiles").replace("{count}", String(group.itemCount))}>
                               {group.sampleItems.slice(0, 3).map((sample) => (
                                 <li key={sample.itemId} title={`${sample.sourcePath} → ${group.targetDirectory ?? t("organizeGroupNoDestination")}`}>
@@ -882,19 +913,11 @@ export function OrganizeSuggestionsView() {
                                   <span className="organize-group-sample-name">
                                     {sample.sourceName}{sample.proposedName && sample.proposedName !== sample.sourceName ? ` → ${sample.proposedName}` : ""}
                                   </span>
-                                  <span className="organize-group-sample-source">{pathDirLike(sample.sourcePath)}</span>
+                                  <span className="organize-group-sample-source">{friendlyDir(group.targetDirectory)}</span>
                                 </li>
                               ))}
                             </ul> : null}
-                            <div className="flex flex-wrap items-center justify-between gap-2 pl-6">
-                              <div className="flex shrink-0 flex-wrap gap-2" onClick={(event) => event.stopPropagation()}>
-                                {group.groupActions.canAcceptAll ? <Button variant="secondary" size="compact" disabled={isMutating || !canReview} onClick={() => void handleGroupDecision(group, "accepted").catch(() => undefined)}><Check size={13} aria-hidden="true" />{t("organizeGroupInclude")}</Button> : null}
-                                {group.groupActions.canKeepAll ? <Button variant="ghost" size="compact" disabled={isMutating || !canReview} onClick={() => void handleGroupDecision(group, "kept").catch(() => undefined)}><CircleMinus size={13} aria-hidden="true" />{t("organizeGroupKeep")}</Button> : null}
-                                {group.groupActions.canClearAll ? <Button variant="ghost" size="compact" disabled={isMutating || !canReview} onClick={() => void handleGroupDecision(group, "undecided").catch(() => undefined)}><ListRestart size={13} aria-hidden="true" />{t("organizeGroupClear")}</Button> : null}
-                                {groupDecisionState(group, t) ? <span className="self-center text-xs font-medium text-[var(--zc-text-secondary)]">{groupDecisionState(group, t)}</span> : null}
-                                <Button variant="ghost" size="compact" onClick={() => openGroup(group)}>{t("organizeGroupReview")}</Button>
-                              </div>
-                            </div>
+
                           </div>
                         );
                       })}
@@ -907,8 +930,11 @@ export function OrganizeSuggestionsView() {
           </div>
 
           <footer className="v340-action-bar shrink-0" data-organize-review-action>
-            <span className="v340-action-bar-note">{t("organizeReviewExecutionHint")}</span>
-            <Button variant="primary" disabled={isMutating || !canDryRun || (Boolean(dryRun) && Boolean(mutationUnavailable))} title={mutationUnavailable ? t("errorMacosFileMutationSourceBindingUnsupported") : undefined} onClick={() => void reviewExecution().catch(() => undefined)}><Play size={15} aria-hidden="true" />{dryRun ? t("organizeDryRunAction") : t("organizeReviewExecution")}</Button>
+            <span className="v340-action-bar-note">{t("organizeFooterMoveSummary").replace("{count}", plan.materializedCount.toLocaleString())}</span>
+            <div className="flex items-center gap-2">
+              <Button variant="ghost" disabled={isMutating || !canCancel} onClick={() => void handleCancelPlan().catch(() => undefined)}>{t("organizePlanCancel")}</Button>
+              <Button variant="primary" disabled={isMutating || !canDryRun || (Boolean(dryRun) && Boolean(mutationUnavailable))} title={mutationUnavailable ? t("errorMacosFileMutationSourceBindingUnsupported") : undefined} onClick={() => void reviewExecution().catch(() => undefined)}><Play size={15} aria-hidden="true" />{t("organizeReviewPreviewExecute")}</Button>
+            </div>
           </footer>
 
           {mutationUnavailable ? <NoticeBanner tone="warning">{t("errorMacosFileMutationSourceBindingUnsupported")}</NoticeBanner> : null}

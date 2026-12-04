@@ -72,10 +72,10 @@
 
 .v340-section-title {
   margin: 0;
-  color: var(--zc-text-primary);
-  font-size: 15.5px;
+  color: var(--zc-text-secondary);
+  font-size: 12.5px;
   font-weight: 600;
-  letter-spacing: -0.008em;
+  letter-spacing: 0.012em;
   line-height: 1.35;
 }
 
@@ -103,7 +103,7 @@
   align-content: start;
   gap: 4px;
   border-left: 1px solid var(--zc-divider);
-  padding: 14px 16px;
+  padding: 12px 14px;
 }
 
 .v340-status-cell:first-child {
@@ -123,9 +123,9 @@
   align-items: center;
   gap: 7px;
   color: var(--zc-text-primary);
-  font-size: 15.5px;
+  font-size: 14.5px;
   font-weight: 600;
-  letter-spacing: -0.008em;
+  letter-spacing: -0.006em;
   line-height: 1.35;
 }
 

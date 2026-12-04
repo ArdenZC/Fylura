@@ -33,6 +33,12 @@ import { AIReadinessNotice, organizationPlanReadiness } from "../shared/AIReadin
 const GROUP_ROW_HEIGHT = 150;
 const GROUP_PAGE_SIZE = 100;
 
+function cleanGroupReason(group: OrganizationPlanGroupSummary, t: Translator): string {
+  const reason = group.sampleItems[0]?.reason?.trim();
+  if (reason && !/fixture|SemanticAssessment|backend authority|presentation only/i.test(reason)) return reason;
+  return `${proposalKindLabel(group.proposalKind, t)} · ${readinessLabel(group.readiness, t)}`;
+}
+
 function friendlyDir(path: string | null): string {
   if (!path) return "—";
   const normalized = path.replace(/\\/g, "/").replace(/^[A-Za-z]:/, "").replace(/^\/+/, "");
@@ -884,7 +890,7 @@ export function OrganizeSuggestionsView() {
                                     <strong className="truncate text-[13.5px] font-semibold text-[var(--zc-text-primary)]">{group.targetDirectory ? friendlyDir(group.targetDirectory) : t("organizeGroupNoDestination")}</strong>
                                   </div>
                                   <p className="mt-0.5 truncate text-xs text-[var(--zc-text-secondary)]">
-                                    {group.sampleItems[0]?.reason || `${proposalKindLabel(group.proposalKind, t)} · ${readinessLabel(group.readiness, t)}`}
+                                    {cleanGroupReason(group, t)}
                                   </p>
                                 </div>
                               </div>

@@ -3059,3 +3059,65 @@
 [data-cleanup-findings] {
   overflow: hidden;
 }
+
+/* 面板材质向原型靠拢：14px 圆角 + 1px 发丝环 + 极轻投影，替代硬边框 */
+.v340-panel,
+.v340-status-band,
+[data-metric-strip] {
+  box-shadow: 0 0 0 1px rgba(24, 48, 80, 0.05), 0 1px 2px rgba(24, 48, 80, 0.03);
+}
+
+/* 降低彩色噪音：侧栏计数、任务图标底色、文件类型图标统一压饱和 */
+.zc-nav-badge {
+  background: transparent !important;
+  color: var(--zc-text-tertiary) !important;
+  padding: 0 !important;
+  min-width: 0 !important;
+}
+.v340-task-icon {
+  background: #f1f4f9 !important;
+  color: var(--zc-text-secondary) !important;
+}
+.zc-spot-ext-icon {
+  filter: saturate(0.6);
+}
+.v340-page h1 {
+  font-weight: 620;
+  letter-spacing: -0.02em;
+}
+
+/* 字号收紧到原型档位：正文 13、辅助 11.5，行高同步压紧 */
+.text-sm {
+  font-size: 13px !important;
+  line-height: 1.45 !important;
+}
+.text-xs {
+  font-size: 11.5px !important;
+  line-height: 1.45 !important;
+}
+.v340-page-sub {
+  line-height: 1.45;
+}
+
+/* 概览标题与卡片描边再向原型靠一档 */
+.v340-page h1 {
+  font-size: 25px !important;
+  font-weight: 600 !important;
+  letter-spacing: -0.022em !important;
+  line-height: 1.28 !important;
+}
+.v340-panel,
+.v340-status-band,
+[data-metric-strip] {
+  box-shadow: 0 0 0 1px rgba(24, 48, 80, 0.07), 0 1px 2px rgba(24, 48, 80, 0.035) !important;
+}
+
+/* 概览页顶部留白对齐原型：标题不再贴住窗口上沿 */
+.zc-app-workspace > main[data-workspace-view="scanner"] .v340-page {
+  padding-top: 12px;
+}
+
+/* 页头与首块之间收紧到原型节奏（18 + 8 = 26px） */
+.v340-page > header {
+  margin-bottom: 8px;
+}

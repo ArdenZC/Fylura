@@ -669,7 +669,7 @@ describe("Cleanup independent review behavior", () => {
     expect(getAnalysisFinding).toHaveBeenCalledTimes(1);
     const reviewRequests = listAnalysisFindings.mock.calls.filter(([request]) => request.tier === "review");
     expect(reviewRequests.length).toBeGreaterThan(1);
-    expect(container.querySelector("[data-cleanup-selection-summary]")).toBeNull();
+    expect(container.querySelector("[data-cleanup-selection-summary] strong")?.textContent).toContain("0");
     expect(container.textContent).toContain("重新核验已停止：已处理 1/1 项");
     expect(container.textContent).not.toContain("重新核验完成");
     expect(previewCleanupOperations).not.toHaveBeenCalled();
@@ -721,7 +721,7 @@ describe("Cleanup independent review behavior", () => {
     expect(analyzeCleanupCandidatesWithAI).toHaveBeenCalledOnce();
     expect(getAnalysisFinding).toHaveBeenCalledWith(first.id);
     expect(getAnalysisFinding).toHaveBeenCalledWith(second.id);
-    expect(container.querySelector("[data-cleanup-selection-summary]")).toBeNull();
+    expect(container.querySelector("[data-cleanup-selection-summary] strong")?.textContent).toContain("0");
     expect(container.textContent).toContain("重新核验已停止：已处理 0/2 项，跳过 0，AI 更新失败 2，权威读回失败 1");
     expect(container.textContent).not.toContain("重新核验完成");
   });
@@ -766,7 +766,7 @@ describe("Cleanup independent review behavior", () => {
     await flush(20);
 
     expect(getAnalysisFinding).toHaveBeenCalledWith(selected.id);
-    expect(container.querySelector("[data-cleanup-selection-summary]")).toBeNull();
+    expect(container.querySelector("[data-cleanup-selection-summary] strong")?.textContent).toContain("0");
     expect(container.textContent).toContain("权威读回失败 1");
     expect(container.textContent).not.toContain("重新核验完成");
   });
@@ -1182,7 +1182,7 @@ describe("Cleanup independent review behavior", () => {
     await act(async () => button("重新核验需确认项目").click());
     await vi.waitFor(() => expect(analyzeCleanupCandidatesWithAI).toHaveBeenCalledOnce());
     await act(async () => aiHandler?.());
-    expect(container.querySelector("[data-cleanup-selection-summary]")).toBeNull();
+    expect(container.querySelector("[data-cleanup-selection-summary] strong")?.textContent).toContain("0");
 
     resolveAI([]);
     await flush(10);
@@ -1270,7 +1270,7 @@ describe("Cleanup independent review behavior", () => {
     resolveMove({ moved: 1, skipped: 0, failed: 0, logs: [] });
     await flush(10);
     expect(container.textContent).toContain(t("storageCleanupExecutionDone"));
-    expect(container.querySelector("[data-cleanup-selection-summary]")).toBeNull();
+    expect(container.querySelector("[data-cleanup-selection-summary] strong")?.textContent).toContain("0");
     expect(button("需人工判断").disabled).toBe(false);
   });
 
@@ -1541,7 +1541,7 @@ describe("Cleanup independent review behavior", () => {
 
     expect(moveCleanupCandidatesToSafeTrash).toHaveBeenCalledTimes(2);
     expect(container.textContent).toContain(t("storageCleanupExecutionDone"));
-    expect(container.querySelector("[data-cleanup-selection-summary]")).toBeNull();
+    expect(container.querySelector("[data-cleanup-selection-summary] strong")?.textContent).toContain("0");
     await act(async () => button(t("storageCleanupExecutionHistory")).click());
     expect(onNavigate).toHaveBeenCalledWith("restore");
   });
@@ -1587,7 +1587,7 @@ describe("Cleanup independent review behavior", () => {
     await flush(10);
 
     expect(analyzeCleanupCandidatesWithAI).toHaveBeenCalledOnce();
-    expect(container.querySelector("[data-cleanup-selection-summary]")).toBeNull();
+    expect(container.querySelector("[data-cleanup-selection-summary] strong")?.textContent).toContain("0");
     expect(container.textContent).not.toContain(t("storageCleanupPreviewReadyTitle"));
     expect(previewCleanupOperations).toHaveBeenCalledOnce();
   });
@@ -1624,7 +1624,7 @@ describe("Cleanup independent review behavior", () => {
     await act(async () => button("重新核验需确认项目").click());
     await flush(10);
 
-    expect(container.querySelector("[data-cleanup-selection-summary]")).toBeNull();
+    expect(container.querySelector("[data-cleanup-selection-summary] strong")?.textContent).toContain("0");
     expect(container.textContent).not.toContain(t("storageCleanupPreviewReadyTitle"));
     expect(container.textContent).toContain("已处理 1");
     expect(container.textContent).toContain("权威读回失败 1");
@@ -1694,7 +1694,7 @@ describe("Cleanup independent review behavior", () => {
     await act(async () => button("重新核验需确认项目").click());
     await flush(10);
 
-    expect(container.querySelector("[data-cleanup-selection-summary]")).toBeNull();
+    expect(container.querySelector("[data-cleanup-selection-summary] strong")?.textContent).toContain("0");
     expect(container.textContent).toContain("AI 更新失败 1");
   });
 

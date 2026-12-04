@@ -1194,9 +1194,9 @@ function StorageCleanupPanel({
                 ariaLabel={t("storageCleanupRunMetricsLabel")}
                 density="compact"
                 items={[
-                  { label: t("storageCleanupSummaryReclaimable"), value: formatBytes(runReclaimable.bytes), tone: "green" },
-                  { label: t("storageCleanupSummaryCandidates"), value: run.findingsPublished.toLocaleString() },
-                  { label: t("storageCleanupKpiSelected"), value: selectedFindingIds.size.toLocaleString(), hint: formatBytes(selectedBytes) },
+                  { label: t("storageCleanupSummaryReclaimable"), value: formatBytes(runReclaimable.bytes), hint: t("storageCleanupReclaimableHint").replace("{count}", run.findingsPublished.toLocaleString()), tone: "green" },
+                  { label: t("storageCleanupSummaryCandidates"), value: run.findingsPublished.toLocaleString(), hint: t("storageCleanupCandidatesHint") },
+                  { label: t("storageCleanupKpiSelected"), value: selectedFindingIds.size.toLocaleString(), hint: selectedFindingIds.size ? formatBytes(selectedBytes) : t("storageCleanupSelectedHint") },
                   { label: t("storageCleanupSummaryRecovery"), value: t("storageCleanupSummaryRecoveryValue") }
                 ]}
               />
@@ -1262,18 +1262,18 @@ function StorageCleanupPanel({
           onRetry={() => void refreshAIReadiness().catch(() => undefined)}
         />
 
-        {run && selectedFindingIds.size ? (
+        {run ? (
           <footer className="v340-action-bar" data-cleanup-selection-summary>
             <div className="min-w-0">
               <strong className="block text-sm text-[var(--zc-text-primary)]">{replaceCopy("storageCleanupSelectionSummary", { count: selectedFindingIds.size, size: formatBytes(selectedBytes) })}</strong>
-              <span className={metadataText}>{t("storageCleanupSelectionSafety")}</span>
-              <span className={`${metadataText} block`} data-cleanup-current-assessment-guidance>
+              {selectedFindingIds.size ? <span className={metadataText}>{t("storageCleanupSelectionSafety")}</span> : null}
+              {selectedFindingIds.size ? <span className={`${metadataText} block`} data-cleanup-current-assessment-guidance>
                 {selectedFindings.some((finding) => finding.tier === "safe")
                   ? selectedFindings.some((finding) => finding.tier === "review")
                     ? t("storageCleanupSelectionMixedAssessmentGuidance")
                     : t("storageCleanupSelectionSafeAssessmentGuidance")
                   : t("storageCleanupSelectionReviewAssessmentGuidance")}
-              </span>
+              </span> : null}
             </div>
             <div className="flex flex-wrap items-center gap-2">
               {activeTier === "safe" && selectedFindings.some((finding) => finding.tier === "safe")
@@ -1299,7 +1299,8 @@ function StorageCleanupPanel({
                     : t("storageCleanupAISelectedAnalyze")}
                 </Button>
               ) : null}
-              <Button variant="primary" disabled={isMutating || isAiWorking || isCheckingAIReadiness || Boolean(mutationUnavailable) || !api.previewCleanupOperations} onClick={() => void previewSelected().catch(() => undefined)}><Trash2 size={15} aria-hidden="true" />{t("storageCleanupPreviewSelectedSafeTrash")}</Button>
+              {selectedFindingIds.size ? <Button variant="ghost" onClick={resetSelection}>{t("cancel")}</Button> : null}
+              <Button variant="primary" disabled={isMutating || isAiWorking || isCheckingAIReadiness || Boolean(mutationUnavailable) || !api.previewCleanupOperations || selectedFindingIds.size === 0} onClick={() => void previewSelected().catch(() => undefined)}><Trash2 size={15} aria-hidden="true" />{t("storageCleanupPreviewSelectedSafeTrash")}</Button>
             </div>
           </footer>
         ) : null}

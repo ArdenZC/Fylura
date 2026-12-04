@@ -3014,3 +3014,11 @@
   background: var(--zc-surface-hover) !important;
   color: var(--zc-text-primary) !important;
 }
+
+/* 清理页底栏常驻并吸底：0 选中也显示摘要与禁用的主操作 */
+[data-cleanup-selection-summary] {
+  position: sticky;
+  bottom: 0;
+  z-index: 10;
+  background: var(--zc-surface);
+}

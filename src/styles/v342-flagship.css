@@ -2983,3 +2983,34 @@
 .wb-tabs[data-single-tab="true"] .wb-tab-close {
   display: none !important;
 }
+
+/* 命令组内部节奏：搜索→计数 15px、计数→排序 20px，右侧留 20px 与原型 1099 对齐 */
+.browse-mode .file-library-location-row .file-library-command-bar {
+  padding-right: 20px !important;
+}
+
+/* 磁盘行按原型压缩到 38px（含名称/可用空间/占用条） */
+.file-library-navigation-panel .file-library-device-row {
+  min-height: 38px;
+  padding: 3px 7px;
+  gap: 6px;
+}
+.file-library-navigation-panel .file-library-device-name b {
+  font-size: 12.5px;
+}
+.file-library-navigation-panel .file-library-device-detail {
+  font-size: 10.5px;
+  line-height: 1.25;
+}
+
+/* Finder 工具栏的「整理此文件夹」是普通文字按钮，不是蓝色主操作 */
+.wb-workbench[data-platform="darwin"][data-finder-single="true"] .fm-organize-cta {
+  border-color: transparent !important;
+  background: transparent !important;
+  color: var(--zc-text-secondary) !important;
+  box-shadow: none !important;
+}
+.wb-workbench[data-platform="darwin"][data-finder-single="true"] .fm-organize-cta:hover {
+  background: var(--zc-surface-hover) !important;
+  color: var(--zc-text-primary) !important;
+}

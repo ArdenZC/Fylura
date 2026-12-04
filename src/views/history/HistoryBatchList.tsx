@@ -92,9 +92,8 @@ export function HistoryBatchList({
         const opType = first?.operation_type ?? "";
         const isTrashOp = opType === "move_to_trash" || opType === "move_to_system_trash";
         const semanticTitle = `${first ? operationTypeLabel(first, t) : t("historyOperationSourceUnknown")} · ${formatCount(t, batch.total, { zero: "historyBatchItemsZero", one: "historyBatchItemsOne", other: "historyBatchItemsOther" })}`;
-        const formattedTime = historyTime(batch.createdAt)
-          ? new Intl.DateTimeFormat(undefined, { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" }).format(new Date(historyTime(batch.createdAt)))
-          : t("historyTimeUnavailable");
+        const issueCount = batch.failed + batch.skipped + batch.pending + batch.noOp;
+        const formattedTime = relativeHistoryTime(batch.createdAt, t);
         return (
           <div
             id={`history-batch-${batch.id}`}
@@ -134,11 +133,9 @@ export function HistoryBatchList({
                 </span>
                 <span aria-hidden="true">·</span>
                 <span className="zc-history-pill">{executionStateLabel(batch, t)}</span>
-                <span className="zc-history-pill">{restoreStateLabel(batch, t)}</span>
+                {batch.restoreState === "restored" || batch.restoreState === "partially_restored" ? <span className="zc-history-pill">{restoreStateLabel(batch, t)}</span> : null}
                 {batch.restorable > 0 ? <span className="zc-history-pill is-accent">{batch.restorable} {t("restorable")}</span> : null}
-                {(batch.failed > 0 || batch.skipped > 0 || batch.pending > 0 || batch.noOp > 0) ? (
-                  <span className="tabular-nums">{batch.failed > 0 ? `${t("historyStatusFailed")}: ${batch.failed}` : ""}{batch.skipped > 0 ? ` · ${t("historyStatusSkipped")}: ${batch.skipped}` : ""}{batch.pending > 0 ? ` · ${t("historyStatusPending")}: ${batch.pending}` : ""}{batch.noOp > 0 ? ` · ${t("historyStatusNoOp")}: ${batch.noOp}` : ""}</span>
-                ) : null}
+                {issueCount > 0 ? <span className="zc-history-pill is-warn">{t("historyFilterNeedsAttention")} {issueCount}</span> : null}
               </div>
             </div>
             <ChevronRight size={16} className="mt-1.5 text-[var(--muted)]" aria-hidden="true" />
@@ -147,6 +144,22 @@ export function HistoryBatchList({
       })}
     </div>
   );
+}
+
+function relativeHistoryTime(value: string, t: Translator): string {
+  const ts = historyTime(value);
+  if (!ts) return t("historyTimeUnavailable");
+  const date = new Date(ts);
+  const now = new Date();
+  const time = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit" }).format(date);
+  if (date.toDateString() === now.toDateString()) return `${t("dateToday")} ${time}`;
+  const yesterday = new Date(now);
+  yesterday.setDate(now.getDate() - 1);
+  if (date.toDateString() === yesterday.toDateString()) return `${t("dateYesterday")} ${time}`;
+  if (date.getFullYear() === now.getFullYear()) {
+    return new Intl.DateTimeFormat(undefined, { month: "long", day: "numeric", hour: "2-digit", minute: "2-digit" }).format(date);
+  }
+  return new Intl.DateTimeFormat(undefined, { year: "numeric", month: "2-digit", day: "2-digit" }).format(date);
 }
 
 function friendlyHistoryPath(path: string): string {

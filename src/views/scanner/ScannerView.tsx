@@ -281,7 +281,8 @@ export function ScannerView() {
     }
     : {
       label: t("overviewMetricReclaimable"),
-      value: t("overviewMetricNoData")
+      value: t("overviewMetricNoData"),
+      hint: t("overviewMetricNoDataHint")
     };
   const health: OverviewHealthSnapshot = {
     globalIndex: globalIndexStatus ? {

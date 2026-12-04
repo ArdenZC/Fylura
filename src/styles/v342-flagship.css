@@ -3190,3 +3190,35 @@
   opacity: 1;
   pointer-events: auto;
 }
+
+.zc-history-pill.is-warn {
+  color: var(--zc-warning-text) !important;
+}
+
+/* 窄窗口下目录筛选框收窄，给排序/视图让位 */
+@media (max-width: 1240px) {
+  .file-library-command-search-field {
+    width: 148px !important;
+    min-width: 148px !important;
+  }
+}
+
+/* 低高度窗口：整理页压缩说明行，把高度让给组列表 */
+@media (max-height: 800px) {
+  [data-metric-strip] dd + span { display: none; }
+  [data-organize-plan-header] p.mt-1 { display: none; }
+  [data-organize-plan-header] { padding-block: 10px !important; }
+  .zc-organize-scope-strip { padding-block: 5px !important; }
+}
+
+/* 清理行内动作默认收起，悬停/聚焦才出现，减少每行 3 个图标的噪音 */
+article[data-analysis-finding-id] [data-cleanup-row-actions] button {
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 120ms var(--zc-ease-standard);
+}
+article[data-analysis-finding-id]:hover [data-cleanup-row-actions] button,
+article[data-analysis-finding-id]:focus-within [data-cleanup-row-actions] button {
+  opacity: 1;
+  pointer-events: auto;
+}

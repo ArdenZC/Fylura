@@ -887,7 +887,7 @@ export function OrganizeSuggestionsView() {
                                 <div className="min-w-0">
                                   <div className="flex min-w-0 items-center gap-1.5">
                                     <Folder size={14} className="shrink-0 text-[#3898ff]" aria-hidden="true" />
-                                    <strong className="truncate text-[13.5px] font-semibold text-[var(--zc-text-primary)]">{group.targetDirectory ? friendlyDir(group.targetDirectory) : t("organizeGroupNoDestination")}</strong>
+                                    <strong className="truncate text-[13.5px] font-semibold text-[var(--zc-text-primary)]" title={group.targetDirectory ?? undefined}>{group.targetDirectory ? (group.targetDirectory.replace(/\\/g, "/").split("/").filter(Boolean).at(-1) ?? friendlyDir(group.targetDirectory)) : t("organizeGroupNoDestination")}</strong>
                                   </div>
                                   <p className="mt-0.5 truncate text-xs text-[var(--zc-text-secondary)]">
                                     {cleanGroupReason(group, t)}
@@ -919,7 +919,7 @@ export function OrganizeSuggestionsView() {
                                   <span className="organize-group-sample-name">
                                     {sample.sourceName}{sample.proposedName && sample.proposedName !== sample.sourceName ? ` → ${sample.proposedName}` : ""}
                                   </span>
-                                  <span className="organize-group-sample-source">{friendlyDir(group.targetDirectory)}</span>
+                                  <span className="organize-group-sample-source">{friendlyDir(sample.sourcePath.replace(/[\\/][^\\/]+$/, ""))}</span>
                                 </li>
                               ))}
                             </ul> : null}

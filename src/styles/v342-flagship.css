@@ -2892,3 +2892,36 @@
 .file-library-context-more {
   display: none !important;
 }
+
+/* 标题栏：原型是 28px 面板开关 + 「文件 / 副标题」，无品牌块 */
+.zc-titlebar-toggle {
+  opacity: 1;
+  position: static;
+  transform: none;
+  background: transparent;
+  box-shadow: none;
+  color: var(--zc-text-secondary);
+}
+.zc-titlebar-toggle[data-sidebar-mode="rail"],
+.zc-titlebar-toggle[data-sidebar-mode="hidden"] {
+  background: transparent;
+  color: var(--zc-text-secondary);
+}
+/* 侧栏品牌：原型 30px（图标轨 26px），文字 13/11 */
+.zc-sidebar-brand {
+  gap: 9px;
+  padding: 0 6px 14px;
+}
+.zc-sidebar[data-sidebar-mode="rail"] .zc-sidebar-brand {
+  justify-content: center;
+  flex-direction: column;
+  gap: 5px;
+  padding: 0 0 8px;
+}
+.zc-sidebar[data-sidebar-mode="rail"] .zc-sidebar-brand .zc-sidebar-brand-text {
+  display: none;
+}
+.zc-sidebar[data-sidebar-mode="rail"] .zc-sidebar-brand [data-brand-mark-size] {
+  width: 26px;
+  height: 26px;
+}

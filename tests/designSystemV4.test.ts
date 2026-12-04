@@ -272,12 +272,10 @@ describe("v3.40 design foundation (approved prototype baseline)", () => {
     }
   });
 
-  it("preserves the local Zen mark semantics while presentation roles migrate", () => {
+  it("renders the approved repository logo at every brand size", () => {
     expect(brandMark).toContain('type BrandMarkSize = "micro" | "sidebar" | "app"');
-    expect(brandMark).toContain("Zen Core");
-    expect(brandMark).toContain("Canvas");
-    expect(brandMark).toContain("var(--zc-brand-blue)");
-    expect(brandMark).toContain("var(--zc-brand-blue-soft)");
+    expect(brandMark).toContain('from "../../../build/icon.png"');
+    expect(brandMark).toContain("<img");
     expect(brandMark).not.toMatch(/var\(--zc-primary(?:-[^)]+)?\)/);
     expect(shellChrome).toContain("export function ZenMark");
     expect(shellChrome).toContain("<BrandMark");

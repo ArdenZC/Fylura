@@ -379,6 +379,7 @@ export function Titlebar({
         </button>
         <div className="zc-titlebar-crumb">
           <strong>{activeLabel}</strong>
+          <span aria-hidden="true">/</span>
           <span>{context}</span>
         </div>
       </div>

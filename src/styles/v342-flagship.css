@@ -2888,6 +2888,10 @@
 
 /* 原型命令行为 搜索 / 计数 / 排序 / 列表 / 网格 / 更多；筛选菜单并入搜索，不再占位 */
 .wb-workbench[data-platform="win32"] .file-library-location-row .file-library-query-menu {
+  display: inline-flex !important;
+}
+/* 快捷排序按钮与菜单指向同一 details，保留菜单、隐藏重复入口 */
+.wb-workbench[data-platform="win32"] .file-library-sort-quick-btn {
   display: none !important;
 }
 

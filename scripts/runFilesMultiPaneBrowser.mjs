@@ -181,7 +181,17 @@ try {
     contextMenu = await openContextMenuForPane(page, panes.nth(0), 'Document-000.md');
     await page.getByRole('button', { name: 'New tab', exact: true }).click();
     await page.waitForFunction(() => !document.querySelector('[data-context-menu]'));
-    await setPaneCount(page, 3);
+    await setPaneCount(page, 1);
+    await navigatePane(page, panes.nth(0), 'C:/U3/Right');
+    const tabs = page.locator('.wb-tabs').getByRole('tab');
+    await tabs.first().click();
+    await setPaneCount(page, 1);
+    await tabs.nth(1).click();
+    const activeTabPanel = page.locator('[role="tabpanel"]:not([hidden])');
+    await activeTabPanel.locator('[data-file-library-status-host] [data-file-library-status]').waitFor();
+    assert.equal(await activeTabPanel.locator('[data-file-library-status-host] [data-file-library-status]').count(), 1);
+    await tabs.first().click();
+    await setPaneCount(page, 4);
     await page.locator('.wb-tabs').getByRole('tab').first().click();
     assert.equal(await readPaneCount(page), '4');
     await page.setViewportSize({ width: 800, height: 800 });
@@ -199,6 +209,7 @@ try {
     assert.equal(await readPaneCount(page), '4');
     assert.equal(await page.locator('.wb-tabs').getByRole('tab').count(), 2);
     await panes.first().locator(".wb-subpane-head").click();
+    await sharedToolbar.locator('[data-file-library-query-menu] > summary').click();
     assert.equal(await sharedToolbar.locator('[data-browse-sort]').inputValue(), 'size');
     await panes.first().locator('[title="C:/U3/Left"]').first().waitFor();
     await page.waitForTimeout(300);
@@ -220,7 +231,7 @@ try {
     assert.equal(await readPaneCount(page), '1');
     await setPaneCount(page, 2);
     await panes.nth(1).locator('[title="C:/U3/Right"]').first().waitFor();
-    console.log(JSON.stringify({ ok: true, output, checks: ['context menus in one/two/three/four panes', 'right-click pane activation', 'rename/copy/cut/paste target ownership', 'pane/tab switch dismissal', 'four independent navigation paths', 'pane-local sorting', 'explicit pane 3→4 copy', 'separator keyboard resize', 'per-tab count', 'compact selection retention', 'restart paths/sort/splits', 'legacy single with hidden second pane'], errors }));
+    console.log(JSON.stringify({ ok: true, output, checks: ['context menus in one/two/three/four panes', 'right-click pane activation', 'rename/copy/cut/paste target ownership', 'pane/tab switch dismissal', 'four independent navigation paths', 'pane-local sorting', 'explicit pane 3→4 copy', 'separator keyboard resize', 'per-tab count', 'active single-pane tab owns its status portal', 'compact selection retention', 'restart paths/sort/splits', 'legacy single with hidden second pane'], errors }));
     assert.deepEqual(errors, []);
 }
 catch (e) {

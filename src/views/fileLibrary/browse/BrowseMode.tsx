@@ -30,6 +30,9 @@ import { SELECTED_PREVIEW_LIMIT, useSelectedPreview } from "../preview/useSelect
 import { previewSourceFromEntry } from "../preview/previewSource";
 import { createPreviewSiblingNavigation } from "../preview/previewSiblingNavigation";
 import { FileLibraryContextMenu } from "../library/LibraryContextMenu";
+import { appendFileLibraryPathSegments, fileLibraryPathCrumbs, fileLibraryPathPlatform, mostSpecificFileLibraryRoot } from "../pathSemantics";
+import { folderDirectFileSize } from "./folderSizeSemantics";
+import { workbenchTargetKey } from "../workbench/workbenchModel";
 import { isFileLibraryFocusTarget } from "../fileLibraryInteraction";
 import { useBrowseContextMenu } from "./useBrowseContextMenu";
 import { useFileManagementStore } from "../management/fileManagementStore";
@@ -42,17 +45,7 @@ import "../../../styles/v4-files-ui.css";
 export function BrowseMode({ locationRow }: { locationRow?: ReactNode } = {}) {
   const query = usePaneQuerySelector();
   const pane = usePane();
-  const currentPath = pane?.routingHint ?? "";
-  const pathSegments = useMemo(() => {
-    if (!currentPath) return [] as { label: string; path: string }[];
-    const normalized = currentPath.replace(/\\/g, "/").replace(/\/+$/, "");
-    const parts = normalized.split("/").filter(Boolean);
-    return parts.map((label, index) => ({
-      label,
-      path: parts.slice(0, index + 1).join("/") + (index === 0 && /^[A-Za-z]:$/.test(label) ? "/" : "")
-    }));
-  }, [currentPath]);
-
+  const routingHint = pane?.routingHint ?? "";
   const hasLocalLocationRow = locationRow != null;
   const [breadcrumbHost, setBreadcrumbHost] = useState<HTMLElement | null>(null);
   const [multiStatusSlot, setMultiStatusSlot] = useState<HTMLElement | null>(null);
@@ -67,9 +60,25 @@ export function BrowseMode({ locationRow }: { locationRow?: ReactNode } = {}) {
     catch { return false; }
   });
   const { platform } = useCommandContext();
+  const pathPlatform = fileLibraryPathPlatform(platform);
   const mounted = useMountedLocations(!pane?.wideMultiPane && (pane?.visible ?? true));
   const source = useBrowseSourceOwner({ controller, state, t, platform, showHidden });
-  const syntheticCrumbs = source.breadcrumbs.length <= 1 && pathSegments.length > 1 ? pathSegments : null;
+  const currentPath = useMemo(() => {
+    const browse = source.browse;
+    if (!routingHint || !browse) return "";
+    const rootKey = workbenchTargetKey({ kind: "browse", location: browse.location.ref, pathRef: browse.rootPathRef });
+    if (pane?.pathTargetKey !== rootKey) return "";
+    return appendFileLibraryPathSegments(
+      routingHint,
+      source.breadcrumbs.slice(1).map((breadcrumb) => breadcrumb.label),
+      pathPlatform
+    ) ?? "";
+  }, [pane?.pathTargetKey, pathPlatform, routingHint, source.breadcrumbs, source.browse]);
+  const pathSegments = useMemo(
+    () => currentPath ? fileLibraryPathCrumbs(currentPath, pathPlatform) : [],
+    [currentPath, pathPlatform]
+  );
+  const syntheticCrumbs = source.breadcrumbs.length <= 1 && pathSegments.length > 0 ? pathSegments : null;
   const showingLocationPicker = state.detachedBrowse || source.showLocationPicker || source.target === null || source.browse === null;
   const locationUnavailable = source.browse !== null && (source.browse.location.availability !== "available"
     || !source.browse.location.capabilities.canBrowse);
@@ -114,11 +123,14 @@ export function BrowseMode({ locationRow }: { locationRow?: ReactNode } = {}) {
       setMultiStatusSlot(null);
       return;
     }
-    const sync = () => setMultiStatusSlot(document.querySelector<HTMLElement>("[data-wb-multi-status-slot]"));
+    const sync = () => setMultiStatusSlot(
+      pane.rootRef.current?.closest<HTMLElement>("[data-workbench]")
+        ?.querySelector<HTMLElement>("[data-wb-multi-status-slot]") ?? null
+    );
     sync();
     const raf = window.requestAnimationFrame(sync);
     return () => window.cancelAnimationFrame(raf);
-  }, [pane?.wideMultiPane, focused]);
+  }, [pane?.rootRef, pane?.wideMultiPane, focused]);
 
   const [statusHost, setStatusHost] = useState<HTMLElement | null>(null);
   useLayoutEffect(() => {
@@ -126,11 +138,11 @@ export function BrowseMode({ locationRow }: { locationRow?: ReactNode } = {}) {
       setStatusHost(null);
       return;
     }
-    const sync = () => setStatusHost(document.querySelector<HTMLElement>("[data-file-library-status-host]"));
+    const sync = () => setStatusHost(query("[data-file-library-status-host]"));
     sync();
     const raf = window.requestAnimationFrame(sync);
     return () => window.cancelAnimationFrame(raf);
-  }, [pane?.wideMultiPane, focused]);
+  }, [pane?.wideMultiPane, focused, query]);
 
   const selectedSize = useMemo(() => {
     if (source.selectedCount === 0) return null;
@@ -141,13 +153,17 @@ export function BrowseMode({ locationRow }: { locationRow?: ReactNode } = {}) {
   }, [source.selectedCount, source.selectedIds, visibleEntries]);
 
   const folderTotalSize = useMemo(() => {
-    if (source.collection?.provenance.completion !== "complete") return null;
-    let sum = 0;
-    for (const entry of visibleEntries) {
-      if (entry.entryKind === "file" && typeof entry.size === "number") sum += entry.size;
-    }
-    return sum > 0 ? sum : null;
-  }, [source.collection?.provenance.completion, visibleEntries]);
+    return folderDirectFileSize({
+      complete: source.collection?.provenance.completion === "complete",
+      hasMore: source.hasMore,
+      knownCount: source.knownCount,
+      loadedCount: source.loadedCount,
+      queryText: source.query.text,
+      entryKind: source.query.entryKind,
+      allEntriesVisible: visibleEntries.length === source.entries.length,
+      entries: source.entries
+    });
+  }, [source.collection?.provenance.completion, source.entries, source.hasMore, source.knownCount, source.loadedCount, source.query, visibleEntries.length]);
 
   const visibleCollection = useMemo(() => source.collection === null ? null : ({
     ...source.collection,
@@ -588,7 +604,7 @@ export function BrowseMode({ locationRow }: { locationRow?: ReactNode } = {}) {
   const breadcrumbNavigation = (<nav className="browse-breadcrumbs" data-browse-breadcrumbs="true" aria-label={t("browseBreadcrumbLabel")}>
           {platform === "win32" && (
             <button className="wb-icon" type="button" aria-label={t("browseNavigateUp")} title={t("browseNavigateUp")}
-              disabled={source.breadcrumbs.length < 2 && !syntheticCrumbs} onClick={navigateUp}>
+              disabled={source.breadcrumbs.length < 2 && (syntheticCrumbs?.length ?? 0) < 2} onClick={navigateUp}>
               <ArrowUp size={15} aria-hidden="true" />
             </button>
           )}
@@ -826,9 +842,10 @@ export function BrowseMode({ locationRow }: { locationRow?: ReactNode } = {}) {
         </div>
       </div>
       {(() => {
-        const freeVol = mounted.locations.find((loc) => typeof loc.volume?.availableBytes === "number" && loc.volume.availableBytes > 0);
-        const freeBytes = freeVol?.volume?.availableBytes ?? null;
-        const freeSuffix = freeBytes
+        const capacityRoots = mounted.locations.filter((location) => location.kind === "volume" || location.kind === "cloud_provider");
+        const currentVolume = currentPath ? mostSpecificFileLibraryRoot(currentPath, capacityRoots, pathPlatform) : null;
+        const freeBytes = currentVolume?.volume?.availableBytes ?? null;
+        const freeSuffix = freeBytes !== null
           ? ` | ${t("statusAvailableDisk").replace("{size}", formatBytes(freeBytes))}`
           : "";
         const locName = source.browse.location.displayName === "Finder"

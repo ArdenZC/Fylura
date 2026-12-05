@@ -143,4 +143,27 @@ describe("Restore More filters", () => {
     expect(document.activeElement).toBe(trigger);
   });
 
+  it("drops a selected history item when refresh makes it non-restorable", async () => {
+    const current = log("refresh-me");
+    apiMocks.getOperationLogs.mockResolvedValue([current]);
+    await act(async () => root.render(createElement(ChromeProvider, { value: chrome, children: createElement(RestoreView) })));
+    await flush();
+
+    const batchRow = container.querySelector<HTMLElement>('[role="option"]');
+    expect(batchRow).not.toBeNull();
+    await act(async () => batchRow?.click());
+    await flush();
+    const itemCheckbox = container.querySelector<HTMLInputElement>('input[type="checkbox"][aria-label^="选择此操作"]');
+    expect(itemCheckbox).not.toBeNull();
+    await act(async () => itemCheckbox?.click());
+    await flush();
+    expect(container.querySelector("[data-history-selection-bar]")).not.toBeNull();
+
+    act(() => useOperationQueueStore.setState({ operationLogs: [log("refresh-me", { can_restore: false })] }));
+    await flush();
+
+    expect(container.querySelector("[data-history-selection-bar]")).toBeNull();
+    expect(container.querySelector<HTMLInputElement>('input[type="checkbox"][aria-label^="选择此操作"]')?.disabled).toBe(true);
+  });
+
 });

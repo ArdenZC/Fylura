@@ -1263,14 +1263,16 @@ function StorageCleanupPanel({
           <footer className="v340-action-bar" data-cleanup-selection-summary>
             <div className="min-w-0">
               <strong className="block text-sm text-[var(--zc-text-primary)]">{replaceCopy("storageCleanupSelectionSummary", { count: selectedFindingIds.size, size: formatBytes(selectedBytes) })}</strong>
-              {selectedFindingIds.size ? <span className="sr-only">{t("storageCleanupSelectionSafety")}</span> : null}
-              {selectedFindingIds.size ? <span className="sr-only" data-cleanup-current-assessment-guidance>
-                {selectedFindings.some((finding) => finding.tier === "safe")
-                  ? selectedFindings.some((finding) => finding.tier === "review")
-                    ? t("storageCleanupSelectionMixedAssessmentGuidance")
-                    : t("storageCleanupSelectionSafeAssessmentGuidance")
-                  : t("storageCleanupSelectionReviewAssessmentGuidance")}
-              </span> : null}
+              {selectedFindingIds.size ? (
+                <div className="mt-0.5 grid gap-0.5 text-[11px] leading-4 text-[var(--zc-text-secondary)]" data-cleanup-current-assessment-guidance>
+                  <span>{t("storageCleanupSelectionSafetyShort")}</span>
+                  <span>{selectedFindings.some((finding) => finding.tier === "safe")
+                    ? selectedFindings.some((finding) => finding.tier === "review")
+                      ? t("storageCleanupSelectionMixedAssessmentShort")
+                      : t("storageCleanupSelectionSafeAssessmentShort")
+                    : t("storageCleanupSelectionReviewAssessmentShort")}</span>
+                </div>
+              ) : null}
             </div>
             <div className="flex flex-wrap items-center gap-2">
               {activeTier === "safe" && selectedFindings.some((finding) => finding.tier === "safe")

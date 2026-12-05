@@ -18,6 +18,38 @@ async function setPaneCount(page, count) {
 async function readPaneCount(page) {
   return page.locator('[data-pane-menu] .wb-pane-menu-trigger').getAttribute('data-pane-count');
 }
+async function themeStyleSnapshot(page) {
+  await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  return page.evaluate(() => {
+    const styleOf = (selector) => {
+      const element = [...document.querySelectorAll(selector)].find((candidate) => {
+        const rect = candidate.getBoundingClientRect();
+        const style = getComputedStyle(candidate);
+        return rect.width > 0 && rect.height > 0 && style.display !== "none" && style.visibility !== "hidden";
+      });
+      if (!element) return null;
+      const style = getComputedStyle(element);
+      const rect = element.getBoundingClientRect();
+      return {
+        backgroundColor: style.backgroundColor,
+        color: style.color,
+        borderColor: style.borderColor,
+        opacity: style.opacity,
+        outlineColor: style.outlineColor,
+        rect: { x: rect.x, y: rect.y, width: rect.width, height: rect.height },
+      };
+    };
+    return {
+      dark: document.documentElement.classList.contains("dark"),
+      sidebar: styleOf(".zc-sidebar"),
+      main: styleOf(".zc-app-workspace main"),
+      fileNavigation: styleOf(".file-library-navigation-slot"),
+      activeNavigation: styleOf('.zc-nav-item[aria-current="page"], .zc-nav-item.is-active, .file-library-navigation-item.is-active'),
+      dialogPortal: styleOf('[role="dialog"]'),
+      quickPreviewPortal: styleOf(".zc-quick-preview-card"),
+    };
+  });
+}
 
 const actualCheckoutSha = execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim();
 const actualCheckoutTree = execFileSync("git", ["rev-parse", "HEAD^{tree}"], { encoding: "utf8" }).trim();
@@ -31,7 +63,7 @@ await server.listen();
 const baseUrl = server.resolvedUrls?.local?.[0]?.replace(/\/$/u, "");
 if (!baseUrl) throw new Error("U4 browser gate: Vite did not expose a local URL.");
 const browser = await chromium.launch({ headless: true, ...(process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH ? { executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH } : {}) });
-const checks = [], errors = [];
+const checks = [], errors = [], computedStyles = [];
 let page;
 try {
   page = await browser.newPage({ viewport: { width: 1600, height: 1000 } });
@@ -41,6 +73,7 @@ try {
   await page.goto(`${baseUrl}/?browser-mock=1&managed-library-test=1`);
   await page.getByRole("button", { name: "Files", exact: true }).click();
   assert.equal(await page.title(), "Fylura");
+  computedStyles.push({ state: "light-files", ...await themeStyleSnapshot(page) });
   const pane = page.locator('[role="tabpanel"]:not([hidden]) [data-pane-id]').first();
   await pane.getByRole("button", { name: "View all indexed files", exact: true }).click();
   const row = pane.locator('[role="option"]').first();
@@ -58,6 +91,7 @@ try {
   await editor.getByRole("button", { name: "Favorite file", exact: true }).click();
   await editor.getByRole("button", { name: "Unfavorite file", exact: true }).waitFor();
   checks.push("Managed note and favorite saved from Inspector");
+  computedStyles.push({ state: "light-inspector", ...await themeStyleSnapshot(page) });
   await page.screenshot({ path: path.join(output, "01-inspector-wide-light.png") });
   await page.locator('.file-library-context-panel-content').evaluate((element) => { element.scrollTop = 0; });
   await page.screenshot({ path: path.join(output, "00-inspector-metadata-wide-light.png") });
@@ -66,6 +100,7 @@ try {
   await dialog.locator("li button").first().waitFor();
   await page.screenshot({ path: path.join(output, "02-favorites-wide-light.png") });
   await page.evaluate(() => document.documentElement.classList.add("dark"));
+  computedStyles.push({ state: "dark-favorites", ...await themeStyleSnapshot(page) });
   await page.screenshot({ path: path.join(output, "13-favorites-wide-dark.png") });
   await page.evaluate(() => document.documentElement.classList.remove("dark"));
   await dialog.getByRole("button", { name: "Files with notes", exact: true }).click();
@@ -81,9 +116,11 @@ try {
   assert.match(await editor.getByRole("textbox").inputValue(), /U4 project handoff/);
   checks.push("Mock metadata survives page reload; native SQLite restart covered separately");
   await page.evaluate(() => document.documentElement.classList.add("dark"));
+  computedStyles.push({ state: "dark-inspector", ...await themeStyleSnapshot(page) });
   await page.screenshot({ path: path.join(output, "03-inspector-wide-dark.png") });
   await page.locator('[data-file-library-context-content]').getByRole('button', { name: 'Quick preview', exact: true }).first().click();
   await page.locator('[data-preview-host="zen-floating"]').waitFor();
+  computedStyles.push({ state: "dark-quick-preview", ...await themeStyleSnapshot(page) });
   await page.screenshot({ path: path.join(output, "04-preview-wide-dark.png") });
   await page.keyboard.press("Escape");
   await page.setViewportSize({ width: 820, height: 800 });
@@ -204,7 +241,7 @@ try {
   assert.equal(await right.locator('[data-u4-personal]').count(), 0);
   checks.push("Browse Reveal uses the live ephemeral ref and shows an honest unavailable state in browser mock; OS GUI remains native acceptance");
   assert.deepEqual(errors, []);
-  await writeFile(path.join(output, "checks.json"), JSON.stringify({ sourceHead, head: actualCheckoutSha, tree: actualCheckoutTree, evidence: "Real Chromium / deterministic browser mock; no native GUI or actual filesystem Restore claim", url: page.url(), checks, errors }, null, 2));
+  await writeFile(path.join(output, "checks.json"), JSON.stringify({ sourceHead, head: actualCheckoutSha, tree: actualCheckoutTree, evidence: "Real Chromium / deterministic browser mock; no native GUI or actual filesystem Restore claim", url: page.url(), checks, computedStyles, errors }, null, 2));
   console.log(JSON.stringify({ output, checks, errors }, null, 2));
 } catch (error) { if (page) { await writeFile(path.join(output, "failure.txt"), await page.locator("body").innerText()); await page.screenshot({ path: path.join(output, "failure.png") }); } console.error(error); throw error; }
 finally { await browser.close(); await server.close(); }

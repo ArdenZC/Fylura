@@ -27,6 +27,19 @@ it("shares one foreground discovery request across panes and stops polling after
   window.dispatchEvent(new Event("focus"));
   expect(load).toHaveBeenCalledTimes(2);
 });
+it("retries failed automatic discovery and clears the stale failure when a device returns", async () => {
+  vi.useFakeTimers();
+  const load = vi.fn().mockRejectedValueOnce(Error("temporary discovery failure")).mockResolvedValueOnce([usb]);
+  const projection = new MountedLocationProjection(load);
+  const stop = projection.subscribe(vi.fn());
+  await vi.advanceTimersByTimeAsync(0);
+  expect(load).toHaveBeenCalledTimes(1);
+  expect(projection.getSnapshot().failed).toBe(true);
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(load).toHaveBeenCalledTimes(2);
+  expect(projection.getSnapshot()).toMatchObject({ failed: false, locations: [usb] });
+  stop();
+});
 it("reflects unplug/replug and marks stale discovery unavailable on failure", async () => {
   const load = vi.fn().mockResolvedValueOnce([usb]).mockResolvedValueOnce([])
     .mockResolvedValueOnce([{ ...usb, displayName: "Replacement device" }]).mockRejectedValueOnce(Error("device unavailable"));

@@ -566,7 +566,7 @@ export type HistoryFilter =
   | "skipped"
   | "canceled"
   | "needsReview"
-  | "organize"
+  | "fileOps"
   | "cleanupOps"
   | "delete"
   | "restore"
@@ -581,10 +581,14 @@ export function historyFilterMatchesLog(log: OperationLog, filter: HistoryFilter
   if (filter === "restoreFailed") return log.restore_status === "failed";
   if (filter === "skipped") return log.status === "skipped";
   if (filter === "canceled") return log.restore_status === "canceled";
-  if (filter === "organize") return ["move", "move_rename", "copy", "copy_replace", "duplicate", "duplicate_replace", "replace", "create_directory", "create_file"].includes(log.operation_type);
+  // OperationLog does not persist operation_source. Keep this a neutral type
+  // filter and never infer AI-plan origin from a generic filesystem operation.
+  if (filter === "fileOps") return ["move", "rename", "move_rename", "copy", "copy_replace", "duplicate", "duplicate_replace", "replace", "create_directory", "create_file"].includes(log.operation_type);
   if (filter === "cleanupOps") return log.operation_type === "move_to_trash" || log.operation_type === "move_to_system_trash";
   if (filter === "delete") return log.operation_type === "permanent_delete";
-  if (filter === "restore") return log.restore_status === "restored";
+  // Restore is a lifecycle projected on the original operation record; the
+  // final-state filter below remains narrower.
+  if (filter === "restore") return log.restore_status !== "not_restored";
   if (filter === "rename") return log.operation_type === "rename" || log.operation_type === "move_rename";
   const reason = restoreEligibility(log).reason;
   return reason === "backendBlocked"

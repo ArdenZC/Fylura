@@ -471,7 +471,7 @@ export function RestoreView({ safeTrashOnly = false }: { safeTrashOnly?: boolean
 
   const primaryFilterButtons: Array<{ value: ViewFilter; key: Parameters<typeof t>[0] }> = [
     { value: "all", key: "historyFilterAll" },
-    { value: "organize", key: "historyTypeOrganize" },
+    { value: "fileOps", key: "historyTypeFileOperations" },
     { value: "cleanupOps", key: "historyTypeCleanup" },
     { value: "delete", key: "historyTypeDelete" },
     { value: "restore", key: "historyTypeRestore" },

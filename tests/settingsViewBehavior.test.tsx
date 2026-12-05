@@ -481,9 +481,12 @@ describe("settings view behavior", () => {
   });
 
   it.each([
+    ["busy", "Busy"],
     ["database_busy", "Database busy"],
     ["service_busy", "Index service busy"],
     ["permission_required", "Permission required"],
+    ["offline", "Offline / unavailable"],
+    ["recovery_required", "Recovery required"],
     ["error", "Error"]
   ] as const)("shows the typed Global Index %s source state", async (status, label) => {
     await act(async () => root.render(null));

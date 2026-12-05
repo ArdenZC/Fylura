@@ -492,12 +492,25 @@ describe("W4-04 package NSIS lifecycle", () => {
     const packageConfig = JSON.parse(
       fs.readFileSync(path.join(repositoryRoot, "src-tauri", "tauri.windows.package.conf.json"), "utf8"),
     );
+    expect(packageConfig.bundle.externalBin).toContain("binaries/fylura-shell-menu-helper");
+    expect(fs.readFileSync(path.join(repositoryRoot, "scripts", "buildWindowsShellMenuHelper.mjs"), "utf8"))
+      .toContain("fylura-shell-menu-helper-${target}.exe");
     expect(packageConfig.bundle.windows.nsis.installerHooks).toBe(
       "windows/installer-lifecycle-wrapper.nsh",
     );
     expect(packageConfig.bundle.windows.nsis.template).toBe(
       "windows/.generated/fylura-installer.nsi",
     );
+  });
+
+  it("probes the installed Shell helper through the runtime resolver paths", () => {
+    const lifecycle = normalizeNewlines(fs.readFileSync(nsisLifecycleRuntimeScriptPath, "utf8"));
+    expect(lifecycle).toContain("function Assert-ShellMenuHelper");
+    expect(lifecycle).toContain("fylura-shell-menu-helper-$triple.exe");
+    expect(lifecycle).toContain("shellHelperExecutable = $true");
+    expect(lifecycle).toContain("Invoke-CurrentUserProcess $resolved.path @()");
+    expect(lifecycle).toContain("$shellHelperLocation = Assert-ShellMenuHelper");
+    expect(lifecycle).toContain("$reinstallShellHelperLocation = Assert-ShellMenuHelper");
   });
 
   it("keeps full cleanup opt-in, direct, and checked before NSIS removes application files", () => {

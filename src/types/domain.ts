@@ -1352,6 +1352,34 @@ export interface FileRecord {
   is_stale?: boolean;
 }
 
+export type KnownGlobalIndexStatusCode =
+  | "discovered"
+  | "building"
+  | "indexing"
+  | "partially_searchable"
+  | "syncing"
+  | "ready"
+  | "partial"
+  | "paused"
+  | "rebuild_required"
+  | "recovery_required"
+  | "permission_required"
+  | "authorization_required"
+  | "busy"
+  | "database_busy"
+  | "service_busy"
+  | "spotlight_unavailable"
+  | "spotlight_not_indexed"
+  | "spotlight_external_not_indexed"
+  | "fsevents_unavailable"
+  | "watcher_unavailable"
+  | "offline"
+  | "unavailable"
+  | "error";
+
+/** Backend status strings remain forward compatible while known states stay discoverable. */
+export type GlobalIndexStatusCode = KnownGlobalIndexStatusCode | (string & {});
+
 export interface GlobalVolume {
   id: string;
   platform: string;
@@ -1363,7 +1391,7 @@ export interface GlobalVolume {
   enabled: boolean;
   scopeAuthorizationState: "not_required" | "not_authorized" | "legacy_confirmation_required" | "authorized";
   provider: string;
-  indexStatus: string;
+  indexStatus: GlobalIndexStatusCode;
   lastError: string | null;
   journalId: string | null;
   journalCursor: string | null;
@@ -1406,7 +1434,7 @@ export interface GlobalSearchSourceHealth {
   sourceId: string;
   enabled: boolean;
   provider: string;
-  status: string;
+  status: GlobalIndexStatusCode;
   lastError: string | null;
   updatedAt: number;
 }
@@ -1442,7 +1470,7 @@ export interface GlobalIndexSource {
 export interface GlobalIndexStatus {
   platform: string;
   enabled: boolean;
-  status: string;
+  status: GlobalIndexStatusCode;
   providerStatus?: string | null;
   processedEntries: number;
   collectionComplete: boolean;

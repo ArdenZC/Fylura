@@ -3258,3 +3258,10 @@ article[data-analysis-finding-id]:focus-within [data-cleanup-row-actions] button
   overflow: hidden;
   margin: 10px 12px !important;
 }
+
+/* 历史行状态之间补分隔点，避免“部分成功 1 可恢复 需要处理 2”连读 */
+.zc-history-pill + .zc-history-pill::before {
+  content: "·";
+  margin-right: 6px;
+  color: var(--zc-text-tertiary);
+}

@@ -3265,3 +3265,13 @@ article[data-analysis-finding-id]:focus-within [data-cleanup-row-actions] button
   margin-right: 6px;
   color: var(--zc-text-tertiary);
 }
+
+/* 设置内导航按原型做成独立卡片，与近白内容区分层 */
+[data-settings-v340] [data-settings-section-nav-shell] {
+  margin: 10px 0 10px 12px;
+  padding: 10px 8px;
+  background: var(--zc-surface);
+  border-right: 0;
+  border-radius: 14px;
+  box-shadow: 0 0 0 1px rgba(24, 48, 80, 0.07), 0 1px 2px rgba(24, 48, 80, 0.035);
+}

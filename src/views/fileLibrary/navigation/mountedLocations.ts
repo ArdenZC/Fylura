@@ -37,6 +37,43 @@ export function networkAvailabilityFromBrowseError(error: unknown): VolumeAvaila
   return "unknown";
 }
 
+function withoutCurrentCapacity(location: KnownLocation, availability = location.volume?.availability): KnownLocation {
+  if (!location.volume) return location;
+  return {
+    ...location,
+    volume: {
+      ...location.volume,
+      availableBytes: null,
+      totalBytes: null,
+      ...(availability ? { availability } : {})
+    }
+  };
+}
+
+function unavailableLocation(location: KnownLocation, availability: VolumeAvailability): KnownLocation {
+  return {
+    ...withoutCurrentCapacity(location, availability),
+    available: false
+  };
+}
+
+function normalizeDiscoveredCapacity(location: KnownLocation): KnownLocation {
+  if (!location.volume) return location;
+  const availability = location.volume.availability;
+  if (!location.available || (availability !== undefined && availability !== "available")) {
+    return unavailableLocation(location, availability ?? "unknown");
+  }
+  return location;
+}
+
+/** Capacity belongs to the selected live mount and 0 is a valid reading. */
+export function currentAvailableVolumeBytes(location: KnownLocation | null | undefined): number | null {
+  if (!location?.available || !location.volume) return null;
+  const availability = location.volume.availability;
+  if (availability !== undefined && availability !== "available") return null;
+  return location.volume.availableBytes ?? null;
+}
+
 function browseErrorMessage(error: unknown): string {
   if (typeof error === "string") return error.trim();
   if (error instanceof Error) return `${error.name} ${error.message}`.trim();
@@ -86,7 +123,9 @@ export class MountedLocationProjection {
     this.publish({ ...this.snapshot, loading: true });
     this.inFlight = this.load().then((locations) => {
       const discovered = locations.filter((location) => location.kind === "volume" || location.kind === "cloud_provider");
-      const live = discovered.map((location) => this.applyNetworkObservation(location, requestObservationRevision));
+      const live = discovered
+        .map((location) => this.applyNetworkObservation(location, requestObservationRevision))
+        .map(normalizeDiscoveredCapacity);
       const present = new Set(live.map((location) => location.id));
       // Retain bounded disconnected entries so a disappearing device does not
       // look like an empty list or silently become a different device.
@@ -95,24 +134,25 @@ export class MountedLocationProjection {
         if (location.volume?.kind === "network"
           && observed?.path === location.path
           && observed.revision > requestObservationRevision) {
-          return projectNetworkAvailability(location, observed.availability);
+          return withoutCurrentCapacity(projectNetworkAvailability(location, observed.availability));
         }
         this.networkObservations.delete(location.id);
         if (location.volume?.kind === "network") {
           this.latestNetworkBrowseSessionByLocation.delete(location.id);
-          return { ...location, available: false, volume: { ...location.volume, availability: "offline" as const } };
+          return unavailableLocation(location, "offline");
         }
-        return { ...location, available: false };
+        return unavailableLocation(location, "offline");
       });
       this.publish({ ...this.snapshot, locations: [...live, ...missing].slice(0, 48), loading: false, failed: false });
     }).catch(() => {
       this.publish({ ...this.snapshot, locations: this.snapshot.locations.map((location) => {
-        if (location.volume?.kind !== "network") return { ...location, available: false };
         const observed = this.networkObservations.get(location.id);
-        if (observed?.path === location.path && observed.revision > requestObservationRevision) {
-          return projectNetworkAvailability(location, observed.availability);
+        if (location.volume?.kind === "network"
+          && observed?.path === location.path
+          && observed.revision > requestObservationRevision) {
+          return withoutCurrentCapacity(projectNetworkAvailability(location, observed.availability));
         }
-        return { ...location, available: false, volume: { ...location.volume, availability: "unknown" as const } };
+        return unavailableLocation(location, "unknown");
       }), loading: false, failed: true });
     }).finally(() => { this.inFlight = null; });
     return this.inFlight;
@@ -187,7 +227,7 @@ export class MountedLocationProjection {
     try {
       await this.inFlight;
       await fileManagementApi.ejectVolume({ locationId: location.id, identity: location.volume.identity });
-      this.publish({ ...this.snapshot, locations: this.snapshot.locations.map((item) => item.id === location.id ? { ...item, available: false } : item) });
+      this.publish({ ...this.snapshot, locations: this.snapshot.locations.map((item) => item.id === location.id ? unavailableLocation(item, "offline") : item) });
     } catch (error) {
       this.publish({ ...this.snapshot, ejectError: String(error) });
     } finally {
@@ -227,6 +267,7 @@ export class MountedLocationProjection {
 }
 
 function projectNetworkAvailability(location: KnownLocation, availability: VolumeAvailability): KnownLocation {
+  if (availability !== "available") return unavailableLocation(location, availability);
   return {
     ...location,
     available: availability === "available",

@@ -153,3 +153,42 @@
 
 - 现有产品追踪 Issue：[#512](https://github.com/ArdenZC/Fylura/issues/512)；原生验收权威 Issue：[#487](https://github.com/ArdenZC/Fylura/issues/487)。本次只更新已有 Issue，不新建重复项。
 - PR 将绑定推送后的最终 head SHA 与 Tree，并保持 Owner 独立复审待完成。当前 GitHub 身份 ArdenZC 同时是 PR 作者，无法构成独立自审；在获得其他 Owner 复审前保持 PR 开放。
+
+## PR #621 固定候选局部复审 R01–R04
+
+本节记录基于复审候选 `4d6f4796a3bbd6605b3212f48e246c233d975165`（Tree `4544ef7c5bad478498298f2749895554f0b4291b`）开展的定向收尾。只处理 R01–R04，没有重开 FE-01～FE-15 全面整改；未改 CSS、布局、颜色、字体、圆角、阴影或信息密度。
+
+### R01 当前目录身份与路径 — FIXED
+
+- BrowseMode 直接使用 `currentWorkbenchBrowsePath()` 校验 pane 的 `pathTargetKey` 与当前导航目标，并取 PathBar 为该目标解析出的完整 `routingHint`。不再用根路径 key 约束子目录，也不把面包屑名称重复拼到完整路径上。已有 Windows、UNC、POSIX 解析、路径准入和文件操作边界保留。
+- 浏览器测试 mock 现按每个 Places 请求自身的 session/pathRef 解析当前路径。之前 mock 把 `current` 保存在跨窗格共享的单一状态中，并忽略 `pathRef`，并发请求会让窗格采用另一目标的路径；返回投影现与后端逐请求 current 语义一致。
+- U3 组件/浏览器行为回归覆盖根目录、连续进入两级子目录、返回、历史前进/后退、面包屑和跨窗格切换；背景菜单 Copy path 始终与实际当前目录一致。F:/ 与 G:/ 两个窗格切换时路径和容量分别跟随获得焦点的窗格。
+
+### R02 实时卷容量 — FIXED
+
+- 状态栏只投影当前可用挂载的已知容量；零可用空间保留为有效值。断开、设备消失、发现失败、网络离线或权限不足时清空旧容量并显示未知，不退回父挂载或其他磁盘容量。重连后仅使用重新发现的容量。
+- 卷模型测试覆盖 0、断开、失败、重连、权限不足和更具体离线挂载；U3 多窗格行为测试覆盖不同卷间切换。状态栏样式不变。
+
+### R03 恢复历史分类 — FIXED
+
+- 后端会在系统回收操作或其恢复状态不确定时记录 `unavailable`、`manual_review`，这些状态不能证明用户实际发起了 Restore。保留现有状态筛选，但把分类名称改为准确中性的“恢复状态 / Restore status”，不再把它表示为已恢复；“文件操作”中性分类和纯日志布局保留，恢复执行安全边界不变。
+- History/Restore 定向模型测试覆盖 `not_restored`、`unavailable`、`manual_review` 及其他恢复状态。
+
+### R04 Portal 插槽 — PARTIAL / DEFERRED
+
+- 原多窗格浏览器回归没有明确检查 `useWorkbenchSlot`、`tabCtaSlot`、`moreSlot`。现在回归逐项检查 CTA 和 More 插槽的唯一归属，并覆盖单/多窗格、焦点、标签切换及重载。
+- 回归发现真实故障：Browse 重建工具栏宿主后，活动 More Portal 可短暂没有挂载到有效宿主。已在 `FileManagementToolbar` 做局部修复：监听宿主挂载、卸载和 slot 标记变化后重新绑定，并在清理时断开观察。多窗格浏览器回归通过。
+- 三处仍有全局 DOM 查询依赖。未发现其余错误挂载、重复挂载或操作目标错误；剩余查询重构登记为 PARTIAL / DEFERRED，本轮不做全局 Portal 重构。
+
+### 本轮验证
+
+| 检查 | 结果 |
+|---|---|
+| R01–R03 定向模型测试 | `npm test -- tests/mountedLocations.test.ts tests/historyRestoreModel.test.ts` 通过，2 个文件、29 项。 |
+| R01 路径、复制和跨窗格行为 | `npm run test:browser:u3` 通过；包含 U3 工作流及独立多窗格回归，验证根/两级子目录/前进后退/上级/面包屑、背景 Copy path、F:/ 与 G:/ 状态栏和操作归属。 |
+| Files P0-A | `npm run test:browser:files-p0a` 通过；本机 GUI 和 macOS 原生渲染仍 UNVERIFIED。 |
+| U4 | `npm run test:browser:u4` 通过，11 项检查，无浏览器错误。 |
+| 前端门禁 | `npm run verify:frontend` 通过：类型检查、216 个测试文件/2,310 项、remediation 14 项、性能架构 3 个文件/30 项及 2,262 modules 构建。构建保留既有 malformed utility CSS warning。 |
+| 外部治理与差异 | `npm run test:governance`、`git diff --check` 在本地复审提交前完成。 |
+
+最终推送 HEAD、Tree、该 HEAD 的 PR CI 和上述测试证据记录在 PR #621 与 Issue #512 的现有局部复审留言中。Rust 性能门禁及 Windows/macOS 原生验收继续只采信真实证据并由 #487 跟踪；正式发布仍为 **NO_GO**。本轮不自动合并、不发布。

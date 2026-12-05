@@ -586,8 +586,8 @@ export function historyFilterMatchesLog(log: OperationLog, filter: HistoryFilter
   if (filter === "fileOps") return ["move", "rename", "move_rename", "copy", "copy_replace", "duplicate", "duplicate_replace", "replace", "create_directory", "create_file"].includes(log.operation_type);
   if (filter === "cleanupOps") return log.operation_type === "move_to_trash" || log.operation_type === "move_to_system_trash";
   if (filter === "delete") return log.operation_type === "permanent_delete";
-  // Restore is a lifecycle projected on the original operation record; the
-  // final-state filter below remains narrower.
+  // This classifies non-default restore_status values, not proof that a user
+  // initiated Restore: system-trash records can also be unavailable/review.
   if (filter === "restore") return log.restore_status !== "not_restored";
   if (filter === "rename") return log.operation_type === "rename" || log.operation_type === "move_rename";
   const reason = restoreEligibility(log).reason;

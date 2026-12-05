@@ -49,6 +49,8 @@ describe("history restore truth model", () => {
     const restored = log("restored", { restore_status: "restored" });
     const pendingRestore = log("pending-restore", { restore_status: "pending" });
     const failedRestore = log("failed-restore", { restore_status: "failed" });
+    const unavailable = log("system-trash", { operation_type: "move_to_system_trash", restore_status: "unavailable" });
+    const manualReview = log("system-trash-review", { operation_type: "move_to_system_trash", restore_status: "manual_review" });
 
     expect(historyFilterMatchesLog(copy, "fileOps")).toBe(true);
     expect(historyFilterMatchesLog(create, "fileOps")).toBe(true);
@@ -56,6 +58,9 @@ describe("history restore truth model", () => {
     expect(historyFilterMatchesLog(restored, "restore")).toBe(true);
     expect(historyFilterMatchesLog(pendingRestore, "restore")).toBe(true);
     expect(historyFilterMatchesLog(failedRestore, "restore")).toBe(true);
+    expect(historyFilterMatchesLog(unavailable, "restore")).toBe(true);
+    expect(historyFilterMatchesLog(manualReview, "restore")).toBe(true);
+    expect(historyFilterMatchesLog(log("not-restored"), "restore")).toBe(false);
     expect(historyFilterMatchesLog(restored, "restored")).toBe(true);
     expect(historyFilterMatchesLog(pendingRestore, "restored")).toBe(false);
   });

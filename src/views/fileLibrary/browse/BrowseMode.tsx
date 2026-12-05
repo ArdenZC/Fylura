@@ -9,7 +9,7 @@ import type { BrowsePresentationEntry } from "../presentation/contracts";
 import { launchBrowseEntry, openBrowseWindowsShellMenu, revealBrowseEntry } from "../../../api/fileWorkspaceApi";
 import { cn } from "../../../utils/tw";
 import { formatBytes } from "../../../utils/format";
-import { useMountedLocations } from "../navigation/mountedLocations";
+import { currentAvailableVolumeBytes, useMountedLocations } from "../navigation/mountedLocations";
 import { useFileLibraryExperience } from "../FileLibraryExperienceProvider";
 import {
   isActivatableLocation,
@@ -30,9 +30,9 @@ import { SELECTED_PREVIEW_LIMIT, useSelectedPreview } from "../preview/useSelect
 import { previewSourceFromEntry } from "../preview/previewSource";
 import { createPreviewSiblingNavigation } from "../preview/previewSiblingNavigation";
 import { FileLibraryContextMenu } from "../library/LibraryContextMenu";
-import { appendFileLibraryPathSegments, fileLibraryPathCrumbs, fileLibraryPathPlatform, mostSpecificFileLibraryRoot } from "../pathSemantics";
+import { fileLibraryPathCrumbs, fileLibraryPathPlatform, mostSpecificFileLibraryRoot } from "../pathSemantics";
 import { folderDirectFileSize } from "./folderSizeSemantics";
-import { workbenchTargetKey } from "../workbench/workbenchModel";
+import { currentWorkbenchBrowsePath } from "../workbench/workbenchModel";
 import { isFileLibraryFocusTarget } from "../fileLibraryInteraction";
 import { useBrowseContextMenu } from "./useBrowseContextMenu";
 import { useFileManagementStore } from "../management/fileManagementStore";
@@ -63,17 +63,9 @@ export function BrowseMode({ locationRow }: { locationRow?: ReactNode } = {}) {
   const pathPlatform = fileLibraryPathPlatform(platform);
   const mounted = useMountedLocations(!pane?.wideMultiPane && (pane?.visible ?? true));
   const source = useBrowseSourceOwner({ controller, state, t, platform, showHidden });
-  const currentPath = useMemo(() => {
-    const browse = source.browse;
-    if (!routingHint || !browse) return "";
-    const rootKey = workbenchTargetKey({ kind: "browse", location: browse.location.ref, pathRef: browse.rootPathRef });
-    if (pane?.pathTargetKey !== rootKey) return "";
-    return appendFileLibraryPathSegments(
-      routingHint,
-      source.breadcrumbs.slice(1).map((breadcrumb) => breadcrumb.label),
-      pathPlatform
-    ) ?? "";
-  }, [pane?.pathTargetKey, pathPlatform, routingHint, source.breadcrumbs, source.browse]);
+  const currentPath = useMemo(() => state.detachedBrowse ? ""
+    : currentWorkbenchBrowsePath(routingHint, pane?.pathTargetKey, state.workspace.session.currentTarget) ?? "",
+  [pane?.pathTargetKey, routingHint, state.detachedBrowse, state.workspace.session.currentTarget]);
   const pathSegments = useMemo(
     () => currentPath ? fileLibraryPathCrumbs(currentPath, pathPlatform) : [],
     [currentPath, pathPlatform]
@@ -844,7 +836,7 @@ export function BrowseMode({ locationRow }: { locationRow?: ReactNode } = {}) {
       {(() => {
         const capacityRoots = mounted.locations.filter((location) => location.kind === "volume" || location.kind === "cloud_provider");
         const currentVolume = currentPath ? mostSpecificFileLibraryRoot(currentPath, capacityRoots, pathPlatform) : null;
-        const freeBytes = currentVolume?.volume?.availableBytes ?? null;
+        const freeBytes = currentAvailableVolumeBytes(currentVolume);
         const freeSuffix = freeBytes !== null
           ? ` | ${t("statusAvailableDisk").replace("{size}", formatBytes(freeBytes))}`
           : "";

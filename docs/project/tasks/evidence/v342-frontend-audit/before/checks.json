@@ -1,0 +1,349 @@
+{
+  "sourceHead": "608871f82cefef17f40a742b627c5892222e1a1e",
+  "head": "608871f82cefef17f40a742b627c5892222e1a1e",
+  "tree": "4fd7fd1e3dee08259bfb109acc632bcc2b0801f4",
+  "evidence": "Real Chromium / deterministic browser mock; no native GUI or actual filesystem Restore claim",
+  "url": "http://127.0.0.1:5173/?browser-mock=1&managed-library-test=1",
+  "checks": [
+    "Library Inspector shares one Quick Preview and Reveal entry; single selection hides inactive previous/next controls",
+    "Managed note and favorite saved from Inspector",
+    "Notes and favorites return to canonical Inspector without replacing query/sort",
+    "Mock metadata survives page reload; native SQLite restart covered separately",
+    "Compact light/dark Inspector, favorites, Quick Preview, Escape and no horizontal overflow",
+    "Browse multi-selection preview and shared-host Previous/Next preserve selection; no durable metadata editor",
+    "Wide dual-pane Inspector overlays only its owning pane and does not dim or block the peer pane",
+    "Dual-pane Inspector preview and Escape return to owning pane; peer selection retained",
+    "820/980/1440/1600 layouts have no horizontal page overflow; wide dual-pane Inspector remains pane-scoped",
+    "Chinese empty favorites and dark layout",
+    "Browse Reveal uses the live ephemeral ref and shows an honest unavailable state in browser mock; OS GUI remains native acceptance"
+  ],
+  "computedStyles": [
+    {
+      "state": "light-files",
+      "dark": false,
+      "sidebar": {
+        "backgroundColor": "rgb(244, 247, 251)",
+        "color": "rgb(22, 32, 44)",
+        "borderColor": "rgb(22, 32, 44)",
+        "opacity": "1",
+        "outlineColor": "rgb(22, 32, 44)",
+        "rect": {
+          "x": 10,
+          "y": 62,
+          "width": 58,
+          "height": 928
+        }
+      },
+      "main": {
+        "backgroundColor": "rgb(252, 253, 255)",
+        "color": "rgb(22, 32, 44)",
+        "borderColor": "rgb(22, 32, 44)",
+        "opacity": "1",
+        "outlineColor": "rgb(22, 32, 44)",
+        "rect": {
+          "x": 78,
+          "y": 62,
+          "width": 1512,
+          "height": 928
+        }
+      },
+      "fileNavigation": {
+        "backgroundColor": "rgb(244, 247, 251)",
+        "color": "rgb(22, 32, 44)",
+        "borderColor": "rgb(22, 32, 44) rgb(226, 232, 241) rgb(22, 32, 44) rgb(22, 32, 44)",
+        "opacity": "1",
+        "outlineColor": "rgb(22, 32, 44)",
+        "rect": {
+          "x": 78,
+          "y": 179,
+          "width": 156,
+          "height": 777
+        }
+      },
+      "activeNavigation": {
+        "backgroundColor": "rgb(226, 237, 251)",
+        "color": "rgb(8, 84, 168)",
+        "borderColor": "rgb(8, 84, 168)",
+        "opacity": "1",
+        "outlineColor": "rgb(8, 84, 168)",
+        "rect": {
+          "x": 20,
+          "y": 133,
+          "width": 40,
+          "height": 40
+        }
+      },
+      "dialogPortal": null,
+      "quickPreviewPortal": null
+    },
+    {
+      "state": "light-inspector",
+      "dark": false,
+      "sidebar": {
+        "backgroundColor": "rgb(244, 247, 251)",
+        "color": "rgb(22, 32, 44)",
+        "borderColor": "rgb(22, 32, 44)",
+        "opacity": "1",
+        "outlineColor": "rgb(22, 32, 44)",
+        "rect": {
+          "x": 10,
+          "y": 62,
+          "width": 58,
+          "height": 928
+        }
+      },
+      "main": {
+        "backgroundColor": "rgb(252, 253, 255)",
+        "color": "rgb(22, 32, 44)",
+        "borderColor": "rgb(22, 32, 44)",
+        "opacity": "1",
+        "outlineColor": "rgb(22, 32, 44)",
+        "rect": {
+          "x": 78,
+          "y": 62,
+          "width": 1512,
+          "height": 928
+        }
+      },
+      "fileNavigation": {
+        "backgroundColor": "rgb(244, 247, 251)",
+        "color": "rgb(22, 32, 44)",
+        "borderColor": "rgb(22, 32, 44) rgb(226, 232, 241) rgb(22, 32, 44) rgb(22, 32, 44)",
+        "opacity": "1",
+        "outlineColor": "rgb(22, 32, 44)",
+        "rect": {
+          "x": 78,
+          "y": 179,
+          "width": 156,
+          "height": 777
+        }
+      },
+      "activeNavigation": {
+        "backgroundColor": "rgb(226, 237, 251)",
+        "color": "rgb(8, 84, 168)",
+        "borderColor": "rgb(8, 84, 168)",
+        "opacity": "1",
+        "outlineColor": "rgb(8, 84, 168)",
+        "rect": {
+          "x": 20,
+          "y": 133,
+          "width": 40,
+          "height": 40
+        }
+      },
+      "dialogPortal": null,
+      "quickPreviewPortal": null
+    },
+    {
+      "state": "dark-favorites",
+      "dark": true,
+      "sidebar": {
+        "backgroundColor": "rgb(244, 247, 251)",
+        "color": "rgb(238, 243, 249)",
+        "borderColor": "rgb(238, 243, 249)",
+        "opacity": "1",
+        "outlineColor": "rgb(238, 243, 249)",
+        "rect": {
+          "x": 10,
+          "y": 62,
+          "width": 58,
+          "height": 928
+        }
+      },
+      "main": {
+        "backgroundColor": "rgb(252, 253, 255)",
+        "color": "rgb(238, 243, 249)",
+        "borderColor": "rgb(238, 243, 249)",
+        "opacity": "1",
+        "outlineColor": "rgb(238, 243, 249)",
+        "rect": {
+          "x": 82.5360107421875,
+          "y": 64.33856201171875,
+          "width": 1502.927978515625,
+          "height": 922.4320068359375
+        }
+      },
+      "fileNavigation": {
+        "backgroundColor": "rgb(244, 247, 251)",
+        "color": "rgb(238, 243, 249)",
+        "borderColor": "rgb(238, 243, 249) rgb(226, 232, 241) rgb(238, 243, 249) rgb(238, 243, 249)",
+        "opacity": "1",
+        "outlineColor": "rgb(238, 243, 249)",
+        "rect": {
+          "x": 82.5360107421875,
+          "y": 180.63656616210938,
+          "width": 155.06399536132812,
+          "height": 772.3380126953125
+        }
+      },
+      "activeNavigation": {
+        "backgroundColor": "rgb(226, 237, 251)",
+        "color": "rgb(8, 84, 168)",
+        "borderColor": "rgb(8, 84, 168)",
+        "opacity": "1",
+        "outlineColor": "rgb(8, 84, 168)",
+        "rect": {
+          "x": 20,
+          "y": 133,
+          "width": 40,
+          "height": 40
+        }
+      },
+      "dialogPortal": {
+        "backgroundColor": "rgb(34, 41, 50)",
+        "color": "rgb(238, 243, 249)",
+        "borderColor": "rgb(102, 120, 140)",
+        "opacity": "1",
+        "outlineColor": "rgb(238, 243, 249)",
+        "rect": {
+          "x": 1120,
+          "y": 0,
+          "width": 480,
+          "height": 1000
+        }
+      },
+      "quickPreviewPortal": null
+    },
+    {
+      "state": "dark-inspector",
+      "dark": true,
+      "sidebar": {
+        "backgroundColor": "rgb(244, 247, 251)",
+        "color": "rgb(238, 243, 249)",
+        "borderColor": "rgb(238, 243, 249)",
+        "opacity": "1",
+        "outlineColor": "rgb(238, 243, 249)",
+        "rect": {
+          "x": 10,
+          "y": 62,
+          "width": 58,
+          "height": 928
+        }
+      },
+      "main": {
+        "backgroundColor": "rgb(252, 253, 255)",
+        "color": "rgb(238, 243, 249)",
+        "borderColor": "rgb(238, 243, 249)",
+        "opacity": "1",
+        "outlineColor": "rgb(238, 243, 249)",
+        "rect": {
+          "x": 81.14520263671875,
+          "y": 63.62152099609375,
+          "width": 1505.70947265625,
+          "height": 924.1392822265625
+        }
+      },
+      "fileNavigation": {
+        "backgroundColor": "rgb(244, 247, 251)",
+        "color": "rgb(238, 243, 249)",
+        "borderColor": "rgb(238, 243, 249) rgb(226, 232, 241) rgb(238, 243, 249) rgb(238, 243, 249)",
+        "opacity": "1",
+        "outlineColor": "rgb(238, 243, 249)",
+        "rect": {
+          "x": 81.14520263671875,
+          "y": 180.134765625,
+          "width": 155.3509979248047,
+          "height": 773.7674560546875
+        }
+      },
+      "activeNavigation": {
+        "backgroundColor": "rgb(226, 237, 251)",
+        "color": "rgb(8, 84, 168)",
+        "borderColor": "rgb(8, 84, 168)",
+        "opacity": "1",
+        "outlineColor": "rgb(8, 84, 168)",
+        "rect": {
+          "x": 20,
+          "y": 133,
+          "width": 40,
+          "height": 40
+        }
+      },
+      "dialogPortal": null,
+      "quickPreviewPortal": null
+    },
+    {
+      "state": "dark-quick-preview",
+      "dark": true,
+      "sidebar": {
+        "backgroundColor": "rgb(244, 247, 251)",
+        "color": "rgb(238, 243, 249)",
+        "borderColor": "rgb(238, 243, 249)",
+        "opacity": "1",
+        "outlineColor": "rgb(238, 243, 249)",
+        "rect": {
+          "x": 10,
+          "y": 62,
+          "width": 58,
+          "height": 928
+        }
+      },
+      "main": {
+        "backgroundColor": "rgb(252, 253, 255)",
+        "color": "rgb(238, 243, 249)",
+        "borderColor": "rgb(238, 243, 249)",
+        "opacity": "1",
+        "outlineColor": "rgb(238, 243, 249)",
+        "rect": {
+          "x": 82.5360107421875,
+          "y": 64.33856201171875,
+          "width": 1502.927978515625,
+          "height": 922.4320068359375
+        }
+      },
+      "fileNavigation": {
+        "backgroundColor": "rgb(244, 247, 251)",
+        "color": "rgb(238, 243, 249)",
+        "borderColor": "rgb(238, 243, 249) rgb(46, 55, 66) rgb(238, 243, 249) rgb(238, 243, 249)",
+        "opacity": "1",
+        "outlineColor": "rgb(238, 243, 249)",
+        "rect": {
+          "x": 82.5360107421875,
+          "y": 180.63656616210938,
+          "width": 155.06399536132812,
+          "height": 772.3380126953125
+        }
+      },
+      "activeNavigation": {
+        "backgroundColor": "rgb(226, 237, 251)",
+        "color": "rgb(8, 84, 168)",
+        "borderColor": "rgb(8, 84, 168)",
+        "opacity": "1",
+        "outlineColor": "rgb(8, 84, 168)",
+        "rect": {
+          "x": 20,
+          "y": 133,
+          "width": 40,
+          "height": 40
+        }
+      },
+      "dialogPortal": {
+        "backgroundColor": "rgb(34, 41, 50)",
+        "color": "rgb(238, 243, 249)",
+        "borderColor": "rgb(46, 55, 66)",
+        "opacity": "1",
+        "outlineColor": "rgb(238, 243, 249)",
+        "rect": {
+          "x": 210,
+          "y": 110,
+          "width": 1180,
+          "height": 780
+        }
+      },
+      "quickPreviewPortal": {
+        "backgroundColor": "rgb(34, 41, 50)",
+        "color": "rgb(238, 243, 249)",
+        "borderColor": "rgb(46, 55, 66)",
+        "opacity": "1",
+        "outlineColor": "rgb(238, 243, 249)",
+        "rect": {
+          "x": 210,
+          "y": 110,
+          "width": 1180,
+          "height": 780
+        }
+      }
+    }
+  ],
+  "errors": []
+}

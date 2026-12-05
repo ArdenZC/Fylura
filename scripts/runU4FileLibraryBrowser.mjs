@@ -144,7 +144,7 @@ try {
   await rightRow.click();
   const rightName = await rightRow.getAttribute("data-file-entry-name");
   const leftSelection = await pane.locator('[aria-selected="true"]').count();
-  await sharedToolbar.locator('[data-file-library-context-toggle]').click();
+  await page.locator('.wb-tab-actions [data-file-library-context-toggle]').click();
   await right.getByRole("heading", { name: rightName, exact: true }).waitFor();
   const rightInspector = right.locator('[data-file-library-context-panel]');
   assert.equal(await rightInspector.getAttribute('data-file-library-context-layout'), 'pane-overlay');
@@ -170,17 +170,17 @@ try {
     return target !== null && document.activeElement === target;
   }, await right.getAttribute("data-pane-id"));
   assert.equal(await pane.locator('[aria-selected="true"]').count(), leftSelection);
-  assert.equal(await sharedToolbar.locator('[data-file-library-context-toggle]').evaluate((element) => document.activeElement === element), true);
+  assert.equal(await page.locator('.wb-tab-actions [data-file-library-context-toggle]').evaluate((element) => document.activeElement === element), true);
   checks.push("Dual-pane Inspector preview and Escape return to owning pane; peer selection retained");
   for (const width of [820, 980, 1440, 1600]) {
     await page.setViewportSize({ width, height: 900 });
     assert.equal(await page.evaluate(() => document.body.scrollWidth <= innerWidth), true, `page overflow at ${width}px`);
     if (width >= 1440) {
-      await sharedToolbar.locator('[data-file-library-context-toggle]').click();
+      await page.locator('.wb-tab-actions [data-file-library-context-toggle]').click();
       await rightInspector.waitFor();
       assert.equal(await rightInspector.getAttribute('data-file-library-context-layout'), 'pane-overlay');
       await page.screenshot({ path: path.join(output, `16-dual-inspector-${width}.png`) });
-      await sharedToolbar.locator('[data-file-library-context-toggle]').click();
+      await page.locator('.wb-tab-actions [data-file-library-context-toggle]').click();
     }
   }
   checks.push("820/980/1440/1600 layouts have no horizontal page overflow; wide dual-pane Inspector remains pane-scoped");
@@ -198,7 +198,7 @@ try {
   await chinese.screenshot({ path: path.join(output, "12-chinese-favorites-dark.png") });
   await chinese.close();
   checks.push("Chinese empty favorites and dark layout");
-  await sharedToolbar.locator('[data-file-library-context-toggle]').click();
+  await page.locator('.wb-tab-actions [data-file-library-context-toggle]').click();
   await page.locator('[data-file-library-context-content]').getByRole('button', { name: 'Show in folder', exact: true }).click();
   await page.getByRole('alert').filter({ hasText: 'Cannot show this item in the system file manager.' }).waitFor();
   assert.equal(await right.locator('[data-u4-personal]').count(), 0);

@@ -22,6 +22,10 @@ if (includeFolderMoveFixture) {
   files.set("C:/U3/Left/MoveFolder/nested", { id: "move-folder-nested", version: 1, directory: true });
   files.set("C:/U3/Left/MoveFolder/nested/payload.txt", { id: "move-folder-payload", version: 1, size: 22, modified: 1 });
   files.set("C:/U3/Left/MoveFolder/empty", { id: "move-folder-empty", version: 1, directory: true });
+  files.set("F:/AuditRoot/Level one", { id: "audit-level-one", version: 1, directory: true });
+  files.set("F:/AuditRoot/Level one/Level two", { id: "audit-level-two", version: 1, directory: true });
+  files.set("F:/AuditRoot/Level one/Level two/payload.txt", { id: "audit-level-two-payload", version: 1, size: 256 });
+  files.set("G:/OtherRoot/other.txt", { id: "audit-other-root-file", version: 1, size: 128 });
 }
 // Finder-style evidence tree: three real Browse levels (Finder > Documents >
 // Workspace) so Columns can be compared at the same ancestor depth as the
@@ -145,7 +149,10 @@ export const managementHistory: OperationLog[] = [];
 const parent = (path: string) => path.slice(0, path.lastIndexOf("/"));
 export function managementFixturePage(sessionId: string, directory: string, enumerationId: string): BrowseEntry[] | null {
   const normalized = directory.replace(/\\/g, "/").replace(/\/+$/, "");
-  const roots = includeParityFixture ? ["C:/U1", "C:/U3", "C:/Documents", "C:/Teaching"] : ["C:/U1", "C:/U3"];
+  const roots = [
+    ...(includeParityFixture ? ["C:/U1", "C:/U3", "C:/Documents", "C:/Teaching"] : ["C:/U1", "C:/U3"]),
+    ...(includeFolderMoveFixture ? ["F:/AuditRoot", "G:/OtherRoot"] : [])
+  ];
   if (!roots.some((root) => normalized === root || normalized.startsWith(`${root}/`))) return null;
   return [...files].filter(([path]) => parent(path) === normalized).map(([path, file]) => ({
     ref: { kind: "ephemeral", browseSessionId: sessionId, entryId: `${enumerationId}:${file.id}:${file.version}` },
@@ -304,15 +311,19 @@ export function managementMock(command: string, request: any, resolve: (ref: Ent
     if (!request.confirmed || !preview || preview.rows.some((row) => !row.skipped && row.error)) throw Error("operation_preview_stale");
     return executeManagementMockOperations(preview.rows.filter((row) => !row.skipped).map((row) => row.preview!));
   }
+  let currentPath: string | null = null;
   if (request.sessionId) {
-    const path = resolveLocation(request.sessionId);
+    const path = resolveLocation(request.sessionId, request.pathRef);
+    currentPath = path;
     let place = places.find((p) => p.routingHint === path);
     if (!place) { place = { id: `place-${++serial}`, routingHint: path, name: path.split("/").at(-1)!, favorite: false, visitedAt: Date.now(), unavailable: false }; places.unshift(place); }
     if (request.favorite !== undefined) place.favorite = request.favorite;
-    for (const p of places) (p as SavedPlace & {current?:boolean}).current = p.id === place.id;
   }
   if (request.removeId) places.splice(0, places.length, ...places.filter((place) => place.id !== request.removeId));
-  return places.map((place) => ({ ...place }));
+  // Native Places computes `current` for each request's own session/pathRef.
+  // Keeping one mutable global current place makes parallel browse panes race:
+  // whichever request finishes last can make another pane adopt its path.
+  return places.map((place) => ({ ...place, current: place.routingHint === currentPath }));
 }
 
 /** Same deterministic browser executor used by Files and one-off Organize. */

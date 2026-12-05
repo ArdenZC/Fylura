@@ -2,8 +2,9 @@ import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { listColumnSet, listNameMinWidth, listRowHeight, loadedSelectionState } from "../src/views/fileLibrary/list/SharedFileList";
-import { statusCountText, statusSelectionText } from "../src/views/fileLibrary/status/FileLibraryStatusBar";
+import { folderDirectFilesSummary, statusCountText, statusSelectionText } from "../src/views/fileLibrary/status/FileLibraryStatusBar";
 import { librarySelectionCount, librarySelectionSize } from "../src/views/fileLibrary/status/libraryStatus";
+import { folderDirectFileSize } from "../src/views/fileLibrary/browse/folderSizeSemantics";
 import type { PresentationInteractionProjection } from "../src/views/fileLibrary/list/interactionContracts";
 import type { LibrarySourceOwner } from "../src/views/fileLibrary/library/librarySourceOwner";
 import { gridCellsInRow } from "../src/views/fileLibrary/list/SharedFileGrid";
@@ -36,6 +37,45 @@ describe("v3.40 Files browser surfaces", () => {
     expect(statusCountText({ loadedCount: 40, totalCount: 1200, t })).toBe("Loaded 40 of 1,200");
     // An unknown total is stated as the loaded count only.
     expect(statusCountText({ loadedCount: 40, totalCount: null, t })).toBe("40 items");
+  });
+
+  it("only reports direct folder file bytes for a complete unfiltered directory", () => {
+    const complete = {
+      complete: true,
+      hasMore: false,
+      knownCount: 3,
+      loadedCount: 3,
+      queryText: null,
+      entryKind: "all",
+      allEntriesVisible: true,
+      entries: [
+        { entryKind: "file", size: 0 },
+        { entryKind: "file", size: 2048 },
+        { entryKind: "directory", size: 99_999 }
+      ]
+    } as const;
+    expect(folderDirectFileSize(complete)).toBe(2048);
+    expect(folderDirectFileSize({ ...complete, entries: [], knownCount: 0, loadedCount: 0 })).toBe(0);
+    expect(folderDirectFileSize({ ...complete, entries: [{ entryKind: "file", size: 0 }], knownCount: 1, loadedCount: 1 })).toBe(0);
+    for (const incomplete of [
+      { ...complete, complete: false },
+      { ...complete, hasMore: true },
+      { ...complete, knownCount: null },
+      { ...complete, loadedCount: 2 },
+      { ...complete, queryText: "report" },
+      { ...complete, entryKind: "image" },
+      { ...complete, allEntriesVisible: false },
+      { ...complete, entries: [{ entryKind: "file", size: null }] },
+      { ...complete, entries: [{ entryKind: "file", size: Number.POSITIVE_INFINITY }] },
+    ]) expect(folderDirectFileSize(incomplete)).toBeNull();
+  });
+
+  it("gives an explicit selection size precedence over the direct-folder total", () => {
+    expect(folderDirectFilesSummary(2048, "none", t)).toBe("Folder files 2 KB");
+    expect(folderDirectFilesSummary(0, "none", t)).toBe("Folder files 0 B");
+    expect(folderDirectFilesSummary(2048, "loaded", t)).toBeNull();
+    expect(folderDirectFilesSummary(2048, "directory", t)).toBeNull();
+    expect(folderDirectFilesSummary(2048, "all", t)).toBeNull();
   });
 
   it("separates a loaded-page selection from a whole-query selection", () => {

@@ -14,6 +14,8 @@ import { makeTranslator } from "../src/i18n";
 import { explicitSingleSelectionId } from "../src/store/useFileLibraryV2Store";
 import { libraryInspectorContentKind, type FileLibraryInspectorProps } from "../src/views/vault/components/FileLibraryInspector";
 import { WorkspaceCommandBar } from "../src/views/fileLibrary/FileLibraryWorkspace";
+import { ContextPanel } from "../src/views/fileLibrary/context/ContextPanel";
+import { ContextPanelPresentationProvider } from "../src/views/fileLibrary/context/contextPanelPresentation";
 import { FileLibraryExperienceController } from "../src/views/fileLibrary/fileLibraryExperience";
 import {
   browseSizeProjection,
@@ -220,6 +222,31 @@ describe("W2-07 Context Panel projection and visibility contracts", () => {
     expect(JSON.stringify(projection)).not.toContain("displayPath");
   });
 
+  it("shows the concise parent path while preserving the exact UNC path in tooltip and details", () => {
+    const fullPath = "\\\\nas.example\\Finance\\计划 2026\\Annual";
+    const projection = createBrowseContextProjection({
+      entries: [browseEntry({ displayPath: fullPath, entryKind: "directory", displayName: "Fiscal" })],
+      selectedIds: new Set(["entry-1"]),
+      locationLabel: "Finance",
+      language: "en",
+      t
+    });
+    const html = renderToStaticMarkup(createElement(ContextPanelPresentationProvider, {
+      layout: "large",
+      children: createElement(ContextPanel, {
+        projection,
+        open: true,
+        onClose: vi.fn(),
+        restoreFocus: () => null
+      })
+    }));
+
+    expect(html).toContain(`title="${fullPath}"`);
+    expect(html).toContain("nas.example / Finance / 计划 2026");
+    expect(html).toContain("Absolute path");
+    expect(html).toContain(fullPath);
+  });
+
   it("exposes one explicit Context command and removes the permanent Inspector layout", () => {
     const html = renderToStaticMarkup(createElement(WorkspaceCommandBar, {
       mode: "library",
@@ -252,7 +279,8 @@ describe("W2-07 Context Panel projection and visibility contracts", () => {
     expect(libraryMode).not.toContain("InspectorLayout");
     expect(libraryMode).toContain("ContextPanel");
     expect(browseMode).toContain("ContextPanel");
-    expect(panel).toContain('selected.displayPath ? <BrowseFact label={t("fileLibraryContextLocation")} value={friendlyLocation(selected.displayPath)} /> : null');
+    expect(panel).toContain('value={friendlyLocation(selected.displayPath)} title={selected.displayPath}');
+    expect(panel).toContain('label={t("fileLibraryContextAbsolutePath")} value={selected.displayPath}');
     expect(panel).not.toContain("Preview Core");
   });
 });

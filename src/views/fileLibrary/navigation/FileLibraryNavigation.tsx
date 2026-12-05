@@ -57,6 +57,7 @@ import {
 import { DirectoryTree, describeDirectoryTreeError } from "./DirectoryTree";
 import { cn } from "../../../utils/tw";
 import { currentWorkbenchBrowsePath, workbenchTargetKey } from "../workbench/workbenchModel";
+import { fileLibraryPathPlatform, sameFileLibraryPath } from "../pathSemantics";
 
 export type FileLibraryNavigationLayout = "large" | "drawer";
 
@@ -238,10 +239,10 @@ export function FileLibraryNavigation({
   }) : [];
   const favoritePlaces = places.entries.filter((entry) => entry.kind === "favorite");
   const recentPlaces = places.entries.filter((entry) => entry.kind === "recent");
-  const activeNormalizedPath = (pane?.routingHint ?? "").replaceAll("\\", "/").replace(/\/+$/, "").toLowerCase();
+  const comparisonPlatform = fileLibraryPathPlatform(platform);
   const isPlaceActive = (targetPath?: string) => {
-    if (!targetPath || !activeNormalizedPath) return false;
-    return targetPath.replaceAll("\\", "/").replace(/\/+$/, "").toLowerCase() === activeNormalizedPath;
+    if (!targetPath || !pane?.routingHint) return false;
+    return sameFileLibraryPath(targetPath, pane.routingHint, comparisonPlatform);
   };
 
   const openVolume = useCallback((location: KnownLocation) => {

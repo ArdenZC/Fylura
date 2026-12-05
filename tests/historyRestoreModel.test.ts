@@ -13,7 +13,8 @@ import {
   restoreEligibility,
   reconcileRestorableOperationSelection,
   operationBatchUndoEligibility,
-  selectionForOperationBatch
+  selectionForOperationBatch,
+  historyFilterMatchesLog
 } from "../src/views/history/historyModel";
 
 function log(id: string, overrides: Partial<OperationLog> = {}): OperationLog {
@@ -42,6 +43,28 @@ function log(id: string, overrides: Partial<OperationLog> = {}): OperationLog {
 }
 
 describe("history restore truth model", () => {
+  it("keeps generic file operations separate from AI source and distinguishes restore lifecycle from final state", () => {
+    const copy = log("copy", { operation_type: "copy" });
+    const create = log("create", { operation_type: "create_file" });
+    const restored = log("restored", { restore_status: "restored" });
+    const pendingRestore = log("pending-restore", { restore_status: "pending" });
+    const failedRestore = log("failed-restore", { restore_status: "failed" });
+    const unavailable = log("system-trash", { operation_type: "move_to_system_trash", restore_status: "unavailable" });
+    const manualReview = log("system-trash-review", { operation_type: "move_to_system_trash", restore_status: "manual_review" });
+
+    expect(historyFilterMatchesLog(copy, "fileOps")).toBe(true);
+    expect(historyFilterMatchesLog(create, "fileOps")).toBe(true);
+    expect(historyFilterMatchesLog(log("trash", { operation_type: "move_to_trash" }), "fileOps")).toBe(false);
+    expect(historyFilterMatchesLog(restored, "restore")).toBe(true);
+    expect(historyFilterMatchesLog(pendingRestore, "restore")).toBe(true);
+    expect(historyFilterMatchesLog(failedRestore, "restore")).toBe(true);
+    expect(historyFilterMatchesLog(unavailable, "restore")).toBe(true);
+    expect(historyFilterMatchesLog(manualReview, "restore")).toBe(true);
+    expect(historyFilterMatchesLog(log("not-restored"), "restore")).toBe(false);
+    expect(historyFilterMatchesLog(restored, "restored")).toBe(true);
+    expect(historyFilterMatchesLog(pendingRestore, "restored")).toBe(false);
+  });
+
   it("uses mutually exclusive reasons matching backend restore gates", () => {
     expect(restoreEligibility(log("ok"))).toEqual({ executable: true, reason: "restorable" });
     expect(restoreEligibility(log("trash", { operation_type: "move_to_trash", path_after: "Recycle Bin" })).reason).toBe("unsupportedOperation");

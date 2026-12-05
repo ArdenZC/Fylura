@@ -412,13 +412,34 @@ function useWorkbenchSlot(selector: string) {
 
 function useMultiToolbarSlot(active: boolean) {
   const [slot, setSlot] = useState<HTMLElement | null>(null);
+  const pane = usePane();
   useLayoutEffect(() => {
     if (!active) {
       setSlot(null);
       return;
     }
-    setSlot(document.querySelector<HTMLElement>("[data-wb-multi-bar-slot]"));
-  }, [active]);
+    let observedRoot: HTMLElement | null = null;
+    let observer: MutationObserver | null = null;
+    const sync = () => {
+      const workbench = pane?.rootRef.current?.closest<HTMLElement>("[data-workbench]") ?? null;
+      const nextSlot = workbench?.querySelector<HTMLElement>("[data-wb-multi-bar-slot]") ?? null;
+      setSlot((current) => current === nextSlot ? current : nextSlot);
+      if (observer && workbench && workbench !== observedRoot) {
+        observer.disconnect();
+        observer.observe(workbench, { childList: true, subtree: true });
+        observedRoot = workbench;
+      }
+    };
+    observer = new MutationObserver(sync);
+    const initialRoot = pane?.rootRef.current?.closest<HTMLElement>("[data-workbench]") ?? document.body;
+    observer.observe(initialRoot, { childList: true, subtree: true });
+    sync();
+    const raf = window.requestAnimationFrame(sync);
+    return () => {
+      window.cancelAnimationFrame(raf);
+      observer.disconnect();
+    };
+  }, [active, pane?.id, pane?.rootRef]);
   return slot;
 }
 

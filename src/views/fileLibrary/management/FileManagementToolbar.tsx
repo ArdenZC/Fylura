@@ -1679,11 +1679,25 @@ export function FileManagementToolbar({ docked = false }: { docked?: boolean } =
       setMoreSlot(null);
       return;
     }
-    setTabCtaSlot(document.querySelector<HTMLElement>("[data-wb-tab-cta]"));
-    const syncMore = () => setMoreSlot(document.querySelector<HTMLElement>('[data-wb-more-slot="active"]'));
-    syncMore();
-    const raf = window.requestAnimationFrame(syncMore);
-    return () => window.cancelAnimationFrame(raf);
+    const syncSlots = () => {
+      setTabCtaSlot(document.querySelector<HTMLElement>("[data-wb-tab-cta]"));
+      setMoreSlot(document.querySelector<HTMLElement>('[data-wb-more-slot="active"]'));
+    };
+    syncSlots();
+    const raf = window.requestAnimationFrame(syncSlots);
+    // Browse mode can replace the command-bar host while the active pane and
+    // platform stay the same. Rebind a portal if its former More slot detached.
+    const observer = new MutationObserver(syncSlots);
+    observer.observe(document.documentElement, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ["data-wb-tab-cta", "data-wb-more-slot"]
+    });
+    return () => {
+      window.cancelAnimationFrame(raf);
+      observer.disconnect();
+    };
   }, [docked, focused, pane?.wideMultiPane, platform]);
 
   useEffect(() => {

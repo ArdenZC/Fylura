@@ -16,22 +16,11 @@ import { useFileLibraryExperience } from "../FileLibraryExperienceProvider";
 import { usePane } from "./PaneContext";
 import { readableError } from "../../../utils/viewHelpers";
 import { workbenchTargetKey } from "./workbenchModel";
+import { fileLibraryPathCrumbs, fileLibraryPathPlatform } from "../pathSemantics";
 
-export function pathCrumbs(path: string) {
-  const normalized = path.replaceAll("\\", "/").replace(/\/+$/, "");
-  const parts = normalized.split("/").filter(Boolean);
-  const prefix = normalized.startsWith("//")
-    ? "//"
-    : normalized.startsWith("/")
-      ? "/"
-      : "";
-  return parts.map((label, index) => ({
-    label,
-    path:
-      prefix +
-      parts.slice(0, index + 1).join("/") +
-      (index === 0 && /^[A-Za-z]:$/.test(label) ? "/" : ""),
-  }));
+export function pathCrumbs(path: string, platform?: string) {
+  const inferredPlatform = platform ?? (/^(?:[A-Za-z]:[\\/]|\\\\)/.test(path) ? "win32" : "darwin");
+  return fileLibraryPathCrumbs(path, fileLibraryPathPlatform(inferredPlatform));
 }
 export function PathBar() {
   const pane = usePane();
@@ -241,7 +230,7 @@ export function PathBar() {
             <nav className="wb-crumbs" hidden={!!pane && state.mode === "browse"} aria-label={t("browseBreadcrumbLabel")}>
               <FolderOpen size={14} />
               {pane?.routingHint ? (
-                pathCrumbs(pane.routingHint).map((crumb, index, crumbs) => (
+                pathCrumbs(pane.routingHint, platform).map((crumb, index, crumbs) => (
                   <button
                     key={crumb.path}
                     title={crumb.path}

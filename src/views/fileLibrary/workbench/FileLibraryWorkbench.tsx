@@ -54,6 +54,7 @@ import type { Translator } from "../../../types/ui";
 import { useWorkbenchDrag } from "./useWorkbenchDrag";
 import { readableError } from "../../../utils/viewHelpers";
 import { useNativeFileDrop } from "./useNativeFileDrop";
+import { fileLibraryPathPlatform, normalizeFileLibraryPath } from "../pathSemantics";
 import "./workbench.css";
 /* v5：文件页复刻层，必须排在工作台与文件库样式之后 */
 import "../../../styles/v5-files.css";
@@ -476,18 +477,18 @@ export function FileLibraryWorkbench({
   const afterMutation = useCallback(
     async (directories: string[]) => {
       // These strings only route projection refresh, never filesystem authorization.
-      const key = (path: string) => {
-        const normalized = path.replaceAll("\\", "/").replace(/^\/\/\?\//, "").replace(/\/+$/, "");
-        return platform === "win32" ? normalized.toLowerCase() : normalized;
-      };
-      const touched = new Set(directories.map(key));
+      const pathPlatform = fileLibraryPathPlatform(platform);
+      const key = (path: string) => normalizeFileLibraryPath(path, pathPlatform);
+      const touched = new Set(directories.map(key).filter((path): path is string => path !== null));
       const affected = model
         .getSnapshot()
         .tabs.flatMap((tab) => tab.panes)
         .filter(
-          (pane) =>
-            pane.controller.getState().mode === "library" ||
-            touched.has(key(pane.path)),
+          (pane) => {
+            const panePath = key(pane.path);
+            return pane.controller.getState().mode === "library"
+              || (panePath !== null && touched.has(panePath));
+          },
         );
       setMutationEpochs((epochs) => {
         const next = { ...epochs };

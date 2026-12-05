@@ -2,7 +2,11 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { makeTranslator } from "../src/i18n";
-import { validateOrganizeFileNameForOriginal } from "../src/views/organize/organizeModel";
+import {
+  organizationGroupInclusionAction,
+  organizationGroupInclusionState,
+  validateOrganizeFileNameForOriginal
+} from "../src/views/organize/organizeModel";
 
 const read = (file: string) => readFileSync(resolve(file), "utf8");
 
@@ -25,7 +29,11 @@ describe("Organize Files V4.3 group-first review contracts", () => {
     const view = read("src/views/organize/OrganizeSuggestionsView.tsx");
 
     expect(view).toContain("updateGroupDecision");
-    expect(view).toContain('handleGroupDecision(group, included ? "undecided" : "accepted")');
+    expect(view).toContain("organizationGroupInclusionState");
+    expect(view).toContain("organizationGroupInclusionAction");
+    expect(view).toContain('role="checkbox"');
+    expect(view).toContain('aria-checked={inclusionState === "partial" ? "mixed" : inclusionState === "all"}');
+    expect(view).not.toContain("aria-pressed={group.acceptedCount");
     expect(view).toContain('handleGroupDecision(activeGroup, "kept")');
     expect(view).toContain("updateDecision");
     expect(view).toContain('handleItemDecision(activeItem, "edited", editedName.trim())');
@@ -61,6 +69,7 @@ describe("Organize Files V4.3 group-first review contracts", () => {
       "organizeNeedsDecisionTab",
       "organizeCannotProcessTab",
       "organizeGroupInclude",
+      "organizeGroupPartiallyIncluded",
       "organizeGroupKeep",
       "organizeGroupItemEdit",
       "organizeReviewExecution",
@@ -70,5 +79,12 @@ describe("Organize Files V4.3 group-first review contracts", () => {
       expect(zh(key)).not.toBe(key);
       expect(en(key)).not.toBe(key);
     }
+    expect(organizationGroupInclusionState({ itemCount: 10, acceptedCount: 3, excludedCount: 0 })).toBe("partial");
+    expect(organizationGroupInclusionAction({
+      itemCount: 10,
+      acceptedCount: 10,
+      excludedCount: 0,
+      groupActions: { canAcceptAll: false, canKeepAll: true, canClearAll: false }
+    })).toBeNull();
   });
 });

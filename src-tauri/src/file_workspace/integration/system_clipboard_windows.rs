@@ -152,3 +152,72 @@ pub(super) fn write(files: &ClipboardFiles, owner: Option<usize>) -> Result<(), 
     drop.publish(CF_HDROP)?;
     effect.publish(format)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow};
+
+    #[test]
+    #[ignore = "uses the Windows runner's native clipboard; invoke from Windows hosted CI"]
+    fn native_cf_hdrop_copy_and_move_round_trip() {
+        let class = "STATIC\0".encode_utf16().collect::<Vec<_>>();
+        let title = "Fylura clipboard test owner\0"
+            .encode_utf16()
+            .collect::<Vec<_>>();
+        let owner = unsafe {
+            CreateWindowExW(
+                0,
+                class.as_ptr(),
+                title.as_ptr(),
+                0,
+                0,
+                0,
+                0,
+                0,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null(),
+            )
+        };
+        assert!(!owner.is_null(), "create hidden clipboard owner window");
+
+        let root = std::env::temp_dir().join(format!(
+            "fylura-native-clipboard-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&root).expect("create disposable clipboard fixture");
+        let file = root.join("paste space %25 marker.txt");
+        std::fs::write(&file, b"native CF_HDROP fixture").expect("write disposable clipboard file");
+        let files = ClipboardFiles {
+            paths: vec![file.to_string_lossy().into_owned()],
+            move_files: false,
+        };
+
+        for move_files in [false, true] {
+            let requested = ClipboardFiles {
+                paths: files.paths.clone(),
+                move_files,
+            };
+            write(&requested, Some(owner as usize)).expect("publish native file-drop formats");
+            let actual = read(Some(owner as usize)).expect("read native file-drop formats");
+            assert_eq!(actual.paths, requested.paths);
+            assert_eq!(actual.move_files, move_files);
+        }
+
+        {
+            let _clipboard = open(Some(owner as usize)).expect("open clipboard for test cleanup");
+            assert_ne!(
+                unsafe { EmptyClipboard() },
+                0,
+                "clear disposable runner clipboard"
+            );
+        }
+        unsafe {
+            DestroyWindow(owner);
+        }
+        std::fs::remove_dir_all(root).expect("remove disposable clipboard fixture");
+    }
+}

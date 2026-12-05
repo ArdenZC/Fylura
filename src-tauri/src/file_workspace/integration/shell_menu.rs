@@ -58,24 +58,30 @@ impl FileWorkspaceRuntime {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
-            .map_err(|_| "shell_menu_helper_unavailable".to_string())?;
+            .map_err(|_| "shell_menu_helper_start_failed".to_string())?;
         let write_result = child
             .stdin
             .take()
-            .ok_or_else(|| "shell_menu_helper_unavailable".to_string())?
+            .ok_or_else(|| "shell_menu_helper_write_failed".to_string())?
             .write_all(&payload);
         let output = child
             .wait_with_output()
-            .map_err(|_| "shell_menu_helper_failed".to_string())?;
+            .map_err(|_| "shell_menu_helper_wait_failed".to_string())?;
         if write_result.is_err() {
-            return Err("shell_menu_helper_failed".into());
+            return Err("shell_menu_helper_write_failed".into());
         }
-        let (selected, error) = shell_context_menu::helper_response(&output.stdout)?;
+        let (selected, error) = match shell_context_menu::helper_response(&output.stdout) {
+            Ok(response) => response,
+            Err(_) if !output.status.success() => {
+                return Err("shell_menu_helper_abnormal_exit".into());
+            }
+            Err(error) => return Err(error),
+        };
         if let Some(error) = error {
             return Err(error);
         }
         if !output.status.success() {
-            return Err("shell_menu_helper_failed".into());
+            return Err("shell_menu_helper_abnormal_exit".into());
         }
 
         // The selected Shell verb is outside Fylura's Transfer/Journal/Restore
@@ -190,6 +196,7 @@ fn windows_parent_key(path: &Path) -> Result<String, String> {
 
 fn resolve_helper_path(resource_dir: Option<&Path>) -> Result<PathBuf, String> {
     let triple = option_env!("TAURI_ENV_TARGET_TRIPLE").unwrap_or("x86_64-pc-windows-msvc");
+    let mut resource_error = None;
     if let Some(resources) = resource_dir {
         let packaged = resources
             .join("binaries")
@@ -201,6 +208,21 @@ fn resolve_helper_path(resource_dir: Option<&Path>) -> Result<PathBuf, String> {
         if flat.is_file() {
             return Ok(flat);
         }
+        let has_differently_named_helper = std::fs::read_dir(resources.join("binaries"))
+            .ok()
+            .into_iter()
+            .flatten()
+            .filter_map(Result::ok)
+            .any(|entry| {
+                let name = entry.file_name();
+                let name = name.to_string_lossy();
+                name.starts_with("fylura-shell-menu-helper-") && name.ends_with(".exe")
+            });
+        resource_error = Some(if has_differently_named_helper {
+            "shell_menu_helper_path_invalid".into()
+        } else {
+            "shell_menu_helper_not_packaged".into()
+        });
     }
     // Dev builds place the helper next to the app executable. Prefer bundle
     // resources above this fallback so a stale neighboring binary cannot
@@ -211,7 +233,7 @@ fn resolve_helper_path(resource_dir: Option<&Path>) -> Result<PathBuf, String> {
     if let Some(path) = sibling.filter(|path| path.is_file()) {
         return Ok(path);
     }
-    Err("shell_menu_helper_unavailable".into())
+    Err(resource_error.unwrap_or_else(|| "shell_menu_helper_not_packaged".into()))
 }
 
 #[cfg(test)]
@@ -251,5 +273,35 @@ mod tests {
         std::fs::write(&packaged, b"test helper placeholder").expect("stage helper placeholder");
 
         assert_eq!(resolve_helper_path(Some(&root)).unwrap(), packaged);
+    }
+
+    #[test]
+    fn helper_resource_failures_distinguish_missing_package_from_wrong_path() {
+        struct TestDirectory(PathBuf);
+        impl Drop for TestDirectory {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+
+        let root = std::env::temp_dir().join(format!(
+            "fylura-shell-helper-diagnostics-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(root.join("binaries")).expect("create resource directory");
+        let _cleanup = TestDirectory(root.clone());
+        assert_eq!(
+            resolve_helper_path(Some(&root)).unwrap_err(),
+            "shell_menu_helper_not_packaged"
+        );
+        std::fs::write(
+            root.join("binaries/fylura-shell-menu-helper-aarch64-pc-windows-msvc.exe"),
+            b"wrong target helper",
+        )
+        .expect("stage wrong target helper");
+        assert_eq!(
+            resolve_helper_path(Some(&root)).unwrap_err(),
+            "shell_menu_helper_path_invalid"
+        );
     }
 }

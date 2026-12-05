@@ -2899,11 +2899,24 @@ fn capture_external_sources(paths: Vec<String>) -> Result<Vec<Source>, String> {
         }
         #[cfg(windows)]
         ensure_transfer_source_content_ready(&candidate)?;
-        crate::fs_safety::capture_source_object_identity(&candidate)
-            .map_err(|error| error.to_string())?;
-        let path = candidate
-            .canonicalize()
-            .map_err(|error| error.to_string())?;
+        crate::fs_safety::capture_source_object_identity(&candidate).map_err(|error| {
+            #[cfg(target_os = "macos")]
+            if matches!(
+                &error,
+                crate::fs_safety::PhysicalIdentityError::Io(io_error)
+                    if io_error.raw_os_error() == Some(libc::ENOTDIR)
+            ) {
+                log_external_identity_not_directory(&candidate, "source_object_identity");
+            }
+            error.to_string()
+        })?;
+        let path = candidate.canonicalize().map_err(|error| {
+            #[cfg(target_os = "macos")]
+            if error.raw_os_error() == Some(libc::ENOTDIR) {
+                log_external_identity_not_directory(&candidate, "canonicalize");
+            }
+            error.to_string()
+        })?;
         ensure_general_file_operation_allowed(&path)?;
         if path.is_file() {
             let name = utf8_file_name(&path)?;
@@ -2950,6 +2963,42 @@ fn capture_external_sources(paths: Vec<String>) -> Result<Vec<Source>, String> {
         }
     }
     Ok(captured)
+}
+
+/// Diagnostic only: report which parent component failed directory traversal
+/// without logging any path, file name, account name, or volume identifier.
+/// This does not admit or rewrite the candidate path.
+#[cfg(target_os = "macos")]
+fn log_external_identity_not_directory(path: &Path, stage: &str) {
+    let components = path.components().collect::<Vec<_>>();
+    let parent_count = components.len().saturating_sub(1);
+    let mut prefix = PathBuf::new();
+    let mut first_non_directory = None;
+    for (index, component) in components.iter().take(parent_count.min(256)).enumerate() {
+        prefix.push(component.as_os_str());
+        match std::fs::symlink_metadata(&prefix) {
+            Ok(metadata) if metadata.is_dir() => {}
+            Ok(metadata) => {
+                let kind = if metadata.is_file() {
+                    "regular_file"
+                } else if metadata.file_type().is_symlink() {
+                    "symlink"
+                } else {
+                    "other"
+                };
+                first_non_directory = Some((index, kind));
+                break;
+            }
+            Err(_) => break,
+        }
+    }
+    let (component_index, component_kind) = first_non_directory
+        .map(|(index, kind)| (index.to_string(), kind))
+        .unwrap_or_else(|| ("unknown".to_string(), "unobserved"));
+    eprintln!(
+        "[fylura-clipboard] external_identity_failed stage={stage} cause=not_directory parent_component_index={component_index} parent_component_kind={component_kind} inspected_parent_components={}",
+        parent_count.min(256)
+    );
 }
 
 fn make_captured_source(

@@ -97,6 +97,53 @@ describe("globalSearchFeedback coverage honesty", () => {
     expect(feedback.title).toBe("globalIndexStatusWatcherUnavailable");
   });
 
+  it("names partially searchable results explicitly while indexing continues", () => {
+    const feedback = globalSearchFeedback(
+      response({
+        collectionComplete: false,
+        resultState: "partial",
+        indexStatus: {
+          ...response({}).indexStatus,
+          status: "partially_searchable",
+          processedEntries: 2,
+          collectionComplete: false,
+        },
+        sourceHealth: [sourceHealth("gv_1", "indexing")],
+      }),
+      t,
+    );
+    expect(feedback).toEqual({
+      title: "globalIndexStatusPartiallySearchable",
+      description: "globalSearchPartiallySearchableDesc",
+    });
+  });
+
+  it.each([
+    ["building", "globalIndexStatusIndexing", "globalSearchIndexingDesc"],
+    ["indexing", "globalIndexStatusIndexing", "globalSearchIndexingDesc"],
+    ["paused", "globalIndexStatusPaused", "globalSearchPausedDesc"],
+    ["busy", "globalIndexStatusBusy", "globalSearchBusyDesc"],
+    ["offline", "globalIndexStatusUnavailable", "globalSearchUnavailableDesc"],
+    ["error", "globalIndexStatusError", "globalSearchUnavailableDesc"],
+    ["recovery_required", "globalIndexStatusRebuildRequired", "globalSearchRebuildDesc"],
+  ])("uses the shared status label for %s", (status, title, description) => {
+    const feedback = globalSearchFeedback(
+      response({
+        collectionComplete: false,
+        resultState: "partial",
+        indexStatus: {
+          ...response({}).indexStatus,
+          status,
+          collectionComplete: false,
+        },
+        sourceHealth: [sourceHealth("gv_1", status)],
+      }),
+      t,
+    );
+
+    expect(feedback).toEqual({ title, description });
+  });
+
   it("reports no_source when nothing is enabled", () => {
     const feedback = globalSearchFeedback(
       response({

@@ -2711,7 +2711,39 @@ fn with_transient_catalog_progress(
     let transient_entries = filename_search.transient_visible_count(conn, policy_revision)?;
     status.processed_entries = status.processed_entries.saturating_add(transient_entries);
     status.total_entries = status.total_entries.saturating_add(transient_entries);
+    project_partially_searchable(
+        &mut status,
+        transient_entries > 0 || has_searchable_persisted_entries(conn)?,
+    );
     Ok(status)
+}
+
+fn project_partially_searchable(status: &mut GlobalIndexStatus, has_searchable_entries: bool) {
+    if status.status == INDEX_STATUS_INDEXING && has_searchable_entries {
+        status.status = INDEX_STATUS_PARTIALLY_SEARCHABLE.to_string();
+    }
+}
+
+/// Match the source predicates used by filename search before presenting an
+/// indexing source as partially searchable. `processed_entries` is a storage
+/// count and can include rows hidden while authorization, coverage, or FTS
+/// publication is pending.
+fn has_searchable_persisted_entries(conn: &rusqlite::Connection) -> Result<bool, DbError> {
+    conn.query_row(
+        "SELECT EXISTS(
+            SELECT 1
+            FROM global_entries ge
+            JOIN global_volumes gv ON gv.id=ge.volume_id
+            WHERE gv.enabled=1
+              AND gv.coverage_pending=0
+              AND gv.fts_bulk_build=0
+              AND (gv.platform!='windows' OR gv.scope_authorization_state='authorized')
+              AND ge.is_stale=0
+        )",
+        [],
+        |row| row.get(0),
+    )
+    .map_err(DbError::from)
 }
 
 fn global_index_status_with_total(
@@ -2815,7 +2847,7 @@ fn global_index_status_with_total(
     } else {
         INDEX_STATUS_INDEXING
     };
-    Ok(GlobalIndexStatus {
+    let mut status = GlobalIndexStatus {
         platform: std::env::consts::OS.to_string(),
         enabled: indexed_volumes > 0,
         status: status.to_string(),
@@ -2838,7 +2870,9 @@ fn global_index_status_with_total(
         pending_volumes,
         last_sync_at,
         last_error,
-    })
+    };
+    project_partially_searchable(&mut status, has_searchable_persisted_entries(conn)?);
+    Ok(status)
 }
 
 #[cfg(test)]

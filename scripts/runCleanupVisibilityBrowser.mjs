@@ -139,10 +139,13 @@ async function runCase(viewport, density, scenario = "visibility", readiness = "
     const visibility = await assertVisibleAndReachable(select, label);
     await page.screenshot({ path: `${screenshotPrefix}-finding.png`, fullPage: false });
 
+    const initiallySelected = (await select.getAttribute("aria-pressed")) === "true";
     await select.click();
-    await waitForFindingSelection(page, findingId, false);
-    await select.click();
-    await waitForFindingSelection(page, findingId, true);
+    await waitForFindingSelection(page, findingId, !initiallySelected);
+    if (initiallySelected) {
+      await select.click();
+      await waitForFindingSelection(page, findingId, true);
+    }
     assert(await select.getAttribute("aria-pressed") === "true", `${label}: selecting the finding did not update button state`);
     const selectionSummary = page.locator("[data-cleanup-selection-summary]");
     await selectionSummary.waitFor({ state: "visible" });

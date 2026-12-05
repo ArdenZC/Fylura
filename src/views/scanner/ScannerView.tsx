@@ -24,19 +24,15 @@ import { ScanCancelDialog } from "../overview/ScanCancelDialog";
 import {
   OverviewBackgroundTaskList,
   OverviewQuickActions,
-  OverviewRecentActivityList,
   OverviewRecentFilesList,
-  OverviewSpaceSummary,
   OverviewSystemCoverage,
   type OverviewQuickAction,
   type OverviewSystemCoverageModel
 } from "../overview/OverviewSections";
 import {
-  buildOverviewSummary,
   deriveOverviewScanState,
   selectOverviewBackgroundTasks,
   selectOverviewPriorityTask,
-  selectRecentOverviewActivity,
   type OverviewHealthSnapshot,
   type OverviewPriorityTaskModel
 } from "../overview/overviewModel";
@@ -236,7 +232,6 @@ export function ScannerView() {
   };
   const hasIndexedData = stats.totalFiles > 0 || stats.totalSize > 0;
   const scanVisualState = deriveOverviewScanState(scanSnapshot, hasIndexedData);
-  const activities = selectRecentOverviewActivity(operationLogs, t);
   const backgroundTasks = selectOverviewBackgroundTasks({
     backgroundIndexing: isBackgroundIndexing,
     currentRoot: currentBackgroundRoot,
@@ -252,7 +247,6 @@ export function ScannerView() {
   });
   const scopeRoots = scope.kind === "all" ? [] : scope.roots;
   const overviewRoots = scopeRoots.length > 0 ? scopeRoots : selectedFolders;
-  const summary = buildOverviewSummary(stats, overviewRoots, t, language);
   const scanFallbackPath = scanState.progress?.root || selectedFolders[0] || scopeRoots[0] || "";
   const latestContentRun = contentRuns
     .slice()
@@ -287,7 +281,8 @@ export function ScannerView() {
     }
     : {
       label: t("overviewMetricReclaimable"),
-      value: t("overviewMetricNoData")
+      value: t("overviewMetricNoData"),
+      hint: t("overviewMetricNoDataHint")
     };
   const health: OverviewHealthSnapshot = {
     globalIndex: globalIndexStatus ? {
@@ -440,7 +435,7 @@ export function ScannerView() {
           description: t("overviewWorkspaceSummary").replace("{count}", stats.totalFiles.toLocaleString(language)),
           secondaryAction: (
             <>
-              <button type="button" className="zc-quiet-pill" onClick={requestOnboardingReopen}>{t("onboardingReopenIntro")}</button>
+              <button type="button" className="zc-quiet-text-btn" onClick={requestOnboardingReopen}>{t("onboardingReopenIntro")}</button>
               <button type="button" className={buttonSecondary} disabled={isScanning} onClick={() => void handleScan()}>
                 <RotateCw size={14} className={isScanning ? "animate-spin" : undefined} aria-hidden="true" />
                 <span>{t("overviewRescanAction")}</span>
@@ -460,10 +455,6 @@ export function ScannerView() {
         onViewAll={() => setView("library")}
       />
 
-      {activities.length > 0 ? (
-        <OverviewRecentActivityList activities={activities} t={t} language={language} onOpenHistory={() => setView("restore")} />
-      ) : null}
-
       <ScanTaskPanel
         state={scanVisualState}
         progress={scanState.progress}
@@ -473,7 +464,6 @@ export function ScannerView() {
         language={language}
       />
 
-      <OverviewSpaceSummary summary={summary} t={t} />
       <OverviewSystemCoverage coverage={systemCoverage} t={t} />
       <OverviewBackgroundTaskList
         tasks={backgroundTasks}

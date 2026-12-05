@@ -1,29 +1,23 @@
 import type { ReactNode } from "react";
+import { Folder, HardDrive } from "lucide-react";
 import { cn } from "../../../utils/tw";
-import { formatBytes } from "../../../utils/format";
+import { formatBytes, formatBytesCompact } from "../../../utils/format";
 import type { Translator } from "../../../types/ui";
 import "./fileLibraryStatusBar.css";
 
 export type StatusSelectionScope = "none" | "loaded" | "directory" | "all";
 
-/**
- * The Files status bar. Every number is derived from the source that owns it:
- *
- * - `totalCount` is the source's exact logical count when it has published one.
- *   A loaded page is never promoted to a directory total.
- * - `selectionCount` is the source's selection, which may be larger than the
- *   mounted rows; `selectionScope` names that difference instead of hiding it.
- *   A whole-query selection whose total is not published yet passes `null`
- *   rather than 0, so "counting" is never rendered as "nothing selected".
- * - `selectedSize` is only rendered when every selected entry was loaded and
- *   reported a size, so a partial sum is never shown as the selection size.
- */
 export function FileLibraryStatusBar({
   loadedCount,
   totalCount,
   selectionCount,
   selectionScope,
   selectedSize,
+  folderTotalSize,
+  finderMode = false,
+  finderBreadcrumbs,
+  availableBytes,
+  language,
   statusText,
   sourceText,
   actions,
@@ -36,6 +30,11 @@ export function FileLibraryStatusBar({
   selectionCount: number | null;
   selectionScope: StatusSelectionScope;
   selectedSize: number | null;
+  folderTotalSize?: number | null;
+  finderMode?: boolean;
+  finderBreadcrumbs?: readonly string[];
+  availableBytes?: number | null;
+  language?: string;
   statusText?: string | null;
   sourceText?: string | null;
   actions?: ReactNode;
@@ -44,7 +43,38 @@ export function FileLibraryStatusBar({
   className?: string;
 }) {
   const countText = statusCountText({ loadedCount, totalCount, t });
-  const selectionText = statusSelectionText({ selectionCount, selectionScope, selectedSize, t });
+  const rawSelectionText = statusSelectionText({ selectionCount, selectionScope, selectedSize, t });
+  const showFolderTotal = folderTotalSize != null && folderTotalSize > 0
+    && (selectionScope === "none" || selectionCount === 1);
+  const selectionText = showFolderTotal
+    ? (language === "en" ? `Total ${formatBytesCompact(folderTotalSize)}` : `共 ${formatBytesCompact(folderTotalSize)}`)
+    : rawSelectionText;
+
+  if (finderMode) {
+    const finderRightCount = selectionScope !== "none" && selectionCount !== null && selectionCount > 0
+      ? (language === "en" ? `${selectionCount.toLocaleString()} selected` : `已选择 ${selectionCount.toLocaleString()} 个项目`)
+      : (language === "en" ? `${(totalCount ?? loadedCount).toLocaleString()} items` : `${(totalCount ?? loadedCount).toLocaleString()} 个项目`);
+    const finderRightDisk = availableBytes != null && availableBytes > 0
+      ? ` · ${t("statusAvailableDisk").replace("{size}", formatBytes(availableBytes))}`
+      : "";
+    return (
+      <footer className={cn("fl-status fl-status-finder", className)} data-file-library-status="true">
+        <span className="fl-finder-path-crumbs">
+          {(finderBreadcrumbs && finderBreadcrumbs.length > 0 ? finderBreadcrumbs : [countText]).map((crumb, idx) => (
+            <span key={`${idx}:${crumb}`} className="fl-finder-crumb-item">
+              {idx > 0 ? <span className="fl-finder-crumb-sep" aria-hidden="true">›</span> : null}
+              {idx === 0 ? <HardDrive size={11.5} aria-hidden="true" className="fl-finder-crumb-ico is-drive" /> : <Folder size={11.5} aria-hidden="true" className="fl-finder-crumb-ico is-folder" />}
+              <span>{crumb}</span>
+            </span>
+          ))}
+        </span>
+        <span className="fl-status-spacer" aria-hidden="true" />
+        <span className="fl-finder-right-meta" data-selection-scope={selectionScope}>
+          {finderRightCount}{finderRightDisk}
+        </span>
+      </footer>
+    );
+  }
 
   return (
     <footer className={cn("fl-status", className)} data-file-library-status="true">

@@ -6,7 +6,6 @@ import type {
 } from "../../types/domain";
 import { resolveReclaimableBytes } from "../../utils/reclaimableBytes";
 import {
-  isBackendDefaultSafeFinding,
   isFindingSelectable,
   reconcileAuthoritativeFindingUpdates,
   retainSelectedCleanupFindingsAfterExecution
@@ -42,16 +41,6 @@ export function useCleanupSelectionController({ findingCache, setFindingCache, r
     selectedFindingIdsRef.current = new Set();
     setSelectedFindingIds(selectedFindingIdsRef.current);
   }, []);
-
-  const selectBackendDefaultSafeFindings = useCallback((page: readonly AnalysisFinding[]) => {
-    commitSelection((current) => {
-      const next = new Set(current);
-      for (const finding of page) {
-        if (isBackendDefaultSafeFinding(finding)) next.add(finding.id);
-      }
-      return next;
-    });
-  }, [commitSelection]);
 
   const selectedFindings = useMemo(
     () => [...selectedFindingIds]
@@ -151,7 +140,6 @@ export function useCleanupSelectionController({ findingCache, setFindingCache, r
     runReclaimable,
     commitSelection,
     resetSelection,
-    selectBackendDefaultSafeFindings,
     buildSelections,
     reconcileUpdatedFindings,
     removeSelectionsForIds,

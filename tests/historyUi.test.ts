@@ -20,7 +20,7 @@ describe("history refinement UI contracts", () => {
     expect(restore).toContain('role="dialog"');
     expect(restore).toContain("moreFiltersTriggerRef");
     expect(batchList).not.toContain("break-all");
-    expect(batchList).toContain("line-clamp-2");
+    expect(batchList).toContain("truncate");
     expect(batchList).toContain("compactPath");
     expect(batchList).toContain("title={first?.path_after || first?.target_path}");
     expect(batchList).toContain("historyOperationSource");
@@ -46,6 +46,6 @@ describe("history refinement UI contracts", () => {
     expect(model).toContain("reconcileRestorableOperationSelection");
     expect(restore).toContain("reconcileRestorableOperationSelection");
     expect(inspector).toContain("disabled={!eligible}");
-    expect(batchList).toContain("batch.logs.filter(isRestorableLog)");
+    expect(batchList).not.toContain("onToggleBatch");
   });
 });

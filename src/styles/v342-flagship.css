@@ -151,7 +151,7 @@
   place-items: center;
   width: 24px;
   height: 24px;
-  border-radius: 999px;
+  border-radius: 7px;
   background: var(--zc-primary-soft);
   color: var(--zc-primary-text);
   font-size: 10.5px;
@@ -1258,17 +1258,19 @@
 }
 
 /* ---- 8.5 Finder Row Checkboxes, Semantic Icons, Grid, Popover & Preview -- */
-/* 单选/日常浏览隐藏每行复选框，悬停行或进入多选 (2+) 时平滑浮现 */
-.file-library-workspace .shared-file-list-shell[data-multi-select="false"] .shared-file-list-select-all,
-.file-library-workspace .shared-file-list-shell[data-multi-select="false"] .shared-file-list-row .shared-file-list-checkbox,
-.file-library-workspace .shared-file-list-shell[data-multi-select="false"] .shared-file-list-row.is-selected .shared-file-list-checkbox {
-  opacity: 0;
+/* 单选/日常浏览保留轻盈柔和复选框轮廓（对齐原型 01/02），悬停或选中时提亮 */
+.file-library-workspace .shared-file-list-shell[data-multi-select="false"] .shared-file-list-select-all {
+  opacity: 0.65;
+  transition: opacity 120ms var(--zc-ease-standard);
+}
+.file-library-workspace .shared-file-list-shell[data-multi-select="false"] .shared-file-list-row .shared-file-list-checkbox {
+  opacity: 0.48;
   transition: opacity 120ms var(--zc-ease-standard), transform 120ms var(--zc-ease-standard);
 }
+.file-library-workspace .shared-file-list-shell[data-multi-select="false"] .shared-file-list-row.is-selected .shared-file-list-checkbox,
 .file-library-workspace .shared-file-list-shell[data-multi-select="false"] .shared-file-list-header:hover .shared-file-list-select-all,
-.file-library-workspace .shared-file-list-shell[data-multi-select="false"] .shared-file-list-row:hover .shared-file-list-checkbox,
-.file-library-workspace .shared-file-list-shell[data-multi-select="false"] .shared-file-list-row.is-selected:hover .shared-file-list-checkbox {
-  opacity: 0.9;
+.file-library-workspace .shared-file-list-shell[data-multi-select="false"] .shared-file-list-row:hover .shared-file-list-checkbox {
+  opacity: 0.95;
 }
 .file-library-workspace .shared-file-list-shell[data-multi-select="true"] .shared-file-list-row .shared-file-list-checkbox,
 .file-library-workspace .shared-file-list-shell[data-multi-select="true"] .shared-file-list-select-all {
@@ -1473,14 +1475,16 @@
 }
 
 /* 地址栏铅笔按钮平时隐去，悬停地址栏或键盘聚焦时柔和浮现（保持点击响应） */
-.wb-pathbar .wb-path-edit {
+.wb-pathbar > button.wb-icon:last-of-type {
   opacity: 0;
+  width: 22px;
+  flex: 0 0 22px;
   transition: opacity 120ms var(--zc-ease-standard), background-color 120ms var(--zc-ease-standard);
 }
-.wb-pathbar:hover .wb-path-edit,
-.wb-pathbar:focus-within .wb-path-edit,
-.wb-pathbar .wb-path-edit:focus-visible {
-  opacity: 0.85;
+.wb-pathbar:hover > button.wb-icon:last-of-type,
+.wb-pathbar:focus-within > button.wb-icon:last-of-type,
+.wb-pathbar > button.wb-icon:last-of-type:focus-visible {
+  opacity: 0.82;
 }
 
 /* ---- 9.2 Shared Left Directory Tree in Multi-Pane (2/3/4) ---------------- */
@@ -2138,10 +2142,13 @@
 
 /* 空间清理列表本身为独立滚动区，底部操作条置于流式下方，彻底根除任何分辨率下的粘性遮挡 */
 [data-cleanup-authority]:has([data-cleanup-selection-summary]) [data-cleanup-findings-scroll-owner] {
-  max-height: min(44vh, 420px) !important;
+  max-height: min(34vh, 330px) !important;
 }
 [data-cleanup-selection-summary] {
-  position: static !important;
+  position: sticky;
+  bottom: 0;
+  z-index: 10;
+  background: var(--zc-surface);
 }
 
 /* ---- 10.3 Unified Safe Trash Table & History Semantic Rows --------------- */
@@ -2267,4 +2274,1008 @@
   color: var(--zc-primary-text);
 }
 
+/* ============================================================================
+   11. 1:1 Exact Prototype Alignment Layer (Windows Files, 4-Pane & macOS Finder)
+   ========================================================================== */
 
+/* ---- 11.1 Windows Top Tab Row Exact Order, Icons & Soft Badges ----------- */
+.wb-tabs[data-single-tab="true"] .wb-tab:not(:hover):not(:focus-within) .wb-tab-close {
+  opacity: 0;
+  width: 0;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+}
+.wb-tabs[data-single-tab="true"] .wb-tab:not(:hover):not(:focus-within) > [role="tab"] {
+  padding-right: 12px !important;
+}
+
+.wb-finder-inline-slot:empty {
+  display: none;
+}
+
+.wb-tab-actions {
+  position: relative;
+  display: inline-flex !important;
+  align-items: center;
+  gap: 3px !important;
+  margin-left: auto;
+  padding-left: 8px;
+}
+.wb-tab-actions-portal,
+.wb-tab-actions .fm-workflow,
+.wb-tab-actions .fm-primary-toolbar {
+  display: contents !important;
+}
+.wb-tab-actions .wb-tab-inspector-control { order: 1; }
+.wb-tab-actions .wb-quick-compare-btn,
+.wb-tab-actions [data-folder-comparison] { order: 2; }
+.wb-tab-actions .fm-basket-trigger { order: 3; }
+.wb-tab-actions .wb-pane-menu { order: 4; }
+.wb-tab-actions .fm-tasks-trigger { order: 5; }
+.wb-tab-actions .fm-op-results-trigger { order: 6; }
+.wb-tab-actions .wb-tab-cta,
+.wb-tab-actions .fm-organize-cta { order: 7; }
+
+.wb-tab-actions .wb-tab-inspector-control > .file-library-context-toggle {
+  border: 1px solid transparent !important;
+  background: transparent !important;
+  box-shadow: none !important;
+  color: var(--zc-text-secondary) !important;
+}
+.wb-tab-actions .wb-tab-inspector-control > .file-library-context-toggle[aria-pressed="true"] {
+  color: var(--zc-primary-text) !important;
+  background: var(--zc-primary-soft) !important;
+}
+.wb-workbench[data-pane-count="4"] .wb-tab-actions .wb-tab-inspector-control,
+.wb-workbench[data-pane-count="3"] .wb-tab-actions .wb-tab-inspector-control {
+  display: none;
+}
+
+.wb-tab-actions .fm-basket-trigger,
+.wb-tab-actions .fm-tasks-trigger {
+  display: inline-flex !important;
+  align-items: center !important;
+  gap: 5px !important;
+  height: 28px !important;
+  min-height: 28px !important;
+  padding: 0 8px !important;
+  border-radius: 7px !important;
+  border: 1px solid transparent !important;
+  background: transparent !important;
+  color: var(--zc-text-secondary) !important;
+  font-size: 12px !important;
+  font-weight: 500 !important;
+}
+.wb-tab-actions .fm-basket-trigger:hover:not(:disabled),
+.wb-tab-actions .fm-tasks-trigger:hover:not(:disabled) {
+  background: var(--zc-surface-hover) !important;
+  color: var(--zc-text-primary) !important;
+}
+.wb-tab-actions .fm-basket-trigger > svg,
+.wb-tab-actions .fm-tasks-trigger > svg {
+  display: inline-block !important;
+  margin: 0 !important;
+  opacity: 0.82;
+  flex: none;
+}
+.fm-soft-badge {
+  display: inline-grid !important;
+  place-items: center;
+  min-width: 17px;
+  height: 17px;
+  padding: 0 5px !important;
+  margin-left: 1px !important;
+  border-radius: 999px !important;
+  background: var(--zc-primary-soft) !important;
+  color: var(--zc-primary-text) !important;
+  font-size: 10.5px !important;
+  font-weight: 600 !important;
+  font-variant-numeric: tabular-nums;
+  line-height: 1 !important;
+}
+.wb-tab-actions .fm-panel {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 6px);
+  width: min(390px, calc(100vw - 24px));
+  z-index: 55;
+}
+
+/* ---- 11.2 Row 2 Filter / Sort / View / More Exact Alignment -------------- */
+.file-library-more-slot {
+  display: inline-flex;
+  align-items: center;
+}
+.file-library-more-slot:empty {
+  display: none;
+}
+.file-library-more-slot .fm-more-trigger,
+.file-library-sort-quick-btn {
+  display: inline-grid !important;
+  place-items: center;
+  width: 28px !important;
+  min-width: 28px !important;
+  height: 28px !important;
+  min-height: 28px !important;
+  padding: 0 !important;
+  border: 1px solid transparent !important;
+  border-radius: 7px !important;
+  background: transparent !important;
+  color: var(--zc-text-secondary) !important;
+}
+.file-library-more-slot .fm-more-trigger:hover:not(:disabled),
+.file-library-sort-quick-btn:hover:not(:disabled) {
+  background: var(--zc-surface-hover) !important;
+  color: var(--zc-text-primary) !important;
+}
+
+.wb-multi-status-slot:empty {
+  display: none;
+}
+.wb-multi-status-slot > .fl-status {
+  border-top: 1px solid var(--zc-divider);
+}
+
+/* ---- 11.3 Left Sidebar Section Order & Compact Volume Cards -------------- */
+.file-library-workspace:not([data-platform="darwin"]) .file-library-navigation-panel > [data-nav-sec="start"] { order: 0; }
+.file-library-workspace:not([data-platform="darwin"]) .file-library-navigation-panel > [data-nav-sec="favorites"] { order: 1; }
+.file-library-workspace:not([data-platform="darwin"]) .file-library-navigation-panel > [data-nav-sec="recent"] { order: 2; }
+.file-library-workspace:not([data-platform="darwin"]) .file-library-navigation-panel > [data-nav-sec="quick"] { order: 3; }
+.file-library-workspace:not([data-platform="darwin"]) .file-library-navigation-panel > [data-nav-sec="smart"] { order: 4; }
+.file-library-workspace:not([data-platform="darwin"]) .file-library-navigation-panel > [data-nav-sec="tags"] { order: 5; }
+.file-library-workspace:not([data-platform="darwin"]) .file-library-navigation-panel > [data-nav-sec="volumes"] { order: 6; }
+.file-library-workspace:not([data-platform="darwin"]) .file-library-navigation-panel > [data-nav-sec="external"] { order: 7; }
+.file-library-workspace:not([data-platform="darwin"]) .file-library-navigation-panel > section[data-file-library-directory-tree] { order: 9; }
+.file-library-workspace:not([data-platform="darwin"]) .file-library-navigation-panel > [data-nav-sec="managed-locations"] { order: 12; }
+
+.wb-shared-multi-tree .file-library-navigation-panel > [data-nav-sec="start"] { order: 0; }
+.wb-shared-multi-tree .file-library-navigation-panel > [data-nav-sec="favorites"] { order: 1; }
+.wb-shared-multi-tree .file-library-navigation-panel > [data-nav-sec="recent"] { order: 2; }
+.wb-shared-multi-tree .file-library-navigation-panel > [data-nav-sec="quick"] { order: 3; }
+.wb-shared-multi-tree .file-library-navigation-panel > [data-nav-sec="smart"] { order: 4; }
+.wb-shared-multi-tree .file-library-navigation-panel > [data-nav-sec="tags"] { order: 5; }
+.wb-shared-multi-tree .file-library-navigation-panel > [data-nav-sec="volumes"] { order: 6; }
+.wb-shared-multi-tree .file-library-navigation-panel > [data-nav-sec="external"] { order: 7; }
+.wb-shared-multi-tree .file-library-navigation-panel > section[data-file-library-directory-tree] { order: 9; }
+.wb-shared-multi-tree .file-library-navigation-panel > [data-nav-sec="managed-locations"] { order: 12; }
+
+.file-library-workspace:not([data-platform="darwin"]) .file-library-device-card,
+.wb-shared-multi-tree .file-library-device-card {
+  padding: 5px 8px !important;
+  gap: 3px !important;
+  border: 0 !important;
+  border-radius: 7px !important;
+  background: transparent !important;
+  box-shadow: none !important;
+}
+.file-library-workspace:not([data-platform="darwin"]) .file-library-device-card:hover,
+.wb-shared-multi-tree .file-library-device-card:hover {
+  background: var(--zc-surface-hover) !important;
+}
+.zc-nav-refresh-btn {
+  border: 0;
+  background: transparent;
+  color: var(--zc-text-tertiary);
+  font-size: 11px;
+  padding: 0 4px;
+  border-radius: 4px;
+  cursor: pointer;
+}
+.zc-nav-refresh-btn:hover:not(:disabled) {
+  color: var(--zc-text-primary);
+  background: var(--zc-surface-hover);
+}
+
+/* ---- 11.4 Zero-Scroll Inspector Exact Fit (1440x900) --------------------- */
+.file-library-context-inline-header {
+  min-height: 36px !important;
+  padding: 6px 14px !important;
+}
+.file-library-context-inline-header h2 {
+  font-size: 11.5px !important;
+  font-weight: 540 !important;
+  color: var(--zc-text-tertiary) !important;
+}
+.file-library-context-panel-content {
+  padding: 10px 14px 14px !important;
+}
+.file-library-context-preview {
+  height: 124px !important;
+  margin: 0 0 10px !important;
+  border-radius: 12px !important;
+}
+.file-library-context-preview-tag {
+  padding: 1px 7px;
+  border-radius: 5px;
+  background: var(--zc-surface);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.06);
+}
+.file-library-context-actions {
+  margin-top: 8px;
+}
+.file-library-context-actions button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px !important;
+  min-height: 28px !important;
+  padding: 0 11px !important;
+  border-radius: 7px;
+}
+.file-library-context-facts {
+  margin-top: 10px !important;
+  padding-top: 8px !important;
+  gap: 4px !important;
+}
+.zc-browse-personal-marks {
+  margin-top: 10px !important;
+  padding-top: 9px !important;
+  gap: 8px !important;
+}
+.zc-personal-star-btn,
+.zc-personal-link-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: auto !important;
+  min-height: 0 !important;
+  padding: 1px 3px !important;
+  border: 0 !important;
+  border-radius: 4px !important;
+  background: transparent !important;
+  color: var(--zc-primary-text) !important;
+  font-size: 11.5px !important;
+  font-weight: 520 !important;
+  cursor: pointer;
+}
+.zc-personal-link-btn.is-passive {
+  cursor: default;
+  opacity: 0.88;
+}
+.zc-personal-star-btn:hover,
+.zc-personal-link-btn:not(.is-passive):hover {
+  text-decoration: underline;
+}
+.zc-personal-tags-wrap {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.zc-personal-note-textarea {
+  min-height: 46px !important;
+  padding: 6px 8px !important;
+  background: var(--zc-surface) !important;
+}
+.zc-inspector-bottom-actions {
+  margin-top: 8px !important;
+  padding-top: 9px !important;
+}
+.zc-inspector-bottom-actions > button {
+  height: 29px !important;
+  min-height: 29px !important;
+  background: var(--zc-surface) !important;
+}
+
+/* ---- 11.5 macOS Finder 1-Row Toolbar, Sidebar, Preview & Pathbar --------- */
+.wb-workbench[data-platform="darwin"][data-finder-single="true"] > .wb-tabs-row {
+  position: relative;
+  height: 42px;
+  min-height: 42px;
+  padding: 0 10px;
+  gap: 4px;
+  background: var(--zc-surface);
+  border-bottom: 1px solid var(--zc-divider);
+}
+.wb-workbench[data-platform="darwin"][data-finder-single="true"] > .wb-tabs-row > .wb-tabs,
+.wb-workbench[data-platform="darwin"][data-finder-single="true"] > .wb-tabs-row > .wb-tab-navigation {
+  width: 0;
+  height: 0;
+  flex: 0 0 0;
+  overflow: hidden;
+  margin: 0;
+  padding: 0;
+}
+.wb-workbench[data-platform="darwin"][data-finder-single="true"] .wb-finder-inline-slot,
+.wb-workbench[data-platform="darwin"][data-finder-single="true"] .file-library-location-row.is-finder-inline,
+.wb-workbench[data-platform="darwin"][data-finder-single="true"] .file-library-location-row.is-finder-inline > .file-library-command-bar {
+  display: contents !important;
+}
+.wb-workbench[data-platform="darwin"][data-finder-single="true"] .wb-path-section {
+  order: 1;
+  flex: 0 0 auto !important;
+}
+.wb-workbench[data-platform="darwin"][data-finder-single="true"] .wb-pathbar .wb-crumbs,
+.wb-workbench[data-platform="darwin"][data-finder-single="true"] .wb-pathbar .wb-crumbs-empty {
+  display: none !important;
+}
+.wb-workbench[data-platform="darwin"][data-finder-single="true"] .file-library-history-controls {
+  display: none !important;
+}
+.wb-workbench[data-platform="darwin"][data-finder-single="true"] .file-library-command-target {
+  display: inline-flex !important;
+  align-items: center;
+  gap: 4px;
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+  max-width: 240px;
+  padding: 3px 8px;
+  border-radius: 6px;
+  color: var(--zc-text-primary);
+  font-size: 13px;
+  font-weight: 600;
+  pointer-events: none;
+}
+.wb-workbench[data-platform="darwin"][data-finder-single="true"] .fx-target-caret {
+  opacity: 0.55;
+}
+.wb-workbench[data-platform="darwin"][data-finder-single="true"] .file-library-view-switch {
+  order: 10;
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+  padding: 2px;
+  border-radius: 7px;
+  border: 1px solid var(--zc-divider);
+  background: var(--zc-surface-subtle);
+}
+.wb-workbench[data-platform="darwin"] .file-library-view-switch > [data-file-library-view="grid"] { order: 1; }
+.wb-workbench[data-platform="darwin"] .file-library-view-switch > [data-file-library-view="list"] { order: 2; }
+.wb-workbench[data-platform="darwin"] .file-library-view-switch > [data-file-library-view="columns"] { order: 3; }
+.wb-workbench[data-platform="darwin"] .file-library-view-switch > button > span {
+  display: none !important;
+}
+.wb-workbench[data-platform="darwin"][data-finder-single="true"] .file-library-query-menu { order: 11; }
+.wb-workbench[data-platform="darwin"][data-finder-single="true"] .file-library-sort-quick-btn { order: 12; }
+.wb-workbench[data-platform="darwin"][data-finder-single="true"] > .wb-tabs-row > .wb-tab-actions {
+  order: 13;
+  margin-left: 0 !important;
+  padding-left: 0 !important;
+}
+.wb-workbench[data-platform="darwin"][data-finder-single="true"] .wb-tab-actions .fm-tasks-trigger {
+  display: none !important;
+}
+.wb-workbench[data-platform="darwin"][data-finder-single="true"] .wb-tab-actions .fm-basket-trigger > span:not(.fm-count),
+.wb-workbench[data-platform="darwin"][data-finder-single="true"] .wb-pane-menu-text {
+  display: none !important;
+}
+.wb-workbench[data-platform="darwin"][data-finder-single="true"] .wb-tab-actions .fm-basket-trigger .fm-count[data-zero="true"] {
+  display: none !important;
+}
+.wb-workbench[data-platform="darwin"][data-finder-single="true"] > .wb-tabs-row > .wb-new-tab-btn {
+  order: 14;
+  width: 28px;
+  min-width: 28px;
+  flex: 0 0 28px;
+  height: 28px;
+  min-height: 28px;
+}
+.wb-workbench[data-platform="darwin"][data-finder-single="true"] .file-library-more-slot { order: 15; }
+.wb-workbench[data-platform="darwin"][data-finder-single="true"] .wb-tab-actions .wb-tab-cta { order: 16; }
+.wb-workbench[data-platform="darwin"][data-finder-single="true"] .file-library-command-search {
+  order: 17;
+  width: 118px;
+  min-width: 96px;
+  transition: width 160ms cubic-bezier(0.32, 0.72, 0, 1);
+}
+.wb-workbench[data-platform="darwin"][data-finder-single="true"] .file-library-command-search:focus-within {
+  width: 168px;
+}
+
+/* macOS Finder Sidebar Order & Solid Blue Selection */
+.file-library-workspace[data-platform="darwin"] .file-library-navigation-panel > [data-nav-sec="favorites"] { order: 1; }
+.file-library-workspace[data-platform="darwin"] .file-library-navigation-panel > [data-nav-sec="volumes"] { order: 2; }
+.file-library-workspace[data-platform="darwin"] .file-library-navigation-panel > [data-nav-sec="external"] { order: 3; }
+.file-library-workspace[data-platform="darwin"] .file-library-navigation-panel > [data-nav-sec="tags"] { order: 4; }
+.file-library-workspace[data-platform="darwin"] .file-library-navigation-panel > [data-nav-sec="smart"] { order: 5; }
+.file-library-workspace[data-platform="darwin"] .file-library-navigation-item.is-active,
+.file-library-workspace[data-platform="darwin"] .file-library-navigation-item.is-active:hover {
+  background: #0f6fd8 !important;
+  color: #ffffff !important;
+  font-weight: 540;
+}
+.file-library-workspace[data-platform="darwin"] .file-library-navigation-item.is-active svg {
+  color: #ffffff !important;
+}
+
+/* macOS Finder 4th Column Preview & Bottom Pathbar */
+.file-library-workspace[data-platform="darwin"] .browse-column-preview {
+  flex: 1 1 244px;
+  min-width: 244px;
+  max-width: 360px;
+}
+.fl-status-finder {
+  min-height: 29px !important;
+  height: 29px !important;
+  padding-inline: 14px !important;
+  font-size: 11.5px !important;
+}
+.fl-finder-path-crumbs {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  color: var(--zc-text-secondary);
+}
+.fl-finder-crumb-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.fl-finder-crumb-sep {
+  margin-right: 1px;
+  color: var(--zc-text-tertiary);
+  opacity: 0.7;
+}
+.fl-finder-crumb-ico.is-folder {
+  color: #3898ff;
+}
+.fl-finder-crumb-ico.is-drive {
+  color: var(--zc-text-tertiary);
+}
+.fl-finder-right-meta {
+  color: var(--zc-text-tertiary);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* ---- 11.6 Global Rail Notification Dots, Header Buttons & Overview/Spotlight -- */
+.zc-shell-body[data-sidebar-mode="rail"] .zc-nav-item[data-has-badge] {
+  position: relative;
+}
+.zc-shell-body[data-sidebar-mode="rail"] .zc-nav-item[data-has-badge]::after {
+  content: "";
+  position: absolute;
+  top: 6px;
+  right: 8px;
+  width: 5.5px;
+  height: 5.5px;
+  border-radius: 999px;
+  background: var(--zc-primary);
+  box-shadow: 0 0 0 1.5px var(--zc-surface);
+}
+.zc-shell-body[data-sidebar-mode="rail"] .zc-nav-item[data-has-badge="warn"]::after {
+  background: #d97706;
+}
+
+.zc-quiet-text-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--zc-text-secondary);
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+.zc-quiet-text-btn:hover:not(:disabled) {
+  background: var(--zc-surface-hover);
+  color: var(--zc-text-primary);
+}
+
+.zc-danger-solid-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 8px;
+  background: #a32c3b;
+  color: #ffffff;
+  font-size: 12.5px;
+  font-weight: 540;
+  cursor: pointer;
+  box-shadow: 0 1px 2px rgba(163, 44, 59, 0.22);
+  transition: filter 120ms ease, transform 90ms ease;
+}
+.zc-danger-solid-btn:hover:not(:disabled) {
+  filter: brightness(1.06);
+}
+.zc-danger-solid-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.zc-spot-ext-icon.is-neutral,
+.zc-spot-ext-icon.is-neutral[data-file-kind] {
+  background: transparent !important;
+  color: var(--zc-text-tertiary) !important;
+}
+.zc-spot-row-wrap:hover .zc-spot-idle-meta {
+  opacity: 0;
+}
+
+[data-overview-next-steps] > .v340-section-head {
+  justify-content: flex-start !important;
+  gap: 10px !important;
+  align-items: baseline !important;
+}
+
+
+
+/* ---- 11.8 v3.42 exact chrome & table metrics ----------------------------- */
+/* 标题栏：原型只有一个前导标志 + 标题，没有额外的品牌方块 */
+.file-library-workspace .shared-file-list-header,
+.file-library-workspace .shared-file-list-row {
+  padding-right: 10px;
+  padding-left: 8px;
+}
+
+/* 原型未选中行是常规字重，只有选中行抬到 520 */
+.shared-file-list-name-copy > strong {
+  font-weight: 400;
+}
+.shared-file-list-row.is-selected .shared-file-list-name-copy > strong {
+  font-weight: 520;
+}
+
+/* 类型列 12px 正文色，与原型 .cell 一致 */
+.shared-file-list-kind {
+  font-size: 12px;
+  color: var(--zc-text-secondary);
+}
+
+/* 「快速访问」在原型里是普通树行，不是分组标题 */
+.file-library-navigation-panel [data-nav-sec="quick"] > .zc-nav-collapse-head {
+  height: 30px;
+  padding: 0 8px;
+  border-radius: 8px;
+}
+.file-library-navigation-panel [data-nav-sec="quick"] .file-library-navigation-section-title {
+  color: var(--zc-text-secondary);
+  font-size: 13px;
+  font-weight: 400;
+  letter-spacing: 0;
+}
+/* 原型的树分组是静态标签，不显示折叠箭头；点击仍可折叠 */
+.file-library-navigation-panel .zc-nav-collapse-head > .lucide-chevron-down,
+.file-library-navigation-panel .zc-nav-collapse-head > .lucide-chevron-right {
+  display: none;
+}
+
+/* Finder 单行工具栏：搜索框固定在右端约 210px，不能吃掉中间标题的位置 */
+.wb-workbench[data-platform="darwin"][data-finder-single="true"] [data-search-field="true"] {
+  flex: 0 0 210px !important;
+  width: 210px !important;
+  max-width: 210px !important;
+  margin-left: auto;
+}
+
+/* 原型几何：表格在目录树后留 22px，检查器右侧留 11px；行区距表头 5px */
+.file-library-browse-context-layout {
+  padding-right: 11px;
+}
+.file-library-content-body .shared-file-list,
+.file-library-content-body [role="listbox"].shared-file-list {
+  margin-left: 22px;
+  padding-top: 5px;
+}
+
+/* 状态条横跨目录树 + 内容区，与原型一致（单窗格由工作区底部插槽承载） */
+.file-library-status-host {
+  flex: none;
+  min-height: 31px;
+}
+.file-library-status-host > .fl-status {
+  width: 100%;
+}
+
+/* 检查器打开时，命令行右端止于表格右缘（原型 1119），不压到检查器上方 */
+.browse-mode[data-context-open="true"] .file-library-location-row {
+  padding-right: 20px !important;
+}
+
+/* 命令行右对齐：搜索/计数/排序/视图贴近表格右缘，与原型 816..1110 一致 */
+.browse-mode .file-library-location-row .file-library-command-bar {
+  margin-left: auto !important;
+}
+.browse-mode .file-library-location-row .file-library-command-search {
+  flex: 0 0 122px !important;
+  width: 122px !important;
+  min-width: 0 !important;
+  max-width: 122px !important;
+}
+
+/* 原型命令行为 搜索 / 计数 / 排序 / 列表 / 网格 / 更多；筛选菜单并入搜索，不再占位 */
+.wb-workbench[data-platform="win32"] .file-library-location-row .file-library-query-menu {
+  display: inline-flex !important;
+}
+/* 快捷排序按钮与菜单指向同一 details，保留菜单、隐藏重复入口 */
+.wb-workbench[data-platform="win32"] .file-library-sort-quick-btn {
+  display: none !important;
+}
+
+/* 原型检查器只保留 位置/大小/修改/创建 + 个人标记；扩展属性默认收起不占位 */
+.file-library-context-more {
+  display: none !important;
+}
+
+/* 标题栏：原型是 28px 面板开关 + 「文件 / 副标题」，无品牌块 */
+.zc-titlebar-toggle {
+  opacity: 1;
+  position: static;
+  transform: none;
+  background: transparent;
+  box-shadow: none;
+  color: var(--zc-text-secondary);
+}
+.zc-titlebar-toggle[data-sidebar-mode="rail"],
+.zc-titlebar-toggle[data-sidebar-mode="hidden"] {
+  background: transparent;
+  color: var(--zc-text-secondary);
+}
+/* 侧栏品牌：原型 30px（图标轨 26px），文字 13/11 */
+.zc-sidebar-brand {
+  gap: 9px;
+  padding: 0 6px 14px;
+}
+.zc-sidebar[data-sidebar-mode="rail"] .zc-sidebar-brand {
+  justify-content: center;
+  flex-direction: column;
+  gap: 5px;
+  padding: 0 0 8px;
+}
+.zc-sidebar[data-sidebar-mode="rail"] .zc-sidebar-brand .zc-sidebar-brand-text {
+  display: none;
+}
+.zc-sidebar[data-sidebar-mode="rail"] .zc-sidebar-brand [data-brand-mark-size] {
+  width: 26px;
+  height: 26px;
+}
+
+/* 树分组标题按原型 10.5px/20px 盒高，分组之间不再叠加 2px/10px */
+.file-library-navigation-panel {
+  gap: 0;
+}
+.file-library-navigation-panel .file-library-navigation-section {
+  gap: 0;
+}
+.file-library-navigation-panel .file-library-navigation-section-title {
+  padding: 3px 8px;
+  font-size: 10.5px;
+  line-height: 14px;
+  letter-spacing: 0.04em;
+}
+.file-library-navigation-panel .file-library-navigation-section > .zc-nav-collapse-head,
+.file-library-navigation-panel .file-library-navigation-section-heading > .zc-nav-collapse-head {
+  padding: 0;
+  min-height: 0;
+  height: auto;
+}
+
+/* 覆盖 data-layout=large 的 12px 间距：原型树从 10px 顶部内边距开始 */
+.file-library-workspace[data-layout="large"] .file-library-navigation-panel {
+  gap: 0;
+  padding-top: 10px;
+}
+.file-library-workspace[data-tree-inline="true"] .file-library-navigation-section {
+  gap: 0;
+}
+
+/* 图标轨导航按原型 40px 行高、无间隙，品牌块留出 61px */
+.zc-sidebar[data-sidebar-mode="rail"] .zc-sidebar-brand {
+  min-height: 61px !important;
+}
+.zc-sidebar[data-sidebar-mode="rail"] .zc-sidebar-nav {
+  gap: 0 !important;
+}
+.zc-sidebar[data-sidebar-mode="rail"] .zc-nav-item {
+  height: 40px !important;
+  min-height: 40px !important;
+}
+
+/* 图标轨不再单独占一行放展开按钮：标题栏开关已提供同一入口 */
+.zc-sidebar[data-sidebar-mode="rail"] .zc-sidebar-expand {
+  display: none !important;
+}
+
+.zc-sidebar[data-sidebar-mode="rail"] .zc-nav-group {
+  gap: 0 !important;
+}
+.zc-sidebar[data-sidebar-mode="rail"] .zc-sidebar-nav {
+  margin-top: -8px;
+}
+
+/* 单标签页不显示关闭按钮，与原型一致 */
+.wb-tabs[data-single-tab="true"] .wb-tab-close {
+  display: none !important;
+}
+
+/* 命令组内部节奏：搜索→计数 15px、计数→排序 20px，右侧留 20px 与原型 1099 对齐 */
+.browse-mode .file-library-location-row .file-library-command-bar {
+  padding-right: 20px !important;
+}
+
+/* 磁盘行按原型压缩到 38px（含名称/可用空间/占用条） */
+.file-library-navigation-panel .file-library-device-row {
+  min-height: 38px;
+  padding: 3px 7px;
+  gap: 6px;
+}
+.file-library-navigation-panel .file-library-device-name b {
+  font-size: 12.5px;
+}
+.file-library-navigation-panel .file-library-device-detail {
+  font-size: 10.5px;
+  line-height: 1.25;
+}
+
+/* Finder 工具栏的「整理此文件夹」是普通文字按钮，不是蓝色主操作 */
+.wb-workbench[data-platform="darwin"][data-finder-single="true"] .fm-organize-cta {
+  border-color: transparent !important;
+  background: transparent !important;
+  color: var(--zc-text-secondary) !important;
+  box-shadow: none !important;
+}
+.wb-workbench[data-platform="darwin"][data-finder-single="true"] .fm-organize-cta:hover {
+  background: var(--zc-surface-hover) !important;
+  color: var(--zc-text-primary) !important;
+}
+
+/* 清理页底栏常驻并吸底：0 选中也显示摘要与禁用的主操作 */
+[data-cleanup-selection-summary] {
+  position: sticky;
+  bottom: 0;
+  z-index: 10;
+  background: var(--zc-surface);
+}
+
+/* 清理底栏压到 48px，避免吸底时遮挡最后一行 */
+[data-cleanup-selection-summary] {
+  padding: 8px 14px !important;
+  min-height: 48px;
+  align-items: center;
+}
+
+/* 历史批次行扁平化：分隔线替代卡片，时间并入副行，胶囊降为纯文本 */
+.zc-history-batch-row {
+  border: 0 !important;
+  border-bottom: 1px solid var(--zc-divider) !important;
+  border-radius: 0 !important;
+  padding: 10px 6px !important;
+}
+.zc-history-batch-row:hover {
+  background: var(--zc-surface-hover) !important;
+  border-color: var(--zc-divider) !important;
+}
+.zc-history-batch-row .zc-history-pill {
+  padding: 0 !important;
+  border: 0 !important;
+  background: transparent !important;
+  color: var(--zc-text-tertiary) !important;
+  font-size: 11.5px !important;
+}
+.zc-history-batch-row > .lucide-chevron-right {
+  display: none;
+}
+
+/* 候选面板裁剪超出行，避免吸底栏下方透出虚拟行文字 */
+[data-cleanup-findings] {
+  overflow: hidden;
+}
+
+/* 面板材质向原型靠拢：14px 圆角 + 1px 发丝环 + 极轻投影，替代硬边框 */
+.v340-panel,
+.v340-status-band,
+[data-metric-strip] {
+  box-shadow: 0 0 0 1px rgba(24, 48, 80, 0.05), 0 1px 2px rgba(24, 48, 80, 0.03);
+}
+
+/* 降低彩色噪音：侧栏计数、任务图标底色、文件类型图标统一压饱和 */
+.zc-nav-badge {
+  background: transparent !important;
+  color: var(--zc-text-tertiary) !important;
+  padding: 0 !important;
+  min-width: 0 !important;
+}
+.v340-task-icon {
+  background: #f1f4f9 !important;
+  color: var(--zc-text-secondary) !important;
+}
+.zc-spot-ext-icon {
+  filter: saturate(0.6);
+}
+.v340-page h1 {
+  font-weight: 620;
+  letter-spacing: -0.02em;
+}
+
+/* 字号收紧到原型档位：正文 13、辅助 11.5，行高同步压紧 */
+.text-sm {
+  font-size: 13px !important;
+  line-height: 1.45 !important;
+}
+.text-xs {
+  font-size: 11.5px !important;
+  line-height: 1.45 !important;
+}
+.v340-page-sub {
+  line-height: 1.45;
+}
+
+/* 概览标题与卡片描边再向原型靠一档 */
+.v340-page h1 {
+  font-size: 25px !important;
+  font-weight: 600 !important;
+  letter-spacing: -0.022em !important;
+  line-height: 1.28 !important;
+}
+.v340-panel,
+.v340-status-band,
+[data-metric-strip] {
+  box-shadow: 0 0 0 1px rgba(24, 48, 80, 0.07), 0 1px 2px rgba(24, 48, 80, 0.035) !important;
+}
+
+/* 概览页顶部留白对齐原型：标题不再贴住窗口上沿 */
+.zc-app-workspace > main[data-workspace-view="scanner"] .v340-page {
+  padding-top: 28px;
+}
+
+/* 页头与首块之间收紧到原型节奏（18 + 8 = 26px） */
+.v340-page > header {
+  margin-bottom: 8px;
+}
+
+/* 文件树导航减压：收窄内边距、降字号、给分组更多纵向呼吸 */
+.file-library-navigation-panel {
+  padding: 10px 6px 12px !important;
+  font-size: 12px !important;
+}
+.file-library-navigation-panel .file-library-navigation-item {
+  min-height: 28px !important;
+  padding: 0 6px !important;
+  font-size: 12px !important;
+}
+.file-library-navigation-panel .file-library-navigation-section-title {
+  padding: 8px 6px 3px !important;
+  letter-spacing: 0.05em !important;
+}
+
+/* 文件树文字回到主文字色，图标与文字留出 6px 间距，消除“发虚” */
+.file-library-navigation-panel .file-library-navigation-item {
+  color: var(--zc-text-primary) !important;
+}
+.file-library-navigation-panel .file-library-navigation-item > div {
+  gap: 6px !important;
+}
+
+/* 窄窗口下顶部动作行减压：低频入口收成图标，标签行不再挤成一排 */
+@media (max-width: 1240px) {
+  .wb-tabs-row { gap: 4px; }
+  .wb-tab-actions { gap: 2px; }
+  .wb-quick-compare-btn > span,
+  .fm-tasks-trigger > span:not(.fm-count),
+  .fm-basket-trigger > span:not(.fm-count) { display: none; }
+  .wb-tab { max-width: 150px; }
+  .wb-tab-label { overflow: hidden; text-overflow: ellipsis; }
+}
+
+/* 720 高窗口下清理/整理列表被压缩到几十像素：给列表一个可用下限，页面改为滚动 */
+[data-cleanup-findings] {
+  min-height: 300px;
+}
+
+/* 1080 高窗口里吸底栏会压住最后一行：改回流式放在列表之后 */
+[data-cleanup-selection-summary] {
+  position: static !important;
+}
+
+/* 卷容量副文案降到 10.5px，避免 128.0 GB / 512.0 GB 被截断 */
+.file-library-device-detail {
+  font-size: 10.5px !important;
+}
+
+/* 弹出按钮不再常驻占宽：悬停/聚焦时才浮出，卷容量与卷名可获得完整宽度 */
+.file-library-device-row {
+  position: relative;
+}
+.file-library-device-eject {
+  position: absolute !important;
+  right: 4px;
+  top: 50%;
+  transform: translateY(-50%);
+  opacity: 0;
+  pointer-events: none;
+  background: var(--zc-surface);
+  border-radius: 6px;
+}
+.file-library-device-row:hover .file-library-device-eject,
+.file-library-device-row:focus-within .file-library-device-eject {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.zc-history-pill.is-warn {
+  color: var(--zc-warning-text) !important;
+}
+
+/* 窄窗口下目录筛选框收窄，给排序/视图让位 */
+@media (max-width: 1240px) {
+  .file-library-command-search-field {
+    width: 148px !important;
+    min-width: 148px !important;
+  }
+}
+
+/* 低高度窗口：整理页压缩说明行，把高度让给组列表 */
+@media (max-height: 800px) {
+  [data-metric-strip] dd + span { display: none; }
+  [data-organize-plan-header] p.mt-1 { display: none; }
+  [data-organize-plan-header] { padding-block: 10px !important; }
+  .zc-organize-scope-strip { padding-block: 5px !important; }
+}
+
+/* 清理行内动作默认收起，悬停/聚焦才出现，减少每行 3 个图标的噪音 */
+article[data-analysis-finding-id] [data-cleanup-row-actions] button {
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 120ms var(--zc-ease-standard);
+}
+article[data-analysis-finding-id]:hover [data-cleanup-row-actions] button,
+article[data-analysis-finding-id]:focus-within [data-cleanup-row-actions] button {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+/* 回收站行内“还原”点击区补到 28px */
+.zc-trash-restore-btn {
+  min-height: 28px;
+  padding-inline: 10px;
+}
+
+/* 色彩层级对齐原型：侧栏浅蓝灰、内容区近白、面板纯白 */
+.zc-sidebar {
+  background-color: #f4f7fb !important;
+}
+.zc-app-workspace main {
+  background-color: #fcfdff !important;
+}
+
+/* 文件树与弹道同属侧栏层，统一浅蓝灰，内容区才是近白 */
+.file-library-navigation-slot {
+  background-color: #f4f7fb !important;
+}
+
+/* 激活态对齐原型的更深一档蓝：底 #e2edfb、字 #0854a8 */
+.zc-nav-item[aria-current="page"],
+.zc-nav-item.is-active,
+.file-library-navigation-item.is-active {
+  background-color: #e2edfb !important;
+  color: #0854a8 !important;
+}
+
+/* 文件表补卡片边界：14px 圆角 + 发丝环，与概览/清理面板同材质 */
+.browse-results-panel {
+  background: var(--zc-surface);
+  border-radius: 14px;
+  box-shadow: 0 0 0 1px rgba(24, 48, 80, 0.07), 0 1px 2px rgba(24, 48, 80, 0.035);
+  overflow: hidden;
+  margin: 10px 12px !important;
+}
+
+/* 历史行状态之间补分隔点，避免“部分成功 1 可恢复 需要处理 2”连读 */
+.zc-history-pill + .zc-history-pill::before {
+  content: "·";
+  margin-right: 6px;
+  color: var(--zc-text-tertiary);
+}
+
+/* 设置内导航按原型做成独立卡片，与近白内容区分层 */
+[data-settings-v340] [data-settings-section-nav-shell] {
+  margin: 10px 0 10px 12px;
+  padding: 10px 8px;
+  background: var(--zc-surface);
+  border-right: 0;
+  border-radius: 14px;
+  box-shadow: 0 0 0 1px rgba(24, 48, 80, 0.07), 0 1px 2px rgba(24, 48, 80, 0.035);
+}

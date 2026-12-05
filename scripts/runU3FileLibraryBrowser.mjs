@@ -97,7 +97,7 @@ try {
   await left.locator("[data-file-library-query-menu] > summary").click();
   checks.push("Sort remains pane/tab-local across tab activation");
   await setPaneCount(page, 2);
-  await page.locator("[data-wb-multi-bar-slot] [data-file-library-context-toggle]").waitFor();
+  await page.locator(".wb-tab-actions [data-file-library-context-toggle]").waitFor();
   const right = page.locator('[role="tabpanel"]:not([hidden]) [data-pane-id]').nth(1);
   await right.locator(".wb-subpane-head").click();
   await page.getByRole("button", { name: "Edit path (Ctrl/Cmd+L)", exact: true }).click();

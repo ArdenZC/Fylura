@@ -432,7 +432,7 @@ describe("Organize independent review behavior", () => {
     expect(container.querySelectorAll("[data-workflow-marker]")).toHaveLength(4);
     expect(container.querySelector('[data-workflow-marker="blocked"] svg')?.getAttribute("aria-hidden")).toBe("true");
     expect(container.querySelector("[data-organize-execution-boundary]")).not.toBeNull();
-    expect(button(t("organizeReviewExecution")).disabled).toBe(true);
+    expect(button(t("organizeReviewPreviewExecute")).disabled).toBe(true);
     expect(apiMocks.getOrganizationPlanDryRun).not.toHaveBeenCalled();
   });
 
@@ -461,7 +461,7 @@ describe("Organize independent review behavior", () => {
 
     await act(async () => root.render(createElement(ChromeProvider, { value: chrome, children: createElement(OrganizeSuggestionsView) })));
     await flush();
-    await act(async () => button(t("organizeReviewExecution")).click());
+    await act(async () => button(t("organizeReviewPreviewExecute")).click());
     await flush();
 
     expect(apiMocks.getOrganizationPlanDryRun).toHaveBeenCalledOnce();
@@ -485,7 +485,7 @@ describe("Organize independent review behavior", () => {
 
     await act(async () => root.render(createElement(ChromeProvider, { value: chrome, children: createElement(OrganizeSuggestionsView) })));
     await flush();
-    await act(async () => button(t("organizeReviewExecution")).click());
+    await act(async () => button(t("organizeReviewPreviewExecute")).click());
     await flush();
 
     expect(apiMocks.getOrganizationPlanDryRun).toHaveBeenCalledOnce();
@@ -532,7 +532,7 @@ describe("Organize independent review behavior", () => {
 
     await act(async () => root.render(createElement(ChromeProvider, { value: chrome, children: createElement(OrganizeSuggestionsView) })));
     await flush();
-    await act(async () => button(t("organizeReviewExecution")).click());
+    await act(async () => button(t("organizeReviewPreviewExecute")).click());
     await flush();
     expect(container.querySelector('[data-durable-task="failed"]')).not.toBeNull();
 
@@ -540,7 +540,7 @@ describe("Organize independent review behavior", () => {
     await flush();
     expect(container.querySelector('[data-durable-task="failed"]')).toBeNull();
 
-    await act(async () => button(t("organizeReviewExecution")).click());
+    await act(async () => button(t("organizeReviewPreviewExecute")).click());
     await flush();
     expect(container.querySelector('[data-durable-task="failed"]')).not.toBeNull();
 
@@ -548,7 +548,7 @@ describe("Organize independent review behavior", () => {
     await flush();
     expect(container.querySelector('[data-durable-task="failed"]')).toBeNull();
 
-    await act(async () => button(t("organizeReviewExecution")).click());
+    await act(async () => button(t("organizeReviewPreviewExecute")).click());
     await flush();
     expect(apiMocks.getOrganizationPlanDryRun).toHaveBeenCalledTimes(3);
     expect(container.textContent).toContain(t("organizeDryRunTitle"));
@@ -717,7 +717,7 @@ describe("Organize independent review behavior", () => {
   it("keeps group acceptance out of requires-decision when the backend action intersection is unavailable and confirms a single ordinary item mutation", async () => {
     await act(async () => root.render(createElement(ChromeProvider, { value: chrome, children: createElement(OrganizeSuggestionsView) })));
     await flush();
-    await act(async () => button("需要我决定").click());
+    await act(async () => button("待我确认").click());
     await flush();
 
     expect(container.textContent).toContain("置信度较低 (1)");
@@ -746,7 +746,7 @@ describe("Organize independent review behavior", () => {
     expect(apiMocks.updateOrganizationPlanDecisions.mock.calls[0]?.[0]?.safeBatch).not.toBe(true);
     expect(container.textContent).toContain("没有需要你决定的分组");
     expect(container.textContent).toContain("待你决定0");
-    const dryRun = button("检查执行");
+    const dryRun = button("预览并执行");
     expect(dryRun.disabled).toBe(false);
     expect(useOrganizationPlanStore.getState().groups[0]?.readiness).toBe("reviewed");
   });
@@ -790,7 +790,7 @@ describe("Organize independent review behavior", () => {
     const planActions = [...container.querySelectorAll("summary")].find((item) => item.textContent?.includes(t("organizePlanActions")));
     await act(async () => planActions?.click());
     expect(button(t("organizePlanAnalyze")).disabled).toBe(true);
-    await act(async () => button("需要我决定").click());
+    await act(async () => button("待我确认").click());
     await flush();
     await act(async () => container.querySelector<HTMLElement>(`[data-organize-group-row="${reviewGroup.groupId}"]`)?.click());
     await flush();
@@ -812,7 +812,7 @@ describe("Organize independent review behavior", () => {
 
     await act(async () => root.render(createElement(ChromeProvider, { value: chrome, children: createElement(OrganizeSuggestionsView) })));
     await flush();
-    await act(async () => button("需要我决定").click());
+    await act(async () => button("待我确认").click());
     await flush();
 
     await act(async () => button("纳入整组").click());
@@ -911,7 +911,7 @@ describe("Organize independent review behavior", () => {
     expect(container.querySelector(`[data-organize-group-row="${reviewedGroup.groupId}"]`)).toBeTruthy();
     expect(container.textContent).toContain("已复核");
     expect([...container.querySelectorAll<HTMLButtonElement>("button")].some((item) => item.textContent?.includes("纳入整组"))).toBe(false);
-    await act(async () => button("需要我决定").click());
+    await act(async () => button("待我确认").click());
     await flush();
     expect(container.textContent).toContain("没有需要你决定的分组");
     expect(container.querySelector(`[data-organize-group-row="${reviewedGroup.groupId}"]`)).toBeNull();
@@ -922,7 +922,7 @@ describe("Organize independent review behavior", () => {
     apiMocks.queryOrganizationPlanGroupItems.mockResolvedValue({ planId: plan.id, groupId: reviewGroup.groupId, planRevision: 5, projectionFingerprint: reviewGroup.projectionFingerprint, items: [noPreview], nextCursor: null, hasMore: false });
     await act(async () => root.render(createElement(ChromeProvider, { value: chrome, children: createElement(OrganizeSuggestionsView) })));
     await flush();
-    await act(async () => button("需要我决定").click());
+    await act(async () => button("待我确认").click());
     await act(async () => container.querySelector<HTMLElement>(`[data-organize-group-row="${reviewGroup.groupId}"]`)?.click());
     await flush();
     const unavailable = button("当前不能接受");
@@ -954,7 +954,6 @@ describe("Organize independent review behavior", () => {
     apiMocks.queryOrganizationPlanGroupItems.mockResolvedValue({ planId: plan.id, groupId: collisionGroup.groupId, planRevision: plan.revision, projectionFingerprint: collisionGroup.projectionFingerprint, items: [collisionItem], nextCursor: null, hasMore: false });
     await act(async () => root.render(createElement(ChromeProvider, { value: chrome, children: createElement(OrganizeSuggestionsView) })));
     await flush();
-    await act(async () => button("暂不可处理").click());
     await act(async () => container.querySelector<HTMLElement>(`[data-organize-group-row="${collisionGroup.groupId}"]`)?.click());
     await flush();
     const unavailable = button("当前不能接受");
@@ -967,7 +966,7 @@ describe("Organize independent review behavior", () => {
     apiMocks.updateOrganizationPlanDecisions.mockRejectedValueOnce(new Error("organization_item_accept_not_available"));
     await act(async () => root.render(createElement(ChromeProvider, { value: chrome, children: createElement(OrganizeSuggestionsView) })));
     await flush();
-    await act(async () => button("需要我决定").click());
+    await act(async () => button("待我确认").click());
     await act(async () => container.querySelector<HTMLElement>(`[data-organize-group-row="${reviewGroup.groupId}"]`)?.click());
     await flush();
     await act(async () => button("接受此建议").click());
@@ -1008,7 +1007,7 @@ describe("Organize independent review behavior", () => {
 
     await act(async () => root.render(createElement(ChromeProvider, { value: chrome, children: createElement(OrganizeSuggestionsView) })));
     await flush();
-    await act(async () => button("需要我决定").click());
+    await act(async () => button("待我确认").click());
     await act(async () => container.querySelector<HTMLElement>(`[data-organize-group-row="${reviewGroup.groupId}"]`)?.click());
     await flush();
     await act(async () => button("接受此建议").click());

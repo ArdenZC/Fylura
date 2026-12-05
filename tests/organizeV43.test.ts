@@ -12,7 +12,7 @@ describe("Organize Files V4.3 group-first review contracts", () => {
 
     expect(view).toContain('useState<ReviewTab>("plan")');
     expect(view).toContain("state.groups");
-    expect(view).toContain('group.readiness === "ready"');
+    expect(view).toContain('if (activeTab === "plan") return true;');
     expect(view).toContain('group.readiness === "requires-decision"');
     expect(view).toContain('group.readiness === "reviewed"');
     expect(view).toContain('group.readiness === "blocked"');
@@ -25,8 +25,8 @@ describe("Organize Files V4.3 group-first review contracts", () => {
     const view = read("src/views/organize/OrganizeSuggestionsView.tsx");
 
     expect(view).toContain("updateGroupDecision");
-    expect(view).toContain('handleGroupDecision(group, "accepted")');
-    expect(view).toContain('handleGroupDecision(group, "kept")');
+    expect(view).toContain('handleGroupDecision(group, included ? "undecided" : "accepted")');
+    expect(view).toContain('handleGroupDecision(activeGroup, "kept")');
     expect(view).toContain("updateDecision");
     expect(view).toContain('handleItemDecision(activeItem, "edited", editedName.trim())');
     expect(view).toContain("validateOrganizeFileNameForOriginal");

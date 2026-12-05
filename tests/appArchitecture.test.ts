@@ -114,7 +114,7 @@ describe("app render architecture", () => {
     const vaultQuery = read("src/views/vault/controllers/useVaultQueryController.ts");
     const fileLibraryStore = read("src/store/useFileLibraryStore.ts");
 
-    expect(scanner).toContain("buildOverviewSummary(stats, overviewRoots, t, language)");
+    expect(scanner).toContain("overviewRoots");
     expect(overviewModel).toContain("stats.totalSize");
     expect(overviewModel).toContain("stats.totalFiles");
     expect(scanner).not.toContain("files.reduce((sum, file) => sum + file.size");
@@ -277,8 +277,8 @@ describe("app render architecture", () => {
     // Overview owns content layout; the App Shell owns the workspace heading.
     expect(scanner).not.toContain("PageHeader");
     expect(scanner).toContain("OverviewPriorityTask");
-    expect(scanner).toContain("OverviewSpaceSummary");
-    expect(scanner).toContain("OverviewRecentActivityList");
+    expect(scanner).toContain("OverviewRecentFilesList");
+    expect(scanner).toContain("OverviewSystemCoverage");
     expect(scanner).toContain("OverviewBackgroundTaskList");
     expect(scanner).toContain("pageSurface");
     expect(scanner).not.toContain("ScannerSummaryChip");

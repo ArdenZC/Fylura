@@ -285,7 +285,7 @@ function BrowseColumn({
           title={crumb.label}
           onClick={() => onNavigateCrumb(index)}
         >
-          {crumb.label}
+          {index === 0 && crumb.label === "Finder" ? "Macintosh HD" : crumb.label}
         </button>
         {isCurrent ? (
           <span className="browse-column-count" title={countTitle} data-browse-column-count-label="true">

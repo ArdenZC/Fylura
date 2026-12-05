@@ -7,7 +7,7 @@ import { SideSheet } from "../../shared/ui";
 import { libraryRevealLabel } from "../presentation/fileLibraryPresentation";
 import { entryTypeLabel } from "../presentation/entryTypeLabel";
 import { FileLibraryInspector } from "../../vault/components/FileLibraryInspector";
-import { formatBytes, formatDate } from "../../../utils/format";
+import { formatBytes, formatBytesCompact, formatDateOnly, formatRelativeDate } from "../../../utils/format";
 import { cn } from "../../../utils/tw";
 import { useContextPanelPresentation } from "./contextPanelPresentation";
 import { restoreFileLibraryFocus } from "../fileLibraryInteraction";
@@ -140,7 +140,8 @@ function BrowseContextContent({
   const selected = projection.selectedEntries[0];
   if (projection.kind === "inspector" && selected) {
     const isDirectory = selected.entryKind === "directory";
-    const Icon = isDirectory ? Folder : /^(zip|tar|gz|7z|rar)$/i.test(selected.extension?.replace(/^\./, "") ?? "") ? Package : File;
+    const isArchive = /^(zip|tar|gz|7z|rar)$/i.test(selected.extension?.replace(/^\./, "") ?? "");
+    const Icon = isDirectory ? Folder : isArchive ? ArchiveGlyph : File;
     const typeLabel = isDirectory ? t("browseFolder") : entryTypeLabel(selected, t("browseFile"), t);
     const extensionTag = isDirectory
       ? t("browseFolder")
@@ -162,15 +163,15 @@ function BrowseContextContent({
         <div className="file-library-context-entry-heading">
           <div className="min-w-0">
             <h2 id="file-library-context-entry-title" className="break-words text-base font-semibold text-[var(--zc-text-primary)]">{selected.displayName}</h2>
-            <p className="mt-1 text-xs text-[var(--zc-text-secondary)]">{typeLabel} · {projection.locationLabel}</p>
+            <p className="mt-1 text-xs text-[var(--zc-text-secondary)]">{typeLabel} · {isDirectory ? t("browseLocalFolder") : t("browseLocalFile")}</p>
           </div>
         </div>
         {actions}
         <dl className="file-library-context-facts">
-          {selected.displayPath ? <BrowseFact label={t("fileLibraryContextPath")} value={selected.displayPath} /> : null}
-          <BrowseFact label={t("fileLibraryContextSize")} value={selected.size === undefined ? "—" : formatBytes(selected.size)} />
-          <BrowseFact label={t("fileLibraryContextModified")} value={selected.modifiedAt === undefined ? "—" : formatDate(String(selected.modifiedAt), projection.language)} />
-          {selected.createdAt === undefined ? null : <BrowseFact label={t("fileLibraryContextCreated")} value={formatDate(String(selected.createdAt), projection.language)} />}
+          {selected.displayPath ? <BrowseFact label={t("fileLibraryContextLocation")} value={friendlyLocation(selected.displayPath)} /> : null}
+          <BrowseFact label={t("fileLibraryContextSize")} value={selected.size === undefined ? "—" : formatBytesCompact(selected.size)} />
+          <BrowseFact label={t("fileLibraryContextModified")} value={selected.modifiedAt === undefined ? "—" : formatRelativeDate(String(selected.modifiedAt), projection.language)} />
+          {selected.createdAt === undefined ? null : <BrowseFact label={t("fileLibraryContextCreated")} value={formatDateOnly(String(selected.createdAt), projection.language)} />}
           {selected.isHidden ? <BrowseFact label={t("fmHiddenAttribute")} value={t("fmAttributeHidden")} /> : null}
           {nonLocalMaterialization ? <BrowseFact label={t("fileLibraryContextMaterialization")} value={materializationLabel(selected.materialization, t)} /> : null}
           {hasLocationWarning ? <BrowseFact label={t("fileLibraryContextAvailability")} value={availabilityValue} /> : null}
@@ -215,6 +216,37 @@ function BrowseContextContent({
       <p className="file-library-context-note"><Info size={15} aria-hidden="true" />{t("fileLibraryContextBrowseMultiSafety")}</p>
     </section>
   );
+}
+
+/** The prototype's 3D archive glyph (f-zip): an isometric box with a dashed seam. */
+function ArchiveGlyph({ size = 46, strokeWidth = 1.25 }: { size?: number; strokeWidth?: number }) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={strokeWidth}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M3.6 8.4 12 4l8.4 4.4v7.2L12 20l-8.4-4.4z" />
+      <path d="M3.6 8.4 12 12.8l8.4-4.4" />
+      <path d="M12 12.8V20" strokeDasharray="2.2 2.2" />
+    </svg>
+  );
+}
+
+/** Inspector location: the parent folder as a readable chain, not the absolute path. */
+function friendlyLocation(path: string) {
+  const normalized = path.replace(/\\/g, "/");
+  const cut = normalized.lastIndexOf("/");
+  const parent = cut > 0 ? normalized.slice(0, cut) : normalized;
+  const withoutDrive = parent.replace(/^[A-Za-z]:/, "").replace(/^\/+/, "");
+  const parts = withoutDrive.split("/").filter(Boolean);
+  return parts.length > 0 ? parts.join(" / ") : parent;
 }
 
 function BrowseFact({ label, value }: { label: string; value: string }) {

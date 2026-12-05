@@ -14,6 +14,7 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   Radar,
+  RotateCw,
   Search,
   Settings,
   Sparkles,
@@ -153,7 +154,7 @@ export function AppShell() {
     }
     playPageEnter(viewStageRef.current);
   }, [view]);
-  const { t } = useI18nContext();
+  const { language, t } = useI18nContext();
   const stats = useFileLibraryStore((state) => state.stats);
   const scope = useFileLibraryStore((state) => state.scope);
   const sidebarHidden = useAppStore((state) => state.sidebarHidden);
@@ -242,28 +243,66 @@ export function AppShell() {
                       view={view}
                       activeLabel={activeLabel}
                       headingDescription={headingDescription}
-                      actions={view === "restore" || view === "cleanup" ? (
+                      actions={view === "organize" ? (
+                        <button
+                          type="button"
+                          className={cn("zc-quiet-pill", focusVisibleState)}
+                          onClick={() => window.dispatchEvent(new CustomEvent("zc:organize-regenerate"))}
+                        >
+                          <RotateCw size={13.5} aria-hidden="true" />
+                          <span>{language === "en" ? "Regenerate suggestions" : "重新生成建议"}</span>
+                        </button>
+                      ) : view === "cleanup" ? (
                         <div className="flex flex-wrap items-center gap-2">
-                          {view === "restore" ? (
-                            <button
-                              type="button"
-                              className={cn("zc-quiet-pill", focusVisibleState)}
-                              onClick={() => {
-                                const payload = JSON.stringify(useOperationQueueStore.getState().operationLogs, null, 2);
-                                const blob = new Blob([payload], { type: "application/json;charset=utf-8" });
-                                const url = URL.createObjectURL(blob);
-                                const anchor = document.createElement("a");
-                                anchor.href = url;
-                                anchor.download = `fylura-history-${new Date().toISOString().slice(0, 10)}.json`;
-                                anchor.click();
-                                window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-                              }}
-                            >
-                              {t("historyExportRecords")}
-                            </button>
-                          ) : null}
-                          <button type="button" className={cn("zc-quiet-pill", focusVisibleState)} onClick={() => setView("safe_trash")}>
+                          <button type="button" className={cn("zc-quiet-text-btn", focusVisibleState)} onClick={() => setView("safe_trash")}>
                             {t("openSafeTrash")}
+                          </button>
+                          <button
+                            type="button"
+                            className={cn("zc-quiet-pill", focusVisibleState)}
+                            onClick={() => window.dispatchEvent(new CustomEvent("zc:cleanup-rescan"))}
+                          >
+                            <RotateCw size={13.5} aria-hidden="true" />
+                            <span>{t("overviewRescanAction")}</span>
+                          </button>
+                        </div>
+                      ) : view === "safe_trash" ? (
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            className={cn("zc-quiet-pill", focusVisibleState)}
+                            onClick={() => window.dispatchEvent(new CustomEvent("zc:trash-select-all"))}
+                          >
+                            {language === "en" ? "Select all" : "全选"}
+                          </button>
+                          <button
+                            type="button"
+                            className={cn("zc-danger-solid-btn", focusVisibleState)}
+                            onClick={() => window.dispatchEvent(new CustomEvent("zc:trash-empty"))}
+                          >
+                            {language === "en" ? "Empty Safe Trash" : "清空回收站"}
+                          </button>
+                        </div>
+                      ) : view === "restore" ? (
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button type="button" className={cn("zc-quiet-text-btn", focusVisibleState)} onClick={() => setView("safe_trash")}>
+                            {t("openSafeTrash")}
+                          </button>
+                          <button
+                            type="button"
+                            className={cn("zc-quiet-pill", focusVisibleState)}
+                            onClick={() => {
+                              const payload = JSON.stringify(useOperationQueueStore.getState().operationLogs, null, 2);
+                              const blob = new Blob([payload], { type: "application/json;charset=utf-8" });
+                              const url = URL.createObjectURL(blob);
+                              const anchor = document.createElement("a");
+                              anchor.href = url;
+                              anchor.download = `fylura-history-${new Date().toISOString().slice(0, 10)}.json`;
+                              anchor.click();
+                              window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+                            }}
+                          >
+                            {t("historyExportRecords")}
                           </button>
                         </div>
                       ) : undefined}
@@ -338,7 +377,6 @@ export function Titlebar({
         >
           {mode === "expanded" ? <PanelLeftClose size={16} /> : mode === "rail" ? <PanelLeft size={16} /> : <PanelLeftOpen size={16} />}
         </button>
-        <span className="zc-titlebar-mark" aria-hidden="true"><BrandMark size="micro" decorative /></span>
         <div className="zc-titlebar-crumb">
           <strong>{activeLabel}</strong>
           <span aria-hidden="true">/</span>
@@ -588,6 +626,17 @@ export const Sidebar = memo(function Sidebar({
           <span>{t("appTagline")}</span>
         </div>
       </div>
+      {rail && canExpand ? (
+        <button
+          type="button"
+          className="zc-sidebar-expand"
+          aria-label={t("shellShowSidebar")}
+          title={t("shellShowSidebar")}
+          onClick={onExpand}
+        >
+          <ChevronRight size={13} aria-hidden="true" />
+        </button>
+      ) : null}
       <nav className="zc-sidebar-nav" aria-label={t("mainNavigationLabel")}>
         {groups.map((group) => (
           <section className="zc-nav-group" data-nav-group={group.id} key={group.id}>
@@ -600,6 +649,13 @@ export const Sidebar = memo(function Sidebar({
                 onClick={() => { if (item.action !== "open_search") setView(item.id as View); }}
                 aria-current={view === item.id ? "page" : undefined}
                 data-nav-action={item.action ?? undefined}
+                data-has-badge={
+                  item.id === "organize" && previewActionCount > 0
+                    ? "primary"
+                    : item.id === "safe_trash" && safeTrashCount > 0
+                      ? "warn"
+                      : undefined
+                }
               >
                 <item.icon size={16} strokeWidth={1.7} aria-hidden="true" />
                 <span className="zc-nav-text">{item.label}</span>
@@ -849,7 +905,7 @@ function viewDescription(
     case "cleanup":
       return t("viewDescCleanup");
     case "organize":
-      return `${t("currentOrganizeScope")}: ${scopeText} · ${t("viewDescOrganize")}`;
+      return t("viewDescOrganize");
     case "library":
       return fileLibraryHeadingDescription(scope, stats.totalFiles, scopeText, t);
     case "preview":

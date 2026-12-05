@@ -1,11 +1,11 @@
-import { useEffect, useRef, type RefObject } from "react";
+import { useRef, type RefObject } from "react";
 import { AlertCircle, Check, ChevronRight, Circle, CircleOff, FolderInput, LoaderCircle, MinusCircle, RotateCcw, Trash2 } from "lucide-react";
 import type { Translator } from "../../types/ui";
 import type { OperationLog } from "../../types/domain";
 import { formatCount } from "../../i18n";
 import { cn, selectedFocusSurface } from "../../utils/tw";
 import { compactPath, formatDisplayPath } from "../../utils/viewHelpers";
-import { historyTime, isRestorableLog, operationTypeLabel, type OperationHistoryBatch } from "./historyModel";
+import { historyTime, operationTypeLabel, type OperationHistoryBatch } from "./historyModel";
 
 function executionStateLabel(batch: OperationHistoryBatch, t: Translator) {
   if (batch.executionState === "partial") return t("historyStatusPartial");
@@ -38,51 +38,17 @@ function BatchStateIcon({ state }: { state: OperationHistoryBatch["state"] }) {
   return <Circle size={15} aria-hidden="true" />;
 }
 
-function BatchCheckbox({
-  batch,
-  selectedIds,
-  onChange,
-  t
-}: {
-  batch: OperationHistoryBatch;
-  selectedIds: ReadonlySet<string>;
-  onChange: (checked: boolean) => void;
-  t: Translator;
-}) {
-  const ref = useRef<HTMLInputElement | null>(null);
-  const selectable = batch.logs.filter(isRestorableLog);
-  const selected = selectable.filter((log) => selectedIds.has(log.id)).length;
-  const selectedAny = selectable.some((log) => selectedIds.has(log.id));
-  useEffect(() => {
-    if (ref.current) ref.current.indeterminate = selected > 0 && selected < selectable.length;
-  }, [selectable.length, selected]);
-  return (
-    <input
-      ref={ref}
-      type="checkbox"
-      aria-label={t("historySelectBatch")}
-      checked={selectable.length > 0 && selected === selectable.length}
-      disabled={selectable.length === 0 && !selectedAny}
-      onChange={(event) => onChange(event.currentTarget.checked)}
-      onClick={(event) => event.stopPropagation()}
-    />
-  );
-}
 
 export function HistoryBatchList({
   batches,
   activeBatchId,
-  selectedIds,
   onActiveBatch,
-  onToggleBatch,
   listRef,
   t
 }: {
   batches: readonly OperationHistoryBatch[];
   activeBatchId: string;
-  selectedIds: ReadonlySet<string>;
   onActiveBatch: (id: string) => void;
-  onToggleBatch: (batch: OperationHistoryBatch, checked: boolean) => void;
   listRef?: RefObject<HTMLDivElement | null>;
   t: Translator;
 }) {
@@ -100,7 +66,7 @@ export function HistoryBatchList({
     else if (event.key === "Enter" || event.key === " ") {
       event.preventDefault();
       const batch = batches[activeIndex];
-      if (batch) onToggleBatch(batch, batch.logs.filter(isRestorableLog).some((log) => !selectedIds.has(log.id)));
+      if (batch) onActiveBatch(batch.id);
       return;
     } else return;
     event.preventDefault();
@@ -121,15 +87,13 @@ export function HistoryBatchList({
       onKeyDown={handleKeyDown}
     >
       {batches.map((batch) => {
-        const selected = batch.logs.filter((log) => isRestorableLog(log) && selectedIds.has(log.id)).length;
         const active = batch.id === activeBatchId;
         const first = batch.logs[0];
         const opType = first?.operation_type ?? "";
         const isTrashOp = opType === "move_to_trash" || opType === "move_to_system_trash";
         const semanticTitle = `${first ? operationTypeLabel(first, t) : t("historyOperationSourceUnknown")} · ${formatCount(t, batch.total, { zero: "historyBatchItemsZero", one: "historyBatchItemsOne", other: "historyBatchItemsOther" })}`;
-        const formattedTime = historyTime(batch.createdAt)
-          ? new Intl.DateTimeFormat(undefined, { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" }).format(new Date(historyTime(batch.createdAt)))
-          : t("historyTimeUnavailable");
+        const issueCount = batch.failed + batch.skipped + batch.pending + batch.noOp;
+        const formattedTime = relativeHistoryTime(batch.createdAt, t);
         return (
           <div
             id={`history-batch-${batch.id}`}
@@ -137,16 +101,13 @@ export function HistoryBatchList({
             role="option"
             aria-selected={active}
             className={cn(
-              "zc-history-batch-row grid grid-cols-[auto_auto_minmax(0,1fr)_auto] items-start gap-3 rounded-[var(--zc-radius-field)] border px-3.5 py-3 text-left transition-colors",
+              "zc-history-batch-row grid grid-cols-[auto_minmax(0,1fr)] items-start gap-3 rounded-[var(--zc-radius-field)] border px-3.5 py-3 text-left transition-colors",
               active
                 ? selectedFocusSurface
                 : "border-transparent hover:border-[var(--zc-border)] hover:bg-[var(--zc-surface-raised)]"
             )}
             onClick={() => onActiveBatch(batch.id)}
           >
-            <div className="pt-1">
-              <BatchCheckbox batch={batch} selectedIds={selectedIds} onChange={(checked) => onToggleBatch(batch, checked)} t={t} />
-            </div>
             <span
               className={cn(
                 "zc-history-batch-icon",
@@ -163,29 +124,49 @@ export function HistoryBatchList({
               {batch.restoreState === "restored" ? <RotateCcw size={14} /> : isTrashOp ? <Trash2 size={14} /> : batch.executionState === "failed" ? <BatchStateIcon state={batch.state} /> : <FolderInput size={14} />}
             </span>
             <div className="min-w-0">
-              <div className="flex min-w-0 items-baseline justify-between gap-3">
-                <strong className="truncate text-[13.5px] font-semibold text-[var(--zc-text-primary)]">{semanticTitle}</strong>
-                <time className="shrink-0 text-xs tabular-nums text-[var(--zc-text-tertiary)]">{formattedTime}</time>
-              </div>
-              <span className="mt-0.5 line-clamp-2 block min-w-0 break-words text-xs text-[var(--muted)] [overflow-wrap:anywhere]" title={first?.path_after || first?.target_path} aria-label={first ? formatDisplayPath(first.path_after || first.target_path) : t("historyBatch")}>
-                {first ? compactPath(formatDisplayPath(first.path_after || first.target_path), 88) : t("historyBatch")}
-              </span>
-              <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11.5px] text-[var(--muted)]">
+              <strong className="block truncate text-[13.5px] font-semibold text-[var(--zc-text-primary)]">{semanticTitle}</strong>
+              <div className="mt-1 flex min-w-0 flex-wrap items-center gap-1.5 text-[11.5px] text-[var(--muted)]">
+                <time className="shrink-0 tabular-nums">{formattedTime}</time>
+                <span aria-hidden="true">·</span>
+                <span className="min-w-0 truncate" title={first?.path_after || first?.target_path} aria-label={first ? formatDisplayPath(first.path_after || first.target_path) : t("historyBatch")}>
+                  {first ? compactPath(friendlyHistoryPath(first.path_after || first.target_path), 56) : t("historyBatch")}
+                </span>
+                <span aria-hidden="true">·</span>
                 <span className="zc-history-pill">{executionStateLabel(batch, t)}</span>
-                <span className="zc-history-pill">{restoreStateLabel(batch, t)}</span>
+                {batch.restoreState === "restored" || batch.restoreState === "partially_restored" ? <span className="zc-history-pill">{restoreStateLabel(batch, t)}</span> : null}
                 {batch.restorable > 0 ? <span className="zc-history-pill is-accent">{batch.restorable} {t("restorable")}</span> : null}
-                {(batch.failed > 0 || batch.skipped > 0 || batch.pending > 0 || batch.noOp > 0) ? (
-                  <span className="tabular-nums">{batch.failed > 0 ? `${t("historyStatusFailed")}: ${batch.failed}` : ""}{batch.skipped > 0 ? ` · ${t("historyStatusSkipped")}: ${batch.skipped}` : ""}{batch.pending > 0 ? ` · ${t("historyStatusPending")}: ${batch.pending}` : ""}{batch.noOp > 0 ? ` · ${t("historyStatusNoOp")}: ${batch.noOp}` : ""}</span>
-                ) : null}
+                {issueCount > 0 ? <span className="zc-history-pill is-warn">{t("historyFilterNeedsAttention")} {issueCount}</span> : null}
               </div>
             </div>
             <ChevronRight size={16} className="mt-1.5 text-[var(--muted)]" aria-hidden="true" />
-            {selected > 0 && <span className="col-start-3 text-xs font-medium text-[var(--zc-primary)]">{t("historyBatchSelected").replace("{count}", String(selected))}</span>}
           </div>
         );
       })}
     </div>
   );
+}
+
+function relativeHistoryTime(value: string, t: Translator): string {
+  const ts = historyTime(value);
+  if (!ts) return t("historyTimeUnavailable");
+  const date = new Date(ts);
+  const now = new Date();
+  const time = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit" }).format(date);
+  if (date.toDateString() === now.toDateString()) return `${t("dateToday")} ${time}`;
+  const yesterday = new Date(now);
+  yesterday.setDate(now.getDate() - 1);
+  if (date.toDateString() === yesterday.toDateString()) return `${t("dateYesterday")} ${time}`;
+  if (date.getFullYear() === now.getFullYear()) {
+    return new Intl.DateTimeFormat(undefined, { month: "long", day: "numeric", hour: "2-digit", minute: "2-digit" }).format(date);
+  }
+  return new Intl.DateTimeFormat(undefined, { year: "numeric", month: "2-digit", day: "2-digit" }).format(date);
+}
+
+function friendlyHistoryPath(path: string): string {
+  return path
+    .replace(/^[A-Za-z]:[\\/]/, "")
+    .replace(/^Users[\\/][^\\/]+[\\/]/i, "")
+    .replace(/\\/g, "/");
 }
 
 export function operationDisplayName(log: OperationLog) {

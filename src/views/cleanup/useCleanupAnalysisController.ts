@@ -28,7 +28,6 @@ type Props = {
   scopeEpoch: MutableRefObject<number>;
   runRef: MutableRefObject<AnalysisRun | null>;
   scopeHydrated: MutableRefObject<boolean>;
-  defaultSelectionRuns: MutableRefObject<Set<string>>;
   setDetectors: Dispatch<SetStateAction<AnalysisDetectorDescriptor[]>>;
   setRuns: Dispatch<SetStateAction<AnalysisRun[]>>;
   setRun: Dispatch<SetStateAction<AnalysisRun | null>>;
@@ -41,7 +40,6 @@ type Props = {
   setLoading: Dispatch<SetStateAction<boolean>>;
   setLoadingFindings: Dispatch<SetStateAction<boolean>>;
   setUnsupported: Dispatch<SetStateAction<boolean>>;
-  selectBackendDefaultSafeFindings: (page: readonly AnalysisFinding[]) => void;
   reportError: (value: unknown) => void;
 };
 
@@ -56,7 +54,6 @@ export function useCleanupAnalysisController({
   scopeEpoch,
   runRef,
   scopeHydrated,
-  defaultSelectionRuns,
   setDetectors,
   setRuns,
   setRun,
@@ -69,7 +66,6 @@ export function useCleanupAnalysisController({
   setLoading,
   setLoadingFindings,
   setUnsupported,
-  selectBackendDefaultSafeFindings,
   reportError
 }: Props) {
   const loadFindings = useCallback(async (
@@ -103,16 +99,12 @@ export function useCleanupAnalysisController({
       setFindings((current) => append ? [...current, ...page.findings] : page.findings);
       setNextCursor(page.nextCursor);
       reconcileUpdatedFindings(page.findings);
-      if (!append && tier === "safe" && !defaultSelectionRuns.current.has(runId)) {
-        defaultSelectionRuns.current.add(runId);
-        selectBackendDefaultSafeFindings(page.findings);
-      }
     } catch (loadError) {
       if (ownsRequest()) reportError(loadError);
     } finally {
       if (ownsRequest()) setLoadingFindings(false);
     }
-  }, [activeTierEpoch, activeTierRef, api, defaultSelectionRuns, findingsEpoch, reportError, runRef, scopeEpoch, selectBackendDefaultSafeFindings, reconcileUpdatedFindings, setFindings, setGroups, setLoadingFindings, setNextCursor]);
+  }, [activeTierEpoch, activeTierRef, api, findingsEpoch, reportError, runRef, scopeEpoch, reconcileUpdatedFindings, setFindings, setGroups, setLoadingFindings, setNextCursor]);
 
   const loadRunDetails = useCallback(async (runId: string, clearFindings = true, expectedScopeEpoch = scopeEpoch.current) => {
     if (!api.getAnalysisRun || !api.listAnalysisRunDetectors) return;

@@ -11,7 +11,7 @@
 
 :root {
   --zc-shell-padding: 8px;
-  --zc-radius-panel: 10px;
+  --zc-radius-panel: 14px;
 
   /* 玻璃 → 实面：颜色仍是原令牌，只是不再透背景 */
   --zc-glass-titlebar: var(--zc-titlebar);

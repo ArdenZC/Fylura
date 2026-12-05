@@ -471,8 +471,11 @@ export function RestoreView({ safeTrashOnly = false }: { safeTrashOnly?: boolean
 
   const primaryFilterButtons: Array<{ value: ViewFilter; key: Parameters<typeof t>[0] }> = [
     { value: "all", key: "historyFilterAll" },
-    { value: "restorable", key: "historyFilterRestorable" },
-    { value: "needsReview", key: "historyFilterNeedsAttention" }
+    { value: "organize", key: "historyTypeOrganize" },
+    { value: "cleanupOps", key: "historyTypeCleanup" },
+    { value: "delete", key: "historyTypeDelete" },
+    { value: "restore", key: "historyTypeRestore" },
+    { value: "rename", key: "historyTypeRename" }
   ];
   const moreFilterButtons: Array<{ value: ViewFilter; key: Parameters<typeof t>[0] }> = [
     { value: "restored", key: "historyFilterRestored" },
@@ -481,8 +484,7 @@ export function RestoreView({ safeTrashOnly = false }: { safeTrashOnly?: boolean
     { value: "restoreFailed", key: "historyFilterRestoreFailed" },
     { value: "skipped", key: "historyFilterSkipped" },
     { value: "canceled", key: "historyFilterCanceled" },
-    { value: "needsReview", key: "historyFilterNeedsReview" },
-    { value: "cleanup", key: "historyFilterCleanup" }
+    { value: "needsReview", key: "historyFilterNeedsReview" }
   ];
   const intentCount = restoreIntent?.executableCount ?? executableCount;
   const intentExcluded = restoreIntent?.excludedCount ?? excludedCount;
@@ -541,7 +543,7 @@ export function RestoreView({ safeTrashOnly = false }: { safeTrashOnly?: boolean
                 </div>
                 <div className="flex items-center gap-2 rounded-[10px] border border-[var(--zc-divider)] bg-[var(--zc-surface-subtle)] px-3 py-2 text-xs leading-5 text-[var(--zc-text-secondary)]">
                   <ShieldCheck size={14} className="shrink-0 text-[var(--zc-primary)]" aria-hidden="true" />
-                  <span>{t("historySafetyBoundary")}</span>
+                  <span>{t("historyRestoreRevalidateHint")}</span>
                 </div>
                 {(operationLoadState === "loading" && cleanupLoadState === "loading") ? (
                   <div className={cn(emptyState, "gap-2")} role="status" aria-live="polite"><span>{t("historyLoading")}</span></div>
@@ -569,24 +571,6 @@ export function RestoreView({ safeTrashOnly = false }: { safeTrashOnly?: boolean
             ) : (
               <>
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="zc-seg" role="group" aria-label={t("historyWorkspaceTitle")}>
-                    <button
-                      type="button"
-                      aria-pressed={!showCleanup}
-                      onClick={() => { if (showCleanup) changeFilter("all"); }}
-                    >
-                      {t("historyBatches")} ({operationBatches.length})
-                    </button>
-                    <button
-                      type="button"
-                      aria-pressed={showCleanup}
-                      onClick={() => changeFilter("cleanup")}
-                    >
-                      {t("historyFilterCleanup")} ({cleanup.length})
-                    </button>
-                  </div>
-                </div>
-                <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex max-w-full flex-wrap items-center gap-1.5" role="group" aria-label={t("historyBatches")}>
                     {primaryFilterButtons.map(({ value, key }) => <button key={value} type="button" aria-pressed={filter === value} className={cn("zc-filter-chip shrink-0", focusVisibleState, filter === value && "is-on")} onClick={() => changeFilter(value)}>{t(key)}</button>)}
                     <div ref={moreFiltersRef} className="relative">
@@ -606,8 +590,7 @@ export function RestoreView({ safeTrashOnly = false }: { safeTrashOnly?: boolean
                 {!showCleanup && operationLoadState === "failed" && <div className={cn(emptyState, "grid gap-3")} role="alert"><span>{t("historyLoadFailed")}</span><button type="button" className={buttonGhost} onClick={() => void loadOperationHistory()}>{t("historyRetryLoad")}</button></div>}
                 {!showCleanup && operationLoadState === "ready" && operationBatches.length > 0 && (
                   <HistoryBatchList listRef={historyListRef} batches={operationBatches} activeBatchId={activeBatch?.id ?? ""}
-                    selectedIds={selectedOperationIds} onActiveBatch={(id) => { setActiveBatchId(id); if (isNarrow) setNarrowPane("details"); }}
-                    onToggleBatch={toggleBatch} t={t} />
+                    onActiveBatch={(id) => { setActiveBatchId(id); if (isNarrow) setNarrowPane("details"); }} t={t} />
                 )}
                 {!showCleanup && operationLoadState === "ready" && operationBatches.length === 0 && <div className={emptyState}>{query ? t("historyNoMatches") : t("historyNoRecords")}</div>}
                 {showCleanup && cleanupLoadState === "loading" && <div className={cn(emptyState, "gap-2")} role="status" aria-live="polite"><span>{t("historyLoading")}</span></div>}

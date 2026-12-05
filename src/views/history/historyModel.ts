@@ -565,7 +565,12 @@ export type HistoryFilter =
   | "restoreFailed"
   | "skipped"
   | "canceled"
-  | "needsReview";
+  | "needsReview"
+  | "organize"
+  | "cleanupOps"
+  | "delete"
+  | "restore"
+  | "rename";
 
 export function historyFilterMatchesLog(log: OperationLog, filter: HistoryFilter) {
   if (filter === "all") return true;
@@ -576,6 +581,11 @@ export function historyFilterMatchesLog(log: OperationLog, filter: HistoryFilter
   if (filter === "restoreFailed") return log.restore_status === "failed";
   if (filter === "skipped") return log.status === "skipped";
   if (filter === "canceled") return log.restore_status === "canceled";
+  if (filter === "organize") return ["move", "move_rename", "copy", "copy_replace", "duplicate", "duplicate_replace", "replace", "create_directory", "create_file"].includes(log.operation_type);
+  if (filter === "cleanupOps") return log.operation_type === "move_to_trash" || log.operation_type === "move_to_system_trash";
+  if (filter === "delete") return log.operation_type === "permanent_delete";
+  if (filter === "restore") return log.restore_status === "restored";
+  if (filter === "rename") return log.operation_type === "rename" || log.operation_type === "move_rename";
   const reason = restoreEligibility(log).reason;
   return reason === "backendBlocked"
     || reason === "unavailable"

@@ -109,7 +109,11 @@ export function FileLibraryNavigation({
   const pane = usePane();
   useBrowsePersonalMarksSnapshot();
   const mounted = useMountedLocations(state.mode === "browse" && (pane?.visible ?? true));
-  const [collapsedSections, setCollapsedSections] = useState<Record<string, boolean>>({});
+  const [collapsedSections, setCollapsedSections] = useState<Record<string, boolean>>(() => ({
+    recent: true,
+    external: platform !== "darwin",
+    managedLocations: true
+  }));
   const [addingTag, setAddingTag] = useState(false);
   const [newTagName, setNewTagName] = useState("");
   const toggleSection = useCallback((id: string) => {
@@ -224,8 +228,21 @@ export function FileLibraryNavigation({
     const entry = places.entries.find((place) => place.key === key);
     return entry ? [{ entry, Icon }] : [];
   }) : [];
+  const macQuickFavorites = platform === "darwin" ? ([
+    { key: "system:desktop", Icon: Monitor },
+    { key: "system:documents", Icon: Folder },
+    { key: "system:downloads", Icon: Download }
+  ] as const).flatMap(({ key, Icon }) => {
+    const entry = places.entries.find((place) => place.key === key);
+    return entry ? [{ entry, Icon }] : [];
+  }) : [];
   const favoritePlaces = places.entries.filter((entry) => entry.kind === "favorite");
   const recentPlaces = places.entries.filter((entry) => entry.kind === "recent");
+  const activeNormalizedPath = (pane?.routingHint ?? "").replaceAll("\\", "/").replace(/\/+$/, "").toLowerCase();
+  const isPlaceActive = (targetPath?: string) => {
+    if (!targetPath || !activeNormalizedPath) return false;
+    return targetPath.replaceAll("\\", "/").replace(/\/+$/, "").toLowerCase() === activeNormalizedPath;
+  };
 
   const openVolume = useCallback((location: KnownLocation) => {
     const runtimePlatform = workspacePlatformForRuntime(platform);
@@ -263,8 +280,8 @@ export function FileLibraryNavigation({
         </div>
       </header> : null}
 
-      {/* 起始页：切回起始视图但不清空已有历史 */}
-      {state.mode === "browse" ? <section className="file-library-navigation-section" aria-label={t("navStart")}>
+      {/* 起始页：Windows 保留切回起始视图入口；macOS 访达侧栏无起始页 */}
+      {state.mode === "browse" && platform !== "darwin" ? <section className="file-library-navigation-section" data-nav-sec="start" aria-label={t("navStart")}>
         <div className="file-library-navigation-list">
           <button
             type="button"
@@ -290,44 +307,35 @@ export function FileLibraryNavigation({
         </div>
       </section> : null}
 
-      {windowsQuickAccess.length > 0 ? <section className="file-library-navigation-section" aria-label={t("navQuickAccess")}>
-        <button type="button" className="zc-nav-collapse-head" aria-expanded={isSectionOpen("quick")} onClick={() => toggleSection("quick")}>
-          {isSectionOpen("quick") ? <ChevronDown size={11} aria-hidden="true" /> : <ChevronRight size={11} aria-hidden="true" />}
-          <span className="file-library-navigation-section-title">{t("navQuickAccess")}</span>
+      {state.mode === "browse" && (favoritePlaces.length > 0 || macQuickFavorites.length > 0) ? <section className="file-library-navigation-section" data-nav-sec="favorites" aria-label={platform === "darwin" ? "个人收藏" : t("navFavorites")}>
+        <button type="button" className="zc-nav-collapse-head" aria-expanded={isSectionOpen("favorites")} onClick={() => toggleSection("favorites")}>
+          {platform !== "darwin" ? (isSectionOpen("favorites") ? <ChevronDown size={11} aria-hidden="true" /> : <ChevronRight size={11} aria-hidden="true" />) : null}
+          <span className="file-library-navigation-section-title">{platform === "darwin" ? "个人收藏" : t("navFavorites")}</span>
         </button>
-        {isSectionOpen("quick") ? <div className="file-library-navigation-list">
-          {windowsQuickAccess.map(({ entry, Icon }) => (
-            <button key={entry.key} type="button" className="file-library-navigation-item" disabled={!entry.openable}
+        {isSectionOpen("favorites") ? <div className="file-library-navigation-list">
+          {macQuickFavorites.map(({ entry, Icon }) => (
+            <button key={entry.key} type="button" className={cn("file-library-navigation-item", isPlaceActive(entry.path) && "is-active")} disabled={!entry.openable}
               title={entry.path} onClick={() => void places.openPlace(entry)}>
               <Icon size={15} aria-hidden="true" /><span>{entry.label}</span>
             </button>
           ))}
-        </div> : null}
-      </section> : null}
-
-      {state.mode === "browse" && favoritePlaces.length > 0 ? <section className="file-library-navigation-section" aria-label={t("navFavorites")}>
-        <button type="button" className="zc-nav-collapse-head" aria-expanded={isSectionOpen("favorites")} onClick={() => toggleSection("favorites")}>
-          {isSectionOpen("favorites") ? <ChevronDown size={11} aria-hidden="true" /> : <ChevronRight size={11} aria-hidden="true" />}
-          <span className="file-library-navigation-section-title">{t("navFavorites")}</span>
-        </button>
-        {isSectionOpen("favorites") ? <div className="file-library-navigation-list">
           {favoritePlaces.map((entry) => (
-            <button key={entry.key} type="button" className="file-library-navigation-item" disabled={!entry.openable}
+            <button key={entry.key} type="button" className={cn("file-library-navigation-item", isPlaceActive(entry.path) && "is-active")} disabled={!entry.openable}
               title={entry.path} onClick={() => void places.openPlace(entry)}>
-              <Star size={15} aria-hidden="true" /><span>{entry.label}</span>
+              {platform === "darwin" ? <Folder size={15} aria-hidden="true" /> : <Star size={15} aria-hidden="true" />}<span>{entry.label}</span>
             </button>
           ))}
         </div> : null}
       </section> : null}
 
-      {state.mode === "browse" && recentPlaces.length > 0 ? <section className="file-library-navigation-section" aria-label={t("navRecent")}>
+      {state.mode === "browse" && platform !== "darwin" && recentPlaces.length > 0 ? <section className="file-library-navigation-section" data-nav-sec="recent" aria-label={t("navRecent")}>
         <button type="button" className="zc-nav-collapse-head" aria-expanded={isSectionOpen("recent")} onClick={() => toggleSection("recent")}>
           {isSectionOpen("recent") ? <ChevronDown size={11} aria-hidden="true" /> : <ChevronRight size={11} aria-hidden="true" />}
           <span className="file-library-navigation-section-title">{t("navRecent")}</span>
         </button>
         {isSectionOpen("recent") ? <div className="file-library-navigation-list">
           {recentPlaces.map((entry) => (
-            <button key={entry.key} type="button" className="file-library-navigation-item" disabled={!entry.openable}
+            <button key={entry.key} type="button" className={cn("file-library-navigation-item", isPlaceActive(entry.path) && "is-active")} disabled={!entry.openable}
               title={entry.path} onClick={() => void places.openPlace(entry)}>
               <Clock3 size={15} aria-hidden="true" /><span>{entry.label}</span>
             </button>
@@ -335,13 +343,29 @@ export function FileLibraryNavigation({
         </div> : null}
       </section> : null}
 
+      {windowsQuickAccess.length > 0 ? <section className="file-library-navigation-section" data-nav-sec="quick" aria-label={t("navQuickAccess")}>
+        <button type="button" className="zc-nav-collapse-head" aria-expanded={isSectionOpen("quick")} onClick={() => toggleSection("quick")}>
+          <Monitor size={15} aria-hidden="true" />
+          <span className="file-library-navigation-section-title">{t("navQuickAccess")}</span>
+        </button>
+        {isSectionOpen("quick") ? <div className="file-library-navigation-list">
+          {windowsQuickAccess.map(({ entry, Icon }) => (
+            <button key={entry.key} type="button" className={cn("file-library-navigation-item", isPlaceActive(entry.path) && "is-active")} disabled={!entry.openable}
+              title={entry.path} onClick={() => void places.openPlace(entry)}>
+              <Icon size={15} aria-hidden="true" /><span>{entry.label}</span>
+            </button>
+          ))}
+        </div> : null}
+      </section> : null}
+
       {/* 智能视图（原型一等公民分组：星标与备注、文档、大型媒体、压缩包） */}
-      {state.mode === "browse" ? <section className="file-library-navigation-section" aria-label={t("navSmartViews")}>
+      {state.mode === "browse" ? <section className="file-library-navigation-section" data-nav-sec="smart" aria-label={t("navSmartViews")}>
         <div className="file-library-navigation-section-heading">
           <button type="button" className="zc-nav-collapse-head" aria-expanded={isSectionOpen("smart")} onClick={() => toggleSection("smart")}>
-            {isSectionOpen("smart") ? <ChevronDown size={11} aria-hidden="true" /> : <ChevronRight size={11} aria-hidden="true" />}
+            {platform !== "darwin" ? (isSectionOpen("smart") ? <ChevronDown size={11} aria-hidden="true" /> : <ChevronRight size={11} aria-hidden="true" />) : null}
             <span className="file-library-navigation-section-title">{t("navSmartViews")}</span>
           </button>
+          <button type="button" className="zc-nav-inline-action" onClick={() => applySmartFilter("")}>{platform === "darwin" ? t("navManageTags") : "+ 保存"}</button>
         </div>
         {isSectionOpen("smart") ? <div className="file-library-navigation-list">
           <button type="button" className="file-library-navigation-item zc-smart-nav-item" onClick={() => applySmartFilter("")}>
@@ -365,11 +389,11 @@ export function FileLibraryNavigation({
       </section> : null}
 
       {/* 彩色标签（原型一等公民分组：6 色圆点 + 管理新建） */}
-      {state.mode === "browse" ? <section className="file-library-navigation-section" aria-label={t("navColorTags")}>
+      {state.mode === "browse" ? <section className="file-library-navigation-section" data-nav-sec="tags" aria-label={t("navColorTags")}>
         <div className="file-library-navigation-section-heading">
           <button type="button" className="zc-nav-collapse-head" aria-expanded={isSectionOpen("tags")} onClick={() => toggleSection("tags")}>
-            {isSectionOpen("tags") ? <ChevronDown size={11} aria-hidden="true" /> : <ChevronRight size={11} aria-hidden="true" />}
-            <span className="file-library-navigation-section-title">{t("navColorTags")}</span>
+            {platform !== "darwin" ? (isSectionOpen("tags") ? <ChevronDown size={11} aria-hidden="true" /> : <ChevronRight size={11} aria-hidden="true" />) : null}
+            <span className="file-library-navigation-section-title">{platform === "darwin" ? t("inspectorTagsLabel") : t("navColorTags")}</span>
           </button>
           <button type="button" className="zc-nav-inline-action" onClick={() => setAddingTag((v) => !v)}>{t("navManageTags")}</button>
         </div>
@@ -404,13 +428,13 @@ export function FileLibraryNavigation({
       </section> : null}
 
       {/* 本机卷（始终保留分组头与刷新按钮，保证空态/加载失败均可直达刷新）与外部设备分组 */}
-      {state.mode === "browse" ? <section className="file-library-navigation-section" aria-label={platform === "darwin" ? t("navThisMac") : t("navThisComputer")}>
+      {state.mode === "browse" ? <section className="file-library-navigation-section" data-nav-sec="volumes" aria-label={platform === "darwin" ? t("fileLibraryNavigationLocationsMac") : t("navThisComputer")}>
         <div className="file-library-navigation-section-heading">
           <button type="button" className="zc-nav-collapse-head" aria-expanded={isSectionOpen("volumes")} onClick={() => toggleSection("volumes")}>
-            {isSectionOpen("volumes") ? <ChevronDown size={11} aria-hidden="true" /> : <ChevronRight size={11} aria-hidden="true" />}
-            <span className="file-library-navigation-section-title">{platform === "darwin" ? t("navThisMac") : t("navThisComputer")}</span>
+            {platform !== "darwin" ? (isSectionOpen("volumes") ? <ChevronDown size={11} aria-hidden="true" /> : <ChevronRight size={11} aria-hidden="true" />) : null}
+            <span className="file-library-navigation-section-title">{platform === "darwin" ? t("fileLibraryNavigationLocationsMac") : t("navThisComputer")}</span>
           </button>
-          <button type="button" aria-label={t("filesRefreshVolumes")} disabled={mounted.loading} onClick={() => void mounted.refresh(true)}>↻</button>
+          {platform !== "darwin" ? <button type="button" className="zc-nav-refresh-btn" aria-label={t("filesRefreshVolumes")} disabled={mounted.loading} onClick={() => void mounted.refresh(true)}>↻</button> : null}
         </div>
         {mounted.failed ? <p role="status" className="file-library-navigation-muted">{t("filesVolumesUnavailable")}</p> : null}
         {!mounted.loading && !mounted.failed && mounted.locations.length === 0 ? (
@@ -423,10 +447,10 @@ export function FileLibraryNavigation({
         ) : null}
       </section> : null}
 
-      {state.mode === "browse" && externalVolumes.length > 0 ? <section className="file-library-navigation-section" aria-label={t("navExternalDevices")}>
+      {state.mode === "browse" && externalVolumes.length > 0 ? <section className="file-library-navigation-section" data-nav-sec="external" aria-label={t("navExternalDevices")}>
         <div className="file-library-navigation-section-heading">
           <button type="button" className="zc-nav-collapse-head" aria-expanded={isSectionOpen("external")} onClick={() => toggleSection("external")}>
-            {isSectionOpen("external") ? <ChevronDown size={11} aria-hidden="true" /> : <ChevronRight size={11} aria-hidden="true" />}
+            {platform !== "darwin" ? (isSectionOpen("external") ? <ChevronDown size={11} aria-hidden="true" /> : <ChevronRight size={11} aria-hidden="true" />) : null}
             <span className="file-library-navigation-section-title">{t("navExternalDevices")}</span>
           </button>
         </div>
@@ -435,7 +459,7 @@ export function FileLibraryNavigation({
         </div> : null}
       </section> : null}
 
-      {treeLocation && pane ? <DirectoryTree
+      {treeLocation && pane && !(platform === "darwin" && (state.workspace.session.presentation.viewMode ?? "columns") === "columns") ? <DirectoryTree
         controller={controller}
         location={treeLocation}
         currentPath={treeCurrentPath}
@@ -449,41 +473,47 @@ export function FileLibraryNavigation({
       /> : null}
       {treeNavigationError !== null && !treeLocation ? <p className="file-library-navigation-muted flex items-center gap-1" role="status"><CircleAlert size={14} aria-hidden="true" />{describeDirectoryTreeError(treeNavigationError, t)}</p> : null}
 
-      <section className="file-library-navigation-section" aria-labelledby={pane ? `file-library-navigation-locations-heading-${pane.id}` : "file-library-navigation-locations-heading"}>
-        <div className="file-library-navigation-section-heading">
-          <h3 id={pane ? `file-library-navigation-locations-heading-${pane.id}` : "file-library-navigation-locations-heading"} className="file-library-navigation-section-title">{locationsLabel}</h3>
-          <MapPin size={15} aria-hidden="true" />
-        </div>
-        {locationsLoading && locations.length === 0 ? <p className="file-library-navigation-muted" role="status">{t("fileLibraryNavigationLocationsLoading")}</p> : null}
-        {locationsFailed && locations.length === 0 ? <p className="file-library-navigation-muted" role="status"><CircleAlert size={14} aria-hidden="true" />{t("fileLibraryNavigationLocationsFailed")}</p> : null}
-        {!locationsLoading && !locationsFailed && visibleLocations.length === 0 ? <p className="file-library-navigation-muted">{state.mode === "library" ? t("fileLibraryNavigationManagedLocationsEmpty") : t("fileLibraryNavigationLocationsEmpty")}</p> : null}
-        <div className="file-library-navigation-location-groups">
-          {locationGroups.map((group) => (
-            <div key={group.id} className="file-library-navigation-location-group" data-file-library-location-group={group.id}>
-              <h4 className="file-library-navigation-location-group-title">{locationGroupLabel(group.id, t)}</h4>
-              <div className="file-library-navigation-list">
-                {group.locations.map((location) => {
-                  const libraryEntry = state.mode === "library"
-                    ? managedLocationByIdentity.get(locationIdentity(location))
-                    : undefined;
-                  if (state.mode === "library" && libraryEntry === undefined) return null;
-                  return (
-                    <LocationNavigationItem
-                      key={locationIdentity(location)}
-                      location={location}
-                      onActivate={libraryEntry?.activate ?? (() => controller.browseLocation(location.ref))}
-                      navigationId={libraryEntry?.id}
-                      active={libraryEntry?.active ?? false}
-                      mode={state.mode}
-                      t={t}
-                    />
-                  );
-                })}
-              </div>
+      {platform !== "darwin" || state.mode === "library" || mounted.locations.length === 0 ? (
+        <section className="file-library-navigation-section" data-nav-sec="managed-locations" aria-labelledby={pane ? `file-library-navigation-locations-heading-${pane.id}` : "file-library-navigation-locations-heading"}>
+          <div className="file-library-navigation-section-heading">
+            <button type="button" className="zc-nav-collapse-head" aria-expanded={mounted.locations.length === 0 || isSectionOpen("managedLocations")} onClick={() => toggleSection("managedLocations")}>
+              {mounted.locations.length > 0 ? (isSectionOpen("managedLocations") ? <ChevronDown size={11} aria-hidden="true" /> : <ChevronRight size={11} aria-hidden="true" />) : null}
+              <h3 id={pane ? `file-library-navigation-locations-heading-${pane.id}` : "file-library-navigation-locations-heading"} className="file-library-navigation-section-title">{locationsLabel}</h3>
+            </button>
+          </div>
+          {locationsLoading && locations.length === 0 ? <p className="file-library-navigation-muted" role="status">{t("fileLibraryNavigationLocationsLoading")}</p> : null}
+          {locationsFailed && locations.length === 0 ? <p className="file-library-navigation-muted" role="status"><CircleAlert size={14} aria-hidden="true" />{t("fileLibraryNavigationLocationsFailed")}</p> : null}
+          {!locationsLoading && !locationsFailed && visibleLocations.length === 0 ? <p className="file-library-navigation-muted">{state.mode === "library" ? t("fileLibraryNavigationManagedLocationsEmpty") : t("fileLibraryNavigationLocationsEmpty")}</p> : null}
+          {(mounted.locations.length === 0 || state.mode === "library" || isSectionOpen("managedLocations")) ? (
+            <div className="file-library-navigation-location-groups">
+              {locationGroups.map((group) => (
+                <div key={group.id} className="file-library-navigation-location-group" data-file-library-location-group={group.id}>
+                  <h4 className="file-library-navigation-location-group-title">{locationGroupLabel(group.id, t)}</h4>
+                  <div className="file-library-navigation-list">
+                    {group.locations.map((location) => {
+                      const libraryEntry = state.mode === "library"
+                        ? managedLocationByIdentity.get(locationIdentity(location))
+                        : undefined;
+                      if (state.mode === "library" && libraryEntry === undefined) return null;
+                      return (
+                        <LocationNavigationItem
+                          key={locationIdentity(location)}
+                          location={location}
+                          onActivate={libraryEntry?.activate ?? (() => controller.browseLocation(location.ref))}
+                          navigationId={libraryEntry?.id}
+                          active={libraryEntry?.active ?? false}
+                          mode={state.mode}
+                          t={t}
+                        />
+                      );
+                    })}
+                  </div>
+                </div>
+              ))}
             </div>
-          ))}
-        </div>
-      </section>
+          ) : null}
+        </section>
+      ) : null}
 
       <p className="file-library-navigation-footnote">{t("fileLibraryNavigationAuthorityNote")}</p>
     </nav>

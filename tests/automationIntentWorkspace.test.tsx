@@ -129,7 +129,7 @@ describe("PM-02A Intent-first workspace", () => {
     expect(automationApi.runAutomationIntentManual).not.toHaveBeenCalled();
   });
   it("renders bilingual fixed-policy copy with no automatic-execution controls", async () => {
-    mocks.language = "zh"; await render(); expect(document.body.textContent).toContain("自动文件更改：绝不");
+    mocks.language = "zh"; await render(); expect(document.body.textContent).toContain("自动文件更改一律不执行");
     expect(document.body.textContent).toContain("必须审核");
     expect(document.body.textContent).toContain("高级策略");
     expect(document.querySelector('input[type="datetime-local"]')).toBeNull();

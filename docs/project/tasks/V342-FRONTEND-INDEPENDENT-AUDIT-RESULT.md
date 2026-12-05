@@ -147,12 +147,12 @@
 
 - W2-11 浏览器耐久/资源门禁通过，具体数据见 E1；它不是 Rust 统计门禁的替代品。`webkit2gtk-4.1` 缺失使 `test:performance:pr` 保持 UNVERIFIED。
 - Windows/macOS Copy/Paste、多窗格真实文件操作、网络/外置卷、Windows 系统菜单、macOS Finder/WKWebView、Global Index Service、双平台性能和安装卸载继续由 #487 管理。本轮未冒称原生复验通过。
-- 发布资格保持 **NO_GO**；本次不合并、不发布。
+- PR #621 已按 squash merge 合并；合并前的基线及接受依据见下方局部复审记录。合并本身不提升发布资格；**NO_GO** 保持。
 
 ## 交付与待办
 
 - 现有产品追踪 Issue：[#512](https://github.com/ArdenZC/Fylura/issues/512)；原生验收权威 Issue：[#487](https://github.com/ArdenZC/Fylura/issues/487)。本次只更新已有 Issue，不新建重复项。
-- PR 将绑定推送后的最终 head SHA 与 Tree，并保持 Owner 独立复审待完成。当前 GitHub 身份 ArdenZC 同时是 PR 作者，无法构成独立自审；在获得其他 Owner 复审前保持 PR 开放。
+- 独立复审批准后，PR #621 已于 2026-12-05 squash merge。合并前最终 HEAD `bd13085a38a438716deb7a9ee14c4d14816e12c0`、Tree `8ca209732bc3fab5fb385993f1cd33d7579d181f`；未变化的 master 基线为 `608871f82cefef17f40a742b627c5892222e1a1e`。合并提交 `d0111798ce9cae591f8c904779c240ca43ea44fc` 的 Tree 与验收 Tree 相同。PR exact-head CI [47510997743](https://github.com/ArdenZC/Fylura/actions/runs/47510997743) 为 SUCCESS；合并后 CI 及项目状态归档见 `docs/project/STATUS.md`。
 
 ## PR #621 固定候选局部复审 R01–R04
 
@@ -191,4 +191,11 @@
 | 前端门禁 | `npm run verify:frontend` 通过：类型检查、216 个测试文件/2,310 项、remediation 14 项、性能架构 3 个文件/30 项及 2,262 modules 构建。构建保留既有 malformed utility CSS warning。 |
 | 外部治理与差异 | `npm run test:governance`、`git diff --check` 在本地复审提交前完成。 |
 
-最终推送 HEAD、Tree、该 HEAD 的 PR CI 和上述测试证据记录在 PR #621 与 Issue #512 的现有局部复审留言中。Rust 性能门禁及 Windows/macOS 原生验收继续只采信真实证据并由 #487 跟踪；正式发布仍为 **NO_GO**。本轮不自动合并、不发布。
+## PR #621 squash merge 归档
+
+- PR #621 已经独立复审批准并 squash merge。基线 `608871f82cefef17f40a742b627c5892222e1a1e` 未变化；已验收 PR HEAD `bd13085a38a438716deb7a9ee14c4d14816e12c0` / Tree `8ca209732bc3fab5fb385993f1cd33d7579d181f`。
+- 合并提交：`d0111798ce9cae591f8c904779c240ca43ea44fc`；父提交为上述 master 基线，合并 Tree `8ca209732bc3fab5fb385993f1cd33d7579d181f` 与接受 Tree 完全一致。
+- PR exact-head CI [47510997743](https://github.com/ArdenZC/Fylura/actions/runs/47510997743) SUCCESS。合并后 master CI 结果及归档提交见 [项目状态](../STATUS.md#pr-621--v342-frontend-iteration-finalized--2026-12-05)。
+- 首次合并后 master CI [47522303841](https://github.com/ArdenZC/Fylura/actions/runs/47522303841) 在 U3 浏览器门禁失败。根因是测试辅助函数只等任意文件行，右窗格仍显示旧 `C:/U3/Left` 行时便继续断言 `G:/OtherRoot`。已将辅助函数改为等待目标目录独有文件及窗格路由提示；不改应用代码。对相同合并 Tree 本地重跑 `npm run test:browser:u3`（包含独立多窗格回归）通过。后续 CI 及归档提交在 `STATUS.md` 记录。
+- 已将本轮前端设计定型为 v3.42（产品版本 v1.0.0）。FE-13、FE-14、FE-15 已接受的边界技术债务及 R04 剩余 Portal 查询债务保留延期；后续只因实际缺陷、用户需求或明确性能证据再做定向前端变更。
+- Issue #512 继续保持 OPEN，因为仍包含其他未完成工作；#487 继续保持 OPEN，承接 Rust 统计性能、Windows/macOS 原生 GUI、设备、性能与安装生命周期等未完成验收。正式发布保持 **NO_GO**；未创建 Release 或 tag。

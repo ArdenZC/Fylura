@@ -3228,3 +3228,24 @@ article[data-analysis-finding-id]:focus-within [data-cleanup-row-actions] button
   min-height: 28px;
   padding-inline: 10px;
 }
+
+/* 色彩层级对齐原型：侧栏浅蓝灰、内容区近白、面板纯白 */
+.zc-sidebar {
+  background-color: #f4f7fb !important;
+}
+.zc-app-workspace main {
+  background-color: #fcfdff !important;
+}
+
+/* 文件树与弹道同属侧栏层，统一浅蓝灰，内容区才是近白 */
+.file-library-navigation-slot {
+  background-color: #f4f7fb !important;
+}
+
+/* 激活态对齐原型的更深一档蓝：底 #e2edfb、字 #0854a8 */
+.zc-nav-item[aria-current="page"],
+.zc-nav-item.is-active,
+.file-library-navigation-item.is-active {
+  background-color: #e2edfb !important;
+  color: #0854a8 !important;
+}

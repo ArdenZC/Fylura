@@ -554,6 +554,8 @@ jobs:
         run: cargo test --manifest-path src-tauri/Cargo.toml --features desktop-runtime --lib file_workspace::change::tests::concurrent_fixture_lifecycles_preserve_their_shared_parent -- --exact --nocapture
       - name: Rust tests
         run: cargo test --manifest-path src-tauri/Cargo.toml --features desktop-runtime
+      - name: Windows native CF_HDROP clipboard round trip
+        run: cargo test --manifest-path src-tauri/Cargo.toml --features desktop-runtime --lib file_workspace::integration::system_clipboard::native::tests::native_cf_hdrop_copy_and_move_round_trip -- --exact --ignored --nocapture --test-threads=1
       - name: Managed Scan name-only exclusion characterization
         if: ${{ !cancelled() }}
         run: cargo test --manifest-path src-tauri/Cargo.toml --features performance-test-tauri --lib issue375_ -- --nocapture --test-threads=1
@@ -1676,6 +1678,86 @@ jobs:
             echo "- Preview Platform: $ACTUAL_PREVIEW_PLATFORM (expected=$EXPECTED_PREVIEW_PLATFORM)"
           } >> "$GITHUB_STEP_SUMMARY"
 
+  performance-macos-corpus:
+    name: Native macOS corpus and bookkeeping (arm64) (${{ matrix.validation_lane }})
+    needs: [change-scope, validation-plan]
+    if: ${{ needs.change-scope.outputs.docs_only != 'true' && (needs.change-scope.outputs.full_validation == 'true' || needs.change-scope.outputs.performance_sensitive == 'true') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        validation_lane: ${{ fromJSON(needs.validation-plan.outputs.validation_lanes) }}
+    runs-on: macos-latest
+    timeout-minutes: 40
+    env:
+      PERF_CHECKOUT_SHA: ${{ matrix.validation_lane == 'head_validation' && github.event.pull_request.head.sha || github.sha }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: ${{ matrix.validation_lane == 'head_validation' && github.event.pull_request.head.repo.full_name || github.repository }}
+          ref: ${{ matrix.validation_lane == 'head_validation' && github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify Apple Silicon runner
+        shell: bash
+        run: |
+          test "$(uname -m)" = "arm64"
+          rustc -vV
+          test "$(rustc -vV | sed -n 's/^host: //p')" = "aarch64-apple-darwin"
+          echo "MACOSX_DEPLOYMENT_TARGET=13.0" >> "$GITHUB_ENV"
+      - name: Rust cache for native corpus tests
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          workspaces: src-tauri -> target
+          shared-key: fylura-macOS-native-performance-corpus-${{ matrix.validation_lane }}
+          cache-on-failure: true
+      - name: Run native macOS corpus and bookkeeping profiles
+        shell: bash
+        timeout-minutes: 35
+        env:
+          FULL_VALIDATION: ${{ needs.change-scope.outputs.full_validation }}
+        run: |
+          set -euo pipefail
+          if [ "$FULL_VALIDATION" = true ]; then
+            export ZC_MACOS_NATIVE_FULL_PROFILE=1
+          fi
+          log_path="$RUNNER_TEMP/fylura-macos-native-corpus.log"
+          run_profile() {
+            printf '\n$ %q ' "$@" | tee -a "$log_path"
+            printf '\n' | tee -a "$log_path"
+            "$@" 2>&1 | tee -a "$log_path"
+          }
+          run_profile cargo test --manifest-path src-tauri/Cargo.toml --features desktop-runtime --lib native_classifier_real_mixed_filesystem_corpus_is_atomic -- --nocapture
+          run_profile cargo test --manifest-path src-tauri/Cargo.toml --features desktop-runtime --lib macos_native_bookkeeping_benchmark_is_bounded_by_unique_identity -- --nocapture
+          run_profile cargo test --manifest-path src-tauri/Cargo.toml --features desktop-runtime --test macos_file_provider_feasibility -- --nocapture
+      - name: Upload native macOS corpus evidence
+        if: ${{ always() }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: fylura-macos-native-corpus-${{ github.run_attempt }}-${{ matrix.validation_lane }}
+          path: ${{ runner.temp }}/fylura-macos-native-corpus.log
+          if-no-files-found: warn
+          retention-days: 7
+      - name: Write sanitized validation lane result
+        if: ${{ always() && github.event_name == 'pull_request' }}
+        env:
+          VALIDATION_JOB_ID: ${{ github.job }}
+          VALIDATION_LANE: ${{ matrix.validation_lane }}
+          VALIDATION_JOB_RESULT: ${{ job.status }}
+          VALIDATION_RUN_ATTEMPT: ${{ github.run_attempt }}
+          VALIDATION_ARTIFACT_NAME: ci-lane-result-${{ github.run_attempt }}-${{ github.job }}-${{ matrix.validation_lane }}
+          VALIDATION_RESULT_PATH: ${{ runner.temp }}/ci-lane-result.json
+        run: |
+          node -e 'const fs = require("node:fs"); const path = require("node:path"); const output = process.env.VALIDATION_RESULT_PATH; fs.mkdirSync(path.dirname(output), { recursive: true }); fs.writeFileSync(output, JSON.stringify({ job_id: process.env.VALIDATION_JOB_ID, lane: process.env.VALIDATION_LANE, run_attempt: process.env.VALIDATION_RUN_ATTEMPT, result: process.env.VALIDATION_JOB_RESULT, artifact_name: process.env.VALIDATION_ARTIFACT_NAME }));'
+      - name: Upload sanitized validation lane result
+        if: ${{ always() && github.event_name == 'pull_request' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: ci-lane-result-${{ github.run_attempt }}-${{ github.job }}-${{ matrix.validation_lane }}
+          path: ${{ runner.temp }}/ci-lane-result.json
+          if-no-files-found: error
+          retention-days: 1
+
   performance-macos:
     name: Native macOS performance (arm64) (${{ matrix.validation_lane }})
     needs: [change-scope, validation-plan]
@@ -1708,12 +1790,6 @@ jobs:
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
         with:
           node-version: 24
-      - name: Rust cache
-        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
-        with:
-          workspaces: src-tauri -> target
-          shared-key: fylura-macOS-native-performance-${{ matrix.validation_lane }}
-          cache-on-failure: true
       - name: Compute native prepared binary identity
         id: native-binary-build-identity
         shell: bash
@@ -1724,20 +1800,16 @@ jobs:
         with:
           path: .performance-cache/binaries
           key: fylura-perf-binaries-${{ runner.os }}-${{ runner.arch }}-${{ steps.native-binary-build-identity.outputs.build_identity }}
+      - name: Rust cache for a prepared binary cache miss
+        if: ${{ steps.native-binary-cache.outputs.cache-hit != 'true' }}
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          workspaces: src-tauri -> target
+          shared-key: fylura-macOS-native-performance-${{ matrix.validation_lane }}
+          cache-on-failure: true
       - name: Report native prepared binary cache state
         shell: bash
         run: echo "[perf-native-macos] prepared-binary-cache=${{ steps.native-binary-cache.outputs.cache-hit == 'true' && 'hit' || 'miss' }}"
-      - name: Run native macOS corpus and bookkeeping profiles
-        shell: bash
-        env:
-          FULL_VALIDATION: ${{ needs.change-scope.outputs.full_validation }}
-        run: |
-          if [ "$FULL_VALIDATION" = true ]; then
-            export ZC_MACOS_NATIVE_FULL_PROFILE=1
-          fi
-          cargo test --manifest-path src-tauri/Cargo.toml --features desktop-runtime --lib native_classifier_real_mixed_filesystem_corpus_is_atomic -- --nocapture
-          cargo test --manifest-path src-tauri/Cargo.toml --features desktop-runtime --lib macos_native_bookkeeping_benchmark_is_bounded_by_unique_identity -- --nocapture
-          cargo test --manifest-path src-tauri/Cargo.toml --features desktop-runtime --test macos_file_provider_feasibility -- --nocapture
       - name: Prepare native Workspace Foundation performance binary
         shell: bash
         run: |
@@ -2289,7 +2361,7 @@ jobs:
 
   quality-macos:
     name: Quality (macos-latest)
-    needs: [change-scope, validation-plan, frontend-quality, rust-macos, performance-profile, performance-macos, build-macos, package-macos, package-smoke, dependency-audit]
+    needs: [change-scope, validation-plan, frontend-quality, rust-macos, performance-profile, performance-macos-corpus, performance-macos, build-macos, package-macos, package-smoke, dependency-audit]
     if: ${{ always() && needs.change-scope.outputs.docs_only != 'true' }}
     runs-on: ubuntu-latest
     permissions:
@@ -2324,7 +2396,7 @@ jobs:
           VALIDATION_LANES: ${{ needs.validation-plan.outputs.validation_lanes }}
           LANE_JOB_RESULTS_DIRECTORY: ${{ runner.temp }}/ci-lane-results
           MATRIX_JOB_EXPECTATIONS: >-
-            {"frontend-quality":"${{ needs.change-scope.outputs.frontend_changed }}","rust-macos":"${{ needs.change-scope.outputs.macos_sensitive }}","performance-macos":"${{ needs.change-scope.outputs.full_validation == 'true' || needs.change-scope.outputs.performance_sensitive == 'true' }}","performance-prepare":"${{ needs.change-scope.outputs.performance_any }}","performance-search":"${{ needs.change-scope.outputs.perf_search }}","performance-scan-schema":"${{ needs.change-scope.outputs.perf_scan_schema }}","performance-library-content":"${{ needs.change-scope.outputs.perf_library_content }}","performance-intelligence":"${{ needs.change-scope.outputs.perf_intelligence }}","performance-workspace-foundation":"${{ needs.change-scope.outputs.perf_workspace_foundation }}","performance-preview-platform":"${{ needs.change-scope.outputs.perf_preview_platform }}","build-macos":"${{ needs.change-scope.outputs.release_sensitive }}","package-macos":"${{ needs.change-scope.outputs.full_validation == 'true' || needs.change-scope.outputs.package_sensitive == 'true' }}","package-smoke":"${{ needs.change-scope.outputs.package_sensitive == 'true' && needs.change-scope.outputs.full_validation != 'true' }}","dependency-audit":"${{ needs.change-scope.outputs.dependency_sensitive }}"}
+            {"frontend-quality":"${{ needs.change-scope.outputs.frontend_changed }}","rust-macos":"${{ needs.change-scope.outputs.macos_sensitive }}","performance-macos-corpus":"${{ needs.change-scope.outputs.full_validation == 'true' || needs.change-scope.outputs.performance_sensitive == 'true' }}","performance-macos":"${{ needs.change-scope.outputs.full_validation == 'true' || needs.change-scope.outputs.performance_sensitive == 'true' }}","performance-prepare":"${{ needs.change-scope.outputs.performance_any }}","performance-search":"${{ needs.change-scope.outputs.perf_search }}","performance-scan-schema":"${{ needs.change-scope.outputs.perf_scan_schema }}","performance-library-content":"${{ needs.change-scope.outputs.perf_library_content }}","performance-intelligence":"${{ needs.change-scope.outputs.perf_intelligence }}","performance-workspace-foundation":"${{ needs.change-scope.outputs.perf_workspace_foundation }}","performance-preview-platform":"${{ needs.change-scope.outputs.perf_preview_platform }}","build-macos":"${{ needs.change-scope.outputs.release_sensitive }}","package-macos":"${{ needs.change-scope.outputs.full_validation == 'true' || needs.change-scope.outputs.package_sensitive == 'true' }}","package-smoke":"${{ needs.change-scope.outputs.package_sensitive == 'true' && needs.change-scope.outputs.full_validation != 'true' }}","dependency-audit":"${{ needs.change-scope.outputs.dependency_sensitive }}"}
         run: env -u GITHUB_TOKEN -u CI_GITHUB_TOKEN -u GH_TOKEN -u GH_ENTERPRISE_TOKEN -u GITHUB_APP_TOKEN -u GH_APP_TOKEN -u ACTIONS_RUNTIME_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u AUTHORIZATION -u BEARER_TOKEN node scripts/ciValidationPlan.mjs --aggregate
       - name: Verify macOS gate dependencies
         env:
@@ -2332,6 +2404,7 @@ jobs:
           VALIDATION_PLAN: ${{ needs.validation-plan.result }}
           FRONTEND_EXPECTED: ${{ needs.change-scope.outputs.frontend_changed }}
           MACOS_EXPECTED: ${{ needs.change-scope.outputs.macos_sensitive }}
+          MACOS_CORPUS_EXPECTED: ${{ needs.change-scope.outputs.full_validation == 'true' || needs.change-scope.outputs.performance_sensitive == 'true' }}
           PERFORMANCE_SENSITIVE: ${{ needs.change-scope.outputs.performance_sensitive }}
           BUILD_EXPECTED: ${{ needs.change-scope.outputs.release_sensitive }}
           PACKAGE_EXPECTED: ${{ needs.change-scope.outputs.full_validation == 'true' || needs.change-scope.outputs.package_sensitive == 'true' }}
@@ -2339,6 +2412,7 @@ jobs:
           AUDIT_EXPECTED: ${{ needs.change-scope.outputs.dependency_sensitive }}
           FRONTEND: ${{ needs.frontend-quality.result }}
           MACOS: ${{ needs.rust-macos.result }}
+          MACOS_CORPUS: ${{ needs.performance-macos-corpus.result }}
           PERFORMANCE: ${{ needs.performance-profile.result }}
           BUILD: ${{ needs.build-macos.result }}
           MACOS_PERFORMANCE: ${{ needs.performance-macos.result }}
@@ -2361,6 +2435,7 @@ jobs:
           }
           check_expected "$FRONTEND_EXPECTED" "$FRONTEND" frontend
           check_expected "$MACOS_EXPECTED" "$MACOS" rust-macos
+          check_expected "$MACOS_CORPUS_EXPECTED" "$MACOS_CORPUS" native-macos-corpus
           check_expected "$PERFORMANCE_SENSITIVE" "$MACOS_PERFORMANCE" native-macos-performance
           check_expected true "$PERFORMANCE" performance-profile
           check_expected "$BUILD_EXPECTED" "$BUILD" release-compile-macos

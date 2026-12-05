@@ -287,8 +287,24 @@ describe("CI final performance remediation contract", () => {
       expect(native).not.toContain("CARGO_TARGET_DIR");
       expect(native).not.toContain(".performance-cache/target");
     }
-    expect(section(fullWorkflow, "performance-macos", "quality-windows"))
+    expect(section(fullWorkflow, "performance-macos-corpus", "performance-macos"))
       .toContain("full_native_profile_streams_a_logical_ten_gib_source_once");
+    expect(section(fullWorkflow, "performance-macos-corpus", "performance-macos"))
+      .toContain("Upload native macOS corpus evidence");
+    for (const workflow of [interactiveWorkflow, fullWorkflow]) {
+      const corpus = section(workflow, "performance-macos-corpus", workflow === fullWorkflow ? "performance-macos" : "performance-macos");
+      expect(corpus).toContain("timeout-minutes: 35");
+      expect(corpus).toContain("timeout-minutes: 40");
+      expect(corpus).toContain("if: ${{ always() }}");
+    }
+    const fullNativePerformance = section(fullWorkflow, "performance-macos", "quality-windows");
+    expect(fullNativePerformance).toContain("Rust cache for a prepared binary cache miss");
+    expect(fullNativePerformance).not.toContain("native_classifier_real_mixed_filesystem_corpus_is_atomic");
+    expect(fullWorkflow).toContain("MACOS_CORPUS: ${{ needs.performance-macos-corpus.result }}");
+    expect(fullWorkflow).toContain('test "$MACOS_CORPUS" = success');
+    for (const workflow of [interactiveWorkflow, fullWorkflow]) {
+      expect(workflow).toContain("file_workspace::integration::system_clipboard::native::tests::native_cf_hdrop_copy_and_move_round_trip");
+    }
   });
 
   it("pins cargo-audit, caches only the tool, and still runs the real RustSec audit", () => {

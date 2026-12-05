@@ -302,6 +302,7 @@ describe("CI change routing", () => {
       "src-tauri/tauri.windows.package.conf.json",
       "scripts/buildWindowsPackage.mjs",
       "scripts/buildWindowsShellMenuHelper.mjs",
+      "scripts/verifyWindowsNsisLifecycle.ps1",
     ]) {
       const scope = route([changedPath]);
       expect(scope.package_sensitive, changedPath).toBe(true);

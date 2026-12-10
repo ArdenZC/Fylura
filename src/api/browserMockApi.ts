@@ -1910,7 +1910,7 @@ function startMockAnalysisRun(request?: StartAnalysisRunRequest): AnalysisRun {
     safeCount: safeFindingCount,
     reviewCount: reviewFindingCount,
     cautionCount: cautionFindingCount,
-    exactReclaimableBytes: hasPresentationFindings ? safeCandidate?.size ?? 1024 : 0,
+    exactReclaimableBytes: hasPresentationFindings ? (safeCandidate?.size ?? 1024) * safeFindingCount : 0,
     potentialReclaimableBytes: hasPresentationFindings
       ? (safeCandidate?.size ?? 1024) * safeFindingCount + (reviewCandidate?.size ?? 1024) * reviewFindingCount
       : 0,
@@ -3560,12 +3560,18 @@ function mockGlobalIndexStatus(): GlobalIndexStatus {
 }
 
 function mockGlobalIndexSources(): GlobalIndexSource[] {
+  let isEnglish = false;
+  try {
+    isEnglish = typeof window !== "undefined" && window.localStorage.getItem("zc-language") === "en";
+  } catch {
+    isEnglish = false;
+  }
   return [{
     volume: {
       id: "mock-volume",
       platform: "browser",
       stableVolumeId: "mock-volume",
-      displayName: "Browser preview",
+      displayName: isEnglish ? "Browser preview" : "本地预览卷",
       mountPath: "C:/Users/Zen",
       filesystemType: "mock",
       driveKind: "fixed",

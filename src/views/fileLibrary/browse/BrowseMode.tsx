@@ -502,14 +502,16 @@ export function BrowseMode({ locationRow }: { locationRow?: ReactNode } = {}) {
       setRevealError(null);
       void revealBrowseEntry(contextMenu.entry.entryRef).catch(() => setRevealError(t("u4RevealUnavailable")));
     } },
-    ...(contextMenu.entry.displayPath ? [{ label: t("fmCopyPath"), action: () => { const path = contextMenu.entry.displayPath; closeContextMenu("action"); if (path) void copyTextToClipboard(path); } }] : []),
-    { label: t("fmCopyName"), action: () => { const name = contextMenu.entry.displayName; closeContextMenu("action"); void copyTextToClipboard(name); } },
-    { label: t("fmProperties"), action: () => { closeContextMenu("action"); controller.setContextOpen(true); } },
-    ...(["copy", "cut", "paste", "move", "basket"] as const).map((action) => ({
+    ...(contextMenu.entry.displayPath ? [{ label: t("fmCopyPath"), dividerBefore: true, action: () => { const path = contextMenu.entry.displayPath; closeContextMenu("action"); if (path) void copyTextToClipboard(path); } }] : []),
+    { label: t("fmCopyName"), dividerBefore: !contextMenu.entry.displayPath, action: () => { const name = contextMenu.entry.displayName; closeContextMenu("action"); void copyTextToClipboard(name); } },
+    { label: t("fmProperties"), shortcut: "Alt+Enter", action: () => { closeContextMenu("action"); controller.setContextOpen(true); } },
+    ...(["copy", "cut", "paste", "move", "basket"] as const).map((action, index) => ({
       label: t(action === "basket" ? "fmAddBasket" : action === "copy" ? "fmCopy" : action === "cut" ? "fmCut" : action === "paste" ? "fmPaste" : "fmMove"),
+      dividerBefore: index === 0,
+      shortcut: action === "copy" ? "Ctrl+C" : action === "cut" ? "Ctrl+X" : action === "paste" ? "Ctrl+V" : undefined,
       action: () => { closeContextMenu(action === "paste" || action === "move" ? "dialog-handoff" : "action"); useFileManagementStore.getState().requestAction(action); }
     })),
-    { label: t("fmCompressSelection"), action: () => {
+    { label: t("fmCompressSelection"), dividerBefore: true, action: () => {
       source.selectEntry(contextMenu.entry.entryRef.entryId, "replace");
       closeContextMenu("dialog-handoff");
       requestAnimationFrame(() => useFileManagementStore.getState().requestAction("zip_create"));
@@ -521,6 +523,7 @@ export function BrowseMode({ locationRow }: { locationRow?: ReactNode } = {}) {
     } }] : []),
     {
       label: t("fmRename"),
+      shortcut: "F2",
       action: () => {
         source.selectEntry(contextMenu.entry.entryRef.entryId, "replace");
         closeContextMenu("dialog-handoff");
@@ -529,6 +532,8 @@ export function BrowseMode({ locationRow }: { locationRow?: ReactNode } = {}) {
     },
     {
       label: t("fmSafeDelete"),
+      dividerBefore: true,
+      shortcut: "Del",
       action: () => {
         closeContextMenu("dialog-handoff");
         requestAnimationFrame(() => useFileManagementStore.getState().requestAction("trash"));
@@ -536,6 +541,8 @@ export function BrowseMode({ locationRow }: { locationRow?: ReactNode } = {}) {
     },
     {
       label: t("fmSystemDelete"),
+      danger: true,
+      shortcut: "Shift+Del",
       action: () => {
         closeContextMenu("dialog-handoff");
         requestAnimationFrame(() => useFileManagementStore.getState().requestAction("system_trash"));
@@ -543,6 +550,7 @@ export function BrowseMode({ locationRow }: { locationRow?: ReactNode } = {}) {
     },
     {
       label: t("fileLibraryContextOpen"),
+      dividerBefore: true,
       action: () => {
         closeContextMenu("action");
         controller.setContextOpen(true);

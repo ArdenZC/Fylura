@@ -623,6 +623,7 @@ export function CommandModal({
           if (isComposingRef.current || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
           if (event.key === "Escape") {
             event.preventDefault();
+            event.stopPropagation();
             closeSpotlight();
             return;
           }

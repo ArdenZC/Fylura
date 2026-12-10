@@ -575,6 +575,19 @@ export function OrganizeSuggestionsView() {
     }
   }
 
+  useEffect(() => {
+    const onRegenerate = () => {
+      if (isMutating) return;
+      if (plan && ["stale", "ready", "partially_completed"].includes(plan.status)) {
+        void handleRefreshPlan().catch(() => undefined);
+        return;
+      }
+      void loadPlans().catch(() => undefined);
+    };
+    window.addEventListener("zc:organize-regenerate", onRegenerate);
+    return () => window.removeEventListener("zc:organize-regenerate", onRegenerate);
+  });
+
   async function handleAnalyzeMissing() {
     if (plan?.sourceKind === "one_off") {
       await oneOff.analyze();
@@ -888,6 +901,16 @@ export function OrganizeSuggestionsView() {
                                   <div className="flex min-w-0 items-center gap-1.5">
                                     <Folder size={14} className="shrink-0 text-[#3898ff]" aria-hidden="true" />
                                     <strong className="truncate text-[13.5px] font-semibold text-[var(--zc-text-primary)]" title={group.targetDirectory ?? undefined}>{group.targetDirectory ? (group.targetDirectory.replace(/\\/g, "/").split("/").filter(Boolean).at(-1) ?? friendlyDir(group.targetDirectory)) : t("organizeGroupNoDestination")}</strong>
+                                    <span
+                                      aria-hidden="true"
+                                      className={cn(
+                                        "zc-org-conf-pill shrink-0",
+                                        group.readiness === "requires-decision" && "is-warn",
+                                        group.readiness === "blocked" && "is-danger"
+                                      )}
+                                    >
+                                      {readinessLabel(group.readiness, t)}
+                                    </span>
                                   </div>
                                   <p className="mt-0.5 truncate text-xs text-[var(--zc-text-secondary)]">
                                     {cleanGroupReason(group, t)}
@@ -936,7 +959,11 @@ export function OrganizeSuggestionsView() {
           </div>
 
           <footer className="v340-action-bar shrink-0" data-organize-review-action>
-            <span className="v340-action-bar-note">{t("organizeFooterMoveSummary").replace("{count}", plan.materializedCount.toLocaleString())}</span>
+            <span className="v340-action-bar-note">
+              {plan.summary.remainingExecutable > 0
+                ? t("organizeFooterMoveSummary").replace("{count}", plan.summary.remainingExecutable.toLocaleString())
+                : t("organizeFooterZeroIncluded").replace("{total}", plan.materializedCount.toLocaleString())}
+            </span>
             <div className="flex items-center gap-2">
               <Button variant="ghost" disabled={isMutating || !canCancel} onClick={() => void handleCancelPlan().catch(() => undefined)}>{t("organizePlanCancel")}</Button>
               <Button variant="primary" disabled={isMutating || !canDryRun || (Boolean(dryRun) && Boolean(mutationUnavailable))} title={mutationUnavailable ? t("errorMacosFileMutationSourceBindingUnsupported") : undefined} onClick={() => void reviewExecution().catch(() => undefined)}><Play size={15} aria-hidden="true" />{t("organizeReviewPreviewExecute")}</Button>

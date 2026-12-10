@@ -23,10 +23,12 @@
   min-height: 0;
   min-width: 0;
   flex: 1 1 0%;
-  overflow: auto;
+  overflow-x: auto;
+  overflow-y: auto;
+  scrollbar-gutter: stable;
   overscroll-behavior: contain;
   scrollbar-width: thin;
-  padding: 0 2px 0 0;
+  padding: 0;
 }
 
 .file-selection-marquee {
@@ -173,8 +175,8 @@
   left: 0;
   top: 0;
   width: 100%;
-  padding: 0 10px 0 8px;
-  border-radius: var(--zc-radius-row);
+  padding: 0 12px 0 10px;
+  border-radius: 7px;
   color: var(--zc-text-primary);
   font-size: 13px;
   transition: background-color var(--zc-duration-fast) var(--zc-ease-standard);
@@ -408,16 +410,25 @@
   }
 }
 
-/* The row's open-folder affordance is absolutely positioned at the trailing
- * edge. Reserve that lane in the size column so a selected folder never hides
- * its own size behind the button. */
+/* The row's open-folder affordance only renders on directory rows, whose size
+ * cell shows "—". Hide that placeholder dash when the folder action appears so
+ * regular file sizes align flush right under the "Size" column header. */
 .shared-file-list-row .shared-file-list-size,
 .shared-file-list-header-cell:has(.shared-file-list-size-heading) {
-  padding-right: 26px;
+  padding-right: 0;
+}
+
+.shared-file-list-row[data-file-entry-kind="directory"]:is(:hover, .is-selected, :focus-within) .shared-file-list-size {
+  opacity: 0;
 }
 
 .shared-file-list-header-cell > .shared-file-list-size-heading {
   margin-left: auto;
+}
+
+.shared-file-list-header-cell > button.shared-file-list-size-heading,
+.shared-file-list-header-cell:nth-last-child(-n + 2) > button {
+  padding-right: 0;
 }
 
 .shared-file-list-header-cell > span.shared-file-list-size-heading {
@@ -425,6 +436,7 @@
   text-align: right;
 }
 
-.shared-file-list-row .shared-file-list-size {
+.shared-file-list-row .shared-file-list-size,
+.shared-file-list-row .shared-file-list-modified {
   text-align: right;
 }

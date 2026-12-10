@@ -764,7 +764,7 @@ export function FileLibraryWorkbench({
                 }}
               >
                 <span className="wb-tab-label">{tabLabel(tab, t)}</span>
-                {tab.paneCount > 1 && <span>{tab.paneCount}</span>}
+                {tab.paneCount > 1 && <span className="wb-tab-pane-count">{tab.paneCount}</span>}
               </button>
               <button
                 className="wb-tab-close"
@@ -946,8 +946,13 @@ export function FileLibraryWorkbench({
           <div className="wb-tab-cta" data-wb-tab-cta="" />
         </div>
       </header>
-      {active.paneCount > 1 && wide ? (
-        <div className="wb-multi-toolbar" data-wb-multi-toolbar="true" role="region" aria-label={t("fileLibraryToolbarLabel")}>
+      {active.paneCount > 1 ? (
+        <div
+          className={`wb-multi-toolbar${!wide ? " is-narrow-switcher" : ""}`}
+          data-wb-multi-toolbar="true"
+          role="region"
+          aria-label={t("fileLibraryToolbarLabel")}
+        >
           <div className="wb-mt-panes" role="tablist" aria-label={t("wbActivePane")}>
             {visiblePanes.map((pane, idx) => {
               const letter = ["A", "B", "C", "D"][idx] ?? String(idx + 1);
@@ -972,7 +977,7 @@ export function FileLibraryWorkbench({
               );
             })}
           </div>
-          <div className="wb-mt-shared-slot" data-wb-multi-bar-slot="" />
+          {wide ? <div className="wb-mt-shared-slot" data-wb-multi-bar-slot="" /> : null}
         </div>
       ) : null}
       {state.tabs.map((tab) => {

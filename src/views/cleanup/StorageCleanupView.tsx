@@ -511,6 +511,20 @@ function StorageCleanupPanel({
     }
   }, [api, beginMutation, detectors, loadRunDetails, reportError, releaseMutation, resetSelection, selectedRoots, t]);
 
+  useEffect(() => {
+    const onRescan = () => {
+      void startScan().catch(() => undefined);
+    };
+    window.addEventListener("zc:cleanup-rescan", onRescan);
+    return () => window.removeEventListener("zc:cleanup-rescan", onRescan);
+  }, [startScan]);
+
+  useEffect(() => {
+    if (executionResult && executionResult.moved > 0) {
+      window.dispatchEvent(new CustomEvent("zc:safe-trash-updated"));
+    }
+  }, [executionResult]);
+
   const cancelRun = useCallback(async () => {
     if (!run || !api.cancelAnalysisRun) return;
     if (interactionLockedRef.current) return;

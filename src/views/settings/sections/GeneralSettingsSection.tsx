@@ -158,16 +158,19 @@ export function GeneralSettingsSection({
           />
         ) : null}
         <SettingsRow label={t("searchHotkey")} description={t("searchHotkeyDesc")}>
-          <button type="button" className="zc-settings-ai-configure" onClick={onOpenSearchSettings} aria-label={t("settingsEditSearchShortcut")}>
+          <div className="flex flex-wrap items-center justify-end gap-2">
             <ShortcutKeycaps label={searchHotkeyLabel} />
-          </button>
+            <button type="button" className="zc-settings-ai-configure" onClick={onOpenSearchSettings} aria-label={t("settingsEditSearchShortcut")}>
+              {t("changeHotkey")}
+            </button>
+          </div>
         </SettingsRow>
         <SettingsRow label={t("settingsFolderFilterShortcut")} description={t("settingsFolderFilterShortcutDesc")}>
           <ShortcutKeycaps label={folderFilterHotkeyLabel} />
         </SettingsRow>
       </SettingsControlGroup>
 
-      <SettingsControlGroup className="zc-settings-workspace-group" title={t("settingsFilesWorkspace")} description={t("settingsScanRootsDesc")}>
+      <SettingsControlGroup className="zc-settings-workspace-group" title={t("settingsFilesWorkspace")} description={t("settingsFilesWorkspaceDesc")}>
         <span className="sr-only">{t("settingsStartup")}</span>
         <SettingsRow label={t("quickPreviewSetting")} description={t("quickPreviewSettingDesc")}>
           <span data-settings-capability-status className={quietText}>{t("quickPreviewSettingStatus")}</span>

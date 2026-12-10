@@ -22,6 +22,7 @@ import {
   Network,
   Package,
   Plus,
+  RotateCw,
   Shapes,
   Sparkles,
   Star,
@@ -345,7 +346,6 @@ export function FileLibraryNavigation({
 
       {windowsQuickAccess.length > 0 ? <section className="file-library-navigation-section" data-nav-sec="quick" aria-label={t("navQuickAccess")}>
         <button type="button" className="zc-nav-collapse-head" aria-expanded={isSectionOpen("quick")} onClick={() => toggleSection("quick")}>
-          <Monitor size={15} aria-hidden="true" />
           <span className="file-library-navigation-section-title">{t("navQuickAccess")}</span>
         </button>
         {isSectionOpen("quick") ? <div className="file-library-navigation-list">
@@ -434,7 +434,7 @@ export function FileLibraryNavigation({
             {platform !== "darwin" ? (isSectionOpen("volumes") ? <ChevronDown size={11} aria-hidden="true" /> : <ChevronRight size={11} aria-hidden="true" />) : null}
             <span className="file-library-navigation-section-title">{platform === "darwin" ? t("fileLibraryNavigationLocationsMac") : t("navThisComputer")}</span>
           </button>
-          {platform !== "darwin" ? <button type="button" className="zc-nav-refresh-btn" aria-label={t("filesRefreshVolumes")} disabled={mounted.loading} onClick={() => void mounted.refresh(true)}>↻</button> : null}
+          {platform !== "darwin" ? <button type="button" className="zc-nav-refresh-btn" aria-label={t("filesRefreshVolumes")} title={t("filesRefreshVolumes")} disabled={mounted.loading} onClick={() => void mounted.refresh(true)}><RotateCw size={11.5} aria-hidden="true" /></button> : null}
         </div>
         {mounted.failed ? <p role="status" className="file-library-navigation-muted">{t("filesVolumesUnavailable")}</p> : null}
         {!mounted.loading && !mounted.failed && mounted.locations.length === 0 ? (

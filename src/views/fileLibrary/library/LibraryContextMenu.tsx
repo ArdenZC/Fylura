@@ -18,6 +18,9 @@ export interface FileLibraryContextMenuItem {
   action: (trigger: HTMLElement | null) => void;
   disabled?: boolean;
   title?: string;
+  shortcut?: string;
+  dividerBefore?: boolean;
+  danger?: boolean;
 }
 
 export function libraryTransferMenuItems({
@@ -29,9 +32,16 @@ export function libraryTransferMenuItems({
   closeContextMenu: (reason?: "action" | "dialog-handoff") => void;
   requestAction: (action: "copy" | "cut" | "paste" | "basket") => void;
 }): FileLibraryContextMenuItem[] {
+  const shortcuts: Record<"copy" | "cut" | "paste" | "basket", string | undefined> = {
+    copy: "Ctrl+C",
+    cut: "Ctrl+X",
+    paste: "Ctrl+V",
+    basket: undefined
+  };
   return (["copy", "cut", "paste", "basket"] as const).map((action) => {
     return {
       label: t(action === "basket" ? "fmAddBasket" : action === "copy" ? "fmCopy" : action === "cut" ? "fmCut" : "fmPaste"),
+      shortcut: shortcuts[action],
       action: () => {
         closeContextMenu(action === "paste" ? "dialog-handoff" : "action");
         requestAction(action);
@@ -139,25 +149,32 @@ export function FileLibraryContextMenu({
         {title}
       </p>
       {items.map((item, index) => (
-        <button
-          key={`${item.label}-${index}`}
-          ref={(element) => {
-            if (element) itemRefs.current[index] = element;
-          }}
-          type="button"
-          role="menuitem"
-          disabled={item.disabled}
-          title={item.title}
-          className={cn(
-            "zc-context-menuitem flex h-[27px] min-h-[27px] items-center rounded-[6px] px-2.5 text-left text-[12.5px] font-normal text-[var(--zc-text-primary)]",
-            "hover:bg-[var(--zc-primary)] hover:text-white",
-            "focus:bg-[var(--zc-primary)] focus:text-white focus:outline-none",
-            "disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent disabled:hover:text-[var(--zc-text-secondary)]"
-          )}
-          onClick={(event) => { if (!item.disabled) item.action(event.currentTarget); }}
-        >
-          {item.label}
-        </button>
+        <div key={`${item.label}-${index}`} className="contents">
+          {item.dividerBefore && index > 0 ? (
+            <div role="separator" className="my-1 h-px bg-[var(--zc-divider)]" />
+          ) : null}
+          <button
+            ref={(element) => {
+              if (element) itemRefs.current[index] = element;
+            }}
+            type="button"
+            role="menuitem"
+            disabled={item.disabled}
+            title={item.title}
+            data-shortcut={item.shortcut}
+            className={cn(
+              "zc-context-menuitem flex h-[27px] min-h-[27px] items-center justify-between gap-4 rounded-[6px] px-2.5 text-left text-[12.5px] font-normal",
+              item.danger ? "text-[var(--zc-danger-text)]" : "text-[var(--zc-text-primary)]",
+              "hover:bg-[var(--zc-primary)] hover:text-white",
+              "focus:bg-[var(--zc-primary)] focus:text-white focus:outline-none",
+              "disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent disabled:hover:text-[var(--zc-text-secondary)]",
+              "after:ml-auto after:font-mono after:text-[11px] after:opacity-60 after:content-[attr(data-shortcut)] hover:after:opacity-90 focus:after:opacity-90"
+            )}
+            onClick={(event) => { if (!item.disabled) item.action(event.currentTarget); }}
+          >
+            <span className="truncate">{item.label}</span>
+          </button>
+        </div>
       ))}
     </div>
   );

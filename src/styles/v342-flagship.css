@@ -525,6 +525,11 @@
   background: color-mix(in srgb, var(--zc-surface-subtle) 45%, var(--zc-surface));
   flex: 0 0 auto;
 }
+.wb-multi-toolbar.is-narrow-switcher {
+  min-height: 36px;
+  padding: 3px 12px;
+  overflow-x: auto;
+}
 .wb-mt-panes {
   display: inline-flex;
   align-items: center;

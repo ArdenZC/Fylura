@@ -1,6 +1,30 @@
 # Fylura Roadmap
 
-Verified 2026-11-05. Current delivery truth: [STATUS](STATUS.md); product decision: [ADR-0016](DECISIONS/0016-file-first-four-core-jobs.md); stable architecture: [Master Plan](MASTER_DEVELOPMENT_PLAN.md). [#512](https://github.com/ArdenZC/Fylura/issues/512) tracks product delivery; [#487](https://github.com/ArdenZC/Fylura/issues/487) owns native QA.
+Current delivery truth is in [STATUS](STATUS.md). [ADR-0016](DECISIONS/0016-file-first-four-core-jobs.md) records the product decision, and the [Master Plan](MASTER_DEVELOPMENT_PLAN.md) records the architecture. [#512](https://github.com/ArdenZC/Fylura/issues/512) tracks product delivery, and [#487](https://github.com/ArdenZC/Fylura/issues/487) owns native QA.
+
+## Product capability roadmap
+
+The Owner approved S01–S10 on 2026-12-11 to develop Fylura into a fast, reliable, modern, local-first professional desktop file manager. The stages build on M0–M5, the existing feature inventory in #512 and the platform acceptance in #487. Scope can evolve with evidence of user value.
+
+| Stage | Product outcome and scope |
+| --- | --- |
+| **S01 — Foundational reliability (active)** | Stabilize native Windows/macOS file operations, system clipboard and cross-app drag/drop, Shell Menu, History/Restore, installation, startup and background residency. Close Global Index access isolation and service/IPC gaps. Reconcile effective #623/#624 changes on the approved v3.42 design. |
+| **S02 — Core performance** | Progressive large-folder browsing with full sorting, responsive multi-pane rendering, Copy/Move throughput, thumbnail and preview loading, real end-to-end Global Search latency, Tauri IPC main-thread blocking and background CPU/RSS/handles/I/O. |
+| **S03 — Professional search** | Combinable size, date, type and path filters with a visual query builder, wildcards, regex, Boolean queries, full Pinyin and initials, saved conditions, coverage and result explanations. Preserve the Windows Filename-first performance gates. |
+| **S04 — Storage analysis and duplicates** | Disk/directory usage, Treemap or equivalent, large-file discovery, duplicate groups and retention choices, progressive folder sizes and reveal/preview/move/safe cleanup from results. Reuse Storage Analyzer, Dedupe, Safe Trash and History. |
+| **S05 — Organization and workspaces** | Smart folders, dynamic search collections, cross-folder tags, unified stars/notes/tags, named layouts and locations, and quick workspace switching. Reuse Saved Views, Personal Metadata and workspace persistence with existing source/identity boundaries. |
+| **S06 — Professional file operations** | Content/hash comparison, deep folder diffs, explicit sync direction and preview, safe folder synchronization, stronger batch rename rules for files and folders, metadata-driven naming and reusable batch templates. |
+| **S07 — Preview, retrieval and interaction** | Common document full-text retrieval, better Office/media/RAW/code/Markdown previews, real format coverage, configurable shortcuts and context commands, focus, keyboard navigation and accessibility. |
+| **S08 — Professional workflows** | Better transfer queue and per-item retries, evaluate and implement safe pause/resume and interrupted transfer recovery where practical, linked pane navigation and better cross-folder processing. |
+| **S09 — AI and automation** | Lift the 100 direct-entry one-off limit with safe batching and optional recursion. Add naming/tag/classification suggestions, cache and cost controls, cross-file understanding, natural-language search, authorized semantic retrieval and auditable workflows. |
+| **S10 — Ecosystem and extensions** | Switchable themes and value/feasibility review of SFTP/WebDAV, account-direct cloud providers and extensions. Keep system Shell independence. Explorer/Finder takeover and OS file association changes require their own product decision. |
+
+### S02 measurement work available alongside S01
+
+1. Reuse the existing Windows 100k Browse and Files multipane profiles. Record first usable sorted page, final enumeration time, frame/interaction latency and memory with 1 and 4 panes on identical data.
+2. Reuse #552/#553 Copy/Move profiles for 1 GiB and 100k small files on matched storage. Record cold/warm throughput, time spent on traversal, transfer, verification and journal, and fixture integrity. Add APFS clone/fallback and local/cross-volume pairs when the supported host is available.
+3. Keep the 100k/1M search oracle as the backend reference. Pair it with installed-UI input-to-results timing and use #606 for IPC spans, separating queue, handler, SQLite and render time. Use explicitly authorized fixture sources.
+4. Reuse existing Preview/thumbnail gates and Zen Zero lifecycle metrics. Capture first visible preview, scrolling/cancellation, idle, foreground, background, wake and shutdown CPU, RSS, handles and I/O on both target platforms. Keep existing limits.
 
 ## Product milestones
 

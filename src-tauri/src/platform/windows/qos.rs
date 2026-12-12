@@ -38,3 +38,49 @@ pub fn reset_current_thread_power_throttling() {
         )
     };
 }
+
+/// EcoQoS requests efficient execution but does not lower disk I/O priority.
+/// Background mode also lowers resource priorities for the calling thread.
+/// Only restore modes we successfully entered, on that same thread.
+pub(crate) struct BackgroundIo(std::marker::PhantomData<std::rc::Rc<()>>);
+
+impl BackgroundIo {
+    pub(crate) fn enter() -> Option<Self> {
+        use windows_sys::Win32::System::Threading::{
+            SetThreadPriority, THREAD_MODE_BACKGROUND_BEGIN,
+        };
+        let entered =
+            unsafe { SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN) };
+        if entered != 0 {
+            Some(Self(std::marker::PhantomData))
+        } else {
+            None
+        }
+    }
+}
+
+impl Drop for BackgroundIo {
+    fn drop(&mut self) {
+        use windows_sys::Win32::System::Threading::{
+            SetThreadPriority, THREAD_MODE_BACKGROUND_END,
+        };
+        unsafe { SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_END) };
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn background_io_only_restores_its_own_thread_scope() {
+    std::thread::spawn(|| {
+        let outer = BackgroundIo::enter().expect("enter Windows background mode");
+        assert!(BackgroundIo::enter().is_none());
+        assert!(
+            BackgroundIo::enter().is_none(),
+            "nested attempt must leave outer mode intact"
+        );
+        drop(outer);
+        assert!(BackgroundIo::enter().is_some(), "worker can be reused");
+    })
+    .join()
+    .unwrap();
+}

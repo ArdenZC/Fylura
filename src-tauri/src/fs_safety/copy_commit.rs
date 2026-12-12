@@ -23,6 +23,13 @@ use std::sync::atomic::AtomicU64;
 
 const COPY_BUFFER_SIZE: usize = 1024 * 1024;
 
+#[cfg(windows)]
+fn windows_copy_buffer_size(size: u64) -> usize {
+    // Keep the 1 MiB streaming ceiling without zeroing 1 MiB per tiny file.
+    // Even an initially empty file needs a real read to detect growth.
+    size.clamp(4096, COPY_BUFFER_SIZE as u64) as usize
+}
+
 #[cfg(all(windows, feature = "native-qa"))]
 static WINDOWS_COPY_EXTRA_FLUSHES_FOR_QA: AtomicBool = AtomicBool::new(false);
 #[cfg(all(windows, feature = "native-qa"))]
@@ -1168,6 +1175,7 @@ fn copy_file_handle_to_target(
     progress: &mut crate::fs_safety::DirectoryTransferProgress,
     observer: &mut Option<&mut crate::fs_safety::PhaseObserver<'_>>,
 ) -> Result<Option<String>, AtomicMoveError> {
+    use crate::file_ops::measure_native_qa_copy_phase;
     use std::{io::Seek, io::SeekFrom, os::windows::fs::MetadataExt};
 
     if is_cancelled(cancel) {
@@ -1231,7 +1239,9 @@ fn copy_file_handle_to_target(
         hasher
     });
     let mut copied = 0_u64;
-    let mut buffer = vec![0_u8; COPY_BUFFER_SIZE];
+    let mut buffer = measure_native_qa_copy_phase("directory_file_buffer", || {
+        vec![0_u8; windows_copy_buffer_size(source_before.size)]
+    });
     let state_handle = reader.try_clone().map_err(AtomicMoveError::Io)?;
     cloud_metadata::with_transfer_content_read(&state_handle, || {
         crate::file_ops::measure_native_qa_copy_phase("directory_file_stream_copy", || {
@@ -1239,13 +1249,18 @@ fn copy_file_handle_to_target(
                 if is_cancelled(cancel) {
                     return Err(AtomicMoveError::Cancelled);
                 }
-                let read = reader.read(&mut buffer).map_err(AtomicMoveError::Io)?;
+                // Read and write timings are subsets of directory_file_stream_copy.
+                let read = measure_native_qa_copy_phase("directory_file_read", || {
+                    reader.read(&mut buffer)
+                })
+                .map_err(AtomicMoveError::Io)?;
                 if read == 0 {
                     break;
                 }
-                writer
-                    .write_all(&buffer[..read])
-                    .map_err(AtomicMoveError::Io)?;
+                measure_native_qa_copy_phase("directory_file_write", || {
+                    writer.write_all(&buffer[..read])
+                })
+                .map_err(AtomicMoveError::Io)?;
                 if let Some(hasher) = hasher.as_mut() {
                     hasher.update(&buffer[..read]);
                 }
@@ -1281,14 +1296,16 @@ fn copy_file_handle_to_target(
     {
         return Err(AtomicMoveError::CopyVerificationFailed);
     }
-    let times = std::fs::FileTimes::new()
-        .set_accessed(source_metadata.accessed().map_err(AtomicMoveError::Io)?)
-        .set_modified(source_metadata.modified().map_err(AtomicMoveError::Io)?);
-    writer.set_times(times).map_err(AtomicMoveError::Io)?;
-    writer
-        .set_permissions(source_metadata.permissions())
-        .map_err(AtomicMoveError::Io)?;
-    set_windows_copy_attributes(context.target, source_metadata.file_attributes())?;
+    measure_native_qa_copy_phase("directory_file_metadata", || {
+        let times = std::fs::FileTimes::new()
+            .set_accessed(source_metadata.accessed().map_err(AtomicMoveError::Io)?)
+            .set_modified(source_metadata.modified().map_err(AtomicMoveError::Io)?);
+        writer.set_times(times).map_err(AtomicMoveError::Io)?;
+        writer
+            .set_permissions(source_metadata.permissions())
+            .map_err(AtomicMoveError::Io)?;
+        set_windows_copy_attributes(context.target, source_metadata.file_attributes())
+    })?;
     sync_legacy_copy_flush_for_qa(writer)?;
     if context.sync_each_file || legacy_full_identity {
         crate::file_ops::measure_native_qa_copy_phase("directory_file_sync", || {
@@ -2686,6 +2703,15 @@ mod tests {
         ));
         fs::create_dir_all(&root).expect("fixture");
         root
+    }
+
+    #[test]
+    fn windows_stream_buffer_is_bounded_and_never_masks_eof() {
+        assert_eq!(windows_copy_buffer_size(0), 4096);
+        assert_eq!(windows_copy_buffer_size(4), 4096);
+        assert_eq!(windows_copy_buffer_size(4096), 4096);
+        assert_eq!(windows_copy_buffer_size(65_537), 65_537);
+        assert_eq!(windows_copy_buffer_size(u64::MAX), COPY_BUFFER_SIZE);
     }
 
     #[test]

@@ -55,6 +55,22 @@ describe("PreviewPdfRangeTransport", () => {
     expect(ranges).toEqual([{ begin: 0, length: 2 * PDF_RANGE_CHUNK_BYTES + 128 }]);
   });
 
+  it("stops reading and publishing when closed during the first chunk", async () => {
+    const calls: PreviewAssetRequest[] = [];
+    const transport = new PreviewPdfRangeTransport(2 * PDF_RANGE_CHUNK_BYTES, request, async (read) => {
+      calls.push(read);
+      return { mediaType: "application/pdf", bytes: new Uint8Array(PDF_RANGE_CHUNK_BYTES) };
+    });
+    let published = false;
+    transport.onDataRange = () => { published = true; };
+    transport.requestDataRange(0, 2 * PDF_RANGE_CHUNK_BYTES);
+    transport.abort();
+    transport.requestDataRange(0, PDF_RANGE_CHUNK_BYTES);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(calls).toHaveLength(1);
+    expect(published).toBe(false);
+  });
+
   it("reports a bounded read failure and does not leave PDF.js waiting forever", async () => {
     const errors: unknown[] = [];
     const transport = new PreviewPdfRangeTransport(

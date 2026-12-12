@@ -27,6 +27,8 @@ use std::{
 use tauri::{AppHandle, Emitter, Runtime, State, WebviewWindow};
 use thiserror::Error;
 
+pub mod review;
+
 pub const DEDUPE_PROGRESS_EVENT: &str = "dedupe-progress";
 pub const DEDUPE_COMPLETE_EVENT: &str = "dedupe-complete";
 const DEDUPE_HASH_WORKERS_ENV: &str = "FYLURA_DEDUPE_HASH_WORKERS";
@@ -1701,9 +1703,15 @@ pub fn list_duplicate_groups(
     db: State<'_, Database>,
     cursor: Option<String>,
     limit: Option<usize>,
+    root_id: Option<String>,
 ) -> Result<DedupeGroupPageDto, String> {
-    db.list_duplicate_groups(cursor.as_deref(), limit.unwrap_or(50))
-        .map_err(|error| error.to_string())
+    match root_id {
+        Some(root) => {
+            db.list_duplicate_groups_for_root(cursor.as_deref(), limit.unwrap_or(50), Some(&root))
+        }
+        None => db.list_duplicate_groups(cursor.as_deref(), limit.unwrap_or(50)),
+    }
+    .map_err(|error| error.to_string())
 }
 
 #[tauri::command]

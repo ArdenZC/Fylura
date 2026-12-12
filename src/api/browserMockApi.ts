@@ -747,6 +747,11 @@ const mockDuplicateGroups: DedupeGroup[] = [
   }
 ];
 
+const mockKeeper = file({ id: "mock-invoice", name: "invoice.pdf", path: "C:/Users/Zen/Documents/invoice.pdf",
+  directory: "C:/Users/Zen/Documents", extension: "pdf", size: 810_000, file_type: "Document", purpose: "Finance", lifecycle: "Active", confidence: 0.7 });
+function mockReviewFile(id: string) {
+  return id === mockKeeper.id ? mockKeeper : mockFiles.find((item) => item.id === id);
+}
 const mockDuplicateMembers: DedupeGroupMember[] = [
   {
     groupId: "mock-duplicate-group",
@@ -823,7 +828,7 @@ export async function mockInvokeCommand<T>(command: string, args?: Record<string
   if (isManagementCommand(command)) {
     return managementMock(command, args?.request ?? {}, (ref) => {
       if (ref.kind === "ephemeral") return resolveManagementMockEntry(ref);
-      const file = mockFiles.find((file) => file.id === ref.fileId);
+      const file = mockReviewFile(ref.fileId);
       if (!file) throw Error("library_file_not_found");
       return { name: file.name, path: file.path.replace(/\\/g, "/"), isDirectory: false };
     }, resolveManagementMockLocation) as T;
@@ -994,12 +999,16 @@ export async function mockInvokeCommand<T>(command: string, args?: Record<string
     }
     case "revalidate_analysis_finding":
       return structuredClone(mockAnalysisFindings.find((finding) => finding.id === String(args?.findingId ?? "")) ?? null) as T;
-    case "list_duplicate_groups":
+    case "list_duplicate_groups": {
+      const root = mockManagedScanRoots().find((item) => item.id === args?.rootId);
+      const groups = args?.rootId == null ? mockDuplicateGroups : mockDuplicateGroups.filter((group) => root
+        && mockDuplicateMembers.filter((member) => member.groupId === group.id && member.pathSnapshot.startsWith(root.normalizedPath + "/")).length >= 2);
       return {
-        groups: mockDuplicateGroups,
+        groups,
         nextCursor: null,
         limit: Number(args?.limit ?? 50)
       } satisfies DedupeGroupPage as T;
+    }
     case "get_duplicate_group":
       return (mockDuplicateGroups.find((group) => group.id === String(args?.groupId ?? "")) ?? null) as T;
     case "list_duplicate_group_members":
@@ -1817,19 +1826,20 @@ function applyMockRuleProposal(request?: Record<string, unknown>) {
   return { proposal: applied, rule, catalogRevision: mockCatalogRevision };
 }
 
-function startMockDedupeRun(request?: { parentScanSessionId?: string | null }): DedupeRun {
+function startMockDedupeRun(request?: { parentScanSessionId?: string | null; scope?: {kind: string; rootIds?: string[]} }): DedupeRun {
+  const scoped = request?.scope?.kind === "explicitEnabledScanRoots";
   const now = Math.floor(Date.now() / 1000);
   const run: DedupeRun = {
     id: `mock-dedupe-run-${Date.now()}`,
     requestKey: `mock-dedupe-request-${Date.now()}`,
     requestAttempt: 1,
     parentScanSessionId: request?.parentScanSessionId ?? null,
-    scope: { kind: "all_managed_file_library", rootIds: [] },
+    scope: scoped ? { kind: "explicit_enabled_scan_roots", rootIds: request?.scope?.rootIds } : { kind: "all_managed_file_library", rootIds: [] },
     scopeSnapshot: [],
     scopeHash: "mock-scope-hash",
     scopeSnapshotHash: "mock-snapshot-hash",
-    publicationMode: "authoritative",
-    status: "completed",
+    publicationMode: scoped ? "diagnostic" : "authoritative",
+    status: scoped ? "completed_with_warnings" : "completed",
     phase: "completed",
     revision: 2,
     cancelRequested: false,
@@ -2521,7 +2531,7 @@ function getMockFileLibraryDetail(fileId: string): FileLibraryDetail {
   const interactionFixtureMatch = /^w2-05-interaction-file-(\d{6})$/u.exec(fileId);
   const file = interactionFixtureMatch && isW205InteractionFixtureEnabled()
     ? toW205FixtureFile(Number(interactionFixtureMatch[1]) - 1)
-    : mockFiles.find((item) => item.id === fileId);
+    : mockReviewFile(fileId);
   if (!file) throw new Error("library_file_not_found");
   return {
     id: file.id,

@@ -3319,6 +3319,7 @@ pub(crate) async fn execute_registered<R: Runtime>(
     runtime: FileWorkspaceRuntime,
     cancel: &OperationCancellationToken,
     request: TransferExecuteRequest,
+    duplicate_review: Option<crate::dedupe::review::DuplicateReview>,
 ) -> Result<ExecuteMovesResult, String> {
     let guard = cancel.begin()?;
     let cancel_flag = Arc::clone(&cancel.cancel);
@@ -3326,6 +3327,14 @@ pub(crate) async fn execute_registered<R: Runtime>(
     tauri::async_runtime::spawn_blocking(move || {
         let _guard = guard;
         let (request, selection_sources) = runtime.take_transfer_with_sources(request)?;
+        if let Some(review) = duplicate_review {
+            crate::dedupe::review::verify(
+                &runtime.inner.database,
+                &review,
+                &request.operations,
+                &cancel_flag,
+            )?;
+        }
         let paths = request
             .operations
             .iter()

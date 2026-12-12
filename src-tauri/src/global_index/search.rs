@@ -23,12 +23,12 @@ use crate::db::{Database, DbError};
 use rusqlite::{params, params_from_iter, Connection, OptionalExtension, Params};
 use std::collections::{HashMap, HashSet};
 
-const MAX_SEARCH_LIMIT: u32 = 200;
+pub(super) const MAX_SEARCH_LIMIT: u32 = 200;
 const MAX_SEARCH_OFFSET: u32 = 1_000_000;
 // The final page is taken from this bounded, de-duplicated candidate window.
 // A layer may fetch up to target + already-seen ids to compensate for overlap,
 // but never turns a keystroke into an unbounded result materialization.
-const MAX_TIER_CANDIDATES: u32 = 4_096;
+pub(super) const MAX_TIER_CANDIDATES: u32 = 4_096;
 
 pub(crate) struct PreparedTransientCatalogSearch {
     active_catalogs: ActiveTransientFilenameCatalogs,
@@ -294,6 +294,20 @@ fn search_global_entries_candidates_on_connection(
                 search_punctuation_prefix(conn, query, tier_limit)?,
                 target,
             );
+            // Trigram MATCH receives a quoted phrase, never raw FTS syntax.
+            // Preserve the existing prefix tiers before literal infix hits.
+            if results.len() < target as usize
+                && !query.contains('\0')
+                && has_searchable_fts_source(conn)?
+            {
+                let tier_limit = layer_limit(target, seen.len());
+                append_unique(
+                    &mut results,
+                    &mut seen,
+                    search_fts(conn, query, tier_limit)?,
+                    target,
+                );
+            }
         }
     }
 
@@ -434,7 +448,7 @@ fn merge_transient_results(
                 0
             } else if name.starts_with(&query) {
                 1
-            } else if extension == query {
+            } else if extension == extension_key(&query) {
                 2
             } else if extension.starts_with(&query) {
                 3
@@ -477,6 +491,14 @@ fn filename_match_class(name: &str, query: &str) -> u8 {
     }) as u8
 }
 
+// Keep dotfile name tiers literal. The extension column has no leading dot.
+pub(super) fn extension_key(query: &str) -> &str {
+    query
+        .strip_prefix('.')
+        .filter(|suffix| !suffix.is_empty() && suffix.chars().all(char::is_alphanumeric))
+        .unwrap_or(query)
+}
+
 fn search_fast_tiers(
     conn: &Connection,
     query: &str,
@@ -505,7 +527,7 @@ fn search_fast_tiers(
         append_unique(
             &mut results,
             &mut seen,
-            search_exact_extension(conn, query, tier_limit)?,
+            search_exact_extension(conn, extension_key(query), tier_limit)?,
             target,
         );
     }

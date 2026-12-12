@@ -102,6 +102,42 @@ describe("Restore More filters", () => {
     document.body.innerHTML = "";
   });
 
+  it("requires an affirmative Safe Trash preview and refreshes both sources without counting restored items", async () => {
+    const item = { id: "one", batchId: "trash", name: "cache", originalPath: "/cache", status: "moved", size: 7, movedAt: "1710000000000" };
+    const batch = { id: "trash", createdAt: item.movedAt, items: [item, { ...item, id: "two", status: "restored" }] };
+    const counts = vi.fn((event: Event) => (event as CustomEvent<number>).detail);
+    window.addEventListener("zc:cleanup-trash-count", counts);
+    try {
+      apiMocks.listCleanupTrashBatches.mockResolvedValue([batch]);
+      apiMocks.getOperationLogs.mockResolvedValue([
+        log("system", { operation_type: "move_to_trash", path_after: "Recycle Bin" }),
+        log("done", { operation_type: "move_to_trash", restore_status: "restored" })
+      ]);
+      await act(async () => root.render(createElement(ChromeProvider, { value: chrome, children: <RestoreView safeTrashOnly /> })));
+      await flush();
+      expect(counts).toHaveReturnedWith(1);
+      expect(container.querySelectorAll(".zc-trash-table-row")).toHaveLength(1);
+      const restore = () => container.querySelector<HTMLButtonElement>(".zc-trash-restore-btn")!;
+      expect(restore().disabled).toBe(true);
+      expect(restore().getAttribute("aria-description")).toBe(t("cleanupPreviewUnavailable"));
+      const refresh = async () => {
+        await act(async () => { window.dispatchEvent(new CustomEvent("zc:trash-refresh")); });
+        await flush();
+      };
+      apiMocks.previewRestoreCleanupTrash.mockResolvedValue({ items: [{ ...item, canRestore: false, blockingReason: "conflict" }] });
+      await refresh();
+      expect(restore().disabled).toBe(true);
+      expect(container.textContent).toContain(t("historyCleanupConflict"));
+      apiMocks.previewRestoreCleanupTrash.mockResolvedValue({ items: [{ ...item, canRestore: true }] });
+      await refresh();
+      expect(restore().disabled).toBe(false);
+      expect(apiMocks.getOperationLogs).toHaveBeenCalledTimes(3);
+      expect(apiMocks.listCleanupTrashBatches).toHaveBeenCalledTimes(3);
+    } finally {
+      window.removeEventListener("zc:cleanup-trash-count", counts);
+    }
+  });
+
   it("closes More filters, updates the filter, and restores focus to the trigger", async () => {
     await act(async () => root.render(createElement(ChromeProvider, { value: chrome, children: createElement(RestoreView) })));
     await flush();

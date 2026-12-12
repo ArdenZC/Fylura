@@ -545,9 +545,13 @@ function ImageRepresentation({
         setAsset({ key: requestKey, status: "failed", url: null, failure: "unsupported" });
         return;
       }
-      const copiedBytes = new ArrayBuffer(artifact.bytes.byteLength);
-      new Uint8Array(copiedBytes).set(artifact.bytes);
-      const nextUrl = URL.createObjectURL(new Blob([copiedBytes], { type: artifact.mediaType }));
+      // Blob snapshots the view. Preserve its exact window without staging a
+      // second image-sized buffer. Shared backing stores require a private copy.
+      const { bytes } = artifact;
+      const part = bytes.buffer instanceof ArrayBuffer
+        ? new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+        : Uint8Array.from(bytes);
+      const nextUrl = URL.createObjectURL(new Blob([part], { type: artifact.mediaType }));
       if (!active) {
         URL.revokeObjectURL(nextUrl);
         return;

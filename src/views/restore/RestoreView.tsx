@@ -15,7 +15,7 @@ import { buttonGhost, cn, contentPanel, emptyState, focusVisibleState, buttonPri
 import { OperationProgressPanel } from "../timeline/TimelineView";
 import { ConfirmDialog, MetricStrip, mutedText, pageSurface } from "../shared/ui";
 import { HistoryBatchList, operationDisplayName } from "../history/HistoryBatchList";
-import { CleanupInspector, HistoryInspector } from "../history/HistoryInspector";
+import { CleanupInspector, HistoryInspector, cleanupStatusLabel } from "../history/HistoryInspector";
 import { HistorySearchField } from "../history/HistorySearchField";
 import {
   cleanupBatchRestorableCount,
@@ -25,7 +25,9 @@ import {
   groupOperationLogs,
   historyTime,
   isRestorableLog,
-  isSystemTrashOperation,
+  isActiveSafeTrashLog,
+  isActiveCleanupTrashItem,
+  isRestorableCleanupTrashItem,
   resolveCleanupRestoreSelection,
   resolveHistorySummary,
   resolveOperationRestoreSelection,
@@ -65,7 +67,7 @@ export function RestoreView({ safeTrashOnly = false }: { safeTrashOnly?: boolean
   const { t } = useI18nContext();
   const operationLogs = useOperationQueueStore((state) => state.operationLogs);
   const logs = useMemo(() => safeTrashOnly
-    ? operationLogs.filter((log) => log.operation_type === "move_to_trash" && !isSystemTrashOperation(log) && isRestorableLog(log))
+    ? operationLogs.filter(isActiveSafeTrashLog)
     : operationLogs, [operationLogs, safeTrashOnly]);
   const requestedCleanupBatchId = useOperationQueueStore((state) => state.requestedCleanupBatchId);
   const requestedHistoryBatchId = useOperationQueueStore((state) => state.requestedHistoryBatchId);
@@ -241,6 +243,27 @@ export function RestoreView({ safeTrashOnly = false }: { safeTrashOnly?: boolean
     void loadOperationHistory();
     void refreshCleanup();
   }, [loadOperationHistory, refreshCleanup]);
+
+  useEffect(() => {
+    const count = cleanupLoadState === "ready" && operationLoadState === "ready"
+      ? cleanupBatches.reduce((sum, batch) => sum + batch.items.filter(isActiveCleanupTrashItem).length, 0)
+      : null;
+    window.dispatchEvent(new CustomEvent("zc:cleanup-trash-count", { detail: count }));
+  }, [cleanupLoadState, operationLoadState, cleanupBatches]);
+
+  useEffect(() => {
+    if (!safeTrashOnly) return;
+    const refresh = () => {
+      if (busy || confirmOpen || operationLoadState === "loading" || cleanupLoadState === "loading") return;
+      invalidateRestoreIntent();
+      setSelectedOperationIds(new Set());
+      setSelectedCleanupIds(new Set());
+      void loadOperationHistory();
+      void refreshCleanup();
+    };
+    window.addEventListener("zc:trash-refresh", refresh);
+    return () => window.removeEventListener("zc:trash-refresh", refresh);
+  }, [safeTrashOnly, busy, confirmOpen, operationLoadState, cleanupLoadState, invalidateRestoreIntent, loadOperationHistory, refreshCleanup]);
 
   useEffect(() => {
     if (activeBatchId && !operationBatches.some((batch) => batch.id === activeBatchId)) setActiveBatchId("");
@@ -431,9 +454,10 @@ export function RestoreView({ safeTrashOnly = false }: { safeTrashOnly?: boolean
     }
   }
 
+  const trashReady = operationLoadState === "ready" && cleanupLoadState === "ready";
   const allSafeTrashOpLogs = useMemo(() => operationBatches.flatMap((batch) => batch.logs), [operationBatches]);
   const allSafeTrashCleanupItems = useMemo(
-    () => cleanup.flatMap((batch) => batch.items.filter((item) => item.status !== "restored")),
+    () => cleanup.flatMap((batch) => batch.items.filter(isActiveCleanupTrashItem)),
     [cleanup]
   );
   const totalTrashBytes = useMemo(() => {
@@ -453,7 +477,7 @@ export function RestoreView({ safeTrashOnly = false }: { safeTrashOnly?: boolean
     if (trashTab === "cleanup" || (trashTab === "all" && allSafeTrashOpLogs.length === 0 && allSafeTrashCleanupItems.length > 0)) {
       const restorableClean = allSafeTrashCleanupItems.filter((item) => {
         const auth = cleanupAuthoritiesById.get(item.id);
-        return auth?.state === "ready" && auth.preview?.canRestore !== false;
+        return isRestorableCleanupTrashItem(item, auth?.preview, auth?.state);
       });
       setSelectedOperationIds(new Set());
       setSelectedCleanupIds(new Set(restorableClean.map((item) => item.id)));
@@ -497,7 +521,7 @@ export function RestoreView({ safeTrashOnly = false }: { safeTrashOnly?: boolean
   return (
     <div ref={pageScrollRef} className={cn(pageSurface, "overflow-x-hidden overflow-y-auto")}>
       <div className="mx-auto grid min-h-full max-w-[1600px] content-start gap-4 pb-8" data-history-surface={safeTrashOnly ? "trash" : "timeline"}>
-        {safeTrashOnly && <div className="v340-kpi">
+        {safeTrashOnly && trashReady && <div className="v340-kpi">
           <MetricStrip
             ariaLabel={t("safeTrashNav")}
             density="compact"
@@ -534,7 +558,7 @@ export function RestoreView({ safeTrashOnly = false }: { safeTrashOnly?: boolean
                     <button
                       type="button"
                       className={cn("zc-filter-chip", focusVisibleState)}
-                      disabled={allSafeTrashOpLogs.length + allSafeTrashCleanupItems.length === 0}
+                      disabled={!trashReady || busy || allSafeTrashOpLogs.length + allSafeTrashCleanupItems.length === 0}
                       onClick={selectAllVisibleSafeTrash}
                     >
                       {t("safeTrashSelectAll")}
@@ -545,7 +569,9 @@ export function RestoreView({ safeTrashOnly = false }: { safeTrashOnly?: boolean
                   <ShieldCheck size={14} className="shrink-0 text-[var(--zc-primary)]" aria-hidden="true" />
                   <span>{t("historyRestoreRevalidateHint")}</span>
                 </div>
-                {(operationLoadState === "loading" && cleanupLoadState === "loading") ? (
+                {(operationLoadState === "failed" || cleanupLoadState === "failed") ? (
+                  <div className={emptyState} role="alert">{t("historyLoadFailed")}</div>
+                ) : (operationLoadState === "loading" || cleanupLoadState === "loading") ? (
                   <div className={cn(emptyState, "gap-2")} role="status" aria-live="polite"><span>{t("historyLoading")}</span></div>
                 ) : (
                   <UnifiedSafeTrashTable
@@ -714,7 +740,7 @@ function UnifiedSafeTrashTable({
           name: item.name,
           originalPath: item.originalPath,
           size: item.size,
-          restorable: auth?.state === "ready" && auth.preview?.canRestore !== false,
+          restorable: isRestorableCleanupTrashItem(item, auth?.preview, auth?.state),
           item,
           batchId: item.batchId
         });
@@ -741,6 +767,10 @@ function UnifiedSafeTrashTable({
         {rows.map((row) => {
           const isChecked = row.kind === "op" ? selectedOperationIds.has(row.log.id) : selectedCleanupIds.has(row.item.id);
           const ext = extensionFromName(row.name);
+          const auth = row.kind === "cleanup" ? cleanupAuthorities.get(row.item.id) : undefined;
+          const blockedReason = row.kind === "cleanup" && !row.restorable
+            ? cleanupStatusLabel(row.item, auth?.preview, auth?.state ?? "unavailable", t)
+            : undefined;
           return (
             <li key={row.key} className={cn("zc-trash-table-row", isChecked && selectedSurface)}>
               <input
@@ -749,6 +779,7 @@ function UnifiedSafeTrashTable({
                 aria-label={`${t("historySelectItem")}: ${row.name}`}
                 checked={isChecked}
                 disabled={!row.restorable}
+                aria-description={blockedReason}
                 onChange={(event) => {
                   const checked = event.currentTarget.checked;
                   if (row.kind === "op") onToggleOp(row.log, checked);
@@ -766,6 +797,7 @@ function UnifiedSafeTrashTable({
                 <div className="min-w-0">
                   <strong className="block truncate text-[13px] font-medium text-[var(--zc-text-primary)]" title={row.name}>{row.name}</strong>
                   <span className="block truncate text-xs text-[var(--zc-text-tertiary)]" title={row.originalPath}>{row.originalPath}</span>
+                  {blockedReason && <span className="block text-xs text-[var(--zc-warning-text)]">{blockedReason}</span>}
                 </div>
               </div>
               <span>
@@ -784,6 +816,7 @@ function UnifiedSafeTrashTable({
                   type="button"
                   className="zc-trash-restore-btn"
                   disabled={!row.restorable || busy}
+                  aria-description={blockedReason}
                   onClick={() => {
                     if (row.kind === "op") onRestoreSingleOp(row.log);
                     else onRestoreSingleCleanup(row.item);

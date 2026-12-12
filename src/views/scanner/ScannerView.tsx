@@ -311,7 +311,11 @@ export function ScannerView() {
   });
   const systemCoverage: OverviewSystemCoverageModel = {
     search: globalIndexStatus
-      ? (globalIndexStatus.status === "ready" && globalIndexStatus.collectionComplete && !globalIndexNoSource ? "ready" : globalIndexNoSource || ["permission_required", "error", "unavailable", "no_source"].includes(globalIndexStatus.status) ? "attention" : "partial")
+      ? globalIndexNoSource
+        ? "no_source"
+        : globalIndexStatus.status === "ready"
+          ? globalIndexStatus.collectionComplete ? "ready" : "partial"
+          : globalIndexStatus.status
       : "unknown",
     managedCount: managedScopes.filter((scope) => scope.enabled).length,
     managedTotal: managedScopes.length,

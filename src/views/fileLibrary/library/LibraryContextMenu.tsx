@@ -16,6 +16,7 @@ export interface LibraryContextMenuState {
 export interface FileLibraryContextMenuItem {
   label: string;
   action: (trigger: HTMLElement | null) => void;
+  shortcut?: string;
   disabled?: boolean;
   title?: string;
 }
@@ -146,6 +147,8 @@ export function FileLibraryContextMenu({
           }}
           type="button"
           role="menuitem"
+          aria-label={item.label}
+          aria-keyshortcuts={item.shortcut}
           disabled={item.disabled}
           title={item.title}
           className={cn(
@@ -157,6 +160,7 @@ export function FileLibraryContextMenu({
           onClick={(event) => { if (!item.disabled) item.action(event.currentTarget); }}
         >
           {item.label}
+          {item.shortcut && <kbd aria-hidden="true" className="ml-auto pl-4 font-mono text-[11px]">{item.shortcut}</kbd>}
         </button>
       ))}
     </div>

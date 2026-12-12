@@ -5,8 +5,8 @@ use windows_sys::Win32::{
     Foundation::{GlobalFree, HGLOBAL, HWND, POINT},
     System::{
         DataExchange::{
-            CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard,
-            RegisterClipboardFormatW, SetClipboardData,
+            CloseClipboard, EmptyClipboard, GetClipboardData, IsClipboardFormatAvailable,
+            OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
         },
         Memory::{GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE},
     },
@@ -46,12 +46,17 @@ fn effect_format() -> Result<u32, String> {
 
 pub(super) fn read(owner: Option<usize>) -> Result<ClipboardFiles, String> {
     let _clipboard = open(owner)?;
-    let drop = unsafe { GetClipboardData(CF_HDROP) };
-    if drop.is_null() {
+    if unsafe { IsClipboardFormatAvailable(CF_HDROP) } == 0 {
         return Ok(ClipboardFiles::default());
     }
+    // Explorer may advertise a delayed format and fail to render it. This
+    // needs a retryable failure, not the message for a text-only clipboard.
+    let drop = unsafe { GetClipboardData(CF_HDROP) };
+    if drop.is_null() {
+        return Err("workspace_clipboard_unavailable".into());
+    }
     let count = unsafe { DragQueryFileW(drop, u32::MAX, ptr::null_mut(), 0) };
-    if count as usize > super::MAX_PATHS {
+    if count == 0 || count as usize > super::MAX_PATHS {
         return Err("workspace_clipboard_invalid_files".into());
     }
     let mut paths = Vec::with_capacity(count as usize);
@@ -150,5 +155,85 @@ pub(super) fn write(files: &ClipboardFiles, owner: Option<usize>) -> Result<(), 
         return Err("workspace_clipboard_unavailable".into());
     }
     drop.publish(CF_HDROP)?;
-    effect.publish(format)
+    effect.publish(format)?;
+    // Check both representations while we still own the open clipboard.
+    if unsafe { IsClipboardFormatAvailable(CF_HDROP) } == 0
+        || unsafe { IsClipboardFormatAvailable(format) } == 0
+    {
+        return Err("workspace_clipboard_unavailable".into());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow};
+
+    #[test]
+    #[ignore = "uses the Windows runner's native clipboard; invoke from Windows hosted CI"]
+    fn native_cf_hdrop_copy_and_move_round_trip() {
+        let class = "STATIC\0".encode_utf16().collect::<Vec<_>>();
+        let title = "Fylura clipboard test owner\0"
+            .encode_utf16()
+            .collect::<Vec<_>>();
+        let owner = unsafe {
+            CreateWindowExW(
+                0,
+                class.as_ptr(),
+                title.as_ptr(),
+                0,
+                0,
+                0,
+                0,
+                0,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null(),
+            )
+        };
+        assert!(!owner.is_null(), "create hidden clipboard owner window");
+
+        let root = std::env::temp_dir().join(format!(
+            "fylura-native-clipboard-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&root).expect("create disposable clipboard fixture");
+        let file = root.join("paste space %25 marker.txt");
+        std::fs::write(&file, b"native CF_HDROP fixture").expect("write disposable clipboard file");
+        let files = ClipboardFiles {
+            paths: vec![file.to_string_lossy().into_owned()],
+            move_files: false,
+        };
+
+        for move_files in [false, true] {
+            let requested = ClipboardFiles {
+                paths: files.paths.clone(),
+                move_files,
+            };
+            write(&requested, Some(owner as usize)).expect("publish native file-drop formats");
+            let actual = read(Some(owner as usize)).expect("read native file-drop formats");
+            assert_eq!(actual.paths, requested.paths);
+            assert_eq!(actual.move_files, move_files);
+        }
+
+        {
+            let _clipboard = open(Some(owner as usize)).expect("open clipboard for test cleanup");
+            assert_ne!(
+                unsafe { EmptyClipboard() },
+                0,
+                "clear disposable runner clipboard"
+            );
+        }
+        assert!(read(Some(owner as usize))
+            .expect("read empty clipboard")
+            .paths
+            .is_empty());
+        unsafe {
+            DestroyWindow(owner);
+        }
+        std::fs::remove_dir_all(root).expect("remove disposable clipboard fixture");
+    }
 }

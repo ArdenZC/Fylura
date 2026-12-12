@@ -5,8 +5,8 @@ import { readSystemClipboardForPaste, writeSystemClipboardForCopy } from "../src
 import { useFileManagementStore } from "../src/views/fileLibrary/management/fileManagementStore";
 
 const ticket = { id: "os-file", path: "C:/Source/file.txt", name: "file.txt", isDirectory: false };
-const target = () => ({ signature: "a", count: 0, refs: [], routingHint: "C:/Target",
-  browse: { sessionId: "a-session", pathRef: { id: "a-root" } }, visible: true,
+const target = (pathRefId = "a-root") => ({ signature: "a", count: 0, refs: [], routingHint: "C:/Target",
+  browse: { sessionId: "a-session", pathRef: { id: pathRefId } }, visible: true,
   refresh: async () => undefined, clear: () => undefined });
 let surface = target();
 beforeEach(() => {
@@ -61,6 +61,26 @@ describe("OS clipboard Paste admission", () => {
     request.resolve({ tickets: [ticket], action: "copy", owned: true });
     await expect(pending).rejects.toThrow("selection_changed");
     expect(request.release).not.toHaveBeenCalled();
+    expect(useFileManagementStore.getState().clipboard?.tickets).toEqual([ticket]);
+  });
+  it("keeps a copied ticket valid after navigation and closing its source pane", async () => {
+    vi.spyOn(fileManagementApi, "captureTransfer").mockResolvedValue([ticket]);
+    vi.spyOn(fileManagementApi, "systemClipboard")
+      .mockResolvedValueOnce({ tickets: [], action: "copy", owned: false })
+      .mockImplementationOnce(async (request) => {
+        expect(request).toEqual({ kind: "read", ticketIds: [ticket.id] });
+        return { tickets: [ticket], action: "copy", owned: true };
+      });
+    await writeSystemClipboardForCopy(Promise.resolve([ticket]), false);
+
+    const destination = target("b-other-directory");
+    useFileManagementStore.setState({
+      surfaces: { b: { owner: "b", read: () => destination } },
+      activePaneId: "b"
+    });
+    await expect(readSystemClipboardForPaste("b")).resolves.toMatchObject({
+      tickets: [ticket], action: "copy", owned: true
+    });
     expect(useFileManagementStore.getState().clipboard?.tickets).toEqual([ticket]);
   });
   it("orders Copy/Cut and Paste across panes so an older OS write cannot override a newer copy", async () => {

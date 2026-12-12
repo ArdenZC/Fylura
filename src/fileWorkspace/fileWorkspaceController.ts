@@ -102,6 +102,7 @@ export class FileWorkspaceController {
   private readonly api: FileWorkspaceApi;
   private listeners = new Set<FileWorkspaceStateListener>();
   private browseResponse: BrowseOpenResponse | null = null;
+  private liveHistoryEpoch: number | null = null;
   private currentPage: BrowsePage | null = null;
   private changeResponse: ChangeStartResponse | null = null;
   private pendingChangeValue: ChangePendingResponse | null = null;
@@ -285,6 +286,7 @@ export class FileWorkspaceController {
     this.finalizeBrowseHistoryOwnership();
     const live = this.publishLiveBrowseTargetIfAvailable();
     if (live !== null) {
+      this.liveHistoryEpoch = epoch;
       this.emit();
       return live;
     }
@@ -303,6 +305,7 @@ export class FileWorkspaceController {
     this.finalizeBrowseHistoryOwnership();
     const live = this.publishLiveBrowseTargetIfAvailable();
     if (live !== null) {
+      this.liveHistoryEpoch = epoch;
       this.emit();
       return live;
     }
@@ -340,7 +343,22 @@ export class FileWorkspaceController {
         pageSize,
         query
       };
-      const page = await this.api.browseStartEnumeration(request);
+      let page: BrowsePage;
+      try {
+        page = await this.api.browseStartEnumeration(request);
+      } catch (error) {
+        // A retained Back/Forward handle may outlive its native session.
+        // Only re-admit the original root through WorkspaceSession's locator.
+        // Never substitute the root for a child or retry a fresh admission.
+        const reason = error instanceof Error ? error.message : error;
+        if (reason !== "browse_session_not_found" || !this.session.canPublish(token)
+          || this.liveHistoryEpoch !== token.epoch || owner.response.rootPathRef.id !== requestedPathRef.id
+          || this.session.serializeRestoreLocator()?.kind !== "browse") throw error;
+        this.liveHistoryEpoch = null;
+        owner.unavailable = true;
+        await this.restoreCurrentHistoryBrowse();
+        return null; // The new epoch owns enumeration and publication.
+      }
       if (!this.session.canPublish(token)) {
         await this.releasePageLater(page);
         return null;

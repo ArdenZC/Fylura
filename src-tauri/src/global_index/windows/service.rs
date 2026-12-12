@@ -9,8 +9,8 @@
 use crate::global_index::models::{GlobalEntry, GlobalEntryInput, GlobalVolume};
 use serde::{Deserialize, Serialize};
 
-pub const IPC_PROTOCOL_VERSION: u16 = 5;
-pub const INDEX_SERVICE_PIPE: &str = r"\\.\pipe\Fylura.GlobalIndex.v5";
+pub const IPC_PROTOCOL_VERSION: u16 = 6;
+pub const INDEX_SERVICE_PIPE: &str = r"\\.\pipe\Fylura.GlobalIndex.v6";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -92,6 +92,11 @@ pub enum IndexServiceEvent {
         lookup_id: String,
         volume_id: String,
         parent_platform_file_id: String,
+    },
+    FindEntryById {
+        lookup_id: String,
+        volume_id: String,
+        entry_id: String,
     },
     FindEntryByIdentity {
         lookup_id: String,
@@ -591,6 +596,7 @@ impl<'a> IndexServiceAdmission<'a> {
             | IndexServiceEvent::SourceProvider { volume_id, .. }
             | IndexServiceEvent::VolumeEntriesStale { volume_id }
             | IndexServiceEvent::ResolveParentPath { volume_id, .. }
+            | IndexServiceEvent::FindEntryById { volume_id, .. }
             | IndexServiceEvent::FindEntryByIdentity { volume_id, .. } => Some(volume_id),
             _ => None,
         };
@@ -724,6 +730,35 @@ impl<'a> IndexServiceAdmission<'a> {
                     path,
                 }));
             }
+            IndexServiceEvent::FindEntryById {
+                lookup_id,
+                volume_id,
+                entry_id,
+            } => {
+                if full
+                    || !self.provider
+                    || self.checkpoint
+                    || lookup_id.trim().is_empty()
+                    || lookup_id.len() > 128
+                    || !self.lookups.insert(lookup_id.clone())
+                    || !entry_id.strip_prefix("ge_").is_some_and(|digest| {
+                        digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_hexdigit())
+                    })
+                {
+                    return Err(Self::reject("invalid opaque lookup"));
+                }
+                let entry = sink.find_entry_by_id(&entry_id)?;
+                if let Some(row) = &entry {
+                    if row.id != entry_id || row.volume_id != volume_id {
+                        return Err(Self::reject("foreign opaque lookup"));
+                    }
+                    self.owned_entries.insert(entry_id);
+                }
+                return Ok(Some(IndexServiceLookupResponse::Entry {
+                    lookup_id,
+                    entry: Box::new(entry),
+                }));
+            }
             IndexServiceEvent::FindEntryByIdentity {
                 lookup_id,
                 volume_id,
@@ -797,11 +832,16 @@ impl<'a> IndexServiceAdmission<'a> {
 }
 
 #[cfg(windows)]
+#[path = "service_visibility.rs"]
+pub(crate) mod visibility;
+
+#[cfg(windows)]
 mod named_pipe {
     use super::{
         validate_request, IndexServiceEvent, IndexServiceFrame, IndexServiceLookupResponse,
         IndexServiceRequest, IndexServiceResponse, INDEX_SERVICE_PIPE,
     };
+    use std::os::windows::io::{FromRawHandle, OwnedHandle};
     use std::path::PathBuf;
     use std::ptr;
     use std::sync::{
@@ -816,7 +856,9 @@ mod named_pipe {
     use windows_sys::Win32::Security::Authorization::{
         ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
     };
-    use windows_sys::Win32::Security::{RevertToSelf, SECURITY_ATTRIBUTES, TOKEN_QUERY};
+    use windows_sys::Win32::Security::{
+        RevertToSelf, SECURITY_ATTRIBUTES, TOKEN_IMPERSONATE, TOKEN_QUERY,
+    };
     use windows_sys::Win32::Storage::FileSystem::{
         CreateFileW, FlushFileBuffers, ReadFile, WriteFile, OPEN_EXISTING, PIPE_ACCESS_DUPLEX,
     };
@@ -964,7 +1006,8 @@ mod named_pipe {
     pub fn serve_once(
         handler: impl FnOnce(IndexServiceRequest) -> IndexServiceResponse,
     ) -> Result<(), String> {
-        let (pipe, security_descriptor) = create_server_pipe()?;
+        let (pipe, security_descriptor) =
+            create_server_pipe()?.ok_or_else(|| "index_service_pipe_busy".to_string())?;
         accept_and_handle(pipe, security_descriptor, |request, connection| {
             let response = handler(request);
             connection.send_response(response)
@@ -979,12 +1022,18 @@ mod named_pipe {
     pub struct IndexServiceServerConnection {
         pipe: HANDLE,
         request_id: String,
+        client: OwnedHandle,
+        previous: Option<String>,
     }
 
     unsafe impl Send for IndexServiceServerConnection {}
 
     impl IndexServiceServerConnection {
         pub fn send_event(&mut self, event: IndexServiceEvent) -> Result<(), String> {
+            let Some(event) = super::visibility::project(event, &self.client, &mut self.previous)?
+            else {
+                return Ok(());
+            };
             write_frame(
                 self.pipe,
                 &IndexServiceFrame::Event {
@@ -1015,6 +1064,9 @@ mod named_pipe {
             if lookup_id != expected_lookup_id {
                 return Err("index_service_lookup_id_mismatch".to_string());
             }
+            if let IndexServiceLookupResponse::Entry { entry, .. } = &response {
+                self.previous = entry.as_ref().as_ref().map(|row| row.id.clone());
+            }
             Ok(response)
         }
     }
@@ -1031,38 +1083,70 @@ mod named_pipe {
         }
     }
 
+    struct PipeLease {
+        pipe: usize,
+        descriptor: usize,
+        active: Arc<AtomicUsize>,
+    }
+
+    impl Drop for PipeLease {
+        fn drop(&mut self) {
+            cleanup_pipe(self.pipe as HANDLE, self.descriptor as *mut _);
+            self.active.fetch_sub(1, Ordering::AcqRel);
+        }
+    }
+
+    fn has_capacity(active: usize) -> bool {
+        active < MAX_PIPE_INSTANCES as usize
+    }
+
     pub fn serve_loop(
         stop: Arc<AtomicBool>,
         handler: Arc<ServiceRequestHandler>,
     ) -> Result<(), String> {
+        use windows_sys::Win32::Foundation::{ERROR_BROKEN_PIPE, ERROR_NO_DATA};
         let active = Arc::new(AtomicUsize::new(0));
         while !stop.load(Ordering::Acquire) {
-            let (pipe, security_descriptor) = create_server_pipe()?;
-            let connection_result = unsafe { ConnectNamedPipe(pipe, ptr::null_mut()) };
-            if connection_result == 0 && unsafe { GetLastError() } != ERROR_PIPE_CONNECTED {
-                cleanup_pipe(pipe, security_descriptor);
+            // A fifth CreateNamedPipe would return ERROR_PIPE_BUSY and
+            // terminate the SCM loop. Wait until a handle is actually closed.
+            if !has_capacity(active.load(Ordering::Acquire)) {
+                thread::sleep(std::time::Duration::from_millis(20));
+                continue;
+            }
+            let Some((pipe, security_descriptor)) = create_server_pipe()? else {
+                thread::sleep(std::time::Duration::from_millis(20));
+                continue;
+            };
+            active.fetch_add(1, Ordering::AcqRel);
+            let lease = PipeLease {
+                pipe: pipe as usize,
+                descriptor: security_descriptor as usize,
+                active: active.clone(),
+            };
+            if unsafe { ConnectNamedPipe(pipe, ptr::null_mut()) } == 0 {
+                let error = unsafe { GetLastError() };
                 if stop.load(Ordering::Acquire) {
                     break;
                 }
-                return Err(format!("index_service_pipe_connect_failed: {}", unsafe {
-                    GetLastError()
-                }));
+                match error {
+                    ERROR_PIPE_CONNECTED => {}
+                    ERROR_NO_DATA | ERROR_BROKEN_PIPE => continue,
+                    _ => return Err(format!("index_service_pipe_connect_failed: {error}")),
+                }
             }
             let stop_for_connection = stop.clone();
             let handler = handler.clone();
-            let active_for_connection = active.clone();
-            let pipe_value = pipe as usize;
-            let descriptor_value = security_descriptor as usize;
-            active.fetch_add(1, Ordering::AcqRel);
-            thread::spawn(move || {
-                let _ = handle_connected_pipe(
-                    pipe_value as HANDLE,
-                    descriptor_value as *mut core::ffi::c_void,
-                    stop_for_connection,
-                    handler,
-                );
-                active_for_connection.fetch_sub(1, Ordering::AcqRel);
-            });
+            if thread::Builder::new()
+                .spawn(move || {
+                    let _ =
+                        handle_connected_pipe(lease.pipe as HANDLE, stop_for_connection, handler);
+                    drop(lease);
+                })
+                .is_err()
+            {
+                // Failed spawning drops the closure and returns its lease.
+                thread::sleep(std::time::Duration::from_millis(100));
+            }
         }
         for _ in 0..250 {
             if active.load(Ordering::Acquire) == 0 {
@@ -1071,6 +1155,14 @@ mod named_pipe {
             thread::sleep(std::time::Duration::from_millis(20));
         }
         Ok(())
+    }
+
+    #[test]
+    fn only_create_instances_with_capacity_for_the_listener() {
+        let max = MAX_PIPE_INSTANCES as usize;
+        assert!(has_capacity(max - 1));
+        assert!(!has_capacity(max));
+        assert!(!has_capacity(max + 1));
     }
 
     fn connect() -> Result<IndexServiceClient, String> {
@@ -1110,14 +1202,13 @@ mod named_pipe {
 
     fn handle_connected_pipe(
         pipe: HANDLE,
-        security_descriptor: *mut core::ffi::c_void,
         stop: Arc<AtomicBool>,
         handler: Arc<ServiceRequestHandler>,
     ) -> Result<(), String> {
         let mut request_id = "unknown".to_string();
         let result = (|| {
             let bytes = read_frame(pipe)?;
-            validate_pipe_client(pipe)?;
+            let client = validate_pipe_client(pipe)?;
             let request: IndexServiceRequest = serde_json::from_slice(&bytes)
                 .map_err(|error| format!("index_service_invalid_request: {error}"))?;
             validate_request(&request)?;
@@ -1125,6 +1216,8 @@ mod named_pipe {
             let mut connection = IndexServiceServerConnection {
                 pipe,
                 request_id: request_id.clone(),
+                client,
+                previous: None,
             };
             handler(request, &mut connection)
         })();
@@ -1140,7 +1233,6 @@ mod named_pipe {
             let _ = write_frame(pipe, &IndexServiceFrame::Response { response });
         }
         unsafe { FlushFileBuffers(pipe) };
-        cleanup_pipe(pipe, security_descriptor);
         result
     }
 
@@ -1161,12 +1253,17 @@ mod named_pipe {
         }
         let result = (|| {
             let bytes = read_frame(pipe)?;
-            validate_pipe_client(pipe)?;
+            let client = validate_pipe_client(pipe)?;
             let request: IndexServiceRequest = serde_json::from_slice(&bytes)
                 .map_err(|error| format!("index_service_invalid_request: {error}"))?;
             validate_request(&request)?;
             let request_id = request.request_id.clone();
-            let mut connection = IndexServiceServerConnection { pipe, request_id };
+            let mut connection = IndexServiceServerConnection {
+                pipe,
+                request_id,
+                client,
+                previous: None,
+            };
             handler(request, &mut connection)
         })();
         unsafe { FlushFileBuffers(pipe) };
@@ -1174,7 +1271,7 @@ mod named_pipe {
         result
     }
 
-    fn validate_pipe_client(pipe: HANDLE) -> Result<(), String> {
+    fn validate_pipe_client(pipe: HANDLE) -> Result<OwnedHandle, String> {
         if unsafe { ImpersonateNamedPipeClient(pipe) } == 0 {
             return Err(format!(
                 "index_service_client_impersonation_failed: {}",
@@ -1182,23 +1279,24 @@ mod named_pipe {
             ));
         }
         let mut token = ptr::null_mut();
-        let token_opened =
-            unsafe { OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, 0, &mut token) } != 0;
-        let token_error = (!token_opened).then(|| unsafe { GetLastError() });
-        if token_opened && !token.is_null() {
-            unsafe { CloseHandle(token) };
-        }
-        let revert_error = if unsafe { RevertToSelf() } == 0 {
-            Some(unsafe { GetLastError() })
-        } else {
-            None
+        // Pin the token from the request frame. Subsequent lookup replies
+        // must never switch the identity used for disclosure checks.
+        let opened = unsafe {
+            OpenThreadToken(
+                GetCurrentThread(),
+                TOKEN_QUERY | TOKEN_IMPERSONATE,
+                1,
+                &mut token,
+            )
         };
-        if let Some(error) = revert_error {
-            return Err(format!("index_service_client_revert_failed: {error}"));
+        let error = unsafe { GetLastError() };
+        if unsafe { RevertToSelf() } == 0 {
+            std::process::abort();
         }
-        if let Some(error) = token_error {
+        if opened == 0 || token.is_null() {
             return Err(format!("index_service_client_token_failed: {error}"));
         }
+        let token = unsafe { OwnedHandle::from_raw_handle(token) };
 
         let mut session_id = 0u32;
         if unsafe { GetNamedPipeClientSessionId(pipe, &mut session_id) } == 0 {
@@ -1222,7 +1320,7 @@ mod named_pipe {
         if normalize_windows_path(&client_path) != normalize_windows_path(&current_path) {
             return Err("index_service_client_executable_mismatch".to_string());
         }
-        Ok(())
+        Ok(token)
     }
 
     fn process_image_path(process_id: u32) -> Result<PathBuf, String> {
@@ -1256,7 +1354,7 @@ mod named_pipe {
             .to_ascii_lowercase()
     }
 
-    fn create_server_pipe() -> Result<(HANDLE, *mut core::ffi::c_void), String> {
+    fn create_server_pipe() -> Result<Option<(HANDLE, *mut core::ffi::c_void)>, String> {
         let name = super::super::volumes::to_wide(INDEX_SERVICE_PIPE);
         let sddl = super::super::volumes::to_wide(
             // LocalSystem owns the service. Built-in administrators and the
@@ -1298,12 +1396,14 @@ mod named_pipe {
             )
         };
         if pipe == INVALID_HANDLE_VALUE {
+            let error = unsafe { GetLastError() };
             unsafe { LocalFree(descriptor) };
-            return Err(format!("index_service_pipe_create_failed: {}", unsafe {
-                GetLastError()
-            }));
+            if error == ERROR_PIPE_BUSY {
+                return Ok(None);
+            }
+            return Err(format!("index_service_pipe_create_failed: {error}"));
         }
-        Ok((pipe, descriptor))
+        Ok(Some((pipe, descriptor)))
     }
 
     fn cleanup_pipe(pipe: HANDLE, security_descriptor: *mut core::ffi::c_void) {
@@ -1457,7 +1557,7 @@ mod tests {
         assert_eq!(
             validate_request(&legacy_request),
             Err("unsupported_index_service_protocol".to_string()),
-            "protocol rejection must happen before an old request can enter the v5 service"
+            "protocol rejection must happen before an old request can enter the v6 service"
         );
 
         let current_request = IndexServiceRequest {
@@ -1465,10 +1565,10 @@ mod tests {
             ..legacy_request
         };
         // The service-host authorization test exercises the next boundary:
-        // after a structurally valid v5 envelope, it rejects this source
+        // after a structurally valid v6 envelope, it rejects this source
         // before provider discovery or index work.
         validate_request(&current_request)
-            .expect("v5 validates the envelope before runtime authorization");
+            .expect("v6 validates the envelope before runtime authorization");
     }
 
     #[test]
@@ -1486,9 +1586,9 @@ mod tests {
     }
 
     #[test]
-    fn v5_service_protocol_and_event_frame_shape_remain_stable() {
-        assert_eq!(IPC_PROTOCOL_VERSION, 5);
-        assert_eq!(INDEX_SERVICE_PIPE, r"\\.\pipe\Fylura.GlobalIndex.v5");
+    fn v6_service_protocol_and_event_frame_shape_remain_stable() {
+        assert_eq!(IPC_PROTOCOL_VERSION, 6);
+        assert_eq!(INDEX_SERVICE_PIPE, r"\\.\pipe\Fylura.GlobalIndex.v6");
 
         let request = IndexServiceRequest {
             protocol_version: IPC_PROTOCOL_VERSION,
@@ -1498,9 +1598,9 @@ mod tests {
             filename_first_enabled: false,
         };
         assert_eq!(
-            serde_json::to_value(request).expect("serialize v5 request"),
+            serde_json::to_value(request).expect("serialize v6 request"),
             serde_json::json!({
-                "protocol_version": 5,
+                "protocol_version": 6,
                 "request_id": "request-1",
                 "command": "status",
                 "source": null,

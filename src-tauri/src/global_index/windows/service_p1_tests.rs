@@ -221,6 +221,9 @@ impl GlobalIndexSink for Sink {
     ) -> Result<Option<String>, GlobalIndexError> {
         Ok(None)
     }
+    fn find_entry_by_id(&mut self, _id: &str) -> Result<Option<GlobalEntry>, GlobalIndexError> {
+        Ok(self.lookup.clone())
+    }
     fn find_entry_by_identity(
         &mut self,
         _: &str,
@@ -792,4 +795,42 @@ fn p1_resume_checkpoint_never_changes_journal_or_rewinds_snapshot() {
         ));
         assert_eq!(sink.writes, 1);
     }
+}
+
+#[test]
+fn opaque_lookup_binds_stale_to_the_admitted_volume_and_id() {
+    let request = request(false);
+    let mut row = owned_entry();
+    row.id = stable_entry_id("v", "f", "p", "name", "");
+    let event = IndexServiceEvent::FindEntryById {
+        volume_id: "v".into(),
+        lookup_id: "lookup".into(),
+        entry_id: row.id.clone(),
+    };
+    let mut sink = Sink {
+        lookup: Some(row.clone()),
+        ..Default::default()
+    };
+    run(
+        &request,
+        vec![
+            marker(),
+            provider(),
+            event.clone(),
+            IndexServiceEvent::EntryStale {
+                entry_id: row.id.clone(),
+            },
+            checkpoint(),
+        ],
+        Some(response(&request, None)),
+        &mut sink,
+    )
+    .unwrap();
+    assert_eq!(sink.writes, 3);
+    row.volume_id = "other".into();
+    sink.set_lookup(row);
+    assert!(matches!(
+        run(&request, vec![marker(), provider(), event], None, &mut sink),
+        Err(IndexServiceCallError::Protocol(_))
+    ));
 }

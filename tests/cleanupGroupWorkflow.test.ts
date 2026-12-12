@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { collectCleanupGroup } from "../src/views/cleanup/collectCleanupGroup";
-import { executableCleanupSubset, isFindingSelectable, retainSelectedCleanupFindingsAfterExecution } from "../src/views/cleanup/cleanupModel";
+import { mergeFindingPage, executableCleanupSubset, isFindingSelectable, retainSelectedCleanupFindingsAfterExecution } from "../src/views/cleanup/cleanupModel";
 import type { AnalysisFinding, AnalysisRun, OperationPreviewResult } from "../src/types/domain";
 
 const run = { id: "run", revision: 7, safeCount: 205, reviewCount: 0, cautionCount: 0 } as AnalysisRun;
@@ -16,6 +16,12 @@ function api() {
 }
 
 describe("complete Cleanup groups", () => {
+  it("reconciles overlapping pages by durable finding ID without collapsing separate evidence at one path", () => {
+    const first = { ...findings[0], pathSnapshot: "/same" };
+    const second = { ...findings[1], pathSnapshot: "/same" };
+    const update = { ...first, revision: 3 };
+    expect(mergeFindingPage([first], [second, update, first, second])).toEqual([update, second]);
+  });
   it("reads all pages, independently of rendered rows, before selecting the group", async () => {
     const current = api(); const progress = vi.fn();
     const all = await collectCleanupGroup(current, run, "safe", new AbortController().signal, progress);

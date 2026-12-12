@@ -117,7 +117,9 @@ extern "C" fn fsevent_callback(
             pending.last_event_id = ids.iter().copied().max().or(pending.last_event_id);
         }
     }
-    info.wake.notify(GlobalIndexWakeReason::ProviderChange);
+    if needs_full_reconcile {
+        info.wake.notify(GlobalIndexWakeReason::ProviderChange);
+    }
 }
 
 fn fsevent_requires_full_reconcile(flags: FSEventStreamEventFlags) -> bool {
@@ -335,7 +337,7 @@ mod tests {
         let pending = pending.lock().expect("pending updates");
         assert!(!pending.full_reconcile);
         assert_eq!(pending.last_event_id, Some(7));
-        assert_eq!(wake.snapshot().notifications, 1);
+        assert_eq!(wake.snapshot().notifications, 0);
     }
 
     #[test]

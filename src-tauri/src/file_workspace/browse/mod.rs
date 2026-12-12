@@ -402,7 +402,6 @@ impl SelectionChangeMonitor {
                     EventKind::Create(_) => SelectionNamespaceChangeKind::Create,
                     EventKind::Remove(_) => SelectionNamespaceChangeKind::Remove,
                     EventKind::Modify(ModifyKind::Name(_)) => SelectionNamespaceChangeKind::Rename,
-                    #[cfg(target_os = "macos")]
                     EventKind::Modify(ModifyKind::Data(_) | ModifyKind::Metadata(_)) => {
                         SelectionNamespaceChangeKind::DataOrMetadata
                     }

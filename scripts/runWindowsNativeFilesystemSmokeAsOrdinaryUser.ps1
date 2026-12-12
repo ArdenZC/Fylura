@@ -2,10 +2,15 @@
 param(
     [switch]$Child,
     [switch]$CopyPerformanceProfile,
+    [switch]$CopyBufferProfile,
     [string]$ConfigPath
 )
 
 $ErrorActionPreference = "Stop"
+
+if ($CopyPerformanceProfile -and $CopyBufferProfile) {
+    throw "Choose one copy experiment per run"
+}
 
 if ($Child) {
     if (-not $ConfigPath -or -not (Test-Path -LiteralPath $ConfigPath)) {
@@ -27,6 +32,8 @@ if ($Child) {
     # tens of minutes. Run them only in the dedicated on-demand workflow.
     if ($config.CopyPerformanceProfile -eq $true) {
         $env:ZC_WINDOWS_NATIVE_COPY_PROFILE = "1"
+    } elseif ($config.CopyBufferProfile -eq $true) {
+        $env:ZC_WINDOWS_NATIVE_COPY_PROFILE = "buffer"
     } else {
         Remove-Item Env:ZC_WINDOWS_NATIVE_COPY_PROFILE -ErrorAction SilentlyContinue
     }
@@ -129,6 +136,7 @@ try {
         SecondaryRoot = $secondaryRoot
         EvidenceRoot = $evidenceRoot
         CopyPerformanceProfile = [bool]$CopyPerformanceProfile
+        CopyBufferProfile = [bool]$CopyBufferProfile
     }
     Set-Content -LiteralPath $configPath -Value ($config | ConvertTo-Json -Compress) -Encoding utf8
     & icacls.exe $configPath /grant "*${userSid}:R" | Out-Null
@@ -157,6 +165,16 @@ try {
         throw "native filesystem smoke did not preserve its test log"
     }
     $smokeLog = Get-Content -LiteralPath $smokeLogPath -Raw
+    foreach ($count in @(10000, 100000, 512)) {
+        foreach ($sample in @(1, 2)) {
+            foreach ($mode in @("fixed", "adaptive")) {
+                $marker = "Windows buffer-only entries=$count sample=$sample mode=$mode "
+                if ($smokeLog.Contains($marker) -ne [bool]$CopyBufferProfile) {
+                    throw "Unexpected or missing buffer experiment record: $marker"
+                }
+            }
+        }
+    }
     $copyProfileMarkers = @(
         "Windows native performance fileCopy1GiB",
         "Windows native performance fileCopy1GiB sample=2",

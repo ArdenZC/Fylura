@@ -1889,6 +1889,22 @@ function startMockAnalysisRun(request?: StartAnalysisRunRequest): AnalysisRun {
   const reviewPath = `${rootPath.replace(/[\\/]$/, "")}/course-video.mp4`;
   const run: AnalysisRun = {
     id: `mock-analysis-run-${Date.now()}`,
+    ...((scenario === "none" || scenario === "rich") && requestedPaths.length === 1 ? {
+      storageUsage: {
+        logicalBytes: 1_000_000_000,
+        fileCount: 126,
+        skipped: 2,
+        permissionDenied: 1,
+        directories: ([
+          ["Projects", 460_000_000], ["Media", 290_000_000], ["Archive", 160_000_000], ["Reports", 89_999_964]
+        ] as const).map(([name, bytes]) => ({ name, bytes, parent: rootPath, path: `${rootPath}/${name}` })),
+        files: ([
+          ["Projects", "Presentation.mov", 250_000_000], ["Media", "Fieldwork.mp4", 180_000_000],
+          ["Archive", "Source.zip", 100_000_000], ["Reports", "mock-file.txt", 12]
+        ] as const).map(([dir, name, bytes]) => ({ name, bytes, parent: `${rootPath}/${dir}`, path: `${rootPath}/${dir}/${name}` })),
+        types: { video: 430_000_000, archives: 260_000_000, documents: 160_000_000, images: 100_000_000, other: 50_000_000 }
+      }
+    } : {}),
     requestKey: request?.requestKey ?? `mock-analysis-request-${Date.now()}`,
     requestAttempt: 1,
     scope: { kind: "approved_cleanup_paths", paths: requestedPaths },

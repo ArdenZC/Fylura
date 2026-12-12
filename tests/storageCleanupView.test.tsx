@@ -107,3 +107,38 @@ describe("StorageCleanupView V4.3 durable UX", () => {
     expect(source).not.toContain("grid-cols-[minmax(140px");
   });
 });
+
+describe("single-scope storage breakdown", () => {
+  it("retains the full logical total and marks unscanned space without proposing cleanup", async () => {
+    const { StorageUsageContent } = await import("../src/views/cleanup/StorageUsagePanel");
+    const markup = renderToStaticMarkup(<StorageUsageContent
+      language="en" disabled={false} onChoose={() => undefined}
+      usage={{
+        logicalBytes: 1024, fileCount: 25, skipped: 3, permissionDenied: 1,
+        directories: [{ path: "/scope/projects", parent: "/scope", name: "projects", bytes: 512 }],
+        files: [], types: { documents: 1024 }
+      }}
+    />);
+    expect(markup).toContain("Logical size");
+    expect(markup).toContain("25 files");
+    expect(markup).toContain("Skipped entries 3");
+    expect(markup).toContain("Access denied 1");
+    expect(markup).toContain("Unscanned size is unknown.");
+    expect(markup).toContain("50.0%");
+    expect(markup).toContain("Reclaimable space is unknown.");
+    expect(markup).toContain("Use as scan folder");
+    expect(markup).not.toContain("Safe Trash");
+  });
+
+  it("assigns every ranked tile and the unranked remainder its proportional area", async () => {
+    const { layout } = await import("../src/views/cleanup/StorageUsagePanel");
+    const tiles = layout([43, 31, 16, 7, 3].map((bytes, index) => ({ bytes, label: String(index), index })), 100);
+    expect(tiles).toHaveLength(5);
+    for (const tile of tiles) {
+      expect(tile.w * tile.h).toBeCloseTo(tile.bytes * 100);
+      expect(tile.x + tile.w).toBeLessThanOrEqual(100.0001);
+      expect(tile.y + tile.h).toBeLessThanOrEqual(100.0001);
+    }
+    expect(layout([], 0)).toEqual([]);
+  });
+});

@@ -71,6 +71,8 @@ import { useCleanupExecutionController } from "./useCleanupExecutionController";
 import { useCleanupSelectionController } from "./useCleanupSelectionController";
 import { AIReadinessNotice, cleanupReadinessText } from "../shared/AIReadinessNotice";
 
+import { StorageUsagePanel } from "./StorageUsagePanel";
+
 const FINDING_VIRTUALIZATION_THRESHOLD = 20;
 
 type Props = {
@@ -1146,6 +1148,12 @@ function StorageCleanupPanel({
                 }}
                 action={<Button variant="secondary" size="compact" disabled={isMutating || isAiWorking || run.cancelRequested} onClick={() => void cancelRun().catch(() => undefined)}>{t("storageCleanupCancelScan")}</Button>}
                 density="compact"
+              />
+            ) : null}
+            {run.storageUsage && (run.status === "completed" || run.status === "completed_with_warnings") && !run.rerunRequired ? (
+              <StorageUsagePanel key={run.id} usage={run.storageUsage} disabled={isMutating || isAiWorking}
+                onChoose={(path) => applyScopeSelection([path])}
+                onReveal={api.revealInFolder ? (path) => void api.revealInFolder?.(path).catch(reportError) : undefined}
               />
             ) : null}
             {runIsPartial ? (

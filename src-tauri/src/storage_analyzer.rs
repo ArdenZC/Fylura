@@ -26,6 +26,8 @@ use std::{
 };
 use tauri::{AppHandle, Emitter, Manager, Runtime, State, WebviewWindow};
 
+pub(crate) mod usage;
+
 const LARGE_FILE_THRESHOLD: u64 = 100 * 1024 * 1024;
 const LARGE_DIR_THRESHOLD: u64 = 500 * 1024 * 1024;
 const MAX_RETAINED_CLEANUP_JOBS: usize = 8;
@@ -205,6 +207,8 @@ fn safe_trash_error_message(error: &SafeTrashMutationError, restore: bool) -> St
 
 #[derive(Debug, Clone, Serialize)]
 pub struct StorageAnalysis {
+    #[serde(skip)]
+    pub(crate) usage: Option<usage::StorageUsage>,
     pub total_size: u64,
     pub reclaimable_estimate: u64,
     pub review_estimate: u64,
@@ -1573,6 +1577,7 @@ fn durable_cleanup_analysis(
         .map_err(|error| error.to_string())?
         .max(0) as u64;
     Ok(StorageAnalysis {
+        usage: None,
         total_size: run.potential_reclaimable_bytes.max(0) as u64,
         reclaimable_estimate: run.exact_reclaimable_bytes.max(0) as u64,
         review_estimate,
@@ -3451,6 +3456,10 @@ where
         .map(|root| normalize_for_compare(root))
         .collect::<HashSet<_>>();
     let mut context = ScanContext {
+        usage: (roots.len() == 1).then(|| usage::StorageUsage {
+            root: roots[0].clone(),
+            ..Default::default()
+        }),
         scan_roots,
         root_contexts,
         excluded_paths,
@@ -3486,9 +3495,6 @@ where
             context.denied_paths.push(normalize_path(&root));
             continue;
         }
-        if !root.exists() {
-            continue;
-        }
         total_size =
             total_size.saturating_add(scan_path_stats(&root, &mut context, &mut on_progress).size);
     }
@@ -3522,7 +3528,11 @@ where
         .sum();
 
     let candidate_total = context.candidates.len();
+    if let Some(usage) = &mut context.usage {
+        usage.skipped += context.denied_paths.len() as u64;
+    }
     Ok(StorageAnalysis {
+        usage: context.usage,
         total_size,
         reclaimable_estimate,
         review_estimate,
@@ -3545,6 +3555,7 @@ fn storage_analysis_page(
     let offset = offset.min(total);
     let end = offset.saturating_add(limit).min(total);
     StorageAnalysis {
+        usage: None,
         total_size: analysis.total_size,
         reclaimable_estimate: analysis.reclaimable_estimate,
         review_estimate: analysis.review_estimate,
@@ -3637,6 +3648,7 @@ fn build_cleanup_root_contexts(roots: &[PathBuf]) -> Vec<CleanupRootContext> {
 }
 
 struct ScanContext {
+    usage: Option<usage::StorageUsage>,
     scan_roots: HashSet<String>,
     root_contexts: Vec<CleanupRootContext>,
     excluded_paths: Vec<PathBuf>,
@@ -3838,7 +3850,10 @@ where
 
     let metadata = match fs::symlink_metadata(path) {
         Ok(metadata) => metadata,
-        Err(_) => {
+        Err(error) => {
+            if let Some(usage) = &mut context.usage {
+                usage.record_error(&error);
+            }
             context.denied_paths.push(normalize_path(path));
             return ScanPathStats::default();
         }
@@ -3849,6 +3864,19 @@ where
         return ScanPathStats::default();
     }
 
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_ATTRIBUTE_OFFLINE, FILE_ATTRIBUTE_REPARSE_POINT,
+        };
+        if metadata.file_attributes() & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_OFFLINE) != 0
+        {
+            context.denied_paths.push(normalize_path(path));
+            return ScanPathStats::default();
+        }
+    }
+
     #[cfg(target_os = "macos")]
     if crate::platform::macos::package::is_package(path) {
         let semantics = crate::platform::macos::file_semantics::inspect(path);
@@ -3856,6 +3884,10 @@ where
             context.denied_paths.push(normalize_path(path));
             let _ = context.record_progress(path, 0, on_progress);
             return ScanPathStats::default();
+        }
+        // Opaque package allocation is not a logical subtree measurement.
+        if let Some(usage) = &mut context.usage {
+            usage.skipped += 1;
         }
         let size = semantics.allocated_size.unwrap_or(metadata.len());
         let stats = ScanPathStats {
@@ -3889,12 +3921,18 @@ where
             ownership: temp_ownership(&metadata),
             has_special_entry: !matches!(temp_entry_kind(&metadata), TempEntryKind::RegularFile),
         };
+        if let Some(usage) = &mut context.usage {
+            usage.file(path, metadata.len());
+        }
         let _ = context.record_progress(path, size, on_progress);
         maybe_record_candidate(path, false, stats, context);
         return stats;
     }
 
     if !metadata.is_dir() {
+        if let Some(usage) = &mut context.usage {
+            usage.skipped += 1;
+        }
         return ScanPathStats::default();
     }
 
@@ -3906,17 +3944,36 @@ where
     };
     let entries = match fs::read_dir(path) {
         Ok(entries) => entries,
-        Err(_) => {
+        Err(error) => {
+            if let Some(usage) = &mut context.usage {
+                usage.record_error(&error);
+            }
             context.denied_paths.push(normalize_path(path));
             return ScanPathStats::default();
         }
     };
 
-    for entry in entries.flatten() {
+    let previous_bytes = context
+        .usage
+        .as_ref()
+        .map_or(0, |usage| usage.logical_bytes);
+    for entry in entries {
         if context.is_cancelled() {
             break;
         }
-        stats.include(scan_path_stats(&entry.path(), context, on_progress));
+        match entry {
+            Ok(entry) => stats.include(scan_path_stats(&entry.path(), context, on_progress)),
+            Err(error) => {
+                if let Some(usage) = &mut context.usage {
+                    usage.record_error(&error);
+                }
+                context.denied_paths.push(normalize_path(path));
+                stats.has_special_entry = true;
+            }
+        }
+    }
+    if let Some(usage) = &mut context.usage {
+        usage.directory(path, previous_bytes);
     }
 
     let _ = context.record_progress(path, 0, on_progress);

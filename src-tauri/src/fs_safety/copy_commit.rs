@@ -51,7 +51,10 @@ pub fn with_windows_copy_buffer_for_qa<T>(fixed: bool, operation: impl FnOnce() 
 fn windows_copy_buffer_size(size: u64) -> usize {
     // Keep the 1 MiB streaming ceiling without zeroing 1 MiB per tiny file.
     // Even an initially empty file needs a real read to detect growth.
-    let adaptive = size.clamp(4096, COPY_BUFFER_SIZE as u64) as usize;
+    // Keep the measured small-buffer benefit only below one 4 KiB page.
+    // At 4 KiB the dedicated ordinary-user ABBA profile regressed in
+    // both orders. Larger homogeneous streams have no isolated win yet.
+    let adaptive = if size < 4096 { 4096 } else { COPY_BUFFER_SIZE };
     #[cfg(feature = "native-qa")]
     if let Some((fixed, allocated)) = BUFFER_PROFILE.get() {
         let bytes = if fixed { COPY_BUFFER_SIZE } else { adaptive };
@@ -2740,8 +2743,9 @@ mod tests {
     fn windows_stream_buffer_is_bounded_and_never_masks_eof() {
         assert_eq!(windows_copy_buffer_size(0), 4096);
         assert_eq!(windows_copy_buffer_size(4), 4096);
-        assert_eq!(windows_copy_buffer_size(4096), 4096);
-        assert_eq!(windows_copy_buffer_size(65_537), 65_537);
+        assert_eq!(windows_copy_buffer_size(4095), 4096);
+        assert_eq!(windows_copy_buffer_size(4096), COPY_BUFFER_SIZE);
+        assert_eq!(windows_copy_buffer_size(65_537), COPY_BUFFER_SIZE);
         assert_eq!(windows_copy_buffer_size(u64::MAX), COPY_BUFFER_SIZE);
     }
 

@@ -33,7 +33,7 @@ pub(super) fn run(db: &Database, root: &Path) {
             payload.resize(size, 0x41);
             payload[..4].copy_from_slice(&ordinal.to_le_bytes());
             file_bytes += size as u64;
-            adaptive_bytes += size.clamp(4096, 1 << 20) as u64;
+            adaptive_bytes += if size < 4096 { 4096 } else { 1 << 20 };
             fs::write(source.join(format!("{ordinal:06}.bin")), &payload).unwrap();
         }
         let reference = capture_identity(&source, None).unwrap();

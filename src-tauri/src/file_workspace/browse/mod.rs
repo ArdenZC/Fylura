@@ -1006,6 +1006,8 @@ impl BrowseService {
         self.validate_request_id(&request_id)?;
         let page_size = self.limits.page_size(page_size)?;
         let query = query.normalized()?;
+        #[cfg(windows)]
+        let _browse_read = crate::resource_governor::scan_io::browse_read();
         self.verify_session_root(session_id)?;
 
         #[cfg(all(test, feature = "performance-test-tauri"))]
@@ -1072,6 +1074,8 @@ impl BrowseService {
             return Err(BrowseError::InvalidCursor);
         }
         let page_size = self.limits.page_size(page_size)?;
+        #[cfg(windows)]
+        let _browse_read = crate::resource_governor::scan_io::browse_read();
         self.verify_session_root(session_id)?;
         let enumeration = {
             let sessions = self

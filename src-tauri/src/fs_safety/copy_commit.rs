@@ -23,11 +23,42 @@ use std::sync::atomic::AtomicU64;
 
 const COPY_BUFFER_SIZE: usize = 1024 * 1024;
 
+#[cfg(all(windows, feature = "native-qa"))]
+thread_local! {
+    // The copy and its phase timings run synchronously on this QA thread.
+    static BUFFER_PROFILE: std::cell::Cell<Option<(bool, u64)>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(all(windows, feature = "native-qa"))]
+pub fn with_windows_copy_buffer_for_qa<T>(fixed: bool, operation: impl FnOnce() -> T) -> (T, u64) {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            BUFFER_PROFILE.set(None);
+        }
+    }
+    assert!(BUFFER_PROFILE.get().is_none());
+    BUFFER_PROFILE.set(Some((fixed, 0)));
+    let _reset = Reset;
+    let result = operation();
+    (
+        result,
+        BUFFER_PROFILE.get().expect("active buffer profile").1,
+    )
+}
+
 #[cfg(windows)]
 fn windows_copy_buffer_size(size: u64) -> usize {
     // Keep the 1 MiB streaming ceiling without zeroing 1 MiB per tiny file.
     // Even an initially empty file needs a real read to detect growth.
-    size.clamp(4096, COPY_BUFFER_SIZE as u64) as usize
+    let adaptive = size.clamp(4096, COPY_BUFFER_SIZE as u64) as usize;
+    #[cfg(feature = "native-qa")]
+    if let Some((fixed, allocated)) = BUFFER_PROFILE.get() {
+        let bytes = if fixed { COPY_BUFFER_SIZE } else { adaptive };
+        BUFFER_PROFILE.set(Some((fixed, allocated + bytes as u64)));
+        return bytes;
+    }
+    adaptive
 }
 
 #[cfg(all(windows, feature = "native-qa"))]

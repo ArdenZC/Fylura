@@ -5,6 +5,11 @@ name: Windows Copy Performance Qualification
 # explicitly when qualifying copy performance changes or investigating a regression.
 on:
   workflow_dispatch:
+    inputs:
+      buffer_only:
+        description: Compare only 1 MiB vs adaptive buffers with production copy settings
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -27,7 +32,12 @@ jobs:
           cache-workspace-crates: true
           cache-targets: true
           cache-on-failure: true
+      - name: Buffer-only A/B as isolated ordinary user
+        if: inputs.buffer_only
+        shell: pwsh
+        run: ./scripts/runWindowsNativeFilesystemSmokeAsOrdinaryUser.ps1 -CopyBufferProfile
       - name: Native copy A/B profile as isolated ordinary user
+        if: ${{ !inputs.buffer_only }}
         shell: pwsh
         run: ./scripts/runWindowsNativeFilesystemSmokeAsOrdinaryUser.ps1 -CopyPerformanceProfile
       - name: Upload native copy qualification evidence

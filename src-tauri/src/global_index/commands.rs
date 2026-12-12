@@ -7,59 +7,87 @@ use std::fs;
 use std::process::Command;
 use tauri::{Runtime, State, WebviewWindow};
 
+use super::{
+    conditions::Matcher,
+    pages::{Plan, Position},
+    repository,
+};
+use std::sync::atomic::{AtomicU64, Ordering};
+use tokio::sync::Semaphore;
+
+// Restore the pooled connection even on validation errors or cancellation.
+struct InterruptGuard<'a>(&'a mut rusqlite::Connection);
+impl Drop for InterruptGuard<'_> {
+    fn drop(&mut self) {
+        let _ = self.0.progress_handler(0, None::<fn() -> bool>);
+    }
+}
+
+struct Lane {
+    generation: AtomicU64,
+    permit: Semaphore,
+}
+impl Lane {
+    const fn new() -> Self {
+        Self {
+            generation: AtomicU64::new(0),
+            permit: Semaphore::const_new(1),
+        }
+    }
+}
+static MAIN: Lane = Lane::new();
+static SEARCH: Lane = Lane::new();
+
 #[tauri::command]
-pub async fn search_global_entries(
+pub async fn search_global_entries<R: Runtime>(
+    window: WebviewWindow<R>,
     db: State<'_, Database>,
     coordinator: State<'_, GlobalIndexCoordinator>,
     request: GlobalSearchRequest,
 ) -> Result<GlobalSearchResponse, String> {
     let (request_id, normalized_query, offset) = validate_global_search_request(&request)?;
+    let lane = if window.label() == crate::window_auth::SEARCH_WINDOW_LABEL {
+        &SEARCH
+    } else {
+        &MAIN
+    };
+    let ticket = lane
+        .generation
+        .fetch_add(1, Ordering::AcqRel)
+        .wrapping_add(1);
+    let superseded = move || lane.generation.load(Ordering::Acquire) != ticket;
+    let permit = lane
+        .permit
+        .acquire()
+        .await
+        .map_err(|_| "global_search_worker_failed")?;
+    if superseded() {
+        return Err("global_search_superseded".into());
+    }
     let db = db.inner().clone();
     let coordinator = coordinator.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
+        let _permit = permit;
+        if superseded() {
+            return Err("global_search_superseded".into());
+        }
         search_page(
             &db,
             &coordinator,
             request_id,
             normalized_query,
-            request.limit,
+            &request,
             offset,
+            superseded,
         )
     })
     .await
     .map_err(|_| "global_search_worker_failed".to_string())?
 }
 
-fn search_page(
-    db: &Database,
-    coordinator: &GlobalIndexCoordinator,
-    request_id: String,
-    normalized_query: String,
-    limit: u32,
-    offset: u32,
-) -> Result<GlobalSearchResponse, String> {
-    let limit = limit.clamp(1, super::search::MAX_SEARCH_LIMIT);
-    let mut snapshot = db
-        .search_global_entries_snapshot(
-            &normalized_query,
-            limit.saturating_add(1).min(super::search::MAX_SEARCH_LIMIT),
-            offset,
-        )
-        .map_err(global_index_database_error)?;
-    // Advance by backend candidates, even when live identity checks drop rows.
-    let consumed = (snapshot.results.len() as u32).min(limit);
-    let end = offset.saturating_add(consumed);
-    let window_full = consumed > 0 && end >= super::search::MAX_TIER_CANDIDATES;
-    let more = snapshot.results.len() > limit as usize
-        || (limit == super::search::MAX_SEARCH_LIMIT && consumed == limit);
-    let next_offset = (more && !window_full).then_some(end);
-    snapshot.results.truncate(limit as usize);
-    snapshot.results = filter_live_transient_search_results(db, snapshot.results);
+fn readable(row: &mut GlobalSearchResult) -> bool {
     #[cfg(windows)]
-    snapshot.results.retain_mut(|row| {
-        if row.source_provider != PROVIDER_WINDOWS_MFT_USN {
-            return true;
-        }
+    if row.source_provider == PROVIDER_WINDOWS_MFT_USN {
         let Some(size) = super::windows::service::visibility::readable_size(
             &row.path,
             &row.volume_id,
@@ -69,9 +97,168 @@ fn search_page(
             return false;
         };
         row.size = size;
-        true
-    });
-    let page_filtered = snapshot.results.len() < consumed as usize;
+    }
+    #[cfg(not(windows))]
+    let _ = row;
+    true
+}
+
+fn search_page(
+    db: &Database,
+    coordinator: &GlobalIndexCoordinator,
+    request_id: String,
+    normalized_query: String,
+    request: &GlobalSearchRequest,
+    offset: u32,
+    cancelled: impl Fn() -> bool + Copy + Send + 'static,
+) -> Result<GlobalSearchResponse, String> {
+    let limit = request.limit.clamp(1, super::search::MAX_SEARCH_LIMIT);
+    let filters = &request.filters;
+    let matcher = Matcher::compile(&normalized_query, filters)?;
+    let token = request.cursor.as_deref().filter(|s| s.starts_with("s3-"));
+    let generation = db.filename_search.search_revision();
+    let transient = db.global_index_has_transient_catalog();
+    let advanced = filters != &SearchFilters::default()
+        && !(filters.mode.as_deref() == Some("literal")
+            && *filters
+                == SearchFilters {
+                    mode: Some("literal".into()),
+                    ..Default::default()
+                });
+    let (snapshot, next_cursor, next_offset, visible, page_filtered, window_full) = if advanced
+        || token.is_some()
+    {
+        let mut conn = db.conn().map_err(global_index_database_error)?;
+        // Never leave a progress handler installed on a pooled connection.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        conn.progress_handler(
+            10000,
+            Some(move || cancelled() || std::time::Instant::now() > deadline),
+        )
+        .map_err(|_| "global_search_page_failed")?;
+        let guard = InterruptGuard(&mut conn);
+        let tx = guard
+            .0
+            .transaction()
+            .map_err(|_| "global_search_page_failed")?;
+        let (source_health, source_revision, enabled_rows) =
+            repository::load_snapshot_source_health(&tx).map_err(global_index_database_error)?;
+        let index_status = repository::with_transient_catalog_progress(
+            repository::global_index_status_with_total(&tx, enabled_rows)
+                .map_err(global_index_database_error)?,
+            &tx,
+            &db.filename_search,
+        )
+        .map_err(global_index_database_error)?;
+        let mut pos = Position::resume(
+            token,
+            &normalized_query,
+            filters,
+            &source_revision,
+            generation,
+        )?;
+        if pos.offset != offset {
+            return Err("global_search_cursor_stale".into());
+        }
+        let plan = Plan {
+            query: &normalized_query,
+            filters,
+            matcher,
+        };
+        let page = plan.read(
+            &tx,
+            &mut pos,
+            limit as usize,
+            |row| {
+                if !readable(row) {
+                    return false;
+                }
+                // Zero is also the legacy sentinel for absent size metadata.
+                // Only include it in a size range after confirming a real file.
+                if row.size == 0
+                    && (filters.min_size.is_some() || filters.max_size.is_some())
+                    && !fs::symlink_metadata(&row.path).is_ok_and(|m| m.is_file() && m.len() == 0)
+                {
+                    return false;
+                }
+                filters.min_size.is_none_or(|min| row.size >= min)
+                    && filters.max_size.is_none_or(|max| row.size <= max)
+            },
+            cancelled,
+        );
+
+        if cancelled() {
+            return Err("global_search_superseded".into());
+        }
+        let (results, more) = page?;
+        tx.commit().map_err(|_| "global_search_page_failed")?;
+        pos.visible = pos.visible.saturating_add(results.len() as u32);
+        pos.offset = offset.saturating_add(limit);
+        let visible = pos.visible;
+        let filtered = pos.filtered;
+        let next = more.then_some(pos.offset);
+        let cursor = more.then(|| pos.save()).transpose()?;
+        let snapshot = repository::GlobalSearchSnapshot {
+            results,
+            source_health,
+            source_revision,
+            index_status,
+        };
+        (snapshot, cursor, next, visible, filtered, transient)
+    } else {
+        // Keep the qualified first-page query and transient catalog paths.
+        let mut snapshot = db
+            .search_global_entries_snapshot(
+                &normalized_query,
+                limit.saturating_add(1).min(super::search::MAX_SEARCH_LIMIT),
+                offset,
+            )
+            .map_err(global_index_database_error)?;
+        let consumed = (snapshot.results.len() as u32).min(limit);
+        let end = offset.saturating_add(consumed);
+        let window_full = transient && end >= super::search::MAX_TIER_CANDIDATES;
+        let more = !window_full
+            && (snapshot.results.len() > limit as usize
+                || (limit == super::search::MAX_SEARCH_LIMIT && consumed == limit));
+        snapshot.results.truncate(limit as usize);
+        let mut pos = Position::resume(
+            None,
+            &normalized_query,
+            filters,
+            &snapshot.source_revision,
+            generation,
+        )?;
+        if let Some(row) = snapshot.results.last() {
+            pos.following_fast_page(
+                row,
+                &normalized_query,
+                db.filename_search.is_enabled()
+                    && super::search::filename_relevance_query_supported(&normalized_query),
+            );
+        }
+        snapshot.results = filter_live_transient_search_results(db, snapshot.results);
+        snapshot.results.retain_mut(readable);
+        let filtered = snapshot.results.len() < consumed as usize;
+        let visible = offset.saturating_add(snapshot.results.len() as u32);
+        pos.visible = visible;
+        pos.filtered = filtered || offset > 0;
+        pos.offset = end;
+        let cursor = (more && !transient).then(|| pos.save()).transpose()?;
+        (
+            snapshot,
+            cursor,
+            more.then_some(end),
+            visible,
+            filtered,
+            window_full,
+        )
+    };
+    if cancelled() {
+        return Err("global_search_superseded".into());
+    }
+    if generation != db.filename_search.search_revision() && token.is_some() {
+        return Err("global_search_cursor_stale".into());
+    }
     let coordinator_status_result = coordinator.status();
     let coordinator_database_busy = coordinator_status_result
         .as_ref()
@@ -99,34 +286,36 @@ fn search_page(
     }
     index_status.provider_status = coordinator.provider_status().ok();
     let has_enabled_sources = snapshot.source_health.iter().any(|source| source.enabled);
-    if page_filtered {
+    if page_filtered || window_full {
         index_status.collection_complete = false;
         if index_status.status == INDEX_STATUS_READY {
             index_status.status = INDEX_STATUS_PARTIALLY_SEARCHABLE.to_string();
         }
     }
     let collection_complete = index_status.collection_complete && !coordinator_conflict;
-    let result_state = global_search_result_state(
-        snapshot.results.is_empty(),
-        collection_complete,
-        has_enabled_sources,
-        &index_status,
-        coordinator_conflict,
-    );
+    let result_state = if snapshot.results.is_empty() && next_offset.is_some() {
+        "pending"
+    } else {
+        global_search_result_state(
+            snapshot.results.is_empty(),
+            collection_complete,
+            has_enabled_sources,
+            &index_status,
+            coordinator_conflict,
+        )
+    };
     Ok(GlobalSearchResponse {
         version: 2,
         request_id,
         normalized_query,
         next_offset,
         window_full,
-        // A live-filtered page cannot certify an aggregate for earlier pages.
+        next_cursor,
         exact_total: (collection_complete
-            && !more
-            && !window_full
-            && (!cfg!(windows) || offset == 0)
-            && !db.global_index_has_transient_catalog()
-            && (offset == 0 || consumed > 0))
-            .then_some(end),
+            && next_offset.is_none()
+            && !transient
+            && (offset == 0 || token.is_some()))
+        .then_some(visible),
         results: snapshot.results,
         index_status,
         collection_complete,
@@ -173,6 +362,7 @@ fn validate_global_search_request(
     let offset = request
         .cursor
         .as_deref()
+        .filter(|s| !s.starts_with("s3-"))
         .map(parse_search_cursor)
         .transpose()?
         .unwrap_or(request.offset);
@@ -779,6 +969,7 @@ mod tests {
             limit: 80,
             offset: 0,
             cursor: None,
+            filters: Default::default(),
         }
     }
 

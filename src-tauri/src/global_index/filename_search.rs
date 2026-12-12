@@ -280,6 +280,10 @@ pub(crate) struct TransientCatalogBatch {
 }
 
 impl FilenameSearchManager {
+    pub(super) fn search_revision(&self) -> u64 {
+        self.tracker.search_revision.load(AtomicOrdering::Acquire)
+    }
+
     pub(crate) fn new(path: impl AsRef<Path>) -> Self {
         Self {
             path: path.as_ref().to_path_buf(),
@@ -1079,6 +1083,22 @@ impl FilenameSearchManager {
 
     pub(crate) fn is_enabled(&self) -> bool {
         self.enabled.load(AtomicOrdering::Acquire)
+    }
+
+    // On SQLite-only routes keep just an invalidation stamp. A rollback can
+    // conservatively invalidate a cursor, but never exposes an obsolete row.
+    #[cfg(not(test))]
+    pub(crate) fn install_cursor_hook(&self, connection: &mut Connection) -> rusqlite::Result<()> {
+        let tracker = Arc::clone(&self.tracker);
+        connection.update_hook(Some(
+            move |_action: Action, database: &str, table: &str, _rowid: i64| {
+                if database == "main" && matches!(table, "global_entries" | "global_volumes") {
+                    tracker
+                        .search_revision
+                        .fetch_add(1, AtomicOrdering::Release);
+                }
+            },
+        ))
     }
 
     /// Test builds install hooks even when the runtime candidate is off so a
@@ -2300,6 +2320,7 @@ struct MutationLog {
 
 #[derive(Default)]
 pub(crate) struct MutationTracker {
+    search_revision: std::sync::atomic::AtomicU64,
     state: Mutex<MutationLog>,
     capture_rowids: AtomicBool,
 }
@@ -2319,6 +2340,9 @@ pub(crate) struct ChangeSet {
 
 impl MutationTracker {
     fn record(&self, changes: PendingChanges) {
+        if changes.entries_changed || changes.source_state_changed {
+            self.search_revision.fetch_add(1, AtomicOrdering::Release);
+        }
         let mut state = self
             .state
             .lock()
@@ -3412,7 +3436,7 @@ fn push_ranked_candidate<'a>(
     }
 }
 
-fn filename_match_class(name: &str, query: &str) -> Option<u8> {
+pub(super) fn filename_match_class(name: &str, query: &str) -> Option<u8> {
     if !name.contains(query) {
         return None;
     }

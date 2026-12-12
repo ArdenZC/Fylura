@@ -25,7 +25,7 @@ existing Main-only capture/preview/confirm/execute permission boundary.
 | `remove_files_by_paths` | `main_state_mutation` | main | Remove index rows | default | yes | command permission contract |
 | `upsert_files_by_paths` | `main_state_mutation` | main | Write index rows | default | yes | command permission contract |
 | `search_files` | `read_only` | main | Read File Library index | default | no | capability allow-list |
-| `search_global_entries` | `read_only` | main/search | Read the independent global metadata index | default/search-window | no | global index isolation tests |
+| `search_global_entries` | `read_only` | main/search | Read the independent global metadata index with typed filters and opaque continuation tokens | default/search-window | no | global index isolation tests |
 | `get_global_index_status` | `read_only` | main | Read global index status | default | no | global index status tests |
 | `list_global_index_sources` | `read_only` | main | Read discovered index sources | default | no | global index source tests |
 | `start_global_index` | `main_state_mutation` | main | Start global indexing | default | yes | command permission contract |

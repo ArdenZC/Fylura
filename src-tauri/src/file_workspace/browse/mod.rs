@@ -348,6 +348,7 @@ enum SelectionNamespaceChangeKind {
     Create,
     Remove,
     Rename,
+    DataOrMetadata,
     PathChange,
     Unknown,
 }
@@ -401,6 +402,9 @@ impl SelectionChangeMonitor {
                     EventKind::Create(_) => SelectionNamespaceChangeKind::Create,
                     EventKind::Remove(_) => SelectionNamespaceChangeKind::Remove,
                     EventKind::Modify(ModifyKind::Name(_)) => SelectionNamespaceChangeKind::Rename,
+                    EventKind::Modify(ModifyKind::Data(_) | ModifyKind::Metadata(_)) => {
+                        SelectionNamespaceChangeKind::DataOrMetadata
+                    }
                     EventKind::Any => SelectionNamespaceChangeKind::PathChange,
                     EventKind::Modify(_) => SelectionNamespaceChangeKind::PathChange,
                     EventKind::Other => SelectionNamespaceChangeKind::Unknown,
@@ -446,23 +450,59 @@ impl SelectionChangeMonitor {
         entries: &[BrowseSelectionEntry],
         path_order: &[usize],
     ) -> Result<(), BrowseError> {
-        let pending = std::mem::take(
-            &mut *self
-                .changes
-                .lock()
-                .map_err(|_| BrowseError::SelectionSnapshotStale)?,
-        );
+        // notify translates one FSEvents record with ITEM_CREATED and
+        // ITEM_MODIFIED into separate callbacks. A follow-up can arrive while
+        // we check the create. Keep the correlation local to this installation.
+        let mut created = HashSet::new();
+        for _ in 0..2 {
+            let pending = std::mem::take(
+                &mut *self
+                    .changes
+                    .lock()
+                    .map_err(|_| BrowseError::SelectionSnapshotStale)?,
+            );
+            if self.unavailable.load(Ordering::Acquire) {
+                #[cfg(test)]
+                eprintln!("selection baseline rejected: watcher unavailable or rescan required");
+                return Err(BrowseError::SelectionSnapshotStale);
+            }
+            if pending.is_empty() {
+                return Ok(());
+            }
+            Self::check_initial_events(directory, entries, path_order, &mut created, pending)?;
+        }
+        // Do not chase a busy directory, or accept lost notifications.
+        self.reconcile(directory, &HashSet::new(), false, false)?;
+        Ok(())
+    }
+
+    #[cfg(any(target_os = "macos", test))]
+    fn check_initial_events(
+        directory: &Path,
+        entries: &[BrowseSelectionEntry],
+        path_order: &[usize],
+        created: &mut HashSet<usize>,
+        pending: Vec<SelectionNamespaceChange>,
+    ) -> Result<(), BrowseError> {
         for event in pending {
             for path in event.paths {
                 if path == directory || path.parent() != Some(directory) {
                     continue;
                 }
-                if !matches!(event.kind, SelectionNamespaceChangeKind::Create) {
-                    return Err(BrowseError::SelectionSnapshotStale);
-                }
+                #[cfg(test)]
+                eprintln!("selection baseline child event: {:?}", event.kind);
                 let index = path_order
                     .binary_search_by(|&i| entries[i].path.cmp(&path))
                     .map_err(|_| BrowseError::SelectionSnapshotStale)?;
+                match event.kind {
+                    SelectionNamespaceChangeKind::Create => {
+                        created.insert(index);
+                    }
+                    SelectionNamespaceChangeKind::DataOrMetadata if created.contains(&index) => {}
+                    _ => return Err(BrowseError::SelectionSnapshotStale),
+                }
+                // Check again for each follow-up; the file could have changed
+                // between callbacks, even if the path remained the same.
                 let live = capture_browse_identity(&path)
                     .map_err(|_| BrowseError::SelectionSnapshotStale)?;
                 if live != entries[path_order[index]].identity {
@@ -470,9 +510,6 @@ impl SelectionChangeMonitor {
                 }
             }
         }
-        // Reject watcher failure/overflow and any new child event that arrived
-        // during validation, without holding the callback lock over file I/O.
-        self.reconcile(directory, &HashSet::new(), false, false)?;
         Ok(())
     }
 
@@ -499,6 +536,13 @@ impl SelectionChangeMonitor {
         let mut observed_removals = HashSet::new();
         let mut directory_changed = false;
         for change in changes {
+            // Once published, the normal strict path-change rules always apply.
+            let kind = match change.kind {
+                SelectionNamespaceChangeKind::DataOrMetadata => {
+                    SelectionNamespaceChangeKind::PathChange
+                }
+                other => other,
+            };
             for path in change.paths {
                 if path == directory {
                     // Native Windows and macOS watchers can report the parent
@@ -512,7 +556,7 @@ impl SelectionChangeMonitor {
                     continue;
                 }
                 if matches!(
-                    change.kind,
+                    kind,
                     SelectionNamespaceChangeKind::Create | SelectionNamespaceChangeKind::PathChange
                 ) && (path == directory.join(".fylura-trash")
                     || path == directory.join(".zen-canvas-trash"))
@@ -526,7 +570,7 @@ impl SelectionChangeMonitor {
                     continue;
                 }
                 if matches!(
-                    change.kind,
+                    kind,
                     SelectionNamespaceChangeKind::Create | SelectionNamespaceChangeKind::PathChange
                 ) && (path == directory.join(".fylura-retirement")
                     || path == directory.join(".zen-canvas-retirement"))
@@ -543,7 +587,7 @@ impl SelectionChangeMonitor {
                     && is_private_source_claim_path(&path)
                     && path_is_missing(&path)
                     && matches!(
-                        change.kind,
+                        kind,
                         SelectionNamespaceChangeKind::Create
                             | SelectionNamespaceChangeKind::Remove
                             | SelectionNamespaceChangeKind::Rename
@@ -552,7 +596,7 @@ impl SelectionChangeMonitor {
                 {
                     continue;
                 }
-                match change.kind {
+                match kind {
                     SelectionNamespaceChangeKind::Remove | SelectionNamespaceChangeKind::Rename
                         if allowed_removals.contains(&path) && path_is_missing(&path) =>
                     {
@@ -578,6 +622,7 @@ impl SelectionChangeMonitor {
                     | SelectionNamespaceChangeKind::Remove
                     | SelectionNamespaceChangeKind::Rename
                     | SelectionNamespaceChangeKind::PathChange
+                    | SelectionNamespaceChangeKind::DataOrMetadata
                     | SelectionNamespaceChangeKind::Unknown => {
                         return Err(BrowseError::SelectionSnapshotStale);
                     }
@@ -1273,6 +1318,8 @@ impl BrowseService {
         let after_directory_identity =
             capture_browse_identity(&path).map_err(map_browse_identity_error)?;
         if !same_directory_state(&directory_identity, &after_directory_identity) {
+            #[cfg(test)]
+            eprintln!("selection baseline rejected: parent state changed");
             return Err(BrowseError::SelectionSnapshotStale);
         }
 
@@ -4144,6 +4191,72 @@ mod tests {
         assert!(matches!(check(), Err(BrowseError::SelectionSnapshotStale)));
         monitor.unavailable.store(true, Ordering::Release);
         assert!(matches!(check(), Err(BrowseError::SelectionSnapshotStale)));
+    }
+
+    #[test]
+    fn split_initial_write_requires_a_matching_create_and_unchanged_identity() {
+        let fixture = Fixture::new();
+        let first = fixture.root.join("first.txt");
+        let second = fixture.root.join("second.txt");
+        fs::write(&first, b"first").unwrap();
+        fs::write(&second, b"second").unwrap();
+        let entries =
+            read_selection_directory(&fixture.root, &BrowseQuerySpecV1::default(), false).unwrap();
+        let event = |path: &Path, kind| SelectionNamespaceChange {
+            kind,
+            paths: vec![path.to_owned()],
+        };
+        let mut created = HashSet::new();
+        let mut check = |path: &Path, kind| {
+            SelectionChangeMonitor::check_initial_events(
+                &fixture.root,
+                &entries,
+                &[0, 1],
+                &mut created,
+                vec![event(path, kind)],
+            )
+        };
+        use SelectionNamespaceChangeKind::{Create, DataOrMetadata, PathChange, Rename};
+        assert!(matches!(
+            check(&first, DataOrMetadata),
+            Err(BrowseError::SelectionSnapshotStale)
+        ));
+        check(&first, Create).unwrap();
+        check(&first, DataOrMetadata).expect("split create and write notifications");
+        for (path, kind) in [
+            (&second, DataOrMetadata),
+            (&first, Rename),
+            (&first, PathChange),
+        ] {
+            assert!(matches!(
+                check(path, kind),
+                Err(BrowseError::SelectionSnapshotStale)
+            ));
+        }
+        let quiet = Fixture::new();
+        let monitor = SelectionChangeMonitor::watch(&quiet.root).unwrap();
+        monitor
+            .changes
+            .lock()
+            .unwrap()
+            .extend([event(&first, Create), event(&first, DataOrMetadata)]);
+        monitor
+            .reconcile_initial_creates(&fixture.root, &entries, &[0, 1])
+            .unwrap();
+        monitor
+            .changes
+            .lock()
+            .unwrap()
+            .push(event(&first, DataOrMetadata));
+        assert!(matches!(
+            monitor.reconcile(&fixture.root, &HashSet::new(), false, false),
+            Err(BrowseError::SelectionSnapshotStale)
+        ));
+        fs::write(&first, b"changed length").unwrap();
+        assert!(matches!(
+            check(&first, DataOrMetadata),
+            Err(BrowseError::SelectionSnapshotStale)
+        ));
     }
 
     #[test]

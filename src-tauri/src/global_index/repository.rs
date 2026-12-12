@@ -2782,8 +2782,12 @@ fn global_index_status_with_total(
         SELECT
             CASE WHEN ?1 >= 0 THEN ?1 ELSE {exact_count} END,
             (SELECT COUNT(*) FROM global_volumes WHERE enabled = 1),
-            (SELECT COUNT(*) FROM global_volumes WHERE enabled = 1 AND index_status = 'ready'),
-            (SELECT COUNT(*) FROM global_volumes WHERE enabled = 1 AND (index_status IN ('discovered', 'indexing', 'syncing', 'rebuild_required') OR (platform = 'windows' AND scope_authorization_state != 'authorized'))),
+            (SELECT COUNT(*) FROM global_volumes v
+              WHERE enabled=1 AND index_status='ready' AND coverage_pending=0 AND fts_bulk_build=0
+                AND (platform!='windows' OR scope_authorization_state='authorized')
+                AND NOT EXISTS(SELECT 1 FROM global_entries e WHERE e.volume_id=v.id
+                               AND e.scope_decision='undetermined' AND e.is_stale=0)),
+            (SELECT COUNT(*) FROM global_volumes WHERE enabled = 1 AND (index_status IN ('discovered', 'indexing', 'syncing', 'rebuild_required', 'ready') OR (platform = 'windows' AND scope_authorization_state != 'authorized'))),
             (SELECT COUNT(*) FROM global_volumes WHERE enabled = 1 AND platform = 'windows' AND scope_authorization_state != 'authorized'),
             (SELECT COUNT(*) FROM global_volumes WHERE enabled = 1 AND index_status = 'spotlight_not_indexed'),
             (SELECT COUNT(*) FROM global_volumes WHERE enabled = 1 AND index_status = 'permission_required'),
@@ -2820,6 +2824,9 @@ fn global_index_status_with_total(
     if total_entries < 0 {
         return Err(DbError::Validation("global_source_facts_missing".into()));
     }
+    // The pending query counts all stored Ready rows. Remove only sources
+    // whose coverage, publication and authorization actually qualify.
+    let pending_volumes = pending_volumes - ready_volumes;
     let status = if indexed_volumes == 0 {
         INDEX_STATUS_UNAVAILABLE
     } else if authorization_required_volumes > 0 {
@@ -2861,7 +2868,6 @@ fn global_index_status_with_total(
         // kept explicitly because a legacy source can report `ready` while its
         // consent has not been re-confirmed.
         collection_complete: indexed_volumes > 0
-            && !conn.query_row("SELECT EXISTS(SELECT 1 FROM global_volumes v WHERE enabled=1 AND (coverage_pending=1 OR EXISTS(SELECT 1 FROM global_entries e WHERE e.volume_id=v.id AND e.scope_decision='undetermined' AND e.is_stale=0)))", [], |r|r.get::<_,bool>(0))?
             && ready_volumes == indexed_volumes
             && authorization_required_volumes == 0,
         total_entries,

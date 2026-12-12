@@ -8,16 +8,69 @@ use std::process::Command;
 use tauri::{Runtime, State, WebviewWindow};
 
 #[tauri::command]
-pub fn search_global_entries(
+pub async fn search_global_entries(
     db: State<'_, Database>,
     coordinator: State<'_, GlobalIndexCoordinator>,
     request: GlobalSearchRequest,
 ) -> Result<GlobalSearchResponse, String> {
     let (request_id, normalized_query, offset) = validate_global_search_request(&request)?;
+    let db = db.inner().clone();
+    let coordinator = coordinator.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        search_page(
+            &db,
+            &coordinator,
+            request_id,
+            normalized_query,
+            request.limit,
+            offset,
+        )
+    })
+    .await
+    .map_err(|_| "global_search_worker_failed".to_string())?
+}
+
+fn search_page(
+    db: &Database,
+    coordinator: &GlobalIndexCoordinator,
+    request_id: String,
+    normalized_query: String,
+    limit: u32,
+    offset: u32,
+) -> Result<GlobalSearchResponse, String> {
+    let limit = limit.clamp(1, super::search::MAX_SEARCH_LIMIT);
     let mut snapshot = db
-        .search_global_entries_snapshot(&normalized_query, request.limit, offset)
+        .search_global_entries_snapshot(
+            &normalized_query,
+            limit.saturating_add(1).min(super::search::MAX_SEARCH_LIMIT),
+            offset,
+        )
         .map_err(global_index_database_error)?;
-    snapshot.results = filter_live_transient_search_results(db.inner(), snapshot.results);
+    // Advance by backend candidates, even when live identity checks drop rows.
+    let consumed = (snapshot.results.len() as u32).min(limit);
+    let end = offset.saturating_add(consumed);
+    let window_full = consumed > 0 && end >= super::search::MAX_TIER_CANDIDATES;
+    let more = snapshot.results.len() > limit as usize
+        || (limit == super::search::MAX_SEARCH_LIMIT && consumed == limit);
+    let next_offset = (more && !window_full).then_some(end);
+    snapshot.results.truncate(limit as usize);
+    snapshot.results = filter_live_transient_search_results(db, snapshot.results);
+    #[cfg(windows)]
+    snapshot.results.retain_mut(|row| {
+        if row.source_provider != PROVIDER_WINDOWS_MFT_USN {
+            return true;
+        }
+        let Some(size) = super::windows::service::visibility::readable_size(
+            &row.path,
+            &row.platform_file_id,
+            row.is_directory,
+        ) else {
+            return false;
+        };
+        row.size = size;
+        true
+    });
+    let page_filtered = snapshot.results.len() < consumed as usize;
     let coordinator_status_result = coordinator.status();
     let coordinator_database_busy = coordinator_status_result
         .as_ref()
@@ -45,6 +98,12 @@ pub fn search_global_entries(
     }
     index_status.provider_status = coordinator.provider_status().ok();
     let has_enabled_sources = snapshot.source_health.iter().any(|source| source.enabled);
+    if page_filtered {
+        index_status.collection_complete = false;
+        if index_status.status == INDEX_STATUS_READY {
+            index_status.status = INDEX_STATUS_PARTIALLY_SEARCHABLE.to_string();
+        }
+    }
     let collection_complete = index_status.collection_complete && !coordinator_conflict;
     let result_state = global_search_result_state(
         snapshot.results.is_empty(),
@@ -57,6 +116,16 @@ pub fn search_global_entries(
         version: 2,
         request_id,
         normalized_query,
+        next_offset,
+        window_full,
+        // A live-filtered page cannot certify an aggregate for earlier pages.
+        exact_total: (collection_complete
+            && !more
+            && !window_full
+            && (!cfg!(windows) || offset == 0)
+            && !db.global_index_has_transient_catalog()
+            && (offset == 0 || consumed > 0))
+            .then_some(end),
         results: snapshot.results,
         index_status,
         collection_complete,

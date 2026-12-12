@@ -94,6 +94,33 @@ describe("mounted CommandModal IME behavior", () => {
     vi.useRealTimers();
   });
 
+  it("uses backend offsets, rejects late pages and resets on a new query", async () => {
+    let resolveLate!: (response: GlobalSearchResponse) => void;
+    const request = vi.spyOn(tauriApi, "searchGlobalEntries").mockImplementation(async (req) => {
+      if (req.offset) return new Promise((resolve) => { resolveLate = resolve; });
+      return { ...scopeResponse(req, "ready"), nextOffset: req.query === "many" ? 80 : null };
+    });
+    await act(async () => {
+      root = createRoot(container);
+      root.render(<CommandModal inputRef={{ current: null }} setView={vi.fn()} setSelectedFileId={vi.fn()}
+        onClose={vi.fn()} platform="browser" t={t} />);
+    });
+    const input = container.querySelector<HTMLInputElement>('input[role="combobox"]')!;
+    const tick = () => act(async () => { await vi.advanceTimersByTimeAsync(60); });
+    act(() => setInputValue(input, "many"));
+    await tick();
+    const next = () => [...container.querySelectorAll("button")].find(button => button.textContent === "Next page");
+    act(() => next()!.click());
+    await tick();
+    const later = request.mock.calls[1][0];
+    expect(later.offset).toBe(80);
+    act(() => setInputValue(input, "other"));
+    await tick();
+    expect(request.mock.calls[2][0]).toMatchObject({ query: "other", offset: 0 });
+    await act(async () => resolveLate({ ...scopeResponse(later, "ready"), nextOffset: 160 }));
+    expect(next()).toBeUndefined();
+  });
+
   it("does not query or execute commands during composition, then commits one final value", async () => {
     const searchGlobalEntries = vi.spyOn(tauriApi, "searchGlobalEntries").mockResolvedValue({
       version: 2,

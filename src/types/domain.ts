@@ -1442,6 +1442,9 @@ export interface GlobalSearchSourceHealth {
 export type GlobalSearchResultState = "pending" | "complete" | "partial" | "empty" | "failed" | "no_source";
 
 export interface GlobalSearchResponse {
+  nextOffset?: number | null;
+  exactTotal?: number | null;
+  windowFull?: boolean;
   version: 2;
   requestId: string;
   normalizedQuery: string;

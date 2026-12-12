@@ -776,7 +776,7 @@ fn partially_searchable_requires_a_currently_searchable_persisted_entry() {
     db.conn()
         .expect("open status fixture database")
         .execute(
-            "UPDATE global_volumes SET coverage_pending=1 WHERE id='gv_test'",
+            "UPDATE global_volumes SET index_status='ready', coverage_pending=1 WHERE id='gv_test'",
             [],
         )
         .expect("mark the source coverage policy pending");
@@ -786,6 +786,8 @@ fn partially_searchable_requires_a_currently_searchable_persisted_entry() {
     assert_eq!(coverage_pending.processed_entries, 1);
     assert_eq!(coverage_pending.status, INDEX_STATUS_INDEXING);
     assert!(!coverage_pending.collection_complete);
+    assert_eq!(coverage_pending.ready_volumes, 0);
+    assert_eq!(coverage_pending.pending_volumes, 1);
     assert!(db
         .search_global_entries("status-projection-fixture", 10, 0)
         .expect("search while source coverage is pending")
@@ -803,6 +805,8 @@ fn partially_searchable_requires_a_currently_searchable_persisted_entry() {
         .expect("read status while FTS is being published");
     assert_eq!(fts_pending.processed_entries, 1);
     assert_eq!(fts_pending.status, INDEX_STATUS_INDEXING);
+    assert_eq!(fts_pending.ready_volumes, 0);
+    assert!(!fts_pending.collection_complete);
     assert!(db
         .search_global_entries("status-projection-fixture", 10, 0)
         .expect("search while FTS is being published")

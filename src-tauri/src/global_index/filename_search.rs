@@ -952,7 +952,10 @@ impl FilenameSearchManager {
                     }
                 }
             }
-            if let Some(indices) = catalog.by_extension.get(&normalized_query) {
+            if let Some(indices) = catalog
+                .by_extension
+                .get(super::search::extension_key(&normalized_query))
+            {
                 for index in indices {
                     let entry = &catalog.entries[*index as usize];
                     push_transient_entry(&catalog, &mut heap, target, &mut seen, 2, entry);

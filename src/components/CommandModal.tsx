@@ -198,7 +198,13 @@ export function CommandModal({
   onOpenBatchRename?: () => void;
 }) {
   const [search, setSearch] = useState("");
-  const [committedSearch, setCommittedSearch] = useState("");
+  const [committedSearch, commitQuery] = useState("");
+  const [offset, setOffset] = useState(0);
+  const [page, setPage] = useState<{ nextOffset?: number | null; exactTotal?: number | null; windowFull?: boolean } | null>(null);
+  const setCommittedSearch = useCallback((query: string) => {
+    setOffset(0);
+    commitQuery(query);
+  }, []);
   const [globalResultState, setGlobalResultState] = useState<{ query: string; results: GlobalSearchResult[] }>({ query: "", results: [] });
   const [feedback, setFeedback] = useState<ReturnType<typeof globalSearchFeedback> | null>(null);
   const [queryState, setQueryState] = useState<"idle" | "pending" | "complete" | "partial" | "empty" | "failed" | "no_source">("idle");
@@ -400,6 +406,7 @@ export function CommandModal({
 
   useEffect(() => {
     const committedTrimmedSearch = committedSearch.trim();
+    setPage(null);
     if (!committedTrimmedSearch) {
       setGlobalResultState({ query: "", results: [] });
       setQueryState("idle");
@@ -415,10 +422,16 @@ export function CommandModal({
     setQueryState("pending");
     setFeedback(null);
     const timer = window.setTimeout(() => {
-      const request = queryControllerRef.current.nextRequest(committedTrimmedSearch, SEARCH_RESULT_LIMIT);
+      const request = queryControllerRef.current.nextRequest(committedTrimmedSearch, SEARCH_RESULT_LIMIT, offset);
       tauriApi.searchGlobalEntries(request)
         .then((response) => {
           if (cancelled || !queryControllerRef.current.accepts(response)) return;
+          if (queryControllerRef.current.acceptSourceRevision(response.sourceRevision)) {
+            setOffset(0);
+            setRevisionRefetchNonce((value) => value + 1);
+            return;
+          }
+          setPage({ nextOffset: response.nextOffset, exactTotal: response.exactTotal, windowFull: response.windowFull });
           setGlobalResultState({ query: response.normalizedQuery, results: response.results });
           setGlobalIndexStatus(response.indexStatus);
           setFeedback(response.indexStatus.platform === "windows" ? globalSearchFeedback(response, t) : null);
@@ -430,9 +443,6 @@ export function CommandModal({
                 : response.resultState
           );
           setActiveIndex(0);
-          if (queryControllerRef.current.acceptSourceRevision(response.sourceRevision)) {
-            setRevisionRefetchNonce((value) => value + 1);
-          }
         })
         .catch((error) => {
           if (cancelled) return;
@@ -453,7 +463,7 @@ export function CommandModal({
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [committedSearch, revisionRefetchNonce, t]);
+  }, [committedSearch, offset, revisionRefetchNonce, t]);
 
   useEffect(() => {
     setActiveIndex((index) => Math.min(index, Math.max(0, visibleResults.length - 1)));
@@ -764,7 +774,7 @@ export function CommandModal({
             {trimmedSearch ? <button
               className={cn("shrink-0 rounded-md px-2 py-1 font-medium text-[var(--zc-primary-text)] hover:bg-[var(--zc-primary-soft)] disabled:opacity-50", focusVisibleState)}
               disabled={isComposing || queryState === "pending" || libraryActionPending}
-              onClick={() => setRevisionRefetchNonce((value) => value + 1)}
+              onClick={() => { setOffset(0); setRevisionRefetchNonce((value) => value + 1); }}
             >{t("globalSearchRefreshResults")}</button> : null}
             <button
               className={cn("shrink-0 rounded-md px-2 py-1 font-medium text-[var(--zc-primary-text)] hover:bg-[var(--zc-primary-soft)]", focusVisibleState)}
@@ -774,6 +784,19 @@ export function CommandModal({
             >
               {t("globalSearchManage")}
             </button>
+          </div>
+        )}
+        {!isComposing && trimmedSearch && (offset > 0 || page?.nextOffset != null || page?.windowFull) && (
+          <div className="flex items-center justify-between gap-2 px-4 py-1 text-xs">
+            <button className={focusVisibleState} disabled={!offset || libraryActionPending || queryState === "pending"}
+              onClick={() => setOffset(Math.max(0, offset - SEARCH_RESULT_LIMIT))}>{t("globalSearchPrevious")}</button>
+            <span role="status">
+              {t("globalSearchPage")} {Math.floor(offset / SEARCH_RESULT_LIMIT) + 1}
+              {page?.exactTotal != null && ` · ${t("globalSearchTotal")} ${page.exactTotal}`}
+              {page?.windowFull && ` · ${t("globalSearchWindowFull")}`}
+            </span>
+            <button className={focusVisibleState} disabled={page?.nextOffset == null || libraryActionPending}
+              onClick={() => { if (page?.nextOffset != null) setOffset(page.nextOffset); }}>{t("globalSearchNext")}</button>
           </div>
         )}
         {showResults && (

@@ -3491,11 +3491,11 @@ export function mockGlobalSearchResponseForTests(
   const offset = request?.cursor ? Number(request.cursor) : (request?.offset ?? 0);
   const normalized = query.trim().toLowerCase();
   const hasEnabledSources = sourceHealth.some((source) => source.enabled);
-  const results = normalized && hasEnabledSources
+  const matches = normalized && hasEnabledSources
     ? entries
     .filter((entry) => `${entry.name} ${entry.path} ${entry.extension}`.toLowerCase().includes(normalized))
-    .slice(offset, offset + limit)
     : [];
+  const results = matches.slice(offset, offset + limit);
   const indexStatus = hasEnabledSources
     ? mockGlobalIndexStatus()
     : {
@@ -3514,6 +3514,9 @@ export function mockGlobalSearchResponseForTests(
     version: 2,
     requestId: request?.requestId ?? "browser-request",
     normalizedQuery: query.trim(),
+    nextOffset: offset + limit < matches.length ? offset + limit : null,
+    exactTotal: hasEnabledSources && indexStatus.collectionComplete ? matches.length : null,
+    windowFull: false,
     results,
     indexStatus,
     collectionComplete: hasEnabledSources && indexStatus.collectionComplete,

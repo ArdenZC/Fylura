@@ -426,7 +426,9 @@ export function CommandModal({
       tauriApi.searchGlobalEntries(request)
         .then((response) => {
           if (cancelled || !queryControllerRef.current.accepts(response)) return;
-          if (queryControllerRef.current.acceptSourceRevision(response.sourceRevision)) {
+          // A fresh first page already reflects the new revision. Only a
+          // continuation needs restarting when the index changes.
+          if (queryControllerRef.current.acceptSourceRevision(response.sourceRevision) && offset > 0) {
             setOffset(0);
             setRevisionRefetchNonce((value) => value + 1);
             return;
@@ -457,7 +459,7 @@ export function CommandModal({
                 ? t("globalIndexErrorPermissionRequired")
                 : t("commandSearchFailed"));
         });
-    }, 50);
+    }, offset > 0 ? 0 : 50);
 
     return () => {
       cancelled = true;
@@ -771,6 +773,9 @@ export function CommandModal({
         {showGlobalIndexMeta && (
           <div className="flex items-center justify-between gap-3 border-b border-[var(--zc-divider)] px-4 py-2 text-[11px] leading-tight text-[var(--zc-text-secondary)]">
             <span className="min-w-0 truncate">{globalSearchIndexMeta}</span>
+            {trimmedSearch && !offset && page?.nextOffset == null && page?.exactTotal != null && (
+              <span className="shrink-0" role="status">{t("globalSearchTotal")} {page.exactTotal}</span>
+            )}
             {trimmedSearch ? <button
               className={cn("shrink-0 rounded-md px-2 py-1 font-medium text-[var(--zc-primary-text)] hover:bg-[var(--zc-primary-soft)] disabled:opacity-50", focusVisibleState)}
               disabled={isComposing || queryState === "pending" || libraryActionPending}

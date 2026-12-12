@@ -1,10 +1,10 @@
 # Fylura Project Status
 
-Last verified: 2026-12-12 against `master@b59b95940e720efe8211c7dd2b41295cf1528443` (#625). Fylura remains v1.0.0 with the independently accepted v3.42 design. [S01 foundational reliability](ROADMAP.md#product-capability-roadmap) is active. [#487](https://github.com/ArdenZC/Fylura/issues/487) owns native acceptance.
+Last verified: 2026-12-12 against `master@1faaf56c03983c307d070a8626df245603f6b9bc` (#626). Fylura remains v1.0.0 with the independently accepted v3.42 design. [S01 foundational reliability](ROADMAP.md#product-capability-roadmap) is active. [#487](https://github.com/ArdenZC/Fylura/issues/487) owns native acceptance.
 
 ## S01-B and S02
 
-- #627 and #625 are merged. Draft #623 retains the #616/#617 native diagnostics and coverage work, selected #624 accessibility and Safe Trash corrections, and the v3.42 baseline. The Windows index service and desktop must upgrade together to pipe v6. Rebuild pre-fix catalogs before qualification. Recheck two-account ACLs, service recovery, manifest parity and Explorer integration on the installed package.
+- #627, #625 and #626 are merged. Draft #623 retains the #616/#617 native diagnostics and coverage work, selected #624 accessibility and Safe Trash corrections, and the v3.42 baseline. The Windows index service and desktop must upgrade together to pipe v6. Rebuild pre-fix catalogs before qualification. Recheck two-account ACLs, service recovery, manifest parity and Explorer integration on the installed package.
 - S02 component measurements cover Browse page merging, copy buffers, SQLite extension lookup and preview buffers on Linux. Native IPC, mounted volumes, long-running resources and platform performance gates remain open. The FR-04 section in the PRD records the S03 query inventory and proposed model.
 
 ## S01 native and integration status

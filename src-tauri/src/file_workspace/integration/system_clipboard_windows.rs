@@ -5,8 +5,8 @@ use windows_sys::Win32::{
     Foundation::{GlobalFree, HGLOBAL, HWND, POINT},
     System::{
         DataExchange::{
-            CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard,
-            RegisterClipboardFormatW, SetClipboardData,
+            CloseClipboard, EmptyClipboard, GetClipboardData, IsClipboardFormatAvailable,
+            OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
         },
         Memory::{GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE},
     },
@@ -46,12 +46,17 @@ fn effect_format() -> Result<u32, String> {
 
 pub(super) fn read(owner: Option<usize>) -> Result<ClipboardFiles, String> {
     let _clipboard = open(owner)?;
-    let drop = unsafe { GetClipboardData(CF_HDROP) };
-    if drop.is_null() {
+    if unsafe { IsClipboardFormatAvailable(CF_HDROP) } == 0 {
         return Ok(ClipboardFiles::default());
     }
+    // Explorer may advertise a delayed format and fail to render it. This
+    // needs a retryable failure, not the message for a text-only clipboard.
+    let drop = unsafe { GetClipboardData(CF_HDROP) };
+    if drop.is_null() {
+        return Err("workspace_clipboard_unavailable".into());
+    }
     let count = unsafe { DragQueryFileW(drop, u32::MAX, ptr::null_mut(), 0) };
-    if count as usize > super::MAX_PATHS {
+    if count == 0 || count as usize > super::MAX_PATHS {
         return Err("workspace_clipboard_invalid_files".into());
     }
     let mut paths = Vec::with_capacity(count as usize);
@@ -150,7 +155,14 @@ pub(super) fn write(files: &ClipboardFiles, owner: Option<usize>) -> Result<(), 
         return Err("workspace_clipboard_unavailable".into());
     }
     drop.publish(CF_HDROP)?;
-    effect.publish(format)
+    effect.publish(format)?;
+    // Check both representations while we still own the open clipboard.
+    if unsafe { IsClipboardFormatAvailable(CF_HDROP) } == 0
+        || unsafe { IsClipboardFormatAvailable(format) } == 0
+    {
+        return Err("workspace_clipboard_unavailable".into());
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -215,6 +227,10 @@ mod tests {
                 "clear disposable runner clipboard"
             );
         }
+        assert!(read(Some(owner as usize))
+            .expect("read empty clipboard")
+            .paths
+            .is_empty());
         unsafe {
             DestroyWindow(owner);
         }

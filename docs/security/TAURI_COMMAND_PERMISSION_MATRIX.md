@@ -226,7 +226,7 @@ compatibility contract.
 | `start_analysis_run` | `main_state_mutation` | main | Admit and start a durable analysis run | default | yes | analysis admission tests |
 | `cancel_analysis_run` | `main_state_mutation` | main | Request durable analysis cancellation | default | yes | analysis cancellation tests |
 | `retry_analysis_run` | `main_state_mutation` | main | Create a new analysis request attempt | default | yes | analysis retry tests |
-| `get_analysis_run` | `read_only` | main | Read one durable analysis run | default | no | analysis query tests |
+| `get_analysis_run` | `read_only` | main | Read one durable analysis run and its optional revision-bound, session-only logical usage projection | default | no | analysis query tests |
 | `get_active_analysis_run` | `read_only` | main | Read the active analysis run | default | no | analysis admission tests |
 | `list_analysis_runs` | `read_only` | main | List durable analysis run history | default | no | analysis query tests |
 | `list_analysis_run_detectors` | `read_only` | main | Read detector progress for a run | default | no | detector lifecycle tests |

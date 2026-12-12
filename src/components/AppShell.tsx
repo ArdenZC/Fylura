@@ -43,6 +43,7 @@ import { deriveWatcherPresentation, watcherPresentationNeedsAttention } from "..
 import { useFileLibraryStore } from "../store/useFileLibraryStore";
 import { useFileLibraryInspectorStore, useFileLibrarySelectionStore } from "../store/useFileLibraryV2Store";
 import { organizationPlanPendingReview, useOrganizationPlanStore } from "../store/useOrganizationPlanStore";
+import { isActiveSafeTrashLog, isActiveCleanupTrashItem } from "../views/history/historyModel";
 import { useOperationQueueStore } from "../store/useOperationQueueStore";
 import { useBackgroundIndexerStore } from "../store/useBackgroundIndexerStore";
 import { resolveAIProcessingMode, useAIProcessingModeStore, type AIProcessingModeState } from "../store/useAIProcessingModeStore";
@@ -271,16 +272,16 @@ export function AppShell() {
                           <button
                             type="button"
                             className={cn("zc-quiet-pill", focusVisibleState)}
-                            onClick={() => window.dispatchEvent(new CustomEvent("zc:trash-select-all"))}
+                            onClick={() => setView("restore")}
                           >
-                            {language === "en" ? "Select all" : "全选"}
+                            {t("storageCleanupExecutionHistory")}
                           </button>
                           <button
                             type="button"
-                            className={cn("zc-danger-solid-btn", focusVisibleState)}
-                            onClick={() => window.dispatchEvent(new CustomEvent("zc:trash-empty"))}
+                            className={cn("zc-quiet-pill", focusVisibleState)}
+                            onClick={() => window.dispatchEvent(new CustomEvent("zc:trash-refresh"))}
                           >
-                            {language === "en" ? "Empty Safe Trash" : "清空回收站"}
+                            <RotateCw size={13.5} aria-hidden="true" />{t("browseRefresh")}
                           </button>
                         </div>
                       ) : view === "restore" ? (
@@ -561,7 +562,7 @@ export const Sidebar = memo(function Sidebar({
   const { t } = useI18nContext();
   const previewActionCount = useOrganizationPlanStore((state) => organizationPlanPendingReview(state.plans, state.activePlan));
   const operationLogs = useOperationQueueStore((state) => state.operationLogs);
-  const [cleanupTrashItemCount, setCleanupTrashItemCount] = useState(0);
+  const [cleanupTrashItemCount, setCleanupTrashItemCount] = useState<number | null>(null);
   const aiModeStatus = useAIProcessingModeStore((state) => state.status);
   const aiModeSettings = useAIProcessingModeStore((state) => state.settings);
   const aiModeError = useAIProcessingModeStore((state) => state.error);
@@ -576,18 +577,24 @@ export const Sidebar = memo(function Sidebar({
   }, [loadAIProcessingMode]);
 
   useEffect(() => {
+    if (view === "safe_trash" || view === "restore") {
+      // Reuse the history view's current generation, including manual refreshes.
+      const onCount = (event: Event) => setCleanupTrashItemCount((event as CustomEvent<number | null>).detail);
+      window.addEventListener("zc:cleanup-trash-count", onCount);
+      return () => window.removeEventListener("zc:cleanup-trash-count", onCount);
+    }
     let disposed = false;
     void tauriApi.listCleanupTrashBatches().then((batches) => {
       if (!disposed) {
-        setCleanupTrashItemCount(batches.reduce((sum, batch) => sum + (batch.items?.length ?? batch.totalItems ?? 0), 0));
+        setCleanupTrashItemCount(batches.reduce((sum, batch) => sum + batch.items.filter(isActiveCleanupTrashItem).length, 0));
       }
-    }).catch(() => undefined);
+    }).catch(() => { if (!disposed) setCleanupTrashItemCount(null); });
     return () => { disposed = true; };
   }, [view]);
 
   const safeTrashCount = useMemo(() => {
-    const moveLogs = operationLogs.filter((log) => log.operation_type === "move_to_trash" && log.status === "success" && log.restore_status !== "restored").length;
-    return moveLogs + cleanupTrashItemCount;
+    const moveLogs = operationLogs.filter(isActiveSafeTrashLog).length;
+    return cleanupTrashItemCount === null ? 0 : moveLogs + cleanupTrashItemCount;
   }, [cleanupTrashItemCount, operationLogs]);
 
   useEffect(() => {

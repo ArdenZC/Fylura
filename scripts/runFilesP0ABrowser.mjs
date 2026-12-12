@@ -210,7 +210,10 @@ try {
   await darkMenu.getByRole("menuitem", { name: "Windows system menu…", exact: true }).waitFor();
   const darkContextMenuBackground = await darkMenu.evaluate((element) => getComputedStyle(element).backgroundColor);
   assert.notEqual(darkContextMenuBackground, lightContextMenuBackground, "dark theme must apply its own menu surface token");
-  await darkMenu.getByRole("menuitem", { name: "Rename", exact: true }).click();
+  const renameItem = darkMenu.getByRole("menuitem", { name: "Rename", exact: true });
+  assert.equal(await renameItem.getAttribute("aria-keyshortcuts"), "F2");
+  assert.equal(await renameItem.locator('kbd[aria-hidden="true"]').innerText(), "F2");
+  await renameItem.click();
   const renameDialog = page.locator('[data-fm-dialog="name"]');
   await renameDialog.waitFor();
   assert.equal(await darkMenu.count(), 0, "dialog handoff removes the context menu before showing Rename");

@@ -525,6 +525,7 @@ export function BrowseMode({ locationRow }: { locationRow?: ReactNode } = {}) {
     } }] : []),
     {
       label: t("fmRename"),
+      shortcut: "F2",
       action: () => {
         source.selectEntry(contextMenu.entry.entryRef.entryId, "replace");
         closeContextMenu("dialog-handoff");

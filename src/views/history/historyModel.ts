@@ -79,6 +79,14 @@ export function isNoOpLog(log: OperationLog) {
   return normalized === "no_op" || normalized === "noop" || normalized === "unchanged";
 }
 
+export function isActiveSafeTrashLog(log: OperationLog) {
+  return log.operation_type === "move_to_trash" && !isSystemTrashOperation(log) && isRestorableLog(log);
+}
+
+export function isActiveCleanupTrashItem(item: CleanupTrashItem) {
+  return item.status !== "restored";
+}
+
 export function isSystemTrashOperation(log: OperationLog) {
   return log.operation_type === "move_to_system_trash"
     || log.operation_type === "move_to_trash" && log.path_after === "Recycle Bin";

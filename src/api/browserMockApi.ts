@@ -3490,14 +3490,31 @@ export function mockGlobalSearchResponseForTests(
   const limit = request?.limit ?? 80;
   const offset = request?.cursor ? Number(request.cursor) : (request?.offset ?? 0);
   const normalized = query.trim().toLowerCase();
-  const hasEnabledSources = sourceHealth.some((source) => source.enabled);
-  const matches = normalized && hasEnabledSources
-    ? entries
-    .filter((entry) => `${entry.name} ${entry.path} ${entry.extension}`.toLowerCase().includes(normalized))
+  const enabled = new Set(sourceHealth.filter(source => source.enabled && source.authorized !== false
+    && source.status !== "authorization_required" && source.status !== "permission_required").map(source => source.sourceId));
+  const hasEnabledSources = sourceHealth.some(source => source.enabled);
+  const complete = hasEnabledSources && sourceHealth.every(source => !source.enabled || (enabled.has(source.sourceId) && source.status === "ready"));
+  const filters = request?.filters ?? {};
+  // Complex expressions use the bounded native matcher. Never run user regex in the renderer.
+  if (filters.mode && filters.mode !== "literal") throw new Error("global_search_preview_unsupported");
+  const matchesRange = (value: number | null, from?: number, to?: number) =>
+    (from == null && to == null) || (value != null && (from == null || value >= from) && (to == null || value <= to));
+  const matches = (normalized || Object.keys(filters).some(key => key !== "mode")) && hasEnabledSources
+    ? entries.filter(entry =>
+      enabled.has(entry.volumeId)
+      && (!filters.sourceId || entry.volumeId === filters.sourceId)
+      && (!filters.kind || entry.isDirectory === (filters.kind === "directory"))
+      && (!filters.name || entry.name.toLowerCase().includes(filters.name.toLowerCase()))
+      && (!filters.path || entry.path.toLowerCase().replaceAll("\\", "/").includes(filters.path.toLowerCase().replaceAll("\\", "/")))
+      && (!filters.extension || entry.extension.toLowerCase() === filters.extension.toLowerCase().replace(/^\./, ""))
+      && matchesRange(entry.isDirectory || entry.size < 0 ? null : entry.size, filters.minSize, filters.maxSize)
+      && matchesRange(entry.modifiedAtFs, filters.modifiedFrom, filters.modifiedTo)
+      && matchesRange(entry.createdAtFs, filters.createdFrom, filters.createdTo)
+      && `${entry.name} ${entry.path} ${entry.extension}`.toLowerCase().includes(normalized))
     : [];
   const results = matches.slice(offset, offset + limit);
   const indexStatus = hasEnabledSources
-    ? mockGlobalIndexStatus()
+    ? { ...mockGlobalIndexStatus(), collectionComplete: complete, status: complete ? "ready" : "partially_searchable" }
     : {
       ...mockGlobalIndexStatus(),
       enabled: false,
@@ -3515,12 +3532,13 @@ export function mockGlobalSearchResponseForTests(
     requestId: request?.requestId ?? "browser-request",
     normalizedQuery: query.trim(),
     nextOffset: offset + limit < matches.length ? offset + limit : null,
+    nextCursor: offset + limit < matches.length ? String(offset + limit) : null,
     exactTotal: hasEnabledSources && indexStatus.collectionComplete ? matches.length : null,
     windowFull: false,
     results,
     indexStatus,
     collectionComplete: hasEnabledSources && indexStatus.collectionComplete,
-    resultState: results.length ? "complete" : hasEnabledSources ? "empty" : "no_source",
+    resultState: !hasEnabledSources ? "no_source" : complete ? (results.length ? "complete" : "empty") : (results.length ? "partial" : "pending"),
     sourceRevision: `browser-source-revision-${hasEnabledSources ? "1" : "0"}`,
     sourceHealth
   };
@@ -3529,6 +3547,7 @@ export function mockGlobalSearchResponseForTests(
 function defaultMockGlobalSourceHealth(): GlobalSearchSourceHealth[] {
   return [{
     sourceId: "mock-volume",
+    authorized: true,
     enabled: true,
     provider: "recursive_fallback",
     status: "ready",

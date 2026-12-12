@@ -2699,7 +2699,7 @@ fn global_index_status_from_connection(
     global_index_status_with_total(conn, None)
 }
 
-fn with_transient_catalog_progress(
+pub(super) fn with_transient_catalog_progress(
     mut status: GlobalIndexStatus,
     conn: &Connection,
     filename_search: &super::filename_search::FilenameSearchManager,
@@ -2746,7 +2746,7 @@ fn has_searchable_persisted_entries(conn: &rusqlite::Connection) -> Result<bool,
     .map_err(DbError::from)
 }
 
-fn global_index_status_with_total(
+pub(super) fn global_index_status_with_total(
     conn: &rusqlite::Connection,
     enabled_rows: Option<i64>,
 ) -> Result<GlobalIndexStatus, DbError> {
@@ -2942,6 +2942,8 @@ fn load_prepared_source_health(
             valid,
             active_rows,
             GlobalSearchSourceHealth {
+                authorized: platform != "windows"
+                    || scope_authorization_state == SCOPE_AUTHORIZATION_AUTHORIZED,
                 source_id: source_id.clone(),
                 enabled,
                 provider: provider.clone(),
@@ -2983,7 +2985,7 @@ fn load_prepared_source_health(
     Ok((source_health, revision, prepared.then_some(enabled_rows)))
 }
 
-fn load_snapshot_source_health(
+pub(super) fn load_snapshot_source_health(
     conn: &rusqlite::Connection,
 ) -> Result<(Vec<GlobalSearchSourceHealth>, String, Option<i64>), DbError> {
     #[cfg(test)]
@@ -3019,6 +3021,8 @@ pub(crate) fn load_global_search_source_health_candidate(
         let max_last_seen_at = row.get::<_, Option<i64>>(10)?;
         Ok((
             GlobalSearchSourceHealth {
+                authorized: platform != "windows"
+                    || scope_authorization_state == SCOPE_AUTHORIZATION_AUTHORIZED,
                 source_id: source_id.clone(),
                 enabled,
                 provider: provider.clone(),

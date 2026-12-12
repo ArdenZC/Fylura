@@ -940,7 +940,7 @@ fn candidate_sql(from: &str, predicate: &str, order: &str, rank: &str, limit_slo
     )
 }
 
-fn key_only_candidate_sql(
+pub(super) fn key_only_candidate_sql(
     from: &str,
     predicate: &str,
     order: &str,
@@ -1399,7 +1399,7 @@ fn search_punctuation_prefix(
     )
 }
 
-fn escape_glob(value: &str) -> String {
+pub(super) fn escape_glob(value: &str) -> String {
     value
         .chars()
         .fold(String::with_capacity(value.len()), |mut result, ch| {
@@ -1413,7 +1413,9 @@ fn escape_glob(value: &str) -> String {
         })
 }
 
-fn map_global_search_result(row: &rusqlite::Row<'_>) -> rusqlite::Result<GlobalSearchResult> {
+pub(super) fn map_global_search_result(
+    row: &rusqlite::Row<'_>,
+) -> rusqlite::Result<GlobalSearchResult> {
     Ok(GlobalSearchResult {
         id: row.get(0)?,
         volume_id: row.get(1)?,

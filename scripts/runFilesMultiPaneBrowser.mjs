@@ -217,6 +217,16 @@ try {
     await page.waitForTimeout(200);
     assert.equal(await page.locator('[data-pane-id]:visible').count(), 1);
     await focusPane(page, 3);
+    const narrowSwitcher = page.locator('.wb-multi-toolbar.is-narrow-switcher');
+    const paneTabs = narrowSwitcher.getByRole('tab');
+    await narrowSwitcher.waitFor();
+    assert.equal(await paneTabs.count(), 4);
+    await paneTabs.nth(1).click();
+    await paneTabs.nth(1).and(narrowSwitcher.locator('[aria-selected="true"]')).waitFor();
+    await paneTabs.nth(2).click();
+    await paneTabs.nth(2).and(narrowSwitcher.locator('[aria-selected="true"]')).waitFor();
+    assert.equal(await narrowSwitcher.locator('[data-wb-multi-bar-slot]').count(), 0);
+    assert.equal(await page.locator('[data-pane-id]:visible').count(), 1);
     assert.equal(await page.locator('[data-pane-id][data-focused="true"]:visible').count(), 1);
     await assertPortalOwnership(page);
     await page.screenshot({ path: path.join(output, 'compact-pane.png') });

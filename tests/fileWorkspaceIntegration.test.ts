@@ -585,6 +585,30 @@ describe("W1-10 File Workspace integration", () => {
     expect(browseDispose).toHaveBeenCalledWith({ sessionId: third!.sessionId });
   });
 
+  it("re-admits an expired Back root once without extending history or retrying fresh errors", async () => {
+    const request = { platform: "windows" as const, routingHint: "C:/history" };
+    const original = await fakeApi().browseOpen(request);
+    const browseRestore = vi.fn(async () => ({
+      ...original, sessionId: "fresh", rootPathRef: { id: "fresh-root" },
+      location: { ...original.location, ref: { kind: "ephemeral" as const, browseSessionId: "fresh", locationId: "fresh-location" } }
+    }));
+    const controller = new FileWorkspaceController(fakeApi({
+      browseRestore, browseStartEnumeration: async () => { throw new Error("browse_session_not_found"); }
+    }));
+    await controller.openBrowse(request);
+    controller.navigate({ kind: "library", source: "search", key: "history" });
+    await controller.back();
+    await expect(controller.startEnumeration()).resolves.toBeNull();
+    expect(browseRestore).toHaveBeenCalledWith({ locator: { kind: "browse", ...request } });
+    expect(controller.getState().browse?.sessionId).toBe("fresh");
+    expect(controller.getState().session.history).toHaveLength(2);
+    await expect(controller.startEnumeration()).rejects.toThrow("browse_session_not_found");
+    expect(browseRestore).toHaveBeenCalledOnce();
+    await controller.forward();
+    expect(controller.getState().session.currentTarget?.kind).toBe("library");
+    await controller.dispose();
+  });
+
   it("keeps live Browse history refs across Library Back/Forward", async () => {
     const first = {
       ...(await fakeApi().browseOpen({ platform: "windows", routingHint: "C:/history" })),

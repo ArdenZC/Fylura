@@ -96,6 +96,17 @@ export function isBackendDefaultSafeFinding(finding: AnalysisFinding): boolean {
   return isFindingSelectable(finding) && finding.tier === "safe" && finding.executable && !finding.requiresConfirmation && isTrashAction(finding.actionKind);
 }
 
+/** Keep backend order and identity when a cursor page overlaps a previous
+ * page. Separate detectors can legitimately describe the same path. */
+export function mergeFindingPage(current: readonly AnalysisFinding[], incoming: readonly AnalysisFinding[]): AnalysisFinding[] {
+  const byId = new Map(current.map((finding) => [finding.id, finding]));
+  for (const finding of incoming) {
+    const previous = byId.get(finding.id);
+    if (!previous || previous.revision <= finding.revision) byId.set(finding.id, finding);
+  }
+  return [...byId.values()];
+}
+
 export function reconcileAuthoritativeFindingUpdates(
   selectedIds: ReadonlySet<string>,
   updatedFindings: readonly AnalysisFinding[]

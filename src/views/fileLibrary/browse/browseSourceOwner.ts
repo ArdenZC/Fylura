@@ -229,6 +229,11 @@ export function useBrowseSourceOwner({
   const [showLocationPicker, setShowLocationPicker] = useState(target === null);
   const [activePage, setActivePage] = useState<BrowsePage | null>(null);
   const [entries, setEntries] = useState<BrowsePresentationEntry[]>([]);
+  const pageMerger = useRef<ReturnType<typeof createBrowsePageMerger> | null>(null);
+  const clearEntries = useCallback(() => {
+    pageMerger.current = null;
+    setEntries([]);
+  }, []);
   const initialBrowseQuery = state.workspace.session.presentation.browseQuery ?? { text: null, entryKind: "all" as const };
   const [query, setQuery] = useState<BrowseQuerySpecV1>(
     () => initialBrowseQuery
@@ -441,14 +446,18 @@ export function useBrowseSourceOwner({
     expectedTargetKey: string,
     expectedSessionId: string | null
   ) => {
-    if (expectedSessionId !== null && page.sessionId !== expectedSessionId) return false;
-    if (generationRef.current !== generation || !isExpectedBrowseTarget(expectedTargetKey, expectedSessionId)) return false;
+    if (expectedSessionId !== null && page.sessionId !== expectedSessionId) return null;
+    if (generationRef.current !== generation || !isExpectedBrowseTarget(expectedTargetKey, expectedSessionId)) return null;
+    // Publish only after the target/generation checks. Never mutate the
+    // deduplication state inside a replayable React state updater.
+    pageMerger.current ??= createBrowsePageMerger();
+    const merged = pageMerger.current(page.entries);
     setActivePage(page);
-    setEntries((current) => mergeBrowseEntries(current, page.entries));
+    setEntries(merged.entries);
     setEnumerationState(browseEnumerationStateForPage(page));
     setEnumerationError(false);
-    return true;
-  }, [isExpectedBrowseTarget, showHidden]);
+    return merged.added;
+  }, [isExpectedBrowseTarget]);
 
   const recordNetworkBrowseResult = useCallback((expectedSessionId: string | null, availability: VolumeAvailability) => {
     // Bind the projection update to the currently admitted Browse session.
@@ -471,13 +480,13 @@ export function useBrowseSourceOwner({
     setEnumerationState("loading");
     setEnumerationError(false);
     setActivePage(null);
-    setEntries([]);
+    clearEntries();
     setSelectedIds(new Set());
     clearDirectorySelection();
     setFocusedId(null);
     selectionAnchorRef.current = null;
     return generation;
-  }, [clearDirectorySelection]);
+  }, [clearDirectorySelection, clearEntries]);
 
   const invalidateEnumerationRequests = useCallback(() => {
     generationRef.current += 1;
@@ -523,7 +532,7 @@ export function useBrowseSourceOwner({
     setQueryTargetKey(targetKey);
     // Never leave rows or selection from a different target visible during admission failure.
     generationRef.current++;
-    setEntries([]); setActivePage(null); setSelectedIds(new Set()); setFocusedId(null);
+    clearEntries(); setActivePage(null); setSelectedIds(new Set()); setFocusedId(null);
     clearDirectorySelection();
     setEnumerationState("idle");
     // An admitted target can also arrive from Places, search or navigation.
@@ -540,7 +549,7 @@ export function useBrowseSourceOwner({
     if (!breadcrumbChainsRef.current.has(rootKey)) {
       breadcrumbChainsRef.current.set(rootKey, [rootBreadcrumb]);
     }
-  }, [browse, clearDirectorySelection, queryTargetKey, sessionId, state.mode, target, targetKey]);
+  }, [browse, clearDirectorySelection, clearEntries, queryTargetKey, sessionId, state.mode, target, targetKey]);
 
   useEffect(() => {
     if (state.workspace.suspended) {
@@ -630,13 +639,13 @@ export function useBrowseSourceOwner({
     setChangeState("unavailable");
     setChangeError(false);
     setActivePage(null);
-    setEntries([]);
+    clearEntries();
     setSelectedIds(new Set());
     setFocusedId(null);
     setQuery({ text: null, entryKind: "all" });
     selectionAnchorRef.current = null;
     if (state.mode === "browse") setShowLocationPicker(true);
-  }, [state.mode, targetKey]);
+  }, [clearEntries, state.mode, targetKey]);
 
   const beginChangeRefresh = useCallback(async (
     expectedTargetKey: string,
@@ -717,6 +726,43 @@ export function useBrowseSourceOwner({
     }
   }, [beginChangeRefresh, beginEnumeration, canWatch, controller.workspace, currentPathRef, isExpectedBrowseTarget, query, sessionId, state.workspace.change, targetKey]);
 
+  // Check the native monitor after returning from Explorer/Finder. A quiet
+  // monitor must preserve the loaded pages, scroll position and selection.
+  const focusMonitorId = state.workspace.change?.monitorId;
+  useEffect(() => {
+    if (!visible || !focusMonitorId || !targetKey || !sessionId || !canWatch
+      || state.workspace.suspended || changeState !== "watching" || enumerationState === "loading") return;
+    let active = true;
+    let checking = false;
+    const onFocus = async () => {
+      if (checking || document.hidden) return;
+      checking = true;
+      const generation = generationRef.current;
+      const request = manualRefreshRef.current;
+      const current = () => active && generation === generationRef.current
+        && request === manualRefreshRef.current && isExpectedBrowseTarget(targetKey, sessionId)
+        && controller.workspace.getState().change?.monitorId === focusMonitorId;
+      try {
+        const pending = await controller.workspace.readPendingChange();
+        if (pending?.monitorId === focusMonitorId && current()) {
+          await beginChangeRefresh(targetKey, queryRef.current);
+        }
+      } catch {
+        if (current()) {
+          setChangeState("failed");
+          setChangeError(true);
+        }
+      } finally {
+        checking = false;
+      }
+    };
+    window.addEventListener("focus", onFocus);
+    return () => {
+      active = false;
+      window.removeEventListener("focus", onFocus);
+    };
+  }, [beginChangeRefresh, canWatch, changeState, controller.workspace, enumerationState, focusMonitorId, isExpectedBrowseTarget, sessionId, state.workspace.suspended, targetKey, visible]);
+
   const isQueryActive = (query.text?.trim().length ?? 0) > 0 || query.entryKind !== "all" || query.sort !== undefined;
 
   const loadNextPageEntries = useCallback(async (
@@ -744,11 +790,14 @@ export function useBrowseSourceOwner({
         setEnumerationError(true);
         return [];
       }
+      const added: BrowsePresentationEntry[] = [];
       for (const page of scan.pages) {
-        if (!mergePage(page, generation, expectedTargetKey, expectedSessionId)) return [];
+        const rows = mergePage(page, generation, expectedTargetKey, expectedSessionId);
+        if (rows === null) return [];
+        added.push(...rows);
       }
       if (scan.pages.length > 0) recordNetworkBrowseResult(expectedSessionId, "available");
-      return scan.entries.map(adaptBrowseEntry);
+      return added;
     } catch (error) {
       if (generationRef.current === generation && isExpectedBrowseTarget(expectedTargetKey, expectedSessionId)) {
         setEnumerationState("failed");
@@ -1158,19 +1207,27 @@ export function useBrowseSourceOwner({
   } satisfies BrowseSourceOwner;
 }
 
-export function mergeBrowseEntries(
-  current: readonly BrowsePresentationEntry[],
-  incoming: readonly BrowseEntry[]
-): BrowsePresentationEntry[] {
-  const seen = new Set(current.map((entry) => `${entry.entryRef.browseSessionId}:${entry.entryRef.entryId}`));
-  const next = [...current];
-  for (const entry of incoming) {
-    const key = `${entry.ref.browseSessionId}:${entry.ref.entryId}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    next.push(adaptBrowseEntry(entry));
-  }
-  return next;
+/** One pane and enumeration only. Keep opaque IDs separate, never rebuild
+ * the entire prefix of the directory just to admit another 32 entries. */
+export function createBrowsePageMerger() {
+  const seen = new Map<string, Set<string>>();
+  let entries: BrowsePresentationEntry[] = [];
+  return (incoming: readonly BrowseEntry[]) => {
+    const added: BrowsePresentationEntry[] = [];
+    for (const entry of incoming) {
+      const { browseSessionId, entryId } = entry.ref;
+      let ids = seen.get(browseSessionId);
+      if (!ids) {
+        ids = new Set();
+        seen.set(browseSessionId, ids);
+      }
+      if (ids.has(entryId)) continue;
+      added.push(adaptBrowseEntry(entry));
+      ids.add(entryId);
+    }
+    if (added.length) entries = entries.concat(added);
+    return { entries, added };
+  };
 }
 
 export function isActivatableLocation(location: LocationDescriptor) {

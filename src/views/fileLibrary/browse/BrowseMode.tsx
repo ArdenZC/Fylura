@@ -321,6 +321,7 @@ export function BrowseMode({ locationRow }: { locationRow?: ReactNode } = {}) {
   const contextProjection = createBrowseContextProjection({
     entries: visibleEntries,
     selectedIds: source.selectedIds,
+    directorySelectionCount: source.directorySelection ? source.selectedCount : null,
     locationLabel: source.browse?.location.displayName ?? t("fileLibraryModeBrowse"),
     locationAvailability: source.browse?.location.availability,
     locationAvailabilityLabel: source.browse ? locationAvailabilityLabel(source.browse.location.availability, t) : undefined,

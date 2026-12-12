@@ -181,7 +181,7 @@ describe("W6-07 Phase 1B Files identity and continuity", () => {
     expect(browse).toContain("createBrowseContextProjection");
     expect(browse).toContain("<ContextPanel");
     expect(projection).toContain('selection.kind === "all_matching"');
-    expect(projection).toContain('selectedCount === 1 ? "inspector" : "selection-summary"');
+    expect(browse).toContain("directorySelectionCount: source.directorySelection ? source.selectedCount : null");
     expect(library).toContain('data-library-selection-authority="library-selection-v1"');
     expect(browse).toContain('data-browse-selection-authority="browse-source-local"');
   });

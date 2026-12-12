@@ -368,9 +368,10 @@ export function FileManagementToolbar({ docked = false }: { docked?: boolean } =
     }
     if (isTauri() && action !== "basket") {
       void run(async () => {
+        setNotice("");
         if (useFileManagementStore.getState().transferActive) throw Error("transfer_busy");
-        await writeSystemClipboardForCopy(capturedSelection(), action === "cut");
-        setNotice(t("fmClipboardReady"));
+        const written = await writeSystemClipboardForCopy(capturedSelection(), action === "cut");
+        if (written) setNotice(t(action === "cut" ? "fmClipboardMoveReady" : "fmClipboardReady"));
       });
       return;
     }
@@ -399,7 +400,7 @@ export function FileManagementToolbar({ docked = false }: { docked?: boolean } =
         useFileManagementStore.setState({ clipboard: { action: action === "cut" ? "move" : "copy", tickets } });
         await releaseUnused(old.clipboard?.tickets.map((ticket) => ticket.id) ?? []);
       }
-      setNotice(t(action === "basket" ? "fmAdded" : "fmClipboardReady"));
+      setNotice(t(action === "basket" ? "fmAdded" : action === "cut" ? "fmClipboardMoveReady" : "fmClipboardReady"));
     });
   }
   async function addDirectorySelectionToBasket(current: NonNullable<ReturnType<typeof currentSurface>>) {
@@ -1360,6 +1361,7 @@ export function FileManagementToolbar({ docked = false }: { docked?: boolean } =
   function paste(forceMove = false) {
     if (isTauri() && pane) {
       void run(async () => {
+        setNotice("");
         const captured = await readSystemClipboardForPaste(pane.id);
         if (!captured.tickets.length) { setNotice(t("fmSystemClipboardEmpty")); return; }
         begin(captured.tickets, forceMove ? "move" : captured.action, captured.owned ? "clipboard" : "external");

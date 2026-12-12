@@ -1,3 +1,4 @@
+import { DuplicateGroupsPanel } from "../vault/components/DuplicateGroupsPanel";
 import { CleanupGroups } from "./CleanupGroups";
 import { collectCleanupGroup } from "./collectCleanupGroup";
 import { useOperationQueueStore } from "../../store/useOperationQueueStore";
@@ -126,6 +127,7 @@ function StorageCleanupPanel({
   onError,
   onNavigate
 }: Props & { t: Translator }) {
+  const [duplicatesOpen, setDuplicatesOpen] = useState(false);
   const [selectedRoots, setSelectedRoots] = useState<string[]>(() => {
     const handoff = consumeCleanupScopeHandoff();
     return normalizeScopePaths(initialRoots ?? (handoff ? [handoff] : []));
@@ -1099,6 +1101,7 @@ function StorageCleanupPanel({
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
+              {api === tauriApi ? <Button variant="secondary" size="compact" disabled={isMutating || isAiWorking} onClick={() => setDuplicatesOpen(true)}>{t("duplicateGroupsTitle")}</Button> : null}
               <div className="flex flex-wrap gap-1.5" aria-label={t("storageCleanupQuickScopesLabel")}>
                 <Button variant="ghost" size="compact" disabled={isMutating || isAiWorking} onClick={() => void chooseQuickScope("downloads").catch(() => undefined)}>{t("storageCleanupQuickDownloads")}</Button>
                 <Button variant="ghost" size="compact" disabled={isMutating || isAiWorking} onClick={() => void chooseQuickScope("desktop").catch(() => undefined)}>{t("storageCleanupQuickDesktop")}</Button>
@@ -1345,6 +1348,9 @@ function StorageCleanupPanel({
         </details>
       </div>
 
+      {duplicatesOpen ? <SideSheet open title={t("duplicateGroupsTitle")} closeLabel={t("close")} onClose={() => setDuplicatesOpen(false)}>
+        <DuplicateGroupsPanel />
+      </SideSheet> : null}
       <SideSheet
         open={Boolean(preview)}
         title={t("storageCleanupPreviewReadyTitle")}

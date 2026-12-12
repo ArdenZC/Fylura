@@ -52,8 +52,10 @@ export const fileManagementApi = {
   previewTransfer(request: { ticketIds: string[]; action: TransferAction; destinationDirectory: string; destinationEntry?: BrowseEntryRef; destinationBrowse?: TransferBrowseDestination; newName?: string; newNames?: Record<string, string>; keepBoth?: string[]; overwrite?: string[]; skip?: string[] }): Promise<TransferPreview> {
     return invokeCommand("file_workspace_transfer_preview", { request });
   },
-  executeTransfer(request: { previewId: string; confirmed: boolean }): Promise<ExecuteOperationResult> {
-    return invokeCommand("file_workspace_transfer_execute", { request });
+  executeTransfer(request: { previewId: string; confirmed: boolean }, duplicateReview?: {
+    groupId: string; revision: number; keepFileId: string; copyFileId: string;
+  }): Promise<ExecuteOperationResult> {
+    return invokeCommand("file_workspace_transfer_execute", duplicateReview ? { request, duplicateReview } : { request });
   },
   createZip(request: { ticketIds: string[]; outputPath: string; compressionLevel?: number }): Promise<ExecuteOperationResult> {
     return invokeCommand("file_workspace_zip_create", { request });

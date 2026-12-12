@@ -61,7 +61,7 @@ existing Main-only capture/preview/confirm/execute permission boundary.
 | `file_workspace_basket_clear` | `main_state_mutation` | main | Clear persisted basket entries on explicit user request | default | yes | basket lifecycle tests |
 | `file_workspace_basket_reconcile_moves` | `main_state_mutation` | main | Update persisted basket location only from a successful journaled Move log and matching destination physical identity | default | yes | basket move reconciliation tests |
 | `file_workspace_transfer_preview` | `main_state_mutation` | main | Prepare identity-bound manual Copy/Move previews and non-overwrite conflicts | default | yes | U1 transfer regressions |
-| `file_workspace_transfer_execute` | `filesystem_mutation` | main | Execute confirmed opaque preview through existing cancellation, journal and reconciliation | default | yes | U1 transfer regressions |
+| `file_workspace_transfer_execute` | `filesystem_mutation` | main | Execute confirmed opaque preview through existing cancellation, journal and reconciliation. Duplicate review additionally revalidates group revision, keeper, copy identities and full hashes before Safe Trash | default | yes | U1 transfer regressions |
 | `file_workspace_zip_create` | `filesystem_mutation` | main | Create a ZIP from bounded identity tickets, stream into a temporary sibling, publish without replacement, record in operation history and report progress/cancellation | default | yes | ZIP safety and operation history tests |
 | `file_workspace_zip_extract` | `filesystem_mutation` | main | Revalidate a ZIP ticket, preflight archive paths/types/size and stream files through temporary siblings with no overwrite; record partial outcomes in operation history | default | yes | ZIP traversal, conflict, cancellation and integrity tests |
 | `file_workspace_places` | `main_state_mutation` | main | Store navigation hints in existing SQLite settings and recheck availability | default | yes | U1 transfer regressions |
@@ -218,7 +218,7 @@ compatibility contract.
 | `get_dedupe_run` | `read_only` | main | Read one durable duplicate run | default | no | durable dedupe query tests |
 | `list_dedupe_runs` | `read_only` | main | List durable duplicate runs | default | no | durable dedupe query tests |
 | `get_active_dedupe_run` | `read_only` | main | Read the active durable duplicate run | default | no | durable admission tests |
-| `list_duplicate_groups` | `read_only` | main | Read active duplicate groups with a keyset cursor | default | no | duplicate group cursor tests |
+| `list_duplicate_groups` | `read_only` | main | Read active duplicate groups with a keyset cursor. Optional enabled root limits groups before pagination. | default | no | duplicate group cursor tests |
 | `get_duplicate_group` | `read_only` | main | Read one duplicate group | default | no | duplicate group query tests |
 | `list_duplicate_group_members` | `read_only` | main | Read the members of one duplicate group | default | no | duplicate group query tests |
 | `get_file_duplicate_membership` | `read_only` | main | Read duplicate groups containing one file | default | no | duplicate membership query tests |

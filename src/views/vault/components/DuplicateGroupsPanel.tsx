@@ -1,10 +1,11 @@
-import { ChevronDown, FolderOpen, LoaderCircle, Play, RefreshCw, Square } from "lucide-react";
-import { useEffect, useState } from "react";
-import { tauriApi } from "../../../api/tauriApi";
+import { ChevronDown, LoaderCircle, Play, RefreshCw, Square } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { tauriApi, type ScanRootDto } from "../../../api/tauriApi";
 import { useI18nContext, useNavigationContext } from "../../../contexts/AppContexts";
 import { useDedupeStore } from "../../../store/useDedupeStore";
 import type { DedupeGroupMember } from "../../../types/domain";
 import { buttonGhost, buttonSubtle, cn, buttonPrimary, raisedSurface, successSurface, warningSurface } from "../../../utils/tw";
+import { DuplicateCopyReview } from "./DuplicateCopyReview";
 import { quietText } from "../../shared/ui";
 
 function formatBytes(value: number) {
@@ -20,8 +21,9 @@ function formatBytes(value: number) {
 }
 
 export function DuplicateGroupsPanel() {
-  const { t } = useI18nContext();
-  const { onError } = useNavigationContext();
+  const { t, language } = useI18nContext();
+  const en = language === "en";
+  const { onError, setView } = useNavigationContext();
   const activeRun = useDedupeStore((state) => state.activeRun);
   const recentRuns = useDedupeStore((state) => state.recentRuns);
   const groups = useDedupeStore((state) => state.groups);
@@ -35,19 +37,38 @@ export function DuplicateGroupsPanel() {
   const retry = useDedupeStore((state) => state.retry);
   const loadGroups = useDedupeStore((state) => state.loadGroups);
   const [expandedGroupId, setExpandedGroupId] = useState<string | null>(null);
-  const [members, setMembers] = useState<Record<string, DedupeGroupMember[]>>({});
+  const [members, setMembers] = useState<DedupeGroupMember[] | null>(null);
   const [busyAction, setBusyAction] = useState<string | null>(null);
+  const [locked, setLocked] = useState(false);
+  const [roots, setRoots] = useState<ScanRootDto[]>([]);
+  const [rootId, setRootId] = useState("");
+  const [moved, setMoved] = useState(false);
+  const epoch = useRef(0);
+  const latestTerminalRun = recentRuns.find((run) => !["queued", "running", "cancelling"].includes(run.status));
+  const selectedRoot = roots.find((root) => root.id === rootId);
+  const canStart = !activeRun && !locked && (!rootId || !!selectedRoot);
 
   useEffect(() => {
+    let mounted = true;
     void hydrate();
-    void loadGroups(true);
-  }, [hydrate, loadGroups]);
+    void tauriApi.listScanRoots().then((items) => {
+      if (mounted) setRoots(items.filter((root) => root.enabled && root.sourceKind === "file_library"));
+    }).catch((reason) => { if (mounted) onError(String(reason)); });
+    return () => { mounted = false; };
+  }, [hydrate, onError]);
+
+  useEffect(() => {
+    epoch.current++;
+    setExpandedGroupId(null);
+    setMembers(null);
+    void loadGroups(true, rootId || undefined);
+  }, [rootId, latestTerminalRun?.id, latestTerminalRun?.revision, loadGroups]);
 
   async function runAction(action: string, callback: () => Promise<unknown>) {
     setBusyAction(action);
     try {
       await callback();
-      await loadGroups(true);
+      setMoved(false);
     } catch (caught) {
       onError(caught instanceof Error ? caught.message : String(caught));
     } finally {
@@ -56,39 +77,62 @@ export function DuplicateGroupsPanel() {
   }
 
   async function toggleGroup(groupId: string) {
+    const request = ++epoch.current;
+    setMembers(null);
     if (expandedGroupId === groupId) {
       setExpandedGroupId(null);
       return;
     }
     setExpandedGroupId(groupId);
-    if (members[groupId]) return;
     try {
       const next = await tauriApi.listDuplicateGroupMembers(groupId);
-      setMembers((current) => ({ ...current, [groupId]: next }));
+      if (request === epoch.current) setMembers(next);
     } catch (caught) {
+      if (request !== epoch.current) return;
+      setExpandedGroupId(null);
       onError(caught instanceof Error ? caught.message : String(caught));
     }
   }
 
-  const latestTerminalRun = recentRuns.find((run) => !["queued", "running", "cancelling"].includes(run.status));
-  const canStart = !activeRun;
+  function onMoved() {
+    setMoved(true);
+    setExpandedGroupId(null);
+    setMembers(null);
+    void loadGroups(true, rootId || undefined);
+  }
 
   return (
     <section className={cn(raisedSurface, "grid shrink-0 gap-3 p-4")} aria-labelledby="duplicate-groups-title">
+      <label className="grid min-w-0 gap-1 text-xs">
+        {en ? "Detection scope" : "检测范围"}
+        <select className={cn(buttonSubtle, "min-h-9 min-w-0 max-w-full px-2")} value={rootId} disabled={locked || !!activeRun || !!busyAction}
+          onChange={(event) => setRootId(event.target.value)}>
+          <option value="">{en ? "All managed folders" : "全部托管目录"}</option>
+          {roots.map((root) => <option key={root.id} value={root.id}>{root.normalizedPath}</option>)}
+        </select>
+      </label>
+      {rootId ? <p className={quietText}>{en ? "A folder scan checks this scope only. Review shows published library groups with at least two members here. Run an all-folder scan to publish new groups." : "目录检测仅核对所选范围。下方展示全库已发布且在该目录至少有两个成员的组。请扫描全部托管目录以发布新分组。"}</p> : null}
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0">
           <h2 id="duplicate-groups-title" className="m-0 text-base font-semibold text-[var(--zc-text-primary)]">{t("duplicateGroupsTitle")}</h2>
           <p className="mt-1 max-w-3xl text-sm leading-6 text-[var(--zc-text-secondary)]">{t("duplicateGroupsDescription")}</p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          {activeRun ? <button type="button" className={cn(buttonSubtle, "min-h-9 px-3 py-1.5 text-xs")} disabled={busyAction !== null} onClick={() => void runAction("cancel", () => cancel(activeRun.id))}><Square size={14} />{t("duplicateGroupsCancel")}</button> : null}
-          {!activeRun ? <button type="button" className={cn(buttonPrimary, "min-h-9 px-3 py-1.5 text-xs")} disabled={!canStart || busyAction !== null} onClick={() => void runAction("start", () => start())}><Play size={14} />{t("duplicateGroupsStart")}</button> : null}
-          {!activeRun && latestTerminalRun && ["failed", "interrupted", "cancelled", "completed_with_warnings"].includes(latestTerminalRun.status) ? <button type="button" className={cn(buttonGhost, "min-h-9 px-3 py-1.5 text-xs")} disabled={busyAction !== null} onClick={() => void runAction("retry", () => retry(latestTerminalRun.id))}><RefreshCw size={14} />{t("duplicateGroupsRetry")}</button> : null}
+          {activeRun ? <button type="button" className={cn(buttonSubtle, "min-h-9 px-3 py-1.5 text-xs")} disabled={locked || busyAction !== null} onClick={() => void runAction("cancel", () => cancel(activeRun.id))}><Square size={14} />{t("duplicateGroupsCancel")}</button> : null}
+          {!activeRun ? <button type="button" className={cn(buttonPrimary, "min-h-9 px-3 py-1.5 text-xs")} disabled={!canStart || busyAction !== null} onClick={() => void runAction("start", () => start(rootId ? { scope: { kind: "explicitEnabledScanRoots", rootIds: [rootId] } } : undefined))}><Play size={14} />{t("duplicateGroupsStart")}</button> : null}
+          {!activeRun && !rootId && latestTerminalRun?.publicationMode === "authoritative" && ["failed", "interrupted", "cancelled", "completed_with_warnings"].includes(latestTerminalRun.status) ? <button type="button" className={cn(buttonGhost, "min-h-9 px-3 py-1.5 text-xs")} disabled={locked || busyAction !== null} onClick={() => void runAction("retry", () => retry(latestTerminalRun.id))}><RefreshCw size={14} />{t("duplicateGroupsRetry")}</button> : null}
         </div>
       </div>
 
       <p className={quietText}>{t("duplicateGroupsReadOnlyHint")}</p>
       <p className={quietText}>{t("duplicateGroupsEmptyFilesNote")}</p>
+      {moved ? <div role="status" className={cn(successSurface, "grid gap-1 text-sm")}>
+        {en ? "Moved to Safe Trash. Rescan all managed folders to refresh groups." : "已移入安全回收站。请重新扫描全部托管目录以刷新分组。"}
+        <div className="flex flex-wrap gap-2">
+          <button className={buttonGhost} onClick={() => setView("safe_trash")}>{t("openSafeTrash")}</button>
+          <button className={buttonGhost} onClick={() => setView("restore")}>{t("storageCleanupExecutionHistory")}</button>
+        </div>
+      </div> : null}
       {error ? <div className={cn(warningSurface, "text-sm")} role="alert">{error}</div> : null}
       {activeRun ? <div className={cn(successSurface, "grid gap-1 text-sm")} aria-live="polite">
         <span>{t("duplicateGroupsRunStatus").replace("{status}", activeRun.status).replace("{phase}", activeRun.phase)}</span>
@@ -96,33 +140,31 @@ export function DuplicateGroupsPanel() {
         <span>{t("duplicateGroupsBytes").replace("{processed}", formatBytes(activeRun.processedBytes)).replace("{total}", formatBytes(activeRun.totalBytes))}</span>
       </div> : latestTerminalRun ? <div className={cn(successSurface, "text-sm")} aria-live="polite">{t("duplicateGroupsLatestRun").replace("{status}", latestTerminalRun.status).replace("{phase}", latestTerminalRun.phase)}</div> : null}
 
-      <div className="grid gap-2" aria-busy={isHydrating || isLoadingGroups}>
+      {latestTerminalRun?.publicationMode === "diagnostic" ? <p className={quietText}>
+        {en ? "Last folder check" : "最近一次目录检测"} · {latestTerminalRun.processedFiles} {en ? "files checked" : "个文件已检测"} · {latestTerminalRun.duplicateGroups} {en ? "groups found" : "组重复文件"}
+      </p> : null}
+      <div className="grid min-w-0 gap-2" aria-busy={isHydrating || isLoadingGroups}>
         {isHydrating || isLoadingGroups ? <div className="flex items-center gap-2 text-sm text-[var(--zc-text-secondary)]"><LoaderCircle size={15} className="animate-spin" />{t("duplicateGroupsLoading")}</div> : null}
         {!isHydrating && !isLoadingGroups && groups.length === 0 ? <p className={quietText}>{t("duplicateGroupsEmpty")}</p> : null}
         {groups.map((group) => {
           const expanded = expandedGroupId === group.id;
-          const groupMembers = members[group.id] ?? [];
+
           return <div key={group.id} className="grid gap-2 rounded-[var(--zc-radius-field)] border border-[var(--zc-border)] bg-[var(--zc-surface-subtle)] p-3">
-            <button type="button" className="flex min-w-0 items-start justify-between gap-3 text-left" aria-expanded={expanded} onClick={() => void toggleGroup(group.id)}>
+            <button type="button" className="flex min-w-0 items-start justify-between gap-3 text-left" disabled={locked} aria-expanded={expanded} onClick={() => void toggleGroup(group.id)}>
               <span className="min-w-0">
                 <span className="block truncate text-sm font-medium text-[var(--zc-text-primary)]">{group.representativePaths[0] ?? group.fullHash}</span>
                 <span className="mt-1 block text-xs text-[var(--zc-text-secondary)]">{t("duplicateGroupsSummary").replace("{groups}", "1").replace("{members}", String(group.memberCount)).replace("{bytes}", formatBytes(group.potentialReclaimableBytes))}</span>
-                <span className="mt-1 block text-xs text-[var(--zc-text-secondary)]">{t("duplicateGroupsReclaimable").replace("{confidence}", group.reclaimableConfidence === "exact" ? t("duplicateGroupsExact") : t("duplicateGroupsEstimated")).replace("{exact}", group.exactReclaimableBytes === null ? "—" : formatBytes(group.exactReclaimableBytes)).replace("{potential}", formatBytes(group.potentialReclaimableBytes))}</span>
               </span>
               <ChevronDown size={16} className={cn("shrink-0 transition-transform", expanded && "rotate-180")} aria-hidden="true" />
             </button>
-            {expanded ? <div className="grid gap-2 border-t border-[var(--zc-divider)] pt-2">
-              {groupMembers.map((member) => <div key={member.fileId} className="flex min-w-0 items-center justify-between gap-2 text-xs">
-                <span className="min-w-0 truncate text-[var(--zc-text-secondary)]" title={member.pathSnapshot}>
-                  <span className="block truncate">{member.pathSnapshot}</span>
-                  <span className="block text-[var(--zc-text-muted)]">{t("duplicateGroupsIdentity").replace("{status}", `${member.identityStatus}${member.isHardlinkAlias ? ` · ${t("duplicateGroupsHardlinkAlias")}` : ""}`)}</span>
-                </span>
-                <button type="button" className={cn(buttonGhost, "min-h-8 shrink-0 px-2 py-1 text-xs")} onClick={() => void tauriApi.revealInFolder(member.pathSnapshot)}><FolderOpen size={13} />{t("duplicateGroupsReveal")}</button>
-              </div>)}
-            </div> : null}
+            {expanded && !members ? <span role="status">{t("duplicateGroupsLoading")}</span> : null}
+            {expanded && members ? <DuplicateCopyReview key={group.id + group.revision} group={group} members={members}
+              locked={locked || !!activeRun || !!busyAction || moved} setLocked={setLocked} onMoved={onMoved}
+              rootPath={selectedRoot?.normalizedPath}
+              onReveal={(member) => void tauriApi.revealFileLibraryEntry(member.fileId).catch((reason) => onError(String(reason)))} /> : null}
           </div>;
         })}
-        {groupsHasMore && groups.length > 0 ? <button type="button" className={cn(buttonGhost, "justify-self-start px-2 py-1 text-xs")} disabled={isLoadingGroups} onClick={() => void loadGroups(false)}>{t("duplicateGroupsMore")}</button> : null}
+        {groupsHasMore && groups.length > 0 ? <button type="button" className={cn(buttonGhost, "justify-self-start px-2 py-1 text-xs")} disabled={isLoadingGroups} onClick={() => void loadGroups(false, rootId || undefined)}>{t("duplicateGroupsMore")}</button> : null}
       </div>
     </section>
   );

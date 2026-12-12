@@ -1057,6 +1057,59 @@ jobs:
             echo "- Preview Platform: $PREVIEW_PLATFORM"
           } >> "$GITHUB_STEP_SUMMARY"
 
+  performance-macos-corpus:
+    name: Native macOS corpus and bookkeeping (arm64)
+    needs: [source-evidence, validation-plan]
+    runs-on: macos-latest
+    timeout-minutes: 40
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+      - name: Verify Apple Silicon runner
+        shell: bash
+        run: |
+          test "$(uname -m)" = "arm64"
+          sw_vers
+          rustc -vV
+          test "$(rustc -vV | sed -n 's/^host: //p')" = "aarch64-apple-darwin"
+          echo "MACOSX_DEPLOYMENT_TARGET=13.0" >> "$GITHUB_ENV"
+      - name: Rust cache for native corpus tests
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          workspaces: src-tauri -> target
+          shared-key: fylura-macOS-native-performance-corpus
+          cache-workspace-crates: true
+          cache-targets: true
+          cache-on-failure: true
+      - name: Run native macOS corpus and bookkeeping profiles
+        shell: bash
+        timeout-minutes: 35
+        run: |
+          set -euo pipefail
+          export ZC_MACOS_NATIVE_FULL_PROFILE=1
+          log_path="$RUNNER_TEMP/fylura-macos-native-corpus.log"
+          run_profile() {
+            printf '\n$ %q ' "$@" | tee -a "$log_path"
+            printf '\n' | tee -a "$log_path"
+            "$@" 2>&1 | tee -a "$log_path"
+          }
+          run_profile cargo test --manifest-path src-tauri/Cargo.toml --features desktop-runtime --lib native_classifier_real_mixed_filesystem_corpus_is_atomic -- --nocapture
+          run_profile cargo test --manifest-path src-tauri/Cargo.toml --features desktop-runtime --lib macos_native_bookkeeping_benchmark_is_bounded_by_unique_identity -- --nocapture
+          run_profile cargo test --manifest-path src-tauri/Cargo.toml --features desktop-runtime --lib full_native_profile_streams_a_logical_ten_gib_source_once -- --nocapture
+          run_profile cargo test --manifest-path src-tauri/Cargo.toml --features desktop-runtime --test macos_file_provider_feasibility -- --nocapture
+          run_profile cargo test --manifest-path src-tauri/Cargo.toml --features "desktop-runtime native-qa" --test macos_native_hardening_smoke -- --nocapture --test-threads=1
+      - name: Upload native macOS corpus evidence
+        if: ${{ always() }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: fylura-macos-native-corpus-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/fylura-macos-native-corpus.log
+          if-no-files-found: warn
+          retention-days: 7
+
   performance-macos:
     name: Native macOS performance (arm64)
     needs: [source-evidence, validation-plan]
@@ -1080,14 +1133,6 @@ jobs:
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
         with:
           node-version: 24
-      - name: Rust cache
-        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
-        with:
-          workspaces: src-tauri -> target
-          shared-key: fylura-macOS-native-performance
-          cache-workspace-crates: true
-          cache-targets: true
-          cache-on-failure: true
       - name: Compute native prepared binary identity
         id: native-binary-build-identity
         shell: bash
@@ -1098,18 +1143,18 @@ jobs:
         with:
           path: .performance-cache/binaries
           key: fylura-perf-binaries-${{ runner.os }}-${{ runner.arch }}-${{ steps.native-binary-build-identity.outputs.build_identity }}
+      - name: Rust cache for a prepared binary cache miss
+        if: ${{ steps.native-binary-cache.outputs.cache-hit != 'true' }}
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          workspaces: src-tauri -> target
+          shared-key: fylura-macOS-native-performance
+          cache-workspace-crates: true
+          cache-targets: true
+          cache-on-failure: true
       - name: Report native prepared binary cache state
         shell: bash
         run: echo "[perf-native-macos] prepared-binary-cache=${{ steps.native-binary-cache.outputs.cache-hit == 'true' && 'hit' || 'miss' }}"
-      - name: Run native macOS corpus and bookkeeping profiles
-        shell: bash
-        run: |
-          export ZC_MACOS_NATIVE_FULL_PROFILE=1
-          cargo test --manifest-path src-tauri/Cargo.toml --features desktop-runtime --lib native_classifier_real_mixed_filesystem_corpus_is_atomic -- --nocapture
-          cargo test --manifest-path src-tauri/Cargo.toml --features desktop-runtime --lib macos_native_bookkeeping_benchmark_is_bounded_by_unique_identity -- --nocapture
-          cargo test --manifest-path src-tauri/Cargo.toml --features desktop-runtime --lib full_native_profile_streams_a_logical_ten_gib_source_once -- --nocapture
-          cargo test --manifest-path src-tauri/Cargo.toml --features desktop-runtime --test macos_file_provider_feasibility -- --nocapture
-          cargo test --manifest-path src-tauri/Cargo.toml --features "desktop-runtime native-qa" --test macos_native_hardening_smoke -- --nocapture --test-threads=1
       - name: Prepare native Workspace Foundation performance binary
         shell: bash
         run: |
@@ -1171,6 +1216,9 @@ jobs:
           cache-workspace-crates: true
           cache-targets: true
           cache-on-failure: true
+      - name: Windows native CF_HDROP clipboard round trip
+        shell: pwsh
+        run: cargo test --manifest-path src-tauri/Cargo.toml --features desktop-runtime --lib file_workspace::integration::system_clipboard::native::tests::native_cf_hdrop_copy_and_move_round_trip -- --exact --ignored --nocapture --test-threads=1
       - name: Native filesystem hardening smoke
         shell: pwsh
         run: ./scripts/runWindowsNativeFilesystemSmokeAsOrdinaryUser.ps1
@@ -1234,7 +1282,7 @@ jobs:
 
   quality-macos:
     name: Quality (macos-latest)
-    needs: [validation-plan, frontend-quality, rust-macos, performance-profile, performance-macos, build-macos, package-macos, dependency-audit]
+    needs: [validation-plan, frontend-quality, rust-macos, performance-profile, performance-macos-corpus, performance-macos, build-macos, package-macos, dependency-audit]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -1265,6 +1313,7 @@ jobs:
           FRONTEND: ${{ needs.frontend-quality.result }}
           RUST: ${{ needs.rust-macos.result }}
           PERFORMANCE: ${{ needs.performance-profile.result }}
+          MACOS_CORPUS: ${{ needs.performance-macos-corpus.result }}
           MACOS_NATIVE: ${{ needs.performance-macos.result }}
           BUILD: ${{ needs.build-macos.result }}
           PACKAGE: ${{ needs.package-macos.result }}
@@ -1275,6 +1324,7 @@ jobs:
           test "$FRONTEND" = success
           test "$RUST" = success
           test "$PERFORMANCE" = success
+          test "$MACOS_CORPUS" = success
           test "$MACOS_NATIVE" = success
           test "$BUILD" = success
           test "$PACKAGE" = success

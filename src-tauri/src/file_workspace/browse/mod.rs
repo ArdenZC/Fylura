@@ -392,6 +392,11 @@ impl SelectionChangeMonitor {
                         return;
                     }
                 };
+                if event.need_rescan() {
+                    callback_unavailable.store(true, Ordering::Release);
+                    callback_wake.notify_all();
+                    return;
+                }
                 let kind = match event.kind {
                     EventKind::Create(_) => SelectionNamespaceChangeKind::Create,
                     EventKind::Remove(_) => SelectionNamespaceChangeKind::Remove,
@@ -428,6 +433,47 @@ impl SelectionChangeMonitor {
             safe_trash_root_identity: Mutex::new(None),
             source_retirement_root_identity: Mutex::new(None),
         })
+    }
+
+    /// FSEvents can deliver a create from before subscription while the
+    /// baseline is being installed. Only the original, still-identical child
+    /// can account for that event. Never apply this exception to a published
+    /// selection or to a path outside the captured selection.
+    #[cfg(any(target_os = "macos", test))]
+    fn reconcile_initial_creates(
+        &self,
+        directory: &Path,
+        entries: &[BrowseSelectionEntry],
+        path_order: &[usize],
+    ) -> Result<(), BrowseError> {
+        let pending = std::mem::take(
+            &mut *self
+                .changes
+                .lock()
+                .map_err(|_| BrowseError::SelectionSnapshotStale)?,
+        );
+        for event in pending {
+            for path in event.paths {
+                if path == directory || path.parent() != Some(directory) {
+                    continue;
+                }
+                if !matches!(event.kind, SelectionNamespaceChangeKind::Create) {
+                    return Err(BrowseError::SelectionSnapshotStale);
+                }
+                let index = path_order
+                    .binary_search_by(|&i| entries[i].path.cmp(&path))
+                    .map_err(|_| BrowseError::SelectionSnapshotStale)?;
+                let live = capture_browse_identity(&path)
+                    .map_err(|_| BrowseError::SelectionSnapshotStale)?;
+                if live != entries[path_order[index]].identity {
+                    return Err(BrowseError::SelectionSnapshotStale);
+                }
+            }
+        }
+        // Reject watcher failure/overflow and any new child event that arrived
+        // during validation, without holding the callback lock over file I/O.
+        self.reconcile(directory, &HashSet::new(), false, false)?;
+        Ok(())
     }
 
     /// Namespace events are reconciled against the only changes authorized by
@@ -1218,16 +1264,17 @@ impl BrowseService {
         // events; the before/after directory identity check closes this short
         // gap while avoiding false invalidation of a stable snapshot.
         let change_monitor = Arc::new(SelectionChangeMonitor::watch(&path)?);
-        let after_directory_identity =
-            capture_browse_identity(&path).map_err(map_browse_identity_error)?;
-        let initial_changes = change_monitor.reconcile(&path, &HashSet::new(), false, false);
-        if !same_directory_state(&directory_identity, &after_directory_identity)
-            || initial_changes.is_err()
-        {
-            return Err(BrowseError::SelectionSnapshotStale);
-        }
         let mut path_order = (0..entries.len()).collect::<Vec<_>>();
         path_order.sort_unstable_by(|left, right| entries[*left].path.cmp(&entries[*right].path));
+        #[cfg(target_os = "macos")]
+        change_monitor.reconcile_initial_creates(&path, &entries, &path_order)?;
+        #[cfg(not(target_os = "macos"))]
+        change_monitor.reconcile(&path, &HashSet::new(), false, false)?;
+        let after_directory_identity =
+            capture_browse_identity(&path).map_err(map_browse_identity_error)?;
+        if !same_directory_state(&directory_identity, &after_directory_identity) {
+            return Err(BrowseError::SelectionSnapshotStale);
+        }
 
         let snapshot = BrowseSelectionSnapshot {
             id: opaque_id(),
@@ -4057,6 +4104,46 @@ mod tests {
         ));
         assert!(fixture.root.join("external-addition.txt").is_file());
         fs::remove_file(moved_out).expect("cleanup moved fixture");
+    }
+
+    #[test]
+    fn initial_create_must_match_the_captured_child_and_live_identity() {
+        let fixture = Fixture::new();
+        let selected = fixture.root.join("selected.txt");
+        fs::write(&selected, b"initial").unwrap();
+        let entries =
+            read_selection_directory(&fixture.root, &BrowseQuerySpecV1::default(), false).unwrap();
+        assert_eq!(entries.len(), 1);
+        // Keep the injected batch independent of the OS delivery schedule.
+        let quiet = Fixture::new();
+        let monitor = SelectionChangeMonitor::watch(&quiet.root).unwrap();
+        let inject = |path: &Path, kind| {
+            monitor
+                .changes
+                .lock()
+                .unwrap()
+                .push(SelectionNamespaceChange {
+                    kind,
+                    paths: vec![path.to_path_buf()],
+                });
+        };
+        let check = || monitor.reconcile_initial_creates(&fixture.root, &entries, &[0]);
+        inject(&selected, SelectionNamespaceChangeKind::Create);
+        check().expect("delayed create for the same baseline object");
+        inject(&selected, SelectionNamespaceChangeKind::PathChange);
+        assert!(matches!(check(), Err(BrowseError::SelectionSnapshotStale)));
+        inject(&selected, SelectionNamespaceChangeKind::Remove);
+        assert!(matches!(check(), Err(BrowseError::SelectionSnapshotStale)));
+        inject(
+            &fixture.root.join(".fylura-trash"),
+            SelectionNamespaceChangeKind::Create,
+        );
+        assert!(matches!(check(), Err(BrowseError::SelectionSnapshotStale)));
+        fs::write(&selected, b"changed identity metadata").unwrap();
+        inject(&selected, SelectionNamespaceChangeKind::Create);
+        assert!(matches!(check(), Err(BrowseError::SelectionSnapshotStale)));
+        monitor.unavailable.store(true, Ordering::Release);
+        assert!(matches!(check(), Err(BrowseError::SelectionSnapshotStale)));
     }
 
     #[test]

@@ -105,6 +105,12 @@ pub trait GlobalIndexSink: Send {
         volume_id: &str,
         parent_platform_file_id: &str,
     ) -> Result<Option<String>, GlobalIndexError>;
+    #[cfg(windows)]
+    fn find_entry_by_id(&mut self, _id: &str) -> Result<Option<GlobalEntry>, GlobalIndexError> {
+        Err(GlobalIndexError::Provider(
+            "index_lookup_unavailable".into(),
+        ))
+    }
     fn find_entry_by_identity(
         &mut self,
         volume_id: &str,
@@ -1199,6 +1205,11 @@ impl GlobalIndexSink for DatabaseIndexSink {
         Ok(self
             .db
             .global_path_by_platform_identity(volume_id, parent_platform_file_id)?)
+    }
+
+    #[cfg(windows)]
+    fn find_entry_by_id(&mut self, id: &str) -> Result<Option<GlobalEntry>, GlobalIndexError> {
+        Ok(self.db.get_global_entry(id)?)
     }
 
     fn find_entry_by_identity(

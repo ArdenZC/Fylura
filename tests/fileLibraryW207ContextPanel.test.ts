@@ -210,6 +210,7 @@ describe("W2-07 Context Panel projection and visibility contracts", () => {
     const projection = createBrowseContextProjection({
       entries,
       selectedIds: new Set(["entry-1", "entry-2"]),
+      directorySelectionCount: null,
       locationLabel: "Documents",
       language: "en",
       t
@@ -222,11 +223,38 @@ describe("W2-07 Context Panel projection and visibility contracts", () => {
     expect(JSON.stringify(projection)).not.toContain("displayPath");
   });
 
+  it.each([1, 0])("shows the directory count with %i loaded selected items", (loadedCount) => {
+    const projection = createBrowseContextProjection({
+      entries: loadedCount ? [browseEntry()] : [],
+      selectedIds: loadedCount ? new Set(["entry-1"]) : new Set(),
+      directorySelectionCount: 212,
+      locationLabel: "Documents",
+      language: "en",
+      t
+    });
+    const html = renderToStaticMarkup(createElement(ContextPanelPresentationProvider, {
+      layout: "large",
+      children: createElement(ContextPanel, {
+        projection,
+        open: true,
+        onClose: vi.fn(),
+        restoreFocus: () => null
+      })
+    }));
+
+    expect(projection.kind).toBe("selection-summary");
+    expect(projection.size).toEqual(loadedCount ? { state: "partial", total: 42 } : { state: "unknown", total: null });
+    expect(html).toContain("212 items selected in this folder");
+    expect(html).toContain("Types of loaded items");
+    expect(html).toContain("Size and types are based on loaded selected items.");
+  });
+
   it("shows the concise parent path while preserving the exact UNC path in tooltip and details", () => {
     const fullPath = "\\\\nas.example\\Finance\\计划 2026\\Annual";
     const projection = createBrowseContextProjection({
       entries: [browseEntry({ displayPath: fullPath, entryKind: "directory", displayName: "Fiscal" })],
       selectedIds: new Set(["entry-1"]),
+      directorySelectionCount: null,
       locationLabel: "Finance",
       language: "en",
       t

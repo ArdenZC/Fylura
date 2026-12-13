@@ -1241,12 +1241,6 @@ fn run_scan_run<R: Runtime>(
     let path_filter = ManagedPathFilter::new(&root);
     #[cfg(windows)]
     let mut traversal_priority = crate::resource_governor::scan_io::traversal_priority(class);
-    // WalkDir reads the root before process_read_dir can see a child.
-    // Give an active Browse page its bounded turn before that first I/O.
-    #[cfg(windows)]
-    let mut checkpoint = crate::resource_governor::scan_io::scan_checkpoint(class);
-    #[cfg(windows)]
-    checkpoint();
     let walker = WalkDir::new(&root)
         .parallelism(scan_walk_parallelism(&resource_lease))
         .skip_hidden(true)
@@ -1280,6 +1274,8 @@ fn run_scan_run<R: Runtime>(
             });
         });
 
+    #[cfg(windows)]
+    let mut checkpoint = crate::resource_governor::scan_io::scan_checkpoint(class);
     for entry_result in walker {
         #[cfg(windows)]
         checkpoint();
@@ -1311,9 +1307,6 @@ fn run_scan_run<R: Runtime>(
         }
 
         if batch.should_flush(Instant::now()) {
-            // Yield before taking the writer, never while holding it.
-            #[cfg(windows)]
-            checkpoint();
             // Never carry reduced I/O priority across a shared SQLite write.
             #[cfg(windows)]
             drop(traversal_priority);

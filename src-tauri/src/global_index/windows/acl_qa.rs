@@ -35,6 +35,7 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
     }
     // Only read the exact source that the existing QA profile previously
     // authorized. Never synthesize a grant or select another local disk.
+    eprintln!("ACL QA: checking VHD descriptor");
     let source: GlobalVolume =
         serde_json::from_slice(&fs::read(root.join("authorized-source.json"))?)?;
     if !source.enabled
@@ -50,6 +51,7 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
     let mine = format!("private-{owner}.txt");
     let forbidden = format!("private-{peer}.txt");
     let changed = "revocable.txt";
+    eprintln!("ACL QA: checking direct file permissions");
     let expected_size = File::open(root.join(&mine))?.metadata()?.len() as i64;
     for (name, expected) in [(forbidden.as_str(), false), (changed, revocable)] {
         match File::open(root.join(name)) {
@@ -73,6 +75,7 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
         let text = json.to_ascii_lowercase();
         text.contains(&forbidden) || (!revocable && text.contains(changed))
     };
+    eprintln!("ACL QA: reading service stream");
     let response = call_index_service_stream(&request, |_, event| {
         // Include diagnostics and non-entry events, not just displayed hits.
         if leaked(&serde_json::to_string(&event).map_err(|e| e.to_string())?) {
@@ -97,6 +100,15 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
         Ok(())
     })?;
     let stream_us = start.elapsed().as_micros();
+    eprintln!(
+        "ACL QA: ok={} status={:?} code={:?} rows={} own={} revocable={}",
+        response.ok,
+        response.status,
+        response.error_code,
+        count,
+        own.is_some(),
+        saw_revocable
+    );
     if !response.ok
         || response.status.as_deref() != Some("ready")
         || leaked(&serde_json::to_string(&response)?)
@@ -116,6 +128,7 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
             return Err("interactive identity validation failed".into());
         }
     }
+    eprintln!("ACL QA: writing verified measurements");
     let report = File::create_new(root.join(owner).join(format!("{phase}.json")))?;
     serde_json::to_writer(
         report,

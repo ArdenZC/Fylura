@@ -575,7 +575,8 @@ function Test-OrdinaryAccountIsolation {
                 if ($LASTEXITCODE -ne 0) { throw 'Cannot revoke fixture access' }
             }
             $report = Join-Path $root "$role\$phase.json"
-            $process = Start-Process -FilePath $CandidateExe -ArgumentList @('--global-index-acl-qa', $root, $phase) -WorkingDirectory $root -UseNewEnvironment -Credential $accounts[$role].Credential -PassThru
+            $diagnostic = Join-Path $taskRoot "acl-$phase-stderr.log"
+            $process = Start-Process -FilePath $CandidateExe -RedirectStandardError $diagnostic -ArgumentList @('--global-index-acl-qa', $root, $phase) -WorkingDirectory $root -UseNewEnvironment -Credential $accounts[$role].Credential -PassThru
             try {
                 if (-not $process.WaitForExit(120000)) {
                     $process.Kill($true)
@@ -583,7 +584,9 @@ function Test-OrdinaryAccountIsolation {
                     throw "Ordinary account $phase exceeded the test deadline"
                 }
                 if ($process.ExitCode -ne 0 -or -not (Test-Path -LiteralPath $report -PathType Leaf)) {
-                    throw "Service ACL qualification failed for $phase (exit=$($process.ExitCode))"
+                    $process.WaitForExit()
+                    $detail = Get-Content -LiteralPath $diagnostic -Raw
+                    throw "Service ACL qualification failed for $phase (exit=$($process.ExitCode)) $detail"
                 }
             } finally { $process.Dispose() }
             $observed = Get-Content -LiteralPath $report -Raw | ConvertFrom-Json

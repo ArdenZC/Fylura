@@ -661,7 +661,14 @@ fn macos_native_full_copy_profile_reports_sparse_clone_and_large_directory_perfo
         fylura_tauri::platform::macos::copy::directory_tree_clone_metrics();
     let clone_phase_timings = fylura_tauri::file_ops::native_qa_copy_phase_timings();
     assert!(streaming_read_bytes >= 256 * 1024 * 1024);
-    if storage_target.is_none() {
+    let cross_volume = fs::metadata(&directory_source).unwrap().dev()
+        != fs::metadata(&clone_target).unwrap().dev();
+    if cross_volume {
+        // A different device is rejected before fclonefileat. This is a
+        // streamed transfer, not a failed clone syscall or a clone success.
+        assert_eq!((clone_successes, clone_fallbacks), (0, 0));
+        assert!(clone_read_bytes >= 256 * 1024 * 1024);
+    } else if storage_target.is_none() {
         assert!(clone_successes > 0, "APFS clone path was not exercised");
     } else {
         assert!(
@@ -727,10 +734,12 @@ fn macos_native_full_copy_profile_reports_sparse_clone_and_large_directory_perfo
         assert_eq!(persisted.operation_phase, "completed");
     }
 
+    let streaming_execute_ms = (streaming_elapsed - streaming_preview_elapsed).as_millis();
+    let clone_execute_ms = (clone_elapsed - clone_preview_elapsed).as_millis();
     let streaming_seconds = streaming_elapsed.as_secs_f64().max(0.001);
     let clone_seconds = clone_elapsed.as_secs_f64().max(0.001);
     println!(
-        "macOS native performance directory100k entries=100000 payloadBytes={} streamingPreviewMs={} streamingElapsedMs={} streamingFilesPerSecond={:.1} streamingPayloadMiBPerSecond={:.1} streamingReadCalls={} streamingReadBytes={} streamingPhaseTimingsNs={streaming_phase_timings:?} streamingResources={streaming_resource_report} clonePreviewMs={} cloneElapsedMs={} cloneFilesPerSecond={:.1} clonePayloadMiBPerSecond={:.1} cloneReadCalls={} cloneReadBytes={} clonePhaseTimingsNs={clone_phase_timings:?} cloneResources={clone_resource_report} cloneSuccesses={} cloneFallbacks={} commonTreeHashValidationMs={} openFdsBefore={} openFdsAfter={} sourceRetained=true hardlinkTopologyVerified=true",
+        "macOS native performance directory100k entries=100000 payloadBytes={} streamingPreviewMs={} streamingElapsedMs={} streamingFilesPerSecond={:.1} streamingPayloadMiBPerSecond={:.1} streamingReadCalls={} streamingReadBytes={} streamingPhaseTimingsNs={streaming_phase_timings:?} streamingResources={streaming_resource_report} clonePreviewMs={} cloneElapsedMs={} cloneFilesPerSecond={:.1} clonePayloadMiBPerSecond={:.1} cloneReadCalls={} cloneReadBytes={} clonePhaseTimingsNs={clone_phase_timings:?} cloneResources={clone_resource_report} cloneSuccesses={} cloneFallbacks={} commonTreeHashValidationMs={} crossVolume={cross_volume} elapsedIncludesPreview=true streamingExecuteMs={streaming_execute_ms} clonePolicyExecuteMs={clone_execute_ms} openFdsBefore={} openFdsAfter={} sourceRetained=true hardlinkTopologyVerified=true",
         256_u64 * 1024 * 1024,
         streaming_preview_elapsed.as_millis(),
         streaming_elapsed.as_millis(),

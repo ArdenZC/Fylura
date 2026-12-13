@@ -41,6 +41,7 @@ export function DuplicateGroupsPanel() {
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [locked, setLocked] = useState(false);
   const [roots, setRoots] = useState<ScanRootDto[]>([]);
+  const [scopeError, setScopeError] = useState<string | null>(null);
   const [rootId, setRootId] = useState("");
   const [moved, setMoved] = useState(false);
   const epoch = useRef(0);
@@ -52,10 +53,12 @@ export function DuplicateGroupsPanel() {
     let mounted = true;
     void hydrate();
     void tauriApi.listScanRoots().then((items) => {
-      if (mounted) setRoots(items.filter((root) => root.enabled && root.sourceKind === "file_library"));
-    }).catch((reason) => { if (mounted) onError(String(reason)); });
+      if (!mounted) return;
+      setScopeError(null);
+      setRoots(items.filter((root) => root.enabled && root.sourceKind === "file_library"));
+    }).catch((reason) => { if (mounted) setScopeError(String(reason)); });
     return () => { mounted = false; };
-  }, [hydrate, onError]);
+  }, [hydrate]);
 
   useEffect(() => {
     epoch.current++;
@@ -133,6 +136,7 @@ export function DuplicateGroupsPanel() {
           <button className={buttonGhost} onClick={() => setView("restore")}>{t("storageCleanupExecutionHistory")}</button>
         </div>
       </div> : null}
+      {scopeError ? <div className={cn(warningSurface, "text-sm")} role="alert">{scopeError}</div> : null}
       {error ? <div className={cn(warningSurface, "text-sm")} role="alert">{error}</div> : null}
       {activeRun ? <div className={cn(successSurface, "grid gap-1 text-sm")} aria-live="polite">
         <span>{t("duplicateGroupsRunStatus").replace("{status}", activeRun.status).replace("{phase}", activeRun.phase)}</span>

@@ -62,6 +62,7 @@ fn search_page(
         }
         let Some(size) = super::windows::service::visibility::readable_size(
             &row.path,
+            &row.volume_id,
             &row.platform_file_id,
             row.is_directory,
         ) else {
@@ -531,6 +532,16 @@ fn path_is_same_or_child(path: &str, root: &str) -> bool {
 }
 
 fn live_entry_identity_matches(entry: &GlobalEntry, metadata: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    if entry.source_provider == PROVIDER_WINDOWS_MFT_USN {
+        return super::windows::service::visibility::readable_size(
+            &entry.path,
+            &entry.volume_id,
+            &entry.platform_file_id,
+            entry.is_directory,
+        )
+        .is_some();
+    }
     if let Some(path_identity) = entry.platform_file_id.strip_prefix("path:") {
         return path_identity == normalize_path(&entry.path);
     }

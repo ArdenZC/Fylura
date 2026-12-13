@@ -1,3 +1,5 @@
+#[cfg(feature = "native-qa")]
+pub mod acl_qa;
 pub mod fallback;
 #[cfg(feature = "native-qa")]
 pub mod filename_first_qa;

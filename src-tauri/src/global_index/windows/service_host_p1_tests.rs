@@ -545,6 +545,7 @@ fn p1_runtime_busy_reservation_covers_terminal_response_send_success_and_failure
         if !response_failure {
             let response = finish(&owner, &mut owner_client, &mut Sink::default()).unwrap();
             assert!(response.ok);
+            assert_eq!(response.status.as_deref(), Some(INDEX_STATUS_READY));
         }
 
         let mut contender_sink = Sink::default();

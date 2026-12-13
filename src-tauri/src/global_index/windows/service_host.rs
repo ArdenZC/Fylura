@@ -112,6 +112,10 @@ impl ServiceRuntime {
         if self.busy.load(Ordering::Acquire) {
             return "indexing".to_string();
         }
+        self.recorded_status()
+    }
+
+    fn recorded_status(&self) -> String {
         self.state
             .lock()
             .map(|state| state.status.clone())
@@ -335,7 +339,9 @@ impl ServiceRuntime {
                 true,
                 None,
                 None,
-                Some(self.status()),
+                // Keep the reservation until the send completes. Only concurrent
+                // callers see the busy overlay, not the owner's terminal result.
+                Some(self.recorded_status()),
             )),
             Err((code, message, status)) => {
                 self.send_error(&request, connection, &code, message, status)

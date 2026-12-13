@@ -135,3 +135,50 @@ fn fts_fallback_preserves_order_across_fast_page_boundary() {
     assert_eq!(second[0].size, 81);
     assert_eq!(second[79].size, 160);
 }
+
+#[test]
+fn refreshed_mft_ranges_keep_the_indexed_seek_position() {
+    let db = fixture(170);
+    db.execute_batch(
+        "UPDATE global_entries SET source_provider='windows_mft_usn', size=0, created_at_fs=1;",
+    )
+    .unwrap();
+    let f = SearchFilters {
+        min_size: Some(50),
+        created_from: Some(30),
+        modified_from: Some(10),
+        ..Default::default()
+    };
+    let plan = Plan {
+        query: "",
+        filters: &f,
+        matcher: Matcher::Literal,
+    };
+    let mut pos = Position::default();
+    let mut ids = Vec::new();
+    for _ in 0..3 {
+        let (page, more) = plan
+            .read(
+                &db,
+                &mut pos,
+                80,
+                |row| {
+                    row.size = if row.id == "000001" { 1 } else { 100 };
+                    row.created_at_fs = (row.id != "000002").then_some(35);
+                    row.modified_at_fs = Some(20);
+                    true
+                },
+                || false,
+            )
+            .unwrap();
+        ids.extend(page.into_iter().map(|row| row.id));
+        if !more {
+            break;
+        }
+    }
+    assert!(!pos.filtered);
+    assert_eq!(
+        ids,
+        (3..=170).map(|i| format!("{i:06}")).collect::<Vec<_>>()
+    );
+}

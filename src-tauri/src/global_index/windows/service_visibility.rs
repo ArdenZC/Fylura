@@ -188,6 +188,23 @@ fn handle_volume_id(file: &std::fs::File) -> Option<String> {
 
 // Also used in the interactive process for old catalogs and ACL changes
 // between checkpoints, including ID-only open and reveal.
+pub(crate) fn refresh_search_result(
+    row: &mut crate::global_index::models::GlobalSearchResult,
+) -> bool {
+    let Some(metadata) = readable_metadata(
+        &row.path,
+        &row.volume_id,
+        &row.platform_file_id,
+        row.is_directory,
+    ) else {
+        return false;
+    };
+    row.size = logical_size(&metadata);
+    row.created_at_fs = unix_seconds(metadata.created());
+    row.modified_at_fs = unix_seconds(metadata.modified());
+    true
+}
+
 pub(crate) fn readable_size(
     path: &str,
     volume_id: &str,

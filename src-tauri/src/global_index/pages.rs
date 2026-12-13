@@ -181,8 +181,11 @@ impl Plan<'_> {
         if let Some(source) = &f.source_id {
             clauses.push(format!("ge.volume_id={}", bind(source.clone().into())))
         }
+        // Direct MFT and legacy USN rows can have stale lengths and change
+        // timestamps. Let the verified handle decide their range membership.
+        let mut ranges = Vec::new();
         if f.min_size.is_some() || f.max_size.is_some() {
-            clauses.push("ge.is_directory=0 AND ge.size>=0".into());
+            clauses.push("ge.is_directory=0".into());
         }
         for (key, bound) in [
             ("size>=", f.min_size),
@@ -193,8 +196,15 @@ impl Plan<'_> {
             ("created_at_fs<=", f.created_to),
         ] {
             if let Some(v) = bound {
-                clauses.push(format!("ge.{key}{}", bind(v.into())))
+                ranges.push(format!("ge.{key}{}", bind(v.into())))
             }
+        }
+        if !ranges.is_empty() {
+            clauses.push(format!(
+                "(ge.source_provider={} OR ({}))",
+                bind(PROVIDER_WINDOWS_MFT_USN.to_owned().into()),
+                ranges.join(" AND ")
+            ));
         }
         let mut from = "global_entries ge CROSS JOIN global_volumes gv";
         let mut rank = "0.0";
@@ -281,6 +291,33 @@ impl Plan<'_> {
         mapped.collect()
     }
 
+    fn matches_metadata(&self, row: &GlobalSearchResult) -> bool {
+        let f = self.filters;
+        if f.min_size.is_some() || f.max_size.is_some() {
+            if row.is_directory || row.size < 0 {
+                return false;
+            }
+            // Zero is also a sentinel for missing legacy metadata. On Windows
+            // the MFT admission check has already established the exact size.
+            if row.size == 0
+                && !(cfg!(windows) && row.source_provider == PROVIDER_WINDOWS_MFT_USN)
+                && !std::fs::symlink_metadata(&row.path).is_ok_and(|m| m.is_file() && m.len() == 0)
+            {
+                return false;
+            }
+        }
+        [
+            (Some(row.size), f.min_size, f.max_size),
+            (row.created_at_fs, f.created_from, f.created_to),
+            (row.modified_at_fs, f.modified_from, f.modified_to),
+        ]
+        .into_iter()
+        .all(|(value, min, max)| {
+            min.is_none_or(|lo| value.is_some_and(|v| v >= lo))
+                && max.is_none_or(|hi| value.is_some_and(|v| v <= hi))
+        })
+    }
+
     pub fn read(
         &self,
         conn: &Connection,
@@ -324,16 +361,23 @@ impl Plan<'_> {
                 } else {
                     self.matcher.matches(&row.name)
                 };
-                if matches {
-                    if !admit(&mut row) {
-                        pos.filtered = true;
-                    } else if results.len() == limit {
-                        return Ok((results, true));
+                // The seek tuple belongs to the SQLite snapshot. Live
+                // admission can replace every displayed filesystem timestamp.
+                let indexed_time = row.modified_at_fs;
+                let accepted = matches
+                    && if admit(&mut row) {
+                        self.matches_metadata(&row)
                     } else {
-                        results.push(row.clone());
-                    }
+                        pos.filtered = true;
+                        false
+                    };
+                if accepted && results.len() == limit {
+                    return Ok((results, true));
                 }
-                pos.advance(&row);
+                pos.after = Some((indexed_time, row.id.clone(), row.rank));
+                if accepted {
+                    results.push(row);
+                }
                 budget -= 1;
                 if budget == 0 || start.elapsed() > Duration::from_millis(500) {
                     return Ok((results, true));

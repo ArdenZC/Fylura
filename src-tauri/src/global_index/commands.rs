@@ -88,15 +88,7 @@ pub async fn search_global_entries<R: Runtime>(
 fn readable(row: &mut GlobalSearchResult) -> bool {
     #[cfg(windows)]
     if row.source_provider == PROVIDER_WINDOWS_MFT_USN {
-        let Some(size) = super::windows::service::visibility::readable_size(
-            &row.path,
-            &row.volume_id,
-            &row.platform_file_id,
-            row.is_directory,
-        ) else {
-            return false;
-        };
-        row.size = size;
+        return super::windows::service::visibility::refresh_search_result(row);
     }
     #[cfg(not(windows))]
     let _ = row;
@@ -165,27 +157,7 @@ fn search_page(
             filters,
             matcher,
         };
-        let page = plan.read(
-            &tx,
-            &mut pos,
-            limit as usize,
-            |row| {
-                if !readable(row) {
-                    return false;
-                }
-                // Zero is also the legacy sentinel for absent size metadata.
-                // Only include it in a size range after confirming a real file.
-                if row.size == 0
-                    && (filters.min_size.is_some() || filters.max_size.is_some())
-                    && !fs::symlink_metadata(&row.path).is_ok_and(|m| m.is_file() && m.len() == 0)
-                {
-                    return false;
-                }
-                filters.min_size.is_none_or(|min| row.size >= min)
-                    && filters.max_size.is_none_or(|max| row.size <= max)
-            },
-            cancelled,
-        );
+        let page = plan.read(&tx, &mut pos, limit as usize, readable, cancelled);
 
         if cancelled() {
             return Err("global_search_superseded".into());

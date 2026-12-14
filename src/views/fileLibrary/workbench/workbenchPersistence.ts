@@ -345,3 +345,56 @@ export function clearExpandedTreePaths(paneId: string) {
     return false;
   }
 }
+
+/** Named snapshots use exactly the same navigation-only schema as startup. */
+export interface NamedWorkspace {
+  name: string;
+  snapshot: PersistedWorkbench;
+}
+
+const NAMED_KEY = "fylura:file-library-workbench:named:v1";
+const MAX_NAMED_LENGTH = 1024 * 1024;
+export const MAX_WORKSPACES = 24;
+export const MAX_WORKSPACE_NAME = 64;
+
+function parseNamedWorkspaces(value: unknown): NamedWorkspace[] | null {
+  if (!Array.isArray(value) || value.length > MAX_WORKSPACES) return null;
+  const names = new Set<string>();
+  const result: NamedWorkspace[] = [];
+  for (const entry of value) {
+    if (!isRecord(entry) || !hasOnlyKeys(entry, ["name", "snapshot"])) return null;
+    const { name } = entry;
+    if (typeof name !== "string" || !name || name.trim() !== name ||
+        name.length > MAX_WORKSPACE_NAME || names.has(name.toLowerCase())) return null;
+    const snapshot = parsePersistedWorkbench(entry.snapshot);
+    if (!snapshot || JSON.stringify(snapshot).length > MAX_SNAPSHOT_LENGTH) return null;
+    names.add(name.toLowerCase());
+    result.push({ name, snapshot });
+  }
+  return result;
+}
+
+export function readNamedWorkspaces(storage = localStorageOrNull()): NamedWorkspace[] | null {
+  if (!storage) return null;
+  try {
+    const raw = storage.getItem(NAMED_KEY);
+    if (raw === null) return [];
+    return raw.length <= MAX_NAMED_LENGTH ? parseNamedWorkspaces(JSON.parse(raw)) : null;
+  } catch {
+    return null;
+  }
+}
+
+export function writeNamedWorkspaces(entries: NamedWorkspace[], storage = localStorageOrNull()) {
+  if (!storage) return false;
+  try {
+    const validated = parseNamedWorkspaces(entries);
+    if (!validated) return false;
+    const raw = JSON.stringify(validated);
+    if (raw.length > MAX_NAMED_LENGTH) return false;
+    storage.setItem(NAMED_KEY, raw);
+    return true;
+  } catch {
+    return false;
+  }
+}

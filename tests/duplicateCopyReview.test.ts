@@ -36,10 +36,14 @@ describe("single duplicate review", () => {
     const { group, members, keeper, copy } = await fixture();
     vi.spyOn(tauriApi, "getDuplicateGroup").mockResolvedValue(group);
     const capture = vi.spyOn(tauriApi, "captureTransfer").mockImplementation(request => mockInvokeCommand("file_workspace_transfer_capture", { request }));
-    vi.spyOn(tauriApi, "previewTransfer").mockImplementation(request => mockInvokeCommand("file_workspace_transfer_preview", { request }));
+    const preview = vi.spyOn(tauriApi, "previewTransfer").mockImplementation(request => mockInvokeCommand("file_workspace_transfer_preview", { request }));
     const execute = vi.spyOn(tauriApi, "executeTransfer");
     const plan = await prepareDuplicateCopy(group, members, keeper, copy);
     expect(capture).toHaveBeenCalledWith({ refs: [{ kind: "managed", fileId: copy.fileId }] });
+    const source = copy.pathSnapshot.replaceAll("\\", "/");
+    expect(preview).toHaveBeenCalledWith({
+      action: "trash", ticketIds: [plan.ticketId], destinationDirectory: source.slice(0, source.lastIndexOf("/") + 1),
+    });
     expect(plan.copy.fileId).toBe(copy.fileId);
     expect(execute).not.toHaveBeenCalled();
     await tauriApi.captureTransfer({ releaseIds: [plan.ticketId] });

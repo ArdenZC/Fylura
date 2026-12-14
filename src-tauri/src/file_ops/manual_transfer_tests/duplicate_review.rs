@@ -45,7 +45,7 @@ fn reviewed_pair(f: &Fixture) -> (PathBuf, ExecuteMovesRequest, DuplicateReview)
     let plan = preview_named(
         &runtime,
         vec![ticket.id],
-        Path::new(""),
+        f.source.parent().unwrap(),
         TransferAction::Trash,
         None,
     );
@@ -194,7 +194,7 @@ fn unreadable_keeper_prevents_duplicate_trash() {
     let f = Fixture::new();
     let (keep, request, review) = reviewed_pair(&f);
     let permissions = fs::metadata(&keep).unwrap().permissions();
-    fs::set_permissions(&keep, fs::Permissions::from_mode(0)).unwrap();
+    fs::set_permissions(&keep, fs::Permissions::from_mode(0o000)).unwrap();
     let result = execute_review(&f, request, &review, false);
     fs::set_permissions(&keep, permissions).unwrap();
     assert_eq!(result.unwrap().logs[0].status, "failed");

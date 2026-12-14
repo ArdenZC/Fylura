@@ -31,7 +31,11 @@ export async function prepareDuplicateCopy(group: DedupeGroup, members: DedupeGr
   try {
     const ticket = tickets[0];
     if (tickets.length !== 1 || !ticket || ticket.isDirectory) throw Error("duplicate_review_stale");
-    const plan = await tauriApi.previewTransfer({ action: "trash", ticketIds: [ticket.id], destinationDirectory: "" });
+    // Trash preview validates a directory even though the backend chooses the trash target.
+    const path = ticket.path.replaceAll("\\", "/");
+    const destinationDirectory = path.slice(0, path.lastIndexOf("/") + 1);
+    if (!destinationDirectory) throw Error("duplicate_review_stale");
+    const plan = await tauriApi.previewTransfer({ action: "trash", ticketIds: [ticket.id], destinationDirectory });
     const row = plan.rows[0];
     const operation = row?.preview;
     if (!plan.id || plan.rows.length !== 1 || !row || row.ticketId !== ticket.id || row.skipped || row.error

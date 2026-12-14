@@ -12,8 +12,20 @@ use std::{fs, path::Path, time::Instant};
 
 pub(super) fn run(db: &Database, root: &Path) {
     fs::create_dir(root).expect("create isolated buffer profile root");
-    for entries in [10_000_u32, 100_000, 512] {
-        let name = format!("files-{entries}");
+    let sizes = [0usize, 4, 4095, 4096, 4097, 16384, 65536, 1048576];
+    let boundary = std::env::var("ZC_BUFFER_BOUNDARY").as_deref() == Ok("1");
+    let cases = if boundary {
+        sizes
+            .into_iter()
+            .map(|size| (128, Some(size)))
+            .chain([(256, None)])
+            .collect::<Vec<_>>()
+    } else {
+        vec![(10_000_u32, None), (100_000, None), (512, None)]
+    };
+    for (entries, uniform) in cases {
+        let label = uniform.map_or_else(|| "mixed".to_owned(), |n| n.to_string());
+        let name = format!("files-{entries}-{label}");
         let source = root.join(&name);
         fs::create_dir(&source).unwrap();
         let mut payload = Vec::new();
@@ -22,6 +34,7 @@ pub(super) fn run(db: &Database, root: &Path) {
         for ordinal in 0..entries {
             // Match the existing 10k, 100k and mixed-size native fixtures.
             let size = match entries {
+                128 | 256 => uniform.unwrap_or(sizes[ordinal as usize % sizes.len()]),
                 10_000 => 4096,
                 100_000 => 4,
                 _ => match ordinal % 8 {
@@ -31,7 +44,9 @@ pub(super) fn run(db: &Database, root: &Path) {
                 },
             };
             payload.resize(size, 0x41);
-            payload[..4].copy_from_slice(&ordinal.to_le_bytes());
+            if size >= 4 {
+                payload[..4].copy_from_slice(&ordinal.to_le_bytes());
+            }
             file_bytes += size as u64;
             adaptive_bytes += if size < 4096 { 4096 } else { 1 << 20 };
             fs::write(source.join(format!("{ordinal:06}.bin")), &payload).unwrap();
@@ -43,7 +58,7 @@ pub(super) fn run(db: &Database, root: &Path) {
         for (sample, fixed_first) in [(1, true), (2, false)] {
             for fixed in [fixed_first, !fixed_first] {
                 let mode = if fixed { "fixed" } else { "adaptive" };
-                let destination = root.join(format!("{entries}-{sample}-{mode}"));
+                let destination = root.join(format!("{entries}-{label}-{sample}-{mode}"));
                 fs::create_dir(&destination).unwrap();
                 assert_eq!(physical_volume_id(&destination), volume);
                 // Reread and validate the same fixture before each arm. Do not
@@ -94,7 +109,7 @@ pub(super) fn run(db: &Database, root: &Path) {
                         .unwrap()
                 );
                 println!(
-                    "Windows buffer-only entries={entries} sample={sample} mode={mode} fixedFirst={fixed_first} volume={volume} payloadBytes={file_bytes} bufferBytes={buffer_bytes} cache=sourceRereadUncontrolled previewMs={preview_ms} executeMs={execute_ms} phaseTimingsNs={phases:?} resources={stats} contentVerified=true"
+                    "Windows buffer-only entries={entries} sample={sample} mode={mode} uniformBytes={label} fixedFirst={fixed_first} volume={volume} payloadBytes={file_bytes} bufferBytes={buffer_bytes} cache=sourceRereadUncontrolled previewMs={preview_ms} executeMs={execute_ms} phaseTimingsNs={phases:?} resources={stats} contentVerified=true"
                 );
             }
         }

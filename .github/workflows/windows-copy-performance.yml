@@ -6,6 +6,10 @@ name: Windows Copy Performance Qualification
 on:
   workflow_dispatch:
     inputs:
+      boundary:
+        description: Run the small 0-to-1MiB threshold matrix instead of the large fixtures (requires buffer_only)
+        type: boolean
+        default: false
       buffer_only:
         description: Compare only 1 MiB vs adaptive buffers with production copy settings
         type: boolean
@@ -35,7 +39,7 @@ jobs:
       - name: Buffer-only A/B as isolated ordinary user
         if: inputs.buffer_only
         shell: pwsh
-        run: ./scripts/runWindowsNativeFilesystemSmokeAsOrdinaryUser.ps1 -CopyBufferProfile
+        run: ./scripts/runWindowsNativeFilesystemSmokeAsOrdinaryUser.ps1 -CopyBufferProfile -BufferBoundary:${{ inputs.boundary && '$true' || '$false' }}
       - name: Native copy A/B profile as isolated ordinary user
         if: ${{ !inputs.buffer_only }}
         shell: pwsh

@@ -3,6 +3,7 @@ param(
     [switch]$Child,
     [switch]$CopyPerformanceProfile,
     [switch]$CopyBufferProfile,
+    [switch]$BufferBoundary,
     [string]$ConfigPath
 )
 
@@ -30,6 +31,7 @@ if ($Child) {
     $env:ZEN_CANVAS_NATIVE_QA_SECONDARY_TEMP = $config.SecondaryRoot
     # The repeated 1 GiB, 10k × 4 KiB, 100k and mixed-size A/B profiles take
     # tens of minutes. Run them only in the dedicated on-demand workflow.
+    $env:ZC_BUFFER_BOUNDARY = if ($config.BufferBoundary) { "1" } else { "0" }
     if ($config.CopyPerformanceProfile -eq $true) {
         $env:ZC_WINDOWS_NATIVE_COPY_PROFILE = "1"
     } elseif ($config.CopyBufferProfile -eq $true) {
@@ -137,6 +139,7 @@ try {
         EvidenceRoot = $evidenceRoot
         CopyPerformanceProfile = [bool]$CopyPerformanceProfile
         CopyBufferProfile = [bool]$CopyBufferProfile
+        BufferBoundary = [bool]$BufferBoundary
     }
     Set-Content -LiteralPath $configPath -Value ($config | ConvertTo-Json -Compress) -Encoding utf8
     & icacls.exe $configPath /grant "*${userSid}:R" | Out-Null
@@ -165,11 +168,22 @@ try {
         throw "native filesystem smoke did not preserve its test log"
     }
     $smokeLog = Get-Content -LiteralPath $smokeLogPath -Raw
+    if ($BufferBoundary) {
+        foreach ($size in @("0","4","4095","4096","4097","16384","65536","1048576","mixed")) {
+            $count = if ($size -eq "mixed") { 256 } else { 128 }
+            foreach ($sample in @(1,2)) {
+                foreach ($mode in @("fixed","adaptive")) {
+                    $marker = "Windows buffer-only entries=$count sample=$sample mode=$mode uniformBytes=$size "
+                    if (-not $smokeLog.Contains($marker)) { throw "Missing boundary record: $marker" }
+                }
+            }
+        }
+    }
     foreach ($count in @(10000, 100000, 512)) {
         foreach ($sample in @(1, 2)) {
             foreach ($mode in @("fixed", "adaptive")) {
                 $marker = "Windows buffer-only entries=$count sample=$sample mode=$mode "
-                if ($smokeLog.Contains($marker) -ne [bool]$CopyBufferProfile) {
+                if ($smokeLog.Contains($marker) -ne ($CopyBufferProfile -and -not $BufferBoundary)) {
                     throw "Unexpected or missing buffer experiment record: $marker"
                 }
             }

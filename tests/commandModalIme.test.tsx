@@ -162,6 +162,25 @@ describe("mounted CommandModal IME behavior", () => {
     expect(container.textContent).toContain("Page 1");
   });
 
+  it("limits automatic advanced search continuation to three empty windows", async () => {
+    let count = 0;
+    const request = vi.spyOn(tauriApi, "searchGlobalEntries").mockImplementation(async req => ({
+      ...scopeResponse(req, "ready"), nextCursor: req.filters ? String(++count) : null, nextOffset: 0
+    }));
+    await act(async () => {
+      root = createRoot(container);
+      root.render(<CommandModal inputRef={{ current: null }} setView={vi.fn()} setSelectedFileId={vi.fn()}
+        onClose={vi.fn()} platform="browser" t={t} />);
+    });
+    await act(async () => container.querySelector<HTMLButtonElement>('button[aria-label="Advanced filters"]')!.click());
+    const form = container.querySelector<HTMLFormElement>("#spotlight-filters")!;
+    form.querySelector<HTMLInputElement>('[name="extension"]')!.value = "pdf";
+    act(() => { form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(60); });
+    expect(request.mock.calls.filter(([req]) => req.filters).map(([req]) => req.cursor)).toEqual([null, "1", "2", "3"]);
+    expect(container.textContent).toContain(t("globalSearchNext"));
+  });
+
   it("submits AND filters without free text, hides denied sources and restores focus", async () => {
     const request = vi.spyOn(tauriApi, "searchGlobalEntries").mockImplementation(async req => {
       const response = scopeResponse(req, "ready");

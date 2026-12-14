@@ -1027,6 +1027,12 @@ export interface DeleteUserTagRequest {
   expectedRevision: number;
 }
 
+export interface GlobalSavedQuery {
+  globalSearch: { text: string; filters: GlobalSearchFilters };
+}
+
+export type SmartFolder = Omit<LibrarySavedView, "query"> & { query: GlobalSavedQuery };
+
 export interface LibrarySavedView {
   id: string;
   displayName: string;

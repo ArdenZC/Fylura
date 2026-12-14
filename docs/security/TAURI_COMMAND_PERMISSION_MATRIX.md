@@ -111,10 +111,10 @@ compatibility contract.
 | `delete_user_tag` | `main_state_mutation` | main | Delete a durable File Library user tag with usage confirmation | default | yes | File Library V2 tag tests |
 | `file_library_personal_metadata` | `main_state_mutation` | main | Read/list and CAS-edit identity-bound managed notes and favorites; no filesystem writes | default | yes | U4 personal metadata tests |
 | `mutate_file_user_tags` | `main_state_mutation` | main | Apply durable user tags to an explicit or all-matching selection | default | yes | File Library V2 selection tests |
-| `list_library_saved_views` | `read_only` | main | Read durable File Library Saved Views | default | no | File Library V2 Saved View tests |
-| `create_library_saved_view` | `main_state_mutation` | main | Create a canonical durable File Library Saved View | default | yes | File Library V2 Saved View tests |
-| `update_library_saved_view` | `main_state_mutation` | main | Update a canonical durable File Library Saved View with CAS | default | yes | File Library V2 Saved View tests |
-| `delete_library_saved_view` | `main_state_mutation` | main | Delete a durable File Library Saved View with CAS | default | yes | File Library V2 Saved View tests |
+| `list_library_saved_views` | `read_only` | main | Read durable File Library or Global Search Saved Views | default | no | File Library V2 Saved View tests |
+| `create_library_saved_view` | `main_state_mutation` | main | Create a canonical durable File Library or Global Search Saved View | default | yes | File Library V2 Saved View tests |
+| `update_library_saved_view` | `main_state_mutation` | main | Update a canonical durable File Library or Global Search Saved View with CAS | default | yes | File Library V2 Saved View tests |
+| `delete_library_saved_view` | `main_state_mutation` | main | Delete a durable File Library or Global Search Saved View with CAS | default | yes | File Library V2 Saved View tests |
 | `create_organization_plan` | `main_state_mutation` | main | Atomically materialize a V1 File Library selection or V2 one-off folder source from live window-owned Browse refs into the existing Plan; backend captures identity snapshots without adding Managed/Global sources | default | yes | organization plan materialization tests |
 | `list_organization_plans` | `read_only` | main | List durable organization plan summaries | default | no | organization plan query tests |
 | `get_organization_plan` | `read_only` | main | Read one durable organization plan summary by ID | default | no | organization plan query tests |

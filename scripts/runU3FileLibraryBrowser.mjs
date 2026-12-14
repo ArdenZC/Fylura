@@ -64,7 +64,7 @@ const expectedCheckoutSha = process.env.U3_EXPECTED_CHECKOUT_SHA;
 if (expectedCheckoutSha) assertCheckoutEvidence(expectedCheckoutSha, actualCheckoutSha);
 const output = path.resolve(process.env.U3_OUTPUT_DIR ?? ".tmp-tests/u3-browser");
 await mkdir(output, { recursive: true });
-const server = await createServer({ server: { host: "127.0.0.1", port: 0, strictPort: false } });
+const server = await createServer({ cacheDir: ".tmp-tests/vite-U3FileLibrary", server: { hmr: false, host: "127.0.0.1", port: 0, strictPort: false } });
 await server.listen();
 const baseUrl = server.resolvedUrls?.local?.[0]?.replace(/\/$/u, "");
 if (!baseUrl) throw new Error("U3 browser gate: Vite did not expose a local URL.");
@@ -246,7 +246,13 @@ try {
   await actions.first().getByRole("button", { name: "Move to other pane", exact: true }).click();
   await toolbar.getByRole("button", { name: "Operation results · 1/1", exact: true }).waitFor();
   assert.equal(await page.getByRole("dialog").count(), 0);
-  await openComparison();
+  // Move closes comparison. The toolbar reflows as transfer actions unlock.
+  // Verify the closed state and reopen from the keyboard without targeting
+  // moving coordinates. The initial opening above still exercises the mouse.
+  const reopen = compare.getByRole("button", { name: "Compare folders", exact: true, expanded: false, disabled: false });
+  await reopen.waitFor();
+  await reopen.press("Enter");
+  await compare.locator(".u3-comparison-panel").waitFor();
   await compare.getByRole("button", { name: "Visible only on left 2", exact: true }).waitFor();
   assert.equal(await page.locator(".fm-notice[role=alert]")
     .filter({ hasText: "The source selection or destination changed." }).count(), 0);

@@ -121,6 +121,101 @@ describe("mounted CommandModal IME behavior", () => {
     expect(next()).toBeUndefined();
   });
 
+  it("follows opaque cursors across a zero-visible page and restarts an invalidated search", async () => {
+    const request = vi.spyOn(tauriApi, "searchGlobalEntries").mockImplementation(async req => {
+      if (req.cursor === "s3-second") throw new Error("global_search_cursor_stale");
+      const response = scopeResponse(req, "ready");
+      return {
+        ...response,
+        nextOffset: 0,
+        nextCursor: req.cursor === "s3-first" ? "s3-second" : "s3-first"
+      };
+    });
+    await act(async () => {
+      root = createRoot(container);
+      root.render(<CommandModal inputRef={{ current: null }} setView={vi.fn()} setSelectedFileId={vi.fn()}
+        onClose={vi.fn()} platform="browser" t={t} />);
+    });
+    const input = container.querySelector<HTMLInputElement>('input[role="combobox"]')!;
+    const tick = () => act(async () => { await vi.advanceTimersByTimeAsync(60); });
+    const click = (text: string) => act(() => {
+      [...container.querySelectorAll("button")].find(button => button.textContent === text)!.click();
+    });
+    act(() => setInputValue(input, "opaque-query"));
+    await tick();
+    expect(container.textContent).toContain(t("globalSearchPageContinue"));
+    click(t("globalSearchNext"));
+    await tick();
+    expect(request.mock.calls.at(-1)?.[0]).toMatchObject({ cursor: "s3-first", offset: 0 });
+    expect(container.textContent).toContain("Page 2");
+    click(t("globalSearchPrevious"));
+    await tick();
+    expect(request.mock.calls.at(-1)?.[0]).toMatchObject({ cursor: null, offset: 0 });
+    click(t("globalSearchNext"));
+    await tick();
+    click(t("globalSearchNext"));
+    await tick();
+    await tick();
+    expect(request.mock.calls.at(-2)?.[0].cursor).toBe("s3-second");
+    expect(request.mock.calls.at(-1)?.[0]).toMatchObject({ cursor: null, offset: 0 });
+    expect(container.textContent).toContain(t("globalSearchRefreshCursor"));
+    expect(container.textContent).toContain("Page 1");
+  });
+
+  it("submits AND filters without free text, hides denied sources and restores focus", async () => {
+    const request = vi.spyOn(tauriApi, "searchGlobalEntries").mockImplementation(async req => {
+      const response = scopeResponse(req, "ready");
+      response.sourceHealth.push({ ...response.sourceHealth[0], sourceId: "denied", authorized: false });
+      return response;
+    });
+    await act(async () => {
+      root = createRoot(container);
+      root.render(<CommandModal inputRef={{ current: null }} setView={vi.fn()} setSelectedFileId={vi.fn()}
+        onClose={vi.fn()} platform="browser" t={t} />);
+    });
+    const advanced = container.querySelector<HTMLButtonElement>('button[aria-label="Advanced filters"]')!;
+    await act(async () => advanced.click());
+    const form = container.querySelector<HTMLFormElement>("#spotlight-filters")!;
+    expect(form.querySelector('option[value="denied"]')).toBeNull();
+    expect(form.querySelector('option[value="fixture-source"]')).toBeTruthy();
+    const field = (name: string) => form.querySelector<HTMLInputElement>(`[name="${name}"]`)!;
+    field("name").value = "report";
+    field("extension").value = ".pdf";
+    field("minSize").value = "5";
+    field("maxSize").value = "2";
+    field("createdFrom").value = "2026-03-08";
+    field("createdTo").value = "2026-03-08";
+    const submit = () => act(() => { form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); });
+    submit();
+    expect(form.querySelector('[role="alert"]')?.textContent).toBe(t("globalSearchFilterInvalid"));
+    expect(request).toHaveBeenCalledTimes(1);
+    field("minSize").value = "1";
+    submit();
+    await act(async () => { await vi.advanceTimersByTimeAsync(60); });
+    expect(request.mock.calls.at(-1)?.[0]).toMatchObject({
+      query: "", offset: 0, cursor: null,
+      filters: { name: "report", extension: "pdf", minSize: 1048576, maxSize: 2097152,
+        createdFrom: new Date(2026, 2, 8).getTime() / 1000, createdTo: new Date(2026, 2, 9).getTime() / 1000 - 1 }
+    });
+    expect(document.activeElement).toBe(container.querySelector('input[role="combobox"]'));
+    await act(async () => advanced.click());
+    act(() => container.querySelector<HTMLButtonElement>('#spotlight-filters button[type="button"]')!.click());
+    expect(container.querySelector("#spotlight-filters")).toBeNull();
+    expect(advanced.textContent).toBe(t("globalSearchFilters"));
+  });
+
+  it("shows a localized syntax error for an invalid bounded native expression", async () => {
+    vi.spyOn(tauriApi, "searchGlobalEntries").mockRejectedValue("global_search_filter_invalid");
+    await act(async () => {
+      root = createRoot(container);
+      root.render(<CommandModal inputRef={{ current: null }} setView={vi.fn()} setSelectedFileId={vi.fn()}
+        onClose={vi.fn()} platform="browser" t={t} />);
+    });
+    act(() => setInputValue(container.querySelector<HTMLInputElement>('input[role="combobox"]')!, "(:bad"));
+    await act(async () => { await vi.advanceTimersByTimeAsync(60); });
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain(t("globalSearchFilterSyntax"));
+  });
+
   it("does not query or execute commands during composition, then commits one final value", async () => {
     const searchGlobalEntries = vi.spyOn(tauriApi, "searchGlobalEntries").mockResolvedValue({
       version: 2,

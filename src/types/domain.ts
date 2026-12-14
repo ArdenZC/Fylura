@@ -1421,7 +1421,24 @@ export interface GlobalSearchResult {
   rank: number;
 }
 
+/** Ranges are inclusive. Sizes use bytes and dates use Unix seconds. */
+export interface GlobalSearchFilters {
+  name?: string;
+  extension?: string;
+  kind?: "file" | "directory";
+  minSize?: number;
+  maxSize?: number;
+  modifiedFrom?: number;
+  modifiedTo?: number;
+  createdFrom?: number;
+  createdTo?: number;
+  path?: string;
+  sourceId?: string;
+  mode?: "literal" | "terms" | "wildcard" | "regex" | "boolean" | "pinyin" | "initials";
+}
+
 export interface GlobalSearchRequest {
+  filters?: GlobalSearchFilters;
   version: 2;
   requestId: string;
   query: string;
@@ -1432,6 +1449,7 @@ export interface GlobalSearchRequest {
 
 export interface GlobalSearchSourceHealth {
   sourceId: string;
+  authorized?: boolean;
   enabled: boolean;
   provider: string;
   status: GlobalIndexStatusCode;
@@ -1442,6 +1460,7 @@ export interface GlobalSearchSourceHealth {
 export type GlobalSearchResultState = "pending" | "complete" | "partial" | "empty" | "failed" | "no_source";
 
 export interface GlobalSearchResponse {
+  nextCursor?: string | null;
   nextOffset?: number | null;
   exactTotal?: number | null;
   windowFull?: boolean;

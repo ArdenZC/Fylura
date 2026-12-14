@@ -93,6 +93,31 @@ describe("spotlight search navigation", () => {
     expect(committedSpotlightInput(committed, false, false, 0)).toBe("中");
   });
 
+  it("filters browser fixtures before slicing and excludes missing facts and revoked sources", () => {
+    const request = { version: 2 as const, requestId: "filters", query: "", limit: 1, offset: 0 };
+    const sample = mockGlobalSearchResponseForTests({ ...request, query: "project-report" });
+    const row = sample.results[0];
+    const source = sample.sourceHealth[0];
+    const entries = [
+      { ...row, id: "unknown", createdAtFs: null },
+      { ...row, id: "wrong-type", isDirectory: true, createdAtFs: 11 },
+      { ...row, id: "first", createdAtFs: 12 },
+      { ...row, id: "second", createdAtFs: 13 },
+      { ...row, id: "denied", volumeId: "private", createdAtFs: 14 }
+    ];
+    const filters = { name: "report", extension: ".pdf", path: "Zen\\Documents", minSize: 1, createdFrom: 10, createdTo: 14 };
+    const first = mockGlobalSearchResponseForTests({ ...request, filters }, [source], entries);
+    expect(first.results.map(r => r.id)).toEqual(["first"]);
+    expect(first.exactTotal).toBe(2);
+    const last = mockGlobalSearchResponseForTests({ ...request, filters, cursor: first.nextCursor }, [source], entries);
+    expect(last.results.map(r => r.id)).toEqual(["second"]);
+    expect(last.nextOffset).toBeNull();
+    const revoked = mockGlobalSearchResponseForTests({ ...request, filters }, [{ ...source, authorized: false }], entries);
+    expect(revoked.results).toEqual([]);
+    expect(revoked.exactTotal).toBeNull();
+    expect(revoked.resultState).toBe("pending");
+  });
+
   it("keeps no-source global search distinct from an indexed empty result", () => {
     const request = {
       version: 2 as const,

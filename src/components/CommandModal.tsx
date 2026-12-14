@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import type * as React from "react";
-import { Activity, Brush, ChevronRight, Clock3, CornerDownLeft, Edit3, File as FileIcon, Folder, House, Radar, Search, Settings, Sparkles, Trash2, X, Zap } from "lucide-react";
+import { Activity, Brush, ChevronRight, Clock3, CornerDownLeft, Edit3, File as FileIcon, Folder, House, Radar, Search, Settings, SlidersHorizontal, Sparkles, Trash2, X, Zap } from "lucide-react";
 import { motion, useReducedMotion } from "motion/react";
 import { searchRuntimeApi } from "../api/searchRuntimeApi";
 import type { SearchWindowSnapshot } from "../api/types";
-import type { GlobalIndexStatus, GlobalSearchResult } from "../types/domain";
+import type { GlobalIndexStatus, GlobalSearchFilters, GlobalSearchResponse, GlobalSearchResult, GlobalSearchSourceHealth } from "../types/domain";
 import type { Translator, View } from "../types/ui";
 import { formatCount } from "../i18n";
 import { globalIndexStatusText } from "../utils/globalIndexStatus";
@@ -18,6 +18,7 @@ import { createCommandRegistry, executeSpotlightCommand, queryCommandRegistry, r
 import { completedSpotlightComposition, committedSpotlightInput } from "./spotlight/spotlightComposition";
 import { groupSpotlightResults, mergeSpotlightResults, type SpotlightResult } from "./spotlight/spotlightModel";
 import { globalSearchFeedback } from "./spotlight/globalSearchFeedback";
+import { AdvancedSearchFilters } from "./spotlight/AdvancedSearchFilters";
 import { SpotlightQueryController } from "./spotlight/spotlightQueryController";
 import { settingsTargetForSection, type SearchSettingsTarget } from "../utils/searchNavigation";
 
@@ -74,6 +75,13 @@ const commandIdleGroup = "grid gap-1 border-b border-[var(--zc-divider)] pb-3 la
 const commandIdleAction = cn("flex min-h-[34px] items-center gap-2.5 rounded-[var(--zc-radius-control)] px-2 text-left text-[12.5px] text-[var(--zc-text-primary)] transition-colors hover:bg-[var(--zc-surface-hover)] focus-visible:bg-[var(--zc-surface-selected)]", focusVisibleState);
 const commandBackgroundStatus = "flex min-h-9 items-center gap-2 border-t border-[var(--zc-divider)] bg-[var(--zc-surface-subtle)] px-4 text-xs text-[var(--zc-text-secondary)]";
 const SEARCH_RESULT_LIMIT = 80;
+type ResultPage = Pick<GlobalSearchResponse, "nextOffset" | "nextCursor" | "exactTotal" | "windowFull">;
+interface PageStart { offset: number; cursor: string | null }
+const firstPage: PageStart[] = [{ offset: 0, cursor: null }];
+
+function usableSources(health: GlobalSearchSourceHealth[]) {
+  return health.filter(source => source.enabled && source.authorized !== false && source.status !== "authorization_required" && source.status !== "permission_required");
+}
 const standaloneSearchWindowCollapsedHeight = 160;
 const standaloneSearchWindowExpandedHeight = 660;
 
@@ -199,10 +207,21 @@ export function CommandModal({
 }) {
   const [search, setSearch] = useState("");
   const [committedSearch, commitQuery] = useState("");
-  const [offset, setOffset] = useState(0);
-  const [page, setPage] = useState<{ nextOffset?: number | null; exactTotal?: number | null; windowFull?: boolean } | null>(null);
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  const [filters, setFilters] = useState<GlobalSearchFilters>({});
+  const [sources, setSources] = useState<GlobalSearchSourceHealth[]>([]);
+  const [starts, setStarts] = useState(firstPage);
+  const { offset, cursor } = starts[starts.length - 1];
+  // A scan budget can expire before the first readable hit. Its cursor
+  // advances even when the count of previously displayed rows is still zero.
+  const isContinuation = starts.length > 1;
+  const [page, setPage] = useState<ResultPage | null>(null);
+  const [revisionChanged, setRevisionChanged] = useState(false);
+  const filterCount = Object.keys(filters).length;
+  const hasCriteria = filterCount > (filters.mode ? 1 : 0);
   const setCommittedSearch = useCallback((query: string) => {
-    setOffset(0);
+    setStarts(firstPage);
+    setRevisionChanged(false);
     commitQuery(query);
   }, []);
   const [globalResultState, setGlobalResultState] = useState<{ query: string; results: GlobalSearchResult[] }>({ query: "", results: [] });
@@ -216,7 +235,7 @@ export function CommandModal({
   const [isComposing, setIsComposing] = useState(false);
   const isComposingRef = useRef(false);
   const queryIntentRef = useRef(search);
-  queryIntentRef.current = search;
+  queryIntentRef.current = JSON.stringify([search, filters, offset, cursor]);
   const libraryActionRef = useRef(0);
   const [libraryActionPending, setLibraryActionPending] = useState(false);
   const libraryActionButtonRef = useRef<HTMLButtonElement | null>(null);
@@ -235,6 +254,7 @@ export function CommandModal({
   const searchWindowSnapshotRef = useRef<SearchWindowSnapshot | null>(null);
   const prefersReducedMotion = useReducedMotion();
   const trimmedSearch = search.trim();
+  const hasQuery = Boolean(trimmedSearch) || hasCriteria;
   const searchableQuery = isComposing ? "" : trimmedSearch;
   const currentGlobalResults = filesForCurrentQuery(trimmedSearch, globalResultState.query, globalResultState.results);
   const commandRegistry = useMemo(
@@ -242,15 +262,15 @@ export function CommandModal({
     [platform, standalone, t]
   );
   const commandResults = useMemo(
-    () => queryCommandRegistry(searchableQuery, commandRegistry),
-    [commandRegistry, searchableQuery]
+    () => filterCount || isContinuation ? [] : queryCommandRegistry(searchableQuery, commandRegistry),
+    [commandRegistry, filterCount, isContinuation, searchableQuery]
   );
   const visibleResults = useMemo(
     () => mergeSpotlightResults(currentGlobalResults, commandResults),
     [commandResults, currentGlobalResults]
   );
   const resultGroups = useMemo(() => groupSpotlightResults(visibleResults, t), [t, visibleResults]);
-  const showResults = !isComposing && trimmedSearch.length > 0 && visibleResults.length > 0;
+  const showResults = !isComposing && hasQuery && visibleResults.length > 0;
   const activeResultId = showResults ? `command-result-${activeIndex}` : undefined;
   const statusTitle =
     feedback && queryState !== "pending" && queryState !== "failed" ? feedback.title :
@@ -262,7 +282,7 @@ export function CommandModal({
         ? t("globalIndexStatusPartial")
       : queryState === "failed"
         ? feedback?.title ?? t("commandFailedTitle")
-        : trimmedSearch
+        : hasQuery
           ? t("commandNoResultsTitle")
           : t("commandIdleTitle");
   const statusDescription =
@@ -275,20 +295,20 @@ export function CommandModal({
         ? t("globalSearchIndexMeta")
       : queryState === "failed"
         ? commandError || feedback?.description || t("commandSearchFailed")
-        : trimmedSearch
+        : hasQuery
           ? t("commandNoResults")
           : t("commandIdleDesc");
   const isStandaloneCollapsed =
     standalone
-    && !trimmedSearch
+    && !hasQuery && !filtersOpen
     && queryState === "idle";
-  const shouldShowIdleState = !standalone && !trimmedSearch;
-  const shouldShowStateBlock = !showResults && trimmedSearch.length > 0 && queryState !== "idle";
+  const shouldShowIdleState = !standalone && !trimmedSearch && !hasCriteria && !filtersOpen;
+  const shouldShowStateBlock = !showResults && hasQuery && queryState !== "idle";
   const showGlobalIndexMeta = !isStandaloneCollapsed && Boolean(
     globalIndexStatus
   );
   const globalSearchIndexMeta = globalIndexStatus
-    ? `${t("globalSearchIndexMeta")} · ${t("globalIndexStatus")}: ${globalIndexStatusLabel(globalIndexStatus.status, t)}`
+    ? `${t("globalIndexStatus")}: ${globalIndexStatusLabel(globalIndexStatus.status, t)} · ${t("globalSearchIndexMeta")}`
     : t("globalSearchIndexMeta");
 
   const updateSearchWindowSnapshot = useCallback((next: SearchWindowSnapshot) => {
@@ -302,6 +322,10 @@ export function CommandModal({
       queryControllerRef.current.openSession(next.sessionId);
       setSearch("");
       setCommittedSearch("");
+      setSources([]);
+      setFilters({});
+      setFiltersOpen(false);
+      setGlobalIndexStatus(null);
       setGlobalResultState({ query: "", results: [] });
       setQueryState("idle");
       setActiveIndex(0);
@@ -320,7 +344,7 @@ export function CommandModal({
       });
   }, [onError, updateSearchWindowSnapshot]);
 
-  const closeSpotlight = useCallback(() => {
+  const dismissSpotlight = useCallback(() => {
     if (!standalone) {
       onClose();
       return;
@@ -404,10 +428,22 @@ export function CommandModal({
     };
   }, [isComposing, requestSearchWindowHide, standalone]);
 
+  // Use the same read-only metadata snapshot in both windows. The standalone
+  // window never needs the main window's list-sources permission.
+  useEffect(() => {
+    if (!filtersOpen || hasQuery || isComposing) return;
+    let cancelled = false;
+    const request = queryControllerRef.current.nextRequest("", 1);
+    void tauriApi.searchGlobalEntries(request).then(response => {
+      if (!cancelled && queryControllerRef.current.accepts(response)) setSources(usableSources(response.sourceHealth));
+    }).catch(() => { if (!cancelled) setSources([]); });
+    return () => { cancelled = true; };
+  }, [filtersOpen, hasQuery, isComposing]);
+
   useEffect(() => {
     const committedTrimmedSearch = committedSearch.trim();
     setPage(null);
-    if (!committedTrimmedSearch) {
+    if (!committedTrimmedSearch && !hasCriteria) {
       setGlobalResultState({ query: "", results: [] });
       setQueryState("idle");
       setFeedback(null);
@@ -423,20 +459,24 @@ export function CommandModal({
     setFeedback(null);
     const timer = window.setTimeout(() => {
       const request = queryControllerRef.current.nextRequest(committedTrimmedSearch, SEARCH_RESULT_LIMIT, offset);
+      request.cursor = cursor;
+      if (filterCount) request.filters = filters;
       tauriApi.searchGlobalEntries(request)
         .then((response) => {
           if (cancelled || !queryControllerRef.current.accepts(response)) return;
           // A fresh first page already reflects the new revision. Only a
           // continuation needs restarting when the index changes.
-          if (queryControllerRef.current.acceptSourceRevision(response.sourceRevision) && offset > 0) {
-            setOffset(0);
+          if (queryControllerRef.current.acceptSourceRevision(response.sourceRevision) && isContinuation) {
+            setStarts(firstPage);
+            setRevisionChanged(true);
             setRevisionRefetchNonce((value) => value + 1);
             return;
           }
-          setPage({ nextOffset: response.nextOffset, exactTotal: response.exactTotal, windowFull: response.windowFull });
+          setSources(usableSources(response.sourceHealth));
+          setPage({ nextCursor: response.nextCursor, nextOffset: response.nextOffset, exactTotal: response.exactTotal, windowFull: response.windowFull });
           setGlobalResultState({ query: response.normalizedQuery, results: response.results });
           setGlobalIndexStatus(response.indexStatus);
-          setFeedback(response.indexStatus.platform === "windows" ? globalSearchFeedback(response, t) : null);
+          setFeedback(globalSearchFeedback(response, t));
           setQueryState(
             response.resultState === "complete"
               ? "complete"
@@ -451,7 +491,16 @@ export function CommandModal({
           setGlobalResultState({ query: committedTrimmedSearch, results: [] });
           setQueryState("failed");
           const message = readableError(error);
-          setCommandError(message === "global_index_database_busy"
+          if (isContinuation && message === "global_search_cursor_stale") {
+            setStarts(firstPage);
+            setRevisionChanged(true);
+            return;
+          }
+          setCommandError(message === "global_search_preview_unsupported"
+            ? t("globalSearchFilterPreview")
+            : message === "global_search_filter_invalid" || message === "global_search_query_too_long"
+              ? t("globalSearchFilterSyntax")
+            : message === "global_index_database_busy"
             ? t("globalIndexErrorDatabaseBusy")
             : message === "global_index_service_busy"
               ? t("globalIndexErrorServiceBusy")
@@ -459,13 +508,13 @@ export function CommandModal({
                 ? t("globalIndexErrorPermissionRequired")
                 : t("commandSearchFailed"));
         });
-    }, offset > 0 ? 0 : 50);
+    }, isContinuation ? 0 : 50);
 
     return () => {
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [committedSearch, offset, revisionRefetchNonce, t]);
+  }, [committedSearch, cursor, filterCount, filters, hasCriteria, isContinuation, offset, revisionRefetchNonce, t]);
 
   useEffect(() => {
     setActiveIndex((index) => Math.min(index, Math.max(0, visibleResults.length - 1)));
@@ -480,7 +529,7 @@ export function CommandModal({
     if (libraryActionPending) return;
     try {
       await tauriApi.openGlobalSearchResult(entry.id);
-      closeSpotlight();
+      dismissSpotlight();
     } catch (error) {
       const message = readableError(error);
       setCommandError(message);
@@ -501,7 +550,7 @@ export function CommandModal({
         await tauriApi.activateSearchResult("library", null, searchWindowSnapshot ?? undefined, null, entry.id);
       } else if (await openGlobalEntry?.(entry.id, accept)) {
         setView("library");
-        closeSpotlight();
+        dismissSpotlight();
       } else if (accept()) {
         throw new Error("search_navigation_rejected");
       }
@@ -535,6 +584,22 @@ export function CommandModal({
       setCommandError(message);
       onError?.(message);
     }
+  }
+
+  function applyFilters(next: GlobalSearchFilters) {
+    setFilters(next);
+    setStarts(firstPage);
+    setRevisionChanged(false);
+    setFiltersOpen(false);
+    inputRef.current?.focus();
+  }
+
+  function closeSpotlight() {
+    if (isComposingRef.current) return;
+    if (filtersOpen) {
+      setFiltersOpen(false);
+      inputRef.current?.focus();
+    } else dismissSpotlight();
   }
 
   function clearSearch() {
@@ -612,13 +677,14 @@ export function CommandModal({
           ? "relative z-10 flex h-full w-full items-start justify-center bg-transparent pt-8 px-8"
           : "fixed inset-0 z-40 flex items-start justify-center bg-[var(--zc-overlay)] px-5 pt-[14vh]"
       )}
-      onMouseDown={(event) => event.target === event.currentTarget && closeSpotlight()}
+      onMouseDown={(event) => event.target === event.currentTarget && dismissSpotlight()}
     >
       <motion.div
         layout
         data-command-modal="true"
         className={cn(
           commandShellBase,
+          !isStandaloneCollapsed && "max-h-[82vh] overflow-y-auto",
           isStandaloneCollapsed ? commandShellCollapsed : commandShellExpanded,
           !isStandaloneCollapsed && (standalone ? commandShellStandaloneExpanded : commandShellDialogWidth)
         )}
@@ -636,9 +702,10 @@ export function CommandModal({
           if (isComposingRef.current || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
           if (event.key === "Escape") {
             event.preventDefault();
-            closeSpotlight();
+            if (standalone) closeSpotlight();
             return;
           }
+          if (event.target instanceof Element && event.target.closest("#spotlight-filters")) return;
           if (shouldShowIdleState && (event.key === "ArrowDown" || event.key === "ArrowUp")) {
             const buttons = [...event.currentTarget.querySelectorAll<HTMLButtonElement>("[data-spotlight-idle-action]")];
             const index = buttons.findIndex((button) => button === event.target);
@@ -650,15 +717,8 @@ export function CommandModal({
           // Buttons retain native activation/focus behavior; Enter on Refresh
           // must never open the currently highlighted file.
           if (event.target instanceof Element && event.target.closest("button")) return;
-          const tabLeavesResults = event.shiftKey ? activeIndex === 0 : activeIndex === visibleResults.length - 1;
-          if (event.key === "Tab" && visibleResults.length > 0 && !tabLeavesResults) {
-            event.preventDefault();
-            setActiveIndex((index) => event.shiftKey
-              ? Math.max(index - 1, 0)
-              : Math.min(index + 1, visibleResults.length - 1));
-            inputRef.current?.focus();
-            return;
-          }
+          // Keep Tab available for filters and paging, and arrows for results.
+          if (event.key === "Tab") return;
           if ((event.metaKey && event.key === "Backspace") || (event.ctrlKey && event.key === "Backspace")) {
             event.preventDefault();
             clearSearch();
@@ -692,7 +752,7 @@ export function CommandModal({
           if (event.key === "Enter" && (event.ctrlKey || event.metaKey) && activeResult?.kind === "global") {
             event.preventDefault();
             void tauriApi.revealGlobalSearchResult(activeResult.entry.id)
-              .then(closeSpotlight)
+              .then(dismissSpotlight)
               .catch((error) => {
                 const message = readableError(error);
                 setCommandError(message);
@@ -765,21 +825,39 @@ export function CommandModal({
               <X size={16} strokeWidth={2.5} />
             </IconButton>
           )}
+          <button type="button"
+            className={cn("flex shrink-0 items-center gap-1.5 rounded-md px-2 py-1.5 text-xs font-medium hover:bg-[var(--zc-surface-hover)]",
+              filtersOpen || filterCount ? "bg-[var(--zc-primary-soft)] text-[var(--zc-primary-text)]" : "text-[var(--zc-text-secondary)]", focusVisibleState)}
+            aria-label={t("globalSearchFilters")}
+            title={t("globalSearchFilters")}
+            aria-expanded={filtersOpen}
+            aria-controls={filtersOpen ? "spotlight-filters" : undefined}
+            disabled={isComposing || libraryActionPending}
+            onClick={() => setFiltersOpen(open => !open)}>
+            <SlidersHorizontal size={15} aria-hidden="true" />
+            <span className="hidden sm:inline">{t("globalSearchFilters")}</span>
+            {filterCount > 0 && <span className="font-mono">{filterCount}</span>}
+          </button>
           <kbd className={cn(keyBadge, "hidden sm:inline-flex")}>ESC</kbd>
         </div>
+        {filtersOpen && (
+          <AdvancedSearchFilters t={t} filters={filters} sources={sources} apply={applyFilters}
+            disabled={isComposing || libraryActionPending} />
+        )}
+        {revisionChanged && <div role="status" className="px-4 py-1 text-xs">{t("globalSearchRefreshCursor")}</div>}
         {commandError && queryState !== "failed" && (
           <div className="px-4 py-2 text-sm text-[var(--zc-text-primary)]" role="alert">{commandError}</div>
         )}
         {showGlobalIndexMeta && (
           <div className="flex items-center justify-between gap-3 border-b border-[var(--zc-divider)] px-4 py-2 text-[11px] leading-tight text-[var(--zc-text-secondary)]">
-            <span className="min-w-0 truncate">{globalSearchIndexMeta}</span>
-            {trimmedSearch && !offset && page?.nextOffset == null && page?.exactTotal != null && (
+            <span className="min-w-0 truncate" title={globalSearchIndexMeta}>{globalSearchIndexMeta}</span>
+            {hasQuery && !isContinuation && page?.nextOffset == null && page?.exactTotal != null && (
               <span className="shrink-0" role="status">{t("globalSearchTotal")} {page.exactTotal}</span>
             )}
-            {trimmedSearch ? <button
+            {hasQuery ? <button
               className={cn("shrink-0 rounded-md px-2 py-1 font-medium text-[var(--zc-primary-text)] hover:bg-[var(--zc-primary-soft)] disabled:opacity-50", focusVisibleState)}
               disabled={isComposing || queryState === "pending" || libraryActionPending}
-              onClick={() => { setOffset(0); setRevisionRefetchNonce((value) => value + 1); }}
+              onClick={() => { setStarts(firstPage); setRevisionChanged(false); setRevisionRefetchNonce((value) => value + 1); }}
             >{t("globalSearchRefreshResults")}</button> : null}
             <button
               className={cn("shrink-0 rounded-md px-2 py-1 font-medium text-[var(--zc-primary-text)] hover:bg-[var(--zc-primary-soft)]", focusVisibleState)}
@@ -791,17 +869,19 @@ export function CommandModal({
             </button>
           </div>
         )}
-        {!isComposing && trimmedSearch && (offset > 0 || page?.nextOffset != null || page?.windowFull) && (
+        {!isComposing && hasQuery && (isContinuation || page?.nextOffset != null || page?.windowFull) && (
           <div className="flex items-center justify-between gap-2 px-4 py-1 text-xs">
-            <button className={focusVisibleState} disabled={!offset || libraryActionPending || queryState === "pending"}
-              onClick={() => setOffset(Math.max(0, offset - SEARCH_RESULT_LIMIT))}>{t("globalSearchPrevious")}</button>
+            <button className={focusVisibleState} disabled={!isContinuation || libraryActionPending || queryState === "pending"}
+              onClick={() => setStarts(previous => previous.slice(0, -1))}>{t("globalSearchPrevious")}</button>
             <span role="status">
-              {t("globalSearchPage")} {Math.floor(offset / SEARCH_RESULT_LIMIT) + 1}
+              {t("globalSearchPage")} {starts.length}
               {page?.exactTotal != null && ` · ${t("globalSearchTotal")} ${page.exactTotal}`}
               {page?.windowFull && ` · ${t("globalSearchWindowFull")}`}
             </span>
             <button className={focusVisibleState} disabled={page?.nextOffset == null || libraryActionPending}
-              onClick={() => { if (page?.nextOffset != null) setOffset(page.nextOffset); }}>{t("globalSearchNext")}</button>
+              onClick={() => {
+                if (page?.nextOffset != null) setStarts([...starts, { offset: page.nextOffset, cursor: page.nextCursor ?? null }]);
+              }}>{t("globalSearchNext")}</button>
           </div>
         )}
         {showResults && (
@@ -829,7 +909,7 @@ export function CommandModal({
               />
             </div>
             <div className={commandFooter}>
-              <span>{formatCount(t, visibleResults.length, { zero: "matchesFoundZero", one: "matchesFoundOne", other: "matchesFoundOther" })}</span>
+              <span>{(isContinuation || page?.nextOffset != null || page?.windowFull) && t("globalSearchOnPage") + " · "}{formatCount(t, visibleResults.length, { zero: "matchesFoundZero", one: "matchesFoundOne", other: "matchesFoundOther" })}</span>
               <div className={shortcutHints}>
                 <ShortcutHint badge={<CornerDownLeft className="w-3 h-3" />} label={t("commandOpenHint")} />
                 <ShortcutHint badge="↑↓" label={t("commandNavigateHint")} />
@@ -854,8 +934,8 @@ export function CommandModal({
           <div className="px-4 py-4" aria-live={queryState === "failed" ? "assertive" : "polite"} role={queryState === "failed" ? "alert" : "status"}>
             <StateBlock
               tone={queryState === "failed" ? "error" : queryState === "pending" || queryState === "partial" || queryState === "no_source" ? "info" : "neutral"}
-              title={statusTitle}
-              description={statusDescription}
+              title={page?.nextOffset != null ? t("globalSearchPageEmpty") : statusTitle}
+              description={page?.nextOffset != null ? t("globalSearchPageContinue") : statusDescription}
               density="compact"
             />
           </div>

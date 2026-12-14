@@ -139,6 +139,12 @@ fn parse_terms(query: &str, boolean: bool) -> Result<Vec<Vec<(String, bool)>>, S
 // Track reachable query prefixes instead of constructing the Cartesian
 // product of pronunciations. A non-Chinese character consumes itself.
 fn romanized(name: &str, query: &str, initials: bool) -> bool {
+    if name.is_ascii() && !query.is_empty() {
+        return name
+            .as_bytes()
+            .windows(query.len())
+            .any(|part| part.eq_ignore_ascii_case(query.as_bytes()));
+    }
     let mut active = [false; 129];
     for ch in name.chars() {
         active[0] = true;

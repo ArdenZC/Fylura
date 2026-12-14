@@ -780,6 +780,7 @@ jobs:
       - name: Run disposable exact-service qualification
         shell: pwsh
         env:
+          FYLURA_RUNNER_ENVIRONMENT: ${{ runner.environment }}
           EXPECTED_SOURCE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
         run: |
           $candidate = Join-Path $PWD "src-tauri/target/release/fylura.exe"

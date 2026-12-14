@@ -21,6 +21,7 @@ pub(super) struct Position {
     pub offset: u32,
     // FTS fallback uses BM25. Filename-first uses word/substring/path tiers.
     bm25: bool,
+    overlay_exhausted: bool,
 }
 
 impl Position {
@@ -91,6 +92,22 @@ fn fuzzy_tier(name: &str, extension: &str, q: &str) -> u8 {
         || if extension.contains(q) { 5 } else { 6 },
         |class| 4 + class,
     )
+}
+
+pub(super) trait Overlay {
+    fn next_rows(
+        &self,
+        literal: Option<(&str, u8)>,
+        after: Option<(Option<i64>, &str)>,
+        count: usize,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Vec<GlobalSearchResult>, String>;
+}
+
+pub(super) fn seek_order(a: &GlobalSearchResult, b: &GlobalSearchResult) -> std::cmp::Ordering {
+    b.modified_at_fs
+        .cmp(&a.modified_at_fs)
+        .then_with(|| a.id.cmp(&b.id))
 }
 
 pub(super) struct Plan<'a> {
@@ -318,13 +335,75 @@ impl Plan<'_> {
         })
     }
 
+    fn overlay_match(&self, row: &GlobalSearchResult, q: &str, tier: u8) -> bool {
+        let f = self.filters;
+        let name = row.name.to_lowercase();
+        let ext = row.extension.to_lowercase();
+        if f.source_id.as_ref().is_some_and(|id| *id != row.volume_id)
+            || f.kind
+                .as_ref()
+                .is_some_and(|k| (k == "directory") != row.is_directory)
+            || f.name
+                .as_ref()
+                .is_some_and(|n| !name.contains(&n.to_lowercase()))
+            || f.extension
+                .as_ref()
+                .is_some_and(|e| e.trim_start_matches('.').to_lowercase() != ext)
+            || f.path.as_ref().is_some_and(|p| {
+                !row.path
+                    .to_lowercase()
+                    .replace('\\', "/")
+                    .contains(&p.to_lowercase().replace('\\', "/"))
+            })
+        {
+            return false;
+        }
+        if !self.ranked() {
+            return true;
+        }
+        let actual = if name == q {
+            0
+        } else if name.starts_with(q) {
+            1
+        } else if ext == search::extension_key(q) {
+            2
+        } else if ext.starts_with(q) {
+            3
+        } else if name.contains(q) || ext.contains(q) {
+            fuzzy_tier(&name, &ext, q)
+        } else if row
+            .path
+            .to_lowercase()
+            .replace('\\', "/")
+            .contains(&q.replace('\\', "/"))
+        {
+            6
+        } else {
+            return false;
+        };
+        actual == tier
+    }
+
+    #[cfg(test)]
     pub fn read(
+        &self,
+        conn: &Connection,
+        pos: &mut Position,
+        limit: usize,
+        admit: impl FnMut(&mut GlobalSearchResult) -> bool,
+        cancelled: impl Fn() -> bool,
+    ) -> Result<(Vec<GlobalSearchResult>, bool), String> {
+        self.read_combined(conn, pos, limit, admit, cancelled, None)
+    }
+
+    pub fn read_combined(
         &self,
         conn: &Connection,
         pos: &mut Position,
         limit: usize,
         mut admit: impl FnMut(&mut GlobalSearchResult) -> bool,
         cancelled: impl Fn() -> bool,
+        overlay: Option<&dyn Overlay>,
     ) -> Result<(Vec<GlobalSearchResult>, bool), String> {
         let mut results = Vec::with_capacity(limit);
         let mut budget = SCAN_BUDGET;
@@ -347,12 +426,33 @@ impl Plan<'_> {
             let rows = self
                 .batch(conn, pos, size)
                 .map_err(|_| "global_search_page_failed")?;
-            let exhausted = rows.len() < size;
-            for mut row in rows {
+            let mut stream: Vec<_> = rows.into_iter().map(|r| (r, false)).collect();
+            if let Some(source) = overlay.filter(|_| !pos.overlay_exhausted) {
+                let after = pos.after.as_ref().map(|(ts, id, _)| (*ts, id.as_str()));
+                let extra = source.next_rows(
+                    self.ranked().then_some((&normalized, pos.tier)),
+                    after,
+                    size,
+                    &cancelled,
+                )?;
+                pos.overlay_exhausted = extra.is_empty();
+                stream.extend(extra.into_iter().map(|r| (r, true)));
+                stream.sort_unstable_by(|a, b| seek_order(&a.0, &b.0).then_with(|| a.1.cmp(&b.1)));
+                stream.dedup_by(|a, b| a.0.id == b.0.id);
+                stream.truncate(size);
+            }
+            let exhausted = stream.len() < size;
+            for (mut row, in_memory) in stream {
                 if cancelled() {
                     return Err("global_search_superseded".into());
                 }
-                let matches = if pos.tier >= 4 && !pos.bm25 {
+                let matches = if in_memory {
+                    self.overlay_match(&row, &normalized, pos.tier)
+                        && self.matcher.matches(&row.name)
+                        && !conn.prepare_cached("SELECT EXISTS(SELECT 1 FROM global_entries ge JOIN global_volumes gv ON gv.id=ge.volume_id WHERE ge.id=?1 AND ge.is_stale=0 AND gv.fts_bulk_build=0)")
+                            .and_then(|mut stmt| stmt.query_row([&row.id], |r| r.get::<_,bool>(0)))
+                            .map_err(|_|"global_search_page_failed")?
+                } else if pos.tier >= 4 && !pos.bm25 {
                     fuzzy_tier(
                         &row.name.to_lowercase(),
                         &row.extension.to_lowercase(),
@@ -384,6 +484,7 @@ impl Plan<'_> {
                 }
             }
             if exhausted {
+                pos.overlay_exhausted = false;
                 pos.tier += 1;
                 pos.after = None;
             }

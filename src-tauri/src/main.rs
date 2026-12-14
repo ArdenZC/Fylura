@@ -67,6 +67,18 @@ fn main() {
     #[cfg(all(windows, feature = "native-qa"))]
     if launch_args
         .get(1)
+        .is_some_and(|argument| argument == "--global-index-acl-qa")
+    {
+        if let Err(error) = fylura_tauri::global_index::windows::acl_qa::run(&launch_args[2..]) {
+            eprintln!("Global Index ordinary-account QA failed: {error}");
+            std::process::exit(1);
+        }
+        std::process::exit(0);
+    }
+
+    #[cfg(all(windows, feature = "native-qa"))]
+    if launch_args
+        .get(1)
         .is_some_and(|argument| argument == "--global-index-recovery-qa")
     {
         let result = fylura_tauri::global_index::windows::recovery_qa::run(&launch_args[2..]);

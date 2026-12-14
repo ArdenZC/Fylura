@@ -36,6 +36,7 @@ if (-not $CandidateExe.StartsWith([IO.Path]::GetFullPath($PWD.Path), [StringComp
 
 $script:evidence = [ordered]@{
     recovery = $null
+    accountIsolation = $null
     sourceHead = $null
     sourceTree = (& git rev-parse 'HEAD^{tree}').Trim()
     profileRoot = $profileRoot
@@ -493,8 +494,119 @@ function Initialize-QualificationProfile {
     if (-not $prepared.prepared -or $prepared.enabledSourceCount -ne 1 -or -not $prepared.targetMountPath.Equals("$($script:fixtureVolume)\", [StringComparison]::OrdinalIgnoreCase)) {
         throw "qualification profile did not isolate exactly the task-owned source: $output"
     }
+    $script:authorizedSource = $prepared.authorizedSource
     $script:evidence.enabledSourceCountBeforeIndex = [int]$prepared.enabledSourceCount
     $script:evidence.expectedQualificationSourceId = [string]$prepared.targetSourceId
+}
+
+# Limit the two extra identities to changes to the service disclosure
+# boundary, and to the disposable GitHub-hosted Windows service job.
+function Test-AccountQualificationScope {
+    if ($ResidentQualification -or $DirectOnly -or $env:GITHUB_ACTIONS -ne 'true' -or
+        $env:FYLURA_RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:GITHUB_EVENT_NAME -ne 'pull_request') {
+        return $false
+    }
+    $event = Get-Content -LiteralPath $env:GITHUB_EVENT_PATH -Raw | ConvertFrom-Json
+    $base = [string]$event.pull_request.base.sha
+    if ($base -notmatch '^[a-f0-9]{40}$') { throw 'Missing service qualification base SHA' }
+    $paths = @(& git diff --name-only "$base...HEAD" -- src-tauri/src/global_index/windows/ scripts/qualifyWindowsGlobalIndexService.ps1)
+    if ($LASTEXITCODE -ne 0) { throw 'Cannot identify Windows service changes' }
+    return @($paths | Where-Object { $_ -match '/(service[^/]*|acl_qa|volumes)\.rs$|/qualifyWindowsGlobalIndexService\.ps1$' }).Count -gt 0
+}
+
+function Test-OrdinaryAccountIsolation {
+    if (-not $script:serviceCreatedByTask -or -not (Test-Path -LiteralPath $qualificationVhdOwnerMarker -PathType Leaf) -or
+        $script:authorizedSource.id -cne $script:evidence.expectedQualificationSourceId -or
+        $script:authorizedSource.scopeAuthorizationState -cne 'authorized' -or
+        $script:authorizedSource.mountPath -ine "$($script:fixtureVolume)\") {
+        throw 'Refusing account qualification outside the authorized VHD'
+    }
+    $root = Join-Path $script:fixtureRoot ("fylura-acl-" + [guid]::NewGuid().ToString('N'))
+    $accounts = @{}
+    $results = @()
+    $cleanupErrors = @()
+    $created = $false
+    try {
+        New-Item -ItemType Directory -Path $root | Out-Null
+        $created = $true
+        foreach ($role in @('alpha','bravo')) {
+            $name = 'FyAcl_' + [guid]::NewGuid().ToString('N').Substring(0, 10)
+            $password = ConvertTo-SecureString ([guid]::NewGuid().ToString('N') + 'aA1!') -AsPlainText -Force
+            $user = New-LocalUser -Name $name -Password $password -Description 'Disposable Fylura index isolation check'
+            $accounts[$role] = @{ Sid = $user.SID; Credential = $null }
+            if (-not @(Get-LocalGroupMember -Group 'Users' | Where-Object { $_.SID.Value -eq $user.SID.Value }).Count) {
+                Add-LocalGroupMember -Group 'Users' -Member $user
+            }
+            if (@(Get-LocalGroupMember -Group 'Administrators' | Where-Object { $_.SID.Value -eq $user.SID.Value }).Count) {
+                throw 'Index isolation requires standard accounts'
+            }
+            $accounts[$role].Credential = [Management.Automation.PSCredential]::new("$env:COMPUTERNAME\$name", $password)
+        }
+        $alpha = $accounts.alpha.Sid.Value
+        $bravo = $accounts.bravo.Sid.Value
+        if ($alpha -eq $bravo) { throw 'Index isolation requires distinct SIDs' }
+        # No grants to the installed binary, the checkout, the runner profile,
+        # or the VHD root. Each disposable identity can write only its reports.
+        & icacls.exe $root /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' "*${alpha}:RX" "*${bravo}:RX" | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw 'Cannot isolate the ACL fixture' }
+        $config = Join-Path $root 'authorized-source.json'
+        $script:authorizedSource | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $config -Encoding utf8NoBOM
+        & icacls.exe $config /grant:r "*${alpha}:R" "*${bravo}:R" | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw 'Cannot grant access to the approved VHD descriptor' }
+        foreach ($role in @('alpha','bravo')) {
+            $sid = $accounts[$role].Sid.Value
+            $output = Join-Path $root $role
+            New-Item -ItemType Directory -Path $output | Out-Null
+            & icacls.exe $output /grant:r "*${sid}:(OI)(CI)M" | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw 'Cannot prepare ordinary-user reports' }
+            $file = Join-Path $root "private-$role.txt"
+            Set-Content -LiteralPath $file -Value "Private fixture for $role" -NoNewline
+            & icacls.exe $file /grant:r "*${sid}:R" | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw 'Cannot prepare private test file' }
+        }
+        $revocable = Join-Path $root 'revocable.txt'
+        Set-Content -LiteralPath $revocable -Value 'Temporary read permission' -NoNewline
+        & icacls.exe $revocable /grant:r "*${alpha}:R" | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw 'Cannot prepare revocation fixture' }
+        foreach ($phase in @('first','second','revoked')) {
+            $role = if ($phase -eq 'second') { 'bravo' } else { 'alpha' }
+            if ($phase -eq 'revoked') {
+                & icacls.exe $revocable /remove:g "*$alpha" | Out-Null
+                if ($LASTEXITCODE -ne 0) { throw 'Cannot revoke fixture access' }
+            }
+            $report = Join-Path $root "$role\$phase.json"
+            $diagnostic = Join-Path $taskRoot "acl-$phase-stderr.log"
+            $process = Start-Process -FilePath $CandidateExe -RedirectStandardError $diagnostic -ArgumentList @('--global-index-acl-qa', $root, $phase) -WorkingDirectory $root -UseNewEnvironment -Credential $accounts[$role].Credential -PassThru
+            try {
+                if (-not $process.WaitForExit(120000)) {
+                    $process.Kill($true)
+                    $process.WaitForExit(5000) | Out-Null
+                    throw "Ordinary account $phase exceeded the test deadline"
+                }
+                if ($process.ExitCode -ne 0 -or -not (Test-Path -LiteralPath $report -PathType Leaf)) {
+                    $process.WaitForExit()
+                    $detail = Get-Content -LiteralPath $diagnostic -Raw
+                    throw "Service ACL qualification failed for $phase (exit=$($process.ExitCode)) $detail"
+                }
+            } finally { $process.Dispose() }
+            $observed = Get-Content -LiteralPath $report -Raw | ConvertFrom-Json
+            if ($observed.phase -cne $phase -or $observed.protocol -ne 6 -or -not $observed.ownRowVerified -or
+                -not $observed.peerDenied -or $observed.revocableVisible -ne ($phase -eq 'first') -or
+                $observed.warmIdentityCheckNs.Count -ne 32) { throw "Invalid ordinary-user evidence for $phase" }
+            $results += $observed
+        }
+        $script:evidence.accountIsolation = [ordered]@{ distinctOrdinaryAccounts = 2; phases = $results }
+    } finally {
+        foreach ($account in $accounts.Values) {
+            try { Remove-LocalUser -SID $account.Sid -ErrorAction Stop }
+            catch { $cleanupErrors += 'Could not remove temporary index qualification account' }
+        }
+        if ($created) {
+            try { Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction Stop }
+            catch { $cleanupErrors += 'Could not remove temporary VHD ACL fixture' }
+        }
+        if ($cleanupErrors.Count) { throw ($cleanupErrors -join '; ') }
+    }
 }
 
 function Get-TraceFiles {
@@ -792,7 +904,11 @@ try {
     $script:serviceProcessId = [int]$service.ProcessId
     $script:evidence.serviceModeAfterMatrix = 'unset'
 
-    # Same installed executable / actual v5 service pipe; no force-direct test.
+    if (Test-AccountQualificationScope) {
+        Test-OrdinaryAccountIsolation
+    }
+
+    # Same installed executable / actual v6 service pipe; no force-direct test.
     $recoveryReport = Join-Path $taskRoot "service-recovery.json"
     $recoveryClientMode = [Environment]::GetEnvironmentVariable('ZC_GLOBAL_INDEX_FILENAME_FIRST', 'Process')
     Remove-Item Env:ZC_GLOBAL_INDEX_FILENAME_FIRST -ErrorAction SilentlyContinue

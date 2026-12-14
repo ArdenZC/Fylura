@@ -117,8 +117,9 @@ fn search_page(
                     mode: Some("literal".into()),
                     ..Default::default()
                 });
-    let (snapshot, next_cursor, next_offset, visible, page_filtered, window_full) = if advanced
+    let (snapshot, next_cursor, next_offset, visible, page_filtered) = if advanced
         || token.is_some()
+        || transient
     {
         let mut conn = db.conn().map_err(global_index_database_error)?;
         // Never leave a progress handler installed on a pooled connection.
@@ -157,12 +158,36 @@ fn search_page(
             filters,
             matcher,
         };
-        let page = plan.read(&tx, &mut pos, limit as usize, readable, cancelled);
+        let active = if transient {
+            let policy = super::coverage::load_policy(&tx).map_err(global_index_database_error)?;
+            db.filename_search
+                .active_transient_catalogs(&tx, policy.revision)
+                .map_err(|_| "global_search_page_failed")?
+        } else {
+            None
+        };
+        let page = plan.read_combined(
+            &tx,
+            &mut pos,
+            limit as usize,
+            |row| {
+                readable(row)
+                    && (!transient
+                        || !db.global_entry_is_transient(&row.id)
+                        || revalidated_global_entry(db, &row.id).is_ok())
+            },
+            cancelled,
+            active.as_ref().map(|a| a as &dyn super::pages::Overlay),
+        );
 
         if cancelled() {
             return Err("global_search_superseded".into());
         }
-        let (results, more) = page?;
+        let (mut results, more) = page?;
+        if active.is_some() {
+            super::search::hydrate_transient_managed_flags(&tx, &mut results)
+                .map_err(global_index_database_error)?;
+        }
         tx.commit().map_err(|_| "global_search_page_failed")?;
         pos.visible = pos.visible.saturating_add(results.len() as u32);
         pos.offset = offset.saturating_add(limit);
@@ -176,9 +201,9 @@ fn search_page(
             source_revision,
             index_status,
         };
-        (snapshot, cursor, next, visible, filtered, transient)
+        (snapshot, cursor, next, visible, filtered)
     } else {
-        // Keep the qualified first-page query and transient catalog paths.
+        // Keep the qualified durable first-page query.
         let mut snapshot = db
             .search_global_entries_snapshot(
                 &normalized_query,
@@ -188,10 +213,8 @@ fn search_page(
             .map_err(global_index_database_error)?;
         let consumed = (snapshot.results.len() as u32).min(limit);
         let end = offset.saturating_add(consumed);
-        let window_full = transient && end >= super::search::MAX_TIER_CANDIDATES;
-        let more = !window_full
-            && (snapshot.results.len() > limit as usize
-                || (limit == super::search::MAX_SEARCH_LIMIT && consumed == limit));
+        let more = snapshot.results.len() > limit as usize
+            || (limit == super::search::MAX_SEARCH_LIMIT && consumed == limit);
         snapshot.results.truncate(limit as usize);
         let mut pos = Position::resume(
             None,
@@ -215,20 +238,13 @@ fn search_page(
         pos.visible = visible;
         pos.filtered = filtered || offset > 0;
         pos.offset = end;
-        let cursor = (more && !transient).then(|| pos.save()).transpose()?;
-        (
-            snapshot,
-            cursor,
-            more.then_some(end),
-            visible,
-            filtered,
-            window_full,
-        )
+        let cursor = more.then(|| pos.save()).transpose()?;
+        (snapshot, cursor, more.then_some(end), visible, filtered)
     };
     if cancelled() {
         return Err("global_search_superseded".into());
     }
-    if generation != db.filename_search.search_revision() && token.is_some() {
+    if generation != db.filename_search.search_revision() && (token.is_some() || transient) {
         return Err("global_search_cursor_stale".into());
     }
     let coordinator_status_result = coordinator.status();
@@ -258,7 +274,7 @@ fn search_page(
     }
     index_status.provider_status = coordinator.provider_status().ok();
     let has_enabled_sources = snapshot.source_health.iter().any(|source| source.enabled);
-    if page_filtered || window_full {
+    if transient || page_filtered {
         index_status.collection_complete = false;
         if index_status.status == INDEX_STATUS_READY {
             index_status.status = INDEX_STATUS_PARTIALLY_SEARCHABLE.to_string();
@@ -281,7 +297,7 @@ fn search_page(
         request_id,
         normalized_query,
         next_offset,
-        window_full,
+        window_full: false,
         next_cursor,
         exact_total: (collection_complete
             && next_offset.is_none()

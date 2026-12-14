@@ -182,3 +182,142 @@ fn refreshed_mft_ranges_keep_the_indexed_seek_position() {
         (3..=170).map(|i| format!("{i:06}")).collect::<Vec<_>>()
     );
 }
+
+#[test]
+#[ignore = "explicit 1M professional search component profile"]
+fn million_professional_search() {
+    let conn = fixture(1_000_000);
+    let start = Instant::now();
+    conn.execute_batch("UPDATE global_entries SET modified_at_fs=1000001-size,name=CASE WHEN size=1000000 THEN '重庆Lab-final.pdf' WHEN size%100000=0 THEN '教学Lab.pdf' ELSE 'ordinary-data.pdf' END;
+        CREATE INDEX modified ON global_entries(modified_at_fs DESC);").unwrap();
+    println!(
+        "professional rows=1000000 prepare_ms={}",
+        start.elapsed().as_millis()
+    );
+    for (mode, query, expected) in [
+        ("pinyin", "chongqingLAB", 1),
+        ("initials", "zqlab", 1),
+        ("initials", "jxlAB", 9),
+        ("regex", r"^重庆Lab-final\.pdf$", 1),
+        ("wildcard", "*Lab*.pdf", 10),
+        ("boolean", "Lab AND NOT final", 9),
+        ("terms", "missing keyword", 0),
+    ] {
+        let f = SearchFilters {
+            mode: Some(mode.into()),
+            min_size: Some(1),
+            path: Some("docs".into()),
+            kind: Some("file".into()),
+            ..Default::default()
+        };
+        let plan = Plan {
+            query,
+            filters: &f,
+            matcher: Matcher::compile(query, &f).unwrap(),
+        };
+        let start = Instant::now();
+        let mut pos = Position::default();
+        let mut first = None;
+        let mut found = 0;
+        let mut pages = 0;
+        loop {
+            let (rows, more) = plan.read(&conn, &mut pos, 80, |_| true, || false).unwrap();
+            pages += 1;
+            if !rows.is_empty() {
+                first.get_or_insert(start.elapsed().as_millis());
+            }
+            found += rows.len();
+            if !more {
+                break;
+            }
+        }
+        println!("professional mode={mode} query={query} matches={found} first_ms={first:?} full_ms={} pages={pages}",start.elapsed().as_millis());
+        assert_eq!(found, expected);
+    }
+}
+
+struct MixedRows(Vec<GlobalSearchResult>);
+impl Overlay for MixedRows {
+    fn next_rows(
+        &self,
+        _: Option<(&str, u8)>,
+        after: Option<(Option<i64>, &str)>,
+        count: usize,
+        _: &dyn Fn() -> bool,
+    ) -> Result<Vec<GlobalSearchResult>, String> {
+        Ok(self
+            .0
+            .iter()
+            .filter(|r| {
+                after.is_none_or(|(time, id)| {
+                    r.modified_at_fs < time || (r.modified_at_fs == time && r.id.as_str() > id)
+                })
+            })
+            .take(count)
+            .cloned()
+            .collect())
+    }
+}
+
+#[test]
+fn mixed_tiers_match_independent_order_with_overlaps_denials_and_null_dates() {
+    let db = fixture(4200);
+    let f = SearchFilters::default();
+    let all = Plan {
+        query: "",
+        filters: &f,
+        matcher: Matcher::Literal,
+    };
+    let mut expected = Vec::new();
+    // Seven independent relevance buckets. All rows tie within each timestamp half.
+    let names = [
+        "key",
+        "key-note",
+        "other.key",
+        "other.keys",
+        "a-key-file",
+        "monkey",
+        "notes",
+    ];
+    for (tier, name) in names.iter().enumerate() {
+        let ext = name.split_once('.').map_or("", |(_, e)| e);
+        db.execute("UPDATE global_entries SET name=?1,name_normalized=?1,extension=?2,path='/key/'||?1,path_normalized='/key/'||?1 WHERE size%7=?3",rusqlite::params![name,ext,tier as i64]).unwrap();
+        for i in 1..=4200 {
+            if i % 7 == tier && i % 101 != 0 {
+                expected.push(format!("{i:06}"));
+            }
+        }
+    }
+    let mut rows = all.batch(&db, &Position::default(), 4200).unwrap();
+    rows.retain(|r| r.size % 2 == 1 || r.size % 20 == 0);
+    let overlay = MixedRows(rows);
+    db.execute_batch("DELETE FROM global_entries WHERE size%2=1;
+    INSERT INTO global_entries_fts(rowid,name,extension,path) SELECT rowid,name,extension,path FROM global_entries;").unwrap();
+    let mut pos = Position::default();
+    let mut actual = Vec::new();
+    let plan = Plan {
+        query: "key",
+        ..all
+    };
+    loop {
+        let (rows, more) = plan
+            .read_combined(
+                &db,
+                &mut pos,
+                37,
+                |r| r.size % 101 != 0,
+                || false,
+                Some(&overlay),
+            )
+            .unwrap();
+        actual.extend(rows.into_iter().map(|r| r.id));
+        if !more {
+            break;
+        }
+    }
+    assert_eq!(actual.len(), expected.len());
+    assert_eq!(actual, expected);
+}
+
+#[path = "phonetic_probe.rs"]
+mod phonetic_probe;

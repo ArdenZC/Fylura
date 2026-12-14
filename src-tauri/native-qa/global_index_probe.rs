@@ -79,6 +79,7 @@ fn prepare_profile(profile_root: PathBuf, target_mount_path: &str) -> Result<(),
         serde_json::to_string(&json!({
             "prepared": true,
             "targetSourceId": target_source_id,
+            "authorizedSource": enabled_sources[0],
             "targetMountPath": enabled_sources[0].mount_path,
             "enabledSourceCount": enabled_sources.len(),
             "enabledSourceIds": enabled_sources.iter().map(|volume| &volume.id).collect::<Vec<_>>(),

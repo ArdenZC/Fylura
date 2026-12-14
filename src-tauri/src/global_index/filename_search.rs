@@ -212,6 +212,9 @@ struct TransientFilenameCatalog {
     strings: PackedStrings,
     source_provider: u32,
     entries: Vec<TransientFilenameEntry>,
+    // Query-independent seek permutation. Four bytes per catalog slot,
+    // never a materialized collection of query results.
+    seek_order: std::sync::OnceLock<Vec<u32>>,
     name_prefix_postings: usize,
     filename_gram_postings: usize,
     path_gram_postings: usize,
@@ -312,6 +315,9 @@ impl FilenameSearchManager {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(volume_id.to_owned(), catalog);
+        self.tracker
+            .search_revision
+            .fetch_add(1, AtomicOrdering::Release);
     }
 
     pub(crate) fn has_transient_catalog(&self) -> bool {
@@ -371,6 +377,10 @@ impl FilenameSearchManager {
         if catalog.volume_id != volume_id {
             return Err("transient_catalog_volume_mismatch");
         }
+        catalog.seek_order.take();
+        self.tracker
+            .search_revision
+            .fetch_add(1, AtomicOrdering::Release);
         catalog.policy_revision = Some(policy_revision);
         {
             let TransientFilenameCatalog {
@@ -685,6 +695,10 @@ impl FilenameSearchManager {
         if catalog.operation_id != operation_id || !catalog.complete {
             return Err("transient_catalog_owner_changed");
         }
+        catalog.seek_order.take();
+        self.tracker
+            .search_revision
+            .fetch_add(1, AtomicOrdering::Release);
         for entry in entries {
             let id = entry_id_digest(entry);
             let Some(index) = transient_catalog_entry_index(&catalog, &id) else {
@@ -857,6 +871,9 @@ impl FilenameSearchManager {
         });
         if should_remove {
             catalogs.remove(volume_id);
+            self.tracker
+                .search_revision
+                .fetch_add(1, AtomicOrdering::Release);
         }
     }
 
@@ -1997,6 +2014,7 @@ fn transient_catalog_estimated_bytes(catalog: &TransientFilenameCatalog) -> usiz
     let mut bytes = catalog
         .strings
         .allocated_bytes()
+        .saturating_add(catalog.entries.len() * std::mem::size_of::<u32>())
         .saturating_add(catalog.entries.capacity() * std::mem::size_of::<TransientFilenameEntry>())
         .saturating_add(
             catalog
@@ -3330,6 +3348,115 @@ fn compare_transient_candidates(
         .then_with(|| left.result.id.as_bytes().cmp(right.result.id.as_bytes()))
 }
 
+fn transient_row(
+    catalog: &TransientFilenameCatalog,
+    entry: &TransientFilenameEntry,
+    tier: u8,
+) -> GlobalSearchResult {
+    let text = |id: u32| catalog.strings.get(id as usize).to_owned();
+    GlobalSearchResult {
+        id: transient_entry_id(&entry.id_digest),
+        volume_id: catalog.volume_id.clone(),
+        platform_file_id: text(entry.platform_file_id),
+        name: text(entry.name),
+        path: transient_entry_path(catalog, entry),
+        extension: text(entry.extension),
+        is_directory: entry.is_directory,
+        size: entry.size,
+        created_at_fs: entry.created_at_fs,
+        modified_at_fs: entry.modified_at_fs,
+        file_attributes: entry.file_attributes,
+        is_hidden: entry.is_hidden,
+        is_system: entry.is_system,
+        source_provider: catalog
+            .strings
+            .get(catalog.source_provider as usize)
+            .to_owned(),
+        managed: false,
+        rank: tier as f64,
+    }
+}
+
+impl super::pages::Overlay for ActiveTransientFilenameCatalogs {
+    fn next_rows(
+        &self,
+        literal: Option<(&str, u8)>,
+        after: Option<(Option<i64>, &str)>,
+        count: usize,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Vec<GlobalSearchResult>, String> {
+        let mut out = Vec::new();
+        for (_, handle) in &self.catalogs {
+            if cancelled() {
+                return Err("global_search_superseded".into());
+            }
+            let catalog = handle.read().map_err(|_| "global_search_cursor_stale")?;
+            if catalog.policy_revision != Some(self.policy_revision) {
+                return Err("global_search_cursor_stale".into());
+            }
+            let entry = |i: u32| &catalog.entries[i as usize];
+            let order = catalog.seek_order.get_or_init(|| {
+                let mut order: Vec<_> = (0..catalog.entries.len() as u32).collect();
+                order.retain(|i| entry(*i).visible);
+                order.sort_unstable_by(|a, b| {
+                    let (a, b) = (entry(*a), entry(*b));
+                    b.modified_at_fs
+                        .cmp(&a.modified_at_fs)
+                        .then_with(|| a.id_digest.cmp(&b.id_digest))
+                });
+                order
+            });
+            let start = after.map_or(0, |(time, id)| {
+                let digest = transient_id_digest(id);
+                order.partition_point(|i| {
+                    let e = entry(*i);
+                    e.modified_at_fs > time
+                        || (e.modified_at_fs == time
+                            && digest.map_or_else(
+                                || transient_entry_id(&e.id_digest).as_str() <= id,
+                                |key| e.id_digest <= key,
+                            ))
+                })
+            });
+            let mut remaining = count;
+            for (n, &index) in order[start..].iter().enumerate() {
+                if n % 256 == 0 && cancelled() {
+                    return Err("global_search_superseded".into());
+                }
+                let e = entry(index);
+                if let Some((q, tier)) = literal {
+                    let name = catalog.strings.get(e.normalized_name as usize);
+                    let ext = catalog.strings.get(e.normalized_extension as usize);
+                    let possible = match tier {
+                        0 => name == q,
+                        1 => name.starts_with(q),
+                        2 => ext == super::search::extension_key(q),
+                        3 => ext.starts_with(q),
+                        4 | 5 => name.contains(q) || ext.contains(q),
+                        _ => true,
+                    };
+                    if !possible {
+                        continue;
+                    }
+                }
+                out.push(transient_row(
+                    &catalog,
+                    e,
+                    literal.map_or(0, |(_, tier)| tier),
+                ));
+                remaining -= 1;
+                if remaining == 0 {
+                    break;
+                }
+            }
+            drop(catalog);
+            out.sort_unstable_by(super::pages::seek_order);
+            out.truncate(count);
+        }
+        Ok(out)
+    }
+}
+
 fn push_transient_entry(
     catalog: &TransientFilenameCatalog,
     heap: &mut BinaryHeap<TransientRankedCandidate>,
@@ -3341,32 +3468,11 @@ fn push_transient_entry(
     if capacity == 0 || !entry.visible || seen.contains(&entry.id_digest) {
         return;
     }
-    let text = |id: u32| catalog.strings.get(id as usize).to_owned();
     let candidate = TransientRankedCandidate {
         id_digest: entry.id_digest,
         tier,
         modified_at: entry.modified_at_fs,
-        result: GlobalSearchResult {
-            id: transient_entry_id(&entry.id_digest),
-            volume_id: catalog.volume_id.clone(),
-            platform_file_id: text(entry.platform_file_id),
-            name: text(entry.name),
-            path: transient_entry_path(catalog, entry),
-            extension: text(entry.extension),
-            is_directory: entry.is_directory,
-            size: entry.size,
-            created_at_fs: entry.created_at_fs,
-            modified_at_fs: entry.modified_at_fs,
-            file_attributes: entry.file_attributes,
-            is_hidden: entry.is_hidden,
-            is_system: entry.is_system,
-            source_provider: catalog
-                .strings
-                .get(catalog.source_provider as usize)
-                .to_owned(),
-            managed: false,
-            rank: tier as f64,
-        },
+        result: transient_row(catalog, entry, tier),
     };
     if heap.len() < capacity {
         seen.insert(entry.id_digest);

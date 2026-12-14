@@ -31,7 +31,12 @@ pub(crate) fn traversal_priority(
     class: WorkClass,
 ) -> Option<crate::platform::windows::qos::BackgroundIo> {
     if class == WorkClass::Background {
-        crate::platform::windows::qos::BackgroundIo::enter()
+        let mode = crate::platform::windows::qos::BackgroundIo::enter();
+        #[cfg(all(test, feature = "performance-test-tauri"))]
+        if mode.is_some() {
+            activity::PRIORITY.fetch_add(1, Ordering::Relaxed);
+        }
+        mode
     } else {
         None
     }
@@ -63,8 +68,42 @@ pub(crate) fn scan_checkpoint(class: WorkClass) -> impl FnMut() {
         if should_yield(class, &mut remaining, &BROWSE_READS) {
             // One bounded sleep per admitted chunk, never wait for the UI
             // to become idle. No database, scheduler or Browse lock is held.
+            #[cfg(all(test, feature = "performance-test-tauri"))]
+            crate::resource_governor::scan_io::activity::BACKOFF
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             std::thread::sleep(std::time::Duration::from_millis(8));
         }
+    }
+}
+
+// Process-wide progress markers for the isolated managed scan benchmark.
+// Never take scanner locks or sample the filesystem from the Browse thread.
+#[cfg(all(test, feature = "performance-test-tauri"))]
+pub(crate) mod activity {
+    use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+
+    pub const NAMES: [&str; 7] = [
+        "filter_children",
+        "walker_results",
+        "backoffs_started",
+        "background_mode_entered",
+        "persist_started",
+        "persist_finished",
+        "immediate_begin_completed_us",
+    ];
+    pub static FILTER: AtomicUsize = AtomicUsize::new(0);
+    pub static WALK: AtomicUsize = AtomicUsize::new(0);
+    pub static BACKOFF: AtomicUsize = AtomicUsize::new(0);
+    pub static PRIORITY: AtomicUsize = AtomicUsize::new(0);
+    pub static PERSIST: AtomicUsize = AtomicUsize::new(0);
+    pub static FINISH: AtomicUsize = AtomicUsize::new(0);
+    pub static BEGIN_US: AtomicUsize = AtomicUsize::new(0);
+
+    pub fn snapshot() -> [usize; NAMES.len()] {
+        [
+            &FILTER, &WALK, &BACKOFF, &PRIORITY, &PERSIST, &FINISH, &BEGIN_US,
+        ]
+        .map(|v| v.load(Relaxed))
     }
 }
 

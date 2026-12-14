@@ -1258,6 +1258,9 @@ fn run_scan_run<R: Runtime>(
             children.retain(|entry_result| {
                 #[cfg(windows)]
                 checkpoint();
+                #[cfg(all(test, feature = "performance-test-tauri"))]
+                crate::resource_governor::scan_io::activity::FILTER
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 match entry_result {
                     Ok(entry)
                         if path_filter.excludes(&entry.path(), entry.file_type().is_dir())
@@ -1283,6 +1286,9 @@ fn run_scan_run<R: Runtime>(
             break;
         }
 
+        #[cfg(all(test, feature = "performance-test-tauri"))]
+        crate::resource_governor::scan_io::activity::WALK
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         match entry_result {
             Ok(entry) => match entry_to_payload(&entry) {
                 Ok(Some(payload)) => {
@@ -1518,13 +1524,20 @@ fn flush_scan_batch<R: Runtime>(
         processed_bytes: batch.processed_bytes,
         warnings: batch.warnings,
     };
+    #[cfg(all(test, feature = "performance-test-tauri"))]
+    crate::resource_governor::scan_io::activity::PERSIST
+        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let updated = db.persist_scan_batch(
         run_id,
         cursor.run_revision,
         cursor.root_revision,
         cursor.session_revision,
         &input,
-    )?;
+    );
+    #[cfg(all(test, feature = "performance-test-tauri"))]
+    crate::resource_governor::scan_io::activity::FINISH
+        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let updated = updated?;
     cursor.update(&updated);
     let entries = std::mem::take(&mut batch.entries);
     let errors = std::mem::take(&mut batch.errors);

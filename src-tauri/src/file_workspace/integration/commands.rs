@@ -71,6 +71,22 @@ where
 }
 
 #[tauri::command]
+pub async fn file_workspace_browse_mark_keys<R: Runtime>(
+    window: WebviewWindow<R>,
+    runtime: State<'_, FileWorkspaceRuntimeOwner>,
+    request: super::types::BrowseMarkKeysRequest,
+) -> Result<Vec<Option<String>>, String> {
+    require_main_window(&window)?;
+    let runtime = runtime.acquire_for_window(&window)?;
+    spawn_runtime(
+        runtime.clone(),
+        "workspace_browse_mark_keys",
+        move |runtime| runtime.browse_mark_keys(request),
+    )
+    .await
+}
+
+#[tauri::command]
 pub async fn file_workspace_browse_reveal<R: Runtime>(
     window: WebviewWindow<R>,
     runtime: State<'_, FileWorkspaceRuntimeOwner>,

@@ -14,6 +14,7 @@ import type {
   FileRecord,
   FileLibraryScopeV2,
   LibrarySavedView,
+  SmartFolder,
   LibraryScope,
   LibrarySelectionV1,
   MutateFileUserTagsRequest,
@@ -75,8 +76,19 @@ export const libraryApi = {
   mutateFileUserTags(request: MutateFileUserTagsRequest): Promise<MutateFileUserTagsResult> {
     return invokeCommand<MutateFileUserTagsResult>("mutate_file_user_tags", { request });
   },
-  listLibrarySavedViews(): Promise<LibrarySavedView[]> {
-    return invokeCommand<LibrarySavedView[]>("list_library_saved_views");
+  async listLibrarySavedViews(): Promise<LibrarySavedView[]> {
+    const views = await invokeCommand<(LibrarySavedView | SmartFolder)[]>("list_library_saved_views");
+    return views.filter((view): view is LibrarySavedView => "scope" in view.query);
+  },
+  async listSmartFolders(): Promise<SmartFolder[]> {
+    const views = await invokeCommand<(LibrarySavedView | SmartFolder)[]>("list_library_saved_views");
+    return views.filter((view): view is SmartFolder => "globalSearch" in view.query);
+  },
+  createSmartFolder(request: Pick<SmartFolder, "displayName" | "query" | "position">): Promise<SmartFolder> {
+    return invokeCommand("create_library_saved_view", { request });
+  },
+  updateSmartFolder(request: Pick<SmartFolder, "displayName" | "query" | "position" | "id"> & { expectedRevision: number }): Promise<SmartFolder> {
+    return invokeCommand("update_library_saved_view", { request });
   },
   createLibrarySavedView(request: CreateLibrarySavedViewRequest): Promise<LibrarySavedView> {
     return invokeCommand<LibrarySavedView>("create_library_saved_view", { request });

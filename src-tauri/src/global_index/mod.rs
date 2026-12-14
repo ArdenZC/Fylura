@@ -31,6 +31,10 @@ pub use models::*;
 pub(crate) use repository::enqueue_managed_ai_for_library_files;
 pub use search::search_global_entries;
 
+pub(crate) fn validate_saved_search(text: &str, filters: &SearchFilters) -> Result<(), String> {
+    conditions::Matcher::compile(text, filters).map(|_| ())
+}
+
 /// Filename-first is enabled by default for Windows MFT initial indexing and
 /// rebuilds. Set the environment variable to `0` to disable it or `1` to
 /// enable it explicitly on another platform. macOS Spotlight indexing is

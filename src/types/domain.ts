@@ -904,7 +904,7 @@ export interface FilePersonalMetadataResponse {
 export type FilePersonalMetadataRequest =
   | { kind: "get"; fileId: string }
   | { kind: "update"; fileId: string; note: string; favorite: boolean; expectedRevision: number }
-  | { kind: "list"; favorites: boolean; offset: number };
+  | { kind: "list"; favorites: boolean; offset: number; tagId?: string };
 
 export interface FileLibraryDetail {
   id: string;
@@ -1026,6 +1026,12 @@ export interface DeleteUserTagRequest {
   expectedUsageCount: number;
   expectedRevision: number;
 }
+
+export interface GlobalSavedQuery {
+  globalSearch: { text: string; filters: GlobalSearchFilters; modifiedWithinDays?: 7 | 30 };
+}
+
+export type SmartFolder = Omit<LibrarySavedView, "query"> & { query: GlobalSavedQuery };
 
 export interface LibrarySavedView {
   id: string;

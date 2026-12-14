@@ -66,6 +66,7 @@ function groupedContracts(
 // A command omitted here is a contract failure; it is never treated as read-only
 // by default.
 const explicitContracts: CommandContract[] = [
+  ...groupedContracts("READ_ONLY", "require_main_window", "src-tauri/src/file_workspace/integration/commands.rs", ["file_workspace_browse_mark_keys"]),
   ...groupedContracts("MAIN_WINDOW_MUTATION", "require_main_window", "src-tauri/src/global_index/index_scope/command.rs", ["global_index_coverage"]),
   ...groupedContracts("MAIN_WINDOW_MUTATION", "require_main_window", "src-tauri/src/db/automation/commands.rs", ["create_automation_intent", "update_automation_intent", "set_automation_intent_enabled", "archive_automation_intent", "run_automation_intent_manual"]),
   ...groupedContracts("READ_ONLY", "require_main_window", "src-tauri/src/db/automation/commands.rs", ["list_automation_intents", "get_automation_intent", "list_automation_runs"]),
@@ -701,6 +702,7 @@ describe("Tauri command permission contract", () => {
       "file_workspace_zip_extract",
       "file_workspace_places",
       "file_workspace_browse_open",
+      "file_workspace_browse_mark_keys",
       "file_workspace_browse_reveal",
       "file_workspace_browse_launch",
       "file_workspace_browse_shell_menu",
@@ -744,7 +746,7 @@ describe("Tauri command permission contract", () => {
       "file_workspace_preview_dispose",
     ]);
 
-    expect(commands).toHaveLength(47);
+    expect(commands).toHaveLength(48);
     for (const command of commands) {
       const parsed = functionBody(fileWorkspaceCommandsSource, command);
       expect(parsed, `${command} function body`).not.toBeNull();

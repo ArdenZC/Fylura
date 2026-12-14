@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import type * as React from "react";
-import { Activity, Brush, ChevronRight, Clock3, CornerDownLeft, Edit3, File as FileIcon, Folder, House, Radar, Search, Settings, SlidersHorizontal, Sparkles, Trash2, X, Zap } from "lucide-react";
+import { Activity, Brush, ChevronRight, Clock3, CornerDownLeft, Edit3, File as FileIcon, Folder, FolderSearch, House, Radar, Search, Settings, SlidersHorizontal, Sparkles, Trash2, X, Zap } from "lucide-react";
 import { motion, useReducedMotion } from "motion/react";
 import { searchRuntimeApi } from "../api/searchRuntimeApi";
 import type { SearchWindowSnapshot } from "../api/types";
@@ -23,6 +23,7 @@ import { SpotlightQueryController } from "./spotlight/spotlightQueryController";
 import { settingsTargetForSection, type SearchSettingsTarget } from "../utils/searchNavigation";
 
 const tauriApi = searchRuntimeApi;
+const SmartFolders = lazy(() => import("./spotlight/SmartFolders"));
 
 const keyBadge =
   "flex items-center justify-center rounded border border-[var(--zc-divider)] bg-[var(--zc-surface-subtle)] px-1.5 py-0.5 font-mono text-[10px] font-medium text-[var(--zc-text-tertiary)] shadow-sm";
@@ -207,6 +208,7 @@ export function CommandModal({
 }) {
   const [search, setSearch] = useState("");
   const [committedSearch, commitQuery] = useState("");
+  const [smartOpen, setSmartOpen] = useState(false);
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [filters, setFilters] = useState<GlobalSearchFilters>({});
   const [sources, setSources] = useState<GlobalSearchSourceHealth[]>([]);
@@ -302,7 +304,7 @@ export function CommandModal({
     standalone
     && !hasQuery && !filtersOpen
     && queryState === "idle";
-  const shouldShowIdleState = !standalone && !trimmedSearch && !hasCriteria && !filtersOpen;
+  const shouldShowIdleState = !standalone && !trimmedSearch && !hasCriteria && !filtersOpen && !smartOpen;
   const shouldShowStateBlock = !showResults && hasQuery && queryState !== "idle";
   const showGlobalIndexMeta = !isStandaloneCollapsed && Boolean(
     globalIndexStatus
@@ -457,19 +459,26 @@ export function CommandModal({
     setGlobalResultState({ query: committedTrimmedSearch, results: [] });
     setQueryState("pending");
     setFeedback(null);
-    const timer = window.setTimeout(() => {
-      const request = queryControllerRef.current.nextRequest(committedTrimmedSearch, SEARCH_RESULT_LIMIT, offset);
-      request.cursor = cursor;
+    function fetchPage(start: number, token: string | null, remaining: number) {
+      const request = queryControllerRef.current.nextRequest(committedTrimmedSearch, SEARCH_RESULT_LIMIT, start);
+      request.cursor = token;
       if (filterCount) request.filters = filters;
       tauriApi.searchGlobalEntries(request)
         .then((response) => {
           if (cancelled || !queryControllerRef.current.accepts(response)) return;
           // A fresh first page already reflects the new revision. Only a
           // continuation needs restarting when the index changes.
-          if (queryControllerRef.current.acceptSourceRevision(response.sourceRevision) && isContinuation) {
+          if (queryControllerRef.current.acceptSourceRevision(response.sourceRevision) && (isContinuation || token != null)) {
             setStarts(firstPage);
             setRevisionChanged(true);
             setRevisionRefetchNonce((value) => value + 1);
+            return;
+          }
+          // Advanced search may spend a whole scan budget without a hit.
+          // Skip a bounded number of empty cursor windows, never visible hits.
+          if (remaining > 0 && response.results.length === 0 && response.nextCursor
+            && response.nextCursor !== token && response.nextOffset != null) {
+            fetchPage(response.nextOffset, response.nextCursor, remaining - 1);
             return;
           }
           setSources(usableSources(response.sourceHealth));
@@ -491,7 +500,7 @@ export function CommandModal({
           setGlobalResultState({ query: committedTrimmedSearch, results: [] });
           setQueryState("failed");
           const message = readableError(error);
-          if (isContinuation && message === "global_search_cursor_stale") {
+          if ((isContinuation || token != null) && message === "global_search_cursor_stale") {
             setStarts(firstPage);
             setRevisionChanged(true);
             return;
@@ -508,13 +517,15 @@ export function CommandModal({
                 ? t("globalIndexErrorPermissionRequired")
                 : t("commandSearchFailed"));
         });
-    }, isContinuation ? 0 : 50);
+    }
+    const timer = window.setTimeout(() => fetchPage(offset, cursor, filterCount && !revisionChanged ? 3 : 0),
+      isContinuation ? 0 : 50);
 
     return () => {
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [committedSearch, cursor, filterCount, filters, hasCriteria, isContinuation, offset, revisionRefetchNonce, t]);
+  }, [committedSearch, cursor, filterCount, filters, hasCriteria, isContinuation, offset, revisionChanged, revisionRefetchNonce, t]);
 
   useEffect(() => {
     setActiveIndex((index) => Math.min(index, Math.max(0, visibleResults.length - 1)));
@@ -596,7 +607,8 @@ export function CommandModal({
 
   function closeSpotlight() {
     if (isComposingRef.current) return;
-    if (filtersOpen) {
+    if (filtersOpen || smartOpen) {
+      setSmartOpen(false);
       setFiltersOpen(false);
       inputRef.current?.focus();
     } else dismissSpotlight();
@@ -705,7 +717,7 @@ export function CommandModal({
             if (standalone) closeSpotlight();
             return;
           }
-          if (event.target instanceof Element && event.target.closest("#spotlight-filters")) return;
+          if (event.target instanceof Element && event.target.closest("#spotlight-filters, #spotlight-smart")) return;
           if (shouldShowIdleState && (event.key === "ArrowDown" || event.key === "ArrowUp")) {
             const buttons = [...event.currentTarget.querySelectorAll<HTMLButtonElement>("[data-spotlight-idle-action]")];
             const index = buttons.findIndex((button) => button === event.target);
@@ -833,13 +845,35 @@ export function CommandModal({
             aria-expanded={filtersOpen}
             aria-controls={filtersOpen ? "spotlight-filters" : undefined}
             disabled={isComposing || libraryActionPending}
-            onClick={() => setFiltersOpen(open => !open)}>
+            onClick={() => { setSmartOpen(false); setFiltersOpen(open => !open); }}>
             <SlidersHorizontal size={15} aria-hidden="true" />
             <span className="hidden sm:inline">{t("globalSearchFilters")}</span>
             {filterCount > 0 && <span className="font-mono">{filterCount}</span>}
           </button>
+          {!standalone && (
+            <IconButton type="button" aria-label={t("smartFolders")} title={t("smartFolders")}
+              aria-expanded={smartOpen} aria-controls={smartOpen ? "spotlight-smart" : undefined}
+              className={smartOpen ? "bg-[var(--zc-primary-soft)] text-[var(--zc-primary-text)]" : ""}
+              disabled={isComposing || libraryActionPending || filtersOpen}
+              onClick={() => setSmartOpen(open => !open)}>
+              <FolderSearch size={16} />
+            </IconButton>
+          )}
           <kbd className={cn(keyBadge, "hidden sm:inline-flex")}>ESC</kbd>
         </div>
+        {!standalone && (smartOpen || shouldShowIdleState) && (
+          <Suspense fallback={smartOpen ? <p role="status" className="p-3 text-xs">{t("loading")}</p> : null}>
+            <SmartFolders t={t} expanded={smartOpen} disabled={isComposing || libraryActionPending}
+              current={hasQuery ? { text: trimmedSearch, filters } : null}
+              open={definition => {
+                setSmartOpen(false);
+                setSearch(definition.text);
+                setCommittedSearch(definition.text);
+                applyFilters(definition.filters);
+                setActiveIndex(0);
+              }} />
+          </Suspense>
+        )}
         {filtersOpen && (
           <AdvancedSearchFilters t={t} filters={filters} sources={sources} apply={applyFilters}
             disabled={isComposing || libraryActionPending} />

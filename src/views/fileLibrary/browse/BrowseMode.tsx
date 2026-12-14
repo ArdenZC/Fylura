@@ -902,6 +902,7 @@ export function BrowseLocationPicker({
   source: ReturnType<typeof useBrowseSourceOwner>;
   t: ReturnType<typeof useI18nContext>["t"];
 }) {
+  const unavailable = usePane()?.restoreError;
   const showLoading = source.locationState === "loading" && source.locations.length === 0;
   const showFailed = source.locationState === "failed" && source.locations.length === 0;
   const showEmpty = source.locationState === "ready" && source.locations.length === 0;
@@ -945,6 +946,12 @@ export function BrowseLocationPicker({
         </div>
       </header>
 
+      {unavailable && <div role="alert" className="grid min-w-0 gap-2 p-3 text-sm">
+        <p>{t("wbUnavailableFolder")}</p>
+        <p className="break-all">{unavailable}</p>
+        <button type="button" className="browse-action justify-self-start" disabled={source.admissionLoading}
+          onClick={() => void source.openKnownLocation(unavailable)}>{t("wbRetryFolder")}</button>
+      </div>}
       {source.locationError ? (
         <NoticeBanner tone="warning" title={t("browseLocationUnavailable")}>
           {t("browseLocationsDesc")}

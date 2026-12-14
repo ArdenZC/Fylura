@@ -214,7 +214,7 @@ try {
     assert.equal(await readPaneCount(page), '4');
     await assertPortalOwnership(page);
     await page.setViewportSize({ width: 800, height: 800 });
-    await page.waitForTimeout(200);
+    await page.locator('.wb-multi-toolbar.is-narrow-switcher').waitFor();
     assert.equal(await page.locator('[data-pane-id]:visible').count(), 1);
     await focusPane(page, 3);
     const narrowSwitcher = page.locator('.wb-multi-toolbar.is-narrow-switcher');
@@ -231,7 +231,7 @@ try {
     await assertPortalOwnership(page);
     await page.screenshot({ path: path.join(output, 'compact-pane.png') });
     await page.setViewportSize({ width: 1800, height: 1100 });
-    await page.waitForTimeout(300);
+    await narrowSwitcher.waitFor({ state: 'hidden' });
     assert.equal(await page.locator('[data-pane-id]:visible').count(), 4);
     assert.equal(await panes.nth(2).locator('[aria-selected="true"]').count(), 1);
     await page.reload();

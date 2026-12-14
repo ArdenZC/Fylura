@@ -1780,14 +1780,29 @@ fn real_filesystem_mutation_burst_refreshes_without_publishing_stale_pages() {
         "browse_enumeration_stale"
     );
 
-    let mut refreshed = runtime
-        .refresh_change(super::types::ChangeRefreshRequest {
+    // A native event delivered after the injected hint must supersede the
+    // in-flight refresh. Require a pending replacement and publish only its page.
+    let mut attempt = 0;
+    let mut refreshed = loop {
+        let result = runtime.refresh_change(super::types::ChangeRefreshRequest {
             monitor_id: monitor.monitor_id.clone(),
-            request_id: "real-burst-after".to_string(),
+            request_id: format!("real-burst-after-{attempt}"),
             page_size: 32,
             query: Default::default(),
-        })
-        .expect("refresh mutated filesystem");
+        });
+        match result {
+            Err(error) if error == "ephemeral_change_refresh_superseded" && attempt < 8 => {
+                runtime
+                    .pending_change(ChangePendingRequest {
+                        monitor_id: monitor.monitor_id.clone(),
+                    })
+                    .expect("pending newer burst")
+                    .expect("superseded refresh must remain pending");
+                attempt += 1;
+            }
+            result => break result.expect("refresh mutated filesystem"),
+        }
+    };
     let mut names = refreshed
         .entries
         .iter()

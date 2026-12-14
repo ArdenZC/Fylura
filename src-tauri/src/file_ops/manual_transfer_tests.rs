@@ -1736,6 +1736,14 @@ fn verify_apfs_cross_volume_copy(f: &Fixture, runtime: &FileWorkspaceRuntime, de
         .any(|log| log.id == result.logs[0].id
             && log.status == "success"
             && log.operation_phase == "completed"));
+    let input = source.join("payload");
+    set_test_xattr(&input, "com.apple.ResourceFork", b"fallback fork");
+    copy::verify_cross_volume_clone_fallback(&input, destination);
+    assert_eq!(
+        read_test_xattr(&destination.join("fl23-fallback"), "com.apple.ResourceFork"),
+        b"fallback fork"
+    );
+    eprintln!("APFS_FORCED_ATTEMPT fallbacks=1 contentVerified=true resourceForkVerified=true");
     eprintln!("APFS_CROSS_VOLUME_COPY entries=129 previewMs={preview_ms} executeMs={execute_ms} streamReadBytes={bytes} cloneAttempts=0 contentsVerified=true journalVerified=true");
 }
 

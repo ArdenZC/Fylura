@@ -1797,6 +1797,41 @@ fn copy_tree_from_fd(
     Ok(())
 }
 
+// FL23 only. Exercise the real syscall failure path without changing the
+// production same-device eligibility check.
+#[cfg(test)]
+pub(crate) fn verify_cross_volume_clone_fallback(source: &Path, parent: &Path) {
+    let input = File::open(source).unwrap();
+    let directory = File::open(parent).unwrap();
+    let size = input.metadata().unwrap().len();
+    let name = OsStr::new("fl23-fallback");
+    let mut observer = None;
+    let mut context = DirectoryCopyProgress {
+        progress: None,
+        observer: &mut observer,
+        root_path: parent,
+    };
+    reset_copy_io_metrics();
+    reset_directory_tree_clone_metrics();
+    copy_tree_regular_file(
+        &input,
+        size,
+        directory.as_raw_fd(),
+        name,
+        true,
+        None,
+        &parent.join(name),
+        &mut context,
+    )
+    .unwrap();
+    assert_eq!(directory_tree_clone_metrics(), (0, 1));
+    assert_eq!(copy_io_metrics().1, size);
+    assert_eq!(
+        fs::read(parent.join(name)).unwrap(),
+        fs::read(source).unwrap()
+    );
+}
+
 #[allow(clippy::too_many_arguments)] // Keep source, destination binding, policy, cancellation, and progress explicit.
 fn copy_tree_regular_file(
     source: &File,

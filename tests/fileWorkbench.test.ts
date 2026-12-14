@@ -19,6 +19,8 @@ import { pathCrumbs } from "../src/views/fileLibrary/workbench/PathBar";
 import {
   parsePersistedWorkbench,
   readPersistedWorkbench,
+  readNamedWorkspaces,
+  writeNamedWorkspaces,
   serializeWorkbenchSnapshot,
   writePersistedWorkbench,
 } from "../src/views/fileLibrary/workbench/workbenchPersistence";
@@ -145,6 +147,18 @@ describe("U2 independent workspace instances", () => {
       setItem: (key: string, value: string) => { values.set(key, value); },
       removeItem: (key: string) => { values.delete(key); },
     } as unknown as Storage;
+    const preset = { name: "Research", snapshot: serialized! };
+    expect(readNamedWorkspaces(storage)).toEqual([]);
+    expect(writeNamedWorkspaces([preset], storage)).toBe(true);
+    expect(readNamedWorkspaces(storage)).toEqual([preset]);
+    expect(readPersistedWorkbench(storage)).toBeNull();
+    expect(writeNamedWorkspaces([preset, { ...preset, name: "research" }], storage)).toBe(false);
+    expect(writeNamedWorkspaces([{ ...preset, name: " " }], storage)).toBe(false);
+    const unsafe = { ...serialized!, pendingTransfer: { ticket: "expired" } };
+    expect(writeNamedWorkspaces([{ ...preset, snapshot: unsafe }], storage)).toBe(false);
+    expect(readNamedWorkspaces(storage)).toEqual([preset]);
+    expect(readNamedWorkspaces({ getItem: () => JSON.stringify([{ ...preset, snapshot: unsafe }]) } as unknown as Storage)).toBeNull();
+    expect(writeNamedWorkspaces([preset], { setItem: () => { throw new Error("quota"); } } as unknown as Storage)).toBe(false);
     values.set("zen-canvas:file-library-workbench:v1", JSON.stringify(serialized));
     expect(readPersistedWorkbench(storage)).toEqual(serialized);
     expect(values.has("fylura:file-library-workbench:v1")).toBe(true);

@@ -17,6 +17,7 @@ export interface PaneContextValue {
   scope: LibraryScope;
   setScope: (scope: LibraryScope) => void;
   routingHint: string;
+  restoreError?: string;
   pathTargetKey?: string | null;
   updateLocation: (path: string, targetKey?: string | null) => void;
   activate: () => void;

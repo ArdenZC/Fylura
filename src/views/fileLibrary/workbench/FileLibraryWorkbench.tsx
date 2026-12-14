@@ -49,10 +49,11 @@ import {
   writeExpandedTreePaths,
   writePersistedWorkbench,
   type PersistedWorkbenchPane,
+  type PersistedWorkbench,
 } from "./workbenchPersistence";
 import type { Translator } from "../../../types/ui";
 import { useWorkbenchDrag } from "./useWorkbenchDrag";
-import { readableError } from "../../../utils/viewHelpers";
+import { NamedWorkspaces } from "./NamedWorkspaces";
 import { useNativeFileDrop } from "./useNativeFileDrop";
 import { fileLibraryPathPlatform, normalizeFileLibraryPath } from "../pathSemantics";
 import "./workbench.css";
@@ -112,12 +113,32 @@ function tabLabel(tab: WorkbenchTab, t: Translator) {
   );
 }
 
-export function FileLibraryWorkbench({
-  Pane,
-  active: workspaceActive = true,
-}: {
+interface WorkbenchProps {
   Pane: ComponentType;
   active?: boolean;
+}
+
+export function FileLibraryWorkbench(props: WorkbenchProps) {
+  const { replaceRoot } = useFileLibraryExperience();
+  const [preset, setPreset] = useState<{ snapshot: PersistedWorkbench; generation: number }>();
+  return <WorkbenchSession key={preset?.generation ?? 0} {...props} initial={preset?.snapshot}
+    switchTo={replaceRoot && ((snapshot) => {
+      const actions = useFileManagementStore.getState();
+      if (actions.transferOpen || actions.transferActive || actions.transferRunning ||
+          actions.pendingAction || actions.pendingTransfer) return;
+      replaceRoot();
+      setPreset({ snapshot, generation: (preset?.generation ?? 0) + 1 });
+    })} />;
+}
+
+function WorkbenchSession({
+  Pane,
+  active: workspaceActive = true,
+  initial,
+  switchTo,
+}: WorkbenchProps & {
+  initial?: PersistedWorkbench;
+  switchTo?: (snapshot: PersistedWorkbench) => void;
 }) {
   const { controller: rootController } = useFileLibraryExperience();
   const { platform } = useChromeContext();
@@ -133,7 +154,8 @@ export function FileLibraryWorkbench({
   const [mutationEpochs, setMutationEpochs] = useState<Record<string, number>>(
     {},
   );
-  const [restoreErrors, setRestoreErrors] = useState<Record<string, string>>({});
+  const [showWorkspaces, setShowWorkspaces] = useState(false);
+  const [restoreErrors, setRestoreErrors] = useState<Record<string, PersistedWorkbenchPane>>({});
   const [workspaceReady, setWorkspaceReady] = useState(false);
   const restoreStarted = useRef(false);
   const workspaceReadyRef = useRef(false);
@@ -149,7 +171,7 @@ export function FileLibraryWorkbench({
   useEffect(() => {
     if (restoreStarted.current) return;
     let cancelled = false;
-    const saved = readPersistedWorkbench();
+    const saved = initial ?? readPersistedWorkbench();
     if (!saved) {
       restoreStarted.current = true;
       setWorkspaceReady(true);
@@ -185,7 +207,7 @@ export function FileLibraryWorkbench({
           const runtimePane = runtimeTab.panes[paneIndex];
           if (!runtimePane) return;
           if (savedPane.path) model.updatePath(runtimePane.id, savedPane.path);
-          treeTransfers.push({
+          if (!initial) treeTransfers.push({
             sourcePaneId: savedPane.id,
             runtimePaneId: runtimePane.id,
             paths: readExpandedTreePaths(savedPane.id),
@@ -240,7 +262,7 @@ export function FileLibraryWorkbench({
             if (!navigated)
               throw new Error(tRef.current("wbNavigationFailed"));
           }
-        } catch (cause) {
+        } catch {
           if (
             cancelled ||
             runtimePane.controller.workspace.session.requestEpoch !== ownedEpoch
@@ -248,7 +270,7 @@ export function FileLibraryWorkbench({
             return;
           setRestoreErrors((current) => ({
             ...current,
-            [runtimePane.id]: `${tRef.current("wbNavigationFailed")}: ${readableError(cause)}`,
+            [runtimePane.id]: savedPane,
           }));
         } finally {
           if (!keepActive) await runtimePane.controller.suspend();
@@ -296,17 +318,29 @@ export function FileLibraryWorkbench({
     };
   }, [model]);
 
+  const capture = useCallback(() => {
+    const runtime: WorkspacePlatform | null =
+      platform === "win32" ? "windows" : platform === "darwin" ? "macos" : null;
+    const snapshot = serializeWorkbenchSnapshot(model.getSnapshot(), runtime);
+    // Keep unavailable locations retryable across a restart, until the user
+    // chooses a new location. Never substitute old runtime IDs.
+    for (const tab of snapshot?.tabs ?? []) {
+      for (const pane of tab.panes) {
+        const failed = restoreErrors[pane.id];
+        if (failed && !pane.restore) {
+          pane.path = failed.path;
+          pane.restore = failed.restore;
+        }
+      }
+    }
+    return snapshot;
+  }, [model, platform, restoreErrors]);
+
   useEffect(() => {
     if (!workspaceReady) return;
     let timer: ReturnType<typeof setTimeout> | null = null;
     const persistNow = () => {
-      const runtime: WorkspacePlatform | null =
-        platform === "win32"
-          ? "windows"
-          : platform === "darwin"
-            ? "macos"
-            : null;
-      const snapshot = serializeWorkbenchSnapshot(model.getSnapshot(), runtime);
+      const snapshot = capture();
       if (snapshot) writePersistedWorkbench(snapshot);
     };
     const persist = () => {
@@ -333,7 +367,7 @@ export function FileLibraryWorkbench({
       document.removeEventListener("visibilitychange", onVisibilityChange);
       unsubscribe.forEach((stop) => stop());
     };
-  }, [model, platform, state.activeTabId, state.tabs, workspaceReady]);
+  }, [model, capture, state.activeTabId, state.tabs, workspaceReady]);
   useLayoutEffect(() => {
     if (useFileManagementStore.getState().activePaneId !== active.activePaneId)
       useFileManagementStore.getState().activatePane(active.activePaneId);
@@ -688,6 +722,10 @@ export function FileLibraryWorkbench({
     if (paneMenuTimerRef.current !== null) window.clearTimeout(paneMenuTimerRef.current);
   }, []);
 
+  useEffect(() => {
+    if (initial && workspaceReady) paneMenuTriggerRef.current?.focus();
+  }, [initial, workspaceReady]);
+
   const isFinderSingle = platform === "darwin" && state.tabs.length === 1 && active.paneCount === 1;
 
   return (
@@ -942,11 +980,21 @@ export function FileLibraryWorkbench({
                   <p className="wb-pane-menu-hint">{!wide ? t("wbCompactPane") : t("wbDragHint")}</p>
                 </>
               ) : null}
+              <div className="wb-pane-menu-actions">
+                <button type="button" aria-haspopup="dialog" disabled={!workspaceReady || transferLocked}
+                  onClick={() => setShowWorkspaces(true)}>
+                  <PaneLayoutIcon count={4} layout="grid" />{t("wbWorkspaces")}
+                </button>
+              </div>
             </div> : null}
           </div>
           <div className="wb-tab-cta" data-wb-tab-cta="" />
         </div>
       </header>
+      {showWorkspaces && <NamedWorkspaces capture={capture}
+        locked={!switchTo || transferLocked || management.transferRunning || !!management.pendingAction || !!management.pendingTransfer}
+        open={snapshot => switchTo?.(snapshot)} close={() => setShowWorkspaces(false)}
+        restoreFocus={() => paneMenuTriggerRef.current} />}
       {active.paneCount > 1 ? (
         <div
           className={wide ? "wb-multi-toolbar" : "wb-multi-toolbar is-narrow-switcher"}
@@ -1030,7 +1078,7 @@ export function FileLibraryWorkbench({
                 }}
                 targetPaneId={tab.id === active.id && pane.id === active.activePaneId ? destinationPane?.id : tab.activePaneId}
                 mutationEpoch={mutationEpochs[pane.id] ?? 0}
-                restoreError={restoreErrors[pane.id] ?? ""}
+                restoreError={restoreErrors[pane.id]?.path || (restoreErrors[pane.id] ? t("wbNavigationFailed") : "")}
                 activate={() => focus(tab.id, pane.id)}
                 activateTarget={() => {
                   if (destinationPane) focus(tab.id, destinationPane.id);
@@ -1228,6 +1276,7 @@ const PaneHost = memo(function PaneHost({
     projection: pane.projection,
     scope,
     setScope,
+    restoreError,
     routingHint: panePath,
     pathTargetKey: panePathTargetKey,
     updateLocation,
@@ -1254,11 +1303,6 @@ const PaneHost = memo(function PaneHost({
       onLostPointerCapture={props.onLostPointerCapture}
       onClickCapture={props.onClickCapture}
     >
-      {restoreError && (
-        <div className="wb-pane-hint" role="alert">
-          {restoreError}
-        </div>
-      )}
       <PaneContext.Provider value={value}>
         <FileLibraryExperienceProvider
           active={retained}

@@ -103,6 +103,7 @@ impl ThumbnailReadGate for FakeGate {
 }
 
 struct FakeRenderer {
+    panic_once: AtomicBool,
     descriptor: ThumbnailRendererDescriptor,
     renders: Arc<AtomicUsize>,
     render_order: Arc<Mutex<Vec<String>>>,
@@ -126,6 +127,7 @@ impl FakeRenderer {
                     ..ResourceHints::empty()
                 },
             ),
+            panic_once: AtomicBool::new(false),
             renders: Arc::new(AtomicUsize::new(0)),
             render_order: Arc::new(Mutex::new(Vec::new())),
             read,
@@ -170,6 +172,10 @@ impl ThumbnailRenderer for FakeRenderer {
         if self.read {
             let _ = context.read_bounded(0, 64)?;
         }
+        assert!(
+            !self.panic_once.swap(false, Ordering::SeqCst),
+            "fixture renderer panic"
+        );
         context.ensure_active()?;
         Ok(ThumbnailRenderOutput {
             bytes: b"png".to_vec(),

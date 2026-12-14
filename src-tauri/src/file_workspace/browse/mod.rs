@@ -4194,6 +4194,23 @@ mod tests {
     }
 
     #[test]
+    fn lost_notifications_invalidate_both_initial_and_published_selection() {
+        let fixture = Fixture::new();
+        let monitor = SelectionChangeMonitor::watch(&fixture.root).unwrap();
+        // Queue overflow and notify rescan both latch this signal. A later
+        // empty batch cannot prove that the captured namespace is intact.
+        monitor.unavailable.store(true, Ordering::Release);
+        assert!(matches!(
+            monitor.reconcile_initial_creates(&fixture.root, &[], &[]),
+            Err(BrowseError::SelectionSnapshotStale)
+        ));
+        assert!(matches!(
+            monitor.reconcile(&fixture.root, &HashSet::new(), false, false),
+            Err(BrowseError::SelectionSnapshotStale)
+        ));
+    }
+
+    #[test]
     fn split_initial_write_requires_a_matching_create_and_unchanged_identity() {
         let fixture = Fixture::new();
         let first = fixture.root.join("first.txt");

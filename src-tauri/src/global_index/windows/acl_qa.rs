@@ -4,8 +4,10 @@ use super::service::{
     call_index_service_stream, visibility::readable_size, IndexServiceCommand, IndexServiceEvent,
     IndexServiceRequest,
 };
+use crate::db::Database;
+use crate::global_index::commands::revalidated_global_entry;
 use crate::global_index::models::{
-    GlobalVolume, PROVIDER_WINDOWS_MFT_USN, SCOPE_AUTHORIZATION_AUTHORIZED,
+    GlobalEntryInput, GlobalVolume, PROVIDER_WINDOWS_MFT_USN, SCOPE_AUTHORIZATION_AUTHORIZED,
 };
 use std::{
     error::Error,
@@ -65,12 +67,12 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
         IndexServiceCommand::StartInitialIndex {
             source_id: source_id.clone(),
         },
-        Some(source),
+        Some(source.clone()),
     );
     let start = Instant::now();
     let mut count = 0;
     let mut own = None;
-    let mut saw_revocable = false;
+    let mut captured = None;
     let leaked = |json: &str| {
         let text = json.to_ascii_lowercase();
         text.contains(&forbidden) || (!revocable && text.contains(changed))
@@ -93,12 +95,16 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
                     }
                     own = Some(entry);
                 } else if entry.name == changed && Path::new(&entry.path) == root.join(changed) {
-                    saw_revocable = true;
+                    if captured.is_some() {
+                        return Err("duplicate revocation fixture row".into());
+                    }
+                    captured = Some(entry);
                 }
             }
         }
         Ok(())
     })?;
+    let saw_revocable = captured.is_some();
     let stream_us = start.elapsed().as_micros();
     eprintln!(
         "ACL QA: ok={} status={:?} code={:?} rows={} own={} revocable={}",
@@ -128,6 +134,11 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
             return Err("interactive identity validation failed".into());
         }
     }
+    let cached_access = if owner == "alpha" {
+        Some(check_cached_access(root, &source, &own, captured.as_ref())?)
+    } else {
+        None
+    };
     eprintln!("ACL QA: writing verified measurements");
     let report = File::create_new(root.join(owner).join(format!("{phase}.json")))?;
     serde_json::to_writer(
@@ -135,8 +146,62 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
         &serde_json::json!({
             "phase":phase, "protocol":response.protocol_version, "visibleRows":count,
             "ownRowVerified":true, "peerDenied":true,"revocableVisible":saw_revocable,
-            "streamUs":stream_us, "warmIdentityCheckNs":samples
+            "cachedAccess":cached_access, "streamUs":stream_us, "warmIdentityCheckNs":samples
         }),
     )?;
     Ok(())
+}
+
+// Keep the original service rows in Alpha's disposable directory across
+// processes. Never refresh this database from the post-revocation stream.
+fn check_cached_access(
+    root: &Path,
+    source: &GlobalVolume,
+    own: &GlobalEntryInput,
+    captured: Option<&GlobalEntryInput>,
+) -> Result<bool, Box<dyn Error>> {
+    let path = root.join("alpha").join("cached.sqlite3");
+    if captured.is_some() {
+        File::create_new(&path)?;
+    } else if !path.is_file() {
+        return Err("missing pre-revocation catalog".into());
+    }
+    let db = Database::open(path)?;
+    if let Some(row) = captured {
+        db.upsert_global_volume(source)?;
+        db.upsert_global_entries_batch(&[own.clone(), row.clone()])?;
+    }
+    // Require a live positive control, not merely a catalog-wide rejection.
+    revalidated_global_entry(&db, &own.entry_id())?;
+    let rows = db.search_global_entries("revocable", 2, 0)?;
+    let [row] = rows.as_slice() else {
+        return Err("expected one retained repository candidate".into());
+    };
+    if row.volume_id != source.id
+        || row.source_provider != PROVIDER_WINDOWS_MFT_USN
+        || Path::new(&row.path) != root.join("revocable.txt")
+        || row.is_directory
+    {
+        return Err("unexpected cached candidate".into());
+    }
+    // Exercise the search page's live guard and the shared Open/Reveal
+    // revalidation without launching an application or disclosing a path.
+    let size = readable_size(&row.path, &row.volume_id, &row.platform_file_id, false);
+    let activation = revalidated_global_entry(&db, &row.id);
+    match captured {
+        Some(entry)
+            if row.id == entry.entry_id() && size == Some(entry.size) && activation.is_ok() =>
+        {
+            Ok(true)
+        }
+        None if size.is_none()
+            && matches!(
+                activation.as_ref().err().map(String::as_str),
+                Some("global_search_result_unreadable" | "global_search_result_identity_changed")
+            ) =>
+        {
+            Ok(false)
+        }
+        _ => Err("cached search or activation access mismatch".into()),
+    }
 }

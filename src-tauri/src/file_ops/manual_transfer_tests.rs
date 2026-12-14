@@ -1474,6 +1474,15 @@ fn read_test_acl(path: &Path) -> Vec<String> {
 #[cfg(target_os = "macos")]
 #[test]
 fn fl23_macos_apfs_cross_volume_directory_move_and_restore_preserve_resource_forks() {
+    let filesystem = run_apfs_cross_volume_fixture();
+    eprintln!(
+        "FL23_APFS_NATIVE_PASS fs={} distinct_volume=true directory_move=true restore=true source_retired=true",
+        filesystem
+    );
+}
+
+#[cfg(target_os = "macos")]
+fn run_apfs_cross_volume_fixture() -> String {
     let mut volume = IsolatedApfsVolume::create();
     use std::os::unix::fs::MetadataExt;
 
@@ -1609,11 +1618,6 @@ fn fl23_macos_apfs_cross_volume_directory_move_and_restore_preserve_resource_for
         source_acl
     );
     assert!(!target.exists());
-    eprintln!(
-        "FL23_APFS_NATIVE_PASS fs={} distinct_volume=true directory_move=true restore=true source_retired=true",
-        macos_filesystem_type(&volume.mountpoint)
-    );
-
     let link_ticket = runtime
         .capture_transfer(CaptureRequest {
             refs: vec![],
@@ -1658,7 +1662,9 @@ fn fl23_macos_apfs_cross_volume_directory_move_and_restore_preserve_resource_for
         verify_apfs_cross_volume_copy(&f, &runtime, &destination);
     }
     runtime.dispose();
+    let filesystem = macos_filesystem_type(&volume.mountpoint);
     volume.detach().expect("detach task-owned APFS fixture");
+    filesystem
 }
 
 // Share FL23's distinct APFS image and its isolated process. Use the
@@ -1736,6 +1742,21 @@ fn verify_apfs_cross_volume_copy(f: &Fixture, runtime: &FileWorkspaceRuntime, de
         .any(|log| log.id == result.logs[0].id
             && log.status == "success"
             && log.operation_phase == "completed"));
+    let input = source.join("payload");
+    set_test_xattr(&input, "com.apple.ResourceFork", b"fallback fork");
+    copy::verify_cross_volume_clone_fallback(&input, destination);
+    assert_eq!(
+        read_test_xattr(&destination.join("fl23-fallback"), "com.apple.ResourceFork"),
+        b"fallback fork"
+    );
+    assert_eq!(
+        read_test_xattr(
+            &destination.join("fl23-no-progress"),
+            "com.apple.ResourceFork"
+        ),
+        b"fallback fork"
+    );
+    eprintln!("APFS_FORCED_ATTEMPT fallbacks=1 contentVerified=true resourceForkVerified=true");
     eprintln!("APFS_CROSS_VOLUME_COPY entries=129 previewMs={preview_ms} executeMs={execute_ms} streamReadBytes={bytes} cloneAttempts=0 contentsVerified=true journalVerified=true");
 }
 

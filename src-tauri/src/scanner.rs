@@ -1188,7 +1188,8 @@ fn run_scan_run<R: Runtime>(
         }
         Err(error) => return Err(error),
     };
-    let _qos_scope = crate::resource_governor::scope_thread_qos(scan_work_class(legacy));
+    let class = resource_lease.class();
+    let _qos_scope = crate::resource_governor::scope_thread_qos(class);
     let skipped_for_filter = Arc::clone(&skipped);
     let mut batch = ScanBatchBuffer::new(started_at);
     let root = PathBuf::from(&root_label);
@@ -1238,6 +1239,8 @@ fn run_scan_run<R: Runtime>(
     }
 
     let path_filter = ManagedPathFilter::new(&root);
+    #[cfg(windows)]
+    let mut traversal_priority = crate::resource_governor::scan_io::traversal_priority(class);
     let walker = WalkDir::new(&root)
         .parallelism(scan_walk_parallelism(&resource_lease))
         .skip_hidden(true)
@@ -1248,26 +1251,44 @@ fn run_scan_run<R: Runtime>(
                 children.clear();
                 return;
             }
-            children.retain(|entry_result| match entry_result {
-                Ok(entry)
-                    if path_filter.excludes(&entry.path(), entry.file_type().is_dir())
-                        || entry.file_type().is_dir()
-                            && entry
-                                .metadata()
-                                .is_ok_and(|metadata| metadata_is_link_or_reparse(&metadata)) =>
-                {
-                    skipped_for_filter.fetch_add(1, Ordering::Relaxed);
-                    false
+            // A single wide directory can require thousands of metadata
+            // checks here before the walker publishes its first child.
+            #[cfg(windows)]
+            let mut checkpoint = crate::resource_governor::scan_io::scan_checkpoint(class);
+            children.retain(|entry_result| {
+                #[cfg(windows)]
+                checkpoint();
+                #[cfg(all(test, feature = "performance-test-tauri"))]
+                crate::resource_governor::scan_io::activity::FILTER
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                match entry_result {
+                    Ok(entry)
+                        if path_filter.excludes(&entry.path(), entry.file_type().is_dir())
+                            || entry.file_type().is_dir()
+                                && entry.metadata().is_ok_and(|metadata| {
+                                    metadata_is_link_or_reparse(&metadata)
+                                }) =>
+                    {
+                        skipped_for_filter.fetch_add(1, Ordering::Relaxed);
+                        false
+                    }
+                    _ => true,
                 }
-                _ => true,
             });
         });
 
+    #[cfg(windows)]
+    let mut checkpoint = crate::resource_governor::scan_io::scan_checkpoint(class);
     for entry_result in walker {
+        #[cfg(windows)]
+        checkpoint();
         if is_scan_cancelled(&cancel_flag) {
             break;
         }
 
+        #[cfg(all(test, feature = "performance-test-tauri"))]
+        crate::resource_governor::scan_io::activity::WALK
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         match entry_result {
             Ok(entry) => match entry_to_payload(&entry) {
                 Ok(Some(payload)) => {
@@ -1292,6 +1313,9 @@ fn run_scan_run<R: Runtime>(
         }
 
         if batch.should_flush(Instant::now()) {
+            // Never carry reduced I/O priority across a shared SQLite write.
+            #[cfg(windows)]
+            drop(traversal_priority);
             if let Err(error) = flush_scan_batch(
                 app,
                 db,
@@ -1304,8 +1328,14 @@ fn run_scan_run<R: Runtime>(
             ) {
                 return abort_scan_run(app, db, run_id, error);
             }
+            #[cfg(windows)]
+            {
+                traversal_priority = crate::resource_governor::scan_io::traversal_priority(class);
+            }
         }
     }
+    #[cfg(windows)]
+    drop(traversal_priority);
 
     let durable_before_flush = db.get_scan_run_record(run_id)?;
     let cancelled = is_scan_cancelled(&cancel_flag)
@@ -1494,13 +1524,20 @@ fn flush_scan_batch<R: Runtime>(
         processed_bytes: batch.processed_bytes,
         warnings: batch.warnings,
     };
+    #[cfg(all(test, feature = "performance-test-tauri"))]
+    crate::resource_governor::scan_io::activity::PERSIST
+        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let updated = db.persist_scan_batch(
         run_id,
         cursor.run_revision,
         cursor.root_revision,
         cursor.session_revision,
         &input,
-    )?;
+    );
+    #[cfg(all(test, feature = "performance-test-tauri"))]
+    crate::resource_governor::scan_io::activity::FINISH
+        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let updated = updated?;
     cursor.update(&updated);
     let entries = std::mem::take(&mut batch.entries);
     let errors = std::mem::take(&mut batch.errors);

@@ -118,7 +118,13 @@ macro_rules! begin_managed_scan_write_transaction {
             managed_scan_operation,
             managed_scan_run_id,
         );
+        #[cfg(all(test, feature = "performance-test-tauri"))]
+        let begin_started = std::time::Instant::now();
         let transaction_result = $conn.transaction_with_behavior(TransactionBehavior::Immediate);
+        #[cfg(all(test, feature = "performance-test-tauri"))]
+        crate::resource_governor::scan_io::activity::BEGIN_US.fetch_add(
+            begin_started.elapsed().as_micros() as usize, std::sync::atomic::Ordering::Relaxed,
+        );
         #[cfg(all(test, feature = "performance-test-tauri"))]
         let trace_transaction = finish_managed_scan_trace_begin(
             trace_transaction_attempt,

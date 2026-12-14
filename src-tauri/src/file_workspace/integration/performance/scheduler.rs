@@ -265,6 +265,7 @@ fn managed_scan_pressure_preserves_foreground_browse_and_releases() {
     let (foreground_tx, foreground_rx) = mpsc::channel();
     let foreground_started = Instant::now();
     let foreground = thread::spawn(move || {
+        let acquire_started = Instant::now();
         let result = foreground_scheduler
             .acquire(
                 WorkRequest::new(
@@ -279,16 +280,19 @@ fn managed_scan_pressure_preserves_foreground_browse_and_releases() {
                 )
                 .with_session_id("w1-11-foreground-session"),
             )
-            .map(|_| ());
+            .map(|_| acquire_started.elapsed().as_micros());
         let _ = foreground_tx.send(result);
     });
     thread::sleep(Duration::from_millis(100));
+    let cancel_started = Instant::now();
     let cancelled_one = scans.first().is_some_and(|scan| {
         cancel_performance_managed_scan(&scan_db, &jobs, &dedupe_jobs, &scan.run_id).is_ok()
     });
+    let cancel_us = cancel_started.elapsed().as_micros();
     let foreground_result = foreground_rx.recv_timeout(Duration::from_secs(30));
     let foreground_wait_ms = foreground_started.elapsed().as_millis();
-    let foreground_admitted = foreground_result.is_ok_and(|result| result.is_ok());
+    let acquire_us = foreground_result.ok().and_then(Result::ok);
+    let foreground_admitted = acquire_us.is_some();
     foreground
         .join()
         .expect("foreground scheduler admission joins");
@@ -340,7 +344,7 @@ fn managed_scan_pressure_preserves_foreground_browse_and_releases() {
     let cancellation_releases = cancel_and_join_scans(&scan_db, &jobs, &dedupe_jobs, &mut scans);
     // The guard scopes capture through all worker cancellation/finalization
     // writes and resets even if the test unwinds before this point.
-    drop(write_trace);
+    let writes = write_trace.finish();
     let original_cancelled_run_status = scan_run_ids.first().and_then(|run_id| {
         scan_db
             .get_scan_run_record(run_id)
@@ -439,6 +443,16 @@ fn managed_scan_pressure_preserves_foreground_browse_and_releases() {
             (
                 "pressure_first_page_samples_us".to_string(),
                 json!(pressure_samples),
+            ),
+            ("foreground_acquire_us".to_string(), json!(acquire_us)),
+            ("scan_cancel_call_us".to_string(), json!(cancel_us)),
+            (
+                "scan_transactions_through_teardown".to_string(),
+                json!(writes.transaction_count),
+            ),
+            (
+                "scan_busy_through_teardown".to_string(),
+                json!(writes.busy_count),
             ),
             ("foreground_wait_ms".to_string(), json!(foreground_wait_ms)),
             ("foreground_deadline_ms".to_string(), json!(30_000)),
@@ -561,9 +575,12 @@ fn emit_browse_stage_observations(report: stage_trace::Report) {
         let accounting_valid = sample.entered && sample.inner_ns == Some(accounted) && residual.is_some();
         // Timer-only proxy excludes TLS/borrow/CPU-API costs and is not an
         // observer-free control. Mark obvious timer perturbation conservatively.
-        let timer_proxy = calibration.timer_pair_max_ns.saturating_mul(12);
+        let timer_proxy = calibration.timer_pair_max_ns.saturating_mul(sample.marks + 4);
         let perturbed = sample.outer_ns.is_some_and(|outer| timer_proxy > outer / 10);
         json!({
+            "scan_before": sample.scan_before,
+            "scan_after": sample.scan_after,
+            "timer_marks": sample.marks,
             "group": sample.group, "sample": sample.sample,
             "outer_wall_us": sample.outer_ns.map(|ns| ns as f64 / 1000.0),
             "inner_wall_us": sample.inner_ns.map(|ns| ns as f64 / 1000.0),
@@ -579,6 +596,7 @@ fn emit_browse_stage_observations(report: stage_trace::Report) {
         })
     }).collect::<Vec<_>>();
     metrics::emit_metric("browse_stage_diagnostic", if calibration.cpu_available { metrics::OBSERVED } else { metrics::UNVERIFIED }, [
+        ("scan_counter_names".to_string(), json!(crate::resource_governor::scan_io::activity::NAMES)),
         ("stage_names".to_string(), json!(stage_trace::NAMES)),
         ("groups".to_string(), json!(["idle", "pressure"])),
         ("observations".to_string(), json!(rows)),
@@ -591,7 +609,7 @@ fn emit_browse_stage_observations(report: stage_trace::Report) {
         ("cpu_min_positive_observed_delta_100ns".to_string(), json!(calibration.cpu_min_positive_delta_100ns)),
         ("cpu_resolution_status".to_string(), json!("CPU_RESOLUTION_INSUFFICIENT")),
         ("cpu_vs_wait".to_string(), json!("CPU_VS_WAIT_INCONCLUSIVE")),
-        ("limitations".to_string(), json!("100ns units do not establish effective resolution; adjacent reads are not a resolution guarantee; raw CPU interval surrounds outer timer; residual includes DTO and observer/envelope costs; lock-held totals overlap stages; stage 5 includes current-check sessions lock; stage 6 includes source lock; timer proxy excludes TLS overhead; no clean A/B or off-CPU attribution")),
+        ("limitations".to_string(), json!("100ns units do not establish effective resolution; adjacent reads are not a resolution guarantee; raw CPU interval surrounds outer timer; residual includes DTO and observer/envelope costs; lock-held totals overlap stages; stage 5 includes current-check sessions lock; former stage 6 now spans 6 and 9–12; scan counters are process-wide relaxed snapshots surrounding each sample, not causal attribution; backoff and priority are Windows only; BEGIN IMMEDIATE elapsed includes execution and possible lock waits charged at completion; disk queue depth unavailable; timer proxy excludes TLS overhead; no clean A/B or off-CPU attribution")),
     ]);
 }
 
@@ -637,6 +655,7 @@ fn browse_stage_observation_scope_and_percentile_contract() {
         assert_eq!((row.group, row.sample), (u8::from(i >= 20), i % 20));
         assert!(row.entered && row.completed);
         assert_eq!(row.entries, 5);
+        assert_eq!(row.marks, 1);
         assert_eq!(row.inner_ns, Some(row.stages_ns.iter().sum()));
     }
     // Reuse the existing tiny fixture and publication barrier, never the

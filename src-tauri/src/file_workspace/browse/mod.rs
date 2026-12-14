@@ -1006,6 +1006,8 @@ impl BrowseService {
         self.validate_request_id(&request_id)?;
         let page_size = self.limits.page_size(page_size)?;
         let query = query.normalized()?;
+        #[cfg(windows)]
+        let _browse_read = crate::resource_governor::scan_io::browse_read();
         self.verify_session_root(session_id)?;
 
         #[cfg(all(test, feature = "performance-test-tauri"))]
@@ -1072,6 +1074,8 @@ impl BrowseService {
             return Err(BrowseError::InvalidCursor);
         }
         let page_size = self.limits.page_size(page_size)?;
+        #[cfg(windows)]
+        let _browse_read = crate::resource_governor::scan_io::browse_read();
         self.verify_session_root(session_id)?;
         let enumeration = {
             let sessions = self
@@ -2298,10 +2302,14 @@ fn read_entries(
     enumeration: &EnumerationState,
     page_size: usize,
 ) -> Result<(Vec<PendingEntry>, bool), BrowseError> {
+    #[cfg(all(test, feature = "performance-test-tauri"))]
+    stage_trace::mark(9);
     let mut source = enumeration
         .source
         .lock()
         .map_err(|_| BrowseError::StateUnavailable)?;
+    #[cfg(all(test, feature = "performance-test-tauri"))]
+    stage_trace::mark(6);
     if let Some(sort) = &enumeration.query.sort {
         if !source.sort_ready {
             let mut eof = false;
@@ -2490,7 +2498,12 @@ fn entry_matches_query(entry: &PendingEntry, query: &BrowseQuerySpecV1) -> bool 
 }
 
 fn next_dir_entry(source: &mut EnumerationSource) -> Result<Option<DirEntry>, BrowseError> {
-    match source.read_dir.next() {
+    #[cfg(all(test, feature = "performance-test-tauri"))]
+    stage_trace::mark(10);
+    let next = source.read_dir.next();
+    #[cfg(all(test, feature = "performance-test-tauri"))]
+    stage_trace::mark(6);
+    match next {
         None => Ok(None),
         Some(Ok(entry)) => Ok(Some(entry)),
         Some(Err(error)) => Err(map_directory_error(error)),
@@ -2499,7 +2512,12 @@ fn next_dir_entry(source: &mut EnumerationSource) -> Result<Option<DirEntry>, Br
 
 fn read_entry(entry: DirEntry) -> Result<PendingEntry, BrowseError> {
     let path = entry.path();
-    let metadata = fs::symlink_metadata(&path).map_err(map_entry_error)?;
+    #[cfg(all(test, feature = "performance-test-tauri"))]
+    stage_trace::mark(11);
+    let metadata = fs::symlink_metadata(&path);
+    #[cfg(all(test, feature = "performance-test-tauri"))]
+    stage_trace::mark(6);
+    let metadata = metadata.map_err(map_entry_error)?;
     if matches!(
         classify_link_like(&path, &metadata),
         LinkLike::Unsafe | LinkLike::Unknown
@@ -2517,7 +2535,12 @@ fn read_entry(entry: DirEntry) -> Result<PendingEntry, BrowseError> {
 
     let name = entry.file_name().to_string_lossy().into_owned();
     let directory_identity = if kind == BrowseEntryKind::Directory {
-        capture_browse_identity(&path).ok()
+        #[cfg(all(test, feature = "performance-test-tauri"))]
+        stage_trace::mark(12);
+        let identity = capture_browse_identity(&path).ok();
+        #[cfg(all(test, feature = "performance-test-tauri"))]
+        stage_trace::mark(6);
+        identity
     } else {
         None
     };
@@ -2827,8 +2850,9 @@ fn classify_link_like(_path: &Path, metadata: &fs::Metadata) -> LinkLike {
 pub(crate) mod stage_trace {
     use std::{cell::RefCell, time::Instant};
 
+    use crate::resource_governor::scan_io::activity;
     pub const CAPACITY: usize = 40;
-    pub const STAGES: usize = 9;
+    pub const STAGES: usize = 13;
     // Stages partition the inner call; lock-held totals are supplementary,
     // overlapping envelopes (2+3+4 and 8), never added to the partition.
     // They include guard release/observer overhead; they are not exact native
@@ -2840,9 +2864,13 @@ pub(crate) mod stage_trace {
         "previous_enumeration_ref_invalidation_lock_held",
         "install_enumeration_lock_release_envelope",
         "current_check_cursor_and_envelope_mixed",
-        "read_entries_metadata_source_lock_error_cleanup_mixed",
+        "read_entries_remaining",
         "publication_sessions_lock_wait",
         "publication_refs_cursor_lock_release_envelope",
+        "source_lock_wait",
+        "directory_iterator_next",
+        "symlink_metadata",
+        "directory_identity",
     ];
 
     #[derive(Clone, Copy, Debug, Default)]
@@ -2851,6 +2879,9 @@ pub(crate) mod stage_trace {
         pub sample: usize,
         pub outer_ns: Option<u64>,
         pub inner_ns: Option<u64>,
+        pub scan_before: [usize; activity::NAMES.len()],
+        pub scan_after: [usize; activity::NAMES.len()],
+        pub marks: u64,
         pub stages_ns: [u64; STAGES],
         pub entered: bool,
         pub completed: bool,
@@ -3018,6 +3049,7 @@ pub(crate) mod stage_trace {
                 state.report.observations[index] = Observation {
                     group,
                     sample,
+                    scan_before: activity::snapshot(),
                     ..Observation::default()
                 };
                 state.current = Some(Current {
@@ -3046,6 +3078,7 @@ pub(crate) mod stage_trace {
                 if let Some(state) = state.as_mut() {
                     if let Some(current) = state.current.take() {
                         let observation = &mut state.report.observations[current.index];
+                        observation.scan_after = activity::snapshot();
                         observation.outer_ns = outer_ns;
                         observation.cpu_delta_100ns = self
                             .cpu_before
@@ -3124,6 +3157,7 @@ pub(crate) mod stage_trace {
                         state.report.observations[current.index].stages_ns[current.stage] +=
                             now.duration_since(last).as_nanos() as u64;
                         current.last = Some(now);
+                        state.report.observations[current.index].marks += 1;
                         current.stage = stage;
                     }
                 }

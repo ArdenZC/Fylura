@@ -78,7 +78,12 @@ fn final_owner_cancellation_abandons_work_and_releases_capacity() {
     renderer.wait = Some(Arc::clone(&wait));
     renderer.entered = Some(Arc::clone(&entered));
     let renderer = Arc::new(renderer);
-    let service = service(gate, renderer, None, ThumbnailServiceConfig::default());
+    let service = service(
+        Arc::clone(&gate),
+        renderer,
+        None,
+        ThumbnailServiceConfig::default(),
+    );
     let task = service
         .request(ThumbnailRequest::new(
             "cancel-final",
@@ -90,14 +95,10 @@ fn final_owner_cancellation_abandons_work_and_releases_capacity() {
     wait_until(&entered);
     assert!(task.cancel());
     assert_eq!(task.join().unwrap_err(), ThumbnailError::Cancelled);
+    assert_eq!(gate.leases.load(Ordering::SeqCst), 0);
+    assert_eq!(service.inner.scheduler.snapshot().running, 0);
+    assert_eq!(service.active_request_count(), 0);
     release_wait(&wait);
-    for _ in 0..10_000 {
-        if service.inner.scheduler.snapshot().running == 0 && service.active_request_count() == 0 {
-            return;
-        }
-        thread::yield_now();
-    }
-    panic!("cancelled thumbnail work did not return to steady state");
 }
 
 #[test]
@@ -330,6 +331,11 @@ fn repeated_request_cancel_cycles_return_to_steady_state() {
             assert!(task.cancel());
             release_wait(&wait);
             assert_eq!(task.join().unwrap_err(), ThumbnailError::Cancelled);
+            assert_eq!(gate.leases.load(Ordering::SeqCst), 0);
+            assert_eq!(
+                service.inner.scheduler.snapshot().granted,
+                ResourceHints::empty()
+            );
         } else {
             release_wait(&wait);
             task.join().expect("request result");

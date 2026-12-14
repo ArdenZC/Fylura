@@ -1650,8 +1650,93 @@ fn fl23_macos_apfs_cross_volume_directory_move_and_restore_preserve_resource_for
         "rejected link operation must not publish a target"
     );
     fs::remove_file(link_path).expect("remove symlink fixture");
+    // The native lane invokes this test alone. Process-wide I/O counters
+    // cannot be reset while unrelated unit tests may also be copying.
+    if std::env::args().any(|arg| arg == "--exact")
+        && std::env::args().any(|arg| arg == "--test-threads=1")
+    {
+        verify_apfs_cross_volume_copy(&f, &runtime, &destination);
+    }
     runtime.dispose();
     volume.detach().expect("detach task-owned APFS fixture");
+}
+
+// Share FL23's distinct APFS image and its isolated process. Use the
+// regular Preview -> confirmed Copy -> History route with cloning enabled.
+#[cfg(target_os = "macos")]
+fn verify_apfs_cross_volume_copy(f: &Fixture, runtime: &FileWorkspaceRuntime, destination: &Path) {
+    use crate::platform::macos::copy;
+    use std::{os::unix::fs::MetadataExt, time::Instant};
+    let source = f.root.join("cross-volume-copy");
+    fs::create_dir(&source).unwrap();
+    let payload = vec![0x5au8; 1024 * 1024];
+    fs::write(source.join("payload"), &payload).unwrap();
+    for n in 0..128u32 {
+        fs::write(source.join(n.to_string()), n.to_le_bytes()).unwrap();
+    }
+    let ticket = runtime
+        .capture_transfer(CaptureRequest {
+            refs: vec![],
+            selection: None,
+            release_ids: vec![],
+            external_paths: vec![normalize_path(&source)],
+        })
+        .unwrap()
+        .remove(0);
+    let start = Instant::now();
+    let plan = preview(
+        runtime,
+        vec![ticket.id],
+        destination,
+        TransferAction::Copy,
+        vec![],
+        vec![],
+    );
+    assert!(plan.rows[0].error.is_none(), "{:?}", plan.rows[0].error);
+    let preview_ms = start.elapsed().as_millis();
+    copy::reset_copy_io_metrics();
+    copy::reset_directory_tree_clone_metrics();
+    let start = Instant::now();
+    let result = execute_moves_with_persistence(
+        &f.db,
+        runtime
+            .take_transfer(TransferExecuteRequest {
+                preview_id: plan.id,
+                confirmed: true,
+            })
+            .unwrap(),
+    )
+    .unwrap();
+    let execute_ms = start.elapsed().as_millis();
+    assert_eq!(
+        result.logs[0].status, "success",
+        "{:?}",
+        result.logs[0].error_message
+    );
+    let (_, bytes) = copy::copy_io_metrics();
+    assert!(bytes >= payload.len() as u64);
+    assert_eq!(copy::directory_tree_clone_metrics(), (0, 0));
+    let target = destination.join("cross-volume-copy");
+    assert_ne!(
+        fs::metadata(&source).unwrap().dev(),
+        fs::metadata(&target).unwrap().dev()
+    );
+    for path in [&source, &target] {
+        assert_eq!(fs::read_dir(path).unwrap().count(), 129);
+        assert_eq!(fs::read(path.join("payload")).unwrap(), payload);
+        for n in 0..128u32 {
+            assert_eq!(fs::read(path.join(n.to_string())).unwrap(), n.to_le_bytes());
+        }
+    }
+    assert!(f
+        .db
+        .get_operation_logs(Some(10))
+        .unwrap()
+        .iter()
+        .any(|log| log.id == result.logs[0].id
+            && log.status == "success"
+            && log.operation_phase == "completed"));
+    eprintln!("APFS_CROSS_VOLUME_COPY entries=129 previewMs={preview_ms} executeMs={execute_ms} streamReadBytes={bytes} cloneAttempts=0 contentsVerified=true journalVerified=true");
 }
 
 #[test]

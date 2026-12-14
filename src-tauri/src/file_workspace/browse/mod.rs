@@ -390,6 +390,7 @@ impl SelectionChangeMonitor {
                     Ok(event) => event,
                     Err(_) => {
                         callback_unavailable.store(true, Ordering::Release);
+                        callback_wake.notify_all();
                         return;
                     }
                 };
@@ -412,6 +413,7 @@ impl SelectionChangeMonitor {
                 };
                 if event.paths.is_empty() {
                     callback_unavailable.store(true, Ordering::Release);
+                    callback_wake.notify_all();
                     return;
                 }
                 match callback_changes.lock() {
@@ -663,7 +665,9 @@ impl SelectionChangeMonitor {
                     .wait_timeout(changes, std::time::Duration::from_millis(20))
                     .map_err(|_| BrowseError::SelectionSnapshotStale)?;
                 if result.timed_out() && changes.is_empty() {
-                    if directory_changed && observed_removals.is_empty() {
+                    if self.unavailable.load(Ordering::Acquire)
+                        || (directory_changed && observed_removals.is_empty())
+                    {
                         return Err(BrowseError::SelectionSnapshotStale);
                     }
                     return Ok(());

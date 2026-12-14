@@ -1817,6 +1817,21 @@ mod tests {
 
     impl Drop for DatabaseFixture {
         fn drop(&mut self) {
+            if self.trace {
+                // Only byte lengths of this test's files. Observe after pool
+                // teardown without opening another SQLite connection.
+                let size = |suffix: &str| {
+                    let mut name = self.path.as_os_str().to_owned();
+                    name.push(suffix);
+                    fs::metadata(name).ok().map(|m| m.len())
+                };
+                self.mark(&format!(
+                    "pool-dropped,db={:?},wal={:?},shm={:?}",
+                    size(""),
+                    size("-wal"),
+                    size("-shm")
+                ));
+            }
             if let Err(error) = fs::remove_file(&self.path) {
                 if error.kind() != std::io::ErrorKind::NotFound {
                     self.mark("unlink-failed");
@@ -2135,6 +2150,7 @@ mod tests {
     fn fingerprint_errors_are_durable_and_clear_unverified_compatibility_state() {
         let fixture = DatabaseFixture::new();
         let db = Database::open(&fixture.path).expect("database");
+        fixture.mark("pool-open");
         db.insert_file(InsertFileRequest {
             id: "/tmp/unsupported-link.txt".into(),
             path: "/tmp/unsupported-link.txt".into(),
@@ -2155,6 +2171,7 @@ mod tests {
         .expect("compatibility hash");
         drop(conn);
 
+        fixture.mark("write-error");
         db.record_fingerprint_error(
             &DedupeCandidate {
                 file_id: "/tmp/unsupported-link.txt".into(),
@@ -2170,6 +2187,7 @@ mod tests {
         .expect("durable error");
 
         let conn = db.conn().expect("connection");
+        fixture.mark("read-error");
         let (identity_status, fingerprint_status, content_hash): (String, String, String) = conn
             .query_row(
                 "SELECT fp.identity_status, fp.fingerprint_status, f.content_hash FROM file_fingerprints AS fp JOIN files AS f ON f.id = fp.file_id WHERE fp.file_id = '/tmp/unsupported-link.txt'",
@@ -2180,6 +2198,7 @@ mod tests {
         assert_eq!(identity_status, "unsupported");
         assert_eq!(fingerprint_status, "unsupported");
         assert!(content_hash.is_empty());
+        fixture.mark("before-drop");
     }
 
     #[test]
@@ -2367,6 +2386,7 @@ mod tests {
     fn duplicate_group_cursor_is_keyset_strict_and_rejects_invalid_input() {
         let fixture = DatabaseFixture::new();
         let db = Database::open(&fixture.path).expect("database");
+        fixture.mark("pool-open");
         let conn = db.conn().expect("connection");
         conn.execute(
             r#"
@@ -2399,6 +2419,7 @@ mod tests {
             )
             .expect("cursor group");
         }
+        fixture.mark("second-lease");
         db.insert_file(InsertFileRequest {
             id: "/tmp/cursor-member.txt".into(),
             path: "/tmp/cursor-member.txt".into(),
@@ -2416,6 +2437,7 @@ mod tests {
             [],
         )
         .expect("cursor member");
+        fixture.mark("memberships");
         let memberships = db
             .get_file_duplicate_membership("/tmp/cursor-member.txt")
             .expect("file membership");
@@ -2428,6 +2450,7 @@ mod tests {
             1
         );
 
+        fixture.mark("cursor-pages");
         let first_page = db
             .list_duplicate_groups(None, 2)
             .expect("first cursor page");
@@ -2443,6 +2466,7 @@ mod tests {
             .iter()
             .all(|second| first.id != second.id)));
         assert!(db.list_duplicate_groups(Some("not-json"), 2).is_err());
+        fixture.mark("before-drop");
     }
 
     #[test]

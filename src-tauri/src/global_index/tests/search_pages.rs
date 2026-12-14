@@ -318,3 +318,6 @@ fn mixed_tiers_match_independent_order_with_overlaps_denials_and_null_dates() {
     assert_eq!(actual.len(), expected.len());
     assert_eq!(actual, expected);
 }
+
+#[path = "phonetic_probe.rs"]
+mod phonetic_probe;

@@ -109,11 +109,12 @@ describe("mounted CommandModal IME behavior", () => {
     const tick = () => act(async () => { await vi.advanceTimersByTimeAsync(60); });
     act(() => setInputValue(input, "many"));
     await tick();
+    expect(request.mock.calls[0][0]).toMatchObject({ query: "many", limit: 80, offset: 0, cursor: null });
     const next = () => [...container.querySelectorAll("button")].find(button => button.textContent === "Next page");
     act(() => next()!.click());
     await tick();
     const later = request.mock.calls[1][0];
-    expect(later.offset).toBe(80);
+    expect(later).toMatchObject({ query: "many", limit: 80, offset: 80 });
     act(() => setInputValue(input, "other"));
     await tick();
     expect(request.mock.calls[2][0]).toMatchObject({ query: "other", offset: 0 });

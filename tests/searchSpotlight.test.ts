@@ -307,9 +307,6 @@ describe("spotlight search navigation", () => {
     const appShell = readFileSync(resolve("src/components/AppShell.tsx"), "utf8");
     const runtimeProviders = (readFileSync(resolve("src/components/AppRuntimeProviders.tsx"), "utf8") + readFileSync(resolve("src/hooks/useSearchNavigationHandoff.ts"), "utf8")).replace(/\r\n/g, "\n");
 
-    expect(commandModal).toContain("const SEARCH_RESULT_LIMIT = 80");
-    expect(commandModal).toContain("tauriApi.searchGlobalEntries(request)");
-    expect(commandModal).toContain("queryControllerRef.current.nextRequest(committedTrimmedSearch, SEARCH_RESULT_LIMIT, offset)");
     expect(commandModal).toContain("committedSpotlightInput");
     expect(commandModal).toContain("queryControllerRef.current.accepts(response)");
     expect(commandModal).toContain("mergeSpotlightResults(currentGlobalResults, commandResults)");

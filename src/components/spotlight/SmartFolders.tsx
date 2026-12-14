@@ -10,6 +10,14 @@ import { Button, IconButton } from "../ui/Button";
 type Action = "rename" | "delete" | "replace";
 type Definition = GlobalSavedQuery["globalSearch"];
 
+function definitionForSave(current: Definition | null, days: Definition["modifiedWithinDays"]) {
+  if (!days) return current;
+  const filters = { ...current?.filters };
+  delete filters.modifiedFrom;
+  delete filters.modifiedTo;
+  return { text: current?.text ?? "", filters, modifiedWithinDays: days };
+}
+
 export default function SmartFolders({ t, current, open, expanded, disabled }: {
   t: Translator;
   current: Definition | null;
@@ -22,6 +30,8 @@ export default function SmartFolders({ t, current, open, expanded, disabled }: {
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
   const [status, setStatus] = useState("");
+  const [days, setDays] = useState<Definition["modifiedWithinDays"]>();
+  const definition = definitionForSave(current, days);
   const [name, setName] = useState("");
   const [editing, setEditing] = useState<{ folder: SmartFolder; action: Action } | null>(null);
   const input = useRef<HTMLInputElement>(null);
@@ -53,10 +63,15 @@ export default function SmartFolders({ t, current, open, expanded, disabled }: {
   }
 
   function reset() {
+    setDays(undefined);
     setName("");
     setEditing(null);
     setError("");
   }
+
+  useEffect(() => {
+    if (!expanded) reset();
+  }, [expanded]);
 
   async function save(pin?: SmartFolder) {
     if (pending || disabled) return;
@@ -71,7 +86,7 @@ export default function SmartFolders({ t, current, open, expanded, disabled }: {
         setFolders(previous => previous.filter(item => item.id !== folder.id));
         input.current?.focus();
       } else {
-        const query = folder && action !== "replace" ? folder.query : current && { globalSearch: current };
+        const query = folder && action !== "replace" ? folder.query : definition && { globalSearch: definition };
         if (!query) return;
         const saved = folder
           ? await libraryApi.updateSmartFolder({
@@ -94,10 +109,16 @@ export default function SmartFolders({ t, current, open, expanded, disabled }: {
   }
 
   function reopen(folder: SmartFolder) {
-    const { text, filters } = folder.query.globalSearch;
+    const { text, filters, modifiedWithinDays } = folder.query.globalSearch;
     // Rust emits nulls for absent optionals. Only populated filters should
     // count as active, and a missing source must never become "all sources".
-    open({ text, filters: Object.fromEntries(Object.entries(filters).filter(([, value]) => value != null)) });
+    const active = Object.fromEntries(Object.entries(filters).filter(([, value]) => value != null));
+    if (modifiedWithinDays) {
+      const now = Math.floor(Date.now() / 1000);
+      active.modifiedFrom = now - modifiedWithinDays * 86400;
+      active.modifiedTo = now;
+    }
+    open({ text, filters: active });
   }
 
   const ordered = [...folders].sort((a, b) => a.position - b.position);
@@ -117,9 +138,17 @@ export default function SmartFolders({ t, current, open, expanded, disabled }: {
     <section id="spotlight-smart" aria-label={t("smartFolders")}
       className="grid gap-2 border-b border-[var(--zc-divider)] bg-[var(--zc-surface-subtle)] px-4 py-3 text-xs">
       <h3 className="font-semibold">{t("smartFolders")}</h3>
-      <p className="text-[var(--zc-text-secondary)]">{current ? t("smartFolderHelp") : t("smartFolderHint")}</p>
+      <p className="text-[var(--zc-text-secondary)]">{definition ? t("smartFolderHelp") : t("smartFolderHint")}</p>
       {loading ? <p role="status">{t("loading")}</p> : (
         <fieldset className="grid min-w-0 gap-2" disabled={disabled || pending}>
+          {(!editing || editing.action === "replace") && <label className="flex flex-wrap items-center gap-2">
+            {t("smartModified")}
+            <select className={cn(inputSurface, "min-h-8 px-2 text-xs")} value={days ?? ""}
+              onChange={event => setDays(event.target.value === "7" ? 7 : event.target.value === "30" ? 30 : undefined)}>
+              <option value="">{t("smartKeepDates")}</option>
+              {[7, 30].map(day => <option key={day} value={day}>{t("smartLastDays").replace("{days}", String(day))}</option>)}
+            </select>
+          </label>}
           <form className="flex min-w-0 flex-wrap items-center gap-2" onSubmit={event => {
             event.preventDefault();
             void save();
@@ -129,14 +158,14 @@ export default function SmartFolders({ t, current, open, expanded, disabled }: {
                 ? <>{editing.folder.displayName} · {t("librarySavedViewDeleteDesc")}</>
                 : t("smartReplace").replace("{name}", () => editing.folder.displayName)}</p>
               <Button size="compact" type="submit" variant={editing.action === "delete" ? "danger" : "primary"}
-                disabled={editing.action === "replace" && !current}>
+                disabled={editing.action === "replace" && !definition}>
                 {editing.action === "delete" ? t("librarySavedViewDeleteConfirm") : t("librarySavedViewUpdate")}
               </Button>
             </> : <>
               <input ref={input} className={cn(inputSurface, "min-h-8 min-w-0 flex-1 px-2 text-xs")}
                 placeholder={t("smartFolderName")} aria-label={t("smartFolderName")} maxLength={128}
                 value={name} onChange={event => setName(event.target.value)} required />
-              <Button size="compact" type="submit" variant="primary" disabled={!name.trim() || (!editing && !current)}>
+              <Button size="compact" type="submit" variant="primary" disabled={!name.trim() || (!editing && !definition)}>
                 {editing ? t("save") : t("librarySavedViewSave")}
               </Button>
             </>}
@@ -165,7 +194,7 @@ export default function SmartFolders({ t, current, open, expanded, disabled }: {
                   ["delete", t("smartDelete"), Trash2]
                 ] as const).map(([action, text, Icon]) => (
                   <IconButton key={action} aria-label={label(text)} title={text}
-                    disabled={!!editing || (action === "replace" && !current)}
+                    disabled={!!editing || (action === "replace" && !definition)}
                     onClick={event => edit(folder, action, event.currentTarget)}>
                     <Icon size={14} />
                   </IconButton>

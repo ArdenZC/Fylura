@@ -16,6 +16,8 @@ pub enum SavedQuery {
 pub struct SavedSearch {
     pub text: String,
     pub filters: SearchFilters,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub modified_within_days: Option<u8>,
 }
 
 // A V2 reader ignores extra scope fields. On downgrade it sees an unavailable
@@ -34,7 +36,13 @@ impl SavedQuery {
                 let filters = &global_search.filters;
                 let mut criteria = filters.clone();
                 criteria.mode = None;
-                if (global_search.text.is_empty() && criteria == SearchFilters::default())
+                let days = global_search.modified_within_days;
+                if (days.is_none()
+                    && global_search.text.is_empty()
+                    && criteria == SearchFilters::default())
+                    || !matches!(days, None | Some(7 | 30))
+                    || (days.is_some()
+                        && (filters.modified_from.is_some() || filters.modified_to.is_some()))
                     || !matches!(
                         filters.mode.as_deref(),
                         None | Some(
@@ -304,6 +312,7 @@ mod tests {
                 |row| row.get(0),
             )
             .unwrap();
+        assert!(!json.contains("modifiedWithinDays"));
         let legacy: FileQuerySpecV2 = serde_json::from_str(&json).unwrap();
         let (legacy, _, _) = canonicalize_file_query_spec(legacy).unwrap();
         assert_eq!(
@@ -331,6 +340,22 @@ mod tests {
     }
 
     #[test]
+    fn rolling_definitions_store_days_without_a_resolved_timestamp() {
+        for days in [7, 30] {
+            let query: SavedQuery = serde_json::from_value(serde_json::json!({
+                "globalSearch":{"text":"","filters":{},"modifiedWithinDays":days}
+            }))
+            .unwrap();
+            let (_, json, _) = query.canonical().unwrap();
+            let stored: serde_json::Value = serde_json::from_str(&json).unwrap();
+            let definition = &stored["scope"]["globalSearch"];
+            assert_eq!(definition["modifiedWithinDays"], days);
+            assert!(definition["filters"]["modifiedFrom"].is_null());
+            assert!(definition["filters"]["modifiedTo"].is_null());
+        }
+    }
+
+    #[test]
     fn rejects_result_state_and_malformed_definitions() {
         for key in ["cursor", "results", "offset", "requestId"] {
             let mut value = serde_json::json!({"globalSearch":{"text":"report","filters":{}}});
@@ -338,6 +363,8 @@ mod tests {
             assert!(serde_json::from_value::<SavedQuery>(value).is_err());
         }
         for value in [
+            serde_json::json!({"globalSearch":{"text":"x","modifiedWithinDays":8,"filters":{}}}),
+            serde_json::json!({"globalSearch":{"text":"x","modifiedWithinDays":7,"filters":{"modifiedTo":123}}}),
             serde_json::json!({"globalSearch":{"text":"(","filters":{"mode":"regex"}}}),
             serde_json::json!({"globalSearch":{"text":" ","filters":{"mode":"terms"}}}),
             serde_json::json!({"globalSearch":{"text":"x","filters":{"sourceId":""}}}),

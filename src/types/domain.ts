@@ -1028,7 +1028,7 @@ export interface DeleteUserTagRequest {
 }
 
 export interface GlobalSavedQuery {
-  globalSearch: { text: string; filters: GlobalSearchFilters };
+  globalSearch: { text: string; filters: GlobalSearchFilters; modifiedWithinDays?: 7 | 30 };
 }
 
 export type SmartFolder = Omit<LibrarySavedView, "query"> & { query: GlobalSavedQuery };

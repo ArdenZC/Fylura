@@ -60,6 +60,42 @@ describe("main window Smart folders", () => {
     expect(open).toHaveBeenCalledWith(current);
   });
 
+  it.each([7, 30] as const)("recomputes the last %i days on each open", async days => {
+    vi.spyOn(libraryApi, "listSmartFolders").mockResolvedValue([saved]);
+    const update = vi.spyOn(libraryApi, "updateSmartFolder").mockImplementation(async request => ({ ...saved, ...request }));
+    await render();
+    const select = container.querySelector("select")!;
+    act(() => {
+      select.value = String(days);
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    act(() => find("Update query").click());
+    await submit();
+    const definition = update.mock.calls[0][0].query.globalSearch;
+    expect(definition.modifiedWithinDays).toBe(days);
+    expect(definition.filters).not.toHaveProperty("modifiedFrom");
+    expect(definition.filters).not.toHaveProperty("modifiedTo");
+    const clock = vi.spyOn(Date, "now");
+    for (const now of [1800000000, 1800086400]) {
+      clock.mockReturnValue(now * 1000);
+      act(() => find("Reports").click());
+      expect(open).toHaveBeenLastCalledWith({ text: current.text, filters: {
+        ...current.filters, modifiedFrom: now - days * 86400, modifiedTo: now
+      } });
+    }
+  });
+
+  it("drops an unfinished confirmation when the panel closes", async () => {
+    vi.spyOn(libraryApi, "listSmartFolders").mockResolvedValue([saved]);
+    await render();
+    act(() => find("Delete").click());
+    expect(document.activeElement?.textContent).toBe(t("cancel"));
+    await render(false);
+    await render();
+    expect(find("Reports").disabled).toBe(false);
+    expect(container.querySelector("input")).toBeTruthy();
+  });
+
   it("requires confirmation to replace or remove a definition and preserves a stale view on failure", async () => {
     vi.spyOn(libraryApi, "listSmartFolders").mockResolvedValue([saved]);
     const update = vi.spyOn(libraryApi, "updateSmartFolder").mockResolvedValue({ ...saved, revision: 3 });

@@ -447,7 +447,11 @@ jobs:
       - name: Rust clippy
         run: cargo clippy --manifest-path src-tauri/Cargo.toml --features "desktop-runtime native-qa" --all-targets -- -D warnings
       - name: Rust tests
+        id: macos_rust_tests
+        env:
+          FYLURA_TRACE_DEDUPE_TESTS: "1"
         run: |
+          echo "started=$(date +%s)" >> "$GITHUB_OUTPUT"
           cargo test --manifest-path src-tauri/Cargo.toml --features "desktop-runtime native-qa" -- \
             --skip macos_mutation_parity_supports_move_copy_replace_restore_and_delete \
             --skip macos_symlink_and_package_mutations_keep_namespace_boundaries \
@@ -456,6 +460,19 @@ jobs:
             --skip macos_expanded_adversarial_attack_matrix_reports_zero_wrong_commit_or_loss \
             --skip macos_cross_volume_source_mutation_is_rejected_when_real_fixture_is_provided \
             --skip fl23_macos_apfs_cross_volume_directory_move_and_restore_preserve_resource_forks
+      - name: Collect macOS Rust lib crash evidence
+        if: failure() && steps.macos_rust_tests.outcome == 'failure'
+        env:
+          TESTS_STARTED: ${{ steps.macos_rust_tests.outputs.started }}
+        run: python3 scripts/macosRustCrash.py "$TESTS_STARTED" > "$RUNNER_TEMP/rust-lib-crash.json"
+      - name: Upload filtered macOS Rust lib crash evidence
+        if: failure() && steps.macos_rust_tests.outcome == 'failure'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: rust-lib-crash-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/rust-lib-crash.json
+          if-no-files-found: error
+          retention-days: 7
       - name: Native APFS cross-volume directory Move evidence
         if: ${{ always() && !cancelled() }}
         shell: bash

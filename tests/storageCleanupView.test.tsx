@@ -114,7 +114,7 @@ describe("single-scope storage breakdown", () => {
     const markup = renderToStaticMarkup(<StorageUsageContent
       language="en" disabled={false} onChoose={() => undefined}
       usage={{
-        logicalBytes: 1024, fileCount: 25, skipped: 3, permissionDenied: 1,
+        logicalBytes: 1024, fileCount: 25, directoryCount: 2, directBytes: 256, skipped: 3, permissionDenied: 1,
         directories: [{ path: "/scope/projects", parent: "/scope", name: "projects", bytes: 512 }],
         files: [], types: { documents: 1024 }
       }}
@@ -125,9 +125,23 @@ describe("single-scope storage breakdown", () => {
     expect(markup).toContain("Access denied 1");
     expect(markup).toContain("Unscanned size is unknown.");
     expect(markup).toContain("50.0%");
+    expect(markup).toContain("Files directly in this folder");
+    expect(markup.match(/25.0%/g)).toHaveLength(2);
     expect(markup).toContain("Reclaimable space is unknown.");
     expect(markup).toContain("Use as scan folder");
     expect(markup).not.toContain("Safe Trash");
+  });
+
+  it("keeps page totals separate from all measured entries and excludes root files only from folder ranks", async () => {
+    const { rankPage } = await import("../src/views/cleanup/StorageUsagePanel");
+    const entries = Array.from({ length: 26 }, (_, i) => ({ name: String(i), parent: "/", path: "/" + i, bytes: 10 }));
+    const usage = { directories: entries, files: entries, types: {}, directoryCount: 30, fileCount: 40,
+      directBytes: 100, logicalBytes: 400, skipped: 0, permissionDenied: 0 };
+    expect(rankPage(usage, "directories", 0)).toMatchObject({ measured: 30, ranked: 26, direct: 100, remaining: 60 });
+    const last = rankPage(usage, "directories", 24);
+    expect(last.rows.map(row => row.label)).toEqual(["24", "25"]);
+    expect(last.remaining).toBe(280);
+    expect(rankPage(usage, "files", 24)).toMatchObject({ measured: 40, direct: 0, remaining: 380 });
   });
 
   it("assigns every ranked tile and the unranked remainder its proportional area", async () => {

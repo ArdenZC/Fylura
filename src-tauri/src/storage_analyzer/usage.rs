@@ -1,11 +1,15 @@
 //! Session-only view of one approved Analysis Run. Never drives cleanup.
 use serde::Serialize;
 use std::{
-    collections::BTreeMap,
+    cmp::Reverse,
+    collections::{BTreeMap, BinaryHeap},
     path::{Path, PathBuf},
 };
 
-const TOP: usize = 24;
+// Keep the smallest retained size (then lexicographically last path) at
+// the top. Scan memory is independent of the number of measured entries.
+const TOP: usize = 512;
+type Ranking = BinaryHeap<(Reverse<u64>, String)>;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -21,6 +25,12 @@ pub(crate) struct RankedEntry {
 pub(crate) struct StorageUsage {
     #[serde(skip)]
     pub root: PathBuf,
+    #[serde(skip)]
+    pub(super) file_rank: Ranking,
+    #[serde(skip)]
+    pub(super) folder_rank: Ranking,
+    pub direct_bytes: u64,
+    pub directory_count: u64,
     pub logical_bytes: u64,
     pub file_count: u64,
     pub skipped: u64,
@@ -44,48 +54,56 @@ impl StorageUsage {
         self.logical_bytes = self.logical_bytes.saturating_add(bytes);
         let total = self.types.entry(category(path)).or_default();
         *total = total.saturating_add(bytes);
-        rank(&mut self.files, path, bytes);
+        if path.parent() == Some(self.root.as_path()) {
+            self.direct_bytes = self.direct_bytes.saturating_add(bytes);
+        }
+        rank(&mut self.file_rank, path, bytes);
     }
 
     pub fn directory(&mut self, path: &Path, previous_bytes: u64) {
         // Sibling subtrees don't overlap. Root-level files remain in the total.
         if path.parent() == Some(self.root.as_path()) {
+            self.directory_count += 1;
             rank(
-                &mut self.directories,
+                &mut self.folder_rank,
                 path,
                 self.logical_bytes - previous_bytes,
             );
         }
     }
+
+    pub fn finish(&mut self) {
+        self.directories = ranked_rows(std::mem::take(&mut self.folder_rank));
+        self.files = ranked_rows(std::mem::take(&mut self.file_rank));
+    }
 }
 
-fn rank(rows: &mut Vec<RankedEntry>, path: &Path, bytes: u64) {
-    if rows.len() == TOP && rows[TOP - 1].bytes > bytes {
-        return;
+fn rank(rows: &mut Ranking, path: &Path, bytes: u64) {
+    let Some(text) = path.to_str() else { return };
+    if rows.len() == TOP {
+        if let Some((Reverse(size), last)) = rows.peek() {
+            if bytes < *size || (bytes == *size && text >= last.as_str()) {
+                return;
+            }
+        }
+        rows.pop();
     }
-    let (Some(text), Some(name), Some(parent)) = (
-        path.to_str(),
-        path.file_name().and_then(|s| s.to_str()),
-        path.parent().and_then(Path::to_str),
-    ) else {
-        return;
-    };
-    let index = rows.partition_point(|row| {
-        row.bytes > bytes || (row.bytes == bytes && row.path.as_str() < text)
-    });
-    if index >= TOP {
-        return;
-    }
-    rows.insert(
-        index,
-        RankedEntry {
-            path: text.into(),
-            name: name.into(),
-            parent: parent.into(),
-            bytes,
-        },
-    );
-    rows.truncate(TOP);
+    rows.push((Reverse(bytes), text.into()));
+}
+
+fn ranked_rows(rows: Ranking) -> Vec<RankedEntry> {
+    rows.into_sorted_vec()
+        .into_iter()
+        .filter_map(|(Reverse(bytes), path)| {
+            let entry = Path::new(&path);
+            Some(RankedEntry {
+                name: entry.file_name()?.to_str()?.into(),
+                parent: entry.parent()?.to_str()?.into(),
+                path,
+                bytes,
+            })
+        })
+        .collect()
 }
 
 fn category(path: &Path) -> &'static str {
@@ -127,12 +145,36 @@ mod tests {
         }
         usage.file(Path::new("root/unknown"), 5);
         usage.record_error(&std::io::ErrorKind::PermissionDenied.into());
-        assert_eq!(usage.directories.len(), TOP);
+        usage.finish();
+        assert_eq!(usage.direct_bytes, 5);
+        assert_eq!(usage.directory_count, 40);
+        assert_eq!(usage.directories.len(), 40);
         assert_eq!(usage.directories[0].name, "40");
-        assert_eq!(usage.files[TOP - 1].bytes, 17);
+        assert_eq!(usage.files[24].bytes, 16);
         assert_eq!(usage.types["images"], 820);
         assert_eq!(usage.types["other"], 5);
         assert_eq!(usage.logical_bytes, 825);
         assert_eq!(usage.permission_denied, 1);
+    }
+
+    #[test]
+    fn large_rank_is_stable_bounded_and_includes_unranked_bytes_in_totals() {
+        let mut usage = StorageUsage {
+            root: "root".into(),
+            ..Default::default()
+        };
+        for i in (0..100_000).rev() {
+            usage.file(Path::new(&format!("root/{i:06}.txt")), 1);
+        }
+        usage.file(Path::new("root/large.bin"), 100);
+        assert_eq!(usage.file_rank.len(), TOP);
+        usage.finish();
+        assert_eq!(usage.files.len(), TOP);
+        assert_eq!(usage.files[0].bytes, 100);
+        assert_eq!(usage.files[1].name, "000000.txt");
+        assert_eq!(usage.files[TOP - 1].name, "000510.txt");
+        assert_eq!(usage.file_count, 100_001);
+        assert_eq!(usage.logical_bytes, 100_100);
+        assert_eq!(usage.direct_bytes, 100_100);
     }
 }

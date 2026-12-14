@@ -20,6 +20,7 @@
   border-radius: 7px;
   white-space: nowrap;
 }
+span.storage-usage-tile { padding: 0; text-indent: 8px; }
 .storage-usage-tile > * { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
 .storage-usage-tile:nth-child(3n+2) { background: color-mix(in srgb, var(--zc-success-text) 17%, var(--zc-surface)); }
 .storage-usage-tile:nth-child(3n+3) { background: color-mix(in srgb, var(--zc-warning-text) 16%, var(--zc-surface)); }

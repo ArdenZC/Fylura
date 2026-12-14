@@ -3530,6 +3530,7 @@ where
     let candidate_total = context.candidates.len();
     if let Some(usage) = &mut context.usage {
         usage.skipped += context.denied_paths.len() as u64;
+        usage.finish();
     }
     Ok(StorageAnalysis {
         usage: context.usage,

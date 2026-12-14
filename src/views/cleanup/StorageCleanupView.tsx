@@ -71,7 +71,8 @@ import { useCleanupExecutionController } from "./useCleanupExecutionController";
 import { useCleanupSelectionController } from "./useCleanupSelectionController";
 import { AIReadinessNotice, cleanupReadinessText } from "../shared/AIReadinessNotice";
 
-import { StorageUsagePanel } from "./StorageUsagePanel";
+import { StorageUsageContent } from "./StorageUsagePanel";
+import { storageCopy } from "./storageUsageCopy";
 
 const FINDING_VIRTUALIZATION_THRESHOLD = 20;
 
@@ -116,34 +117,28 @@ export function StorageCleanupView(props: Props = {}) {
 }
 
 function StorageCleanupViewWithContext(props: Omit<Props, "t" | "onError" | "onNavigate">) {
-  const { t } = useI18nContext();
+  const { t, language } = useI18nContext();
   const { onError, setView } = useNavigationContext();
-  return <StorageCleanupPanel {...props} t={t} onError={onError} onNavigate={setView} />;
+  return <StorageCleanupPanel {...props} language={language} t={t} onError={onError} onNavigate={setView} />;
 }
 
 function StorageCleanupPanel({
-  initialRoots,
+  initialRoots: providedRoots,
+  language = "en",
   api = tauriApi,
   t,
   onError,
   onNavigate
-}: Props & { t: Translator }) {
-  const [selectedRoots, setSelectedRoots] = useState<string[]>(() => {
+}: Props & { t: Translator; language?: "en" | "zh" }) {
+  const [handoffRoots] = useState(() => {
     const handoff = consumeCleanupScopeHandoff();
-    return normalizeScopePaths(initialRoots ?? (handoff ? [handoff] : []));
+    return handoff ? [handoff] : undefined;
   });
-  useEffect(() => {
-    const pending = consumeCleanupScopeHandoff();
-    if (pending && (!initialRoots || initialRoots.length === 0)) {
-      setSelectedRoots(normalizeScopePaths([pending]));
-    }
-    const onHandoff = (event: Event) => {
-      const nextPath = consumeCleanupScopeHandoff() ?? (event as CustomEvent<string>).detail;
-      if (nextPath) setSelectedRoots(normalizeScopePaths([nextPath]));
-    };
-    window.addEventListener(CLEANUP_SCOPE_HANDOFF_EVENT, onHandoff);
-    return () => window.removeEventListener(CLEANUP_SCOPE_HANDOFF_EVENT, onHandoff);
-  }, [initialRoots]);
+  const initialRoots = providedRoots ?? handoffRoots;
+  const [selectedRoots, setSelectedRoots] = useState<string[]>(() => normalizeScopePaths(initialRoots ?? []));
+  const [parents, setParents] = useState<string[]>([]);
+  const scopeRef = useRef<HTMLElement>(null);
+  const copy = storageCopy[language];
   const [detectors, setDetectors] = useState<AnalysisDetectorDescriptor[]>([]);
   const [, setRuns] = useState<AnalysisRun[]>([]);
   const [run, setRun] = useState<AnalysisRun | null>(null);
@@ -353,14 +348,31 @@ function StorageCleanupPanel({
     updateAiWorkState("idle");
   }, [resetSelection, updateAiWorkState]);
 
-  const applyScopeSelection = useCallback((roots: string[]) => {
+  const applyScopeSelection = useCallback((roots: string[], history: string[] = []) => {
     if (interactionLockedRef.current) return;
     const nextRoots = normalizeScopePaths(roots);
     if (scopeKey(selectedRoots) !== scopeKey(nextRoots)) resetReviewStateForScopeChange();
     scopeHydrated.current = true;
+    setParents(history);
     setSelectedRoots(nextRoots);
     setError("");
   }, [resetReviewStateForScopeChange, selectedRoots]);
+
+  useEffect(() => {
+    const onHandoff = (event: Event) => {
+      const nextPath = consumeCleanupScopeHandoff() ?? (event as CustomEvent<string>).detail;
+      if (nextPath) applyScopeSelection([nextPath]);
+    };
+    window.addEventListener(CLEANUP_SCOPE_HANDOFF_EVENT, onHandoff);
+    return () => window.removeEventListener(CLEANUP_SCOPE_HANDOFF_EVENT, onHandoff);
+  }, [applyScopeSelection]);
+
+  // Only return to a previously selected ancestor. Never derive a broader
+  // scan scope from path text or start a new scan without a user action.
+  const navigateScope = (path: string, history: string[]) => {
+    applyScopeSelection([path], history);
+    scopeRef.current?.querySelector<HTMLButtonElement>("[data-scan]")?.focus();
+  };
 
   useEffect(() => {
     if (interactionLockedRef.current) return;
@@ -1038,6 +1050,7 @@ function StorageCleanupPanel({
 
   const runState = run ? durableRunState(run) : "idle";
   const runIsPartial = runState === "partial";
+  const scopeLocked = isMutating || isAiWorking || isRunInProgress(run);
   const runScope = run ? scopePaths(run) : selectedRoots;
   const canReviewFindings = Boolean(run && !isRunInProgress(run) && run.findingsPublished > 0);
   const previewExecutableCount = preview?.previews.filter(isCleanupPreviewExecutable).length ?? 0;
@@ -1090,11 +1103,11 @@ function StorageCleanupPanel({
   return (
     <>
       <div className={cn(pageSurface, "v340-page pb-8")} data-cleanup-authority="analysis-run-finding" data-cleanup-preview-state={preview ? "ready" : "none"}>
-        <section className={cn("v340-panel grid gap-2 p-3", run && canReviewFindings && "zc-cleanup-scope-compact")} data-cleanup-scope data-compact={run && canReviewFindings ? "true" : undefined}>
+        <section ref={scopeRef} className={cn("v340-panel grid gap-2 p-3", run && canReviewFindings && "zc-cleanup-scope-compact")} data-cleanup-scope data-compact={run && canReviewFindings ? "true" : undefined}>
           <div className="flex flex-wrap items-center justify-between gap-2.5">
             <div className="flex min-w-0 flex-wrap items-baseline gap-x-2.5 gap-y-0.5">
               <h2 className={sectionHeading}>{t("storageCleanupCurrentScope")}</h2>
-              <p className={cn(sectionDescription, "truncate")}>
+              <p className={cn(sectionDescription, "truncate")} title={selectedRoots.join(" / ")} aria-live="polite">
                 {selectedRoots.length
                   ? selectedRoots.map((root) => replaceCopy("storageCleanupScopeValue", { path: root })).join(" / ")
                   : t("storageCleanupNoScopeSelected")}
@@ -1102,15 +1115,18 @@ function StorageCleanupPanel({
             </div>
             <div className="flex flex-wrap items-center gap-2">
               <div className="flex flex-wrap gap-1.5" aria-label={t("storageCleanupQuickScopesLabel")}>
-                <Button variant="ghost" size="compact" disabled={isMutating || isAiWorking} onClick={() => void chooseQuickScope("downloads").catch(() => undefined)}>{t("storageCleanupQuickDownloads")}</Button>
-                <Button variant="ghost" size="compact" disabled={isMutating || isAiWorking} onClick={() => void chooseQuickScope("desktop").catch(() => undefined)}>{t("storageCleanupQuickDesktop")}</Button>
-                <Button variant="ghost" size="compact" disabled={isMutating || isAiWorking} onClick={() => void chooseQuickScope("documents").catch(() => undefined)}>{t("storageCleanupQuickDocuments")}</Button>
-                <Button variant="ghost" size="compact" disabled={isMutating || isAiWorking} onClick={() => void chooseQuickScope("temp").catch(() => undefined)}>{t("storageCleanupQuickTemp")}</Button>
+                <Button variant="ghost" size="compact" disabled={scopeLocked} onClick={() => void chooseQuickScope("downloads").catch(() => undefined)}>{t("storageCleanupQuickDownloads")}</Button>
+                <Button variant="ghost" size="compact" disabled={scopeLocked} onClick={() => void chooseQuickScope("desktop").catch(() => undefined)}>{t("storageCleanupQuickDesktop")}</Button>
+                <Button variant="ghost" size="compact" disabled={scopeLocked} onClick={() => void chooseQuickScope("documents").catch(() => undefined)}>{t("storageCleanupQuickDocuments")}</Button>
+                <Button variant="ghost" size="compact" disabled={scopeLocked} onClick={() => void chooseQuickScope("temp").catch(() => undefined)}>{t("storageCleanupQuickTemp")}</Button>
               </div>
-              <Button variant="secondary" size="compact" disabled={isMutating || isAiWorking} onClick={() => void chooseScope().catch(() => undefined)}>
+              <Button variant="secondary" size="compact" disabled={scopeLocked} onClick={() => void chooseScope().catch(() => undefined)}>
                 <FolderOpen size={15} aria-hidden="true" />{t("storageCleanupChooseFolder")}
               </Button>
-              <Button variant="primary" size="compact" disabled={!selectedRoots.length || isMutating || isAiWorking || isRunInProgress(run)} onClick={() => void startScan().catch(() => undefined)}>
+              {parents.length > 0 && <Button variant="secondary" size="compact"
+                disabled={scopeLocked} title={parents[parents.length - 1]}
+                onClick={() => navigateScope(parents[parents.length - 1], parents.slice(0, -1))}>{copy.up}</Button>}
+              <Button data-scan variant="primary" size="compact" disabled={!selectedRoots.length || scopeLocked} onClick={() => void startScan().catch(() => undefined)}>
                 {isMutating && !run ? <LoaderCircle size={15} className="animate-spin" aria-hidden="true" /> : <Search size={15} aria-hidden="true" />}
                 {run ? t("storageCleanupRescan") : t("storageCleanupScanScope")}
               </Button>
@@ -1150,9 +1166,10 @@ function StorageCleanupPanel({
                 density="compact"
               />
             ) : null}
-            {run.storageUsage && (run.status === "completed" || run.status === "completed_with_warnings") && !run.rerunRequired ? (
-              <StorageUsagePanel key={run.id} usage={run.storageUsage} disabled={isMutating || isAiWorking}
-                onChoose={(path) => applyScopeSelection([path])}
+            {run.rerunRequired && !isRunInProgress(run) && <p role="status" className={quietText}>{copy.stale}</p>}
+            {run.storageUsage && runScope.length === 1 && scopeKey(selectedRoots) === scopeKey(runScope) && (run.status === "completed" || run.status === "completed_with_warnings") && !run.rerunRequired ? (
+              <StorageUsageContent key={run.id + ":" + run.revision} language={language} finishedAt={run.finishedAt} usage={run.storageUsage} disabled={isMutating || isAiWorking}
+                onChoose={(path) => navigateScope(path, [...parents, selectedRoots[0]])}
                 onReveal={api.revealInFolder ? (path) => void api.revealInFolder?.(path).catch(reportError) : undefined}
               />
             ) : null}
@@ -1199,7 +1216,7 @@ function StorageCleanupPanel({
                 ariaLabel={t("storageCleanupRunMetricsLabel")}
                 density="compact"
                 items={[
-                  { label: t("storageCleanupSummaryReclaimable"), value: formatBytes(runReclaimable.bytes), hint: t("storageCleanupReclaimableHint").replace("{count}", run.findingsPublished.toLocaleString()), tone: "green" },
+                  { label: copy.candidateSize, value: formatBytes(runReclaimable.bytes), hint: t("storageCleanupReclaimableHint").replace("{count}", run.findingsPublished.toLocaleString()), tone: "green" },
                   { label: t("storageCleanupSummaryCandidates"), value: run.findingsPublished.toLocaleString(), hint: t("storageCleanupCandidatesHint") },
                   { label: t("storageCleanupKpiSelected"), value: selectedFindingIds.size.toLocaleString(), hint: selectedFindingIds.size ? formatBytes(selectedBytes) : t("storageCleanupSelectedHint") },
                   { label: t("storageCleanupSummaryRecovery"), value: t("storageCleanupSummaryRecoveryValue") }
@@ -1340,7 +1357,7 @@ function StorageCleanupPanel({
             {run ? (
               <section className="grid grid-cols-1 divide-y divide-[var(--zc-divider)] border-y border-[var(--zc-divider)] sm:grid-cols-3 sm:divide-x sm:divide-y-0" data-cleanup-summary aria-label={t("storageCleanupRunMetricsLabel")}>
                 <div className="grid gap-1 px-3 py-2 first:pl-0 sm:px-4 sm:first:pl-0"><span className={metadataText}>{t("storageCleanupSummaryCandidates")}</span><strong className="text-base tabular-nums text-[var(--zc-text-primary)]">{run.findingsPublished.toLocaleString()}</strong></div>
-                <div className="grid gap-1 px-3 py-2 sm:px-4"><span className={metadataText}>{t("storageCleanupSummaryReclaimable")}</span><strong className="text-base tabular-nums text-[var(--zc-success-text)]">{formatBytes(runReclaimable.bytes)}</strong></div>
+                <div className="grid gap-1 px-3 py-2 sm:px-4"><span className={metadataText}>{copy.candidateSize}</span><strong className="text-base tabular-nums text-[var(--zc-success-text)]">{formatBytes(runReclaimable.bytes)}</strong></div>
                 <div className="grid gap-1 px-3 py-2 last:pr-0 sm:px-4 sm:last:pr-0"><span className={metadataText}>{t("storageCleanupSummaryRecovery")}</span><strong className="text-base text-[var(--zc-text-primary)]">{t("storageCleanupSummaryRecoveryValue")}</strong></div>
               </section>
             ) : null}

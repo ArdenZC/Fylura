@@ -567,6 +567,8 @@ export interface StorageRankedEntry {
 }
 
 export interface StorageUsage {
+  directBytes: number;
+  directoryCount: number;
   logicalBytes: number;
   fileCount: number;
   skipped: number;

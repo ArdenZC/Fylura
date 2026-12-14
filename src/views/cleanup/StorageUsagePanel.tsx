@@ -1,6 +1,6 @@
 import { useState, lazy, Suspense } from "react";
 import { Eye, FolderOpen, LayoutDashboard, MapPin } from "lucide-react";
-import { useI18nContext } from "../../contexts/AppContexts";
+
 import type { StorageRankedEntry, StorageUsage } from "../../types/domain";
 import { formatBytes } from "../../utils/format";
 import { Button, quietText, sectionHeading } from "../shared/ui";
@@ -11,29 +11,41 @@ const StoragePreview = lazy(() => import("./StoragePreview"));
 const tabs = ["directories", "files", "types"] as const;
 type Tab = typeof tabs[number];
 type Cell = { label: string; bytes: number; item?: StorageRankedEntry };
-type Props = { usage: StorageUsage; disabled: boolean; onChoose: (path: string) => void; onReveal?: (path: string) => void };
+type Props = { finishedAt?: number | null; usage: StorageUsage; disabled: boolean; onChoose: (path: string) => void; onReveal?: (path: string) => void };
 
-export function StorageUsagePanel(props: Props) {
-  const { language } = useI18nContext();
-  return <StorageUsageContent {...props} language={language} />;
+const PAGE_SIZE = 24;
+
+export function rankPage(usage: StorageUsage, tab: "files" | "directories", offset: number) {
+  const ranked = usage[tab].length;
+  const measured = tab === "directories" ? usage.directoryCount : usage.fileCount;
+  const direct = tab === "directories" ? usage.directBytes : 0;
+  const rows = usage[tab].slice(offset, offset + PAGE_SIZE).map(item => ({ label: item.name, bytes: item.bytes, item }));
+  return { rows, ranked, measured, direct, remaining: Math.max(0, usage.logicalBytes - direct - rows.reduce((sum, entry) => sum + entry.bytes, 0)) };
 }
 
-export function StorageUsageContent({ usage, language, disabled, onChoose, onReveal }: Props & { language: "zh" | "en" }) {
+export function StorageUsageContent({ usage, finishedAt, language, disabled, onChoose, onReveal }: Props & { language: "zh" | "en" }) {
   const t = storageCopy[language];
   const [tab, setTab] = useState<Tab>(usage.directories.length ? "directories" : "files");
+  const [offset, setOffset] = useState(0);
   const [selected, setSelected] = useState(0);
   const [preview, setPreview] = useState<{ file: StorageRankedEntry; trigger: HTMLElement } | null>(null);
   const [failed, setFailed] = useState(false);
-  const rows: Cell[] = tab === "types"
+  const page = tab === "types" ? null : rankPage(usage, tab, offset);
+  const rows: Cell[] = !page
     ? Object.entries(usage.types).map(([key, bytes]) => ({ label: t[key as keyof StorageUsage["types"]], bytes })).sort((a, b) => b.bytes - a.bytes)
-    : usage[tab].map(item => ({ label: item.name, bytes: item.bytes, item }));
+    : page.rows;
   const row = rows[selected];
   const item = row?.item;
   const total = usage.logicalBytes;
-  const unshown = total - rows.reduce((sum, entry) => sum + entry.bytes, 0);
+  const unshown = page?.remaining ?? 0;
+  const direct = page?.direct ?? 0;
   const tiles = rows.map((entry, index) => ({ ...entry, index })).filter(entry => entry.bytes > 0);
+  if (direct > 0) tiles.push({ label: t.direct, bytes: direct, index: -2 });
   if (unshown > 0) tiles.push({ label: t.remaining, bytes: unshown, index: -1 });
   const choose = (index: number) => { setSelected(index); setFailed(false); setPreview(null); };
+
+  const changePage = (start: number) => { setOffset(start); choose(0); };
+  const share = (bytes: number) => formatBytes(bytes) + (total ? " · " + (bytes / total * 100).toFixed(1) + "%" : "");
 
   return <section className="v340-panel grid gap-2.5 p-3" data-storage-usage aria-label={t.title}>
     <header className="flex flex-wrap items-center justify-between gap-2">
@@ -44,9 +56,10 @@ export function StorageUsageContent({ usage, language, disabled, onChoose, onRev
       </div>
       <div className="flex flex-wrap gap-1" role="group" aria-label={t.group}>
         {tabs.map(key => <Button key={key} variant={key === tab ? "secondary" : "ghost"} size="compact" aria-pressed={key === tab}
-          onClick={() => { setTab(key); choose(0); }}>{t[key]}</Button>)}
+          onClick={() => { setTab(key); changePage(0); }}>{t[key]}</Button>)}
       </div>
     </header>
+    <p className={quietText}>{finishedAt ? new Date(finishedAt * 1000).toLocaleString(language) + " · " : ""}{t.snapshot}</p>
     {usage.skipped > 0 && <p className="text-xs text-[var(--zc-warning-text)]" role="status">
       {t.partial} {usage.skipped} · {t.denied} {usage.permissionDenied} · {t.unknown}
     </p>}
@@ -63,15 +76,24 @@ export function StorageUsageContent({ usage, language, disabled, onChoose, onRev
             </button>;
           }) : <span className={quietText}>{t.empty}</span>}
         </div>
-        <div className="storage-usage-list" role="group" aria-label={t[tab]}>
+        <div key={tab + offset} className="storage-usage-list" role="group" aria-label={t[tab]}>
           {rows.map(({ label, bytes, item }, index) => <button key={item?.path ?? label} type="button" title={item?.path}
             aria-pressed={selected === index} onClick={() => choose(index)}>
-            <span className="truncate">{index + 1}. {label}</span><span>{formatBytes(bytes)}</span>
+            <span className="truncate">{offset + index + 1}. {label}</span><span>{formatBytes(bytes)}</span>
           </button>)}
         </div>
       </div>
+      {page && <div className="flex flex-wrap items-center gap-2 text-xs">
+        <span aria-live="polite">{t.ranked} {offset + 1}–{offset + rows.length} / {page.ranked} · {t.measured} {page.measured}</span>
+        {page.ranked > PAGE_SIZE && <>
+          <Button size="compact" variant="ghost" disabled={!offset} onClick={() => changePage(offset - PAGE_SIZE)}>{t.previous}</Button>
+          <Button size="compact" variant="ghost" disabled={offset + PAGE_SIZE >= page.ranked} onClick={() => changePage(offset + PAGE_SIZE)}>{t.next}</Button>
+        </>}
+        {direct > 0 && <span>{t.direct} · {share(direct)}</span>}
+        {unshown > 0 && <span>{t.remaining} · {share(unshown)}</span>}
+      </div>}
       {row && <div className="flex min-w-0 flex-wrap items-center gap-2">
-        <span className="min-w-0 flex-1 truncate text-xs" title={item?.path} aria-live="polite">{item?.path ?? row.label} · {formatBytes(row.bytes)}{total ? " · " + (row.bytes / total * 100).toFixed(1) + "%" : ""}</span>
+        <span className="min-w-0 flex-1 truncate text-xs" title={item?.path} aria-live="polite">{item?.path ?? row.label} · {share(row.bytes)}</span>
         {item && tab === "directories" && <Button variant="secondary" size="compact" disabled={disabled} onClick={() => onChoose(item.path)}><FolderOpen size={14} aria-hidden="true" />{t.choose}</Button>}
         {item && tab === "files" && <Button variant="secondary" size="compact" disabled={disabled || !!preview} onClick={e => { setFailed(false); setPreview({ file: item, trigger: e.currentTarget }); }}><Eye size={14} aria-hidden="true" />{t.preview}</Button>}
         {item && onReveal && <Button variant="ghost" size="compact" onClick={() => onReveal(item.path)}><MapPin size={14} aria-hidden="true" />{t.reveal}</Button>}
@@ -81,7 +103,7 @@ export function StorageUsageContent({ usage, language, disabled, onChoose, onRev
       </Suspense>}
       {failed && <span role="alert" className="text-xs text-[var(--zc-warning-text)]">{t.unavailable}</span>}
     </> : <p className={quietText}>{t.empty}</p>}
-    <p className={quietText}>{tab !== "types" ? t.limit + " " : ""}{t.explanation}</p>
+    <p className={quietText}>{t.explanation}</p>
   </section>;
 }
 

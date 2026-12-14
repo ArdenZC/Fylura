@@ -37,6 +37,7 @@ import type {
   AnalysisFindingEvidence,
   AnalysisFindingPage,
   AnalysisRun,
+  StorageUsage,
   StartAnalysisRunRequest,
   ExecuteOperationResult,
   FileLibraryFilters,
@@ -1864,6 +1865,51 @@ function startMockDedupeRun(request?: { parentScanSessionId?: string | null }): 
   return run;
 }
 
+// Derive every view from the same synthetic tree so drill-down and paging
+// reconcile with the parent folder, including files directly in the root.
+function mockStorageUsage(root: string): StorageUsage {
+  type Kind = keyof StorageUsage["types"];
+  const tree: [string, number, Kind][] = [
+    ["Projects/Exports/Presentation.mov", 250_000_000, "video"],
+    ["Projects/Notes.pdf", 210_000_000, "documents"],
+    ["Media/Footage/Fieldwork.mp4", 180_000_000, "video"],
+    ["Archive/Source.zip", 160_000_000, "archives"],
+    ["Media/Photo.jpg", 110_000_000, "images"],
+    ["Backup.bin", 50_000_000, "other"],
+    ["Reports/Annual.pdf", 15_999_988, "documents"],
+    ["Reports/mock-file.txt", 12, "documents"]
+  ];
+  for (let n = 1; n <= 24; n++) tree.push([`Session ${String(n).padStart(2, "0")}/Draft.pdf`, 1_000_000, "documents"]);
+  const prefix = tree.map(([path]) => path.slice(0, path.lastIndexOf("/") + 1))
+    .flatMap(dir => [dir, dir.slice(0, dir.indexOf("/") + 1)])
+    .filter(dir => dir && (root + "/").endsWith("/" + dir))
+    .sort((a, b) => b.length - a.length)[0] ?? "";
+  const folders = new Map<string, number>();
+  const usage: StorageUsage = {
+    logicalBytes: 0, fileCount: 0, directBytes: 0, directoryCount: 0, skipped: prefix ? 0 : 2, permissionDenied: prefix ? 0 : 1,
+    directories: [], files: [], types: {}
+  };
+  for (const [path, bytes, kind] of tree) {
+    if (!path.startsWith(prefix)) continue;
+    const local = path.slice(prefix.length);
+    const slash = local.lastIndexOf("/");
+    if (slash < 0) usage.directBytes += bytes;
+    else {
+      const name = local.split("/")[0];
+      folders.set(name, (folders.get(name) ?? 0) + bytes);
+    }
+    usage.files.push({ name: local.slice(slash + 1), bytes, path: root + "/" + local, parent: slash < 0 ? root : root + "/" + local.slice(0, slash) });
+    usage.types[kind] = (usage.types[kind] ?? 0) + bytes;
+    usage.logicalBytes += bytes;
+    usage.fileCount++;
+  }
+  usage.directories = Array.from(folders, ([name, bytes]) => ({ name, bytes, parent: root, path: root + "/" + name }));
+  usage.directoryCount = folders.size;
+  usage.directories.sort((a, b) => b.bytes - a.bytes);
+  usage.files.sort((a, b) => b.bytes - a.bytes);
+  return usage;
+}
+
 function startMockAnalysisRun(request?: StartAnalysisRunRequest): AnalysisRun {
   const now = Math.floor(Date.now() / 1000);
   const scenario = mockCleanupPresentationScenario();
@@ -1890,20 +1936,7 @@ function startMockAnalysisRun(request?: StartAnalysisRunRequest): AnalysisRun {
   const run: AnalysisRun = {
     id: `mock-analysis-run-${Date.now()}`,
     ...((scenario === "none" || scenario === "rich") && requestedPaths.length === 1 ? {
-      storageUsage: {
-        logicalBytes: 1_000_000_000,
-        fileCount: 126,
-        skipped: 2,
-        permissionDenied: 1,
-        directories: ([
-          ["Projects", 460_000_000], ["Media", 290_000_000], ["Archive", 160_000_000], ["Reports", 89_999_964]
-        ] as const).map(([name, bytes]) => ({ name, bytes, parent: rootPath, path: `${rootPath}/${name}` })),
-        files: ([
-          ["Projects", "Presentation.mov", 250_000_000], ["Media", "Fieldwork.mp4", 180_000_000],
-          ["Archive", "Source.zip", 100_000_000], ["Reports", "mock-file.txt", 12]
-        ] as const).map(([dir, name, bytes]) => ({ name, bytes, parent: `${rootPath}/${dir}`, path: `${rootPath}/${dir}/${name}` })),
-        types: { video: 430_000_000, archives: 260_000_000, documents: 160_000_000, images: 100_000_000, other: 50_000_000 }
-      }
+      storageUsage: mockStorageUsage(rootPath)
     } : {}),
     requestKey: request?.requestKey ?? `mock-analysis-request-${Date.now()}`,
     requestAttempt: 1,

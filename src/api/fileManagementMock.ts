@@ -147,6 +147,10 @@ if (includeParityFixture) {
 let serial = 0;
 export const managementHistory: OperationLog[] = [];
 const parent = (path: string) => path.slice(0, path.lastIndexOf("/"));
+export function managementMarkId(path: string) {
+  return files.get(path)?.id;
+}
+
 export function managementFixturePage(sessionId: string, directory: string, enumerationId: string): BrowseEntry[] | null {
   const normalized = directory.replace(/\\/g, "/").replace(/\/+$/, "");
   const roots = [

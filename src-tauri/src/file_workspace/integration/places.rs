@@ -242,18 +242,16 @@ mod tests {
             "browse enumerations after teardown"
         );
         drop(runtime);
-        for entry in fs::read_dir(&root).expect("read places fixture for cleanup") {
-            let path = entry.expect("places fixture child").path();
-            let metadata = fs::symlink_metadata(&path).expect("places fixture child metadata");
-            let result = if metadata.file_type().is_dir() {
-                fs::remove_dir_all(&path)
-            } else {
-                fs::remove_file(&path)
-            };
-            result.unwrap_or_else(|error| {
-                panic!("remove places fixture child {}: {error}", path.display())
-            });
+        // A pooled SQLite handle may still be closing on Windows. Retry only
+        // sharing violations and require removal of the entire owned fixture.
+        for attempt in 0..=10 {
+            match fs::remove_dir_all(&root) {
+                Ok(()) => return,
+                Err(error) if cfg!(windows) && error.raw_os_error() == Some(32) && attempt < 10 => {
+                    thread::sleep(std::time::Duration::from_millis(10));
+                }
+                Err(error) => panic!("remove places fixture {}: {error}", root.display()),
+            }
         }
-        fs::remove_dir(&root).expect("remove empty places fixture root");
     }
 }

@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { mockInvokeCommand } from "../src/api/browserMockApi";
 import { tauriApi } from "../src/api/tauriApi";
 import type { DedupeGroupMember, DedupeGroupPage } from "../src/types/domain";
-import { canReviewMember, prepareDuplicateCopy } from "../src/views/vault/components/DuplicateCopyReview";
+import { canReviewMember, prepareDuplicateCopy, sameReviewSource } from "../src/views/vault/components/DuplicateCopyReview";
 
 async function fixture() {
   const { groups: [group] } = await mockInvokeCommand<DedupeGroupPage>("list_duplicate_groups");
@@ -13,6 +13,15 @@ async function fixture() {
 afterEach(() => { vi.restoreAllMocks(); });
 
 describe("single duplicate review", () => {
+  it("matches Windows verbatim presentation only for the same drive or share and case", () => {
+    expect(sameReviewSource("//?/C:/Inbox/a.txt", "C:\\Inbox\\a.txt")).toBe(true);
+    expect(sameReviewSource("//?/UNC/server/share/a.txt", "//server/share/a.txt")).toBe(true);
+    expect(sameReviewSource("//?/C:/Inbox/A.txt", "C:/Inbox/a.txt")).toBe(false);
+    expect(sameReviewSource("//?/C:/other/../Inbox/a.txt", "C:/Inbox/a.txt")).toBe(false);
+    expect(sameReviewSource("//./C:/Inbox/a.txt", "C:/Inbox/a.txt")).toBe(false);
+    expect(sameReviewSource("//?/UNC/peer/share/a.txt", "//server/share/a.txt")).toBe(false);
+  });
+
   it("does not promise physical savings for separate copies", async () => {
     const { group } = await fixture();
     expect(group.potentialReclaimableBytes).toBeGreaterThan(0);

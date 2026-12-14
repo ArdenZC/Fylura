@@ -18,6 +18,20 @@ export function canReviewMember(member: DedupeGroupMember, members: DedupeGroupM
     && !members.some((other) => other.fileId !== member.fileId && other.physicalKey === member.physicalKey);
 }
 
+// UI consistency only. Backend identity, revision and hash checks still
+// apply at execution. Never resolve ".." or fold case on the user's behalf.
+export function sameReviewSource(source: string, expected: string) {
+  function comparable(value: string) {
+    const path = value.replaceAll("\\", "/");
+    if (!path || path.split("/").some(part => part === "." || part === "..")) return null;
+    if (/^\/\/\?\/[a-z]:\//i.test(path)) return path.slice(4);
+    if (/^\/\/\?\/UNC\/[^/]+\/[^/]+\//i.test(path)) return "//" + path.slice(8);
+    return /^\/\/[?.]\//.test(path) ? null : path;
+  }
+  const actual = comparable(source);
+  return actual !== null && actual === comparable(expected);
+}
+
 // The selected path is only a consistency check. Transfer owns the ticket, preview and operation.
 export async function prepareDuplicateCopy(group: DedupeGroup, members: DedupeGroupMember[], keeper: DedupeGroupMember, copy: DedupeGroupMember): Promise<Plan> {
   if (group.status !== "active" || !group.fullHash || group.fullHashAlgorithm !== "blake3" || group.fullHashVersion !== 1
@@ -41,7 +55,7 @@ export async function prepareDuplicateCopy(group: DedupeGroup, members: DedupeGr
     if (!plan.id || plan.rows.length !== 1 || !row || row.ticketId !== ticket.id || row.skipped || row.error
       || !operation || operation.operation_type !== "move_to_trash" || operation.status !== "pending"
       || operation.is_executable !== true || !operation.requires_confirmation || operation.blocking_reason
-      || operation.source_path !== copy.pathSnapshot.replaceAll("\\", "/")) throw Error("duplicate_review_stale");
+      || !sameReviewSource(operation.source_path, copy.pathSnapshot)) throw Error("duplicate_review_stale");
     return { previewId: plan.id, ticketId: ticket.id, keeper, copy };
   } catch (error) {
     release(tickets.map((ticket) => ticket.id));
@@ -89,7 +103,7 @@ export function DuplicateCopyReview({ group, members, onMoved, onReveal, locked,
     try {
       const file = await tauriApi.getFileLibraryDetail(member.fileId);
       if (epoch !== generation.current) return;
-      if (file.isStale || file.path !== member.pathSnapshot) throw Error(stale);
+      if (file.isStale || !sameReviewSource(file.path, member.pathSnapshot)) throw Error(stale);
       setDetail(file);
     } catch {
       if (epoch === generation.current) onError(stale);

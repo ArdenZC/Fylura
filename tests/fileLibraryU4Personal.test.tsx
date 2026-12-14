@@ -20,6 +20,8 @@ describe("U4 user metadata lifecycle and owner isolation", () => {
     expect((await request({ kind: "get", fileId: "mock-report" })).metadata).toMatchObject({ note: "owner note", favorite: true, revision: 1 });
     expect((await request({ kind: "get", fileId: "mock-archive" })).metadata?.note).toBe("");
     expect((await request({ kind: "list", favorites: true, offset: 0 })).items.map((item) => item.fileId)).toEqual(["mock-report"]);
+    expect((await request({ kind: "list", favorites: true, offset: 0, tagId: "mock-tag-work" })).items).toHaveLength(1);
+    expect((await request({ kind: "list", favorites: true, offset: 0, tagId: "mock-tag-review" })).items).toHaveLength(0);
     await expect(request({ kind: "update", fileId: "mock-report", note: "stale", favorite: false, expectedRevision: 0 })).rejects.toThrow();
     await request({ kind: "update", fileId: "mock-report", note: "", favorite: false, expectedRevision: 1 });
     expect((await request({ kind: "list", favorites: false, offset: 0 })).items).toEqual([]);

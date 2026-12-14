@@ -191,6 +191,10 @@ export const fileWorkspaceApi: FileWorkspaceApi = {
   )
 };
 
+export function browseMarkKeys(entryRefs: import("../types/fileWorkspace").BrowseEntryRef[]): Promise<(string | null)[]> {
+  return invokeCommand("file_workspace_browse_mark_keys", { request: { entryRefs } });
+}
+
 /** Reveal uses only a live source-owned ref; it never accepts a renderer path. */
 export function revealBrowseEntry(entryRef: import("../types/fileWorkspace").BrowseEntryRef): Promise<void> {
   return invokeCommand("file_workspace_browse_reveal", { request: { entryRef } });

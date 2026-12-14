@@ -677,6 +677,7 @@ fn main() {
             fylura_tauri::file_workspace::integration::commands::file_workspace_zip_extract,
             fylura_tauri::file_workspace::integration::commands::file_workspace_places,
             fylura_tauri::file_workspace::integration::commands::file_workspace_browse_open,
+            fylura_tauri::file_workspace::integration::commands::file_workspace_browse_mark_keys,
             fylura_tauri::file_workspace::integration::commands::file_workspace_browse_reveal,
             fylura_tauri::file_workspace::integration::commands::file_workspace_browse_launch,
             fylura_tauri::file_workspace::integration::commands::file_workspace_browse_shell_menu,

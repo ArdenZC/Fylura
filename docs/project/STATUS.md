@@ -2,22 +2,26 @@
 
 Last verified: 2026-12-12 against `master@1faaf56c03983c307d070a8626df245603f6b9bc` (#626). Fylura remains v1.0.0 with the independently accepted v3.42 design. [S01 foundational reliability](ROADMAP.md#product-capability-roadmap) is active. [#487](https://github.com/ArdenZC/Fylura/issues/487) owns native acceptance.
 
-## S01-D review register · 2026-12-14
+## S01–S05 consolidation review register · 2026-12-14
 
 Temporary integration only, based on Draft #623 at `e87bf17b`. The validation set comprises #630 `2bc813d3`, #633 `14b9127a`, #634 `ec44776c`, #636 `430a2351` and #629 `28ea0cd4`. Later PR revisions require separate review. Keep #628, #635 and S03–S05 outside this candidate.
 
+[Review files](../qa/evidence/s01-s05/) include the previous ZIP, Windows copy CSV, hosted qualification extracts, Linux component timings and Chromium browser-mock screenshots. Group B uses #639 with #631, #640 (on #630), #638 and #641. Group C uses #635 with #632. Neither group is in A (#642). No release approval or S06 start.
+
+The earlier A head `1f2df3d8` failed ordinary CI (closed comparison panel) and [Full Validation](https://github.com/ArdenZC/Fylura/actions/runs/49245814558) (Windows fixture cleanup, rule proposal Apply P95 113.058 ms and cancelled jobs). The candidate uses the keyboard comparison transition, watcher and teardown fixes and exact extension predicate optimization. The Linux SQLite count-only P95 changed from 44.827 to 15.101 ms. Full Apply remains unverified.
+
 | Owner finding | Current evidence and open boundary |
 | --- | --- |
-| R01 · 4,096 search window | Partial. #631 adds durable seek pages and mixed catalog work. Native MFT coverage remains open. |
-| R02 · live ACL latency | Partial. Check the entire installed search path beyond the permission microbenchmark. |
+| R01 · 4,096 search window | Partial. #631 adds durable seek pages and mixed catalog work. The Windows synthetic 1M gate at 2015552a ranged from 0.634 to 34.392 ms P95. Mixed live MFT coverage remains open. |
+| R02 · live ACL latency | Partial. Job 151502334985 records per-item timings and three service streams of 75–77 ms. Installed end-to-end latency remains open. |
 | R03 · superseded requests | Partial. Verify two lanes, semaphore and SQLite interruption under overlapping searches. |
-| R04 · identity and disclosure | Partial. #630 binds volume and file identity. Retest retained rows, upgrade, remount, service recovery and rollback. |
-| R05 · scan contention | Open. Windows foreground P95 rose from 401 to 1,326 μs under load, exceeding 2×. |
+| R04 · identity and disclosure | Partial. #630 binds volume and file identity. At af6dde55, [two ordinary accounts](../qa/evidence/s01-s05/windows-151502334985.json) denied peer access, revoked cached access and matched 801/801 after recovery. Upgrade, remount, prolonged saturation and rollback remain open. |
+| R05 · scan contention | Open. Windows foreground P95 rose from 358 to 886 μs under load in job 151509444893 (2.47×). Identity and metadata costs increased with no SQLite busy events. |
 | R06 · buffer throughput | Partial. Run 49193678965 at f193aefa improved both 100k × 4-byte pairs. Boundary run 49193756358 at 28ea0cd4 had mixed 4,095-byte results and uncontrolled cache. |
-| R07 · APFS verification cost | Partial. Keep all integrity checks. Cross-volume streaming does not demonstrate clone fallback or an external device. |
+| R07 · APFS verification cost | Blocked. #636 at 5e39d4c0 aborted after its early marker. Heap buffers in 6d76dbce await native fallback and fork readback. Keep all integrity checks. Cross-volume streaming does not demonstrate clone fallback or an external device. |
 | R08 · release qualification | Open. Require exact-source Full Validation, installer integrity and #487 on both installed platforms. RELEASE=NO_GO. |
 
-#446 remains open. macOS Rust lib SIGBUS occurred in #628 run 49055588030 job 150895483016 and #635 run 49053721781 job 150888787646. #637 run 49194086372 job 151336073465 also terminated before completion. Neither the active test markers nor the last passing test establish a faulting thread. Preserve the issue's earlier successes and failures.
+#446 remains open with unknown SIGBUS cause. In #637 run 49246349569 a cancelled compile left merge-integration evidence missing. The aggregator correctly failed closed. macOS Rust lib SIGBUS occurred in #628 run 49055588030 job 150895483016 and #635 run 49053721781 job 150888787646. #637 run 49194086372 job 151336073465 also terminated before completion. Neither the active test markers nor the last passing test establish a faulting thread. Preserve the issue's earlier successes and failures.
 
 ## S01-B and S02
 

@@ -1,0 +1,280 @@
+[
+  {
+    "number": 642,
+    "branch": "codex/stability-integration",
+    "base": "release/v1.0.0-stabilization",
+    "head": "98498c452051cd58cdef7c71e4fc09a61643fc45",
+    "tree": "bfc6e772f75347468b77849e9982496d85d44ad6",
+    "scope": "pre-evidence code",
+    "verifiedCI": null,
+    "earlierCI": [
+      {
+        "conclusion": "failure",
+        "databaseId": 49245814558,
+        "headSha": "1f2df3d881e7cb91120c06afc644184a5d1b3673",
+        "name": "CI Full Validation"
+      },
+      {
+        "conclusion": "failure",
+        "databaseId": 49245803783,
+        "headSha": "1f2df3d881e7cb91120c06afc644184a5d1b3673",
+        "name": "CI"
+      }
+    ]
+  },
+  {
+    "number": 641,
+    "branch": "codex/personal-marks",
+    "base": "release/v1.0.0-stabilization",
+    "head": "d0c0a39b645e839b7155671729203c83c523ee4e",
+    "tree": "e43a9fedeb00bacf7b6c71403693bffadbaf2be0",
+    "scope": "branch",
+    "verifiedCI": null,
+    "earlierCI": [
+      {
+        "conclusion": "failure",
+        "databaseId": 49245076047,
+        "headSha": "de45a3a833e025261c14572983d19f7ff516c740",
+        "name": "CI"
+      }
+    ]
+  },
+  {
+    "number": 640,
+    "branch": "codex/index-resilience",
+    "base": "codex/sprint-security",
+    "head": "48818d8f9d69cd90c2354a76500f6651baec8bff",
+    "tree": "fce288415c7e979d043a7682f57adc89848ca422",
+    "scope": "branch",
+    "verifiedCI": null,
+    "earlierCI": [
+      {
+        "conclusion": "failure",
+        "databaseId": 49245013984,
+        "headSha": "af6dde557719314b39646eb5a1b17f05ddc98cdd",
+        "name": "CI"
+      }
+    ]
+  },
+  {
+    "number": 639,
+    "branch": "codex/smart-folders",
+    "base": "codex/s03-advanced",
+    "head": "7839690812ac1561cc52c7ab953e5266625be8ae",
+    "tree": "e1ee2b7edddd26aac2fc044f1354010ced54daac",
+    "scope": "branch",
+    "verifiedCI": null,
+    "earlierCI": [
+      {
+        "conclusion": "failure",
+        "databaseId": 49244681876,
+        "headSha": "920f0f49b48046402857676bd1e92379c15e5dd5",
+        "name": "CI"
+      }
+    ]
+  },
+  {
+    "number": 638,
+    "branch": "codex/named-workspaces",
+    "base": "release/v1.0.0-stabilization",
+    "head": "71bfbe91b34b79d53d21f7a57c67dd62c80902af",
+    "tree": "3c4463e39a98cadb6c6bfd1ea809062b84ac3ab4",
+    "scope": "branch",
+    "verifiedCI": [
+      {
+        "conclusion": "success",
+        "databaseId": 49246452782,
+        "headSha": "71bfbe91b34b79d53d21f7a57c67dd62c80902af",
+        "name": "CI"
+      }
+    ],
+    "earlierCI": []
+  },
+  {
+    "number": 637,
+    "branch": "codex/sigbus-evidence",
+    "base": "release/v1.0.0-stabilization",
+    "head": "f47f102b721fb482747d2075cf8ddad8246df540",
+    "tree": "dda61a5e59dd1dbfa2ca4e6c53f0f84c7627c83d",
+    "scope": "branch",
+    "verifiedCI": [
+      {
+        "conclusion": "failure",
+        "databaseId": 49246349569,
+        "headSha": "f47f102b721fb482747d2075cf8ddad8246df540",
+        "name": "CI"
+      }
+    ],
+    "earlierCI": []
+  },
+  {
+    "number": 636,
+    "branch": "codex/apfs-cross-volume",
+    "base": "release/v1.0.0-stabilization",
+    "head": "6d76dbcea3f26d0152f4948b47262572fba2b777",
+    "tree": "7b66cdd9cd5d35852faa47cd0ba25854fae651bd",
+    "scope": "branch",
+    "verifiedCI": null,
+    "earlierCI": [
+      {
+        "conclusion": "failure",
+        "databaseId": 49245295653,
+        "headSha": "5e39d4c099b44b90626f60d1e6c0c518b6c9b62a",
+        "name": "CI"
+      }
+    ]
+  },
+  {
+    "number": 635,
+    "branch": "codex/sprint-dedupe",
+    "base": "release/v1.0.0-stabilization",
+    "head": "e2d9d2c02498aa0204a230ece02fc7b9875cbf9c",
+    "tree": "6017b614b47bc8b099766bbbda5a11834eee8bba",
+    "scope": "branch",
+    "verifiedCI": null,
+    "earlierCI": [
+      {
+        "conclusion": "failure",
+        "databaseId": 49244875181,
+        "headSha": "7c688a0d53e3122888088a5a6614a25911e9e94d",
+        "name": "CI"
+      }
+    ]
+  },
+  {
+    "number": 634,
+    "branch": "codex/browse-baseline",
+    "base": "release/v1.0.0-stabilization",
+    "head": "ec44776cbdce622ddae2effcc9a9fc884e12b661",
+    "tree": "f944fb9c025b84336034507a5db9b22f1df9a2b2",
+    "scope": "branch",
+    "verifiedCI": [
+      {
+        "conclusion": "success",
+        "databaseId": 49018290633,
+        "headSha": "ec44776cbdce622ddae2effcc9a9fc884e12b661",
+        "name": "CI"
+      }
+    ],
+    "earlierCI": []
+  },
+  {
+    "number": 633,
+    "branch": "codex/thumbnail-completion",
+    "base": "release/v1.0.0-stabilization",
+    "head": "14b9127ac64342f2eeb6c5cf0da5808205e80f4d",
+    "tree": "b18692683665d7cfc15909d0465c2c193a35d093",
+    "scope": "branch",
+    "verifiedCI": [
+      {
+        "conclusion": "success",
+        "databaseId": 49018278252,
+        "headSha": "14b9127ac64342f2eeb6c5cf0da5808205e80f4d",
+        "name": "CI"
+      }
+    ],
+    "earlierCI": []
+  },
+  {
+    "number": 632,
+    "branch": "codex/sprint-storage",
+    "base": "release/v1.0.0-stabilization",
+    "head": "76d32fc4f2a3653f9ed112c352c3d062056d091d",
+    "tree": "3bbfec76a3edd697d8dd95c70648d41948927b53",
+    "scope": "branch",
+    "verifiedCI": [
+      {
+        "conclusion": "success",
+        "databaseId": 49244599196,
+        "headSha": "76d32fc4f2a3653f9ed112c352c3d062056d091d",
+        "name": "CI"
+      }
+    ],
+    "earlierCI": []
+  },
+  {
+    "number": 631,
+    "branch": "codex/s03-advanced",
+    "base": "codex/sprint-security",
+    "head": "04d01f3171a3bda08e16059080c668052aaf773d",
+    "tree": "c463969743d6b2e9ee435b7ab36484cf839d4279",
+    "scope": "branch",
+    "verifiedCI": null,
+    "earlierCI": [
+      {
+        "conclusion": "failure",
+        "databaseId": 49245748626,
+        "headSha": "2015552a2da7c93c1b2614ef655b45eb49016756",
+        "name": "CI"
+      }
+    ]
+  },
+  {
+    "number": 630,
+    "branch": "codex/sprint-security",
+    "base": "release/v1.0.0-stabilization",
+    "head": "2bc813d35e254d48dc23c7307f5d3b1fa0e21e14",
+    "tree": "a451cab0ce3cf6eef043b73274c32f039e122df3",
+    "scope": "branch",
+    "verifiedCI": [
+      {
+        "conclusion": "success",
+        "databaseId": 49056629578,
+        "headSha": "2bc813d35e254d48dc23c7307f5d3b1fa0e21e14",
+        "name": "CI"
+      }
+    ],
+    "earlierCI": []
+  },
+  {
+    "number": 629,
+    "branch": "codex/sprint-transfer",
+    "base": "release/v1.0.0-stabilization",
+    "head": "28ea0cd48e78edf15125c1cff5c8c5c3b8d0862d",
+    "tree": "05fce7d8b2298cce46cfa7f9c6e285be0827dd35",
+    "scope": "branch",
+    "verifiedCI": [
+      {
+        "conclusion": "success",
+        "databaseId": 49193763596,
+        "headSha": "28ea0cd48e78edf15125c1cff5c8c5c3b8d0862d",
+        "name": "CI"
+      }
+    ],
+    "earlierCI": []
+  },
+  {
+    "number": 628,
+    "branch": "codex/sprint-pressure",
+    "base": "release/v1.0.0-stabilization",
+    "head": "76961df22c3f6c503d79db7d46a4fecbf7b0569c",
+    "tree": "16579bc6ae44860aa80877d35b734d1e743ddd09",
+    "scope": "branch",
+    "verifiedCI": [
+      {
+        "conclusion": "success",
+        "databaseId": 49244925670,
+        "headSha": "76961df22c3f6c503d79db7d46a4fecbf7b0569c",
+        "name": "CI"
+      }
+    ],
+    "earlierCI": []
+  },
+  {
+    "number": 623,
+    "branch": "release/v1.0.0-stabilization",
+    "base": "master",
+    "head": "e87bf17b67da10ce45bbddfbbe1a23217fe0a4bc",
+    "tree": "84b7c9a100b114248548e92c9cb16358a4fe6fe2",
+    "scope": "branch",
+    "verifiedCI": [
+      {
+        "conclusion": "success",
+        "databaseId": 48958820897,
+        "headSha": "e87bf17b67da10ce45bbddfbbe1a23217fe0a4bc",
+        "name": "CI"
+      }
+    ],
+    "earlierCI": []
+  }
+]

@@ -395,7 +395,7 @@ pub(crate) fn complete_transient_catalog_search(
     Ok(results)
 }
 
-fn hydrate_transient_managed_flags(
+pub(super) fn hydrate_transient_managed_flags(
     conn: &Connection,
     results: &mut [GlobalSearchResult],
 ) -> Result<(), DbError> {

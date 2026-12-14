@@ -123,7 +123,7 @@ export function DuplicateCopyReview({ group, members, onMoved, onReveal, locked,
       });
       const log = result.logs[0];
       if (result.logs.length !== 1 || log?.status !== "success" || log.operation_type !== "move_to_trash") {
-        setError(log?.error_message || t("storageCleanupExecutionFailed"));
+        setError(log?.error_message?.includes("duplicate_review_stale") ? stale : t("storageCleanupExecutionFailed"));
         return;
       }
       onMoved();

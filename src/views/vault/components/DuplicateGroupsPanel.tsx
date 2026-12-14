@@ -110,11 +110,11 @@ export function DuplicateGroupsPanel() {
         {en ? "Detection scope" : "检测范围"}
         <select className={cn(buttonSubtle, "min-h-9 min-w-0 max-w-full px-2")} value={rootId} disabled={locked || !!activeRun || !!busyAction}
           onChange={(event) => setRootId(event.target.value)}>
-          <option value="">{en ? "All managed folders" : "全部托管目录"}</option>
+          <option value="">{en ? "All library folders" : "文件库中的所有文件夹"}</option>
           {roots.map((root) => <option key={root.id} value={root.id}>{root.normalizedPath}</option>)}
         </select>
       </label>
-      {rootId ? <p className={quietText}>{en ? "A folder scan checks this scope only. Review shows published library groups with at least two members here. Run an all-folder scan to publish new groups." : "目录检测仅核对所选范围。下方展示全库已发布且在该目录至少有两个成员的组。请扫描全部托管目录以发布新分组。"}</p> : null}
+      {rootId ? <p className={quietText}>{en ? "A folder scan only counts matches. Scan all library folders to update the copies you can review here." : "单独扫描此文件夹只会统计重复文件。扫描文件库中的所有文件夹后，即可在这里复核最新副本。"}</p> : null}
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0">
           <h2 id="duplicate-groups-title" className="m-0 text-base font-semibold text-[var(--zc-text-primary)]">{t("duplicateGroupsTitle")}</h2>
@@ -130,7 +130,7 @@ export function DuplicateGroupsPanel() {
       <p className={quietText}>{t("duplicateGroupsReadOnlyHint")}</p>
       <p className={quietText}>{t("duplicateGroupsEmptyFilesNote")}</p>
       {moved ? <div role="status" className={cn(successSurface, "grid gap-1 text-sm")}>
-        {en ? "Moved to Safe Trash. Rescan all managed folders to refresh groups." : "已移入安全回收站。请重新扫描全部托管目录以刷新分组。"}
+        {en ? "Moved to Safe Trash. Rescan all library folders to refresh groups." : "已移入安全回收站。请重新扫描文件库中的所有文件夹以刷新分组。"}
         <div className="flex flex-wrap gap-2">
           <button className={buttonGhost} onClick={() => setView("safe_trash")}>{t("openSafeTrash")}</button>
           <button className={buttonGhost} onClick={() => setView("restore")}>{t("storageCleanupExecutionHistory")}</button>

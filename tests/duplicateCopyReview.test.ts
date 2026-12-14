@@ -13,6 +13,13 @@ async function fixture() {
 afterEach(() => { vi.restoreAllMocks(); });
 
 describe("single duplicate review", () => {
+  it("does not promise physical savings for separate copies", async () => {
+    const { group } = await fixture();
+    expect(group.potentialReclaimableBytes).toBeGreaterThan(0);
+    expect(group.exactReclaimableBytes).toBeNull();
+    expect(group.reclaimableConfidence).toBe("estimated");
+  });
+
   it("rejects same-file, stale, incomplete and shared physical identities before transfer", async () => {
     const { group, members, keeper, copy } = await fixture();
     const capture = vi.spyOn(tauriApi, "captureTransfer");

@@ -2639,6 +2639,21 @@ pub(crate) fn execute(
         );
     }
     if operation.operation_type == "move_to_trash" {
+        // Journal preparation and transfer revalidation can take time. Check both
+        // members here, while keeping the journal's source identity binding intact.
+        if let Some((db, review)) = context.duplicate_review {
+            let cancel = context
+                .cancel_flag
+                .ok_or_else(|| FileMutationError::Validation("duplicate_review_stale".into()))?;
+            let verified =
+                crate::dedupe::review::verify(db, review, std::slice::from_ref(operation), cancel);
+            if cancel.load(Ordering::Acquire) {
+                return Err(FileMutationError::Atomic(
+                    crate::fs_safety::AtomicMoveError::Cancelled,
+                ));
+            }
+            verified.map_err(FileMutationError::Validation)?;
+        }
         return move_to_trash_with_safety(
             operation.source_path.clone(),
             context.app_data_dir,
@@ -3327,14 +3342,6 @@ pub(crate) async fn execute_registered<R: Runtime>(
     tauri::async_runtime::spawn_blocking(move || {
         let _guard = guard;
         let (request, selection_sources) = runtime.take_transfer_with_sources(request)?;
-        if let Some(review) = duplicate_review {
-            crate::dedupe::review::verify(
-                &runtime.inner.database,
-                &review,
-                &request.operations,
-                &cancel_flag,
-            )?;
-        }
         let paths = request
             .operations
             .iter()
@@ -3343,13 +3350,16 @@ pub(crate) async fn execute_registered<R: Runtime>(
         let db = &runtime.inner.database;
         let emitter = TauriOperationProgressEmitter::new(app.clone());
         let result = reconciliation::with_reconciliation_wake(&app, db, &paths, || {
-            execute_moves_with_persistence_with_progress_and_app_data(
+            execute_moves_with_precondition(
                 db,
                 request,
                 cancel_flag,
                 &emitter,
                 app_data_dir,
                 None,
+                duplicate_review
+                    .as_ref()
+                    .map(OperationPrecondition::Duplicate),
             )
         })?;
         complete_browse_selection_batch(&runtime, &selection_sources, &result.logs);

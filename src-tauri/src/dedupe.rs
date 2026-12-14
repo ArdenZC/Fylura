@@ -1445,9 +1445,9 @@ fn build_duplicate_groups(subjects: &[HashSubject]) -> Vec<BuiltGroup> {
                 .unwrap_or(i64::MAX);
         let member_count = i64::try_from(built_members.len()).unwrap_or(i64::MAX);
         let potential = size.saturating_mul(physical_copy_count.saturating_sub(1).max(0));
-        let all_verified = unknown_physical == 0;
-        let exact =
-            all_verified.then(|| size.saturating_mul(physical_copy_count.saturating_sub(1).max(0)));
+        // Distinct object IDs can still share extents (clones, sparse files),
+        // and links outside the scan can retain an object. Only logical duplicate
+        // bytes are known here. Safe Trash itself releases no file contents.
         let id_input = format!("v1:{size}:blake3:1:{full_hash}");
         let id = format!(
             "dedupe-group-{}",
@@ -1460,13 +1460,9 @@ fn build_duplicate_groups(subjects: &[HashSubject]) -> Vec<BuiltGroup> {
             members: built_members,
             physical_copy_count,
             hardlink_alias_count: member_count.saturating_sub(physical_copy_count).max(0),
-            exact_reclaimable_bytes: exact,
+            exact_reclaimable_bytes: None,
             potential_reclaimable_bytes: potential,
-            reclaimable_confidence: if all_verified {
-                "exact".to_string()
-            } else {
-                "estimated".to_string()
-            },
+            reclaimable_confidence: "estimated".to_string(),
         });
     }
     groups.sort_by(|left, right| {

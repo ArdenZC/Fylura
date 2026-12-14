@@ -1073,6 +1073,7 @@ export async function mockInvokeCommand<T>(command: string, args?: Record<string
       const saved = JSON.parse(localStorage.getItem("zc-u4-mock-personal") ?? "{}") as Record<string, import("../types/domain").FilePersonalMetadata>;
       if (request.kind === "list") {
         const items = Object.values(saved).filter((item) => request.favorites ? item.favorite : item.note.length > 0)
+          .filter(item => !request.tagId || mockFileTagIds.get(item.fileId)?.has(request.tagId))
           .flatMap((item) => { try { const file = getMockFileLibraryDetail(item.fileId); return [{ fileId: file.id, name: file.name, isStale: file.isStale }]; } catch { return []; } })
           .sort((a,b) => a.name.localeCompare(b.name) || a.fileId.localeCompare(b.fileId));
         return { metadata: null, items: items.slice(request.offset, request.offset + 40), hasMore: items.length > request.offset + 40 } as T;

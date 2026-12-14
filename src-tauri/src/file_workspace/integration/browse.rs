@@ -21,6 +21,57 @@ use std::{
     path::{Path, PathBuf},
 };
 
+// Display metadata only. This digest cannot resolve an object or authorize operations.
+fn mark_key(path: &Path) -> Option<String> {
+    use sha2::{Digest, Sha256};
+    let identity = crate::fs_safety::capture_physical_identity(path).ok()?;
+    let physical = identity.physical_key?;
+    let birth = identity.created_ns.filter(|time| *time > 0)?;
+    Some(format!(
+        "{:x}",
+        Sha256::digest(format!("browse-mark:v1:{physical}:{birth}"))
+    ))
+}
+
+#[cfg(test)]
+#[test]
+fn browse_mark_keys_follow_renames_but_never_path_replacements() {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join(".tmp-tests")
+        .join(uuid::Uuid::new_v4().to_string());
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("original");
+    std::fs::write(&path, "same").unwrap();
+    let original = mark_key(&path).unwrap();
+    let moved = dir.join("moved");
+    std::fs::rename(&path, &moved).unwrap();
+    assert_eq!(mark_key(&moved).as_ref(), Some(&original));
+    assert!(mark_key(&path).is_none());
+    std::fs::write(&path, "same").unwrap();
+    assert_ne!(mark_key(&path).unwrap(), original);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+impl FileWorkspaceRuntime {
+    pub(crate) fn browse_mark_keys(
+        &self,
+        request: super::types::BrowseMarkKeysRequest,
+    ) -> Result<Vec<Option<String>>, String> {
+        self.ensure_live()?;
+        if !(1..=128).contains(&request.entry_refs.len()) {
+            return Err("workspace_invalid_mark_batch".into());
+        }
+        Ok(request
+            .entry_refs
+            .iter()
+            .map(|entry_ref| {
+                let entry = self.inner.browse.resolve_current_entry(entry_ref).ok()?;
+                mark_key(&entry.path)
+            })
+            .collect())
+    }
+}
+
 impl FileWorkspaceRuntime {
     /// Read-only OS Reveal: the owning session resolves the path, never the renderer.
     pub(crate) fn resolve_browse_reveal_path(

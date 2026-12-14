@@ -191,6 +191,7 @@ const COMMANDS: &[&str] = &[
     "file_workspace_zip_extract",
     "file_workspace_places",
     "file_workspace_browse_open",
+    "file_workspace_browse_mark_keys",
     "file_workspace_browse_reveal",
     "file_workspace_browse_launch",
     "file_workspace_browse_shell_menu",

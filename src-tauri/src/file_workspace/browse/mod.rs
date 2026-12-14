@@ -1423,11 +1423,22 @@ impl BrowseService {
             .removed
             .lock()
             .map_err(|_| BrowseError::StateUnavailable)?;
-        if snapshot
-            .change_monitor
-            .reconcile(&snapshot.path, &removed, false, false)
-            .is_err()
-        {
+        // Windows can report the same parent timestamp for consecutive creates.
+        // Use the existing notification drain before trusting that timestamp.
+        #[cfg(windows)]
+        let reconciliation = snapshot.change_monitor.reconcile_until_quiet(
+            &snapshot.path,
+            &removed,
+            &HashSet::new(),
+            false,
+            false,
+        );
+        #[cfg(not(windows))]
+        let reconciliation =
+            snapshot
+                .change_monitor
+                .reconcile(&snapshot.path, &removed, false, false);
+        if reconciliation.is_err() {
             self.invalidate_selection_snapshot(session_id, snapshot_id)?;
             return Err(BrowseError::SelectionSnapshotStale);
         }

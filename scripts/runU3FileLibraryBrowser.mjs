@@ -64,7 +64,7 @@ const expectedCheckoutSha = process.env.U3_EXPECTED_CHECKOUT_SHA;
 if (expectedCheckoutSha) assertCheckoutEvidence(expectedCheckoutSha, actualCheckoutSha);
 const output = path.resolve(process.env.U3_OUTPUT_DIR ?? ".tmp-tests/u3-browser");
 await mkdir(output, { recursive: true });
-const server = await createServer({ server: { host: "127.0.0.1", port: 0, strictPort: false } });
+const server = await createServer({ cacheDir: ".tmp-tests/vite-U3FileLibrary", server: { hmr: false, host: "127.0.0.1", port: 0, strictPort: false } });
 await server.listen();
 const baseUrl = server.resolvedUrls?.local?.[0]?.replace(/\/$/u, "");
 if (!baseUrl) throw new Error("U3 browser gate: Vite did not expose a local URL.");

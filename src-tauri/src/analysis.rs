@@ -68,6 +68,8 @@ struct AnalysisJobEntry {
 }
 
 struct AnalysisJobRegistry {
+    // Bounded display-only projection. Findings and decisions remain in SQLite.
+    last_usage: Option<(String, i64, storage_analyzer::usage::StorageUsage)>,
     jobs: HashMap<String, AnalysisJobEntry>,
     next_generation: u64,
 }
@@ -75,6 +77,7 @@ struct AnalysisJobRegistry {
 impl Default for AnalysisJobRegistry {
     fn default() -> Self {
         Self {
+            last_usage: None,
             jobs: HashMap::new(),
             next_generation: 1,
         }
@@ -342,10 +345,32 @@ pub fn retry_analysis_run<R: Runtime>(
     Ok(run)
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AnalysisRunDetails {
+    #[serde(flatten)]
+    run: AnalysisRunDto,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    storage_usage: Option<storage_analyzer::usage::StorageUsage>,
+}
+
 #[tauri::command]
-pub fn get_analysis_run(db: State<'_, Database>, run_id: String) -> Result<AnalysisRunDto, String> {
-    db.get_analysis_run(run_id.trim())
-        .map_err(|error| error.to_string())
+pub fn get_analysis_run(
+    db: State<'_, Database>,
+    manager: State<'_, AnalysisRunManager>,
+    run_id: String,
+) -> Result<AnalysisRunDetails, String> {
+    let run = db
+        .get_analysis_run(run_id.trim())
+        .map_err(|error| error.to_string())?;
+    let storage_usage = manager.jobs.lock().ok().and_then(|registry| {
+        registry
+            .last_usage
+            .as_ref()
+            .filter(|(id, revision, _)| id == &run.id && *revision == run.revision)
+            .map(|(_, _, usage)| usage.clone())
+    });
+    Ok(AnalysisRunDetails { run, storage_usage })
 }
 
 #[tauri::command]
@@ -602,6 +627,7 @@ fn run_analysis_run<R: Runtime>(
     let detectors = db
         .list_analysis_run_detectors(run_id)
         .map_err(|error| error.to_string())?;
+    let mut storage_usage = None;
     let mut cleanup_drafts: Option<Vec<(String, FindingDraft)>> = None;
     let mut warning_count = run.warning_count;
     let mut error_count = run.error_count;
@@ -667,7 +693,12 @@ fn run_analysis_run<R: Runtime>(
             duplicate_findings(db, &run, cancel_flag)
         } else {
             if cleanup_drafts.is_none() {
-                cleanup_drafts = Some(build_cleanup_findings(db, &run, cancel_flag)?);
+                cleanup_drafts = Some(build_cleanup_with_usage(
+                    db,
+                    &run,
+                    cancel_flag,
+                    &mut storage_usage,
+                )?);
             }
             Ok(cleanup_drafts
                 .as_ref()
@@ -794,6 +825,16 @@ fn run_analysis_run<R: Runtime>(
     let completed = db
         .get_analysis_run(run_id)
         .map_err(|error| error.to_string())?;
+    if !completed.rerun_required
+        && matches!(
+            completed.status.as_str(),
+            "completed" | "completed_with_warnings"
+        )
+    {
+        if let (Some(usage), Ok(mut registry)) = (storage_usage, manager.jobs.lock()) {
+            registry.last_usage = Some((completed.id.clone(), completed.revision, usage));
+        }
+    }
     emit_run(app, &completed);
     if matches!(
         outcome,
@@ -959,10 +1000,20 @@ fn duplicate_member_evidence(member: &DedupeGroupMemberDto) -> FindingEvidenceDr
     }
 }
 
+#[cfg(test)]
 pub(crate) fn build_cleanup_findings(
     db: &Database,
     run: &AnalysisRunDto,
     cancel_flag: &Arc<AtomicBool>,
+) -> Result<Vec<(String, FindingDraft)>, String> {
+    build_cleanup_with_usage(db, run, cancel_flag, &mut None)
+}
+
+fn build_cleanup_with_usage(
+    db: &Database,
+    run: &AnalysisRunDto,
+    cancel_flag: &Arc<AtomicBool>,
+    storage_usage: &mut Option<storage_analyzer::usage::StorageUsage>,
 ) -> Result<Vec<(String, FindingDraft)>, String> {
     if run.scope.get("kind").and_then(Value::as_str) == Some("all_managed_file_library") {
         return build_managed_large_file_findings(db, run, cancel_flag);
@@ -1006,6 +1057,7 @@ pub(crate) fn build_cleanup_findings(
     {
         return Err("analysis_cancelled".to_string());
     }
+    *storage_usage = analysis.usage;
     let candidates = analysis.candidates;
     let mut result = Vec::new();
     for candidate in &candidates {

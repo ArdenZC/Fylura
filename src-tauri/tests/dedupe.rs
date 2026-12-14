@@ -403,7 +403,7 @@ fn hardlink_aliases_share_identity_without_becoming_duplicate_copies() {
 }
 
 #[test]
-fn hardlink_alias_and_true_copy_have_physical_reclaim_semantics() {
+fn hardlink_alias_and_true_copy_count_logical_duplicates_without_promising_disk_savings() {
     let dir = test_dir("durable-hardlink-copy");
     let db = Database::open(dir.join("db.sqlite3")).expect("open database");
     insert_managed_root(&db, &dir, "root-hardlink-copy");
@@ -434,9 +434,9 @@ fn hardlink_alias_and_true_copy_have_physical_reclaim_semantics() {
     assert_eq!(member_count, 3);
     assert_eq!(physical_copy_count, 2);
     assert_eq!(hardlink_alias_count, 1);
-    assert_eq!(exact, Some(size));
+    assert_eq!(exact, None);
     assert_eq!(potential, size);
-    assert_eq!(confidence, "exact");
+    assert_eq!(confidence, "estimated");
     let physical_keys: i64 = conn
         .query_row(
             "SELECT COUNT(DISTINCT physical_key) FROM file_fingerprints WHERE physical_key IS NOT NULL",

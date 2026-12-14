@@ -53,7 +53,7 @@ pub(crate) fn execute_moves_with_persistence_with_progress_and_app_data(
     app_data_dir: Option<PathBuf>,
     caller_batch_id: Option<String>,
 ) -> Result<ExecuteMovesResult, String> {
-    execute_moves_with_persistence_and_expected_identity(
+    execute_moves_with_precondition(
         db,
         request,
         cancel_flag,
@@ -64,17 +64,36 @@ pub(crate) fn execute_moves_with_persistence_with_progress_and_app_data(
     )
 }
 
-pub(crate) fn execute_moves_with_persistence_and_expected_identity(
+pub(crate) enum OperationPrecondition<'a> {
+    ExpectedIdentity(crate::fs_safety::ExpectedFileIdentity),
+    Duplicate(&'a crate::dedupe::review::DuplicateReview),
+}
+
+pub(crate) fn execute_moves_with_precondition(
     db: &Database,
     request: ExecuteMovesRequest,
     cancel_flag: Arc<AtomicBool>,
     emitter: &impl OperationProgressEmitter,
     app_data_dir: Option<PathBuf>,
     caller_batch_id: Option<String>,
-    expected_identity: Option<crate::fs_safety::ExpectedFileIdentity>,
+    precondition: Option<OperationPrecondition<'_>>,
 ) -> Result<ExecuteMovesResult, String> {
     crate::fs_safety::platform_support::ensure_supported_file_mutation()
         .map_err(|error| error.to_string())?;
+    let (duplicate_review, expected_identity) = match precondition {
+        Some(OperationPrecondition::Duplicate(review)) => {
+            // Only the single-transfer Safe Trash dispatch performs the late pair check.
+            let [op] = request.operations.as_slice() else {
+                return Err("duplicate_review_stale".into());
+            };
+            if !op.id.starts_with("op-transfer-") || op.operation_type != "move_to_trash" {
+                return Err("duplicate_review_stale".into());
+            }
+            (Some((db, review)), None)
+        }
+        Some(OperationPrecondition::ExpectedIdentity(identity)) => (None, Some(identity)),
+        None => (None, None),
+    };
     let operations = request.operations.clone();
     let batch_id = caller_batch_id.unwrap_or_else(|| new_job_id("operation-batch"));
     let created_at = current_timestamp_ms().to_string();
@@ -107,6 +126,7 @@ pub(crate) fn execute_moves_with_persistence_and_expected_identity(
         OperationPersistenceContext {
             prepared_operations: Some(&prepared_operations),
             journal_db: Some(db),
+            duplicate_review,
         },
     );
 
@@ -320,6 +340,7 @@ pub(crate) fn execute_moves_core_with_progress_and_app_data(
         OperationPersistenceContext {
             prepared_operations: None,
             journal_db: None,
+            duplicate_review: None,
         },
     )
 }
@@ -327,6 +348,7 @@ pub(crate) fn execute_moves_core_with_progress_and_app_data(
 pub(crate) struct OperationPersistenceContext<'a> {
     prepared_operations: Option<&'a std::collections::HashMap<String, PreparedOperation>>,
     journal_db: Option<&'a Database>,
+    duplicate_review: Option<(&'a Database, &'a crate::dedupe::review::DuplicateReview)>,
 }
 
 fn execute_moves_core_with_identity(
@@ -499,6 +521,7 @@ fn execute_moves_core_with_identity(
                 index,
                 operation,
                 OperationExecutionContext {
+                    duplicate_review: persistence.duplicate_review,
                     cancel_flag: Some(cancel_flag.as_ref()),
                     app_data_dir: app_data_dir.as_deref(),
                     expected_identity: expected_identity.as_ref(),

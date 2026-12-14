@@ -93,12 +93,16 @@ describe("Task 02 durable dedupe contract", () => {
     expect(api).toContain('listenTo("dedupe-run-updated"');
   });
 
-  it("keeps the duplicate panel read-only and exposes the command permission surface", () => {
+  it("keeps Dedupe free of direct mutation and routes explicit review through the existing transfer authority", () => {
     const panel = read("src/views/vault/components/DuplicateGroupsPanel.tsx");
     const matrix = read("docs/security/TAURI_COMMAND_PERMISSION_MATRIX.md");
 
     expect(panel).toContain("listDuplicateGroupMembers");
-    expect(panel).toContain("revealInFolder");
+    expect(panel).toContain("revealFileLibraryEntry");
+    const review = read("src/views/vault/components/DuplicateCopyReview.tsx");
+    expect(review).toContain("previewTransfer");
+    expect(review).toContain("executeTransfer");
+    expect(review).not.toContain("executeMoves");
     expect(panel).not.toContain("executeMoves");
     expect(panel).not.toContain("moveCleanupCandidates");
     for (const command of [

@@ -15,6 +15,19 @@ pub struct DuplicateReview {
 
 const STALE: &str = "duplicate_review_stale";
 
+// Transfer capture canonicalizes Windows paths to verbatim drive/UNC
+// spellings. Compare only validated equivalents, retaining component case.
+fn review_path(value: &str) -> Result<String, String> {
+    if cfg!(windows) {
+        if let Some(path) =
+            crate::path_identity::normalize_extended_windows_path_text(value).map_err(|_| STALE)?
+        {
+            return Ok(path);
+        }
+    }
+    Ok(normalize_path(Path::new(value)))
+}
+
 fn validate_pair<'a>(
     review: &DuplicateReview,
     members: &'a [DedupeGroupMemberDto],
@@ -39,7 +52,7 @@ fn validate_pair<'a>(
     let keep = find(&review.keep_file_id)?;
     if op.operation_type != "move_to_trash"
         || op.file_id != copy.file_id
-        || normalize_path(Path::new(&copy.path_snapshot)) != op.source_path
+        || review_path(&copy.path_snapshot)? != review_path(&op.source_path)?
         || copy.physical_key == keep.physical_key
         || copy.size != keep.size
         || copy.size <= 0
@@ -74,11 +87,18 @@ pub(crate) fn verify(
         .map_err(|_| STALE)?;
     let pair = validate_pair(review, &members, operations)?;
     let mut checked = Vec::with_capacity(2);
-    for member in pair {
+    for (index, member) in pair.into_iter().enumerate() {
         db.verify_indexed_file_identity(&member.file_id)
             .map_err(|_| STALE)?;
         let path = Path::new(&member.path_snapshot);
         let identity = capture_physical_identity(path).map_err(|_| STALE)?;
+        if index == 0
+            && capture_physical_identity(Path::new(&operations[0].source_path))
+                .map_err(|_| STALE)?
+                != identity
+        {
+            return Err(STALE.into());
+        }
         if identity.physical_key != member.physical_key
             || identity.link_count != Some(1)
             || identity.modified_ns != member.modified_ns
@@ -109,6 +129,19 @@ pub(crate) fn verify(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn review_paths_accept_only_equivalent_drive_and_unc_prefixes() {
+        assert_eq!(review_path("//?/C:/folder/file").unwrap(), "C:/folder/file");
+        assert_eq!(
+            review_path("//?/UNC/server/share/file").unwrap(),
+            "//server/share/file"
+        );
+        assert!(review_path("//?/C:/folder/../file").is_err());
+        assert!(review_path("//./C:/folder/file").is_err());
+        assert_ne!(review_path("//?/C:/folder/File").unwrap(), "C:/folder/file");
+    }
 
     #[test]
     fn duplicate_trash_requires_one_distinct_verified_copy_and_the_original_plan() {

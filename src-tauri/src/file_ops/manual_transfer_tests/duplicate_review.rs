@@ -4,31 +4,86 @@ use crate::fs_safety::source_claim::{set_claim_test_hook, ClaimTestPoint};
 
 const CONTENT: &[u8] = b"owned fixture";
 
+// Publish both objects through Managed Scan. A root row alone
+// does not establish SourceUID attribution for restore finalization.
+fn publish_pair(f: &Fixture, keep: &Path) {
+    let entries = [f.source.as_path(), keep].map(|path| {
+        let metadata = fs::metadata(path).unwrap();
+        crate::db::InsertFileRequest {
+            id: normalize_path(path),
+            path: normalize_path(path),
+            name: path.file_name().unwrap().to_str().unwrap().into(),
+            extension: "txt".into(),
+            size: metadata.len() as i64,
+            mtime: metadata
+                .modified()
+                .unwrap()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_secs() as i64,
+            ctime: 0,
+            is_dir: false,
+            state_code: 0,
+        }
+    });
+    let db = &f.db;
+    let root = &f.root;
+    let root_text = crate::db::scan::normalize_scan_root_path(&root.to_string_lossy());
+    let admission = db
+        .admit_managed_scan(&crate::db::scan::ScanAdmissionOptions {
+            request: crate::db::scan::ManagedScanRequest {
+                roots: vec![root_text],
+                request_key: Some("pair".to_string()),
+                dedupe: false,
+            },
+            run_id_override: None,
+        })
+        .unwrap();
+    let claimed = db.claim_queued_scan_run(&admission.runs[0].id).unwrap();
+    let persisted = db
+        .persist_scan_batch(
+            &claimed.dto.id,
+            claimed.dto.revision,
+            claimed.root_revision,
+            claimed.session_revision,
+            &crate::db::scan::ScanBatchInput {
+                entries: &entries,
+                errors: &[],
+                scanned_files: 2,
+                scanned_directories: 0,
+                processed_bytes: 2 * CONTENT.len() as i64,
+                warnings: 0,
+            },
+        )
+        .unwrap();
+    let reconciled = db
+        .reconcile_missing(
+            &persisted.dto.id,
+            persisted.dto.revision,
+            persisted.root_revision,
+            persisted.session_revision,
+        )
+        .unwrap();
+    db.finalize_scan_run(
+        &reconciled.dto.id,
+        reconciled.dto.revision,
+        reconciled.root_revision,
+        reconciled.session_revision,
+        &crate::db::scan::ScanFinalizeInput {
+            terminal_status: "completed".to_string(),
+            error_code: None,
+            error_message: None,
+            allow_stale_reconciliation: true,
+            rule_recovery_succeeded: false,
+        },
+    )
+    .unwrap();
+}
+
 fn reviewed_pair(f: &Fixture) -> (PathBuf, ExecuteMovesRequest, DuplicateReview) {
     let keep = f.root.join("keeper.txt");
     fs::write(&keep, CONTENT).unwrap();
-    f.db.insert_file(crate::db::InsertFileRequest {
-        id: "keeper".into(),
-        name: "keeper.txt".into(),
-        path: keep.to_string_lossy().into_owned(),
-        extension: "txt".into(),
-        size: CONTENT.len() as i64,
-        mtime: fs::metadata(&keep)
-            .unwrap()
-            .modified()
-            .unwrap()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_secs() as i64,
-        ctime: 0,
-        is_dir: false,
-        state_code: 0,
-    })
-    .unwrap();
-    rusqlite::Connection::open(f.db.path()).unwrap().execute(
-        "INSERT INTO scan_roots (id, normalized_path, display_name, source_kind, enabled, health_status, needs_reconciliation, created_at, updated_at) VALUES ('pair', ?1, 'pair', 'file_library', 1, 'healthy', 0, 1, 1)",
-        [f.root.to_string_lossy().into_owned()],
-    ).unwrap();
+    publish_pair(f, &keep);
     run_duplicate_detection(&f.db, &NoopDedupeEventEmitter).unwrap();
     let group =
         f.db.list_duplicate_groups(None, 1)
@@ -37,7 +92,7 @@ fn reviewed_pair(f: &Fixture) -> (PathBuf, ExecuteMovesRequest, DuplicateReview)
             .remove(0);
     let review = serde_json::from_value(serde_json::json!({
         "groupId": group.id, "revision": group.revision,
-        "copyFileId": f.id, "keepFileId": "keeper"
+        "copyFileId": f.id, "keepFileId": normalize_path(&keep)
     }))
     .unwrap();
     let runtime = runtime(f);
@@ -79,8 +134,17 @@ fn execute_review(
 
 #[test]
 fn reviewed_copy_round_trips_across_folders_through_durable_history() {
-    let f = Fixture::new();
+    let f = Fixture::unindexed();
     let (keep, request, review) = reviewed_pair(&f);
+    let key = |path: &Path| {
+        crate::fs_safety::capture_physical_identity(path)
+            .unwrap()
+            .physical_key
+            .unwrap()
+    };
+    let copy_key = key(&f.source);
+    let keeper_key = key(&keep);
+    assert_ne!(copy_key, keeper_key);
     let result = execute_review(&f, request, &review, false).unwrap();
     let log =
         f.db.get_operation_log_by_id(&result.logs[0].id)
@@ -91,9 +155,24 @@ fn reviewed_copy_round_trips_across_folders_through_durable_history() {
     assert!(!f.source.exists());
     assert_eq!(fs::read(&log.path_after).unwrap(), CONTENT);
     assert_eq!(fs::read(&keep).unwrap(), CONTENT);
+    let trash = PathBuf::from(&log.path_after);
+    assert_eq!(key(&trash), copy_key);
+    assert_eq!(key(&keep), keeper_key);
     let restored =
         restore_moves_with_persistence(&f.db, RestoreMovesRequest { logs: vec![log] }).unwrap();
-    assert_eq!(restored.logs[0].restore_status, "restored");
+    assert_eq!(
+        restored.logs[0].restore_status, "restored",
+        "{:?}",
+        restored.logs[0].restore_error
+    );
+    let durable =
+        f.db.get_operation_log_by_id(&restored.logs[0].id)
+            .unwrap()
+            .unwrap();
+    assert_eq!(durable.restore_status, "restored");
+    assert!(!trash.exists());
+    assert_eq!(key(&f.source), copy_key);
+    assert_eq!(key(&keep), keeper_key);
     assert_eq!(fs::read(&f.source).unwrap(), CONTENT);
     assert_eq!(fs::read(keep).unwrap(), CONTENT);
     f.finish();
@@ -112,7 +191,7 @@ fn rewrite_preserving_mtime(path: &Path) {
 
 #[test]
 fn keeper_replaced_after_journal_prepare_blocks_the_move_even_with_identical_bytes() {
-    let f = Fixture::new();
+    let f = Fixture::unindexed();
     let (keep, request, review) = reviewed_pair(&f);
     set_claim_test_hook(Some(|point, source, _| {
         if point == ClaimTestPoint::AfterJournalPreparedBeforeClaim {
@@ -150,7 +229,7 @@ fn keeper_replaced_after_journal_prepare_blocks_the_move_even_with_identical_byt
 #[test]
 fn duplicate_review_rejects_changed_missing_linked_stale_and_cancelled_pairs() {
     for case in ["keeper", "missing", "copy", "hardlink", "stale", "cancel"] {
-        let f = Fixture::new();
+        let f = Fixture::unindexed();
         let (keep, request, review) = reviewed_pair(&f);
         match case {
             "keeper" => rewrite_preserving_mtime(&keep),
@@ -191,7 +270,7 @@ fn duplicate_review_rejects_changed_missing_linked_stale_and_cancelled_pairs() {
 #[test]
 fn unreadable_keeper_prevents_duplicate_trash() {
     use std::os::unix::fs::PermissionsExt;
-    let f = Fixture::new();
+    let f = Fixture::unindexed();
     let (keep, request, review) = reviewed_pair(&f);
     let permissions = fs::metadata(&keep).unwrap().permissions();
     fs::set_permissions(&keep, fs::Permissions::from_mode(0o000)).unwrap();

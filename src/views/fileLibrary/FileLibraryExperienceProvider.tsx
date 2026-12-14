@@ -7,6 +7,7 @@ import {
 interface FileLibraryExperienceContextValue {
   controller: FileLibraryExperienceController;
   state: FileLibraryExperienceState;
+  replaceRoot?: () => void;
 }
 
 const FileLibraryExperienceContext = createContext<FileLibraryExperienceContextValue | null>(null);
@@ -22,7 +23,7 @@ export function FileLibraryExperienceProvider({
   controller?: FileLibraryExperienceController;
   disposeOnUnmount?: boolean;
 }) {
-  const [controller] = useState(
+  const [controller, setController] = useState(
     () => suppliedController ?? new FileLibraryExperienceController()
   );
   const [state, setState] = useState<FileLibraryExperienceState>(() => controller.getState());
@@ -71,7 +72,17 @@ export function FileLibraryExperienceProvider({
     };
   }, [controller, disposeOnUnmount]);
 
-  const value = useMemo(() => ({ controller, state }), [controller, state]);
+  const value = useMemo(() => ({
+    controller, state,
+    // A preset replaces the shell's root too. Shell navigation continues to
+    // address the visible workbench, while stale admissions lose their owner.
+    replaceRoot: suppliedController ? undefined : () => {
+      const next = new FileLibraryExperienceController();
+      void controller.dispose();
+      setController(next);
+      setState(next.getState());
+    },
+  }), [controller, state, suppliedController]);
   return <FileLibraryExperienceContext.Provider value={value}>{children}</FileLibraryExperienceContext.Provider>;
 }
 

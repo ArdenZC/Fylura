@@ -1568,7 +1568,8 @@ fn copy_file_contents_and_metadata(
         .seek(SeekFrom::Start(0))
         .map_err(AtomicMoveError::Io)?;
     destination.set_len(0).map_err(AtomicMoveError::Io)?;
-    let mut buffer = [0_u8; 1024 * 1024];
+    // The no-progress caller may already reserve its streaming frame in debug builds.
+    let mut buffer = vec![0_u8; HASH_BUFFER_SIZE];
     loop {
         if is_cancelled(cancel) {
             return Err(AtomicMoveError::Cancelled);
@@ -1806,8 +1807,11 @@ pub(crate) fn verify_cross_volume_clone_fallback(source: &Path, parent: &Path) {
     let size = input.metadata().unwrap().len();
     let name = OsStr::new("fl23-fallback");
     let mut observer = None;
+    // Progress selects counted streaming. Without it fcopyfile can succeed
+    // without any Rust reads, so exercise that branch independently below.
+    let mut progress = crate::fs_safety::DirectoryTransferProgress::new("copying");
     let mut context = DirectoryCopyProgress {
-        progress: None,
+        progress: Some(&mut progress),
         observer: &mut observer,
         root_path: parent,
     };
@@ -1828,6 +1832,22 @@ pub(crate) fn verify_cross_volume_clone_fallback(source: &Path, parent: &Path) {
     assert_eq!(copy_io_metrics().1, size);
     assert_eq!(
         fs::read(parent.join(name)).unwrap(),
+        fs::read(source).unwrap()
+    );
+
+    let output =
+        create_staging_file(directory.as_raw_fd(), OsStr::new("fl23-no-progress")).unwrap();
+    copy_tree_file_contents_and_metadata(
+        &File::open(source).unwrap(),
+        &output,
+        None,
+        source,
+        None,
+        &mut None,
+    )
+    .unwrap();
+    assert_eq!(
+        fs::read(parent.join("fl23-no-progress")).unwrap(),
         fs::read(source).unwrap()
     );
 }
@@ -1953,7 +1973,7 @@ fn copy_tree_file_contents_and_metadata(
         .seek(SeekFrom::Start(0))
         .map_err(AtomicMoveError::Io)?;
     destination.set_len(0).map_err(AtomicMoveError::Io)?;
-    let mut buffer = [0_u8; HASH_BUFFER_SIZE];
+    let mut buffer = vec![0_u8; HASH_BUFFER_SIZE];
     loop {
         if is_cancelled(cancel) {
             return Err(AtomicMoveError::Cancelled);

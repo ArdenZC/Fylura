@@ -333,7 +333,19 @@ fn p1_t01_busy_before_admission_has_zero_sink_writes() {
 #[test]
 fn p1_t02_wrong_response_or_event_identity_and_version_are_rejected_before_callback() {
     let request = request(true);
+    let mut previous = request.clone();
+    previous.protocol_version = 5;
+    assert_eq!(
+        super::validate_request(&previous),
+        Err("unsupported_index_service_protocol".to_string())
+    );
     for frame in [
+        IndexServiceFrame::Response {
+            response: IndexServiceResponse {
+                protocol_version: 5,
+                ..response(&request, None)
+            },
+        },
         IndexServiceFrame::Response {
             response: IndexServiceResponse {
                 protocol_version: super::IPC_PROTOCOL_VERSION + 1,

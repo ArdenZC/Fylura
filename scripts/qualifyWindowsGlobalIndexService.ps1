@@ -592,8 +592,8 @@ function Test-OrdinaryAccountIsolation {
             $observed = Get-Content -LiteralPath $report -Raw | ConvertFrom-Json
             if ($observed.phase -cne $phase -or $observed.protocol -ne 6 -or -not $observed.ownRowVerified -or
                 -not $observed.peerDenied -or $observed.revocableVisible -ne ($phase -eq 'first') -or
-                $observed.warmIdentityCheckNs.Count -ne 32) { throw "Invalid ordinary-user evidence for $phase" }
-            if ($role -eq 'alpha' -and ($observed.cachedAccess -isnot [bool] -or
+                -not $observed.staleVolumeDenied -or $observed.warmIdentityCheckNs.Count -ne 32) { throw "Invalid ordinary-user evidence for $phase" }
+            if ($role -eq 'alpha' -and ($observed.cachedQueryAndGuardNs.Count -ne 16 -or $observed.cachedAccess -isnot [bool] -or
                 $observed.cachedAccess -ne ($phase -eq 'first'))) {
                 throw "Cached search and activation evidence invalid for $phase"
             }

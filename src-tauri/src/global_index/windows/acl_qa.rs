@@ -134,8 +134,23 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
             return Err("interactive identity validation failed".into());
         }
     }
+    // Retain a readable positive control while substituting an obsolete
+    // volume binding. A matching path and file ID alone cannot grant access.
+    let stale_volume = super::volumes::source_id("qa-detached-volume");
+    if stale_volume == own.volume_id
+        || readable_size(&own.path, &stale_volume, &own.platform_file_id, false).is_some()
+    {
+        return Err("stale volume binding admitted".into());
+    }
+    let mut cached_query_ns = Vec::new();
     let cached_access = if owner == "alpha" {
-        Some(check_cached_access(root, &source, &own, captured.as_ref())?)
+        Some(check_cached_access(
+            root,
+            &source,
+            &own,
+            captured.as_ref(),
+            &mut cached_query_ns,
+        )?)
     } else {
         None
     };
@@ -146,6 +161,7 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
         &serde_json::json!({
             "phase":phase, "protocol":response.protocol_version, "visibleRows":count,
             "ownRowVerified":true, "peerDenied":true,"revocableVisible":saw_revocable,
+            "staleVolumeDenied":true, "cachedQueryAndGuardNs":cached_query_ns,
             "cachedAccess":cached_access, "streamUs":stream_us, "warmIdentityCheckNs":samples
         }),
     )?;
@@ -159,6 +175,7 @@ fn check_cached_access(
     source: &GlobalVolume,
     own: &GlobalEntryInput,
     captured: Option<&GlobalEntryInput>,
+    timings: &mut Vec<u128>,
 ) -> Result<bool, Box<dyn Error>> {
     let path = root.join("alpha").join("cached.sqlite3");
     if captured.is_some() {
@@ -173,6 +190,25 @@ fn check_cached_access(
     }
     // Require a live positive control, not merely a catalog-wide rejection.
     revalidated_global_entry(&db, &own.entry_id())?;
+    // Exclude startup and activation. Time the same retained SQLite query
+    // and handle guard on both sides of revocation, including the cold read.
+    for _ in 0..16 {
+        let start = Instant::now();
+        let candidates = db.search_global_entries("revocable", 2, 0)?;
+        let [candidate] = candidates.as_slice() else {
+            return Err("retained query no longer has exactly one candidate".into());
+        };
+        let admitted = readable_size(
+            &candidate.path,
+            &candidate.volume_id,
+            &candidate.platform_file_id,
+            false,
+        );
+        timings.push(start.elapsed().as_nanos());
+        if admitted != captured.map(|entry| entry.size) {
+            return Err("retained visibility changed during query".into());
+        }
+    }
     let rows = db.search_global_entries("revocable", 2, 0)?;
     let [row] = rows.as_slice() else {
         return Err("expected one retained repository candidate".into());

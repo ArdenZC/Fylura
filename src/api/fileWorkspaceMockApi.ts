@@ -1748,6 +1748,8 @@ function previewStart(request: MockArgs): PreviewSnapshot | Promise<PreviewSnaps
     ? metadataCapabilities()
     : rich.providerId === "builtin.folder"
     ? metadataCapabilities()
+    : rich.representation.family === "text" || rich.representation.family === "safe_html"
+    ? { ...metadataCapabilities(), canSelectText: true, canSearch: true, canZoom: true }
     : { ...metadataCapabilities(), canSelectText: true };
   const fixture304 = w304Stats();
   if (fixture304 !== null) {

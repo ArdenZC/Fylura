@@ -1,3 +1,4 @@
+import { PreviewReader } from "./PreviewReader";
 import { File, Folder, LoaderCircle, TriangleAlert } from "lucide-react";
 import { Children, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type { PreviewMetadata, PreviewSnapshot } from "../../../types/fileWorkspace";
@@ -160,38 +161,33 @@ export function renderPreviewBody(
         description={t("previewContentFailedDescription")}
       />;
     }
-    if (representation.family === "text") {
+    if (representation.family === "text" || representation.family === "safe_html") {
+      const zh = language === "zh";
+      const canSearch = envelope.capabilities.canSearch && snapshot.effectiveCapabilities.canSearch;
+      const canZoom = envelope.capabilities.canZoom && snapshot.effectiveCapabilities.canZoom;
+      const markdown = representation.family === "safe_html";
+      const body = representation.family === "text"
+        ? <pre className="zc-preview-text-value">{representation.text}</pre>
+        : <div className="zc-preview-safe-html-root" dangerouslySetInnerHTML={{ __html: representation.html }} />;
+      const extracted = /^(docx?|pptx?|xlsx?|odt|odp|ods|rtf|pdf)$/i.test(source.extension ?? "");
       return (
         <article
-          className="zc-preview-representation zc-preview-text"
-          data-preview-representation="text"
+          className={`zc-preview-representation ${markdown ? "zc-preview-safe-html" : "zc-preview-text"}`}
+          data-preview-representation={representation.family}
           data-preview-completeness={envelope.completeness}
           data-preview-degraded={envelope.completeness === "complete" ? "false" : "true"}
           data-preview-selectable={envelope.capabilities.canSelectText ? "true" : "false"}
         >
           <div className="zc-preview-representation-meta">
-            <span>{representation.language ?? t("previewTextContent")}</span>
+            <span>{representation.family === "safe_html" ? "Markdown" : extracted
+              ? (zh ? "提取的文本 · 不含原始排版" : "Extracted text · original layout omitted")
+              : representation.language ?? t("previewTextContent")}</span>
             {envelope.completeness !== "complete" ? <span data-preview-partial="true">{t("previewPartialContent")}</span> : null}
           </div>
-          <pre className="zc-preview-text-value">{representation.text}</pre>
-        </article>
-      );
-    }
-    if (representation.family === "safe_html") {
-      return (
-        <article
-          className="zc-preview-representation zc-preview-safe-html"
-          data-preview-representation="safe_html"
-          data-preview-completeness={envelope.completeness}
-          data-preview-degraded={envelope.completeness === "complete" ? "false" : "true"}
-          data-preview-selectable={envelope.capabilities.canSelectText ? "true" : "false"}
-        >
-          {envelope.completeness !== "complete" ? (
-            <div className="zc-preview-representation-meta">
-              <span data-preview-partial="true">{t("previewPartialContent")}</span>
-            </div>
-          ) : null}
-          <div className="zc-preview-safe-html-root" dangerouslySetInnerHTML={{ __html: representation.html }} />
+          {canSearch || canZoom ? (
+            <PreviewReader key={JSON.stringify([snapshot.previewId, snapshot.requestId, envelope.sourceVersion, representation.family])}
+              canSearch={canSearch} canZoom={canZoom} zh={zh} t={t}>{body}</PreviewReader>
+          ) : body}
         </article>
       );
     }
@@ -282,6 +278,7 @@ export function renderPreviewBody(
           envelope={envelope}
           snapshot={snapshot}
           t={t}
+          nativeLabel={language === "zh" ? "系统原生预览" : "Native preview"}
           updateNativePreviewGeometry={updateNativePreviewGeometry}
         />
       );
@@ -337,12 +334,14 @@ export function renderPreviewBody(
 }
 
 function NativeOpaqueRepresentation({
+  nativeLabel,
   representation,
   envelope,
   snapshot,
   t,
   updateNativePreviewGeometry
 }: {
+  nativeLabel: string;
   representation: Extract<PreviewRepresentation, { family: "native_opaque" }>;
   envelope: NonNullable<PreviewSnapshot["representation"]>;
   snapshot: PreviewSnapshot;
@@ -437,7 +436,7 @@ function NativeOpaqueRepresentation({
       data-preview-representation="native_opaque"
       data-preview-native-host={representation.host}
       role="region"
-      aria-label={t("previewTextContent")}
+      aria-label={nativeLabel}
     />
   );
 }

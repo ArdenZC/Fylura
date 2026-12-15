@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import {
-  DEFAULT_SEARCH_HOTKEY,
+  DEFAULT_SEARCH_HOTKEY, shortcutConflict,
   acceleratorFromKeyboardEvent,
   formatHotkeyLabel,
   isValidSearchHotkey,
@@ -77,4 +77,20 @@ describe("search hotkeys", () => {
     expect(setSearchHotkey).toContain("registerGlobalSearchHotkey(previous)");
     expect(setSearchHotkey).toContain("if (savedSettings.searchHotkey === next) return true");
   });
+});
+
+describe("Files shortcuts", () => {
+  it("checks platform aliases and both directions of global conflicts", () => {
+    const settings = { searchHotkey: "Command+K", newTabShortcut: "CmdOrCtrl+Shift+G" };
+    expect(shortcutConflict("folderFilterShortcut", "CmdOrCtrl+K", settings, "darwin")).toBe("searchHotkey");
+    expect(shortcutConflict("searchHotkey", "Shift+Ctrl+G", settings, "win32")).toBe("newTabShortcut");
+    expect(shortcutConflict("folderFilterShortcut", "CmdOrCtrl+W", settings, "win32")).toBe("closeTabShortcut");
+    expect(shortcutConflict("closeTabShortcut", "CmdOrCtrl+Shift+G", DEFAULT_APP_SETTINGS, "darwin")).toBeNull();
+  });
+
+  it.each(["Alt+F4", "Shift+K", "CmdOrCtrl+L", "CmdOrCtrl+V", "CmdOrCtrl+Shift+N", "CmdOrCtrl+Delete"])(
+    "keeps %s unavailable", next => {
+      expect(shortcutConflict("newTabShortcut", next, DEFAULT_APP_SETTINGS, "win32")).toBe("reserved");
+    }
+  );
 });

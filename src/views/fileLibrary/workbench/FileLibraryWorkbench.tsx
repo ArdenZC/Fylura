@@ -20,7 +20,9 @@ import {
   FileLibraryExperienceProvider,
   useFileLibraryExperience,
 } from "../FileLibraryExperienceProvider";
-import { useChromeContext, useI18nContext } from "../../../contexts/AppContexts";
+import { isFileLibraryShortcutExcludedTarget } from "../fileLibraryInteraction";
+import { FILE_SHORTCUTS, matchesAcceleratorEvent } from "../../../utils/hotkeys";
+import { useSettingsContext, useChromeContext, useI18nContext } from "../../../contexts/AppContexts";
 import { playOverlayEnter, playOverlayExit, playPaneEnter, prefersReducedMotion } from "../../../utils/motion";
 import { defaultFileLibraryProjection } from "../../../store/useFileLibraryV2Store";
 import { useFileLibraryStore } from "../../../store/useFileLibraryStore";
@@ -142,6 +144,7 @@ function WorkbenchSession({
 }) {
   const { controller: rootController } = useFileLibraryExperience();
   const { platform } = useChromeContext();
+  const { settings: { newTabShortcut, closeTabShortcut } } = useSettingsContext();
   const { language, t } = useI18nContext();
   const tRef = useRef(t);
   tRef.current = t;
@@ -456,6 +459,7 @@ function WorkbenchSession({
   }, [model, rootController]);
   useEffect(() => {
     const key = (event: KeyboardEvent) => {
+      if (event.isComposing || event.keyCode === 229) return;
       if (workspaceActive && event.key === "F6" && !event.defaultPrevented &&
           !document.querySelector('[aria-modal="true"]') && !useFileManagementStore.getState().transferOpen) {
         event.preventDefault();
@@ -470,7 +474,7 @@ function WorkbenchSession({
       if (
         !workspaceActive ||
         event.defaultPrevented ||
-        event.isComposing ||
+        isFileLibraryShortcutExcludedTarget(event.target) ||
         event.altKey ||
         !(event.ctrlKey || event.metaKey) ||
         document.querySelector('[aria-modal="true"]') ||
@@ -481,10 +485,10 @@ function WorkbenchSession({
       const tab = snapshot.tabs.find(
         (item) => item.id === snapshot.activeTabId,
       )!;
-      if (event.key.toLowerCase() === "t") {
+      if (matchesAcceleratorEvent(event, newTabShortcut ?? FILE_SHORTCUTS.newTabShortcut, platform)) {
         event.preventDefault();
         add();
-      } else if (event.key.toLowerCase() === "w") {
+      } else if (matchesAcceleratorEvent(event, closeTabShortcut ?? FILE_SHORTCUTS.closeTabShortcut, platform)) {
         event.preventDefault();
         closeTab(tab.id);
       } else if (event.key === "Tab") {
@@ -500,7 +504,7 @@ function WorkbenchSession({
     };
     window.addEventListener("keydown", key);
     return () => window.removeEventListener("keydown", key);
-  }, [add, closeTab, focus, model, workspaceActive]);
+  }, [add, closeTab, focus, model, workspaceActive, newTabShortcut, closeTabShortcut, platform]);
   const beforeMutation = useCallback(async () => {
     await Promise.all(
       [...previews.current.values()].map((preview) =>

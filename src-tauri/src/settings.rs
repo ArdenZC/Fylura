@@ -150,6 +150,12 @@ pub struct AppSettings {
     pub background_index_on_startup: bool,
     #[serde(default = "default_search_hotkey")]
     pub search_hotkey: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder_filter_shortcut: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub new_tab_shortcut: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub close_tab_shortcut: Option<String>,
     #[serde(default = "default_search_scope_mode")]
     pub search_scope_mode: String,
     #[serde(
@@ -178,6 +184,9 @@ impl Default for AppSettings {
             launch_at_login: false,
             background_index_on_startup: default_background_index_on_startup(),
             search_hotkey: DEFAULT_SEARCH_HOTKEY.to_string(),
+            folder_filter_shortcut: None,
+            new_tab_shortcut: None,
+            close_tab_shortcut: None,
             search_scope_mode: default_search_scope_mode(),
             custom_search_roots: default_search_roots(),
             organize_root_mode: OrganizeRootMode::CurrentFolder,

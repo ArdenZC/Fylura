@@ -1,0 +1,93 @@
+import { useState } from "react";
+import { useCommandContext, useI18nContext, useSettingsContext } from "../../../contexts/AppContexts";
+import { acceleratorFromKeyboardEvent, FILE_SHORTCUTS, formatHotkeyLabel, shortcutConflict, type FileShortcut } from "../../../utils/hotkeys";
+import { buttonDefault, buttonSecondary } from "../../../utils/tw";
+import { quietText } from "../../shared/ui";
+import { SettingsRow } from "../components/SettingsPrimitives";
+
+export const shortcutMessages = {
+  en: {
+    title: "Files shortcuts", hint: "Choose Change, then press Ctrl or ⌘ and a letter. Shift is optional. Esc cancels.",
+    reserved: "This combination is reserved or unsupported.", conflict: "Already assigned to", reset: "Reset",
+    failed: "Could not save the shortcut."
+  },
+  zh: {
+    title: "文件快捷键", hint: "选择更改后按 Ctrl 或 ⌘ 和字母，可加 Shift。按 Esc 取消。",
+    reserved: "该组合键已保留或不支持。", conflict: "已分配给", reset: "重置",
+    failed: "无法保存快捷键。"
+  }
+};
+
+export function FileShortcuts() {
+  const { language, t } = useI18nContext();
+  const { platform } = useCommandContext();
+  const { settings, isLoadingSettings, updateSettings } = useSettingsContext();
+  const [recording, record] = useState<FileShortcut | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [message, announce] = useState("");
+  const copy = shortcutMessages[language];
+  const labels = {
+    folderFilterShortcut: t("settingsFolderFilterShortcut"),
+    newTabShortcut: t("wbNewTab"),
+    closeTabShortcut: t("wbCloseTab"),
+    searchHotkey: t("searchHotkey")
+  };
+
+  async function apply(action: FileShortcut, next: string) {
+    const conflict = shortcutConflict(action, next, settings, platform);
+    if (conflict) {
+      announce(conflict === "reserved" ? copy.reserved : [copy.conflict, labels[conflict]].join(" "));
+      return;
+    }
+    record(null);
+    setSaving(true);
+    try {
+      const saved = await updateSettings({ [action]: next });
+      announce(saved[action] === next ? t("hotkeySaved") : copy.failed);
+    } catch {
+      announce(copy.failed);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return <fieldset className="min-w-0">
+    <legend className="font-medium">{copy.title}</legend>
+    <p className={quietText}>{copy.hint}</p>
+    {(Object.keys(FILE_SHORTCUTS) as FileShortcut[]).map(action => {
+      const value = settings[action] ?? FILE_SHORTCUTS[action];
+      const active = recording === action;
+      return <SettingsRow key={action} label={labels[action]}>
+        <div className="flex flex-wrap items-center gap-2">
+          <kbd>{formatHotkeyLabel(value, platform)}</kbd>
+          <button type="button" className={buttonSecondary} aria-pressed={active}
+            aria-label={[active ? t("cancel") : t("changeHotkey"), labels[action]].join(" ")}
+            aria-disabled={saving || isLoadingSettings}
+            onBlur={() => record(null)}
+            onClick={() => {
+              if (saving || isLoadingSettings) return;
+              announce("");
+              record(active ? null : action);
+            }}
+            onKeyDown={event => {
+              if (!active || event.key === "Tab") return;
+              event.stopPropagation();
+              if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+              event.preventDefault();
+              if (event.repeat || ["Meta", "Control", "Shift", "Alt"].includes(event.key)) return;
+              if (event.key === "Escape") { record(null); announce(""); return; }
+              const next = acceleratorFromKeyboardEvent(event, platform);
+              if (next) void apply(action, next);
+              else announce(copy.reserved);
+            }}>
+            {active ? t("hotkeyCaptureTitle") : t("changeHotkey")}
+          </button>
+          <button type="button" className={buttonDefault} aria-label={[copy.reset, labels[action]].join(" ")}
+            disabled={saving || isLoadingSettings || value === FILE_SHORTCUTS[action]}
+            onClick={() => void apply(action, FILE_SHORTCUTS[action])}>{copy.reset}</button>
+        </div>
+      </SettingsRow>;
+    })}
+    <div role="status" className={quietText}>{message}</div>
+  </fieldset>;
+}

@@ -5,7 +5,8 @@ import { usePreviewExperience } from "./preview/PreviewExperienceProvider";
 import { ArrowDownWideNarrow, ArrowLeft, ArrowRight, ChevronDown, ChevronRight, Columns3, Filter, Grid2X2, List, PanelLeftClose, PanelLeftOpen, PanelRightClose, PanelRightOpen } from "lucide-react";
 import { lazy, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
-import { useChromeContext, useI18nContext } from "../../contexts/AppContexts";
+import { FILE_SHORTCUTS, matchesAcceleratorEvent } from "../../utils/hotkeys";
+import { useSettingsContext, useChromeContext, useI18nContext } from "../../contexts/AppContexts";
 import type { WorkspaceViewMode } from "../../fileWorkspace";
 import { playViewSwap } from "../../utils/motion";
 import { useFileLibraryExperience } from "./FileLibraryExperienceProvider";
@@ -91,6 +92,7 @@ function FileLibraryPane() {
   const { controller, state } = useFileLibraryExperience();
   const { t } = useI18nContext();
   const { platform } = useChromeContext();
+  const { settings: { folderFilterShortcut } } = useSettingsContext();
   const workspaceRef = useRef<HTMLDivElement | null>(null);
   const navigationToggleRef = useRef<HTMLButtonElement | null>(null);
   const [layout, setLayout] = useState<FileLibraryLayout>("compact");
@@ -228,11 +230,11 @@ function FileLibraryPane() {
 
   useEffect(() => {
     const handleLocalSearchShortcut = (event: globalThis.KeyboardEvent) => {
-      if (!pane || pane.focused && pane.visible) focusLocalFileLibrarySearch(event, commandBarSurface);
+      if (!pane || pane.focused && pane.visible) focusLocalFileLibrarySearch(event, commandBarSurface, folderFilterShortcut, platform);
     };
     window.addEventListener("keydown", handleLocalSearchShortcut);
     return () => window.removeEventListener("keydown", handleLocalSearchShortcut);
-  }, [commandBarSurface, pane?.focused, pane?.visible]);
+  }, [commandBarSurface, pane?.focused, pane?.visible, folderFilterShortcut, platform]);
 
   const paneBadgeLetter = ["A", "B", "C", "D"][pane?.paneIndex ?? 0] ?? "A";
   const rawSubpanePath = pane?.routingHint || targetLabel;
@@ -545,12 +547,14 @@ function TreeResizeHandle({
 
 export function focusLocalFileLibrarySearch(
   event: globalThis.KeyboardEvent,
-  surface: Pick<FileLibraryCommandBarSurface, "enabled" | "searchInputRef"> | null
+  surface: Pick<FileLibraryCommandBarSurface, "enabled" | "searchInputRef"> | null,
+  accelerator: string = FILE_SHORTCUTS.folderFilterShortcut,
+  platform: NodeJS.Platform | "browser" = event.metaKey ? "darwin" : "browser"
 ) {
-  if (event.isComposing || event.defaultPrevented) return false;
+  if (event.keyCode === 229 || document.querySelector('[aria-modal="true"]') || event.isComposing || event.defaultPrevented) return false;
   if (event.altKey || isFileLibraryShortcutExcludedTarget(event.target)) return false;
   const isSlash = event.key === "/" && !event.ctrlKey && !event.metaKey && !event.shiftKey;
-  if (!isSlash && (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== "f")) return false;
+  if (!isSlash && !matchesAcceleratorEvent(event, accelerator, platform)) return false;
   const input = surface?.enabled ? surface.searchInputRef.current : null;
   if (!input) return false;
   event.preventDefault();

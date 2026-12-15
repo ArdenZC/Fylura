@@ -28,6 +28,8 @@ const ZEN_HOSTS: &[PreviewHostKind] = &[PreviewHostKind::ZenFloating, PreviewHos
 
 fn text_capabilities() -> PreviewCapabilities {
     PreviewCapabilities {
+        can_search: true,
+        can_zoom: true,
         can_select_text: true,
         ..PreviewCapabilities::default()
     }
@@ -812,7 +814,8 @@ mod tests {
             }
         );
         assert!(provider.descriptor().reads_content);
-        assert!(!provider.descriptor().capabilities.can_search);
+        assert!(provider.descriptor().capabilities.can_search);
+        assert!(provider.descriptor().capabilities.can_zoom);
     }
 
     #[test]

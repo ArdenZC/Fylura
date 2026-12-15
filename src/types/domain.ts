@@ -1320,6 +1320,9 @@ export interface AppSettings {
   launchAtLogin: boolean;
   backgroundIndexOnStartup: boolean;
   searchHotkey: string;
+  folderFilterShortcut?: string;
+  newTabShortcut?: string;
+  closeTabShortcut?: string;
   searchScopeMode: SearchScopeMode;
   customSearchRoots: SearchRootSetting[];
   organizeRootMode: OrganizeRootMode;

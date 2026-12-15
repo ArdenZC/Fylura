@@ -47,7 +47,8 @@ import {
   resolveAIClassificationPreset,
   type AIClassificationPresetId
 } from "./aiSettingsModel";
-import { acceleratorFromKeyboardEvent, formatHotkeyLabel, isValidSearchHotkey } from "../../utils/hotkeys";
+import { FileShortcuts, shortcutMessages } from "./sections/FileShortcuts";
+import { shortcutConflict, FILE_SHORTCUTS, acceleratorFromKeyboardEvent, formatHotkeyLabel, isValidSearchHotkey } from "../../utils/hotkeys";
 import { compactPath, localizedStableError, normalizePathLike, readableError } from "../../utils/viewHelpers";
 import { globalIndexStatusText as translateGlobalIndexStatus } from "../../utils/globalIndexStatus";
 import { buttonSecondary, cn } from "../../utils/tw";
@@ -322,6 +323,7 @@ export function SettingsView() {
       restoreRetentionDays,
       launchAtLogin,
       backgroundIndexOnStartup,
+      folderFilterShortcut, newTabShortcut, closeTabShortcut,
       searchHotkey,
       searchScopeMode,
       customSearchRoots,
@@ -483,9 +485,9 @@ export function SettingsView() {
       recordHotkeyFromEvent(event);
     }
 
-    window.addEventListener("keydown", handleWindowKeyDown);
-    return () => window.removeEventListener("keydown", handleWindowKeyDown);
-  }, [isRecordingHotkey, hotkey, platform]);
+    window.addEventListener("keydown", handleWindowKeyDown, true);
+    return () => window.removeEventListener("keydown", handleWindowKeyDown, true);
+  }, [isRecordingHotkey, hotkey, platform, folderFilterShortcut, newTabShortcut, closeTabShortcut]);
 
   useEffect(() => {
     let disposed = false;
@@ -684,6 +686,14 @@ export function SettingsView() {
       return;
     }
 
+    const conflict = shortcutConflict("searchHotkey", next, {
+      searchHotkey, folderFilterShortcut, newTabShortcut, closeTabShortcut
+    }, platform);
+    if (conflict) {
+      const copy = shortcutMessages[language];
+      showStatus(conflict === "reserved" ? copy.reserved : t("hotkeyConflictHint"), "warning");
+      return;
+    }
     const saved = await setSearchHotkey(next);
     const status = await tauriApi.getGlobalHotkeyStatus().catch(() => null);
     setGlobalHotkeyStatus(status);
@@ -695,8 +705,10 @@ export function SettingsView() {
   }
 
   function recordHotkeyFromEvent(event: globalThis.KeyboardEvent) {
+    if (event.isComposing || event.keyCode === 229 || event.key === "Tab") return;
     event.preventDefault();
     event.stopPropagation();
+    if (event.repeat || ["Meta", "Control", "Shift", "Alt"].includes(event.key)) return;
     if (event.key === "Escape") {
       setIsRecordingHotkey(false);
       setRecordingHotkeyPreview("");
@@ -1087,7 +1099,7 @@ export function SettingsView() {
           launchAtLogin={launchAtLogin}
           onLaunchAtLogin={(next) => void updateLaunchAtLogin(next)}
           searchHotkeyLabel={hotkey}
-          folderFilterHotkeyLabel={formatHotkeyLabel("CmdOrCtrl+F", platform)}
+          folderFilterHotkeyLabel={formatHotkeyLabel(folderFilterShortcut ?? FILE_SHORTCUTS.folderFilterShortcut, platform)}
           onOpenSearchSettings={() => focusSettingsSection("settings-search")}
           searchScopeMode={platform === "win32" ? undefined : searchScopeMode}
           onSearchScopeMode={platform === "win32" ? undefined : (next) => void updateSearchScopeMode(next)}
@@ -1111,6 +1123,8 @@ export function SettingsView() {
         <GlobalSearchSettingsSection
           t={t}
           platform={platform}
+          shortcuts={<FileShortcuts />}
+          onCancelRecording={() => { setIsRecordingHotkey(false); setRecordingHotkeyPreview(""); }}
           searchHotkey={searchHotkey}
           hotkey={hotkey}
           isRecordingHotkey={isRecordingHotkey}

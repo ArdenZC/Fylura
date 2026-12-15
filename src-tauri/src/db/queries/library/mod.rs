@@ -16,6 +16,7 @@ mod personal;
 mod saved_views;
 mod tags;
 pub use personal::*;
+pub use saved_views::{SavedQuery, SavedSearch};
 
 const LIBRARY_QUERY_VERSION: i32 = 2;
 const LIBRARY_CURSOR_VERSION: i32 = 2;
@@ -496,7 +497,7 @@ pub struct DeleteUserTagRequest {
 pub struct LibrarySavedViewDto {
     pub id: String,
     pub display_name: String,
-    pub query: FileQuerySpecV2,
+    pub query: SavedQuery,
     pub query_fingerprint: String,
     pub position: i64,
     pub created_at: i64,
@@ -510,7 +511,7 @@ pub struct LibrarySavedViewDto {
 #[serde(rename_all = "camelCase")]
 pub struct CreateLibrarySavedViewRequest {
     pub display_name: String,
-    pub query: FileQuerySpecV2,
+    pub query: SavedQuery,
     #[serde(default)]
     pub position: Option<i64>,
 }
@@ -521,7 +522,7 @@ pub struct CreateLibrarySavedViewRequest {
 pub struct UpdateLibrarySavedViewRequest {
     pub id: String,
     pub display_name: String,
-    pub query: FileQuerySpecV2,
+    pub query: SavedQuery,
     pub position: i64,
     pub expected_revision: i64,
 }
@@ -2870,12 +2871,12 @@ mod tests {
         let view = db
             .create_library_saved_view(CreateLibrarySavedViewRequest {
                 display_name: "CAS view".into(),
-                query: FileQuerySpecV2 {
+                query: SavedQuery::Library(Box::new(FileQuerySpecV2 {
                     scope: FileLibraryScopeV2::AllEnabledRoots,
                     text: None,
                     filters: Default::default(),
                     sort: FileLibrarySortV2::default(),
-                },
+                })),
                 position: Some(0),
             })
             .expect("create saved view");
@@ -3281,7 +3282,7 @@ mod tests {
         let view = db
             .create_library_saved_view(CreateLibrarySavedViewRequest {
                 display_name: "Pinned files".into(),
-                query: tagged_query_spec(&tag.id),
+                query: SavedQuery::Library(Box::new(tagged_query_spec(&tag.id))),
                 position: Some(0),
             })
             .expect("create saved view");
@@ -3306,7 +3307,7 @@ mod tests {
             .update_library_saved_view(UpdateLibrarySavedViewRequest {
                 id: view.id.clone(),
                 display_name: "Renamed pinned files".into(),
-                query: tagged_query_spec(&tag.id),
+                query: SavedQuery::Library(Box::new(tagged_query_spec(&tag.id))),
                 position: 1,
                 expected_revision: view.revision,
             })

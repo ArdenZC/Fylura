@@ -75,6 +75,12 @@ export function FolderComparison({ paneIds, activate, compact = false }: { paneI
   }}>
     <div className="u3-compare-trigger">
       <button ref={trigger} className="wb-cross-button" aria-expanded={open} disabled={locked}
+        onKeyDown={event => {
+          if (event.key !== "Enter" || event.nativeEvent.isComposing) return;
+          event.preventDefault();
+          event.stopPropagation();
+          if (!event.repeat) event.currentTarget.click();
+        }}
         onClick={() => { setOpen(!open); if (!open) setRunning(true); }}>{t(open ? "u3CloseCompare" : "u3Compare")}</button>
     </div>
     {open && <div className="u3-comparison-panel">

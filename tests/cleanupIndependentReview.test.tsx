@@ -341,6 +341,17 @@ describe("Cleanup independent review behavior", () => {
     expect(container.querySelector('[data-workflow-state="blocked"]')).toBeNull();
   });
 
+  it("hides stale space results and requests a new scan", async () => {
+    const run = makeRun("run-usage-stale", "completed");
+    run.rerunRequired = true;
+    run.storageUsage = { logicalBytes: 1, directBytes: 1, fileCount: 1, directoryCount: 0, files: [], directories: [],
+      types: { other: 1 }, skipped: 0, permissionDenied: 0 };
+    await renderDurableRun(run);
+    expect(container.querySelector("[data-storage-usage]")).toBeNull();
+    expect(container.textContent).toContain("This breakdown is out of date");
+    expect(scopeButton().disabled).toBe(false);
+  });
+
   it("preserves canceled truth for a canceled empty analysis", async () => {
     await renderDurableRun(makeRun("run-canceled-empty", "cancelled"));
 
@@ -444,6 +455,7 @@ describe("Cleanup independent review behavior", () => {
     await vi.waitFor(() => expect(startAnalysisRun).toHaveBeenCalledOnce());
     await vi.waitFor(() => expect(button(t("storageCleanupCancelScan"))).toBeDefined());
 
+    expect(button(t("storageCleanupQuickDownloads")).disabled).toBe(true);
     await act(async () => button(t("storageCleanupCancelScan")).click());
     await vi.waitFor(() => expect(cancelAnalysisRun).toHaveBeenCalledOnce());
     expect(scopeButton().disabled).toBe(true);

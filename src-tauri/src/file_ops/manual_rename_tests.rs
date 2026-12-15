@@ -15,21 +15,15 @@ impl Fixture {
         Self::with_legacy_id(false)
     }
     pub(super) fn with_legacy_id(legacy: bool) -> Self {
-        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join(".tmp-tests")
-            .join(format!("m1-r4-{}", uuid::Uuid::new_v4()));
-        // The parent deliberately resembles a filename: it must never be
-        // interpreted as a suggestion target and turn Rename into Move.
-        fs::create_dir_all(root.join("folder.txt")).unwrap();
-        let source = root.join("folder.txt/original.txt");
-        fs::write(&source, b"owned fixture").unwrap();
-        let db = Database::open(root.join("fixture.sqlite3")).unwrap();
+        let mut fixture = Self::unindexed();
+        let source = &fixture.source;
+        let db = &fixture.db;
         let id = if legacy {
-            normalize_path(&source)
+            normalize_path(source)
         } else {
             format!("zen-canvas-source:{}", uuid::Uuid::new_v4())
         };
-        let metadata = fs::metadata(&source).unwrap();
+        let metadata = fs::metadata(source).unwrap();
         db.insert_file(InsertFileRequest {
             id: id.clone(),
             path: source.to_string_lossy().into_owned(),
@@ -47,6 +41,20 @@ impl Fixture {
             state_code: 0,
         })
         .unwrap();
+        fixture.id = id;
+        fixture
+    }
+    pub(super) fn unindexed() -> Self {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join(".tmp-tests")
+            .join(format!("m1-r4-{}", uuid::Uuid::new_v4()));
+        // The parent deliberately resembles a filename: it must never be
+        // interpreted as a suggestion target and turn Rename into Move.
+        fs::create_dir_all(root.join("folder.txt")).unwrap();
+        let source = root.join("folder.txt/original.txt");
+        fs::write(&source, b"owned fixture").unwrap();
+        let db = Database::open(root.join("fixture.sqlite3")).unwrap();
+        let id = normalize_path(&source);
         Self {
             root,
             db,

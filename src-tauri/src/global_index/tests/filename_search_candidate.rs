@@ -188,6 +188,38 @@ fn transient_filename_catalog_searches_before_rowids_and_respects_scope_fence() 
             ],
         )
         .expect("append preflighted MFT entries");
+    {
+        use crate::global_index::{
+            conditions::Matcher,
+            models::SearchFilters,
+            pages::{Plan, Position},
+        };
+        let conn = db.conn().unwrap();
+        let active = db
+            .filename_search
+            .active_transient_catalogs(&conn, 1)
+            .unwrap()
+            .unwrap();
+        let filters = SearchFilters::default();
+        let plan = Plan {
+            query: "transient-report",
+            filters: &filters,
+            matcher: Matcher::Literal,
+        };
+        let (rows, more) = plan
+            .read_combined(
+                &conn,
+                &mut Position::default(),
+                1,
+                |_| true,
+                || false,
+                Some(&active),
+            )
+            .unwrap();
+        assert!(!more);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].id, included.entry_id());
+    }
     let staged = db
         .filename_search
         .transient_catalog_batch("gv_test", "transient-operation", 0, 5)

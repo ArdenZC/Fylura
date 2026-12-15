@@ -14,6 +14,7 @@ pub(crate) fn execute_preview_operation(
         index,
         operation,
         OperationExecutionContext {
+            duplicate_review: None,
             cancel_flag,
             app_data_dir: None,
             expected_identity: None,
@@ -25,6 +26,7 @@ pub(crate) fn execute_preview_operation(
 }
 
 pub(crate) struct OperationExecutionContext<'a> {
+    pub(crate) duplicate_review: Option<(&'a Database, &'a crate::dedupe::review::DuplicateReview)>,
     pub(crate) cancel_flag: Option<&'a AtomicBool>,
     pub(crate) app_data_dir: Option<&'a Path>,
     pub(crate) expected_identity: Option<&'a crate::fs_safety::ExpectedFileIdentity>,

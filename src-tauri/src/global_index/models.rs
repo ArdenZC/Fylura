@@ -181,11 +181,14 @@ pub struct GlobalSearchRequest {
     pub offset: u32,
     #[serde(default)]
     pub cursor: Option<String>,
+    #[serde(default)]
+    pub filters: SearchFilters,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct GlobalSearchSourceHealth {
+    pub authorized: bool,
     pub source_id: String,
     pub enabled: bool,
     pub provider: String,
@@ -201,6 +204,7 @@ pub struct GlobalSearchResponse {
     pub request_id: String,
     pub normalized_query: String,
     pub next_offset: Option<u32>,
+    pub next_cursor: Option<String>,
     pub exact_total: Option<u32>,
     pub window_full: bool,
     pub results: Vec<GlobalSearchResult>,
@@ -456,4 +460,21 @@ fn default_true() -> bool {
 
 fn default_search_limit() -> u32 {
     80
+}
+
+#[derive(Debug, Default, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SearchFilters {
+    pub name: Option<String>,
+    pub extension: Option<String>,
+    pub kind: Option<String>,
+    pub min_size: Option<i64>,
+    pub max_size: Option<i64>,
+    pub modified_from: Option<i64>,
+    pub modified_to: Option<i64>,
+    pub created_from: Option<i64>,
+    pub created_to: Option<i64>,
+    pub path: Option<String>,
+    pub source_id: Option<String>,
+    pub mode: Option<String>,
 }

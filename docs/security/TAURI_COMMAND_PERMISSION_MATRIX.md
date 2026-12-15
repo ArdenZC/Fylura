@@ -25,7 +25,7 @@ existing Main-only capture/preview/confirm/execute permission boundary.
 | `remove_files_by_paths` | `main_state_mutation` | main | Remove index rows | default | yes | command permission contract |
 | `upsert_files_by_paths` | `main_state_mutation` | main | Write index rows | default | yes | command permission contract |
 | `search_files` | `read_only` | main | Read File Library index | default | no | capability allow-list |
-| `search_global_entries` | `read_only` | main/search | Read the independent global metadata index | default/search-window | no | global index isolation tests |
+| `search_global_entries` | `read_only` | main/search | Read the independent global metadata index with typed filters and opaque continuation tokens | default/search-window | no | global index isolation tests |
 | `get_global_index_status` | `read_only` | main | Read global index status | default | no | global index status tests |
 | `list_global_index_sources` | `read_only` | main | Read discovered index sources | default | no | global index source tests |
 | `start_global_index` | `main_state_mutation` | main | Start global indexing | default | yes | command permission contract |
@@ -61,10 +61,11 @@ existing Main-only capture/preview/confirm/execute permission boundary.
 | `file_workspace_basket_clear` | `main_state_mutation` | main | Clear persisted basket entries on explicit user request | default | yes | basket lifecycle tests |
 | `file_workspace_basket_reconcile_moves` | `main_state_mutation` | main | Update persisted basket location only from a successful journaled Move log and matching destination physical identity | default | yes | basket move reconciliation tests |
 | `file_workspace_transfer_preview` | `main_state_mutation` | main | Prepare identity-bound manual Copy/Move previews and non-overwrite conflicts | default | yes | U1 transfer regressions |
-| `file_workspace_transfer_execute` | `filesystem_mutation` | main | Execute confirmed opaque preview through existing cancellation, journal and reconciliation | default | yes | U1 transfer regressions |
+| `file_workspace_transfer_execute` | `filesystem_mutation` | main | Execute confirmed opaque preview through existing cancellation, journal and reconciliation. Duplicate review additionally revalidates group revision, keeper, copy identities and full hashes before Safe Trash | default | yes | U1 transfer regressions |
 | `file_workspace_zip_create` | `filesystem_mutation` | main | Create a ZIP from bounded identity tickets, stream into a temporary sibling, publish without replacement, record in operation history and report progress/cancellation | default | yes | ZIP safety and operation history tests |
 | `file_workspace_zip_extract` | `filesystem_mutation` | main | Revalidate a ZIP ticket, preflight archive paths/types/size and stream files through temporary siblings with no overwrite; record partial outcomes in operation history | default | yes | ZIP traversal, conflict, cancellation and integrity tests |
 | `file_workspace_places` | `main_state_mutation` | main | Store navigation hints in existing SQLite settings and recheck availability | default | yes | U1 transfer regressions |
+| `file_workspace_browse_mark_keys` | `read_only` | main | Hash physical identity and birth time for up to 128 live Browse refs. No renderer paths or resolution by hash | default | yes | Browse mark ownership tests |
 | `file_workspace_browse_reveal` | `main_state_mutation` | main | Resolve a live opaque Browse entry for read-only OS Reveal; no renderer path or execution | default | yes | U4 Browse reveal ownership tests |
 | `file_workspace_browse_launch` | `main_state_mutation` | main | Explicit OS Open/Open with for a current opaque Browse ref; native association/app chooser, live identity revalidation, no renderer paths or app arguments | default | yes | Browse launch ownership/type/staleness and permission tests |
 | `file_workspace_browse_shell_menu` | `main_state_mutation` | main | Opens an isolated Windows Shell menu for current same-folder BrowseEntryRefs only; backend checks live physical identities and protected paths before handing paths over versioned stdin IPC; no renderer paths or executable commands; Shell operations remain outside Fylura Journal/Restore | default | yes | Browse Shell-menu ownership, selection and Windows helper IPC tests |
@@ -111,10 +112,10 @@ compatibility contract.
 | `delete_user_tag` | `main_state_mutation` | main | Delete a durable File Library user tag with usage confirmation | default | yes | File Library V2 tag tests |
 | `file_library_personal_metadata` | `main_state_mutation` | main | Read/list and CAS-edit identity-bound managed notes and favorites; no filesystem writes | default | yes | U4 personal metadata tests |
 | `mutate_file_user_tags` | `main_state_mutation` | main | Apply durable user tags to an explicit or all-matching selection | default | yes | File Library V2 selection tests |
-| `list_library_saved_views` | `read_only` | main | Read durable File Library Saved Views | default | no | File Library V2 Saved View tests |
-| `create_library_saved_view` | `main_state_mutation` | main | Create a canonical durable File Library Saved View | default | yes | File Library V2 Saved View tests |
-| `update_library_saved_view` | `main_state_mutation` | main | Update a canonical durable File Library Saved View with CAS | default | yes | File Library V2 Saved View tests |
-| `delete_library_saved_view` | `main_state_mutation` | main | Delete a durable File Library Saved View with CAS | default | yes | File Library V2 Saved View tests |
+| `list_library_saved_views` | `read_only` | main | Read durable File Library or Global Search Saved Views | default | no | File Library V2 Saved View tests |
+| `create_library_saved_view` | `main_state_mutation` | main | Create a canonical durable File Library or Global Search Saved View | default | yes | File Library V2 Saved View tests |
+| `update_library_saved_view` | `main_state_mutation` | main | Update a canonical durable File Library or Global Search Saved View with CAS | default | yes | File Library V2 Saved View tests |
+| `delete_library_saved_view` | `main_state_mutation` | main | Delete a durable File Library or Global Search Saved View with CAS | default | yes | File Library V2 Saved View tests |
 | `create_organization_plan` | `main_state_mutation` | main | Atomically materialize a V1 File Library selection or V2 one-off folder source from live window-owned Browse refs into the existing Plan; backend captures identity snapshots without adding Managed/Global sources | default | yes | organization plan materialization tests |
 | `list_organization_plans` | `read_only` | main | List durable organization plan summaries | default | no | organization plan query tests |
 | `get_organization_plan` | `read_only` | main | Read one durable organization plan summary by ID | default | no | organization plan query tests |
@@ -218,7 +219,7 @@ compatibility contract.
 | `get_dedupe_run` | `read_only` | main | Read one durable duplicate run | default | no | durable dedupe query tests |
 | `list_dedupe_runs` | `read_only` | main | List durable duplicate runs | default | no | durable dedupe query tests |
 | `get_active_dedupe_run` | `read_only` | main | Read the active durable duplicate run | default | no | durable admission tests |
-| `list_duplicate_groups` | `read_only` | main | Read active duplicate groups with a keyset cursor | default | no | duplicate group cursor tests |
+| `list_duplicate_groups` | `read_only` | main | Read active duplicate groups with a keyset cursor. Optional enabled root limits groups before pagination. | default | no | duplicate group cursor tests |
 | `get_duplicate_group` | `read_only` | main | Read one duplicate group | default | no | duplicate group query tests |
 | `list_duplicate_group_members` | `read_only` | main | Read the members of one duplicate group | default | no | duplicate group query tests |
 | `get_file_duplicate_membership` | `read_only` | main | Read duplicate groups containing one file | default | no | duplicate membership query tests |
@@ -226,7 +227,7 @@ compatibility contract.
 | `start_analysis_run` | `main_state_mutation` | main | Admit and start a durable analysis run | default | yes | analysis admission tests |
 | `cancel_analysis_run` | `main_state_mutation` | main | Request durable analysis cancellation | default | yes | analysis cancellation tests |
 | `retry_analysis_run` | `main_state_mutation` | main | Create a new analysis request attempt | default | yes | analysis retry tests |
-| `get_analysis_run` | `read_only` | main | Read one durable analysis run | default | no | analysis query tests |
+| `get_analysis_run` | `read_only` | main | Read one durable analysis run and its optional revision-bound, session-only logical usage projection | default | no | analysis query tests |
 | `get_active_analysis_run` | `read_only` | main | Read the active analysis run | default | no | analysis admission tests |
 | `list_analysis_runs` | `read_only` | main | List durable analysis run history | default | no | analysis query tests |
 | `list_analysis_run_detectors` | `read_only` | main | Read detector progress for a run | default | no | detector lifecycle tests |

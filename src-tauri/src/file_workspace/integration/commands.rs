@@ -71,6 +71,22 @@ where
 }
 
 #[tauri::command]
+pub async fn file_workspace_browse_mark_keys<R: Runtime>(
+    window: WebviewWindow<R>,
+    runtime: State<'_, FileWorkspaceRuntimeOwner>,
+    request: super::types::BrowseMarkKeysRequest,
+) -> Result<Vec<Option<String>>, String> {
+    require_main_window(&window)?;
+    let runtime = runtime.acquire_for_window(&window)?;
+    spawn_runtime(
+        runtime.clone(),
+        "workspace_browse_mark_keys",
+        move |runtime| runtime.browse_mark_keys(request),
+    )
+    .await
+}
+
+#[tauri::command]
 pub async fn file_workspace_browse_reveal<R: Runtime>(
     window: WebviewWindow<R>,
     runtime: State<'_, FileWorkspaceRuntimeOwner>,
@@ -796,11 +812,18 @@ pub async fn file_workspace_transfer_execute<R: Runtime>(
     runtime: State<'_, FileWorkspaceRuntimeOwner>,
     cancel: State<'_, crate::file_ops::OperationCancellationToken>,
     request: crate::file_ops::manual_transfer::TransferExecuteRequest,
+    duplicate_review: Option<crate::dedupe::review::DuplicateReview>,
 ) -> Result<crate::file_ops::ExecuteMovesResult, String> {
     require_main_window(&window)?;
     let runtime = runtime.acquire_for_window(&window)?;
-    crate::file_ops::manual_transfer::execute_registered(app, runtime, cancel.inner(), request)
-        .await
+    crate::file_ops::manual_transfer::execute_registered(
+        app,
+        runtime,
+        cancel.inner(),
+        request,
+        duplicate_review,
+    )
+    .await
 }
 
 #[tauri::command]

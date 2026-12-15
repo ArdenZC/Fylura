@@ -1,0 +1,133 @@
+D at d2adc80f plus the paired diagnostic in this change
+Linux x86_64, debug Rust, rusqlite 0.41.1 bundled, two shared CPUs under
+concurrent browser and build load. Component only. Windows Full Validation
+still failed its one-shot screenshot comparison (1.535 to 1.591 ms).
+
+The isolated crate used the benchmark's row generator, filter updates,
+query builder, count, search and paired test. The adapter used a WAL
+database with the initial files table and four indexes, classification
+columns, ctime and is_stale, production trigram external-content FTS5
+table and triggers, one insert transaction, then the same PRAGMA optimize
+as Database::optimize_search_index. It omitted the app pool, remaining
+migrations, classification and upsert machinery.
+
+To run with the full database on a supported host, use
+cargo test --manifest-path src-tauri/Cargo.toml --test fts_benchmark fts_optimize_paired_diagnostics -- --ignored --exact --nocapture
+
+Each snapshot has one excluded warmup. Position 0 ran first. Each fresh
+connection ran COUNT before the timed BM25 search, then both statements
+ran again on that connection. OS caching was uncontrolled. All 80 measured
+searches returned 50 rows from 100 matches.
+
+Median paired search difference in ms (after minus before)
+Connection   Before first   After first   Overall   Faster after
+fresh             -13.352        +2.474    -0.956          13/20
+reused             +2.749       +11.296    +4.220           5/20
+
+Plan operations and segment counts were unchanged. The third EXPLAIN
+field for the rowid lookup changed from 45 to 43. PRAGMA optimize can
+refresh planner statistics but does not request an FTS5 segment merge.
+The sign reversal with order and connection reuse and large timing
+outliers preclude attributing the Windows difference to a query regression
+or claiming a speedup. The original single comparison remains required.
+
+sqlite=3.54.1 rows=100000 optimize_ms=29
+stage=before segments=17
+[fts-bench][explain] query=screenshot count_plan:
+[fts-bench][explain] query=screenshot count id=4 parent=0 not_used=156 detail=SCAN files_fts VIRTUAL TABLE INDEX 0:M2
+[fts-bench][explain] query=screenshot count id=9 parent=0 not_used=45 detail=SEARCH f USING INTEGER PRIMARY KEY (rowid=?)
+[fts-bench][explain] query=screenshot search_plan:
+[fts-bench][explain] query=screenshot search id=5 parent=0 not_used=156 detail=SCAN files_fts VIRTUAL TABLE INDEX 0:M2
+[fts-bench][explain] query=screenshot search id=10 parent=0 not_used=45 detail=SEARCH f USING INTEGER PRIMARY KEY (rowid=?)
+[fts-bench][explain] query=screenshot search id=35 parent=0 not_used=0 detail=USE TEMP B-TREE FOR ORDER BY
+[fts-bench] label=before scenario=english_search query=screenshot run=0 matches=100 count_ms=1.760 search_ms=8.712 total_ms=10.474 rows=50
+stage=after segments=17
+[fts-bench][explain] query=screenshot count_plan:
+[fts-bench][explain] query=screenshot count id=4 parent=0 not_used=156 detail=SCAN files_fts VIRTUAL TABLE INDEX 0:M2
+[fts-bench][explain] query=screenshot count id=9 parent=0 not_used=43 detail=SEARCH f USING INTEGER PRIMARY KEY (rowid=?)
+[fts-bench][explain] query=screenshot search_plan:
+[fts-bench][explain] query=screenshot search id=5 parent=0 not_used=156 detail=SCAN files_fts VIRTUAL TABLE INDEX 0:M2
+[fts-bench][explain] query=screenshot search id=10 parent=0 not_used=43 detail=SEARCH f USING INTEGER PRIMARY KEY (rowid=?)
+[fts-bench][explain] query=screenshot search id=35 parent=0 not_used=0 detail=USE TEMP B-TREE FOR ORDER BY
+[fts-bench] label=after scenario=english_search query=screenshot run=0 matches=100 count_ms=4.637 search_ms=15.294 total_ms=19.933 rows=50
+pair,position,stage,connection,matches,rows,count_ms,search_ms
+1,0,before,fresh,100,50,5.225664,48.508747
+1,0,before,reused,100,50,10.638408,7.418496
+1,1,after,fresh,100,50,5.214192,11.028232
+1,1,after,reused,100,50,2.088201,8.511299
+2,0,after,fresh,100,50,4.267759,5.523176
+2,0,after,reused,100,50,5.432295,42.661301
+2,1,before,fresh,100,50,7.420146,12.988750
+2,1,before,reused,100,50,2.651950,12.775919
+3,0,before,fresh,100,50,7.543462,9.409186
+3,0,before,reused,100,50,37.698602,9.335216
+3,1,after,fresh,100,50,7.927287,7.147280
+3,1,after,reused,100,50,8.024458,8.437579
+4,0,after,fresh,100,50,7.376447,13.846309
+4,0,after,reused,100,50,3.474220,48.570712
+4,1,before,fresh,100,50,9.090849,8.966888
+4,1,before,reused,100,50,3.995592,13.332984
+5,0,before,fresh,100,50,5.890569,44.651211
+5,0,before,reused,100,50,5.924551,12.371099
+5,1,after,fresh,100,50,4.880280,15.762893
+5,1,after,reused,100,50,4.405088,13.881641
+6,0,after,fresh,100,50,4.540830,44.758190
+6,0,after,reused,100,50,3.871395,14.217638
+6,1,before,fresh,100,50,7.477276,11.884181
+6,1,before,reused,100,50,4.589665,46.747039
+7,0,before,fresh,100,50,2.785575,8.416056
+7,0,before,reused,100,50,6.615481,8.782323
+7,1,after,fresh,100,50,7.147914,8.357689
+7,1,after,reused,100,50,2.146210,12.897577
+8,0,after,fresh,100,50,3.037961,45.546011
+8,0,after,reused,100,50,2.279670,12.948407
+8,1,before,fresh,100,50,6.918970,9.059029
+8,1,before,reused,100,50,4.742955,8.607549
+9,0,before,fresh,100,50,3.354983,36.357239
+9,0,before,reused,100,50,5.363386,8.573234
+9,1,after,fresh,100,50,7.722761,9.791652
+9,1,after,reused,100,50,4.731005,12.560116
+10,0,after,fresh,100,50,8.421508,4.225962
+10,0,after,reused,100,50,1.589965,44.823058
+10,1,before,fresh,100,50,2.736076,17.375171
+10,1,before,reused,100,50,4.375286,7.730247
+11,0,before,fresh,100,50,11.046249,48.342823
+11,0,before,reused,100,50,2.440645,24.344604
+11,1,after,fresh,100,50,8.455865,9.402740
+11,1,after,reused,100,50,2.570081,44.503999
+12,0,after,fresh,100,50,15.246585,184.169390
+12,0,after,reused,100,50,4.790420,18.216998
+12,1,before,fresh,100,50,7.098932,8.611820
+12,1,before,reused,100,50,1.897343,4.061508
+13,0,before,fresh,100,50,9.318547,40.092118
+13,0,before,reused,100,50,7.218547,8.901515
+13,1,after,fresh,100,50,9.993522,15.649460
+13,1,after,reused,100,50,1.866279,8.217182
+14,0,after,fresh,100,50,44.549163,9.375698
+14,0,after,reused,100,50,5.638106,14.689064
+14,1,before,fresh,100,50,7.563466,9.402947
+14,1,before,reused,100,50,5.963588,6.253250
+15,0,before,fresh,100,50,6.711768,8.814802
+15,0,before,reused,100,50,7.124225,9.078501
+15,1,after,fresh,100,50,3.384007,7.866261
+15,1,after,reused,100,50,55.048458,13.403217
+16,0,after,fresh,100,50,8.269457,17.178000
+16,0,after,reused,100,50,16.830745,52.800715
+16,1,before,fresh,100,50,14.964508,18.141723
+16,1,before,reused,100,50,2.546954,65.936129
+17,0,before,fresh,100,50,10.995138,7.630353
+17,0,before,reused,100,50,9.835811,11.200100
+17,1,after,fresh,100,50,5.909685,8.024668
+17,1,after,reused,100,50,35.138180,12.706393
+18,0,after,fresh,100,50,3.335448,18.873261
+18,0,after,reused,100,50,4.668091,48.746317
+18,1,before,fresh,100,50,7.328048,8.831950
+18,1,before,reused,100,50,5.773637,8.250185
+19,0,before,fresh,100,50,9.131074,11.227486
+19,0,before,reused,100,50,2.735909,2.966332
+19,1,after,fresh,100,50,45.061120,9.390164
+19,1,after,reused,100,50,6.007056,12.392748
+20,0,after,fresh,100,50,2.811803,13.296459
+20,0,after,reused,100,50,47.665760,8.101534
+20,1,before,fresh,100,50,8.252542,13.228535
+20,1,before,reused,100,50,4.597733,14.358048

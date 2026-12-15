@@ -9,22 +9,28 @@ export interface ComparisonRow {
 }
 /** Exact names are deliberate: neither OS name nor display path proves a volume's case rules. */
 export function* pairNames(left: readonly string[], right: readonly string[]): Generator<[number, number, boolean] | null> {
-  const groups = new Map<string, [number[], number[]]>();
+  // Most names occur at most once per side. Allocate index lists only for collisions.
+  type Indices = number | number[];
+  const groups = new Map<string, [Indices, Indices]>();
   let steps = 0;
   for (const [side, entries] of [left, right].entries()) {
     for (let i = 0; i < entries.length; i++) {
       if (++steps % 2048 === 0) yield null;
       const name = entries[i];
       let group = groups.get(name);
-      if (!group) { group = [[], []]; groups.set(name, group); }
-      group[side].push(i);
+      if (!group) { group = [-1, -1]; groups.set(name, group); }
+      const previous = group[side];
+      if (typeof previous === "number") group[side] = previous === -1 ? i : [previous, i];
+      else previous.push(i);
     }
   }
   for (const [a, b] of groups.values()) {
-    if (a.length > 1 || b.length > 1) {
-      for (const i of a) yield [i, -1, true];
-      for (const j of b) yield [-1, j, true];
-    } else yield [a[0] ?? -1, b[0] ?? -1, false];
+    if (typeof a === "number" && typeof b === "number") {
+      yield [a, b, false];
+      continue;
+    }
+    for (const i of typeof a === "number" ? [a] : a) if (i !== -1) yield [i, -1, true];
+    for (const j of typeof b === "number" ? [b] : b) if (j !== -1) yield [-1, j, true];
   }
 }
 

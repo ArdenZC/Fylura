@@ -34,3 +34,4 @@
 .u3-comparison-panel .u3-batch-actions { grid-template-columns: 1fr; }
 .u3-compare-row .s06-relative { grid-column: span 2; overflow-wrap: anywhere; }
 .u3-comparison-panel { white-space: normal; overflow-wrap: anywhere; }
+.s06-first { max-height: 32vh; overflow: auto; line-height: 1.8; padding-inline-start: 24px; }

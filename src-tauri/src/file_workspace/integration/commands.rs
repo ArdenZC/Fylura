@@ -459,25 +459,33 @@ pub async fn file_workspace_change_dispose<R: Runtime>(
 }
 
 #[tauri::command]
+pub async fn file_workspace_cancel_compare<R: Runtime>(
+    window: WebviewWindow<R>,
+    request: super::types::CancelCompareRequest,
+) -> Result<(), String> {
+    require_main_window(&window)?;
+    super::compare::Comparison::cancel(&request.request_id);
+    Ok(())
+}
+
+#[tauri::command]
 pub async fn file_workspace_compare_content<R: Runtime>(
     window: WebviewWindow<R>,
     runtime: State<'_, FileWorkspaceRuntimeOwner>,
     request: super::types::CompareContentRequest,
 ) -> Result<&'static str, String> {
-    static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
     require_main_window(&window)?;
     let runtime = runtime.acquire_for_window(&window)?;
     // Admit before spawning to avoid an unbounded queue of blocking reads.
-    let Ok(permit) = SLOTS.try_acquire() else {
+    let Some(job) = super::compare::Comparison::start(request.request_id) else {
         return Ok("unknown");
     };
     spawn_runtime(
         runtime.clone(),
         "workspace_compare_content",
         move |runtime| {
-            let _permit = permit;
             Ok(
-                match runtime.compare_content(&request.left, &request.right) {
+                match runtime.compare_content(&request.left, &request.right, || job.stopped()) {
                     Some(true) => "same",
                     Some(false) => "different",
                     None => "unknown",

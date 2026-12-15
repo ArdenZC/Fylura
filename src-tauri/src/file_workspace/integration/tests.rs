@@ -2199,7 +2199,7 @@ fn compare_content_rejects_renderer_paths_and_managed_refs() {
     ] {
         assert!(
             serde_json::from_value::<super::types::CompareContentRequest>(
-                serde_json::json!({"left":entry,"right":right})
+                serde_json::json!({"requestId":"test","left":entry,"right":right})
             )
             .is_err()
         );
@@ -2241,8 +2241,18 @@ fn compare_content_streams_only_current_eligible_browse_files() {
             .unwrap()
             .entry_ref
     };
-    let compare = |right| runtime.compare_content(entry("left.bin"), entry(right));
+    let compare = |right| runtime.compare_content(entry("left.bin"), entry(right), || false);
     assert_eq!(compare("right.bin"), Some(true));
+    let polls = std::cell::Cell::new(0);
+    assert_eq!(
+        runtime.compare_content(entry("left.bin"), entry("right.bin"), || {
+            polls.set(polls.get() + 1);
+            polls.get() >= 3
+        }),
+        None
+    );
+    assert!(polls.get() >= 3);
+    assert_eq!(runtime.inner.read_gate.active_lease_count(), 0);
     assert_eq!(compare("other.bin"), Some(false));
     assert_eq!(compare("nested"), None);
     assert_eq!(compare("large.bin"), None);

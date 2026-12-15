@@ -4,7 +4,7 @@ Current delivery truth is in [STATUS](STATUS.md). [ADR-0016](DECISIONS/0016-file
 
 ## Product capability roadmap
 
-The Owner approved S01–S10 on 2026-12-11 to develop Fylura into a fast, reliable, modern, local-first professional desktop file manager. The stages build on M0–M5, the existing feature inventory in #512 and the platform acceptance in #487. Scope can evolve with evidence of user value.
+The current product scope ends at S08. S06, S07 and S08 proceed in parallel where independent. After S08, stop adding features and focus on integration, usability, performance, security, installed Windows/macOS acceptance and release preparation. Existing AI functions receive maintenance only. Keep the current v3.42 visual design, Light/Dark/System and density controls.
 
 | Stage | Product outcome and scope |
 | --- | --- |
@@ -16,8 +16,8 @@ The Owner approved S01–S10 on 2026-12-11 to develop Fylura into a fast, reliab
 | **S06 — Professional file operations (active)** | Content/hash comparison, deep folder diffs, explicit sync direction and preview, safe folder synchronization, stronger batch rename rules for files and folders, metadata-driven naming and reusable batch templates. |
 | **S07 — Preview, retrieval and interaction** | Common document full-text retrieval, better Office/media/RAW/code/Markdown previews, real format coverage, configurable shortcuts and context commands, focus, keyboard navigation and accessibility. |
 | **S08 — Professional workflows** | Better transfer queue and per-item retries, evaluate and implement safe pause/resume and interrupted transfer recovery where practical, linked pane navigation and better cross-folder processing. |
-| **S09 — AI and automation** | Lift the 100 direct-entry one-off limit with safe batching and optional recursion. Add naming/tag/classification suggestions, cache and cost controls, cross-file understanding, natural-language search, authorized semantic retrieval and auditable workflows. |
-| **S10 — Ecosystem and extensions** | Switchable themes and value/feasibility review of SFTP/WebDAV, account-direct cloud providers and extensions. Keep system Shell independence. Explorer/Finder takeover and OS file association changes require their own product decision. |
+| **S09 — Paused** | No new AI or automation capabilities. |
+| **S10 — Paused** | No theme project, networking protocols, plugins or extensions. |
 
 ### S02 measurement work available alongside S01
 

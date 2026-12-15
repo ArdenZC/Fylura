@@ -6,7 +6,54 @@ use crate::file_workspace::{
     read_gate::VerifiedCopyBounds,
     BrowseEntryRef, EntryRef, PreviewSourceRef,
 };
-use std::time::{Duration, Instant};
+use std::{
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
+    time::{Duration, Instant},
+};
+
+// Registration happens before spawn_blocking, so queued reads are cancellable too.
+// The guard owns one slot through completion, cancellation or panic.
+static ACTIVE: Mutex<Vec<(String, Arc<AtomicBool>)>> = Mutex::new(Vec::new());
+pub(super) struct Comparison {
+    id: String,
+    cancelled: Arc<AtomicBool>,
+}
+impl Comparison {
+    pub(super) fn start(id: String) -> Option<Self> {
+        if id.is_empty() || id.len() > 64 {
+            return None;
+        }
+        let mut active = ACTIVE.lock().ok()?;
+        if active.len() >= 2 || active.iter().any(|(key, _)| key == &id) {
+            return None;
+        }
+        let cancelled = Arc::new(AtomicBool::new(false));
+        active.push((id.clone(), cancelled.clone()));
+        Some(Self { id, cancelled })
+    }
+
+    pub(super) fn cancel(id: &str) {
+        if let Ok(active) = ACTIVE.lock() {
+            if let Some((_, flag)) = active.iter().find(|(key, _)| key == id) {
+                flag.store(true, Ordering::Release);
+            }
+        }
+    }
+
+    pub(super) fn stopped(&self) -> bool {
+        self.cancelled.load(Ordering::Acquire)
+    }
+}
+impl Drop for Comparison {
+    fn drop(&mut self) {
+        if let Ok(mut active) = ACTIVE.lock() {
+            active.retain(|(id, _)| id != &self.id);
+        }
+    }
+}
 
 pub(super) const MAX_FILE_BYTES: u64 = 64 * 1024 * 1024;
 
@@ -26,12 +73,19 @@ impl FileWorkspaceRuntime {
         &self,
         left: &BrowseEntryRef,
         right: &BrowseEntryRef,
+        stopped: impl Fn() -> bool,
     ) -> Option<bool> {
+        if stopped() {
+            return None;
+        }
         let deadline = Instant::now() + Duration::from_secs(10);
         // Pin both versions before either read. Browse refs can expire on refresh.
         let a = self.comparison_source(left)?;
         let b = self.comparison_source(right)?;
         let hash = |(source, version): &(PreviewSourceRef, String)| {
+            if stopped() {
+                return None;
+            }
             let context = PreviewOperationContext::for_backend_content_read(
                 "browse-compare",
                 Self::next_id("compare"),
@@ -51,6 +105,9 @@ impl FileWorkspaceRuntime {
                         chunk_bytes: 256 * 1024,
                     },
                     || {
+                        if stopped() || Instant::now() >= deadline {
+                            return Err(PreviewReadAccessError::LeaseInvalid);
+                        }
                         // Disposing, refreshing or cancelling either enumeration revokes
                         // its refs. Check without filesystem calls between chunks.
                         for entry in [left, right] {
@@ -67,7 +124,8 @@ impl FileWorkspaceRuntime {
             Some(digest.finalize())
         };
         let same = hash(&a)? == hash(&b)?;
-        if self.comparison_source(left)? != a
+        if stopped()
+            || self.comparison_source(left)? != a
             || self.comparison_source(right)? != b
             || Instant::now() >= deadline
         {

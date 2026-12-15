@@ -1,0 +1,10 @@
+variant,items_per_side,first_page_ms,complete_ms,maximum_timer_gap_ms,peak_sampled_js_heap_bytes,cancel_ms
+baseline-0eb0a9bc,1000,6.60,6.60,6.60,2003779,2.00
+baseline-0eb0a9bc,10000,373.10,373.10,40.00,7381613,1.30
+baseline-0eb0a9bc,100000,2034.90,2034.90,155.30,40485473,0.20
+compact-worker,1000,6.70,6.70,6.70,2095233,already-complete
+compact-worker,10000,470.20,487.70,76.90,5174155,1.40
+compact-worker,100000,384.00,502.50,43.00,37136183,0.50
+compact-worker-under-load,1000,,99.10,99.10,2096633,already-complete
+compact-worker-under-load,10000,,914.10,59.90,5172527,0.30
+compact-worker-under-load,100000,,5639.40,327.40,38881907,64.40

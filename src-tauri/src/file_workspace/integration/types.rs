@@ -713,8 +713,15 @@ pub(crate) fn valid_bounded_text(value: &str) -> bool {
 }
 
 #[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct CancelCompareRequest {
+    pub request_id: String,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct CompareContentRequest {
+    pub request_id: String,
     pub left: crate::file_workspace::BrowseEntryRef,
     pub right: crate::file_workspace::BrowseEntryRef,
 }

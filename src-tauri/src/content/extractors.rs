@@ -206,6 +206,12 @@ pub(super) fn pdf_text_extraction_with_limits_and_hook(
     if bytes.len() < 5 || !bytes.starts_with(b"%PDF-") {
         return blocked("content_pdf_invalid");
     }
+    // Standard encrypted PDFs may declare /Encrypt only in the trailer.
+    match contains_pdf_token_bounded(bytes, b"/Encrypt", deadline, cancel) {
+        Ok(true) => return blocked("content_encrypted_document"),
+        Ok(false) => {}
+        Err(stop) => return Ok(pdf_stop_extraction(stop)),
+    }
     let mut accumulator = PdfTextAccumulator::new(policy.max_chars.max(0) as usize);
     let mut objects = 0_usize;
     let mut pages = 0_i64;
@@ -244,13 +250,7 @@ pub(super) fn pdf_text_extraction_with_limits_and_hook(
             Ok(false) => {}
             Err(stop) => return Ok(pdf_stop_extraction(stop)),
         }
-        let encrypted = match contains_pdf_token_bounded(object, b"/Encrypt", deadline, cancel) {
-            Ok(value) => value,
-            Err(stop) => return Ok(pdf_stop_extraction(stop)),
-        };
-        if encrypted {
-            return blocked("content_encrypted_document");
-        }
+
         let is_page = match contains_pdf_type_page_bounded(object, deadline, cancel) {
             Ok(value) => value,
             Err(stop) => return Ok(pdf_stop_extraction(stop)),
@@ -1512,4 +1512,43 @@ pub(super) fn parse_xlsx_sheet_text(
 pub(super) fn bound_text(value: String, max_chars: usize) -> (String, bool) {
     let truncated = value.chars().count() > max_chars;
     (value.chars().take(max_chars).collect(), truncated)
+}
+
+#[cfg(test)]
+#[test]
+fn real_document_fixtures_extract_text_and_block_encrypted_pdf() {
+    let policy = default_policy("root", 0);
+    let read = |ext: &str| {
+        std::fs::read(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/fixtures/content-s07")
+                .join(format!("sample.{ext}")),
+        )
+        .unwrap()
+    };
+    for ext in ["txt", "md", "log", "rs"] {
+        let result = text_extraction(ext, read(ext), &policy).unwrap();
+        assert!(result.text.contains("FyluraSample"), "{ext}");
+    }
+    for (ext, parts) in [
+        ("docx", &["word/document.xml"][..]),
+        (
+            "xlsx",
+            &["xl/sharedStrings.xml", "xl/worksheets/sheet1.xml"][..],
+        ),
+        ("pptx", &["ppt/slides/slide1.xml"][..]),
+    ] {
+        let result = office_xml_extraction(ext, read(ext), &policy, parts).unwrap();
+        assert!(
+            result.text.contains("FyluraSample"),
+            "{ext}: {:?}",
+            result.reason
+        );
+    }
+    let result = pdf_text_extraction(read("pdf"), &policy).unwrap();
+    assert!(result.text.contains("FyluraSample"), "{:?}", result.reason);
+    let locked = include_bytes!("../../tests/fixtures/content-s07/locked.pdf");
+    let result = pdf_text_extraction(locked.to_vec(), &policy).unwrap();
+    assert!(result.text.is_empty());
+    assert_eq!(result.reason.as_deref(), Some("content_encrypted_document"));
 }

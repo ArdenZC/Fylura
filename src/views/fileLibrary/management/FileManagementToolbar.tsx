@@ -1269,8 +1269,12 @@ export function FileManagementToolbar({ docked = false }: { docked?: boolean } =
         throw Error("transfer_selection_changed");
       }
       // Display metadata is advisory only. Ticket IDs still own preview and execution.
-      const metadata = new Map(browseSource.entries.filter(entry => browseSource.selectedIds.has(entry.entryRef.entryId))
-        .map(entry => [entry.displayName, entry]));
+      const metadata = new Map<string, (typeof browseSource.entries)[number] | undefined>();
+      for (const entry of browseSource.entries) {
+        if (!browseSource.selectedIds.has(entry.entryRef.entryId)) continue;
+        // Lossy display collisions cannot identify a ticket's timestamp.
+        metadata.set(entry.displayName, metadata.has(entry.displayName) ? undefined : entry);
+      }
       setBatchRenameTickets(tickets.map(ticket => {
         const entry = metadata.get(ticket.name);
         return { ...ticket, modifiedAt: entry?.modifiedAt, createdAt: entry?.createdAt };

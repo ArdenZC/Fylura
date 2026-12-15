@@ -840,7 +840,7 @@ function WorkbenchSession({
               <span>{t("wbCompareQuick")}</span>
             </button>
           ) : null}
-          {active.paneCount === 2 ? <FolderComparison key={active.id} compact={!wide} paneIds={visiblePanes.map((pane) => pane.id)} activate={(id) => focus(active.id, id)} /> : null}
+          {active.paneCount >= 2 ? <FolderComparison key={JSON.stringify([active.id, ...visiblePanes.map(pane => pane.id)])} compact={!wide} paneIds={visiblePanes.map((pane) => pane.id)} activate={(id) => focus(active.id, id)} /> : null}
           <div className="wb-pane-menu" data-pane-menu data-open={paneMenuOpen ? "true" : "false"}>
             <button
               ref={paneMenuTriggerRef}

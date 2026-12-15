@@ -668,7 +668,9 @@ function browseLocation(request: LocationBrowseRequest): BrowseOpenResponse {
     || source.location.ref.locationId !== request.location.locationId) {
     throw new Error("workspace_location_ref_mismatch");
   }
-  return newBrowseSession(source.location.displayName || "Browse", true);
+  const fresh = newBrowseSession(source.location.displayName || "Browse", true);
+  getSession(fresh.sessionId).routingHint = source.routingHint;
+  return fresh;
 }
 
 function newBrowseSession(displayName: string, admitted: boolean): BrowseOpenResponse {

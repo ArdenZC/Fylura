@@ -162,7 +162,7 @@ export function managementFixturePage(sessionId: string, directory: string, enum
     ref: { kind: "ephemeral", browseSessionId: sessionId, entryId: `${enumerationId}:${file.id}:${file.version}` },
     name: path.slice(path.lastIndexOf("/") + 1), displayPath: path, kind: file.directory ? "directory" : "file",
     ...(file.directory ? { pathRef: { id: `${enumerationId}:${file.id}:path` } } : { extension: path.split(".").at(-1), size: file.size ?? 10 }),
-    createdAt: file.created, modifiedAt: file.modified ?? 1, materialization: "unknown"
+    createdAt: file.created, modifiedAt: file.modified ?? 1, materialization: normalized.startsWith("C:/U3/") ? "local" : "unknown"
   }));
 }
 let systemClipboard: { tickets: TransferTicket[]; moveFiles: boolean } | null = null;

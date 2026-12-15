@@ -17,11 +17,15 @@ export function syncCandidates(rows: readonly ComparisonRow[], side: Side) {
   const candidates: { entry: BrowsePresentationEntry; changed: boolean }[] = [];
   let blocked = 0;
   const opposite = side === "left" ? "right" : "left";
+  // A display spelling cannot prove the target volume distinguishes case or normalization.
+  const spellings = new Map<string, number>();
+  const fold = (name: string) => name.normalize("NFC").toLowerCase();
+  for (const { name } of rows) spellings.set(fold(name), (spellings.get(fold(name)) ?? 0) + 1);
   for (const row of rows) {
     const entry = row[side];
     if (!entry || row.status === "same" || row.status === "directory") continue;
     const changed = row.status === "different" && eligible(row[opposite]);
-    if (!eligible(entry) || row.name.includes("\uFFFD") ||
+    if (!eligible(entry) || spellings.get(fold(row.name)) !== 1 || row.name.includes("\uFFFD") ||
       (!changed && (row.status !== side || row[opposite]))) {
       blocked++;
       continue;

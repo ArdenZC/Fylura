@@ -89,10 +89,13 @@ export function BrowseMode({ locationRow }: { locationRow?: ReactNode } = {}) {
       return () => window.cancelAnimationFrame(raf);
     }
   }, [paneId, pane?.wideMultiPane, focused, hasLocalLocationRow, showingLocationPicker, locationUnavailable]);
-  useBrowseManagementSurface(source, !state.detachedBrowse && !source.showLocationPicker);
   // Keep row geometry stable between the two clicks of a double-click.
   useEffect(() => setRevealError(null), [source.sessionId, source.currentPathRef?.id]);
   const { controller: previewController, state: previewState } = usePreviewExperience();
+  useBrowseManagementSurface(source, !state.detachedBrowse && !source.showLocationPicker, (entry, trigger) => {
+    source.setFocusedId(entry.entryRef.entryId);
+    previewController.open(previewSourceFromEntry(entry, source.collection), trigger);
+  });
   const visibleEntries = useMemo(() => showHidden ? source.entries : source.entries.filter((entry) => !entry.isHidden), [showHidden, source.entries]);
   // Size is only summed when every selected entry is loaded and reports a
   // size; a partial sum would misstate how much is selected.

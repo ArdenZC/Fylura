@@ -65,3 +65,9 @@ it.each([0, 1])("releases tickets if pane %i refreshes during capture", async i 
   expect(activate).not.toHaveBeenCalled();
   expect(useFileManagementStore.getState().pendingTransfer).toBeNull();
 });
+
+it("does not infer missing destinations from case or Unicode spelling alone", () => {
+  const rows = compareFolders([file("Case"), file("é")], [file("case", "b"), file("e\u0301", "b")]);
+  expect(syncCandidates(rows, "left")).toEqual({ candidates: [], blocked: 2 });
+  expect(syncCandidates(rows, "right")).toEqual({ candidates: [], blocked: 2 });
+});

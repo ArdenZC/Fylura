@@ -10,6 +10,7 @@ import type { BrowseSelectionSnapshotInfo } from "../../../types/fileWorkspace";
 
 export interface ManagementSurface {
   browseSource?: BrowseSourceOwner;
+  previewEntry?: (entry: BrowseSourceOwner["entries"][number], trigger: HTMLElement) => void;
   directorySelection?: (BrowseSelectionSnapshotInfo & { sessionId: string; pathRefId: string; revision: number; excludedEntryIds: ReadonlySet<string> }) | null;
   signature: string;
   count: number | null;

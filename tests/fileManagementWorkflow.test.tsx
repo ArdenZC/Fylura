@@ -70,6 +70,7 @@ async function render() { await act(async () => { root.render(<FileManagementToo
 beforeEach(() => {
   (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
   document.body.innerHTML = '<main id="app-shell-content"></main>'; host = document.createElement("div"); document.body.querySelector("main")!.appendChild(host); root = createRoot(host);
+  vi.spyOn(api,"controlTransfer").mockResolvedValue({waiting:true,paused:false,pauseRequested:false,limitMib:0});
   vi.spyOn(api,"captureTransfer").mockResolvedValue(tickets);
   vi.spyOn(api,"captureTransferSelectionPage").mockResolvedValue([]);
   vi.spyOn(api,"basketPage").mockResolvedValue({ entries: [], total: 0 });
@@ -620,7 +621,7 @@ describe("File Library manual management workflow", () => {
     useFileManagementStore.setState({basket:basketEntries,basketTotal:2,clipboard:{action:"move",tickets},basketOpen:true});
     let resolve!: (value: any) => void;vi.mocked(api.executeTransfer).mockImplementation(() => new Promise((r)=>{resolve=r;}));
     await render();await click(`${t("fmPaste")} (2)`); await settle();
-    await click(t("fmCancelRunning"));expect(mocks.cancelOperations).toHaveBeenCalledOnce();
+    await click(t("fmCancelRunning"));expect(api.controlTransfer).toHaveBeenCalledWith({previewId:"authority-preview",cancel:true});
     await act(async()=>{resolve({batch_id:"batch",logs:result(["success",remainingStatus])});});
     await settle();
     expect(useFileManagementStore.getState().basket.map((entry)=>entry.id)).toEqual(["basket-one","basket-two"]);
@@ -633,7 +634,8 @@ describe("File Library manual management workflow", () => {
     vi.mocked(api.executeTransfer).mockResolvedValueOnce({ batch_id: "retry-batch", logs: [result(["failed", "success"])[1]!] });
     await click(t("fmPaste"));
     expect(api.executeTransfer).toHaveBeenCalledTimes(2);
-    expect(mocks.cancelOperations).toHaveBeenCalledTimes(1);
+    expect(mocks.cancelOperations).not.toHaveBeenCalled();
+    expect(vi.mocked(api.controlTransfer).mock.calls.filter(([request]) => request.cancel)).toHaveLength(1);
     expect(useFileManagementStore.getState().clipboard?.tickets).toHaveLength(0);
     expect(useFileManagementStore.getState().basket).toHaveLength(2);
     expect(document.querySelector(".fm-notice")?.textContent).toContain(t("fmFinished"));

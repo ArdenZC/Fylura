@@ -17,7 +17,7 @@ export type SystemClipboardRequest = { kind: "read"; ticketIds?: string[] } | { 
 export interface SystemClipboardTransfer { tickets: TransferTicket[]; action: "copy" | "move"; owned: boolean }
 export interface TransferControlStatus { waiting: boolean; pauseRequested: boolean; paused: boolean; limitMib: number }
 export const fileManagementApi = {
-  controlTransfer(request: { previewId: string; pause?: boolean; limitMib?: number }): Promise<TransferControlStatus> {
+  controlTransfer(request: { previewId: string; cancel?: boolean; pause?: boolean; limitMib?: number }): Promise<TransferControlStatus> {
     return invokeCommand("file_workspace_transfer_control", { request });
   },
   basketPage(request: { offset: number; limit: number }): Promise<PersistentBasketPage> {

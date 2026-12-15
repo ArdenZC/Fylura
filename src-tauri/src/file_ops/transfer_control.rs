@@ -15,10 +15,11 @@ use std::{
 pub struct ControlRequest {
     preview_id: String,
     pause: Option<bool>,
+    cancel: Option<bool>,
     limit_mib: Option<u32>,
 }
 
-#[derive(serde::Serialize)]
+#[derive(Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Status {
     waiting: bool,
@@ -28,110 +29,179 @@ pub struct Status {
 }
 
 struct Active {
+    priority: bool,
+    reserved: bool,
     preview_id: String,
     cancel: Arc<AtomicBool>,
     status: Status,
 }
 
-// Exclusive OperationCancellationToken owns this transient control slot. It
-// holds neither operations nor tickets and cannot create a new execution.
-static ACTIVE: Mutex<Option<Active>> = Mutex::new(None);
-pub(crate) struct Admission;
+// Only transient scheduling metadata. Preview, ticket and journal ownership
+// remain in the existing Transfer runtime. No recovery by replaying IDs.
+static QUEUE: Mutex<Vec<Active>> = Mutex::new(Vec::new());
+pub(crate) struct Admission {
+    id: String,
+    queued_cancel: Arc<AtomicBool>,
+    priority: bool,
+    deadline: Instant,
+    guard: Option<super::OperationRunGuard>,
+}
 
 impl Drop for Admission {
     fn drop(&mut self) {
-        *ACTIVE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        let mut queue = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
+        queue.retain(|task| task.preview_id != self.id);
+        // Remove the ID before releasing the shared cancellation token, so
+        // a late cancel cannot affect a different operation.
+        drop(self.guard.take());
+    }
+}
+
+pub(super) fn admitted(id: &str) -> bool {
+    QUEUE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .any(|task| task.preview_id == id)
+}
+
+pub(super) fn cancel_waiting() {
+    for task in QUEUE.lock().unwrap_or_else(|e| e.into_inner()).iter() {
+        task.cancel.store(true, Ordering::Release);
     }
 }
 
 impl Admission {
-    pub(crate) fn register(preview_id: &str, cancel: Arc<AtomicBool>) -> Result<Self, String> {
-        let mut active = ACTIVE.lock().map_err(|_| "transfer_control_unavailable")?;
-        if active.is_some() || preview_id.is_empty() || preview_id.len() > 256 {
+    pub(crate) fn register(preview_id: &str, priority: bool) -> Result<Self, String> {
+        let mut queue = QUEUE.lock().map_err(|_| "transfer_control_unavailable")?;
+        if queue.len() >= 4
+            || preview_id.is_empty()
+            || preview_id.len() > 256
+            || queue.iter().any(|task| task.preview_id == preview_id)
+        {
             return Err("transfer_invalid_admission".into());
         }
-        *active = Some(Active {
-            preview_id: preview_id.to_owned(),
-            cancel,
-            status: Status {
-                waiting: true,
-                pause_requested: false,
-                paused: false,
-                limit_mib: 0,
+        let cancel = Arc::new(AtomicBool::new(false));
+        let at = if priority {
+            queue
+                .iter()
+                .position(|task| !task.reserved && !task.priority)
+                .unwrap_or(queue.len())
+        } else {
+            queue.len()
+        };
+        queue.insert(
+            at,
+            Active {
+                preview_id: preview_id.to_owned(),
+                cancel: cancel.clone(),
+                priority,
+                reserved: false,
+                status: Status {
+                    waiting: true,
+                    pause_requested: false,
+                    paused: false,
+                    limit_mib: 0,
+                },
             },
-        });
-        Ok(Self)
+        );
+        Ok(Self {
+            id: preview_id.to_owned(),
+            queued_cancel: cancel,
+            priority,
+            guard: None,
+            deadline: Instant::now() + Duration::from_secs(120),
+        })
+    }
+
+    fn reserve(&self) -> Result<bool, String> {
+        let mut queue = QUEUE.lock().map_err(|_| "transfer_control_unavailable")?;
+        if self.queued_cancel.load(Ordering::Acquire) {
+            return Err("transfer_cancelled".into());
+        }
+        if Instant::now() >= self.deadline {
+            return Err("operation_preview_stale".into());
+        }
+        if let Some(first) = queue.first_mut().filter(|task| task.preview_id == self.id) {
+            first.reserved = true;
+            return Ok(true);
+        }
+        Ok(false)
     }
 
     pub(crate) fn acquire(
-        &self,
-        preview_id: &str,
-        cancel: Arc<AtomicBool>,
-        priority: bool,
+        &mut self,
+        token: &super::OperationCancellationToken,
     ) -> Result<ResourceLease, String> {
-        let class = if priority {
+        while !self.reserve()? {
+            std::thread::sleep(Duration::from_millis(40));
+        }
+        let class = if self.priority {
             WorkClass::Foreground
         } else {
             WorkClass::Interactive
         };
         let request = WorkRequest::new(
-            format!("transfer:{preview_id}"),
+            format!("transfer:{}", self.id),
             class,
             ResourceHints::cpu_io(0, 1),
         )
-        .with_cancellation(CancellationToken::from_flag(cancel.clone()));
-        let lease = WorkScheduler::global().acquire(request).map_err(|error| {
-            if cancel.load(Ordering::Acquire) {
-                "transfer_cancelled".to_string()
-            } else {
-                error.to_string()
-            }
-        })?;
-        if cancel.load(Ordering::Acquire) {
+        .with_cancellation(CancellationToken::from_flag(self.queued_cancel.clone()));
+        let lease = WorkScheduler::global()
+            .acquire_until(request, Some(self.deadline))
+            .map_err(|error| {
+                if self.queued_cancel.load(Ordering::Acquire) {
+                    "transfer_cancelled".to_string()
+                } else {
+                    error.to_string()
+                }
+            })?;
+        let mut queue = QUEUE.lock().map_err(|_| "transfer_control_unavailable")?;
+        let front = queue
+            .first_mut()
+            .filter(|task| task.preview_id == self.id)
+            .ok_or("transfer_not_active")?;
+        if self.queued_cancel.load(Ordering::Acquire) {
             return Err("transfer_cancelled".into());
         }
-        if let Some(active) = ACTIVE
-            .lock()
-            .map_err(|_| "transfer_control_unavailable")?
-            .as_mut()
-        {
-            active.status.waiting = false;
+        if Instant::now() >= self.deadline {
+            return Err("operation_preview_stale".into());
         }
+        self.guard = Some(token.begin()?);
+        front.cancel = token.cancel.clone();
+        front.status.waiting = false;
         Ok(lease)
     }
 }
 
 pub(crate) fn control(request: ControlRequest) -> Result<Status, String> {
-    let mut active = ACTIVE.lock().map_err(|_| "transfer_control_unavailable")?;
-    let task = active
-        .as_mut()
-        .filter(|t| t.preview_id == request.preview_id)
+    let mut queue = QUEUE.lock().map_err(|_| "transfer_control_unavailable")?;
+    let task = queue
+        .iter_mut()
+        .find(|task| task.preview_id == request.preview_id)
         .ok_or("transfer_not_active")?;
-    let status = &mut task.status;
+    if request.cancel == Some(true) {
+        task.cancel.store(true, Ordering::Release);
+    }
     if let Some(limit) = request.limit_mib {
         if limit > 1024 {
             return Err("transfer_invalid_limit".into());
         }
-        status.limit_mib = limit;
+        task.status.limit_mib = limit;
     }
     if let Some(pause) = request.pause {
-        status.pause_requested = pause;
+        task.status.pause_requested = pause;
     }
-    Ok(Status {
-        waiting: status.waiting,
-        paused: status.paused,
-        pause_requested: status.pause_requested,
-        limit_mib: status.limit_mib,
-    })
+    Ok(task.status.clone())
 }
 
 // Never park in a claim, commit or rollback. Cancellation and application
 // shutdown use the same flag as the journaled operation.
 pub(super) fn boundary(cancel: &Arc<AtomicBool>) {
     loop {
-        let mut active = ACTIVE.lock().unwrap_or_else(|e| e.into_inner());
+        let mut active = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
         let Some(task) = active
-            .as_mut()
+            .first_mut()
             .filter(|task| Arc::ptr_eq(cancel, &task.cancel))
         else {
             return;
@@ -150,10 +220,10 @@ pub(super) fn boundary(cancel: &Arc<AtomicBool>) {
 pub(super) fn pace(cancel: &Arc<AtomicBool>, bytes: u64) {
     let started = Instant::now();
     while bytes > 0 && !cancel.load(Ordering::Acquire) {
-        let limit = ACTIVE
+        let limit = QUEUE
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .as_ref()
+            .first()
             .filter(|task| Arc::ptr_eq(cancel, &task.cancel))
             .map_or(0, |task| task.status.limit_mib);
         if limit == 0 {
@@ -173,12 +243,19 @@ mod tests {
     use super::*;
     #[test]
     fn only_matching_transfer_can_park_and_cancel_unblocks_it() {
-        let cancel = Arc::new(AtomicBool::new(false));
-        let _admission = Admission::register("one", cancel.clone()).unwrap();
+        let admission = Admission::register("one", false).unwrap();
+        assert!(admission.reserve().unwrap());
+        let normal = Admission::register("normal", false).unwrap();
+        let urgent = Admission::register("urgent", true).unwrap();
+        assert!(!urgent.reserve().unwrap());
+        assert!(!normal.reserve().unwrap());
+        assert!(Admission::register("urgent", true).is_err());
+        let cancel = admission.queued_cancel.clone();
         let command = |id: &str, pause| {
             control(ControlRequest {
                 preview_id: id.to_owned(),
                 pause,
+                cancel: None,
                 limit_mib: None,
             })
         };
@@ -198,5 +275,29 @@ mod tests {
             assert!(paused);
         });
         assert!(!command("one", None).unwrap().paused);
+        drop(admission);
+        assert!(urgent.reserve().unwrap());
+        control(ControlRequest {
+            preview_id: "normal".into(),
+            pause: None,
+            cancel: Some(true),
+            limit_mib: None,
+        })
+        .unwrap();
+        assert!(normal.reserve().is_err());
+        assert!(!urgent.queued_cancel.load(Ordering::Acquire));
+        assert!(admitted("urgent"));
+        drop(urgent);
+        assert!(!admitted("urgent"));
+        drop(normal);
+        let token = super::super::OperationCancellationToken::default();
+        let mut owned = Admission::register("task", false).unwrap();
+        let lease = owned.acquire(&token).unwrap();
+        assert!(token.begin().is_err());
+        drop(lease);
+        drop(owned);
+        let _next = token.begin().unwrap();
+        assert!(command("task", Some(true)).is_err());
+        assert!(!token.cancel.load(Ordering::Acquire));
     }
 }

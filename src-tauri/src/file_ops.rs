@@ -74,7 +74,6 @@ mod manual_move_tests;
 #[cfg(all(test, any(target_os = "windows", target_os = "macos")))]
 mod manual_rename_tests;
 pub(crate) mod manual_transfer;
-pub mod transfer_control;
 #[cfg(all(test, any(windows, target_os = "macos")))]
 mod manual_transfer_tests;
 mod preview;
@@ -91,6 +90,7 @@ mod restore;
 #[cfg(all(test, any(target_os = "windows", target_os = "macos")))]
 mod restore_finalization_tests;
 mod reveal;
+pub mod transfer_control;
 mod types;
 mod validation;
 pub(crate) use authority::resolve_execute_selections;

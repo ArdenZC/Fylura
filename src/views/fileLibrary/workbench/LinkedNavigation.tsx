@@ -11,7 +11,7 @@ function usable(s: Source | undefined): s is Source {
   return !!s?.sessionId && s.browse?.sessionId === s.sessionId && !!s.currentPathRef?.id
     && !s.admissionError && !s.admissionLoading && !s.showLocationPicker
     && !s.enumerationError && s.enumerationState !== "failed"
-    && !s.pendingChange && !s.changeError && s.changeState !== "refreshing";
+    && !s.pendingChange && !s.changeError && s.changeState !== "refreshing" && s.changeState !== "failed";
 }
 
 function complete(s: Source) {
@@ -37,7 +37,21 @@ interface Pair {
 
 export function advanceLink(pair: Pair, now: Source[]) {
   const { previous, levels } = pair;
-  if (now.some((s, i) => !usable(s) || s.sessionId !== previous[i].sessionId)) return false;
+  if (now.length !== 2 || previous.length !== 2 || !levels.length ||
+    now.some((s, i) => !usable(s) || s.sessionId !== previous[i].sessionId)) return false;
+  // A restored tab, external rename or detached device invalidates the link.
+  // A matching leaf ref alone cannot establish a matching parent chain.
+  for (const [i, source] of now.entries()) {
+    const tail = source.breadcrumbs.at(-1);
+    if (!tail || tail.sessionId !== source.sessionId || tail.pathRef.id !== source.currentPathRef?.id) return false;
+    const seen = new Set<string>();
+    for (const crumb of source.breadcrumbs) {
+      if (crumb.sessionId !== source.sessionId || seen.has(crumb.pathRef.id)) return false;
+      seen.add(crumb.pathRef.id);
+      const old = previous[i].breadcrumbs.find(c => c.pathRef.id === crumb.pathRef.id);
+      if (old && old.label !== crumb.label) return false;
+    }
+  }
   const expected = levels[levels.length - 1];
   const changed = now.map((s, i) => s.currentPathRef?.id !== expected[i]);
   if (!changed.some(Boolean)) {
@@ -58,10 +72,15 @@ export function advanceLink(pair: Pair, now: Source[]) {
   const id = source.currentPathRef!.id;
   const ancestor = levels.findIndex(level => level[i] === id);
   if (ancestor >= 0) {
+    const oldTrail = previous[i].breadcrumbs;
+    if (source.breadcrumbs.length >= oldTrail.length ||
+      source.breadcrumbs.some((c, k) => c.pathRef.id !== oldTrail[k]?.pathRef.id)) return false;
     const crumb = peer.breadcrumbs.find(c => c.sessionId === peer.sessionId && c.pathRef.id === levels[ancestor][j]);
     if (!crumb || !peer.navigateToBreadcrumb(crumb)) return false;
     levels.splice(ancestor + 1);
   } else {
+    if (source.breadcrumbs.length !== previous[i].breadcrumbs.length + 1 ||
+      previous[i].breadcrumbs.some((c,k) => source.breadcrumbs[k]?.pathRef.id !== c.pathRef.id)) return false;
     const crumb = source.breadcrumbs.at(-1);
     if (!crumb || crumb.sessionId !== source.sessionId || crumb.pathRef.id !== id
       || source.breadcrumbs.at(-2)?.pathRef.id !== expected[i]

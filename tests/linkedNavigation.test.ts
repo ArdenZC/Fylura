@@ -51,3 +51,37 @@ describe("relative pane navigation", () => {
     expect(right.navigateInto).not.toHaveBeenCalled();
   });
 });
+
+describe("linked navigation lifetime", () => {
+  it("follows back then forward using fresh entries, even when switching sides", () => {
+    const {pair, left, right} = fixture();
+    const a = folder("a", true);
+    const b = folder("b", true);
+    expect(advanceLink(pair, [a,right])).toBe(true);
+    expect(advanceLink(pair, [a,b])).toBe(true);
+    expect(advanceLink(pair, [left,b])).toBe(true);
+    expect(advanceLink(pair, [left,right])).toBe(true);
+    expect(advanceLink(pair, [left,b])).toBe(true);
+    expect(left.navigateInto).toHaveBeenCalledWith(left.entries[0]);
+  });
+
+  it("never echoes a stale navigation when both sides change", () => {
+    const {pair,left,right} = fixture();
+    expect(advanceLink(pair, [folder("a",true),folder("b",true)])).toBe(false);
+    expect(left.navigateInto).not.toHaveBeenCalled();
+    expect(right.navigateInto).not.toHaveBeenCalled();
+  });
+
+  it.each(["closed","restored","renamed","offline","ambiguity","changed"])("detaches on %s", reason => {
+    const {pair,right} = fixture();
+    const peer = folder("b");
+    if (reason === "renamed") Object.assign(peer.breadcrumbs[0], {label:"Other"});
+    if (reason === "offline") Object.assign(peer,{changeState:"failed"});
+    if (reason === "ambiguity") Object.assign(peer,{breadcrumbs:[...peer.breadcrumbs,...peer.breadcrumbs]});
+    if (reason === "changed") Object.assign(peer,{pendingChange:{}});
+    const source = folder("a",true);
+    expect(advanceLink(pair, reason === "closed" ? [source] : [source, reason === "restored" ? folder("c") : peer])).toBe(false);
+    expect(peer.navigateInto).not.toHaveBeenCalled();
+    expect(right.navigateInto).not.toHaveBeenCalled();
+  });
+});

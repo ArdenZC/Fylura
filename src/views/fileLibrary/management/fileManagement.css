@@ -103,3 +103,7 @@
 .fm-transfer-queue .fm-task-items { max-height: 30vh; overflow: auto; }
 .fm-transfer-queue .fm-task-heading strong { flex: 1; min-width: 0; }
 .fm-transfer-queue .fm-toolbar { flex-wrap: wrap; }
+.fm-panel .fm-task-entry { min-width: 0; grid-template-columns: minmax(0, 1fr); white-space: normal; overflow-wrap: anywhere; }
+.fm-panel .fm-task-heading { flex-wrap: wrap; }
+.fm-panel .fm-transfer-queue .fm-muted { white-space: normal; }
+.fm-panel .fm-transfer-queue label { display: flex; align-items: center; gap: 6px; }

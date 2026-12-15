@@ -1225,7 +1225,8 @@ impl BrowseService {
                 continue;
             }
             let stored = session.entries.get(entry_id);
-            let owned = stored.is_some_and(|stored| stored.enumeration_id == page.enumeration_id);
+            let owned =
+                stored.is_some_and(|stored| stored.enumeration_id.as_ref() == page.enumeration_id);
             if !owned {
                 continue;
             }
@@ -1784,7 +1785,7 @@ impl BrowseService {
             .entries
             .get(entry_id)
             .ok_or(BrowseError::InvalidEntryRef)?;
-        if entry.enumeration_id != current.identity.enumeration_id {
+        if entry.enumeration_id.as_ref() != current.identity.enumeration_id {
             return Err(BrowseError::StaleEnumeration);
         }
         Ok(ResolvedBrowseEntry {
@@ -1815,7 +1816,7 @@ impl BrowseService {
         session
             .entries
             .get(entry_id)
-            .map(|entry| entry.enumeration_id.clone())
+            .map(|entry| entry.enumeration_id.to_string())
             .ok_or(BrowseError::InvalidEntryRef)
     }
 
@@ -2004,7 +2005,7 @@ impl BrowseService {
                 Some(register_path(
                     session,
                     pending.path.clone(),
-                    pending.directory_identity.clone(),
+                    pending.directory_identity,
                     self.limits.max_path_refs,
                 )?)
             } else {
@@ -2018,9 +2019,9 @@ impl BrowseService {
             register_entry(
                 session,
                 entry_id,
-                pending.path.clone(),
+                pending.path,
                 pending.kind,
-                &enumeration.identity.enumeration_id,
+                Arc::clone(&enumeration.entry_generation),
                 path_ref.as_ref().map(|value| value.id.clone()),
                 None,
             );
@@ -2158,13 +2159,16 @@ struct StoredPath {
 struct StoredEntry {
     path: PathBuf,
     kind: BrowseEntryKind,
-    enumeration_id: String,
+    enumeration_id: Arc<str>,
     path_ref_id: Option<String>,
     identity: Option<PhysicalFileIdentity>,
 }
 
 #[derive(Debug)]
 struct EnumerationState {
+    // Published rows share only the immutable ID. Keeping the state itself
+    // here would also pin the directory handle and sort buffer.
+    entry_generation: Arc<str>,
     identity: BrowseEnumerationRef,
     query: BrowseQuerySpecV1,
     source: Mutex<EnumerationSource>,
@@ -2185,6 +2189,7 @@ impl EnumerationState {
         query: BrowseQuerySpecV1,
     ) -> Self {
         Self {
+            entry_generation: Arc::from(identity.enumeration_id.as_str()),
             identity,
             query,
             source: Mutex::new(EnumerationSource {
@@ -2669,7 +2674,7 @@ fn register_entry(
     entry_id: String,
     path: PathBuf,
     kind: BrowseEntryKind,
-    enumeration_id: &str,
+    enumeration_id: Arc<str>,
     path_ref_id: Option<String>,
     identity: Option<PhysicalFileIdentity>,
 ) {
@@ -2678,7 +2683,7 @@ fn register_entry(
         StoredEntry {
             path,
             kind,
-            enumeration_id: enumeration_id.to_string(),
+            enumeration_id,
             path_ref_id,
             identity,
         },
@@ -2706,12 +2711,12 @@ fn invalidate_entries_for_enumeration(session: &mut BrowseSessionState, enumerat
     let path_ref_ids = session
         .entries
         .values()
-        .filter(|entry| entry.enumeration_id == enumeration_id)
+        .filter(|entry| entry.enumeration_id.as_ref() == enumeration_id)
         .filter_map(|entry| entry.path_ref_id.clone())
         .collect::<Vec<_>>();
     session
         .entries
-        .retain(|_, entry| entry.enumeration_id != enumeration_id);
+        .retain(|_, entry| entry.enumeration_id.as_ref() != enumeration_id);
     for path_ref_id in path_ref_ids {
         remove_path_if_unpinned(session, &path_ref_id);
     }
@@ -4672,6 +4677,46 @@ mod tests {
             Err(BrowseError::StaleEnumeration)
         );
         assert!(service.next_page(&first.session_id, &cursor, 1).is_ok());
+    }
+
+    #[test]
+    fn pages_share_generation_without_pinning_the_enumeration() {
+        let fixture = Fixture::new();
+        create_fixture_files(&fixture, 3);
+        let service = service(BrowseLimits::default());
+        let opened = service.start_session(fixture.directory()).unwrap();
+        let id = &opened.session_id;
+        let first = service
+            .start_enumeration(id, "shared", &opened.root_path_ref, 1)
+            .unwrap();
+        let second = service
+            .next_page(id, first.next_cursor.as_deref().unwrap(), 1)
+            .unwrap();
+        let weak = {
+            let sessions = service.sessions.lock().unwrap();
+            let state = &sessions[id];
+            let active = state.active.as_ref().unwrap();
+            assert_eq!(state.entries.len(), 2);
+            assert!(state
+                .entries
+                .values()
+                .all(|entry| Arc::ptr_eq(&entry.enumeration_id, &active.entry_generation)));
+            Arc::downgrade(&active.entry_generation)
+        };
+        service.release_page(&first).unwrap();
+        assert_eq!(
+            service
+                .resolve_entry_generation(&second.entries[0].entry_ref)
+                .unwrap(),
+            second.enumeration_id
+        );
+        service.cancel_request(id, "shared").unwrap();
+        assert!(weak.upgrade().is_none());
+        assert_eq!(
+            service.resolve_entry_generation(&second.entries[0].entry_ref),
+            Err(BrowseError::InvalidEntryRef)
+        );
+        service.dispose_session(id).unwrap();
     }
 
     #[test]

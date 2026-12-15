@@ -124,7 +124,7 @@ describe("W3-04 shared Preview representation renderer", () => {
 describe("Preview fidelity and fallback", () => {
   it.each(["docx", "xlsx", "pptx", "pdf"])("discloses that %s text omits layout", extension => {
     const html = renderToStaticMarkup(renderPreviewBody("content", { ...source, extension }, null, "en", t,
-      snapshot({ family: "text", text: "FyluraSample" })));
+      snapshot({ family: "text", text: "FyluraSample", language: null })));
     expect(html).toContain("Extracted text · original layout omitted");
     expect(html).toContain("FyluraSample");
   });

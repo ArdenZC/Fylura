@@ -8,33 +8,45 @@ export interface ComparisonRow {
   status: Difference;
 }
 /** Exact names are deliberate: neither OS name nor display path proves a volume's case rules. */
-function* groupFolders(left: readonly BrowsePresentationEntry[], right: readonly BrowsePresentationEntry[], modified = true): Generator<void, ComparisonRow[]> {
+export function* pairNames(left: readonly string[], right: readonly string[]): Generator<[number, number, boolean] | null> {
+  const groups = new Map<string, [number[], number[]]>();
   let steps = 0;
-  const names = new Map<string, { left: BrowsePresentationEntry[]; right: BrowsePresentationEntry[] }>();
-  for (const [side, entries] of [["left", left], ["right", right]] as const) for (const entry of entries) {
-    if (++steps % 2048 === 0) yield;
-    let group = names.get(entry.displayName);
-    if (!group) { group = { left: [], right: [] }; names.set(entry.displayName, group); }
-    group[side].push(entry);
-  }
-  const rows: ComparisonRow[] = [];
-  for (const [name, group] of names) {
-    if (++steps % 2048 === 0) yield;
-    // Lossy native filename display can collide. Do not silently overwrite a ref or pair ambiguous names.
-    if (group.left.length > 1 || group.right.length > 1) {
-      for (const side of ["left", "right"] as const) for (const entry of group[side]) {
-        if (++steps % 2048 === 0) yield;
-        rows.push({ key: `${side}:${entry.entryRef.entryId}`, name, [side]: entry, status: "unknown" });
-      }
-      continue;
+  for (const [side, entries] of [left, right].entries()) {
+    for (let i = 0; i < entries.length; i++) {
+      if (++steps % 2048 === 0) yield null;
+      const name = entries[i];
+      let group = groups.get(name);
+      if (!group) { group = [[], []]; groups.set(name, group); }
+      group[side].push(i);
     }
-    const a = group.left[0], b = group.right[0];
-    const status: Difference = !a ? "right" : !b ? "left"
-      : a.entryKind !== b.entryKind ? "different"
-      : a.entryKind === "directory" ? "directory"
-      : a.size === undefined || b.size === undefined || modified && (a.modifiedAt === undefined || b.modifiedAt === undefined) ? "unknown"
-      : a.size !== b.size || modified && a.modifiedAt !== b.modifiedAt ? "different" : "same";
-    rows.push({ key: name, name, left: a, right: b, status });
+  }
+  for (const [a, b] of groups.values()) {
+    if (a.length > 1 || b.length > 1) {
+      for (const i of a) yield [i, -1, true];
+      for (const j of b) yield [-1, j, true];
+    } else yield [a[0] ?? -1, b[0] ?? -1, false];
+  }
+}
+
+export function pairRow(a: BrowsePresentationEntry | undefined, b: BrowsePresentationEntry | undefined,
+  ambiguous: boolean, modified: boolean): ComparisonRow {
+  const name = (a ?? b)!.displayName;
+  const status: Difference = ambiguous ? "unknown" : !a ? "right" : !b ? "left"
+    : a.entryKind !== b.entryKind ? "different"
+    : a.entryKind === "directory" ? "directory"
+    : a.size === undefined || b.size === undefined || modified && (a.modifiedAt === undefined || b.modifiedAt === undefined) ? "unknown"
+    : a.size !== b.size || modified && a.modifiedAt !== b.modifiedAt ? "different" : "same";
+  const key = ambiguous ? JSON.stringify([a ? "left" : "right", (a ?? b)!.entryRef.entryId]) : JSON.stringify([name]);
+  return { key, name, left: a, right: b, status };
+}
+
+function* groupFolders(left: readonly BrowsePresentationEntry[], right: readonly BrowsePresentationEntry[], modified = true): Generator<void, ComparisonRow[]> {
+  const rows: ComparisonRow[] = [];
+  const pairs = pairNames(left.map(entry => entry.displayName), right.map(entry => entry.displayName));
+  for (const pair of pairs) {
+    if (!pair) { yield; continue; }
+    rows.push(pairRow(left[pair[0]], right[pair[1]], pair[2], modified));
+    if (rows.length % 2048 === 0) yield;
   }
   return rows;
 }

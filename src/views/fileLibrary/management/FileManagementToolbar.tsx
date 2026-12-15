@@ -30,7 +30,7 @@ import { transferDestinationContextKey, transferSourceContextKey, useFileManagem
 import { releaseTransferTickets } from "./transferTicketOwnership";
 import { orchestrateTransfer } from "./transferOrchestrator";
 import { BatchRenameDialog } from "../library/BatchRenameDialog";
-import { isBrowseBatchRenameSelectionEligible } from "../library/batchRenameModel";
+import { isBrowseBatchRenameSelectionEligible, renameRanges } from "../library/batchRenameModel";
 import "./fileManagement.css";
 
 const PAGE_SIZE = 40;
@@ -107,7 +107,7 @@ function formatTransferEta(seconds: number) {
   return `${Math.floor(total / 3600)}:${String(Math.floor(total / 60) % 60).padStart(2, "0")}:${String(total % 60).padStart(2, "0")}`;
 }
 export function FileManagementToolbar({ docked = false }: { docked?: boolean } = {}) {
-  const { t } = useI18nContext(); const { platform } = useChromeContext(); const { setView } = useNavigationContext();
+  const { t, language } = useI18nContext(); const { platform } = useChromeContext(); const { setView } = useNavigationContext();
   const { settings } = useSettingsContext();
   const { controller } = useFileLibraryExperience(); const { controller: previewController } = usePreviewExperience();
   const pane = usePane();
@@ -238,8 +238,11 @@ export function FileManagementToolbar({ docked = false }: { docked?: boolean } =
   const selectedBrowseEntries = surface?.browseSource?.entries.filter((entry) =>
     surface.browseSource?.selectedIds.has(entry.entryRef.entryId)
   ) ?? [];
-  const canBatchRenameBrowse = isBrowseBatchRenameSelectionEligible(
-    selectedBrowseEntries.map((entry) => ({ id: entry.entryRef.entryId, entryKind: entry.entryKind })),
+  const [renameRange, setRenameRange] = useState<{ signature: string; index: number }>();
+  const ranges = renameRanges(selectedBrowseEntries.length);
+  const range = ranges[renameRange && renameRange.signature === surface?.signature ? renameRange.index : 0];
+  const canBatchRenameBrowse = !!range && isBrowseBatchRenameSelectionEligible(
+    selectedBrowseEntries.slice(range.start, range.end).map((entry) => ({ id: entry.entryRef.entryId, entryKind: entry.entryKind })),
     Boolean(surface?.directorySelection)
   );
   const selectedZip = selectedBrowseEntries.length === 1
@@ -1257,14 +1260,21 @@ export function FileManagementToolbar({ docked = false }: { docked?: boolean } =
       const current = currentSurface();
       const browseSource = current?.browseSource;
       const contextKey = transferSourceContextKey(current);
-      if (!current || !browseSource || !isBrowseBatchRenameSelectionEligible(
-        browseSource.entries.filter((entry) => browseSource.selectedIds.has(entry.entryRef.entryId))
-          .map((entry) => ({ id: entry.entryRef.entryId, entryKind: entry.entryKind })),
+      if (!current || !range || !browseSource || current.signature !== surface?.signature ||
+          current.count !== selectedBrowseEntries.length) throw Error("transfer_selection_changed");
+      const selected = browseSource.entries.filter(entry => browseSource.selectedIds.has(entry.entryRef.entryId));
+      const batch = selected.slice(range.start, range.end);
+      if (selected.length !== selectedBrowseEntries.length || batch.some((entry, i) =>
+          entry.entryRef.entryId !== selectedBrowseEntries[range.start + i]?.entryRef.entryId) ||
+          !isBrowseBatchRenameSelectionEligible(
+        batch.map((entry) => ({ id: entry.entryRef.entryId, entryKind: entry.entryKind })),
         Boolean(current.directorySelection)
       )
         || !contextKey) throw Error("transfer_rename_selection_invalid");
-      const tickets = await capturedSelection();
-      if (tickets.length !== browseSource.selectedCount || transferSourceContextKey(currentSurface()) !== contextKey) {
+      const tickets = ranges.length > 1
+        ? await api.captureTransfer({ refs: batch.map(entry => entry.entryRef) })
+        : await capturedSelection();
+      if (tickets.length !== batch.length || transferSourceContextKey(currentSurface()) !== contextKey) {
         await releaseUnused(tickets.map((ticket) => ticket.id));
         throw Error("transfer_selection_changed");
       }
@@ -1791,7 +1801,14 @@ export function FileManagementToolbar({ docked = false }: { docked?: boolean } =
       <button className={buttonGhost} disabled={selectionActionDisabled} title={directorySelectionLimit ? t("fmDirectorySelectionBatchRequired") : undefined} onClick={moveSelection}><FolderInput size={14}/>{t("fmMove")}</button>
       <button className={buttonGhost} disabled={boundedSelectionActionDisabled} title={directorySelectionLimit ? t("fmDirectorySelectionBatchInfo") : undefined} onClick={duplicateSelection}><Copy size={14}/>{t("fmDuplicate")}</button>
       <button className={buttonGhost} disabled={boundedSelectionActionDisabled || surface?.count !== 1} title={t("fmShortcutRename")} onClick={renameSelection}><Pencil size={14}/>{t("fmRename")}</button>
-      {selectedBrowseEntries.length > 1 ? <button className={buttonGhost} disabled={busy || state.transferActive || !canBatchRenameBrowse} title={!canBatchRenameBrowse ? t("libraryBatchRenameSelectionUnavailable") : undefined} onClick={batchRenameSelection}><ListOrdered size={14}/>{t("libraryBatchRename")} · {selectedBrowseEntries.length}</button> : null}
+      {ranges.length > 1 && surface && !surface.directorySelection && <select
+        aria-label={language === "zh" ? "选择本次重命名范围" : "Choose rename batch"}
+        title={language === "zh" ? "仅审核并执行所选批次，后续批次需重新选择" : "Only this batch is reviewed and executed. Reselect after each operation."}
+        disabled={busy || state.transferActive} value={ranges.indexOf(range)}
+        onChange={event => setRenameRange({ signature: surface.signature, index: Number(event.target.value) })}>
+        {ranges.map(({ start, end }, index) => <option key={start} value={index}>{start + 1}–{end} / {selectedBrowseEntries.length}</option>)}
+      </select>}
+      {selectedBrowseEntries.length > 1 ? <button className={buttonGhost} disabled={busy || state.transferActive || !canBatchRenameBrowse} title={!canBatchRenameBrowse ? t("libraryBatchRenameSelectionUnavailable") : undefined} onClick={batchRenameSelection}><ListOrdered size={14}/>{t("libraryBatchRename")} · {range ? range.end - range.start : selectedBrowseEntries.length}</button> : null}
       <button className={buttonGhost} disabled={!zipSelectionEligible || busy || state.transferActive} title={directorySelectionLimit ? t("fmDirectorySelectionBatchInfo") : undefined} onClick={showZipCreateDialog}><Package size={14}/>{t("fmCompressSelection")}</button>
       {selectedZip ? <button className={buttonGhost} disabled={busy || state.transferActive} onClick={showZipExtractDialog}><FolderOpen size={14}/>{t("fmExtractZip")}</button> : null}
       <button className={buttonGhost} disabled={selectionActionDisabled} title={directorySelectionLimit ? t("fmDirectorySelectionBatchRequired") : t("fmShortcutTrash")} onClick={() => trashSelection()}><Trash2 size={14}/>{t(settings.deleteDestination === "system_trash" ? "fmSystemDelete" : "fmSafeDelete")}</button>

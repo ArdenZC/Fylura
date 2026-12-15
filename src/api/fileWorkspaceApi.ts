@@ -151,9 +151,19 @@ function decodePreviewAssetIpcResponse(payload: ArrayBuffer | Uint8Array): Previ
 }
 
 export const fileWorkspaceApi: FileWorkspaceApi & {
-  compareContent(left: BrowseEntryRef, right: BrowseEntryRef): Promise<"same" | "different" | "unknown">;
+  compareContent(left: BrowseEntryRef, right: BrowseEntryRef, signal?: AbortSignal): Promise<"same" | "different" | "unknown">;
 } = {
-  compareContent: (left, right) => command("file_workspace_compare_content", { left, right }),
+  async compareContent(left, right, signal) {
+    signal?.throwIfAborted();
+    const requestId = crypto.randomUUID();
+    const cancel = () => { void command("file_workspace_cancel_compare", { requestId }).catch(() => undefined); };
+    signal?.addEventListener("abort", cancel, { once: true });
+    try {
+      return await command<"same" | "different" | "unknown">("file_workspace_compare_content", { left, right, requestId });
+    } finally {
+      signal?.removeEventListener("abort", cancel);
+    }
+  },
   browseOpen: (request) => command("file_workspace_browse_open", request),
   browseRestore: (request) => command("file_workspace_browse_restore", request),
   locationBrowse: (request) => command("file_workspace_location_browse", request),

@@ -122,7 +122,7 @@ pub fn get_content_artifact<R: Runtime>(
     file_id: String,
 ) -> Result<Option<ContentArtifactDto>, String> {
     require_main_window(&window)?;
-    db.get_content_artifact(&file_id)
+    db.get_readable_content_artifact(&file_id)
         .map_err(|error| error.to_string())
 }
 

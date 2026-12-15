@@ -701,6 +701,11 @@ describe("Content Understanding independent review behavior", () => {
     expect(container.querySelector("mark")?.textContent).toBe("memo");
     expect(container.querySelector("img")).toBeNull();
     expect(container.textContent).toContain("<img>");
+    await act(async () => { window.dispatchEvent(new Event("blur")); });
+    expect(container.textContent).not.toContain("memo.txt");
+    expect(container.querySelector("mark")).toBeNull();
+    await act(async () => findButton(t("contentSearchAction")).click());
+    await flush();
     await act(async () => findButton(t("openPreview")).click());
     expect(onPreview).toHaveBeenCalledWith(file);
     await act(async () => findButton(t("openPreview")).click());

@@ -54,7 +54,25 @@ export function ContentSearchPanel({ scope, expectedLibraryRevision, t, onPrevie
     }
   };
   const title = useId();
-  useEffect(() => () => { requestEpoch.current += 1; }, []);
+  const scopeKey = JSON.stringify(scope);
+  useEffect(() => {
+    // OS permissions can change without a catalog revision while another
+    // window is active. Drop both rendered excerpts and outstanding replies.
+    function invalidate() {
+      requestEpoch.current += 1;
+      setBusy(false);
+      setResults([]);
+      setCursor(null);
+      setContentRevision(null);
+      setMessage(null);
+    }
+    invalidate();
+    window.addEventListener("blur", invalidate);
+    return () => {
+      requestEpoch.current += 1;
+      window.removeEventListener("blur", invalidate);
+    };
+  }, [scopeKey, expectedLibraryRevision]);
 
   async function preview(hit: ContentHit) {
     const epoch = ++requestEpoch.current;
@@ -70,7 +88,12 @@ export function ContentSearchPanel({ scope, expectedLibraryRevision, t, onPrevie
       }
       onPreview?.(file);
     } catch {
-      if (epoch === requestEpoch.current) setMessage(t("contentSearchFailed"));
+      if (epoch === requestEpoch.current) {
+        setResults([]);
+        setCursor(null);
+        setContentRevision(null);
+        setMessage(t("contentSearchFailed"));
+      }
     } finally {
       if (epoch === requestEpoch.current) setBusy(false);
     }

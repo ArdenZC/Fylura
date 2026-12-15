@@ -813,6 +813,13 @@ impl Database {
              )",
             params![request.root_id.trim(), now],
         )?;
+        // Policy edits invalidate earlier extracts. Remove all their searchable
+        // fields in this transaction, including derived summaries and keywords.
+        tx.execute(
+            "DELETE FROM content_artifact_fts WHERE artifact_id IN
+            (SELECT id FROM content_artifacts WHERE scan_root_id=?1 AND status<>'current')",
+            params![request.root_id.trim()],
+        )?;
         if request.policy.raw_retention_mode == "none" || request.policy.raw_retention_chars == 0 {
             tx.execute(
                 "UPDATE content_artifacts SET raw_text=NULL, text_retained=0,
@@ -1213,6 +1220,25 @@ impl Database {
         .map_err(DbError::from)
     }
 
+    pub fn get_readable_content_artifact(
+        &self,
+        file_id: &str,
+    ) -> Result<Option<ContentArtifactDto>, DbError> {
+        let conn = self.conn()?;
+        let library = current_library_revision(&conn)?;
+        let catalog = current_content_revision(&conn)?;
+        drop(conn);
+        let Some(hit) = self.get_content_artifact(file_id)? else {
+            return Ok(None);
+        };
+        let conn = self.conn()?;
+        Ok((hit.status == "current"
+            && artifact_is_readable(&conn, &hit, library)
+            && current_content_revision(&conn)? == catalog
+            && current_library_revision(&conn)? == library)
+            .then_some(hit))
+    }
+
     pub fn query_content_artifacts(
         &self,
         request: ContentArtifactPageRequest,
@@ -1316,17 +1342,36 @@ impl Database {
             params.push(SqlValue::Integer(cursor.updated_at));
             params.push(SqlValue::Text(cursor.id));
         }
-        sql.push_str(" ORDER BY ca.updated_at DESC, ca.id DESC LIMIT ?");
-        params.push(SqlValue::Integer(i64::from(request.limit) + 1));
-        let mut artifacts = conn
-            .prepare(&sql)?
-            .query_map(params_from_iter(params.iter()), |row| {
+        // Only readable hits may consume a page slot or create a cursor.
+        sql.push_str(" ORDER BY ca.updated_at DESC, ca.id DESC");
+        let mut artifacts = Vec::new();
+        {
+            let mut statement = conn.prepare(&sql)?;
+            let mut rows = statement.query(params_from_iter(params.iter()))?;
+            while let Some(row) = rows.next()? {
                 let mut artifact = artifact_from_row(row)?;
+                if !artifact_is_readable(&conn, &artifact, library_revision) {
+                    continue;
+                }
                 artifact.file_name = row.get(25)?;
                 artifact.match_excerpt = row.get(26)?;
-                Ok(artifact)
-            })?
-            .collect::<Result<Vec<_>, _>>()?;
+                artifacts.push(artifact);
+                if artifacts.len() > request.limit as usize {
+                    break;
+                }
+            }
+        }
+        // End the read snapshot before checking concurrent policy changes.
+        if current_library_revision(&conn)? != library_revision {
+            return Err(DbError::Validation(
+                "content_library_revision_conflict".into(),
+            ));
+        }
+        if current_content_revision(&conn)? != content_revision {
+            return Err(DbError::Validation(
+                "content_catalog_revision_conflict".into(),
+            ));
+        }
         let has_more = artifacts.len() > request.limit as usize;
         if has_more {
             artifacts.truncate(request.limit as usize);
@@ -3325,6 +3370,64 @@ fn candidate_stream_fingerprint(
         Ok(())
     })?;
     Ok(hasher.finalize().to_hex().to_string())
+}
+
+// Drop denied hits without forwarding path-bearing OS errors.
+fn artifact_is_readable(conn: &Connection, hit: &ContentArtifactDto, library: i64) -> bool {
+    let Some(root) = hit.scan_root_id.as_deref() else {
+        return false;
+    };
+    let Ok(Some(file)) = load_candidate_by_id(conn, &hit.file_id, root) else {
+        return false;
+    };
+    let Ok(policy) = load_policy(conn, root) else {
+        return false;
+    };
+    if file.is_dir
+        || file.size != hit.source_size
+        || file.mtime != hit.source_mtime
+        || policy.max_bytes <= 0
+        || file.size > policy.max_bytes
+        || classify_candidate(&file, Some(&policy)).status != "supported"
+    {
+        return false;
+    }
+    let Ok(boundary) = revalidate_content_boundary(
+        conn,
+        &file,
+        library,
+        policy.root_revision,
+        hit.policy_revision,
+        &policy,
+    ) else {
+        return false;
+    };
+    let path = Path::new(&file.path);
+    let Ok(root) = std::fs::canonicalize(boundary) else {
+        return false;
+    };
+    let Ok(canonical) = std::fs::canonicalize(path) else {
+        return false;
+    };
+    // A known path can still open after a directory loses list permission.
+    if !canonical.starts_with(&root)
+        || canonical
+            .ancestors()
+            .skip(1)
+            .take_while(|dir| dir.starts_with(&root))
+            .any(|dir| std::fs::read_dir(dir).is_err())
+    {
+        return false;
+    }
+    Database::verify_provider_source_snapshot(
+        path,
+        file.size,
+        file.mtime,
+        &hit.source_hash,
+        policy.max_bytes as usize,
+    )
+    .is_ok()
+        && std::fs::canonicalize(path).is_ok_and(|after| after == canonical)
 }
 
 fn load_candidate_by_id(
@@ -6697,10 +6800,11 @@ mod tests {
             uuid::Uuid::new_v4()
         ));
         let db = Database::open(&db_path).unwrap();
-        for (root_id, root_path) in [
-            ("purge-root-a", "C:/zen/purge-root-a"),
-            ("purge-root-b", "C:/zen/purge-root-b"),
-        ] {
+        let fixture = db_path.with_extension("files");
+        for root_id in ["purge-root-a", "purge-root-b"] {
+            let dir = fixture.join(root_id);
+            std::fs::create_dir_all(&dir).unwrap();
+            let root_path = dir.to_string_lossy().replace('\\', "/");
             db.conn()
                 .unwrap()
                 .execute(
@@ -6732,14 +6836,17 @@ mod tests {
             ("purge-file-a2", "purge-root-a", 2),
             ("purge-file-b1", "purge-root-b", 3),
         ] {
-            let path = format!("C:/zen/{root_id}/file-{ordinal}.txt");
+            let file = fixture.join(root_id).join(format!("file-{ordinal}.txt"));
+            std::fs::write(&file, b"Body").unwrap();
+            let path = file.to_string_lossy().replace('\\', "/");
+            let mtime = modified_unix_seconds(&file.metadata().unwrap());
             db.insert_file(crate::db::InsertFileRequest {
                 id: file_id.into(),
                 path,
                 name: format!("file-{ordinal}.txt"),
                 extension: "txt".into(),
                 size: 4,
-                mtime: ordinal,
+                mtime,
                 ctime: ordinal,
                 is_dir: false,
                 state_code: 0,
@@ -6753,8 +6860,8 @@ mod tests {
                         source_hash, extractor_family, extractor_version, policy_revision,
                         content_fingerprint, status, summary, keywords_json, provenance_json,
                         revision, created_at, updated_at
-                     ) VALUES (?1,?2,?3,4,?4,0,'hash','txt','content-extractor-v1',1,?1,'current',?1,'[]','{}',1,?4,?4)",
-                    params![format!("purge-artifact-{file_id}"), file_id, root_id, ordinal],
+                     ) VALUES (?1,?2,?3,4,?5,0,?6,'txt','content-extractor-v1',1,?1,'current',?1,'[]','{}',1,?4,?4)",
+                    params![format!("purge-artifact-{file_id}"), file_id, root_id, ordinal,mtime,hash_bytes(b"Body")],
                 )
                 .unwrap();
         }
@@ -6788,6 +6895,51 @@ mod tests {
             hits[0].match_excerpt.as_deref(),
             Some("Body \u{e000}research\u{e001} excerpt")
         );
+        let file = fixture.join("purge-root-a/file-2.txt");
+        #[cfg(windows)]
+        for (target, count) in [(file.as_path(), 1), (file.parent().unwrap(), 0)] {
+            // Only modify the freshly created test fixture. RD is read-data
+            // for files and list-directory for directories. No inheritance.
+            let acl = |args: &[&str]| {
+                std::process::Command::new("icacls.exe")
+                    .arg(target)
+                    .args(args)
+                    .output()
+                    .unwrap()
+                    .status
+                    .success()
+            };
+            assert!(acl(&["/deny", "*S-1-1-0:(RD)"]));
+            let denied = lookup();
+            let direct = db.get_readable_content_artifact("purge-file-a2").unwrap();
+            assert!(acl(&["/remove:d", "*S-1-1-0"]));
+            assert_eq!(denied.artifacts.len(), count);
+            assert!(!denied.has_more && denied.next_cursor.is_none());
+            assert!(direct.is_none());
+            assert_eq!(lookup().artifacts.len(), 2);
+        }
+        let time = file.metadata().unwrap().modified().unwrap();
+        let saved = file.with_extension("old");
+        std::fs::rename(&file, &saved).unwrap();
+        assert_eq!(lookup().artifacts.len(), 1);
+        std::fs::write(&file, b"Fake").unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&file)
+            .unwrap()
+            .set_modified(time)
+            .unwrap();
+        let filtered = lookup();
+        assert_eq!(filtered.artifacts.len(), 1);
+        assert_eq!(filtered.artifacts[0].file_id, "purge-file-a1");
+        assert!(!filtered.has_more && filtered.next_cursor.is_none());
+        assert!(db
+            .get_readable_content_artifact("purge-file-a2")
+            .unwrap()
+            .is_none());
+        std::fs::remove_file(&file).unwrap();
+        std::fs::rename(&saved, &file).unwrap();
+        assert_eq!(lookup().artifacts.len(), 2);
         db.conn().unwrap().execute(
             "UPDATE content_scope_policies SET raw_retention_mode='none', raw_retention_chars=0", [],
         ).unwrap();
@@ -6921,7 +7073,27 @@ mod tests {
         assert!(db.get_content_artifact("purge-file-a1").unwrap().is_none());
         assert!(db.get_content_artifact("purge-file-a2").unwrap().is_none());
         assert!(db.get_content_artifact("purge-file-b1").unwrap().is_some());
+        let mut policy = load_policy(&db.conn().unwrap(), "purge-root-b").unwrap();
+        policy.raw_retention_mode = "none".into();
+        policy.raw_retention_chars = 0;
+        db.set_content_scope_policy(SetContentScopePolicyRequest {
+            version: CONTENT_VERSION,
+            root_id: "purge-root-b".into(),
+            expected_root_revision: 1,
+            expected_policy_revision: 1,
+            confirmed: true,
+            policy,
+        })
+        .unwrap();
+        let remaining:i64=db.conn().unwrap().query_row(
+            "SELECT count(*) FROM content_artifact_fts WHERE content_artifact_fts MATCH 'research'",[],|row|row.get(0)).unwrap();
+        assert_eq!(remaining, 0);
+        assert!(db
+            .get_readable_content_artifact("purge-file-b1")
+            .unwrap()
+            .is_none());
         drop(db);
+        std::fs::remove_dir_all(fixture).unwrap();
         let _ = std::fs::remove_file(db_path);
     }
 

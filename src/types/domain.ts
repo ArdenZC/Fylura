@@ -904,7 +904,7 @@ export interface FilePersonalMetadataResponse {
 export type FilePersonalMetadataRequest =
   | { kind: "get"; fileId: string }
   | { kind: "update"; fileId: string; note: string; favorite: boolean; expectedRevision: number }
-  | { kind: "list"; favorites: boolean; offset: number };
+  | { kind: "list"; favorites: boolean; offset: number; tagId?: string };
 
 export interface FileLibraryDetail {
   id: string;
@@ -1026,6 +1026,12 @@ export interface DeleteUserTagRequest {
   expectedUsageCount: number;
   expectedRevision: number;
 }
+
+export interface GlobalSavedQuery {
+  globalSearch: { text: string; filters: GlobalSearchFilters; modifiedWithinDays?: 7 | 30 };
+}
+
+export type SmartFolder = Omit<LibrarySavedView, "query"> & { query: GlobalSavedQuery };
 
 export interface LibrarySavedView {
   id: string;
@@ -1421,7 +1427,24 @@ export interface GlobalSearchResult {
   rank: number;
 }
 
+/** Ranges are inclusive. Sizes use bytes and dates use Unix seconds. */
+export interface GlobalSearchFilters {
+  name?: string;
+  extension?: string;
+  kind?: "file" | "directory";
+  minSize?: number;
+  maxSize?: number;
+  modifiedFrom?: number;
+  modifiedTo?: number;
+  createdFrom?: number;
+  createdTo?: number;
+  path?: string;
+  sourceId?: string;
+  mode?: "literal" | "terms" | "wildcard" | "regex" | "boolean" | "pinyin" | "initials";
+}
+
 export interface GlobalSearchRequest {
+  filters?: GlobalSearchFilters;
   version: 2;
   requestId: string;
   query: string;
@@ -1432,6 +1455,7 @@ export interface GlobalSearchRequest {
 
 export interface GlobalSearchSourceHealth {
   sourceId: string;
+  authorized?: boolean;
   enabled: boolean;
   provider: string;
   status: GlobalIndexStatusCode;
@@ -1442,6 +1466,7 @@ export interface GlobalSearchSourceHealth {
 export type GlobalSearchResultState = "pending" | "complete" | "partial" | "empty" | "failed" | "no_source";
 
 export interface GlobalSearchResponse {
+  nextCursor?: string | null;
   nextOffset?: number | null;
   exactTotal?: number | null;
   windowFull?: boolean;

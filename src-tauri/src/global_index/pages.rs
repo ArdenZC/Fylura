@@ -1,0 +1,498 @@
+//! Continuations are ephemeral seek positions, never result sets. The renderer
+//! only gets a nonce, including when the last examined row failed its live ACL.
+use super::{conditions::Matcher, models::*, search};
+use rusqlite::{params_from_iter, types::Value, Connection};
+use std::collections::VecDeque;
+use std::sync::{LazyLock, Mutex};
+use std::time::{Duration, Instant};
+
+const STALE: &str = "global_search_cursor_stale";
+const MAX_CURSORS: usize = 4096;
+const SCAN_BUDGET: usize = 4096;
+static CURSORS: LazyLock<Mutex<VecDeque<(String, Position)>>> = LazyLock::new(Mutex::default);
+
+#[derive(Clone, Default)]
+pub(super) struct Position {
+    fingerprint: [u8; 32],
+    tier: u8,
+    after: Option<(Option<i64>, String, f64)>,
+    pub visible: u32,
+    pub filtered: bool,
+    pub offset: u32,
+    // FTS fallback uses BM25. Filename-first uses word/substring/path tiers.
+    bm25: bool,
+    overlay_exhausted: bool,
+}
+
+impl Position {
+    pub fn resume(
+        cursor: Option<&str>,
+        query: &str,
+        filters: &SearchFilters,
+        revision: &str,
+        generation: u64,
+    ) -> Result<Self, String> {
+        let bytes =
+            serde_json::to_vec(&(query, filters, revision, generation)).map_err(|_| STALE)?;
+        let fingerprint = *blake3::hash(&bytes).as_bytes();
+        if let Some(token) = cursor {
+            return CURSORS
+                .lock()
+                .map_err(|_| STALE)?
+                .iter()
+                .rev()
+                .find(|(id, p)| id == token && p.fingerprint == fingerprint)
+                .map(|(_, p)| p.clone())
+                .ok_or_else(|| STALE.to_owned());
+        }
+        Ok(Self {
+            fingerprint,
+            ..Default::default()
+        })
+    }
+
+    pub fn save(self) -> Result<String, String> {
+        let id = format!("s3-{}", uuid::Uuid::new_v4());
+        let mut cursors = CURSORS.lock().map_err(|_| STALE)?;
+        if cursors.len() >= MAX_CURSORS {
+            cursors.pop_front();
+        }
+        cursors.push_back((id.clone(), self));
+        Ok(id)
+    }
+
+    fn advance(&mut self, row: &GlobalSearchResult) {
+        self.after = Some((row.modified_at_fs, row.id.clone(), row.rank));
+    }
+
+    pub fn following_fast_page(&mut self, row: &GlobalSearchResult, q: &str, filename_first: bool) {
+        self.bm25 = !filename_first || row.rank < 0.0;
+        let name = row.name.to_lowercase();
+        let ext = row.extension.to_lowercase();
+        let q = &q.to_lowercase();
+        self.tier = if name == *q {
+            0
+        } else if name.starts_with(q) {
+            1
+        } else if ext == search::extension_key(q) {
+            2
+        } else if ext.starts_with(q) {
+            3
+        } else if self.bm25 {
+            4
+        } else {
+            fuzzy_tier(&name, &ext, q)
+        };
+        self.advance(row);
+    }
+}
+
+fn fuzzy_tier(name: &str, extension: &str, q: &str) -> u8 {
+    super::filename_search::filename_match_class(name, q).map_or_else(
+        || if extension.contains(q) { 5 } else { 6 },
+        |class| 4 + class,
+    )
+}
+
+pub(super) trait Overlay {
+    fn next_rows(
+        &self,
+        literal: Option<(&str, u8)>,
+        after: Option<(Option<i64>, &str)>,
+        count: usize,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Vec<GlobalSearchResult>, String>;
+}
+
+pub(super) fn seek_order(a: &GlobalSearchResult, b: &GlobalSearchResult) -> std::cmp::Ordering {
+    b.modified_at_fs
+        .cmp(&a.modified_at_fs)
+        .then_with(|| a.id.cmp(&b.id))
+}
+
+pub(super) struct Plan<'a> {
+    pub query: &'a str,
+    pub filters: &'a SearchFilters,
+    pub matcher: Matcher,
+}
+
+enum Range {
+    Ranked,
+    Tied,
+    Older,
+    Unknown,
+}
+
+impl Plan<'_> {
+    fn ranked(&self) -> bool {
+        matches!(self.matcher, Matcher::Literal) && !self.query.is_empty()
+    }
+
+    // Each tier excludes all higher tiers. The continuation seeks directly
+    // by rank, nullable modification time and stable binary entry ID.
+    fn batch(
+        &self,
+        conn: &Connection,
+        pos: &Position,
+        count: usize,
+    ) -> rusqlite::Result<Vec<GlobalSearchResult>> {
+        if pos.after.is_none() || (pos.tier >= 4 && pos.bm25) {
+            return self.range(conn, pos, count, Range::Ranked);
+        }
+        // Split equal timestamps from older timestamps. A single OR causes
+        // SQLite to walk the extension/name index from the beginning again.
+        let mut rows = self.range(conn, pos, count, Range::Tied)?;
+        if rows.len() < count
+            && pos
+                .after
+                .as_ref()
+                .is_some_and(|(time, _, _)| time.is_some())
+        {
+            rows.extend(self.range(conn, pos, count - rows.len(), Range::Older)?);
+            if rows.len() < count {
+                rows.extend(self.range(conn, pos, count - rows.len(), Range::Unknown)?);
+            }
+        }
+        Ok(rows)
+    }
+
+    fn range(
+        &self,
+        conn: &Connection,
+        pos: &Position,
+        count: usize,
+        range: Range,
+    ) -> rusqlite::Result<Vec<GlobalSearchResult>> {
+        let q = self.query.to_lowercase();
+        let f = self.filters;
+        let mut args = Vec::<Value>::new();
+        let mut bind = |value: Value| {
+            args.push(value);
+            format!("?{}", args.len())
+        };
+        let mut clauses=vec!["gv.id=ge.volume_id AND gv.enabled=1 AND gv.coverage_pending=0 AND gv.fts_bulk_build=0 AND (gv.platform!='windows' OR gv.scope_authorization_state='authorized') AND ge.is_stale=0".to_string()];
+        if let Some(name) = &f.name {
+            clauses.push(format!(
+                "instr(ge.name_normalized,{})>0",
+                bind(name.to_lowercase().into())
+            ))
+        }
+        if let Some(ext) = &f.extension {
+            clauses.push(format!(
+                "ge.extension={}",
+                bind(ext.trim_start_matches('.').to_lowercase().into())
+            ))
+        }
+        if let Some(kind) = &f.kind {
+            clauses.push(format!(
+                "ge.is_directory={}",
+                bind(i64::from(kind == "directory").into())
+            ))
+        }
+        if let Some(path) = &f.path {
+            clauses.push(format!(
+                "instr(replace(ge.path_normalized,char(92),'/'),{})>0",
+                bind(path.to_lowercase().replace('\\', "/").into())
+            ))
+        }
+        if let Some(source) = &f.source_id {
+            clauses.push(format!("ge.volume_id={}", bind(source.clone().into())))
+        }
+        // Direct MFT and legacy USN rows can have stale lengths and change
+        // timestamps. Let the verified handle decide their range membership.
+        let mut ranges = Vec::new();
+        if f.min_size.is_some() || f.max_size.is_some() {
+            clauses.push("ge.is_directory=0".into());
+        }
+        for (key, bound) in [
+            ("size>=", f.min_size),
+            ("size<=", f.max_size),
+            ("modified_at_fs>=", f.modified_from),
+            ("modified_at_fs<=", f.modified_to),
+            ("created_at_fs>=", f.created_from),
+            ("created_at_fs<=", f.created_to),
+        ] {
+            if let Some(v) = bound {
+                ranges.push(format!("ge.{key}{}", bind(v.into())))
+            }
+        }
+        if !ranges.is_empty() {
+            clauses.push(format!(
+                "(ge.source_provider={} OR ({}))",
+                bind(PROVIDER_WINDOWS_MFT_USN.to_owned().into()),
+                ranges.join(" AND ")
+            ));
+        }
+        let mut from = "global_entries ge CROSS JOIN global_volumes gv";
+        let mut rank = "0.0";
+        if self.ranked() {
+            let prefix = bind(format!("{}*", search::escape_glob(&q)).into());
+            let exact = bind(q.clone().into());
+            if pos.tier == 0 {
+                clauses.push(format!(
+                    "ge.name_normalized={exact} AND ge.name_normalized GLOB {prefix}"
+                ))
+            } else if pos.tier == 1 {
+                clauses.push(format!(
+                    "ge.name_normalized GLOB {prefix} AND ge.name_normalized<>{exact}"
+                ))
+            } else {
+                clauses.push(format!(
+                    "ge.name_normalized NOT GLOB {prefix} AND ge.name_normalized<>{exact}"
+                ));
+                let ext = bind(search::extension_key(&q).to_string().into());
+                if pos.tier == 2 {
+                    clauses.push(format!("ge.extension={ext}"))
+                } else if pos.tier == 3 {
+                    clauses.push(format!(
+                        "ge.extension GLOB {prefix} AND ge.extension<>{ext}"
+                    ))
+                } else {
+                    clauses.push(format!(
+                        "ge.extension NOT GLOB {prefix} AND ge.extension<>{ext}"
+                    ));
+                    from="global_entries_fts CROSS JOIN global_entries ge CROSS JOIN global_volumes gv";
+                    let phrase = format!("\"{}\"", q.replace('"', "\"\""));
+                    clauses.push(format!(
+                        "global_entries_fts MATCH {} AND ge.rowid=global_entries_fts.rowid",
+                        bind(phrase.into())
+                    ));
+                    if pos.bm25 {
+                        rank = "bm25(global_entries_fts,8.0,2.0,1.0)"
+                    }
+                }
+            }
+        }
+        if let Some((modified, id, last_rank)) = &pos.after {
+            match range {
+                Range::Tied => {
+                    let id = bind(id.clone().into());
+                    let t = bind((*modified).into());
+                    clauses.push(format!("ge.modified_at_fs IS {t} AND ge.id>{id}"));
+                }
+                Range::Older => {
+                    clauses.push(format!("ge.modified_at_fs<{}", bind((*modified).into())))
+                }
+                Range::Unknown => clauses.push("ge.modified_at_fs IS NULL".to_owned()),
+                Range::Ranked => {
+                    let id = bind(id.clone().into());
+                    let seek = if let Some(t) = modified {
+                        let t = bind((*t).into());
+                        format!("(ge.modified_at_fs<{t} OR ge.modified_at_fs IS NULL OR (ge.modified_at_fs={t} AND ge.id>{id}))")
+                    } else {
+                        format!("(ge.modified_at_fs IS NULL AND ge.id>{id})")
+                    };
+                    let score = bind((*last_rank).into());
+                    clauses.push(format!("({rank}>{score} OR ({rank}={score} AND {seek}))"));
+                }
+            }
+        }
+        let limit = bind((count as i64).into());
+        let order = if matches!(range, Range::Tied | Range::Unknown) {
+            "ge.id"
+        } else if rank == "0.0" {
+            "ge.modified_at_fs DESC,ge.id"
+        } else {
+            "candidate_rank,ge.modified_at_fs DESC,ge.id"
+        };
+        let sql = search::key_only_candidate_sql(
+            from,
+            &clauses.join(" AND "),
+            order,
+            rank,
+            "candidates.candidate_rank,candidates.modified_at_fs DESC,candidates.entry_id",
+            &limit,
+        );
+        let mut stmt = conn.prepare_cached(&sql)?;
+        let mapped = stmt.query_map(params_from_iter(args), search::map_global_search_result)?;
+        mapped.collect()
+    }
+
+    fn matches_metadata(&self, row: &GlobalSearchResult) -> bool {
+        let f = self.filters;
+        if f.min_size.is_some() || f.max_size.is_some() {
+            if row.is_directory || row.size < 0 {
+                return false;
+            }
+            // Zero is also a sentinel for missing legacy metadata. On Windows
+            // the MFT admission check has already established the exact size.
+            if row.size == 0
+                && !(cfg!(windows) && row.source_provider == PROVIDER_WINDOWS_MFT_USN)
+                && !std::fs::symlink_metadata(&row.path).is_ok_and(|m| m.is_file() && m.len() == 0)
+            {
+                return false;
+            }
+        }
+        [
+            (Some(row.size), f.min_size, f.max_size),
+            (row.created_at_fs, f.created_from, f.created_to),
+            (row.modified_at_fs, f.modified_from, f.modified_to),
+        ]
+        .into_iter()
+        .all(|(value, min, max)| {
+            min.is_none_or(|lo| value.is_some_and(|v| v >= lo))
+                && max.is_none_or(|hi| value.is_some_and(|v| v <= hi))
+        })
+    }
+
+    fn overlay_match(&self, row: &GlobalSearchResult, q: &str, tier: u8) -> bool {
+        let f = self.filters;
+        let name = row.name.to_lowercase();
+        let ext = row.extension.to_lowercase();
+        if f.source_id.as_ref().is_some_and(|id| *id != row.volume_id)
+            || f.kind
+                .as_ref()
+                .is_some_and(|k| (k == "directory") != row.is_directory)
+            || f.name
+                .as_ref()
+                .is_some_and(|n| !name.contains(&n.to_lowercase()))
+            || f.extension
+                .as_ref()
+                .is_some_and(|e| e.trim_start_matches('.').to_lowercase() != ext)
+            || f.path.as_ref().is_some_and(|p| {
+                !row.path
+                    .to_lowercase()
+                    .replace('\\', "/")
+                    .contains(&p.to_lowercase().replace('\\', "/"))
+            })
+        {
+            return false;
+        }
+        if !self.ranked() {
+            return true;
+        }
+        let actual = if name == q {
+            0
+        } else if name.starts_with(q) {
+            1
+        } else if ext == search::extension_key(q) {
+            2
+        } else if ext.starts_with(q) {
+            3
+        } else if name.contains(q) || ext.contains(q) {
+            fuzzy_tier(&name, &ext, q)
+        } else if row
+            .path
+            .to_lowercase()
+            .replace('\\', "/")
+            .contains(&q.replace('\\', "/"))
+        {
+            6
+        } else {
+            return false;
+        };
+        actual == tier
+    }
+
+    #[cfg(test)]
+    pub fn read(
+        &self,
+        conn: &Connection,
+        pos: &mut Position,
+        limit: usize,
+        admit: impl FnMut(&mut GlobalSearchResult) -> bool,
+        cancelled: impl Fn() -> bool,
+    ) -> Result<(Vec<GlobalSearchResult>, bool), String> {
+        self.read_combined(conn, pos, limit, admit, cancelled, None)
+    }
+
+    pub fn read_combined(
+        &self,
+        conn: &Connection,
+        pos: &mut Position,
+        limit: usize,
+        mut admit: impl FnMut(&mut GlobalSearchResult) -> bool,
+        cancelled: impl Fn() -> bool,
+        overlay: Option<&dyn Overlay>,
+    ) -> Result<(Vec<GlobalSearchResult>, bool), String> {
+        let mut results = Vec::with_capacity(limit);
+        let mut budget = SCAN_BUDGET;
+        let start = Instant::now();
+        let last = if !self.ranked() {
+            0
+        } else if self.query.chars().count() < 3 {
+            3
+        } else if pos.bm25 {
+            4
+        } else {
+            6
+        };
+        let normalized = self.query.to_lowercase();
+        while pos.tier <= last {
+            if cancelled() {
+                return Err("global_search_superseded".into());
+            }
+            let size = budget.min((limit + 1).max(128));
+            let rows = self
+                .batch(conn, pos, size)
+                .map_err(|_| "global_search_page_failed")?;
+            let mut stream: Vec<_> = rows.into_iter().map(|r| (r, false)).collect();
+            if let Some(source) = overlay.filter(|_| !pos.overlay_exhausted) {
+                let after = pos.after.as_ref().map(|(ts, id, _)| (*ts, id.as_str()));
+                let extra = source.next_rows(
+                    self.ranked().then_some((&normalized, pos.tier)),
+                    after,
+                    size,
+                    &cancelled,
+                )?;
+                pos.overlay_exhausted = extra.is_empty();
+                stream.extend(extra.into_iter().map(|r| (r, true)));
+                stream.sort_unstable_by(|a, b| seek_order(&a.0, &b.0).then_with(|| a.1.cmp(&b.1)));
+                stream.dedup_by(|a, b| a.0.id == b.0.id);
+                stream.truncate(size);
+            }
+            let exhausted = stream.len() < size;
+            for (mut row, in_memory) in stream {
+                if cancelled() {
+                    return Err("global_search_superseded".into());
+                }
+                let matches = if in_memory {
+                    self.overlay_match(&row, &normalized, pos.tier)
+                        && self.matcher.matches(&row.name)
+                        && !conn.prepare_cached("SELECT EXISTS(SELECT 1 FROM global_entries ge JOIN global_volumes gv ON gv.id=ge.volume_id WHERE ge.id=?1 AND ge.is_stale=0 AND gv.fts_bulk_build=0)")
+                            .and_then(|mut stmt| stmt.query_row([&row.id], |r| r.get::<_,bool>(0)))
+                            .map_err(|_|"global_search_page_failed")?
+                } else if pos.tier >= 4 && !pos.bm25 {
+                    fuzzy_tier(
+                        &row.name.to_lowercase(),
+                        &row.extension.to_lowercase(),
+                        &normalized,
+                    ) == pos.tier
+                } else {
+                    self.matcher.matches(&row.name)
+                };
+                // The seek tuple belongs to the SQLite snapshot. Live
+                // admission can replace every displayed filesystem timestamp.
+                let indexed_time = row.modified_at_fs;
+                let accepted = matches
+                    && if admit(&mut row) {
+                        self.matches_metadata(&row)
+                    } else {
+                        pos.filtered = true;
+                        false
+                    };
+                if accepted && results.len() == limit {
+                    return Ok((results, true));
+                }
+                pos.after = Some((indexed_time, row.id.clone(), row.rank));
+                if accepted {
+                    results.push(row);
+                }
+                budget -= 1;
+                if budget == 0 || start.elapsed() > Duration::from_millis(500) {
+                    return Ok((results, true));
+                }
+            }
+            if exhausted {
+                pos.overlay_exhausted = false;
+                pos.tier += 1;
+                pos.after = None;
+            }
+        }
+        Ok((results, false))
+    }
+}
+
+#[cfg(test)]
+#[path = "tests/search_pages.rs"]
+mod tests;

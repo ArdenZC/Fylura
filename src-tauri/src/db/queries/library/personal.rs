@@ -19,6 +19,8 @@ pub enum PersonalMetadataRequest {
     },
     List {
         favorites: bool,
+        #[serde(rename = "tagId")]
+        tag_id: Option<String>,
         offset: u32,
     },
 }
@@ -181,7 +183,11 @@ impl Database {
                 // Empty notes retain a revision tombstone to reject stale writers.
                 response.metadata = Some(personal_metadata(&tx, &id)?);
             }
-            PersonalMetadataRequest::List { favorites, offset } => {
+            PersonalMetadataRequest::List {
+                favorites,
+                offset,
+                tag_id,
+            } => {
                 // Drive from the small indexed namespace, never from every managed file.
                 let mut stmt = tx.prepare("SELECT f.id,f.name,f.is_stale FROM app_settings s
                     CROSS JOIN library_legacy_attributions a INDEXED BY idx_library_attributions_source
@@ -192,9 +198,10 @@ impl Database {
                     AND a.rowid=(SELECT rowid FROM library_legacy_attributions WHERE legacy_file_id=f.id ORDER BY decision_revision DESC,rowid DESC LIMIT 1)
                     AND json_valid(s.value) AND json_extract(CASE WHEN json_valid(s.value) THEN s.value ELSE '{}' END,'$.version')=1
                     AND ((?1=1 AND json_extract(CASE WHEN json_valid(s.value) THEN s.value ELSE '{}' END,'$.favorite')=1) OR (?1=0 AND length(json_extract(CASE WHEN json_valid(s.value) THEN s.value ELSE '{}' END,'$.note'))>0))
+                    AND (?3 IS NULL OR EXISTS (SELECT 1 FROM file_user_tags t WHERE t.file_id=f.id AND t.tag_id=?3))
                     ORDER BY f.name COLLATE NOCASE,f.id LIMIT 41 OFFSET ?2")?;
                 response.items = stmt
-                    .query_map(params![favorites, offset], |row| {
+                    .query_map(params![favorites, offset, tag_id], |row| {
                         Ok(PersonalMetadataItem {
                             file_id: row.get(0)?,
                             name: row.get(1)?,
@@ -336,6 +343,7 @@ mod tests {
         let saved =
             f.db.file_library_personal_metadata(PersonalMetadataRequest::List {
                 favorites: true,
+                tag_id: None,
                 offset: 0,
             })
             .unwrap();
@@ -347,6 +355,7 @@ mod tests {
             .db
             .file_library_personal_metadata(PersonalMetadataRequest::List {
                 favorites: false,
+                tag_id: None,
                 offset: 0
             })
             .unwrap()
@@ -429,6 +438,7 @@ mod tests {
             .db
             .file_library_personal_metadata(PersonalMetadataRequest::List {
                 favorites: true,
+                tag_id: None,
                 offset: 0
             })
             .unwrap()

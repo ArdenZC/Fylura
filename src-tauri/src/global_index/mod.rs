@@ -1,4 +1,5 @@
 pub mod commands;
+mod conditions;
 pub mod coordinator;
 #[path = "index_scope/mod.rs"]
 pub mod coverage;
@@ -9,6 +10,7 @@ pub mod managed_scope;
 #[path = "managed_worker_hardened.rs"]
 pub mod managed_worker;
 pub mod models;
+mod pages;
 pub(crate) mod qa_trace;
 mod repository;
 pub mod search;
@@ -28,6 +30,10 @@ pub use managed_worker::ManagedAiWorker;
 pub use models::*;
 pub(crate) use repository::enqueue_managed_ai_for_library_files;
 pub use search::search_global_entries;
+
+pub(crate) fn validate_saved_search(text: &str, filters: &SearchFilters) -> Result<(), String> {
+    conditions::Matcher::compile(text, filters).map(|_| ())
+}
 
 /// Filename-first is enabled by default for Windows MFT initial indexing and
 /// rebuilds. Set the environment variable to `0` to disable it or `1` to

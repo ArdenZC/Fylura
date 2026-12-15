@@ -183,6 +183,7 @@
     "allow-request-macos-thumbnail",
     "allow-cancel-macos-thumbnail",
     "allow-file-workspace-browse-open",
+    "allow-file-workspace-browse-mark-keys",
     "allow-file-workspace-browse-reveal",
     "allow-file-workspace-browse-launch",
     "allow-file-workspace-browse-shell-menu",

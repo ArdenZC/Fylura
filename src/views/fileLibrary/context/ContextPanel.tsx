@@ -16,6 +16,7 @@ import {
   type BrowseContextProjection,
   type ContextPanelProjection
 } from "./contextPanelProjection";
+import { BatchTags } from "./BatchTags";
 import { BrowsePersonalMarksSection } from "./BrowsePersonalMarksSection";
 
 /** Keeps the 980px minimum window on the modal sheet; 1024px+ splits inline. */
@@ -215,6 +216,7 @@ function BrowseContextContent({
         <BrowseFact label={t("fileLibraryContextSize")} value={browseSizeLabel(projection)} />
         <BrowseFact label={t(onlyLoadedDetails ? "fileLibraryContextLoadedTypes" : "fileLibraryContextTypes")} value={projection.typeCounts.map((item) => `${item.label} ×${item.count}`).join(" · ") || t("browseUnknownValue")} />
       </dl>
+      {!onlyLoadedDetails && projection.selectionScope === "loaded" && <BatchTags entries={projection.selectedEntries} t={t} />}
       {projection.selectionScope === "loaded" || onlyLoadedDetails ? (
         <p className="file-library-context-note"><Info size={15} aria-hidden="true" />{t(onlyLoadedDetails ? "fileLibraryContextBrowseLoadedDetails" : "fileLibraryContextBrowseMultiSafety")}</p>
       ) : null}

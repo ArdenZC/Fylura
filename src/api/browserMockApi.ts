@@ -54,6 +54,7 @@ import type {
   GlobalSearchResult,
   GlobalSearchSourceHealth,
   LibrarySavedView,
+  GlobalSavedQuery,
   LibrarySelectionV1,
   LibraryScope,
   ManagedScope,
@@ -619,7 +620,9 @@ const mockFileTagIds = new Map<string, Set<string>>([
   ["mock-report", new Set(["mock-tag-work"])],
   ["mock-duplicate", new Set(["mock-tag-review"])]
 ]);
-let mockLibrarySavedViews: LibrarySavedView[] = [];
+type MockSavedView = Omit<LibrarySavedView, "query"> & { query: LibrarySavedView["query"] | GlobalSavedQuery };
+let mockLibrarySavedViews: MockSavedView[] = [];
+let mockSavedViewSequence = 0;
 let mockOrganizationPlans: OrganizationPlan[] = [];
 const mockOrganizationItems = new Map<string, OrganizationPlanItem[]>();
 
@@ -1070,6 +1073,7 @@ export async function mockInvokeCommand<T>(command: string, args?: Record<string
       const saved = JSON.parse(localStorage.getItem("zc-u4-mock-personal") ?? "{}") as Record<string, import("../types/domain").FilePersonalMetadata>;
       if (request.kind === "list") {
         const items = Object.values(saved).filter((item) => request.favorites ? item.favorite : item.note.length > 0)
+          .filter(item => !request.tagId || mockFileTagIds.get(item.fileId)?.has(request.tagId))
           .flatMap((item) => { try { const file = getMockFileLibraryDetail(item.fileId); return [{ fileId: file.id, name: file.name, isStale: file.isStale }]; } catch { return []; } })
           .sort((a,b) => a.name.localeCompare(b.name) || a.fileId.localeCompare(b.fileId));
         return { metadata: null, items: items.slice(request.offset, request.offset + 40), hasMore: items.length > request.offset + 40 } as T;
@@ -1107,9 +1111,9 @@ export async function mockInvokeCommand<T>(command: string, args?: Record<string
     case "list_library_saved_views":
       return mockLibrarySavedViews as T;
     case "create_library_saved_view":
-      return createMockLibrarySavedView(args?.request as CreateLibrarySavedViewRequest | undefined) as T;
+      return createMockLibrarySavedView(args?.request as MockCreateView | undefined) as T;
     case "update_library_saved_view":
-      return updateMockLibrarySavedView(args?.request as UpdateLibrarySavedViewRequest | undefined) as T;
+      return updateMockLibrarySavedView(args?.request as MockUpdateView | undefined) as T;
     case "delete_library_saved_view":
       return deleteMockLibrarySavedView(args?.request as DeleteLibrarySavedViewRequest | undefined) as T;
     case "create_organization_plan":
@@ -2730,14 +2734,15 @@ function refreshMockTagUsage() {
   }));
 }
 
-function createMockLibrarySavedView(request?: CreateLibrarySavedViewRequest): LibrarySavedView {
+type MockCreateView = Omit<CreateLibrarySavedViewRequest, "query"> & Pick<MockSavedView, "query">;
+function createMockLibrarySavedView(request?: MockCreateView): MockSavedView {
   const displayName = String(request?.displayName ?? "").trim();
   if (!displayName) throw new Error("library_saved_view_name_invalid");
   if (!request?.query) throw new Error("library_saved_view_query_invalid");
   if (mockLibrarySavedViews.some((view) => view.displayName.toLowerCase() === displayName.toLowerCase())) throw new Error("library_saved_view_conflict");
   const timestamp = Math.floor(Date.now() / 1000);
-  const view: LibrarySavedView = {
-    id: `browser-library-view-${Date.now()}`,
+  const view: MockSavedView = {
+    id: `browser-library-view-${++mockSavedViewSequence}`,
     displayName,
     query: request.query,
     queryFingerprint: mockLibraryFingerprint(request?.query),
@@ -2751,12 +2756,17 @@ function createMockLibrarySavedView(request?: CreateLibrarySavedViewRequest): Li
   return view;
 }
 
-function updateMockLibrarySavedView(request?: UpdateLibrarySavedViewRequest): LibrarySavedView {
+type MockUpdateView = Omit<UpdateLibrarySavedViewRequest, "query"> & Pick<MockSavedView, "query">;
+function updateMockLibrarySavedView(request?: MockUpdateView): MockSavedView {
   const index = mockLibrarySavedViews.findIndex((view) => view.id === request?.id);
   if (index < 0) throw new Error("library_saved_view_stale_or_missing");
   const current = mockLibrarySavedViews[index];
   if (current.revision !== request?.expectedRevision) throw new Error("library_saved_view_stale_or_missing");
-  const updated: LibrarySavedView = {
+  const name = request.displayName.trim();
+  if (!name || name.length > 128) throw new Error("library_saved_view_name_invalid");
+  if (mockLibrarySavedViews.some(view => view.id !== current.id && view.displayName.toLowerCase() === name.toLowerCase())) throw new Error("library_saved_view_conflict");
+  if (("globalSearch" in current.query) !== ("globalSearch" in request.query)) throw new Error("library_saved_view_kind_mismatch");
+  const updated: MockSavedView = {
     ...current,
     displayName: String(request?.displayName ?? "").trim(),
     query: request?.query,
@@ -3405,13 +3415,14 @@ function defaultFileLibraryQueryForMock(marker: string): FileQueryRequestV2["que
   };
 }
 
-function invalidMockSavedViewReferences(query: FileQueryRequestV2["query"] | undefined) {
+function invalidMockSavedViewReferences(query: MockSavedView["query"] | undefined) {
   if (!query) return ["query_missing"];
+  if ("globalSearch" in query) return [];
   const tagIds = [...query.filters.tagsAllOf, ...query.filters.tagsAnyOf, ...query.filters.tagsNoneOf];
   return tagIds.filter((id, index, all) => !mockUserTags.some((tag) => tag.id === id) && all.indexOf(id) === index);
 }
 
-function mockLibraryFingerprint(query: FileQueryRequestV2["query"] | undefined) {
+function mockLibraryFingerprint(query: MockSavedView["query"] | undefined) {
   const value = JSON.stringify(query ?? null);
   let digest = "";
   for (let lane = 0; lane < 8; lane += 1) {
@@ -3490,14 +3501,31 @@ export function mockGlobalSearchResponseForTests(
   const limit = request?.limit ?? 80;
   const offset = request?.cursor ? Number(request.cursor) : (request?.offset ?? 0);
   const normalized = query.trim().toLowerCase();
-  const hasEnabledSources = sourceHealth.some((source) => source.enabled);
-  const matches = normalized && hasEnabledSources
-    ? entries
-    .filter((entry) => `${entry.name} ${entry.path} ${entry.extension}`.toLowerCase().includes(normalized))
+  const enabled = new Set(sourceHealth.filter(source => source.enabled && source.authorized !== false
+    && source.status !== "authorization_required" && source.status !== "permission_required").map(source => source.sourceId));
+  const hasEnabledSources = sourceHealth.some(source => source.enabled);
+  const complete = hasEnabledSources && sourceHealth.every(source => !source.enabled || (enabled.has(source.sourceId) && source.status === "ready"));
+  const filters = request?.filters ?? {};
+  // Complex expressions use the bounded native matcher. Never run user regex in the renderer.
+  if (filters.mode && filters.mode !== "literal") throw new Error("global_search_preview_unsupported");
+  const matchesRange = (value: number | null, from?: number, to?: number) =>
+    (from == null && to == null) || (value != null && (from == null || value >= from) && (to == null || value <= to));
+  const matches = (normalized || Object.keys(filters).some(key => key !== "mode")) && hasEnabledSources
+    ? entries.filter(entry =>
+      enabled.has(entry.volumeId)
+      && (!filters.sourceId || entry.volumeId === filters.sourceId)
+      && (!filters.kind || entry.isDirectory === (filters.kind === "directory"))
+      && (!filters.name || entry.name.toLowerCase().includes(filters.name.toLowerCase()))
+      && (!filters.path || entry.path.toLowerCase().replaceAll("\\", "/").includes(filters.path.toLowerCase().replaceAll("\\", "/")))
+      && (!filters.extension || entry.extension.toLowerCase() === filters.extension.toLowerCase().replace(/^\./, ""))
+      && matchesRange(entry.isDirectory || entry.size < 0 ? null : entry.size, filters.minSize, filters.maxSize)
+      && matchesRange(entry.modifiedAtFs, filters.modifiedFrom, filters.modifiedTo)
+      && matchesRange(entry.createdAtFs, filters.createdFrom, filters.createdTo)
+      && `${entry.name} ${entry.path} ${entry.extension}`.toLowerCase().includes(normalized))
     : [];
   const results = matches.slice(offset, offset + limit);
   const indexStatus = hasEnabledSources
-    ? mockGlobalIndexStatus()
+    ? { ...mockGlobalIndexStatus(), collectionComplete: complete, status: complete ? "ready" : "partially_searchable" }
     : {
       ...mockGlobalIndexStatus(),
       enabled: false,
@@ -3515,12 +3543,13 @@ export function mockGlobalSearchResponseForTests(
     requestId: request?.requestId ?? "browser-request",
     normalizedQuery: query.trim(),
     nextOffset: offset + limit < matches.length ? offset + limit : null,
+    nextCursor: offset + limit < matches.length ? String(offset + limit) : null,
     exactTotal: hasEnabledSources && indexStatus.collectionComplete ? matches.length : null,
     windowFull: false,
     results,
     indexStatus,
     collectionComplete: hasEnabledSources && indexStatus.collectionComplete,
-    resultState: results.length ? "complete" : hasEnabledSources ? "empty" : "no_source",
+    resultState: !hasEnabledSources ? "no_source" : complete ? (results.length ? "complete" : "empty") : (results.length ? "partial" : "pending"),
     sourceRevision: `browser-source-revision-${hasEnabledSources ? "1" : "0"}`,
     sourceHealth
   };
@@ -3529,6 +3558,7 @@ export function mockGlobalSearchResponseForTests(
 function defaultMockGlobalSourceHealth(): GlobalSearchSourceHealth[] {
   return [{
     sourceId: "mock-volume",
+    authorized: true,
     enabled: true,
     provider: "recursive_fallback",
     status: "ready",

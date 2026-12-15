@@ -1,4 +1,4 @@
-import { managementFixturePage, managementMock } from "./fileManagementMock";
+import { managementMarkId, managementFixturePage, managementMock } from "./fileManagementMock";
 import type {
   BrowseEntry,
   BrowseOpenRequest,
@@ -39,6 +39,7 @@ function browserDemoDevices(): boolean {
 
 const FILE_WORKSPACE_COMMANDS = new Set([
   "file_workspace_browse_open",
+  "file_workspace_browse_mark_keys",
   "file_workspace_browse_reveal",
   "file_workspace_browse_launch",
   "file_workspace_browse_shell_menu",
@@ -472,6 +473,21 @@ export async function mockFileWorkspaceInvoke<T>(
         resolveManagementMockEntry(entryRef as import("../types/fileWorkspace").EntryRef);
       }
       throw new Error("browser_mock_shell_menu_unavailable");
+    case "file_workspace_browse_mark_keys": {
+      const refs = request?.entryRefs;
+      if (!Array.isArray(refs) || !refs.length || refs.length > 128) throw Error("workspace_invalid_mark_batch");
+      return refs.map((ref) => {
+        try {
+          const entry = resolveManagementMockEntry(ref);
+          if (entry.isDirectory) return null;
+          const session = getSession(ref.browseSessionId);
+          if (session.entries.get(ref.entryId)?.enumerationId !== session.enumeration?.enumerationId) return null;
+          const id = managementMarkId(entry.path);
+          // Synthetic non-filesystem samples have no identity beyond the live ref.
+          return id ? "mock:" + id : "sample:" + ref.browseSessionId + ":" + ref.entryId;
+        } catch { return null; }
+      }) as T;
+    }
     case "file_workspace_browse_reveal":
       resolveManagementMockEntry(request?.entryRef as import("../types/fileWorkspace").EntryRef);
       throw new Error("browser_mock_reveal_unavailable");

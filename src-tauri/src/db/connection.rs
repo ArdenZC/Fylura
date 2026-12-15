@@ -377,6 +377,10 @@ impl Database {
             if install_hooks {
                 hook_manager.install_mutation_hooks(connection)?;
             }
+            #[cfg(not(test))]
+            if !install_hooks {
+                hook_manager.install_cursor_hook(connection)?;
+            }
             Ok(())
         });
         let pool = Pool::builder()

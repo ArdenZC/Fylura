@@ -129,3 +129,16 @@ export function keepBothCandidate(name: string, ordinal: number): string {
   const [stem, extension] = splitExtension(name);
   return `${stem} (${ordinal})${extension}`;
 }
+
+/** Independent user-reviewed batches. Never leave a final singleton that cannot enter Batch Rename. */
+export function renameRanges(total: number) {
+  const ranges: { start: number; end: number }[] = [];
+  if (!Number.isSafeInteger(total) || total < 2 || total > 10_000) return ranges;
+  for (let start = 0; start < total;) {
+    const end = Math.min(start + BATCH_RENAME_LIMIT, total);
+    const stop = total - end === 1 ? end - 1 : end;
+    ranges.push({ start, end: stop });
+    start = stop;
+  }
+  return ranges;
+}

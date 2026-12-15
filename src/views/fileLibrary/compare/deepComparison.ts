@@ -51,7 +51,7 @@ async function readFolder(folder: Folder | undefined, signal: AbortSignal, budge
   }
 }
 
-export async function inspectRows(rows: ComparisonRow[], content: boolean, signal: AbortSignal, progress: (n: number) => void) {
+export async function inspectRows(rows: ComparisonRow[], content: boolean, signal: AbortSignal, progress: (n: number) => void, first?: (page: ComparisonRow[]) => void) {
   let done = 0;
   for (const row of rows) {
     signal.throwIfAborted();
@@ -59,15 +59,18 @@ export async function inspectRows(rows: ComparisonRow[], content: boolean, signa
     if (left && right && left.entryKind !== right.entryKind) row.status = "conflict";
     else if (content && left?.entryKind === "file" && right?.entryKind === "file") {
       row.status = left.materialization !== "local" || right.materialization !== "local" ? "unknown"
-        : await api.compareContent(left.entryRef, right.entryRef).catch(() => "unknown" as const);
+        : await api.compareContent(left.entryRef, right.entryRef, signal).catch(() => "unknown" as const);
     }
-    if (++done % 64 === 0) progress(done);
+    signal.throwIfAborted();
+    done++;
+    if (content && (done === 1 || done === 40)) first?.(rows.slice(0, done));
+    if (done % 64 === 0) progress(done);
   }
 }
 
 // A Browse session has exactly one active enumeration. Never supersede a live pane.
 // Keep only child path pins between generations and dispose both private sessions on every exit.
-export async function compareTree(sources: BrowseSourceOwner[], modified: boolean, content: boolean, signal: AbortSignal, progress: (n: number) => void) {
+export async function compareTree(sources: BrowseSourceOwner[], modified: boolean, content: boolean, signal: AbortSignal, progress: (n: number) => void, first?: (page: ComparisonRow[]) => void) {
   const roots: Pair = [undefined, undefined];
   const results: ComparisonRow[] = [];
   let partial = false;
@@ -85,9 +88,18 @@ export async function compareTree(sources: BrowseSourceOwner[], modified: boolea
       const a = await readFolder(folders[0], signal, maxRows - results.length);
       const b = await readFolder(folders[1], signal, maxRows - results.length);
       partial ||= a.skipped || b.skipped;
-      const rows = await compareOffThread(signal, a.entries, b.entries, modified);
+      const publish = (page: ComparisonRow[]) => {
+        if (results.length || !first || signal.aborted) return;
+        first(page.map(row => ({
+          key: JSON.stringify([prefix, row.key]), name: prefix + row.name,
+          status: (!row.left && a.skipped) || (!row.right && b.skipped) ? "unknown"
+            : row.left && row.right && row.left.entryKind !== row.right.entryKind ? "conflict" : row.status
+        })));
+      };
+      const rows = await compareOffThread(signal, a.entries, b.entries, modified, content ? undefined : publish);
       if (results.length + rows.length > maxRows) throw Error("capacity");
-      await inspectRows(rows, content, signal, n => progress(results.length + n));
+      await inspectRows(rows, content, signal, n => progress(results.length + n), publish);
+      if (rows.length && !content) publish(rows.slice(0, 40));
       for (const row of rows) {
         signal.throwIfAborted();
         row.name = prefix + row.name;
@@ -109,6 +121,7 @@ export async function compareTree(sources: BrowseSourceOwner[], modified: boolea
         // Nested results are observations only. Never forward released refs to selection or Transfer.
         results.push({ key: row.key, name: row.name, status: row.status });
       }
+      if (results.length > 0 && results.length <= 40) first?.(results.slice());
       progress(results.length);
       if (depth) for (const folder of folders) if (folder) await api.browseReleasePath(folder);
     }

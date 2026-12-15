@@ -144,3 +144,14 @@ describe("FL-19 batch rename model", () => {
     expect(collectExecutableBatchRenamePreviews(rows, new Set(["a", "b"]), { a: preview("a", rows[0]!.name), b: preview("b", rows[1]!.name) }, {})).toBeNull();
   });
 });
+
+describe("explicit batch ranges", () => {
+  it.each([500, 501, 1000, 1001, 10000])("covers %i items once without a singleton", async n => {
+    const { renameRanges } = await import("../src/views/fileLibrary/library/batchRenameModel");
+    const ranges = renameRanges(n);
+    expect(ranges.every((range, i) => range.start === (ranges[i-1]?.end ?? 0)
+      && range.end - range.start >= 2 && range.end - range.start <= 500)).toBe(true);
+    expect(ranges.at(-1)?.end).toBe(n);
+    expect(renameRanges(10001)).toEqual([]);
+  });
+});

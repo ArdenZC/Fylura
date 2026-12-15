@@ -55,3 +55,23 @@ describe("comparison boundaries", () => {
     expect(dispose.mock.calls).toEqual([[{sessionId:"new0"}],[{sessionId:"new1"}]]);
   });
 });
+
+it("publishes only inspected rows and cancels the outstanding pair before a third read", async () => {
+  const controller = new AbortController();
+  const first = vi.fn();
+  const rows: ComparisonRow[] = ["a", "b", "c"].map(name => ({
+    name, key: name, status: "same", left: file(name), right: file(name)
+  }));
+  const check = vi.spyOn(api, "compareContent").mockResolvedValueOnce("different")
+    .mockImplementationOnce((_left, _right, signal) => new Promise(resolve => {
+      expect(signal).toBe(controller.signal);
+      signal!.addEventListener("abort", () => resolve("unknown"), { once: true });
+    }));
+  const work = inspectRows(rows, true, controller.signal, vi.fn(), first);
+  await vi.waitFor(() => expect(check).toHaveBeenCalledTimes(2));
+  expect(first).toHaveBeenCalledWith([expect.objectContaining({ name: "a", status: "different" })]);
+  controller.abort();
+  await expect(work).rejects.toMatchObject({ name: "AbortError" });
+  expect(check).toHaveBeenCalledTimes(2);
+  expect(first).toHaveBeenCalledTimes(1);
+});

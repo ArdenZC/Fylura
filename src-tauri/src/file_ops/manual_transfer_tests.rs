@@ -3520,6 +3520,7 @@ fn transfer_destination_browse_binding_rejects_another_directory_or_rebound_root
         destination_directory: normalize_path(path),
         destination_entry: None,
         destination_browse: Some(TransferBrowseDestination {
+            sync_source: None,
             session_id: browse.session_id.clone(),
             path_ref: browse.root_path_ref.clone(),
         }),
@@ -3529,6 +3530,17 @@ fn transfer_destination_browse_binding_rejects_another_directory_or_rebound_root
         overwrite: vec![],
         skip: vec![],
     };
+    let mut overlap = request(&destination);
+    overlap.destination_browse.as_mut().unwrap().sync_source = Some(SyncSourceDirectory {
+        session_id: browse.session_id.clone(),
+        path_ref: browse.root_path_ref.clone(),
+        folder: None,
+    });
+    assert!(runtime
+        .preview_transfer(overlap)
+        .err()
+        .unwrap()
+        .contains("transfer_directory_into_itself"));
     assert!(runtime.preview_transfer(request(&destination)).is_ok());
     assert!(runtime
         .preview_transfer(request(&other))
@@ -3617,4 +3629,82 @@ fn s06_batch_rename_rejects_parent_with_child() {
     );
     assert_eq!(fs::read(folder.join("child.txt")).unwrap(), b"untouched");
     runtime.dispose();
+}
+
+#[test]
+#[ignore = "Real 500-item Transfer, History and Restore qualification"]
+fn s06_full_rename_batch_round_trip() {
+    let f = Fixture::new();
+    let runtime = runtime(&f);
+    let parent = f.source.parent().unwrap();
+    let paths: Vec<_> = (0..500)
+        .map(|n| {
+            let path = parent.join(format!("item-{n:03}.txt"));
+            fs::write(&path, n.to_string()).unwrap();
+            normalize_path(&path)
+        })
+        .collect();
+    let mut tickets = Vec::new();
+    for part in paths.chunks(250) {
+        tickets.extend(
+            runtime
+                .capture_transfer(CaptureRequest {
+                    refs: vec![],
+                    selection: None,
+                    release_ids: vec![],
+                    external_paths: part.to_vec(),
+                })
+                .unwrap(),
+        );
+    }
+    assert_eq!(tickets.len(), 500);
+    let plan = runtime
+        .preview_transfer(TransferPreviewRequest {
+            ticket_ids: tickets.iter().map(|t| t.id.clone()).collect(),
+            action: TransferAction::Rename,
+            destination_directory: normalize_path(parent),
+            destination_entry: None,
+            destination_browse: None,
+            new_name: None,
+            new_names: tickets
+                .iter()
+                .map(|t| (t.id.clone(), format!("done-{}", t.name)))
+                .collect(),
+            keep_both: vec![],
+            overwrite: vec![],
+            skip: vec![],
+        })
+        .unwrap();
+    assert_eq!(plan.rows.len(), 500);
+    assert!(plan
+        .rows
+        .iter()
+        .all(|r| r.error.is_none() && r.preview.is_some()));
+    let execution = runtime
+        .take_transfer(TransferExecuteRequest {
+            preview_id: plan.id,
+            confirmed: true,
+        })
+        .unwrap();
+    let result = execute_moves_with_persistence(&f.db, execution).unwrap();
+    assert_eq!(result.logs.len(), 500);
+    assert!(result
+        .logs
+        .iter()
+        .all(|l| l.status == "success" && l.can_restore));
+    runtime.dispose();
+    let logs = f.db.get_operation_logs(Some(500)).unwrap();
+    assert_eq!(logs.len(), 500);
+    for n in 0..500 {
+        assert_eq!(
+            fs::read_to_string(parent.join(format!("done-item-{n:03}.txt"))).unwrap(),
+            n.to_string()
+        );
+    }
+    let restored = restore_moves_with_persistence(&f.db, RestoreMovesRequest { logs }).unwrap();
+    assert_eq!(restored.logs.len(), 500);
+    assert!(restored.logs.iter().all(|l| l.restore_status == "restored"));
+    for (n, path) in paths.iter().enumerate() {
+        assert_eq!(fs::read_to_string(path).unwrap(), n.to_string());
+    }
 }

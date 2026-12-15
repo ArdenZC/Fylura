@@ -70,7 +70,7 @@ export function transferDestinationContextKey(
 export interface PendingPaneTransfer {
   paneId: string; sourcePaneId?: string; sourceContextKey?: string;
   destinationContextKey?: string;
-  tickets: TransferTicket[]; action: TransferAction; destination: string;
+  tickets: TransferTicket[]; action: TransferAction; destination: string; newName?: string;
   destinationEntry?: BrowseEntryRef; destinationBrowse?: TransferBrowseDestination;
   destinationSavedPlace?: { id: string; routingHint: string }; external?: boolean;
 }

@@ -98,3 +98,8 @@
   .fm-primary-toolbar .fm-action-label { display: none; }
   .fm-primary-toolbar > button[data-fm-primary-action] { min-width: 28px; }
 }
+
+.fm-transfer-queue { min-width: 0; overflow-wrap: anywhere; }
+.fm-transfer-queue .fm-task-items { max-height: 30vh; overflow: auto; }
+.fm-transfer-queue .fm-task-heading strong { flex: 1; min-width: 0; }
+.fm-transfer-queue .fm-toolbar { flex-wrap: wrap; }

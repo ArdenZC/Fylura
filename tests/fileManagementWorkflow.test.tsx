@@ -85,7 +85,7 @@ beforeEach(() => {
   vi.spyOn(api,"extractZip").mockResolvedValue({ batch_id: "unzip-batch", logs: [{ ...result(["success"])[0]!, operation_type: "zip_extract", can_undo: false, can_restore: false } as OperationLog] });
   vi.spyOn(tauriApi,"onOperationProgress").mockResolvedValue(() => undefined);
   vi.spyOn(tauriApi,"cancelOperations").mockResolvedValue();
-  useFileManagementStore.setState({owner:"owner",surface:()=>({signature:"selected",count:2,selection:{kind:"explicit",fileIds:["managed-one","managed-two"]},browse:{sessionId:"session",pathRef:{id:"root"}},routingHint:"C:/Target",refresh,clear}),basket:[],basketTotal:0,clipboard:null,results:[],statuses:{},basketOpen:false,pendingAction:null,surfaces:{},activePaneId:null,pendingTransfer:null,transferOpen:false,transferActive:false,transferRunning:false,activeTransferId:null,activeTransferTask:null,transferTicketIds:[],externalDropAction:"copy"});
+  useFileManagementStore.setState({owner:"owner",queuedTickets:[],surface:()=>({signature:"selected",count:2,selection:{kind:"explicit",fileIds:["managed-one","managed-two"]},browse:{sessionId:"session",pathRef:{id:"root"}},routingHint:"C:/Target",refresh,clear}),basket:[],basketTotal:0,clipboard:null,results:[],statuses:{},basketOpen:false,pendingAction:null,surfaces:{},activePaneId:null,pendingTransfer:null,transferOpen:false,transferActive:false,transferRunning:false,activeTransferId:null,activeTransferTask:null,transferTicketIds:[],externalDropAction:"copy"});
   useOperationQueueStore.setState({ operationLogs: [], operationProgress: null, activeOperationKind: null, isOperationCanceling: false });
   mocks.platform = "win32"; mocks.navigate.mockReset().mockResolvedValue({}); mocks.setView.mockClear();
   mocks.openDirectory.mockReset().mockResolvedValue("C:/Target");
@@ -94,6 +94,54 @@ beforeEach(() => {
 });
 afterEach(async () => { vi.useRealTimers(); await act(async () => root.unmount()); vi.restoreAllMocks(); document.body.innerHTML=""; });
 describe("File Library manual management workflow", () => {
+  it("prioritizes queued items and dispatches only the first to the live Browse destination", async () => {
+    await render();
+    await click(t("fmTasks"));
+    await click(t("fmQueueAdd"));
+    expect(api.previewTransfer).not.toHaveBeenCalled();
+    const priority = document.querySelector<HTMLButtonElement>(`button[aria-label="${t("fmQueueFirst")} two.txt"]`)!;
+    await act(async () => priority.click());
+    expect(useFileManagementStore.getState().queuedTickets.map(item => item.id)).toEqual(["two", "one"]);
+    const original = useFileManagementStore.getState().surface!();
+    await act(async () => {
+      useFileManagementStore.setState({ surface: () => ({ ...original, routingHint: "D:/New", browse: { sessionId: "new", pathRef: { id: "new-root" } } }) });
+    });
+    vi.mocked(api.previewTransfer).mockResolvedValueOnce({ ...plan(), rows: [{ticketId:"two",preview:null,error:"transfer_source_changed",skipped:false}] });
+    await click(t("fmQueueCopy"));
+    expect(api.previewTransfer).toHaveBeenCalledWith(expect.objectContaining({
+      ticketIds: ["two"], action: "copy", destinationDirectory: "D:/New", destinationBrowse: { sessionId: "new", pathRef: { id: "new-root" } },
+    }));
+    expect(api.executeTransfer).not.toHaveBeenCalled();
+    expect(useFileManagementStore.getState().queuedTickets).toEqual([tickets[0]]);
+    expect(api.captureTransfer).toHaveBeenCalledWith({ releaseIds: ["two"] });
+  });
+  it("cancels pending items without mutation and preserves tickets held by the clipboard", async () => {
+    useFileManagementStore.setState({ clipboard: { action: "copy", tickets: [tickets[0]!] } });
+    await render();
+    await click(t("fmTasks"));
+    await click(t("fmQueueAdd"));
+    await click(t("fmQueueClear"));
+    expect(useFileManagementStore.getState().queuedTickets).toEqual([]);
+    expect(api.captureTransfer).toHaveBeenCalledWith({ releaseIds: ["two"] });
+    expect(api.previewTransfer).not.toHaveBeenCalled();
+    expect(api.executeTransfer).not.toHaveBeenCalled();
+  });
+  it("previews a queued move in order and executes the fresh plan once", async () => {
+    await render();
+    await click(t("fmTasks"));
+    await click(t("fmQueueAdd"));
+    await click(t("fmQueueMoveAll"));
+    expect(api.previewTransfer).toHaveBeenCalledWith(expect.objectContaining({ ticketIds: ["one","two"], action: "move" }));
+    expect(api.executeTransfer).toHaveBeenCalledExactlyOnceWith({ previewId: "authority-preview", confirmed: true });
+    expect(useFileManagementStore.getState().queuedTickets).toEqual([]);
+  });
+  it("bounds the queue and never captures a partial selection", async () => {
+    useFileManagementStore.setState({ queuedTickets: Array.from({ length: 99 }, (_, index) => ({ ...tickets[0]!, id: String(index) })) });
+    await render();
+    await click(t("fmTasks"));
+    expect(button(t("fmQueueAdd")).disabled).toBe(true);
+    expect(api.captureTransfer).not.toHaveBeenCalled();
+  });
   it("copies a large directory selection to a chosen destination in bounded batches", async () => {
     const allTickets: TransferTicket[] = Array.from({ length: 1001 }, (_, index) => ({
       id: `selected-${index}`, name: `file-${index}.txt`, path: `C:/Source/file-${index}.txt`, isDirectory: false

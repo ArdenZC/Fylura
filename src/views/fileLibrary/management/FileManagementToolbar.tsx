@@ -28,6 +28,7 @@ import { isFileLibraryShortcutExcludedTarget } from "../fileLibraryInteraction";
 import { usePreviewExperience } from "../preview/PreviewExperienceProvider";
 import { transferDestinationContextKey, transferSourceContextKey, useFileManagementStore, type ManagementSurface, type ManagementTransferIntent } from "./fileManagementStore";
 import { releaseTransferTickets } from "./transferTicketOwnership";
+import { TransferQueue } from "./TransferQueue";
 import { orchestrateTransfer } from "./transferOrchestrator";
 import { BatchRenameDialog } from "../library/BatchRenameDialog";
 import { isBrowseBatchRenameSelectionEligible } from "../library/batchRenameModel";
@@ -1104,6 +1105,23 @@ export function FileManagementToolbar({ docked = false }: { docked?: boolean } =
       useFileManagementStore.setState((current) => ({ activeTransferTask: current.activeTransferTask ? { ...current.activeTransferTask, phase: "execute", cancelRequested: false } : null }));
     });
   }
+  function dispatchQueued(queue: TransferTicket[], action: "copy" | "move", all: boolean) {
+    const store = useFileManagementStore.getState();
+    const target = currentSurface();
+    if (store.queuedTickets !== queue || !queue.length || !focused || (pane && store.activePaneId !== pane.id)
+      || !target?.browse || !target.routingHint?.trim() || transferDestinationContextKey(target) !== transferDestinationContextKey(surface)) {
+      setError(t("fmStale"));
+      return;
+    }
+    if (store.transferActive || store.transferOpen || store.pendingTransfer || useOperationQueueStore.getState().activeOperationKind) {
+      setError(t("fmTransferBusy"));
+      return;
+    }
+    // Transfer owns the claimed tickets through preview, conflicts and release.
+    const claimed = all ? queue : queue.slice(0, 1);
+    useFileManagementStore.setState({ queuedTickets: queue.slice(claimed.length) });
+    begin(claimed, action, "selection", { destinationBrowse: target.browse });
+  }
   async function retryFailedOperation(log: OperationLog) {
     if (!canRetryOperation(log)) return;
     await run(async () => {
@@ -1736,7 +1754,7 @@ export function FileManagementToolbar({ docked = false }: { docked?: boolean } =
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [focused, selectedBrowseEntries.length]);
 
-  const taskBadgeCount = taskAttentionCount > 0 ? taskAttentionCount : operationTaskBatches.length;
+  const taskBadgeCount = state.queuedTickets.length + (taskAttentionCount > 0 ? taskAttentionCount : operationTaskBatches.length);
   const organizeCtaButton = (
     <button type="button" className="fm-organize-cta" data-fm-primary-organize onClick={() => openOrganizeFromWorkspace(true)}>
       {(!compactDock || platform === "darwin") && <Sparkles size={13} aria-hidden="true" />}
@@ -1831,7 +1849,9 @@ export function FileManagementToolbar({ docked = false }: { docked?: boolean } =
           {state.transferOpen && <p role="status">{t("fmTaskAwaitingConflict")}</p>}
           {state.transferRunning && <button className={buttonSecondary} disabled={state.activeTransferTask.cancelRequested} onClick={cancelRunningTransfer}>{state.activeTransferTask.cancelRequested ? t("fmCancelPending") : t("fmCancelRunning")}</button>}
         </section>}
-        {!operationTaskBatches.length && !state.activeTransferTask && <p className="fm-empty">{t("fmTaskNoHistory")}</p>}
+        <TransferQueue selectionCount={surface?.count ?? 0} destination={surface?.browse ? surface.routingHint : undefined}
+          busy={busy || state.transferActive || Boolean(activeOperationKind)} capture={capturedSelection} run={run} dispatch={dispatchQueued} />
+        {!operationTaskBatches.length && !state.activeTransferTask && !state.queuedTickets.length && <p className="fm-empty">{t("fmTaskNoHistory")}</p>}
         <ul className="fm-task-list">{operationTaskBatches.map((batch) => {
           const live = activeOperationKind === "execute" && operationProgress?.batchId === batch.id;
           const firstOperation = batch.logs[0];

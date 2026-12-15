@@ -431,7 +431,21 @@ export function ContentUnderstandingSheet({ open, detail, t, onClose, restoreFoc
               <legend className="px-1 text-xs font-semibold text-[var(--zc-text-tertiary)]">{t("contentPolicy")}</legend>
               <label className="flex items-start gap-2 text-sm"><input type="checkbox" checked={contentPolicy.enabled} onChange={(event) => { updatePolicyDirty(true); setContentPolicy({ ...contentPolicy, enabled: event.target.checked }); }} />{t("contentEnableAnalysis")}</label>
               <label className="flex items-start gap-2 text-sm"><input type="checkbox" checked={contentPolicy.localAllowed} onChange={(event) => { updatePolicyDirty(true); setContentPolicy({ ...contentPolicy, localAllowed: event.target.checked }); }} />{t("contentAllowLocal")}</label>
-              <label className="flex items-start gap-2 text-sm"><input type="checkbox" checked={contentPolicy.cloudAllowed} onChange={(event) => { updatePolicyDirty(true); setContentPolicy({ ...contentPolicy, cloudAllowed: event.target.checked }); }} />{t("contentAllowCloud")}</label>
+              <label className="flex items-start gap-2 text-sm"><input type="checkbox" disabled={contentPolicy.extractorFamilies.some(f => f === "log" || f === "source")} checked={contentPolicy.cloudAllowed} onChange={(event) => { updatePolicyDirty(true); setContentPolicy({ ...contentPolicy, cloudAllowed: event.target.checked }); }} />{t("contentAllowCloud")}</label>
+              {(["log", "source"] as const).map(family => (
+                <label key={family} className="flex items-start gap-2 text-sm">
+                  <input type="checkbox" disabled={contentPolicy.cloudAllowed}
+                    checked={contentPolicy.extractorFamilies.includes(family)}
+                    onChange={event => {
+                      updatePolicyDirty(true);
+                      const families = contentPolicy.extractorFamilies.filter(f => f !== family);
+                      if (event.target.checked) families.push(family);
+                      setContentPolicy({ ...contentPolicy, extractorFamilies: families });
+                    }} />
+                  {t(family === "log" ? "contentLocalLogs" : "contentLocalSource")}
+                </label>
+              ))}
+              <p className={mutedText}>{t("contentLocalOnlyHint")}</p>
               <label className="flex items-start gap-2 text-sm">
                 <input type="checkbox" checked={contentPolicy.rawRetentionMode === "bounded"} onChange={(event) => {
                   updatePolicyDirty(true);

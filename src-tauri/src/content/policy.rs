@@ -54,10 +54,15 @@ pub(crate) fn validate_policy(
 ) -> Result<(), DbError> {
     if policy.root_id != root_id
         || policy.extractor_families.len() > 16
+        || (policy.cloud_allowed
+            && policy
+                .extractor_families
+                .iter()
+                .any(|item| matches!(item.as_str(), "source" | "log")))
         || policy.extractor_families.iter().any(|family| {
             !matches!(
                 family.as_str(),
-                "txt" | "md" | "csv" | "pdf_text" | "docx" | "xlsx" | "pptx"
+                "txt" | "md" | "csv" | "pdf_text" | "docx" | "xlsx" | "pptx" | "source" | "log"
             )
         })
         || policy.max_bytes < 1024

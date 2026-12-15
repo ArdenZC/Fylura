@@ -463,6 +463,22 @@ describe("Content Understanding independent review behavior", () => {
     expect(container.textContent).toContain("Concurrent summary");
   });
 
+  it("requires separate local grants for logs and code and excludes provider use", async () => {
+    vi.spyOn(tauriApi, "getContentScopePolicy").mockResolvedValue(policy);
+    await act(async () => root.render(createElement(Harness)));
+    await flush();
+    const check = (text: string) => [...container.querySelectorAll("label")]
+      .find(label => label.textContent?.includes(text))!.querySelector("input")!;
+    expect(check("日志文件").checked).toBe(false);
+    await act(async () => check("源码（").click());
+    expect(check("日志文件").checked).toBe(false);
+    expect(check("允许云端理解").disabled).toBe(true);
+    await act(async () => check("源码（").click());
+    await act(async () => check("允许云端理解").click());
+    expect(check("日志文件").disabled).toBe(true);
+    expect(check("源码（").disabled).toBe(true);
+  });
+
   it("refreshes policy after a save conflict and uses the new revision on a manual retry", async () => {
     const refreshed = detail({ revision: 9, contentRevision: 4, contentSummary: "Concurrent policy summary" });
     const latestPolicy = { ...policy, rootRevision: 5, policyRevision: 3, enabled: false };

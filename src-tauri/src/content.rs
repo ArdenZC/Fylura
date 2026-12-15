@@ -3355,6 +3355,16 @@ fn load_candidate_by_id(
     .map_err(DbError::from)
 }
 
+// Explicit policy opt-in. Existing plain-text grants must never include code or logs.
+fn local_text_family(extension: &str) -> Option<&'static str> {
+    match extension {
+        "log" => Some("log"),
+        "rs" | "js" | "jsx" | "ts" | "tsx" | "py" | "java" | "go" | "cpp" | "c" | "h" | "swift"
+        | "css" => Some("source"),
+        _ => None,
+    }
+}
+
 fn classify_candidate(
     candidate: &Candidate,
     policy: Option<&ContentScopePolicyDto>,
@@ -3386,51 +3396,57 @@ fn classify_candidate(
         .trim()
         .trim_start_matches('.')
         .to_ascii_lowercase();
-    let family = match extension.as_str() {
-        "txt" => "txt",
-        "md" | "markdown" => "md",
-        "csv" => "csv",
-        "pdf" => "pdf_text",
-        "docx" => "docx",
-        "xlsx" => "xlsx",
-        "pptx" => "pptx",
-        "doc" | "xls" | "ppt" => {
-            return ClassifiedCandidate {
-                status: "unsupported".into(),
-                extractor_family: None,
-                reason: Some("legacy_office_format".into()),
+    let family = if let Some(local) = local_text_family(&extension) {
+        local
+    } else {
+        match extension.as_str() {
+            "txt" => "txt",
+            "md" | "markdown" => "md",
+            "csv" => "csv",
+            "pdf" => "pdf_text",
+            "docx" => "docx",
+            "xlsx" => "xlsx",
+            "pptx" => "pptx",
+            "doc" | "xls" | "ppt" => {
+                return ClassifiedCandidate {
+                    status: "unsupported".into(),
+                    extractor_family: None,
+                    reason: Some("legacy_office_format".into()),
+                }
             }
-        }
-        "zip" | "7z" | "rar" | "tar" | "gz" => {
-            return ClassifiedCandidate {
-                status: "blocked".into(),
-                extractor_family: None,
-                reason: Some("archive_not_supported".into()),
+            "zip" | "7z" | "rar" | "tar" | "gz" => {
+                return ClassifiedCandidate {
+                    status: "blocked".into(),
+                    extractor_family: None,
+                    reason: Some("archive_not_supported".into()),
+                }
             }
-        }
-        "png" | "jpg" | "jpeg" | "gif" | "bmp" | "webp" => {
-            return ClassifiedCandidate {
-                status: "blocked".into(),
-                extractor_family: None,
-                reason: Some("image_ocr_not_enabled".into()),
+            "png" | "jpg" | "jpeg" | "gif" | "bmp" | "webp" => {
+                return ClassifiedCandidate {
+                    status: "blocked".into(),
+                    extractor_family: None,
+                    reason: Some("image_ocr_not_enabled".into()),
+                }
             }
-        }
-        "mp3" | "wav" | "mp4" | "mov" | "mkv" | "epub" | "mobi" => {
-            return ClassifiedCandidate {
-                status: "blocked".into(),
-                extractor_family: None,
-                reason: Some("media_or_ebook_not_supported".into()),
+            "mp3" | "wav" | "mp4" | "mov" | "mkv" | "epub" | "mobi" => {
+                return ClassifiedCandidate {
+                    status: "blocked".into(),
+                    extractor_family: None,
+                    reason: Some("media_or_ebook_not_supported".into()),
+                }
             }
-        }
-        _ => {
-            return ClassifiedCandidate {
-                status: "unsupported".into(),
-                extractor_family: None,
-                reason: Some("unsupported_extension".into()),
+            _ => {
+                return ClassifiedCandidate {
+                    status: "unsupported".into(),
+                    extractor_family: None,
+                    reason: Some("unsupported_extension".into()),
+                }
             }
         }
     };
-    if !policy.extractor_families.iter().any(|item| item == family) {
+    if !policy.extractor_families.iter().any(|item| item == family)
+        || (policy.cloud_allowed && local_text_family(&extension).is_some())
+    {
         return ClassifiedCandidate {
             status: "blocked".into(),
             extractor_family: Some(family.into()),
@@ -3579,6 +3595,21 @@ fn extract_candidate_with_pdf_hook(
     pdf_cancel: Option<&AtomicBool>,
     pdf_deadline_after: Option<Duration>,
 ) -> Result<Extraction, DbError> {
+    if let Some(local) = local_text_family(
+        &candidate
+            .extension
+            .trim()
+            .trim_start_matches('.')
+            .to_ascii_lowercase(),
+    ) {
+        if !policy.enabled
+            || !policy.local_allowed
+            || policy.cloud_allowed
+            || !policy.extractor_families.iter().any(|item| item == local)
+        {
+            return Err(DbError::Validation("extractor_family_disabled".into()));
+        }
+    }
     let path = Path::new(&candidate.path);
     let eligibility = classify_path(path, candidate.is_dir);
     if !eligibility.is_eligible() {
@@ -3629,36 +3660,42 @@ fn extract_candidate_with_pdf_hook(
         .trim()
         .trim_start_matches('.')
         .to_ascii_lowercase();
-    let mut extraction = match extension.as_str() {
-        "txt" => text_extraction("txt", source_bytes, policy),
-        "md" | "markdown" => text_extraction("md", source_bytes, policy),
-        "csv" => csv_extraction(source_bytes, policy),
-        "pdf" => match pdf_work_hook {
-            Some(hook) => pdf_text_extraction_with_limits_and_hook(
-                &source_bytes,
+    let mut extraction = if let Some(local) = local_text_family(&extension) {
+        text_extraction(local, source_bytes, policy)
+    } else {
+        match extension.as_str() {
+            "txt" => text_extraction("txt", source_bytes, policy),
+            "md" | "markdown" => text_extraction("md", source_bytes, policy),
+            "csv" => csv_extraction(source_bytes, policy),
+            "pdf" => match pdf_work_hook {
+                Some(hook) => pdf_text_extraction_with_limits_and_hook(
+                    &source_bytes,
+                    policy,
+                    Instant::now() + pdf_deadline_after.unwrap_or_else(|| Duration::from_secs(2)),
+                    pdf_cancel,
+                    Some(hook),
+                ),
+                None => pdf_text_extraction(source_bytes, policy),
+            },
+            "docx" => office_xml_extraction("docx", source_bytes, policy, &["word/document.xml"]),
+            "xlsx" => office_xml_extraction(
+                "xlsx",
+                source_bytes,
                 policy,
-                Instant::now() + pdf_deadline_after.unwrap_or_else(|| Duration::from_secs(2)),
-                pdf_cancel,
-                Some(hook),
+                &["xl/sharedStrings.xml", "xl/worksheets/sheet1.xml"],
             ),
-            None => pdf_text_extraction(source_bytes, policy),
-        },
-        "docx" => office_xml_extraction("docx", source_bytes, policy, &["word/document.xml"]),
-        "xlsx" => office_xml_extraction(
-            "xlsx",
-            source_bytes,
-            policy,
-            &["xl/sharedStrings.xml", "xl/worksheets/sheet1.xml"],
-        ),
-        "pptx" => office_xml_extraction("pptx", source_bytes, policy, &["ppt/slides/slide1.xml"]),
-        _ => Ok(Extraction {
-            family: "unsupported".into(),
-            text: String::new(),
-            source_hash: String::new(),
-            truncated: false,
-            status: "unsupported",
-            reason: Some("unsupported_extension".into()),
-        }),
+            "pptx" => {
+                office_xml_extraction("pptx", source_bytes, policy, &["ppt/slides/slide1.xml"])
+            }
+            _ => Ok(Extraction {
+                family: "unsupported".into(),
+                text: String::new(),
+                source_hash: String::new(),
+                truncated: false,
+                status: "unsupported",
+                reason: Some("unsupported_extension".into()),
+            }),
+        }
     }?;
     extraction.source_hash = source_hash;
     Ok(extraction)
@@ -4198,6 +4235,20 @@ mod tests {
         assert_eq!(deterministic_summary(text).unwrap(), "Alpha alpha beta");
         assert_eq!(deterministic_keywords(text).first().unwrap(), "alpha");
         assert!(bound_text("abcdef".into(), 3).1);
+    }
+
+    #[test]
+    fn source_and_log_use_separate_local_grants() {
+        let mut policy = default_policy("root", 0);
+        for (extension, family) in [("tsx", "source"), ("rs", "source"), ("log", "log")] {
+            assert_eq!(local_text_family(extension), Some(family));
+            assert!(!policy.extractor_families.iter().any(|v| v == family));
+        }
+        assert_eq!(local_text_family("env"), None);
+        policy.extractor_families.push("source".into());
+        assert!(validate_policy(&policy, "root").is_ok());
+        policy.cloud_allowed = true;
+        assert!(validate_policy(&policy, "root").is_err());
     }
 
     #[test]

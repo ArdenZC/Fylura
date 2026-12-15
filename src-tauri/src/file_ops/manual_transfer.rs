@@ -1103,6 +1103,9 @@ impl FileWorkspaceRuntime {
                 .map(|id| (id.clone(), state.sources.get(id).cloned()))
                 .collect::<Vec<_>>()
         };
+        if request.action == TransferAction::Rename && !request.new_names.is_empty() {
+            validate_independent_renames(&request, &sources)?;
+        }
         let directory = self.resolve_transfer_destination(&request)?;
         ensure_general_file_operation_allowed(&directory)?;
         let mut checked_trees = HashMap::<PathBuf, Result<String, String>>::new();
@@ -3296,6 +3299,43 @@ fn utf8_relative_path(path: &Path) -> Result<String, String> {
         })
         .collect::<Result<Vec<_>, _>>()
         .map(|parts| parts.join("/"))
+}
+
+// The journal can undo independent renames. It cannot replay a temporary-name
+// sequence. Refuse dependencies before issuing a batch preview, even on
+// case-sensitive volumes where the requested spelling might still be free.
+fn validate_independent_renames(
+    request: &TransferPreviewRequest,
+    sources: &[(String, Option<Source>)],
+) -> Result<(), String> {
+    if sources.len() > 500 {
+        return Err("transfer_rename_selection_invalid".into());
+    }
+    let mut originals = HashSet::new();
+    let mut targets = HashSet::new();
+    let mut parent = None;
+    for (id, source) in sources {
+        let ticket = &source.as_ref().ok_or("transfer_reference_expired")?.ticket;
+        let directory = Path::new(&ticket.path)
+            .parent()
+            .ok_or("transfer_source_invalid")?;
+        if parent
+            .replace(directory)
+            .is_some_and(|old| old != directory)
+        {
+            return Err("transfer_rename_same_directory_required".into());
+        }
+        if !originals.insert(ticket.name.to_lowercase()) {
+            return Err("transfer_rename_selection_invalid".into());
+        }
+        if !request.skip.contains(id) && !targets.insert(request.new_names[id].to_lowercase()) {
+            return Err("transfer_target_exists".into());
+        }
+    }
+    if !originals.is_disjoint(&targets) {
+        return Err("transfer_target_exists".into());
+    }
+    Ok(())
 }
 
 fn transfer_target_key(path: &Path) -> String {

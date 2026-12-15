@@ -22,7 +22,8 @@ export function compareOffThread(signal: AbortSignal, left: readonly Entry[], ri
     }
     worker.onerror = () => reject(Error("comparison worker unavailable"));
     worker.onmessageerror = () => reject(Error("comparison page unavailable"));
-    worker.onmessage = ({ data }: MessageEvent<"next" | "done" | Int32Array>) => {
+    worker.onmessage = ({ data }: MessageEvent<"next" | "more" | "done" | Int32Array>) => {
+      if (data === "more") { worker.postMessage({ resume: true }); return; }
       if (data === "next") { next(); return; }
       if (data === "done") { resolve(rows); return; }
       const initial = rows.length === 0;

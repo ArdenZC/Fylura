@@ -75,3 +75,12 @@ it("publishes only inspected rows and cancels the outstanding pair before a thir
   expect(check).toHaveBeenCalledTimes(2);
   expect(first).toHaveBeenCalledTimes(1);
 });
+
+it("preserves duplicate indices and missing sides in compact grouping", async () => {
+  const { pairNames } = await import("../src/views/fileLibrary/compare/compareFolders");
+  expect([...pairNames(["a","b","a","c","c"], ["b","a","b","d","d"])]).toEqual([
+    [0,-1,true], [2,-1,true], [-1,1,true],
+    [1,-1,true], [-1,0,true], [-1,2,true],
+    [3,-1,true], [4,-1,true], [-1,3,true], [-1,4,true]
+  ]);
+});

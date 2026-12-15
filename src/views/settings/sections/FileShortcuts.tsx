@@ -30,6 +30,16 @@ export function FileShortcuts() {
     folderFilterShortcut: t("settingsFolderFilterShortcut"),
     newTabShortcut: t("wbNewTab"),
     closeTabShortcut: t("wbCloseTab"),
+    copyShortcut: language === "zh" ? "复制" : "Copy",
+    cutShortcut: language === "zh" ? "剪切" : "Cut",
+    pasteShortcut: language === "zh" ? "粘贴" : "Paste",
+    renameShortcut: language === "zh" ? "重命名 / 批量重命名" : "Rename / batch rename",
+    basketShortcut: language === "zh" ? "添加至收集篮" : "Add to basket",
+    backShortcut: language === "zh" ? "后退" : "Go back",
+    forwardShortcut: language === "zh" ? "前进" : "Go forward",
+    previewShortcut: language === "zh" ? "预览所选文件" : "Preview selection",
+    paneShortcut: language === "zh" ? "下一窗格" : "Next pane",
+    compareShortcut: language === "zh" ? "比较文件夹（双窗格）" : "Compare folders (two panes)",
     searchHotkey: t("searchHotkey")
   };
 
@@ -59,7 +69,7 @@ export function FileShortcuts() {
       const active = recording === action;
       return <SettingsRow key={action} label={labels[action]}>
         <div className="flex flex-wrap items-center gap-2">
-          <kbd>{formatHotkeyLabel(value, platform)}</kbd>
+          <kbd>{value ? formatHotkeyLabel(value, platform) : language === "zh" ? "未设置" : "Unassigned"}</kbd>
           <button type="button" className={buttonSecondary} aria-pressed={active}
             aria-label={[active ? t("cancel") : t("changeHotkey"), labels[action]].join(" ")}
             aria-disabled={saving || isLoadingSettings}

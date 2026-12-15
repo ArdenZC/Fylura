@@ -21,7 +21,7 @@ import {
   useFileLibraryExperience,
 } from "../FileLibraryExperienceProvider";
 import { isFileLibraryShortcutExcludedTarget } from "../fileLibraryInteraction";
-import { FILE_SHORTCUTS, matchesAcceleratorEvent } from "../../../utils/hotkeys";
+import { FILE_SHORTCUTS, matchesAcceleratorEvent, matchesFileShortcut } from "../../../utils/hotkeys";
 import { useSettingsContext, useChromeContext, useI18nContext } from "../../../contexts/AppContexts";
 import { playOverlayEnter, playOverlayExit, playPaneEnter, prefersReducedMotion } from "../../../utils/motion";
 import { defaultFileLibraryProjection } from "../../../store/useFileLibraryV2Store";
@@ -144,7 +144,8 @@ function WorkbenchSession({
 }) {
   const { controller: rootController } = useFileLibraryExperience();
   const { platform } = useChromeContext();
-  const { settings: { newTabShortcut, closeTabShortcut } } = useSettingsContext();
+  const { settings } = useSettingsContext();
+  const { newTabShortcut, closeTabShortcut } = settings;
   const { language, t } = useI18nContext();
   const tRef = useRef(t);
   tRef.current = t;
@@ -460,13 +461,14 @@ function WorkbenchSession({
   useEffect(() => {
     const key = (event: KeyboardEvent) => {
       if (event.isComposing || event.keyCode === 229) return;
-      if (workspaceActive && event.key === "F6" && !event.defaultPrevented &&
+      const nextPane = matchesFileShortcut(event, "paneShortcut", settings, platform);
+      if (workspaceActive && (event.key === "F6" || nextPane && !isFileLibraryShortcutExcludedTarget(event.target)) && !event.defaultPrevented &&
           !document.querySelector('[aria-modal="true"]') && !useFileManagementStore.getState().transferOpen) {
         event.preventDefault();
         const snapshot = model.getSnapshot();
         const tab = snapshot.tabs.find((item) => item.id === snapshot.activeTabId)!;
         const index = tab.panes.findIndex((pane) => pane.id === tab.activePaneId);
-        const next = tab.panes[(index + (event.shiftKey ? -1 : 1) + tab.paneCount) % tab.paneCount];
+        const next = tab.panes[(index + (!nextPane && event.shiftKey ? -1 : 1) + tab.paneCount) % tab.paneCount];
         focus(tab.id, next.id);
         requestAnimationFrame(() => root.current?.querySelector<HTMLElement>(`[data-pane-id="${next.id}"]`)?.focus());
         return;
@@ -485,7 +487,13 @@ function WorkbenchSession({
       const tab = snapshot.tabs.find(
         (item) => item.id === snapshot.activeTabId,
       )!;
-      if (matchesAcceleratorEvent(event, newTabShortcut ?? FILE_SHORTCUTS.newTabShortcut, platform)) {
+      if (matchesFileShortcut(event, "compareShortcut", settings, platform)) {
+        const trigger = root.current?.querySelector<HTMLButtonElement>(".u3-compare-trigger button");
+        if (!trigger || trigger.disabled) return;
+        event.preventDefault();
+        trigger.focus();
+        trigger.click();
+      } else if (matchesAcceleratorEvent(event, newTabShortcut ?? FILE_SHORTCUTS.newTabShortcut, platform)) {
         event.preventDefault();
         add();
       } else if (matchesAcceleratorEvent(event, closeTabShortcut ?? FILE_SHORTCUTS.closeTabShortcut, platform)) {
@@ -504,7 +512,7 @@ function WorkbenchSession({
     };
     window.addEventListener("keydown", key);
     return () => window.removeEventListener("keydown", key);
-  }, [add, closeTab, focus, model, workspaceActive, newTabShortcut, closeTabShortcut, platform]);
+  }, [add, closeTab, focus, model, workspaceActive, newTabShortcut, closeTabShortcut, platform, settings]);
   const beforeMutation = useCallback(async () => {
     await Promise.all(
       [...previews.current.values()].map((preview) =>

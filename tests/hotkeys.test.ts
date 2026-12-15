@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import {
-  DEFAULT_SEARCH_HOTKEY, shortcutConflict,
+  DEFAULT_SEARCH_HOTKEY, shortcutConflict, matchesFileShortcut, FILE_SHORTCUTS,
   acceleratorFromKeyboardEvent,
   formatHotkeyLabel,
   isValidSearchHotkey,
@@ -93,4 +93,17 @@ describe("Files shortcuts", () => {
       expect(shortcutConflict("newTabShortcut", next, DEFAULT_APP_SETTINGS, "win32")).toBe("reserved");
     }
   );
+});
+
+describe("Files action registry", () => {
+  it.each(Object.keys(FILE_SHORTCUTS) as (keyof typeof FILE_SHORTCUTS)[])("resolves %s only for a valid, unique chord", action => {
+    const event = keyEvent({ key: "u", ctrlKey: true, shiftKey: true });
+    const settings = { ...DEFAULT_APP_SETTINGS, [action]: "CmdOrCtrl+Shift+U" };
+    expect(matchesFileShortcut(event, action, settings, "win32")).toBe(true);
+    expect(matchesFileShortcut(event, action, { ...settings, searchHotkey: "Control+Shift+U" }, "win32")).toBe(false);
+    for (const block of [{ repeat: true }, { isComposing: true }, { keyCode: 229 }, { defaultPrevented: true }]) {
+      expect(matchesFileShortcut(keyEvent({ ...event, ...block }), action, settings, "win32")).toBe(false);
+    }
+    expect(matchesFileShortcut(event, action, { ...settings, [action]: FILE_SHORTCUTS[action] }, "win32")).toBe(false);
+  });
 });

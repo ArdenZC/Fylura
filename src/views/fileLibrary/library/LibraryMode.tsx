@@ -1,3 +1,4 @@
+import { usePreviewShortcut } from "../preview/usePreviewShortcut";
 import { isFileLibraryFocusTarget } from "../fileLibraryInteraction";
 import { usePaneQuerySelector, usePane } from "../workbench/PaneContext";
 import { Bookmark, ChevronDown, FolderSearch, Layers, SlidersHorizontal, Tag } from "lucide-react";
@@ -187,6 +188,7 @@ export function LibraryMode() {
     const projected = previewSourceFromEntry(adaptLibrarySummary(file), source.collection);
     return projected ? [projected] : [];
   }));
+  usePreviewShortcut(previewSelected);
 
   const openLibraryPreview = useCallback((fileId: string, trigger: HTMLElement | null) => {
     const file = source.files.find((item) => item.id === fileId) ?? (source.detail?.id === fileId ? { ...source.detail, displayDirectory: source.detail.directory, tagCount: source.detail.tags.length } : undefined);

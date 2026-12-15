@@ -132,7 +132,17 @@ function upperKey(key: string): string {
 export const FILE_SHORTCUTS = {
   folderFilterShortcut: "CmdOrCtrl+F",
   newTabShortcut: "CmdOrCtrl+T",
-  closeTabShortcut: "CmdOrCtrl+W"
+  closeTabShortcut: "CmdOrCtrl+W",
+  copyShortcut: "",
+  cutShortcut: "",
+  pasteShortcut: "",
+  renameShortcut: "",
+  basketShortcut: "",
+  backShortcut: "",
+  forwardShortcut: "",
+  previewShortcut: "",
+  paneShortcut: "",
+  compareShortcut: "",
 };
 
 export type FileShortcut = keyof typeof FILE_SHORTCUTS;
@@ -145,8 +155,9 @@ export function shortcutConflict(
   settings: Bindings,
   platform: NodeJS.Platform | "browser"
 ): FileShortcut | "searchHotkey" | "reserved" | null {
+  if (!next && action !== "searchHotkey" && FILE_SHORTCUTS[action] === "") return null;
   const candidate = parseAccelerator(next, platform);
-  if (!candidate) return "reserved";
+  if (!candidate || candidate.alt && candidate.key === " " || candidate.meta && candidate.key === " ") return "reserved";
   const matches = (binding: string) => matchesAcceleratorEvent({
     key: candidate.key, ctrlKey: candidate.ctrl, metaKey: candidate.meta,
     altKey: candidate.alt, shiftKey: candidate.shift
@@ -164,4 +175,14 @@ export function shortcutConflict(
     candidate.shift && "np".includes(candidate.key)
   )) return "reserved";
   return null;
+}
+
+export function matchesFileShortcut(
+  event: KeyboardEvent, action: FileShortcut, settings: Bindings, platform: NodeJS.Platform | "browser"
+) {
+  if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.repeat ||
+      (!event.ctrlKey && !event.metaKey) || event.altKey) return false;
+  const binding = settings[action] ?? FILE_SHORTCUTS[action];
+  return !!binding && matchesAcceleratorEvent(event, binding, platform)
+    && !shortcutConflict(action, binding, settings, platform);
 }

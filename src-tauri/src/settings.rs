@@ -156,6 +156,26 @@ pub struct AppSettings {
     pub new_tab_shortcut: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub close_tab_shortcut: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copy_shortcut: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cut_shortcut: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paste_shortcut: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rename_shortcut: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub basket_shortcut: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub back_shortcut: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forward_shortcut: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview_shortcut: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pane_shortcut: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compare_shortcut: Option<String>,
     #[serde(default = "default_search_scope_mode")]
     pub search_scope_mode: String,
     #[serde(
@@ -187,6 +207,16 @@ impl Default for AppSettings {
             folder_filter_shortcut: None,
             new_tab_shortcut: None,
             close_tab_shortcut: None,
+            copy_shortcut: None,
+            cut_shortcut: None,
+            paste_shortcut: None,
+            rename_shortcut: None,
+            basket_shortcut: None,
+            back_shortcut: None,
+            forward_shortcut: None,
+            preview_shortcut: None,
+            pane_shortcut: None,
+            compare_shortcut: None,
             search_scope_mode: default_search_scope_mode(),
             custom_search_roots: default_search_roots(),
             organize_root_mode: OrganizeRootMode::CurrentFolder,

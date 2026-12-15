@@ -1323,6 +1323,16 @@ export interface AppSettings {
   folderFilterShortcut?: string;
   newTabShortcut?: string;
   closeTabShortcut?: string;
+  copyShortcut?: string;
+  cutShortcut?: string;
+  pasteShortcut?: string;
+  renameShortcut?: string;
+  basketShortcut?: string;
+  backShortcut?: string;
+  forwardShortcut?: string;
+  previewShortcut?: string;
+  paneShortcut?: string;
+  compareShortcut?: string;
   searchScopeMode: SearchScopeMode;
   customSearchRoots: SearchRootSetting[];
   organizeRootMode: OrganizeRootMode;

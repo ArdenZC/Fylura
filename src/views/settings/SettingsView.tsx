@@ -323,7 +323,7 @@ export function SettingsView() {
       restoreRetentionDays,
       launchAtLogin,
       backgroundIndexOnStartup,
-      folderFilterShortcut, newTabShortcut, closeTabShortcut,
+      folderFilterShortcut, newTabShortcut, closeTabShortcut, copyShortcut, cutShortcut, pasteShortcut, renameShortcut, basketShortcut, backShortcut, forwardShortcut, previewShortcut, paneShortcut, compareShortcut,
       searchHotkey,
       searchScopeMode,
       customSearchRoots,
@@ -487,7 +487,7 @@ export function SettingsView() {
 
     window.addEventListener("keydown", handleWindowKeyDown, true);
     return () => window.removeEventListener("keydown", handleWindowKeyDown, true);
-  }, [isRecordingHotkey, hotkey, platform, folderFilterShortcut, newTabShortcut, closeTabShortcut]);
+  }, [isRecordingHotkey, hotkey, platform, folderFilterShortcut, newTabShortcut, closeTabShortcut, copyShortcut, cutShortcut, pasteShortcut, renameShortcut, basketShortcut, backShortcut, forwardShortcut, previewShortcut, paneShortcut, compareShortcut]);
 
   useEffect(() => {
     let disposed = false;
@@ -687,7 +687,7 @@ export function SettingsView() {
     }
 
     const conflict = shortcutConflict("searchHotkey", next, {
-      searchHotkey, folderFilterShortcut, newTabShortcut, closeTabShortcut
+      searchHotkey, folderFilterShortcut, newTabShortcut, closeTabShortcut, copyShortcut, cutShortcut, pasteShortcut, renameShortcut, basketShortcut, backShortcut, forwardShortcut, previewShortcut, paneShortcut, compareShortcut
     }, platform);
     if (conflict) {
       const copy = shortcutMessages[language];

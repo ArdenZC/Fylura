@@ -1,3 +1,4 @@
+import { usePreviewShortcut } from "../preview/usePreviewShortcut";
 import { createPortal } from "react-dom";
 import { usePaneQuerySelector, usePane } from "../workbench/PaneContext";
 import { ArrowUp, ChevronRight, Clock3, Folder, FolderOpen, LoaderCircle, MapPin, RefreshCw, Star } from "lucide-react";
@@ -319,6 +320,7 @@ export function BrowseMode({ locationRow }: { locationRow?: ReactNode } = {}) {
     const projected = previewSourceFromEntry(entry, source.collection);
     return projected ? [projected] : [];
   }));
+  usePreviewShortcut(previewSelected);
 
   const contextOpen = state.workspace.session.presentation.contextOpen === true;
   const contextProjection = createBrowseContextProjection({

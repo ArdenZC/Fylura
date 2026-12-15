@@ -711,3 +711,10 @@ impl From<PreviewSessionState> for PreviewSessionStateDto {
 pub(crate) fn valid_bounded_text(value: &str) -> bool {
     !value.is_empty() && value.len() <= MAX_REQUEST_TEXT_LENGTH && !value.contains('\0')
 }
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CompareContentRequest {
+    pub left: crate::file_workspace::BrowseEntryRef,
+    pub right: crate::file_workspace::BrowseEntryRef,
+}

@@ -459,6 +459,36 @@ pub async fn file_workspace_change_dispose<R: Runtime>(
 }
 
 #[tauri::command]
+pub async fn file_workspace_compare_content<R: Runtime>(
+    window: WebviewWindow<R>,
+    runtime: State<'_, FileWorkspaceRuntimeOwner>,
+    request: super::types::CompareContentRequest,
+) -> Result<&'static str, String> {
+    static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+    require_main_window(&window)?;
+    let runtime = runtime.acquire_for_window(&window)?;
+    // Admit before spawning to avoid an unbounded queue of blocking reads.
+    let Ok(permit) = SLOTS.try_acquire() else {
+        return Ok("unknown");
+    };
+    spawn_runtime(
+        runtime.clone(),
+        "workspace_compare_content",
+        move |runtime| {
+            let _permit = permit;
+            Ok(
+                match runtime.compare_content(&request.left, &request.right) {
+                    Some(true) => "same",
+                    Some(false) => "different",
+                    None => "unknown",
+                },
+            )
+        },
+    )
+    .await
+}
+
+#[tauri::command]
 pub async fn file_workspace_read_eligibility<R: Runtime>(
     window: WebviewWindow<R>,
     runtime: State<'_, FileWorkspaceRuntimeOwner>,

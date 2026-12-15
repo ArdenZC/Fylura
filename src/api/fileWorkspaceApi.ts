@@ -2,6 +2,7 @@ import { invokeCommand } from "./core";
 import { parsePreviewSnapshot } from "./fileWorkspacePreviewWire";
 import type {
   BrowseCancelRequest,
+  BrowseEntryRef,
   BrowseNextPageRequest,
   BrowseOpenRequest,
   BrowseOpenResponse,
@@ -149,7 +150,10 @@ function decodePreviewAssetIpcResponse(payload: ArrayBuffer | Uint8Array): Previ
   };
 }
 
-export const fileWorkspaceApi: FileWorkspaceApi = {
+export const fileWorkspaceApi: FileWorkspaceApi & {
+  compareContent(left: BrowseEntryRef, right: BrowseEntryRef): Promise<"same" | "different" | "unknown">;
+} = {
+  compareContent: (left, right) => command("file_workspace_compare_content", { left, right }),
   browseOpen: (request) => command("file_workspace_browse_open", request),
   browseRestore: (request) => command("file_workspace_browse_restore", request),
   locationBrowse: (request) => command("file_workspace_location_browse", request),

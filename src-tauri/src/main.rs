@@ -710,6 +710,7 @@ fn main() {
             fylura_tauri::file_workspace::integration::commands::file_workspace_change_pending,
             fylura_tauri::file_workspace::integration::commands::file_workspace_change_refresh,
             fylura_tauri::file_workspace::integration::commands::file_workspace_change_dispose,
+            fylura_tauri::file_workspace::integration::commands::file_workspace_compare_content,
             fylura_tauri::file_workspace::integration::commands::file_workspace_read_eligibility,
             fylura_tauri::file_workspace::integration::commands::file_workspace_thumbnail_request,
             fylura_tauri::file_workspace::integration::commands::file_workspace_thumbnail_cancel,

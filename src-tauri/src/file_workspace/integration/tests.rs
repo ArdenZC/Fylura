@@ -2189,3 +2189,70 @@ fn browse_launch_rejects_paths_foreign_stale_missing_and_non_file_refs() {
     runtime.dispose();
     assert!(runtime.resolve_browse_launch_path(&request).is_err());
 }
+
+#[test]
+fn compare_content_rejects_renderer_paths_and_managed_refs() {
+    let entry = serde_json::json!({"kind":"ephemeral","browseSessionId":"s","entryId":"e"});
+    for right in [
+        serde_json::json!({"path":"/tmp/entry"}),
+        serde_json::json!({"kind":"managed","fileId":"1"}),
+    ] {
+        assert!(
+            serde_json::from_value::<super::types::CompareContentRequest>(
+                serde_json::json!({"left":entry,"right":right})
+            )
+            .is_err()
+        );
+    }
+}
+
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+#[test]
+fn compare_content_streams_only_current_eligible_browse_files() {
+    let fixture = Fixture::new("compare-content");
+    let runtime = fixture.runtime();
+    let mut bytes = vec![42u8; 300_000];
+    fs::write(fixture.root.join("left.bin"), &bytes).unwrap();
+    fs::write(fixture.root.join("right.bin"), &bytes).unwrap();
+    bytes[299_999] = 0;
+    fs::write(fixture.root.join("other.bin"), bytes).unwrap();
+    fs::File::create(fixture.root.join("large.bin"))
+        .unwrap()
+        .set_len(super::compare::MAX_FILE_BYTES + 1)
+        .unwrap();
+    let opened = runtime.open_browse(open_request(&fixture)).unwrap();
+    let enumerate = |id: &str| {
+        runtime
+            .start_enumeration(BrowseStartEnumerationRequest {
+                session_id: opened.session_id.clone(),
+                request_id: id.to_owned(),
+                path_ref: opened.root_path_ref.clone(),
+                page_size: 128,
+                query: Default::default(),
+            })
+            .unwrap()
+    };
+    let page = enumerate("compare");
+    let entry = |name: &str| {
+        &page
+            .entries
+            .iter()
+            .find(|e| e.name == name)
+            .unwrap()
+            .entry_ref
+    };
+    let compare = |right| runtime.compare_content(entry("left.bin"), entry(right));
+    assert_eq!(compare("right.bin"), Some(true));
+    assert_eq!(compare("other.bin"), Some(false));
+    assert_eq!(compare("nested"), None);
+    assert_eq!(compare("large.bin"), None);
+    runtime
+        .inner
+        .read_gate
+        .set_test_eligibility(Some(ContentReadEligibility::MaterializationRequired));
+    assert_eq!(compare("right.bin"), None);
+    runtime.inner.read_gate.set_test_eligibility(None);
+    enumerate("refresh");
+    assert_eq!(compare("right.bin"), None);
+    assert_eq!(runtime.inner.read_gate.active_lease_count(), 0);
+}

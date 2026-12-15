@@ -212,6 +212,7 @@ const COMMANDS: &[&str] = &[
     "file_workspace_change_pending",
     "file_workspace_change_refresh",
     "file_workspace_change_dispose",
+    "file_workspace_compare_content",
     "file_workspace_read_eligibility",
     "file_workspace_thumbnail_request",
     "file_workspace_thumbnail_cancel",

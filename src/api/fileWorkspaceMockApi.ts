@@ -61,6 +61,7 @@ const FILE_WORKSPACE_COMMANDS = new Set([
   "file_workspace_change_pending",
   "file_workspace_change_refresh",
   "file_workspace_change_dispose",
+  "file_workspace_compare_content",
   "file_workspace_read_eligibility",
   "file_workspace_thumbnail_request",
   "file_workspace_thumbnail_cancel",
@@ -600,6 +601,8 @@ export async function mockFileWorkspaceInvoke<T>(
     case "file_workspace_change_dispose":
       monitors.delete(String(request?.monitorId ?? ""));
       return undefined as T;
+    case "file_workspace_compare_content":
+      return "unknown" as T;
     case "file_workspace_read_eligibility":
       return readEligibility(request as unknown as ReadEligibilityRequest) as T;
     case "file_workspace_thumbnail_request": {

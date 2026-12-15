@@ -2,6 +2,7 @@ import { Eye, LocateFixed } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useI18nContext } from "../../../contexts/AppContexts";
 import { useFileManagementStore } from "../management/fileManagementStore";
+import { FolderSteps, rootRows } from "./FolderSteps";
 import { SyncPlan } from "./SyncPlan";
 import { useComparison } from "./useComparison";
 import type { Difference } from "./compareFolders";
@@ -72,6 +73,10 @@ export function FolderComparison({ paneIds: available, activate, compact = false
   const comparison = useComparison(left, right, admitted && (!recursive || canDescend), modified, content, recursive, incomplete);
   const { rows } = comparison;
   const usable = admitted && comparison.done;
+  const planRows = useMemo(() => {
+    if (!usable || incomplete || comparison.partial) return;
+    return recursive ? rootRows(rows, left!.entries, right!.entries) : rows;
+  }, [usable, incomplete, comparison.partial, recursive, rows, left?.entries, right?.entries]);
   const counts = useMemo(() => {
     const counts = { left: 0, right: 0, different: 0, same: 0, directory: 0, conflict: 0, unknown: 0 };
     rows.forEach((row) => counts[row.status]++); return counts;
@@ -119,7 +124,7 @@ export function FolderComparison({ paneIds: available, activate, compact = false
       </div>
       <p className="u3-compare-help">{content ? (zh ? "BLAKE3 · 仅核验不超过 64 MiB 的本地文件。未核实项不可作为相同结论。" : "BLAKE3 · Local files up to 64 MiB. Unverified pairs are not matches.") : recursive ? (zh ? "递归元数据比较，不证明内容相同。" : "Recursive metadata comparison does not prove equal content.") : t("u3MetadataOnly")}
         {!canDescend && (zh ? " 请直接打开两个根目录以递归比较。" : " Open both folders as roots to include subfolders.")}</p>
-      <details className="u3-compare-help"><summary>{t("u3Conditions")}</summary>{zh ? "精确匹配可见名称，不推断卷的大小写规则。每侧当前层最多 10 万项，递归最多 20 万行、128 层。结果为逐项观察，递归结果只读，跳过隐藏项。" : "Exact visible names, no assumed volume case rules. Up to 100k entries per side at this level or 200k recursive rows, 128 levels deep. Observations are not atomic. Recursive results are read-only and skip hidden items."}</details>
+      <details className="u3-compare-help"><summary>{t("u3Conditions")}</summary>{zh ? "精确匹配可见名称，不推断卷的大小写规则。每侧当前层最多 10 万项，递归最多 20 万行、128 层。结果为逐项观察，跳过隐藏项。递归同步逐层复核，进入子目录后重新比较。" : "Exact visible names, no assumed volume case rules. Up to 100k entries per side at this level or 200k recursive rows, 128 levels deep. Observations are not atomic. Hidden items are skipped. Review one level at a time and compare again inside each folder."}</details>
       <div role="status" aria-live="polite">{!ready ? t("u3NeedFolders") : filteredSource ? t("u3ClearFilters") : overflow ? t("u3CompareLimit") : failed ? t("u3CompareFailed") : pending ? t("u3Changed") : !running ? t("u3Paused") : !complete ? `${t("u3Comparing")} ${sources.map((s) => s?.loadedCount ?? 0).join(" / ")}` : comparison.failed ? t("u3CompareFailed") : !usable ? `${t("u3Comparing")} ${comparison.count}` : `${recursive ? (zh ? "递归结果" : "Recursive results") : t("u3Compared")} ${rows.length}`}</div>
       {(incomplete || comparison.partial) && <p role="alert">{t("u3Incomplete")} {t("u3CompareCoverage")}</p>}
       {admitted && !usable && rows.length > 0 && <div className="u3-compare-help" aria-live="polite">
@@ -133,7 +138,9 @@ export function FolderComparison({ paneIds: available, activate, compact = false
             {label(status)} {counts[status]}
           </button>)}
         </div>
-        {!recursive && !incomplete && <SyncPlan rows={rows} sources={[left!, right!]} paneIds={paneIds} activate={activate} onClose={() => setOpen(false)} locked={locked}/>}
+        {planRows && <FolderSteps rows={planRows} sources={[left!, right!]} paneIds={paneIds} activate={activate}
+          locked={locked} onClose={() => setOpen(false)} onEnter={() => { setRecursive(false); setPage(0); setFilter("all"); }}/>}
+        {planRows && <SyncPlan rows={planRows} sources={[left!, right!]} paneIds={paneIds} activate={activate} onClose={() => setOpen(false)} locked={locked}/>}
         {!recursive && <details className="u3-batch-details" open={batchExpanded} onToggle={(event) => setBatchExpanded(event.currentTarget.open)}>
         <summary>{t("u3BatchActions")} · {t("wbLeftPane")} {left?.selectedCount ?? 0} / {t("wbRightPane")} {right?.selectedCount ?? 0}</summary>
         <div className="u3-batch-actions">{sources.map((source, side) => <div key={paneIds[side]}>

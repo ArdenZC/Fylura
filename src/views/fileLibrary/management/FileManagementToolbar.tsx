@@ -749,7 +749,7 @@ export function FileManagementToolbar({ docked = false }: { docked?: boolean } =
     }
     if (intent.destinationPaneId) {
       const target = store.surfaces[intent.destinationPaneId]?.read();
-      if (!target || transferDestinationContextKey(target, intent.destinationEntry) !== intent.destinationContextKey) return false;
+      if (!target || transferDestinationContextKey(target, intent.destinationEntry, intent.destinationBrowse?.syncSource ? intent.destinationBrowse : undefined) !== intent.destinationContextKey) return false;
     }
     return true;
   }
@@ -1036,7 +1036,7 @@ export function FileManagementToolbar({ docked = false }: { docked?: boolean } =
     const store = useFileManagementStore.getState();
     const createAction = action === "create_directory" || action === "create_file";
     if (!tickets.length && !createAction) return;
-    if ((action === "rename" && ((tickets.length === 1 && !options.newName?.trim()) || (tickets.length > 1 && (!options.newNames || Object.keys(options.newNames).length !== tickets.length))))
+    if ((action === "rename" && ((tickets.length === 1 && !options.newName?.trim() && !options.newNames?.[tickets[0].id]?.trim()) || (tickets.length > 1 && (!options.newNames || Object.keys(options.newNames).length !== tickets.length))))
       || (createAction && !options.newName?.trim())) {
       setError(describeError(action === "rename" ? "transfer_rename_selection_invalid" : action === "create_file" ? "transfer_create_file_request_invalid" : "transfer_create_directory_request_invalid"));
       if (origin === "selection" || origin === "external" || origin === "basket") void releaseUnused(tickets.map((ticket) => ticket.id));
@@ -1487,7 +1487,7 @@ export function FileManagementToolbar({ docked = false }: { docked?: boolean } =
       sourcePaneId: pending.sourcePaneId, sourceContextKey: pending.sourceContextKey,
       destinationPaneId: pending.paneId, destinationContextKey: pending.destinationContextKey,
       destinationBrowse: pending.destinationSavedPlace ? null : pending.destinationBrowse,
-      destinationDirectory: pending.destination, destinationEntry: pending.destinationEntry,
+      destinationDirectory: pending.destination, destinationEntry: pending.destinationEntry, newName: pending.newName,
     });
   }, [state.pendingTransfer, focused, pane?.id, places]);
   async function go(path: string) {

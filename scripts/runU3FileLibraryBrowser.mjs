@@ -207,6 +207,14 @@ try {
   assert.ok(Math.abs(beforeCompareTop - afterCompareTop) <= 1, "Comparison must not push the file list down");
   checks.push(`Files-first layout: first file at ${firstFileTop}px; comparison does not displace file rows`);
   await screenshot("02-compare-light.png");
+  const folderReview = compare.locator("details.sync-plan > summary");
+  await folderReview.click({timeout:5000});
+  const folderChoice = compare.getByRole("button", { name: /Create empty folder/ }).first();
+  await folderChoice.click({timeout:5000});
+  await compare.getByRole("button", { name: /Confirm empty folder/ }).waitFor({timeout:5000});
+  await screenshot("02-folder-review.png");
+  await folderReview.click();
+  checks.push("Missing folders require separate confirmation before Transfer");
   await compare.getByRole("button", { name: "Left → Right", exact: true }).click();
   await compare.locator(".sync-items").waitFor();
   await screenshot("02-sync-plan.png");

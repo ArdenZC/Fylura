@@ -119,7 +119,11 @@ export async function compareTree(sources: BrowseSourceOwner[], modified: boolea
           } catch { row.status = "unknown"; partial = true; }
         }
         // Nested results are observations only. Never forward released refs to selection or Transfer.
-        results.push({ key: row.key, name: row.name, status: row.status });
+        results.push({ key: row.key, name: row.name, status: row.status,
+          ...(depth ? {} : { rootObservation: [row.left, row.right].map(item => item && ({
+            kind: item.entryKind, size: item.size, modifiedAt: item.modifiedAt, materialization: item.materialization
+          })) })
+        });
       }
       if (results.length > 0 && results.length <= 40) first?.(results.slice());
       progress(results.length);

@@ -73,6 +73,8 @@ pub(crate) fn item_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Content
 
 pub(crate) fn artifact_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ContentArtifactDto> {
     Ok(ContentArtifactDto {
+        file_name: None,
+        match_excerpt: None,
         id: row.get(0)?,
         file_id: row.get(1)?,
         scan_root_id: row.get(2)?,

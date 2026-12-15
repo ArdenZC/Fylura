@@ -466,6 +466,10 @@ pub struct ContentRunItemPageDto {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ContentArtifactDto {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub file_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub match_excerpt: Option<String>,
     pub id: String,
     pub file_id: String,
     pub scan_root_id: Option<String>,
@@ -1255,7 +1259,20 @@ impl Database {
             .transpose()?;
         let mut params = resolved.params.clone();
         let needle = request.query.trim().to_lowercase();
-        let mut where_clause = format!("({}) AND ca.status = 'current'", resolved.clause);
+        // Require both path membership and the artifact's own authorized root.
+        let roots = &resolved.health.roots;
+        let slots = std::iter::repeat_n("?", roots.len())
+            .collect::<Vec<_>>()
+            .join(",");
+        params.extend(roots.iter().map(|root| SqlValue::Text(root.id.clone())));
+        let mut where_clause = format!(
+            "({}) AND ca.status = 'current' AND ca.scan_root_id IN ({slots})
+             AND ca.source_mtime=f.mtime AND ca.source_size=f.size AND f.is_dir=0
+             AND p.enabled=1 AND p.local_allowed=1 AND p.policy_revision=ca.policy_revision",
+            resolved.clause
+        );
+        let mut index_join = "";
+        let mut excerpt = "NULL";
         if !needle.is_empty() {
             let query = fts_query(&needle);
             if query.trim().is_empty() {
@@ -1267,7 +1284,17 @@ impl Database {
                     content_revision,
                 });
             }
-            where_clause.push_str(" AND ca.id IN (SELECT artifact_id FROM content_artifact_fts WHERE content_artifact_fts MATCH ?)");
+            index_join = "JOIN content_artifact_fts ON content_artifact_fts.artifact_id=ca.id";
+            where_clause.push_str(
+                " AND content_artifact_fts MATCH ?
+                  AND (content_artifact_fts.raw_text IS NULL OR
+                    (ca.text_retained=1 AND p.raw_retention_mode='bounded'
+                     AND length(ca.raw_text)<=p.raw_retention_chars
+                     AND content_artifact_fts.raw_text=ca.raw_text))",
+            );
+            // FTS token counts alone cannot bound a long uninterrupted string.
+            excerpt =
+                "substr(snippet(content_artifact_fts,-1,char(57344),char(57345),'…',24),1,480)";
             params.push(SqlValue::Text(query));
         }
         let mut sql = format!(
@@ -1277,8 +1304,10 @@ impl Database {
                     ca.provider_model, ca.prompt_policy_version, ca.content_fingerprint,
                     ca.status, ca.summary, ca.keywords_json, ca.language, ca.truncated,
                     ca.text_retained, ca.provenance_json, ca.revision, ca.created_at,
-                    ca.updated_at, ca.last_run_id
+                    ca.updated_at, ca.last_run_id, f.name, {excerpt}
              FROM content_artifacts ca JOIN files f ON f.id=ca.file_id
+             JOIN content_scope_policies p ON p.scan_root_id=ca.scan_root_id
+             {index_join}
              WHERE {where_clause}"
         );
         if let Some(cursor) = cursor {
@@ -1291,7 +1320,12 @@ impl Database {
         params.push(SqlValue::Integer(i64::from(request.limit) + 1));
         let mut artifacts = conn
             .prepare(&sql)?
-            .query_map(params_from_iter(params.iter()), artifact_from_row)?
+            .query_map(params_from_iter(params.iter()), |row| {
+                let mut artifact = artifact_from_row(row)?;
+                artifact.file_name = row.get(25)?;
+                artifact.match_excerpt = row.get(26)?;
+                Ok(artifact)
+            })?
             .collect::<Result<Vec<_>, _>>()?;
         let has_more = artifacts.len() > request.limit as usize;
         if has_more {
@@ -6676,6 +6710,37 @@ mod tests {
         let scope = FileLibraryScopeV2::Roots {
             scan_root_ids: vec!["purge-root-a".into()],
         };
+        // Only retained body text contains the term. Both roots have hits.
+        db.conn().unwrap().execute_batch(
+            "UPDATE content_scope_policies SET raw_retention_mode='bounded', raw_retention_chars=128;
+             UPDATE content_artifacts SET text_retained=1, raw_text='Body research excerpt';
+             INSERT INTO content_artifact_fts(artifact_id, summary, raw_text)
+             SELECT id, summary, raw_text FROM content_artifacts;",
+        ).unwrap();
+        let lookup = || {
+            let library = current_library_revision(&db.conn().unwrap()).unwrap();
+            let catalog = current_content_revision(&db.conn().unwrap()).unwrap();
+            db.query_content_artifacts(ContentArtifactPageRequest {
+                query: "research".into(),
+                scope: scope.clone(),
+                expected_library_revision: library,
+                expected_content_revision: catalog,
+                limit: 10,
+                cursor: None,
+            })
+            .unwrap()
+        };
+        let hits = lookup().artifacts;
+        assert_eq!(hits.len(), 2);
+        assert_eq!(hits[0].file_name.as_deref(), Some("file-2.txt"));
+        assert_eq!(
+            hits[0].match_excerpt.as_deref(),
+            Some("Body \u{e000}research\u{e001} excerpt")
+        );
+        db.conn().unwrap().execute(
+            "UPDATE content_scope_policies SET raw_retention_mode='none', raw_retention_chars=0", [],
+        ).unwrap();
+        assert!(lookup().artifacts.is_empty());
         let library_revision = current_library_revision(&db.conn().unwrap()).unwrap();
         let content_revision = current_content_revision(&db.conn().unwrap()).unwrap();
         let first = db

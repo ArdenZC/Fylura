@@ -7,6 +7,7 @@ import { tauriApi } from "../src/api/tauriApi";
 import { makeTranslator } from "../src/i18n";
 import type { ContentScopePolicy, FileLibraryDetail } from "../src/types/domain";
 import { resetModalInfrastructureForTests } from "../src/components/modal/ModalPortal";
+import { ContentSearchPanel } from "../src/views/vault/components/ContentSearchPanel";
 import { ContentUnderstandingSheet, type ContentRefreshResult } from "../src/views/vault/components/ContentUnderstandingSheet";
 
 const t = makeTranslator("zh");
@@ -664,6 +665,31 @@ describe("Content Understanding independent review behavior", () => {
     vi.useFakeTimers();
     await act(async () => { await vi.advanceTimersByTimeAsync(8_000); });
     expect(getRun.mock.calls.length).toBe(terminalPollCalls);
+  });
+
+  it("renders FTS markers as text and revalidates the managed hit before preview", async () => {
+    const file = detail();
+    const onPreview = vi.fn();
+    vi.spyOn(tauriApi, "getContentCatalogRevision").mockResolvedValue(3);
+    vi.spyOn(tauriApi, "queryContentArtifacts").mockResolvedValue({
+      artifacts: [{ id: "artifact", fileId: file.id, revision: 2, fileName: "memo.txt", matchExcerpt: "<img> \uE000memo\uE001" } as never],
+      nextCursor: null, hasMore: false, libraryRevision: 7, contentRevision: 3
+    });
+    vi.spyOn(tauriApi, "getFileLibraryDetail").mockResolvedValueOnce(file).mockResolvedValueOnce({ ...file, isStale: true });
+    await act(async () => root.render(<ContentSearchPanel scope={{ kind: "all_enabled_roots" }} expectedLibraryRevision={7} t={t} onPreview={onPreview} />));
+    const input = container.querySelector("input")!;
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(input, "memo");
+    await act(async () => { input.dispatchEvent(new InputEvent("input", { bubbles: true })); });
+    await act(async () => findButton(t("contentSearchAction")).click());
+    await flush();
+    expect(container.querySelector("mark")?.textContent).toBe("memo");
+    expect(container.querySelector("img")).toBeNull();
+    expect(container.textContent).toContain("<img>");
+    await act(async () => findButton(t("openPreview")).click());
+    expect(onPreview).toHaveBeenCalledWith(file);
+    await act(async () => findButton(t("openPreview")).click());
+    expect(onPreview).toHaveBeenCalledTimes(1);
+    expect(container.textContent).toContain(t("contentSearchRemount"));
   });
 
   it("does not publish a stale content search after the query changes", async () => {

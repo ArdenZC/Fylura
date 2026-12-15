@@ -44,7 +44,7 @@ export function syncSelection(candidates: ReturnType<typeof syncCandidates>["can
   };
 }
 
-function current(id: string, snapshot: BrowseSourceOwner) {
+export function current(id: string, snapshot: BrowseSourceOwner) {
   const surface = useFileManagementStore.getState().surfaces[id]?.read();
   const source = surface?.browseSource;
   if (!surface?.visible || !surface.browse || !source || !source.browse || !source.collection ||
@@ -64,12 +64,14 @@ export async function prepareSyncCopy(
   const source = current(sourcePaneId, sources[index]);
   const target = current(paneId, sources[1-index]);
   const sourceContextKey = transferSourceContextKey(source);
-  const destinationContextKey = transferDestinationContextKey(target);
+  if (!source?.browse || !target?.browse) return;
+  const destinationBrowse = { ...target.browse, syncSource: source.browse };
+  const destinationContextKey = transferDestinationContextKey(target, undefined, destinationBrowse);
   const valid = () => {
     const state = useFileManagementStore.getState();
     return stillOpen() && !state.transferActive && !state.transferOpen && !state.pendingTransfer && !state.pendingAction &&
       transferSourceContextKey(current(sourcePaneId, sources[index])) === sourceContextKey &&
-      transferDestinationContextKey(current(paneId, sources[1-index])) === destinationContextKey;
+      transferDestinationContextKey(current(paneId, sources[1-index]), undefined, destinationBrowse) === destinationContextKey;
   };
   const refs = selected.map(({ entry }) => entry.entryRef);
   const loaded = new Set(sources[index].entries);
@@ -87,6 +89,6 @@ export async function prepareSyncCopy(
   }
   activate(paneId);
   useFileManagementStore.setState({ pendingTransfer: { paneId, sourcePaneId, sourceContextKey, destinationContextKey, tickets,
-    action: "copy" as const, destination: target.routingHint } });
+    action: "copy" as const, destinationBrowse, destination: target.routingHint } });
   return true;
 }

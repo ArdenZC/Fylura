@@ -46,6 +46,7 @@ struct TreeGuard {
     fingerprint: String,
 }
 struct TransferPlan {
+    sync_binding: Option<TransferPreviewRequest>,
     ticket_ids: Vec<String>,
     operations: Vec<OperationPreviewRequest>,
     trees: Vec<TreeGuard>,
@@ -147,7 +148,17 @@ pub enum TransferAction {
 }
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SyncSourceDirectory {
+    #[serde(default)]
+    pub folder: Option<crate::file_workspace::BrowseEntryRef>,
+    pub session_id: String,
+    pub path_ref: crate::file_workspace::BrowsePathRef,
+}
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TransferBrowseDestination {
+    #[serde(default)]
+    pub sync_source: Option<SyncSourceDirectory>,
     pub session_id: String,
     pub path_ref: crate::file_workspace::BrowsePathRef,
 }
@@ -172,6 +183,24 @@ pub struct TransferPreviewRequest {
     pub overwrite: Vec<String>,
     #[serde(default)]
     pub skip: Vec<String>,
+}
+impl TransferPreviewRequest {
+    // Preserve only the opaque directory bindings for revalidation at consent.
+    fn sync_binding(&self) -> Option<Self> {
+        self.destination_browse.as_ref()?.sync_source.as_ref()?;
+        Some(Self {
+            action: self.action,
+            destination_directory: self.destination_directory.clone(),
+            destination_browse: self.destination_browse.clone(),
+            new_name: self.new_name.clone(),
+            destination_entry: None,
+            ticket_ids: Vec::new(),
+            new_names: HashMap::new(),
+            keep_both: Vec::new(),
+            overwrite: Vec::new(),
+            skip: Vec::new(),
+        })
+    }
 }
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -1031,6 +1060,7 @@ impl FileWorkspaceRuntime {
             state.previews.insert(
                 id.clone(),
                 TransferPlan {
+                    sync_binding: request.sync_binding(),
                     ticket_ids: Vec::new(),
                     operations: vec![operation.clone()],
                     trees: Vec::new(),
@@ -1459,6 +1489,7 @@ impl FileWorkspaceRuntime {
             state.previews.insert(
                 id.clone(),
                 TransferPlan {
+                    sync_binding: request.sync_binding(),
                     ticket_ids: request.ticket_ids,
                     operations,
                     trees,
@@ -1513,6 +1544,33 @@ impl FileWorkspaceRuntime {
                 .collect::<Vec<_>>();
             (plan, selection_sources)
         };
+        if let Some(binding) = &plan.sync_binding {
+            self.resolve_transfer_destination(binding)?;
+            if let Some(sync) = binding
+                .destination_browse
+                .as_ref()
+                .and_then(|d| d.sync_source.as_ref())
+            {
+                let parent = self
+                    .inner
+                    .browse
+                    .resolve_watch_target(&sync.session_id, &sync.path_ref)
+                    .map_err(|e| e.to_string())?
+                    .as_path()
+                    .canonicalize()
+                    .map_err(|e| e.to_string())?;
+                if binding.action == TransferAction::Copy {
+                    for operation in &plan.operations {
+                        let live = Path::new(&operation.source_path)
+                            .canonicalize()
+                            .map_err(|e| e.to_string())?;
+                        if live.parent() != Some(parent.as_path()) || !live.is_file() {
+                            return Err("transfer_source_changed".into());
+                        }
+                    }
+                }
+            }
+        }
         let mut validated_trees = HashMap::<String, String>::new();
         for guard in &plan.trees {
             validated_trees.insert(normalize_path(&guard.root), validate_tree_guard(guard)?);
@@ -1559,6 +1617,48 @@ impl FileWorkspaceRuntime {
                 .as_path()
                 .canonicalize()
                 .map_err(|error| error.to_string())?;
+            if let Some(sync) = &destination.sync_source {
+                let source = self
+                    .inner
+                    .browse
+                    .resolve_watch_target(&sync.session_id, &sync.path_ref)
+                    .map_err(|error| error.to_string())?;
+                let source = source
+                    .as_path()
+                    .canonicalize()
+                    .map_err(|error| error.to_string())?;
+                validate_sync_directories(&source, &bound)?;
+                if request.action == TransferAction::CreateDirectory {
+                    let name = request
+                        .new_name
+                        .as_deref()
+                        .ok_or("transfer_source_invalid")?;
+                    validate_safe_file_name(name)?;
+                    let reference = sync.folder.as_ref().ok_or("transfer_source_invalid")?;
+                    let folder = self
+                        .inner
+                        .browse
+                        .resolve_current_entry(reference)
+                        .map_err(|error| error.to_string())?;
+                    let expected = folder.identity.ok_or("transfer_identity_unavailable")?;
+                    let live = crate::fs_safety::capture_browse_identity(&folder.path)
+                        .map_err(|error| error.to_string())?;
+                    if expected != live
+                        || folder.kind != crate::file_workspace::browse::BrowseEntryKind::Directory
+                        || folder
+                            .path
+                            .canonicalize()
+                            .map_err(|error| error.to_string())?
+                            != source.join(name)
+                    {
+                        return Err("transfer_source_changed".into());
+                    }
+                    VerifiedDirectory::open_existing(&folder.path)
+                        .map_err(|error| error.to_string())?;
+                } else if request.action != TransferAction::Copy {
+                    return Err("transfer_sync_action_invalid".into());
+                }
+            }
             let requested = PathBuf::from(&request.destination_directory)
                 .canonicalize()
                 .map_err(|error| error.to_string())?;
@@ -3344,6 +3444,15 @@ fn validate_independent_renames(
     }
     if !originals.is_disjoint(&targets) {
         return Err("transfer_target_exists".into());
+    }
+    Ok(())
+}
+
+fn validate_sync_directories(source: &Path, target: &Path) -> Result<(), String> {
+    let source = PathBuf::from(transfer_target_key(source));
+    let target = PathBuf::from(transfer_target_key(target));
+    if source.starts_with(&target) || target.starts_with(&source) {
+        return Err("transfer_directory_into_itself".into());
     }
     Ok(())
 }

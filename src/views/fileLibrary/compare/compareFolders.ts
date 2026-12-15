@@ -6,6 +6,7 @@ export interface ComparisonRow {
   left?: BrowsePresentationEntry;
   right?: BrowsePresentationEntry;
   status: Difference;
+  rootObservation?: ({ kind: string; size?: number; modifiedAt?: number; materialization?: string } | undefined)[];
 }
 /** Exact names are deliberate: neither OS name nor display path proves a volume's case rules. */
 export function* pairNames(left: readonly string[], right: readonly string[]): Generator<[number, number, boolean] | null> {

@@ -1,3 +1,4 @@
+import { folderSteps, rootRows } from "../src/views/fileLibrary/compare/FolderSteps";
 import { afterEach, expect, it, vi } from "vitest";
 import type { BrowseSourceOwner } from "../src/views/fileLibrary/browse/browseSourceOwner";
 import { compareFolders } from "../src/views/fileLibrary/compare/compareFolders";
@@ -70,4 +71,24 @@ it("does not infer missing destinations from case or Unicode spelling alone", ()
   const rows = compareFolders([file("Case"), file("é")], [file("case", "b"), file("e\u0301", "b")]);
   expect(syncCandidates(rows, "left")).toEqual({ candidates: [], blocked: 2 });
   expect(syncCandidates(rows, "right")).toEqual({ candidates: [], blocked: 2 });
+});
+
+it("rebinds recursive observations only to complete live root rows", () => {
+  const entry = file("doc");
+  const observed = { ...compareFolders([entry], [])[0], rootObservation: [
+    {kind: "file", size: 3, modifiedAt: 1, materialization: "local"}, undefined
+  ] };
+  expect(rootRows([observed], [entry], [])?.[0].left).toBe(entry);
+  expect(rootRows([observed], [{...entry, size: 4}], [])).toBeUndefined();
+  expect(rootRows([observed], [entry, file("extra")], [])).toBeUndefined();
+  expect(rootRows([observed], [], [])).toBeUndefined();
+  expect(rootRows([{...observed, status: "unknown"}], [entry], [])).toBeUndefined();
+});
+
+it("refuses ambiguous, hidden and unbound directory steps", () => {
+  const dir = {...file("Docs"), entryKind: "directory" as const, pathRef: {id:"bound"} as BrowsePresentationEntry["pathRef"]};
+  expect(folderSteps(compareFolders([dir], []))).toHaveLength(1);
+  expect(folderSteps(compareFolders([dir, {...dir, displayName:"docs"}], []))).toHaveLength(0);
+  expect(folderSteps(compareFolders([{...dir,isHidden:true}], []))).toHaveLength(0);
+  expect(folderSteps(compareFolders([{...dir,pathRef:undefined}], []))).toHaveLength(0);
 });

@@ -12,7 +12,7 @@ export type KnownLocationKind = "folder" | "volume" | "cloud_provider";
 export type VolumeAvailability = "unknown" | "available" | "connected_unverified" | "permission_required" | "offline";
 export interface VolumeState { identity: string | null; kind: "unknown" | "local" | "removable" | "network" | "cloud_provider"; readOnly: boolean | null; availableBytes: number | null; totalBytes: number | null; canEject: boolean; availability?: VolumeAvailability }
 export interface KnownLocation { id: string; kind: KnownLocationKind; displayName: string; path: string; available: boolean; volume?: VolumeState | null }
-export interface TransferBrowseDestination { sessionId: string; pathRef: BrowsePathRef }
+export interface TransferBrowseDestination { sessionId: string; pathRef: BrowsePathRef; syncSource?: { sessionId: string; pathRef: BrowsePathRef; folder?: BrowseEntryRef } }
 export type SystemClipboardRequest = { kind: "read"; ticketIds?: string[] } | { kind: "write"; ticketIds: string[]; moveFiles: boolean };
 export interface SystemClipboardTransfer { tickets: TransferTicket[]; action: "copy" | "move"; owned: boolean }
 export interface TransferControlStatus { waiting: boolean; pauseRequested: boolean; paused: boolean; limitMib: number }

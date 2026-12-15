@@ -255,6 +255,17 @@ export function managementMock(command: string, request: any, resolve: (ref: Ent
       if (request.destinationEntry) throw Error("transfer_destination_invalid");
       const bound = resolveLocation(request.destinationBrowse.sessionId, request.destinationBrowse.pathRef);
       const normalized = (path: string) => path.replace(/\\/g, "/").replace(/\/+$/, "");
+      const sync = request.destinationBrowse.syncSource;
+      if (sync) {
+        const a = normalized(resolveLocation(sync.sessionId, sync.pathRef)).toLowerCase() + "/";
+        const b = normalized(bound).toLowerCase() + "/";
+        if (a.startsWith(b) || b.startsWith(a)) throw Error("transfer_directory_into_itself");
+        if (request.action === "create_directory") {
+          const folder = resolve(sync.folder);
+          if (!folder.isDirectory || folder.name !== request.newName) throw Error("transfer_source_changed");
+        }
+        if (!["copy", "create_directory"].includes(request.action)) throw Error("transfer_sync_action_invalid");
+      }
       if (normalized(bound) !== normalized(request.destinationDirectory)) throw Error("transfer_destination_changed");
     }
     if (request.destinationEntry) {

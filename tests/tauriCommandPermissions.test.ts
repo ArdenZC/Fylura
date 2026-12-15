@@ -210,6 +210,7 @@ const explicitContracts: CommandContract[] = [
       "file_workspace_basket_clear",
       "file_workspace_basket_reconcile_moves",
       "file_workspace_transfer_preview",
+      "file_workspace_transfer_control",
       "file_workspace_transfer_execute",
       "file_workspace_zip_create",
       "file_workspace_zip_extract",
@@ -699,6 +700,7 @@ describe("Tauri command permission contract", () => {
       "file_workspace_basket_clear",
       "file_workspace_basket_reconcile_moves",
       "file_workspace_transfer_preview",
+      "file_workspace_transfer_control",
       "file_workspace_transfer_execute",
       "file_workspace_zip_create",
       "file_workspace_zip_extract",
@@ -742,6 +744,7 @@ describe("Tauri command permission contract", () => {
     // through the runtime worker pool.
     const directProjectionCommands = new Set(["file_workspace_known_locations"]);
     const directCancellationCommands = new Set([
+      "file_workspace_transfer_control",
       "file_workspace_cancel_compare",
       "file_workspace_browse_cancel_enumeration",
       "file_workspace_change_pending",
@@ -751,7 +754,7 @@ describe("Tauri command permission contract", () => {
       "file_workspace_preview_dispose",
     ]);
 
-    expect(commands).toHaveLength(50);
+    expect(commands).toHaveLength(51);
     for (const command of commands) {
       const parsed = functionBody(fileWorkspaceCommandsSource, command);
       expect(parsed, `${command} function body`).not.toBeNull();

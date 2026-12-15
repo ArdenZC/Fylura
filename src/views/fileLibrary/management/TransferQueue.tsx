@@ -17,7 +17,8 @@ interface Props {
 }
 
 export function TransferQueue({ selectionCount, destination, busy, capture, run, dispatch }: Props) {
-  const { t } = useI18nContext();
+  const { t, language } = useI18nContext();
+  const priority = useFileManagementStore(s => !!s.transferPriority);
   const queue = useFileManagementStore((state) => state.queuedTickets);
   const full = queue.length + selectionCount > LIMIT;
 
@@ -50,6 +51,9 @@ export function TransferQueue({ selectionCount, destination, busy, capture, run,
       <button className={buttonSecondary} disabled={busy || !selectionCount || full} onClick={addSelection}>{t("fmQueueAdd")}</button>
     </div>
     <p className="fm-muted">{t(full ? "fmQueueFull" : "fmQueueHelp")}</p>
+    <label className="fm-muted"><input type="checkbox" checked={priority} disabled={busy}
+      onChange={e => useFileManagementStore.setState({transferPriority:e.target.checked})} />
+      {language === "zh" ? "本次会话优先调度文件传输" : "Prioritize transfers for this session"}</label>
     {queue.length > 0 && <>
       <ol className="fm-task-items">{queue.map((ticket, index) => <li key={ticket.id}>
         <div className="fm-task-heading">

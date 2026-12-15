@@ -3335,12 +3335,16 @@ pub(crate) async fn execute_registered<R: Runtime>(
     cancel: &OperationCancellationToken,
     request: TransferExecuteRequest,
     duplicate_review: Option<crate::dedupe::review::DuplicateReview>,
+    priority: bool,
 ) -> Result<ExecuteMovesResult, String> {
     let guard = cancel.begin()?;
     let cancel_flag = Arc::clone(&cancel.cancel);
     let app_data_dir = app.path().app_data_dir().ok();
     tauri::async_runtime::spawn_blocking(move || {
         let _guard = guard;
+        let admission =
+            super::transfer_control::Admission::register(&request.preview_id, cancel_flag.clone())?;
+        let _lease = admission.acquire(&request.preview_id, cancel_flag.clone(), priority)?;
         let (request, selection_sources) = runtime.take_transfer_with_sources(request)?;
         let paths = request
             .operations

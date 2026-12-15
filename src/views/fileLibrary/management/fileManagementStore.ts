@@ -90,6 +90,7 @@ export interface ManagementTransferIntent {
   sourceContextKey?: string;
 }
 export interface ActiveTransferTask {
+  executionId?: string;
   id: string;
   origin: ManagementTransferIntent["origin"];
   intent: ManagementTransferIntent;
@@ -124,6 +125,7 @@ interface ManagementState {
   transferRunning: boolean;
   activeTransferId: string | null;
   transferTicketIds: string[];
+  transferPriority?: boolean;
   queuedTickets: TransferTicket[];
   activeTransferTask: ActiveTransferTask | null;
   externalDropAction: TransferAction;

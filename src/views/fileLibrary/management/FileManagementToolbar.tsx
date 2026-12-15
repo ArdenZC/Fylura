@@ -28,6 +28,7 @@ import { isFileLibraryShortcutExcludedTarget } from "../fileLibraryInteraction";
 import { usePreviewExperience } from "../preview/PreviewExperienceProvider";
 import { transferDestinationContextKey, transferSourceContextKey, useFileManagementStore, type ManagementSurface, type ManagementTransferIntent } from "./fileManagementStore";
 import { releaseTransferTickets } from "./transferTicketOwnership";
+import { TransferControls } from "./TransferControls";
 import { TransferQueue } from "./TransferQueue";
 import { orchestrateTransfer } from "./transferOrchestrator";
 import { BatchRenameDialog } from "../library/BatchRenameDialog";
@@ -808,7 +809,11 @@ export function FileManagementToolbar({ docked = false }: { docked?: boolean } =
           useOperationQueueStore.setState({ activeOperationKind: "execute", isOperationCanceling: false, operationProgress: null });
           if (transferCancelRequested()) throw Error("transfer_cancelled");
           executionSent.current = true;
-          return api.executeTransfer({ previewId: acceptedPlan.id, confirmed: true });
+          useFileManagementStore.setState(({activeTransferTask: task}) => ({
+            activeTransferTask: task?.id === intent.id ? {...task, executionId: acceptedPlan.id} : task,
+          }));
+          const request = { previewId: acceptedPlan.id, confirmed: true };
+          return useFileManagementStore.getState().transferPriority ? api.executeTransfer(request, undefined, true) : api.executeTransfer(request);
         },
       });
       if (outcome.kind === "conflicts") {
@@ -1863,6 +1868,8 @@ export function FileManagementToolbar({ docked = false }: { docked?: boolean } =
           {liveTaskProgress && taskProgressBar(liveTaskProgress)}
           {liveTaskProgress && <p>{`${liveTaskProgress.phase ? taskPhaseLabel(liveTaskProgress.phase) : `${liveTaskProgress.processed}/${liveTaskProgress.total}`} · ${liveTaskProgress.currentPath}`}</p>}
           <p className="fm-muted">{taskProgressDetails(liveTaskProgress) || t("fmTaskBytesUnknown")}</p>
+          {state.activeTransferTask.phase === "execute" && state.activeTransferTask.executionId &&
+            <TransferControls key={state.activeTransferTask.executionId} previewId={state.activeTransferTask.executionId}/>}
           {state.transferOpen && <p role="status">{t("fmTaskAwaitingConflict")}</p>}
           {state.transferRunning && <button className={buttonSecondary} disabled={state.activeTransferTask.cancelRequested} onClick={cancelRunningTransfer}>{state.activeTransferTask.cancelRequested ? t("fmCancelPending") : t("fmCancelRunning")}</button>}
         </section>}

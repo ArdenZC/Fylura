@@ -420,7 +420,7 @@ function NativeOpaqueRepresentation({
     };
   }, [identity, representation.host, representation.token, snapshot.previewId, sourceVersion, updateNativePreviewGeometry]);
 
-  if (nativeBindFailed && failedIdentity.current === identity) {
+  if (!updateNativePreviewGeometry || nativeBindFailed && failedIdentity.current === identity) {
     return (
       <div className="zc-quick-preview-status is-terminal" data-preview-native-state="unavailable" role="status">
         <strong>{t("previewError")}</strong>

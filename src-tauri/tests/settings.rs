@@ -761,7 +761,7 @@ fn file_shortcuts_round_trip_with_legacy_defaults() {
     settings.preview_shortcut = Some("CmdOrCtrl+Shift+U".into());
     save_app_settings(&db, &settings).unwrap();
     drop(db);
-    let db = Database::open(&path).unwrap();
+    let db = Database::open(path).unwrap();
     let saved = get_app_settings(&db).unwrap();
     assert_eq!(
         saved.folder_filter_shortcut,

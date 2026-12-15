@@ -27,6 +27,8 @@ use std::{
 use tauri::{AppHandle, Emitter, Runtime, State, WebviewWindow};
 use thiserror::Error;
 
+pub mod review;
+
 pub const DEDUPE_PROGRESS_EVENT: &str = "dedupe-progress";
 pub const DEDUPE_COMPLETE_EVENT: &str = "dedupe-complete";
 const DEDUPE_HASH_WORKERS_ENV: &str = "FYLURA_DEDUPE_HASH_WORKERS";
@@ -1443,9 +1445,9 @@ fn build_duplicate_groups(subjects: &[HashSubject]) -> Vec<BuiltGroup> {
                 .unwrap_or(i64::MAX);
         let member_count = i64::try_from(built_members.len()).unwrap_or(i64::MAX);
         let potential = size.saturating_mul(physical_copy_count.saturating_sub(1).max(0));
-        let all_verified = unknown_physical == 0;
-        let exact =
-            all_verified.then(|| size.saturating_mul(physical_copy_count.saturating_sub(1).max(0)));
+        // Distinct object IDs can still share extents (clones, sparse files),
+        // and links outside the scan can retain an object. Only logical duplicate
+        // bytes are known here. Safe Trash itself releases no file contents.
         let id_input = format!("v1:{size}:blake3:1:{full_hash}");
         let id = format!(
             "dedupe-group-{}",
@@ -1458,13 +1460,9 @@ fn build_duplicate_groups(subjects: &[HashSubject]) -> Vec<BuiltGroup> {
             members: built_members,
             physical_copy_count,
             hardlink_alias_count: member_count.saturating_sub(physical_copy_count).max(0),
-            exact_reclaimable_bytes: exact,
+            exact_reclaimable_bytes: None,
             potential_reclaimable_bytes: potential,
-            reclaimable_confidence: if all_verified {
-                "exact".to_string()
-            } else {
-                "estimated".to_string()
-            },
+            reclaimable_confidence: "estimated".to_string(),
         });
     }
     groups.sort_by(|left, right| {
@@ -1701,9 +1699,15 @@ pub fn list_duplicate_groups(
     db: State<'_, Database>,
     cursor: Option<String>,
     limit: Option<usize>,
+    root_id: Option<String>,
 ) -> Result<DedupeGroupPageDto, String> {
-    db.list_duplicate_groups(cursor.as_deref(), limit.unwrap_or(50))
-        .map_err(|error| error.to_string())
+    match root_id {
+        Some(root) => {
+            db.list_duplicate_groups_for_root(cursor.as_deref(), limit.unwrap_or(50), Some(&root))
+        }
+        None => db.list_duplicate_groups(cursor.as_deref(), limit.unwrap_or(50)),
+    }
+    .map_err(|error| error.to_string())
 }
 
 #[tauri::command]

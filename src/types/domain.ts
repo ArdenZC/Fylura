@@ -559,7 +559,28 @@ export interface StartAnalysisRunRequest {
   requestKey?: string | null;
 }
 
+export interface StorageRankedEntry {
+  name: string;
+  parent: string;
+  path: string;
+  bytes: number;
+}
+
+export interface StorageUsage {
+  directBytes: number;
+  directoryCount: number;
+  logicalBytes: number;
+  fileCount: number;
+  skipped: number;
+  permissionDenied: number;
+  directories: StorageRankedEntry[];
+  files: StorageRankedEntry[];
+  types: Partial<Record<"images" | "video" | "audio" | "documents" | "apps" | "archives" | "other", number>>;
+}
+
 export interface AnalysisRun {
+  /** Display-only, current-session projection of the completed run revision. */
+  storageUsage?: StorageUsage;
   id: string;
   requestKey: string;
   requestAttempt: number;

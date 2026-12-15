@@ -505,7 +505,7 @@ fn restore_copy_operation_with_persistence(
             );
         }
     }
-    let trash_result = execute_moves_with_persistence_and_expected_identity(
+    let trash_result = execute_moves_with_precondition(
         db,
         ExecuteMovesRequest {
             operations: vec![trash_operation],
@@ -514,7 +514,9 @@ fn restore_copy_operation_with_persistence(
         &NoopOperationProgressEmitter,
         app_data_dir.map(Path::to_path_buf),
         None,
-        Some(expected_copy_identity),
+        Some(OperationPrecondition::ExpectedIdentity(
+            expected_copy_identity,
+        )),
     );
     let trash_log = match trash_result {
         Ok(result) => match result.logs.into_iter().next() {

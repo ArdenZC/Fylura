@@ -3545,3 +3545,5 @@ fn transfer_destination_browse_binding_rejects_another_directory_or_rebound_root
         .contains("directory_unavailable"));
     assert_eq!(fs::read_dir(&destination).unwrap().count(), 0);
 }
+
+mod duplicate_review;

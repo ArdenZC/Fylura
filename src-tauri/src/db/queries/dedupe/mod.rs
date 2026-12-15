@@ -1377,6 +1377,17 @@ impl Database {
         cursor: Option<&str>,
         limit: usize,
     ) -> Result<DedupeGroupPageDto, DbError> {
+        self.list_duplicate_groups_for_root(cursor, limit, None)
+    }
+
+    // Scope is a projection of the last published full-library groups. A local
+    // diagnostic run must never replace the authority used by Analysis.
+    pub(crate) fn list_duplicate_groups_for_root(
+        &self,
+        cursor: Option<&str>,
+        limit: usize,
+        root_id: Option<&str>,
+    ) -> Result<DedupeGroupPageDto, DbError> {
         let limit = i64::try_from(limit.clamp(1, 100)).unwrap_or(100);
         let cursor = cursor.map(parse_group_cursor).transpose()?;
         let conn = self.conn()?;
@@ -1392,9 +1403,26 @@ impl Database {
         } else {
             ""
         };
+        let scope_clause = if let Some(id) = root_id {
+            let (predicate, args) = scope_file_filter(
+                &conn,
+                &DedupeScopeRequest {
+                    kind: "explicit_enabled_scan_roots".into(),
+                    root_ids: vec![id.to_string()],
+                },
+            )?;
+            params.extend(args);
+            format!(
+                "AND id IN (SELECT m.group_id FROM duplicate_group_members m
+                JOIN files f ON f.id=m.file_id AND f.path=m.path_snapshot AND f.is_stale=0
+                WHERE ({predicate}) GROUP BY m.group_id HAVING count(*)>=2)"
+            )
+        } else {
+            String::new()
+        };
         params.push(rusqlite::types::Value::Integer(limit + 1));
         let mut statement = conn.prepare(&format!(
-            "{GROUP_SELECT} WHERE status = 'active' {cursor_clause} ORDER BY potential_reclaimable_bytes DESC, size_each DESC, full_hash ASC, id ASC LIMIT ?{}",
+            "{GROUP_SELECT} WHERE status = 'active' {cursor_clause} {scope_clause} ORDER BY potential_reclaimable_bytes DESC, size_each DESC, full_hash ASC, id ASC LIMIT ?{}",
             params.len()
         ))?;
         let mut groups = {
@@ -2426,6 +2454,54 @@ mod tests {
             .iter()
             .all(|second| first.id != second.id)));
         assert!(db.list_duplicate_groups(Some("not-json"), 2).is_err());
+
+        conn.execute(
+            "INSERT INTO scan_roots (id, normalized_path, display_name, source_kind, enabled, health_status, needs_reconciliation, created_at, updated_at) VALUES ('cursor-root', '/tmp', 'tmp', 'file_library', 1, 'healthy', 0, 1, 1)",
+            [],
+        ).expect("enabled managed root");
+        let scoped = |cursor: Option<&str>| {
+            db.list_duplicate_groups_for_root(cursor, 1, Some("cursor-root"))
+                .unwrap()
+        };
+        assert!(
+            scoped(None).groups.is_empty(),
+            "only one live copy in scope"
+        );
+        for (i, group) in [(1, 0), (2, 1), (3, 1)] {
+            let path = format!("/tmp/cursor-member-{i}.txt");
+            db.insert_file(InsertFileRequest {
+                id: path.clone(),
+                path: path.clone(),
+                name: format!("cursor-member-{i}.txt"),
+                extension: "txt".into(),
+                size: 10,
+                mtime: 1,
+                ctime: 1,
+                is_dir: false,
+                state_code: 0,
+            })
+            .unwrap();
+            conn.execute(
+                "INSERT INTO duplicate_group_members (group_id, file_id, path_snapshot, physical_key, identity_status, size, verified_at) VALUES (?1, ?2, ?2, ?3, 'verified', 10, 1)",
+                params![format!("cursor-group-{group}"), path, format!("unix:v1:cursor:{i}")],
+            ).unwrap();
+        }
+        let first = scoped(None);
+        assert_eq!(first.groups[0].id, "cursor-group-0");
+        let next = scoped(first.next_cursor.as_deref());
+        assert_eq!(next.groups[0].id, "cursor-group-1");
+        assert!(next.next_cursor.is_none());
+        conn.execute(
+            "UPDATE files SET is_stale=1 WHERE id='/tmp/cursor-member-1.txt'",
+            [],
+        )
+        .unwrap();
+        assert_eq!(scoped(None).groups[0].id, "cursor-group-1");
+        conn.execute("UPDATE scan_roots SET enabled=0 WHERE id='cursor-root'", [])
+            .unwrap();
+        assert!(db
+            .list_duplicate_groups_for_root(None, 1, Some("cursor-root"))
+            .is_err());
 
         let _ = fs::remove_file(db_path);
     }

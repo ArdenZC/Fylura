@@ -223,7 +223,7 @@ export function FileManagementToolbar({ docked = false }: { docked?: boolean } =
   const [zipExtractOpen, setZipExtractOpen] = useState(false);
   const [zipExtractTarget, setZipExtractTarget] = useState<ZipExtractTarget>("here");
   const [zipConflictPolicy, setZipConflictPolicy] = useState<"skip" | "keep_both">("skip");
-  const [batchRenameTickets, setBatchRenameTickets] = useState<TransferTicket[]>([]);
+  const [batchRenameTickets, setBatchRenameTickets] = useState<(TransferTicket & { modifiedAt?: number; createdAt?: number })[]>([]);
   const [batchRenameSourceKey, setBatchRenameSourceKey] = useState<string | null>(null);
   const [newName, setNewName] = useState("");
   const nameInputRef = useRef<HTMLInputElement | null>(null);
@@ -1268,7 +1268,13 @@ export function FileManagementToolbar({ docked = false }: { docked?: boolean } =
         await releaseUnused(tickets.map((ticket) => ticket.id));
         throw Error("transfer_selection_changed");
       }
-      setBatchRenameTickets(tickets);
+      // Display metadata is advisory only. Ticket IDs still own preview and execution.
+      const metadata = new Map(browseSource.entries.filter(entry => browseSource.selectedIds.has(entry.entryRef.entryId))
+        .map(entry => [entry.displayName, entry]));
+      setBatchRenameTickets(tickets.map(ticket => {
+        const entry = metadata.get(ticket.name);
+        return { ...ticket, modifiedAt: entry?.modifiedAt, createdAt: entry?.createdAt };
+      }));
       setBatchRenameSourceKey(contextKey);
       setBatchRenameOpen(true);
       closePanel(false);
@@ -1934,7 +1940,7 @@ export function FileManagementToolbar({ docked = false }: { docked?: boolean } =
     </section></div></ModalPortal>}
     {focused && batchRenameOpen && batchRenameTickets.length > 1 && batchRenameSourceKey ? <BatchRenameDialog
       key={`browse-batch-rename-${batchRenameTickets.map((ticket) => ticket.id).join("|")}`}
-      files={batchRenameTickets.map(({ id, name, isDirectory }) => ({ id, name, isDirectory }))}
+      files={batchRenameTickets}
       t={t}
       onClose={closeBatchRename}
       restoreFocus={() => restoreRef.current?.isConnected ? restoreRef.current : panelTriggerRef.current}

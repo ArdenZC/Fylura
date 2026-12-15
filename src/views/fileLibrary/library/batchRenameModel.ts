@@ -84,7 +84,7 @@ export function collectExecutableBatchRenamePreviews(
   previewErrors: Readonly<Record<string, string | undefined>>
 ): OperationPreview[] | null {
   const included = rows.filter((row) => !skippedIds.has(row.fileId));
-  if (!included.length) return null;
+  if (!included.length || rows.length > BATCH_RENAME_LIMIT) return null;
 
   const result: OperationPreview[] = [];
   for (const row of included) {
@@ -97,7 +97,7 @@ export function collectExecutableBatchRenamePreviews(
   return result;
 }
 
-function splitExtension(name: string) {
+export function splitExtension(name: string) {
   const dot = name.lastIndexOf(".");
   return dot > 0 ? [name.slice(0, dot), name.slice(dot)] as const : [name, ""] as const;
 }

@@ -8,8 +8,8 @@ import { cloneFileQuerySpec, explicitSingleSelectionId } from "../../../store/us
 import type { FileLibrarySummary, FileLibraryDetail } from "../../../types/domain";
 import { libraryScopeLabel, readableError } from "../../../utils/viewHelpers";
 import { buttonGhost, buttonSecondary, buttonSubtle, cn, buttonPrimary, raisedSurface } from "../../../utils/tw";
-import { ContentSearchPanel } from "../../vault/components/ContentSearchPanel";
-import { NoticeBanner, SideSheet, StateBlock, pageFrame } from "../../shared/ui";
+import { LibraryContentSearch } from "./LibraryContentSearch";
+import { NoticeBanner, StateBlock, pageFrame } from "../../shared/ui";
 import { FileLibraryFilterPopover } from "../../vault/components/FileLibraryFilterPopover";
 import { ContentUnderstandingSheet } from "../../vault/components/ContentUnderstandingSheet";
 import { LibraryMetadataManagerDialog } from "../../vault/components/LibraryMetadataManagerDialog";
@@ -72,8 +72,6 @@ export function LibraryMode() {
   });
   useApplyLibraryNavigationTarget({ currentTarget, source });
   const [personalOpen, setPersonalOpen] = useState(false);
-  const [searchContent, setSearchContent] = useState(false);
-  const searchTrigger = useRef<HTMLButtonElement>(null);
   const personalTrigger = useRef<HTMLButtonElement | null>(null);
   const [renameFile, setRenameFile] = useState<FileLibrarySummary | null>(null);
   const canonicalSingleSelectionId = explicitSingleSelectionId(source.selection);
@@ -380,27 +378,13 @@ export function LibraryMode() {
             </div>
           </div>
           <div className="flex flex-wrap items-center gap-2"><button ref={personalTrigger} className={cn(buttonSubtle, "min-h-8 px-2 text-xs")} onClick={() => setPersonalOpen(true)}>{t("u4MyFiles")}</button>{showLibraryControls ? <>
-            <button ref={searchTrigger} className={cn(buttonSubtle, "min-h-8 px-2 text-xs")} disabled={source.snapshotRevision === null} onClick={() => setSearchContent(true)}>
-              <FolderSearch size={14} />{t("contentSearchTitle")}
-            </button>
+            <LibraryContentSearch source={source} scopeText={scopeText} />
             <button data-library-manager="saved_views" className={cn(buttonSubtle, "min-h-8 px-2 text-xs")} onClick={() => setMetadataManager("saved_views")}><Bookmark size={14} />{t("libraryManageSavedViews")}</button><button data-library-manager="tags" className={cn(buttonSubtle, "min-h-8 px-2 text-xs")} onClick={() => setMetadataManager("tags")}><Tag size={14} />{t("libraryManageTags")}{source.tags.length ? ` · ${source.tags.length}` : ""}</button></> : null}</div>
           {showLibraryControls ? <div className="flex min-h-0 flex-wrap items-center gap-1.5" aria-label={t("libraryAppliedFilters")}><span className="text-xs text-[var(--zc-text-tertiary)]">{activeFilterCount ? replaceCopy(t("libraryFiltersAppliedCount"), { count: activeFilterCount }) : t("libraryFilterAllOptions")}</span>{activeFilterCount ? <button className="text-xs text-[var(--zc-primary)] underline" onClick={source.clearFilters}>{t("libraryFilterClear")}</button> : null}</div> : null}
           {showLibraryControls && source.selection?.kind === "explicit" && source.selectedIds.size === source.files.length && source.totalCount !== null && source.totalCount > source.files.length ? <button className="justify-self-start text-xs text-[var(--zc-primary)] underline" onClick={source.selectAllMatching}>{t("librarySelectAllMatching")}</button> : null}
         </section>
         {source.resultState === "snapshot_expired" || source.error === "library_snapshot_expired" ? <NoticeBanner tone="warning" title={t("librarySnapshotExpiredTitle")} action={<button className={buttonSecondary} onClick={() => void source.refreshResults().catch(() => undefined)}>{t("librarySnapshotRefresh")}</button>}>{t("librarySnapshotExpiredDesc")}</NoticeBanner> : null}
       </div>
-      {searchContent && (pane?.visible ?? true) && source.snapshotRevision !== null ? (
-        <SideSheet open title={t("contentSearchTitle")} description={scopeText} closeLabel={t("close")}
-          modalId="library-content-search" restoreFocus={() => searchTrigger.current} onClose={() => setSearchContent(false)}>
-          <ContentSearchPanel key={JSON.stringify([source.querySpec.scope, source.snapshotRevision])} scope={source.querySpec.scope}
-            expectedLibraryRevision={source.snapshotRevision} t={t} onPreview={(file) => {
-              const entry = adaptLibrarySummary({ ...file, displayDirectory: file.directory, tagCount: file.tags.length });
-              const target = previewSourceFromEntry(entry, source.collection);
-              if (target && previewController.open(target, searchTrigger.current)) setSearchContent(false);
-              else onError(t("contentSearchFailed"));
-            }} />
-        </SideSheet>
-      ) : null}
       <PersonalFiles open={personalOpen} t={t} onClose={() => setPersonalOpen(false)} restoreFocus={() => personalTrigger.current} onSelect={(id) => {
         source.setExplicitSelection([id], id);
         controller.setContextOpen(true);

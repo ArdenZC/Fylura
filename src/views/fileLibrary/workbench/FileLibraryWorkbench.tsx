@@ -1,3 +1,4 @@
+import { LinkedNavigation } from "./LinkedNavigation";
 import { WorkbenchLayout } from "./WorkbenchLayout";
 import { isTauri } from "@tauri-apps/api/core";
 import { FolderComparison } from "../compare/FolderComparison";
@@ -840,6 +841,8 @@ function WorkbenchSession({
               <span>{t("wbCompareQuick")}</span>
             </button>
           ) : null}
+          {wide && destinationPane && <LinkedNavigation key={JSON.stringify([active.id, ...visiblePanes.map(p => p.id)])}
+            panes={visiblePanes} activeId={active.activePaneId} destinationId={destinationPane.id} locked={locked || transferLocked} />}
           {active.paneCount >= 2 ? <FolderComparison key={JSON.stringify([active.id, ...visiblePanes.map(pane => pane.id)])} compact={!wide} paneIds={visiblePanes.map((pane) => pane.id)} activate={(id) => focus(active.id, id)} /> : null}
           <div className="wb-pane-menu" data-pane-menu data-open={paneMenuOpen ? "true" : "false"}>
             <button

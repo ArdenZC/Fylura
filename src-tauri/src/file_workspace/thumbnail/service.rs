@@ -77,8 +77,10 @@ pub(super) struct GenerationSeed {
     effective_work_class: Arc<AtomicU8>,
 }
 
+type OwnerSender = SyncSender<Result<ThumbnailArtifact, ThumbnailError>>;
+
 struct ThumbnailOwner {
-    sender: SyncSender<Result<ThumbnailArtifact, ThumbnailError>>,
+    sender: OwnerSender,
     cancelled: Arc<AtomicBool>,
     work_class: WorkClass,
 }
@@ -87,6 +89,22 @@ struct InFlight {
     seed: GenerationSeed,
     owners: HashMap<u64, ThumbnailOwner>,
     publication: Arc<Mutex<()>>,
+    lease_scope: Weak<LeaseCompletion>,
+}
+
+// Only the worker owns this scope. A final owner can revoke publication
+// immediately, but its join must not race the worker's resource cleanup.
+#[derive(Default)]
+struct LeaseCompletion {
+    cancelled: Mutex<Option<OwnerSender>>,
+}
+
+impl Drop for LeaseCompletion {
+    fn drop(&mut self) {
+        if let Some(sender) = lock(&self.cancelled).take() {
+            let _ = sender.send(Err(ThumbnailError::Cancelled));
+        }
+    }
 }
 
 impl GenerationSeed {
@@ -371,6 +389,7 @@ impl ThumbnailService {
                             seed: seed.clone(),
                             owners,
                             publication: Arc::new(Mutex::new(())),
+                            lease_scope: Weak::new(),
                         },
                     );
                     (generation_id, Some(seed))
@@ -705,9 +724,21 @@ fn generate(
     inner: &Arc<ThumbnailServiceInner>,
     seed: &GenerationSeed,
 ) -> Result<ThumbnailArtifact, GenerationError> {
-    if !has_live_owners(inner, &seed.key, seed.generation_id) {
-        return Err(GenerationError::Final(ThumbnailError::Cancelled));
-    }
+    // Register under the same lock as final-owner removal. Declare this
+    // before both leases so errors and unwinds release them before notifying.
+    let completion = {
+        let mut state = lock(&inner.state);
+        if !can_publish_locked(inner, &state, seed) {
+            return Err(GenerationError::Final(ThumbnailError::Cancelled));
+        }
+        let completion = Arc::new(LeaseCompletion::default());
+        state
+            .inflight
+            .get_mut(&seed.key)
+            .expect("live generation")
+            .lease_scope = Arc::downgrade(&completion);
+        completion
+    };
     let work_class = seed.effective_work_class();
     #[cfg(test)]
     if work_class == WorkClass::Background {
@@ -809,6 +840,7 @@ fn generate(
     };
     drop(read_lease);
     drop(scheduler_lease);
+    drop(completion);
     #[cfg(test)]
     inner.publication_barrier.wait_if_armed();
     publish_artifact(inner, seed, artifact).map_err(GenerationError::from)
@@ -1008,7 +1040,12 @@ fn cancel_owner(
         if inflight.owners.is_empty() {
             inflight.seed.scheduler_cancellation.cancel();
             inflight.seed.render_cancellation.cancel();
+            let completion = inflight.lease_scope.upgrade();
             state.inflight.remove(key);
+            if let Some(completion) = completion {
+                *lock(&completion.cancelled) = Some(sender);
+                return true;
+            }
         } else {
             refresh_effective_work_class(inflight);
         }

@@ -2601,6 +2601,28 @@ mod tests {
     }
 
     #[test]
+    fn indexed_extension_count_preserves_mixed_case_and_directory_semantics() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE files(extension TEXT, is_dir INTEGER);
+            CREATE INDEX idx_files_extension ON files(extension);
+            INSERT INTO files VALUES ('Pdf',0),('pDF',0),('PDF',1),('folder',0),('docx',0),('pDfX',0);").unwrap();
+        for (ext, expected) in [("pdf", 2), ("folder", 2), ("docx", 1)] {
+            let mut draft = extension_draft(None);
+            draft.groups[0].conditions[0].value = Value::String(ext.into());
+            let candidate = canonicalize_rule_draft_v2(draft).unwrap().candidate;
+            let compiled = compile_candidate_predicate(&candidate).unwrap();
+            let actual: i64 = conn
+                .query_row(
+                    &format!("SELECT COUNT(*) FROM files f WHERE {}", compiled.sql),
+                    rusqlite::params_from_iter(compiled.params.iter()),
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(actual, expected);
+        }
+    }
+
+    #[test]
     fn impact_sql_compiler_matches_every_ast_field_and_operator_family() {
         let (db, path) = test_database();
         seed_managed_pdf(&db);

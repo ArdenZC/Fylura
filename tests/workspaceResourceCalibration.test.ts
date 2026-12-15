@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
+import { runResourceDiagnostics, type PreparedTestInvocation } from "../scripts/runPreparedPerformanceBinary.mjs";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -107,4 +108,20 @@ describe("B-plan same-binary native resource calibration", () => {
     expect(summary.fullyCollected).toBe(false);
     expect(summary.allNativeHardPass).toBe(false);
   });
+});
+
+it("runs isolated resource traces against the same executable without mutating the gate", () => {
+  const gate = { cwd: process.cwd(), executable: "bin/lib.exe", testName: RESOURCE_TEST_NAME, env: { ZC_PERF_SUITE: "workspace-foundation" } };
+  const traces: PreparedTestInvocation[] = [];
+  runResourceDiagnostics(gate, spec => traces.push(spec));
+  expect(traces.map(t => t.env.FYLURA_RESOURCE_WORKLOAD)).toEqual(["browse", "preview", "thumbnail", "combined"]);
+  for (const trace of traces) {
+    expect(trace.executable).toBe(gate.executable);
+    expect(trace.testName).toBe("file_workspace::integration::performance::steady_state::diagnostics::isolated_resource_lifetime");
+    expect(trace.env.ZC_PERF_SUITE).toBe("workspace-foundation");
+    expect(trace.ignored).toBe(true);
+  }
+  expect(gate.testName).toBe(RESOURCE_TEST_NAME);
+  expect(gate.env).not.toHaveProperty("FYLURA_RESOURCE_WORKLOAD");
+  expect(() => runResourceDiagnostics(gate, () => { throw Error("child aborted"); })).toThrow("child aborted");
 });

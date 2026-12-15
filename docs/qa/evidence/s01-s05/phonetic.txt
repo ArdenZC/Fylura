@@ -1,0 +1,15 @@
+build_us=59599 entries=200000 vec_bytes=4194304 disk_bytes=0
+pinyin xiangmu filtered=false hits=171417 first_us=Some(5) total_us=54309
+pinyin xiangmu filtered=true hits=171417 first_us=Some(0) total_us=59872
+initials xm filtered=false hits=171417 first_us=Some(25) total_us=83888
+initials xm filtered=true hits=171417 first_us=Some(65) total_us=74328
+pinyin chongqingLAB filtered=false hits=11 first_us=Some(55) total_us=110638
+pinyin chongqingLAB filtered=true hits=11 first_us=Some(8) total_us=15603
+initials cqLab filtered=false hits=11 first_us=Some(32) total_us=105695
+initials cqLab filtered=true hits=11 first_us=Some(12) total_us=39867
+pinyin zhongqing filtered=false hits=11 first_us=Some(926) total_us=116171
+pinyin zhongqing filtered=true hits=11 first_us=Some(16) total_us=23949
+pinyin missing filtered=false hits=0 first_us=None total_us=111999
+pinyin missing filtered=true hits=0 first_us=None total_us=21360
+pinyin memo filtered=false hits=685714 first_us=Some(2) total_us=82823
+pinyin memo filtered=true hits=685714 first_us=Some(0) total_us=20083

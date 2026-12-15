@@ -230,7 +230,7 @@ fn fts_benchmark_100k() {
 fn fts_optimize_paired_diagnostics() {
     let dir = benchmark_temp_dir();
     fs::create_dir_all(&dir).unwrap();
-    let db = Database::open(&dir.join("seed.sqlite3")).unwrap();
+    let db = Database::open(dir.join("seed.sqlite3")).unwrap();
     insert_benchmark_rows(&db, DEFAULT_ROWS);
     mark_benchmark_filter_rows(&db);
 

@@ -3547,3 +3547,74 @@ fn transfer_destination_browse_binding_rejects_another_directory_or_rebound_root
 }
 
 mod duplicate_review;
+
+#[test]
+fn s06_batch_rename_refuses_dependencies_before_consent() {
+    let f = Fixture::new();
+    let runtime = runtime(&f);
+    let parent = f.source.parent().unwrap();
+    let names = ["original.txt", "second.txt", "third.txt"];
+    for name in &names[1..] {
+        fs::write(parent.join(name), name.as_bytes()).unwrap();
+    }
+    let tickets = names.map(|name| capture_named(&runtime, parent, name));
+    for targets in [
+        ["second.txt", "original.txt", "new.txt"],
+        ["second.txt", "third.txt", "original.txt"],
+        ["ORIGINAL.txt", "new.txt", "other.txt"],
+        ["result.txt", "RESULT.txt", "unique.txt"],
+    ] {
+        let result = runtime.preview_transfer(TransferPreviewRequest {
+            destination_browse: None,
+            ticket_ids: tickets.iter().map(|ticket| ticket.id.clone()).collect(),
+            action: TransferAction::Rename,
+            destination_directory: normalize_path(parent),
+            destination_entry: None,
+            new_name: None,
+            new_names: tickets
+                .iter()
+                .zip(targets)
+                .map(|(ticket, name)| (ticket.id.clone(), name.to_string()))
+                .collect(),
+            keep_both: vec![],
+            overwrite: vec![],
+            skip: vec![],
+        });
+        assert_eq!(result.err().as_deref(), Some("transfer_target_exists"));
+    }
+    assert_eq!(fs::read(&f.source).unwrap(), b"owned fixture");
+    runtime.dispose();
+}
+
+#[test]
+fn s06_batch_rename_rejects_parent_with_child() {
+    let f = Fixture::new();
+    let runtime = runtime(&f);
+    let parent = f.source.parent().unwrap();
+    let folder = parent.join("folder");
+    fs::create_dir(&folder).unwrap();
+    fs::write(folder.join("child.txt"), b"untouched").unwrap();
+    let parent_ticket = capture_named(&runtime, parent, "folder");
+    let child_ticket = capture_named(&runtime, &folder, "child.txt");
+    let request = TransferPreviewRequest {
+        destination_browse: None,
+        ticket_ids: vec![parent_ticket.id.clone(), child_ticket.id.clone()],
+        action: TransferAction::Rename,
+        destination_directory: normalize_path(parent),
+        destination_entry: None,
+        new_name: None,
+        new_names: std::collections::HashMap::from([
+            (parent_ticket.id, "new-folder".to_string()),
+            (child_ticket.id, "new-child.txt".to_string()),
+        ]),
+        keep_both: vec![],
+        overwrite: vec![],
+        skip: vec![],
+    };
+    assert_eq!(
+        runtime.preview_transfer(request).err().as_deref(),
+        Some("transfer_rename_same_directory_required")
+    );
+    assert_eq!(fs::read(folder.join("child.txt")).unwrap(), b"untouched");
+    runtime.dispose();
+}

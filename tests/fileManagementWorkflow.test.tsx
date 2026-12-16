@@ -606,6 +606,19 @@ describe("File Library manual management workflow", () => {
     expect(api.captureTransfer).toHaveBeenCalledWith({ retryLogId: retryable.id, action: "copy", destinationDirectory: "C:/Target" });
     expect(api.previewTransfer).toHaveBeenCalledWith({ ticketIds: ["one"], action: "copy", destinationDirectory: "C:/Target", skip: [], keepBoth: [], overwrite: [] });
   });
+  it.each([false, true])("requires a new preview for a saved copy range, restart=%s", async (restart) => {
+    const log: OperationLog = { ...result(["failed", "success"])[0]!, status: "manual_review", operation_phase: "manual_review", operation_type: "copy",
+      target_full_hash: 'copy-range-v1:{"offset":67108864,"size":134217728}' };
+    useOperationQueueStore.setState({ operationLogs: [log] });
+    await render();
+    await click(t("fmTasks"));
+    expect(document.body.textContent).toContain("64 MiB");
+    vi.mocked(api.captureTransfer).mockResolvedValueOnce([tickets[0]!]);
+    await click(restart ? "Restart copy" : "Verify and resume copy");
+    expect(api.captureTransfer).toHaveBeenCalledWith({ resumeLogId: log.id, restart, destinationDirectory: "C:/Target" });
+    expect(api.previewTransfer).toHaveBeenCalledWith({ ticketIds: ["one"], action: "copy", destinationDirectory: "C:/Target", skip: [], keepBoth: [], overwrite: [] });
+    expect(api.executeTransfer).not.toHaveBeenCalled();
+  });
   it("keeps recovery-required results distinct from failed operations", async () => {
     const logs = result(["success", "manual_review"]);
     logs[1]!.operation_phase = "source_cleanup_pending";

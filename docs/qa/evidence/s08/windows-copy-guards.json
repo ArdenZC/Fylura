@@ -1,0 +1,28 @@
+{
+  "platform": "Windows NTFS debug Rust tests",
+  "baseline": "074fa8778e6193cb53c71b2945b2730d61ef4fa7",
+  "first_failure": {
+    "error": "transfer_retry_source_changed",
+    "tests": [
+      "s08_measure_copy_resume",
+      "s08_windows_checkpoint_crash"
+    ],
+    "correction": "Use the exact Journal destination spelling during reauthorization, as in Task Center."
+  },
+  "selection": "64 MiB bounds lost work while reducing flush count compared with 16 MiB. At 128 MiB the 80 MiB fixture has no checkpoint.",
+  "rereads": "Prefix and tail counts cover the byte-for-byte comparison only. They exclude full source identity reads, hash verification of the stage and destination, and Restore.",
+  "refusals_resumed_bytes": {
+    "source_replaced": 0,
+    "source_changed": 0,
+    "source_truncated": 0,
+    "stage_replaced": 0,
+    "stage_changed": 0,
+    "target_present": 0,
+    "parent_moved": 0,
+    "hardlink": 0
+  },
+  "cancel_then_cancel_resume": "passed",
+  "restart_after_stage_tamper": "80 MiB recopied from zero, unrelated stage preserved",
+  "completed_replay": "rejected",
+  "restore": "passed"
+}

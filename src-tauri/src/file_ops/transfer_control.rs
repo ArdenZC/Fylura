@@ -275,6 +275,17 @@ pub(super) fn boundary(cancel: &Arc<AtomicBool>, completed: usize) -> bool {
     true
 }
 
+#[cfg(target_os = "macos")]
+pub(crate) fn streaming_required(cancel: Option<&AtomicBool>) -> bool {
+    cancel.is_some_and(|flag| {
+        QUEUE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .any(|task| std::ptr::eq(flag, task.cancel.as_ref()) && task.task.status.limit_mib > 0)
+    })
+}
+
 // Average pacing on the existing progress stream. OS fast copies with no
 // incremental progress cannot provide a sub-file throughput guarantee.
 pub(super) fn pace(cancel: &Arc<AtomicBool>, bytes: u64) {

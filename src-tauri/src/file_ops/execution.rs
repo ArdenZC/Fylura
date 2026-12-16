@@ -65,6 +65,10 @@ pub(crate) fn execute_moves_with_persistence_with_progress_and_app_data(
 }
 
 pub(crate) enum OperationPrecondition<'a> {
+    #[cfg(windows)]
+    ContinueCopy(&'a OperationLogDto, bool),
+    #[cfg(windows)]
+    StreamCopy,
     ExpectedIdentity(crate::fs_safety::ExpectedFileIdentity),
     TreeSync(&'a manual_transfer::tree_sync::Step),
     Duplicate(&'a crate::dedupe::review::DuplicateReview),
@@ -82,7 +86,37 @@ pub(crate) fn execute_moves_with_precondition(
     crate::fs_safety::platform_support::ensure_supported_file_mutation()
         .map_err(|error| error.to_string())?;
     let mut tree_step = None;
+    #[cfg(windows)]
+    let mut continuation = None;
+    #[cfg(windows)]
+    let enable_range = matches!(
+        &precondition,
+        Some(OperationPrecondition::ContinueCopy(..) | OperationPrecondition::StreamCopy)
+    );
     let (duplicate_review, expected_identity) = match precondition {
+        #[cfg(windows)]
+        Some(OperationPrecondition::StreamCopy) => (None, None),
+        #[cfg(windows)]
+        Some(OperationPrecondition::ContinueCopy(prior, restart)) => {
+            let [op] = request.operations.as_slice() else {
+                return Err("transfer_reference_expired".into());
+            };
+            if op.operation_type != "copy"
+                || prior.path_after != op.target_path
+                || prior.path_before != op.source_path
+                || prior.source_full_hash.is_none()
+                || !prior
+                    .target_full_hash
+                    .as_deref()
+                    .is_some_and(|h| h.starts_with("copy-range-v1:"))
+                || !super::recovery::journal_identity_matches(prior, Path::new(&op.source_path))
+                    .unwrap_or(false)
+            {
+                return Err("transfer_retry_source_changed".into());
+            }
+            continuation = Some((prior, restart));
+            (None, None)
+        }
         Some(OperationPrecondition::TreeSync(step)) => {
             tree_step = Some(step);
             (None, None)
@@ -107,6 +141,31 @@ pub(crate) fn execute_moves_with_precondition(
         persist_pending_operation_journal(db, &request, &batch_id, &created_at)?;
     if let Some(step) = tree_step {
         step.fence(db, &batch_id)?;
+    }
+    #[cfg(windows)]
+    if let Some((prior, restart)) = continuation {
+        let prepared = prepared_operations
+            .get_mut(&operations[0].id)
+            .ok_or("operation_preview_stale")?;
+        let log = &mut prepared.journal_log;
+        if log.source_full_hash != prior.source_full_hash
+            || log.source_platform_file_id != prior.source_platform_file_id
+            || log.source_platform_volume_id != prior.source_platform_volume_id
+            || log.source_modified_ns != prior.source_modified_ns
+            || !db
+                .claim_copy_range(prior, log, restart)
+                .map_err(|_| "transfer_reference_expired")?
+        {
+            log.status = "manual_review".into();
+            log.operation_phase = "manual_review".into();
+            db.save_operation_logs(&batch_id, std::slice::from_ref(log))
+                .map_err(|e| e.to_string())?;
+            return Err("transfer_reference_expired".into());
+        }
+        if !restart {
+            log.target_full_hash = prior.target_full_hash.clone();
+        }
+        log.operation_phase = "copying".into();
     }
     if let Some(expected_identity) = expected_identity {
         if operations.len() != 1 {
@@ -133,6 +192,8 @@ pub(crate) fn execute_moves_with_precondition(
         batch_id,
         created_at,
         OperationPersistenceContext {
+            #[cfg(windows)]
+            enable_range,
             prepared_operations: Some(&prepared_operations),
             journal_db: Some(db),
             duplicate_review,
@@ -371,6 +432,8 @@ pub(crate) fn execute_moves_core_with_progress_and_app_data(
         batch_id,
         created_at,
         OperationPersistenceContext {
+            #[cfg(windows)]
+            enable_range: false,
             prepared_operations: None,
             journal_db: None,
             duplicate_review: None,
@@ -379,6 +442,8 @@ pub(crate) fn execute_moves_core_with_progress_and_app_data(
 }
 
 pub(crate) struct OperationPersistenceContext<'a> {
+    #[cfg(windows)]
+    enable_range: bool,
     prepared_operations: Option<&'a std::collections::HashMap<String, PreparedOperation>>,
     journal_db: Option<&'a Database>,
     duplicate_review: Option<(&'a Database, &'a crate::dedupe::review::DuplicateReview)>,
@@ -410,7 +475,7 @@ fn execute_moves_core_with_identity(
         {
             cancel_flag.store(true, std::sync::atomic::Ordering::Release);
         }
-        let log = if is_operation_cancelled(&cancel_flag) {
+        let mut log = if is_operation_cancelled(&cancel_flag) {
             make_canceled_operation_log(&batch_id, &created_at, index, operation)
         } else {
             let prepared = prepared_operations.and_then(|items| items.get(&operation.id));
@@ -422,12 +487,49 @@ fn execute_moves_core_with_identity(
             let mut observed_phase = None;
             let mut phase_observer = |event: crate::fs_safety::FileOperationEvent| {
                 match event {
+                    #[cfg(windows)]
+                    crate::fs_safety::FileOperationEvent::CopySession(response) => {
+                        if persistence.enable_range
+                            && operation.operation_type == "copy"
+                            && operation.old_name == operation.new_name
+                            && operation.id.starts_with("op-transfer-")
+                            && journal_db.is_some()
+                        {
+                            if let Some(log) = phase_log.borrow().as_ref() {
+                                let _ = response.set(log.target_full_hash.clone());
+                            }
+                        }
+                    }
+                    #[cfg(windows)]
+                    crate::fs_safety::FileOperationEvent::DurableRange(proof) => {
+                        let db = journal_db.ok_or(crate::fs_safety::AtomicMoveError::UnsafePath)?;
+                        let mut row = phase_log.borrow_mut();
+                        let log = row
+                            .as_mut()
+                            .ok_or(crate::fs_safety::AtomicMoveError::UnsafePath)?;
+                        let mut next = log.clone();
+                        next.target_full_hash = Some(proof);
+                        db.update_operation_phase(&next).map_err(|_| {
+                            crate::fs_safety::AtomicMoveError::Io(std::io::Error::other(
+                                "copy_checkpoint_write_failed",
+                            ))
+                        })?;
+                        *log = next;
+                    }
                     crate::fs_safety::FileOperationEvent::Phase(phase) => {
                         observed_phase = Some(phase.clone());
                         if let Some(db) = journal_db {
                             let mut phase_log = phase_log.borrow_mut();
                             if let Some(log) = phase_log.as_mut() {
                                 log.operation_phase = phase.clone();
+                                if matches!(phase.as_str(), "target_committed" | "completed")
+                                    && log
+                                        .target_full_hash
+                                        .as_deref()
+                                        .is_some_and(|h| h.starts_with("copy-range-v1:"))
+                                {
+                                    log.target_full_hash = None;
+                                }
                                 // Keep the row pending until the final log
                                 // transaction succeeds.
                                 log.status = "pending".to_string();
@@ -656,6 +758,28 @@ fn execute_moves_core_with_identity(
             }
             log
         };
+        if log.status != "success" && operation.operation_type == "copy" {
+            if log.target_full_hash.is_none()
+                && !matches!(
+                    log.operation_phase.as_str(),
+                    "target_committed" | "completed"
+                )
+            {
+                log.target_full_hash = prepared_operations
+                    .and_then(|ops| ops.get(&operation.id))
+                    .and_then(|p| p.journal_log.target_full_hash.clone());
+            }
+            if log
+                .target_full_hash
+                .as_deref()
+                .is_some_and(|s| s.starts_with("copy-range-v1:"))
+            {
+                log.status = "manual_review".into();
+                log.operation_phase = "manual_review".into();
+                log.can_restore = false;
+                log.can_undo = false;
+            }
+        }
         let current_path = operation.source_path.clone();
         logs.push(log);
         progress.record(emitter, (index + 1) as u64, current_path);

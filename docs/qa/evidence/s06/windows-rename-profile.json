@@ -1,0 +1,39 @@
+{
+  "source": "15e5964b58cff2c57d4f6f81ebca8b5a66b3dbb0",
+  "tree": "99bcdfde0a98cff2956a4b4660a55841805e8c12",
+  "platform": "Windows desktop-runtime test binary",
+  "runs": [
+    {
+      "test": "s06_profile_500",
+      "result": "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1771 filtered out; finished in 40.28s"
+    },
+    {
+      "test": "s06_ten_thousand_rename_and_restore",
+      "result": "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1771 filtered out; finished in 462.97s"
+    }
+  ],
+  "ten_thousand": {
+    "execute": {
+      "count": 20,
+      "sum_us": 281147660,
+      "min_us": 9811381,
+      "max_us": 18460387
+    },
+    "restore": {
+      "count": 20,
+      "sum_us": 176323005,
+      "min_us": 7422399,
+      "max_us": 11463123
+    }
+  },
+  "segments": "windows-rename-segments.csv",
+  "original": "windows-rename-10000.csv",
+  "power": "windows-rename-power.json",
+  "interpretation": [
+    "Each run cancels at 10 of the first 500, verifies the 490 skipped journal rows, retries them after a new preview, verifies all successful records and restores every file and content.",
+    "Only items at or above 100 ms in the mutation/restore loop have separate rows. Wall timestamps use SystemTime. Monotonic durations use Instant. CPU uses GetThreadTimes with coarse resolution.",
+    "WorkScheduler wait is zero by construction for direct synchronous tests. Pool acquisition is measured separately and may overlap journal time. SQLite engine lock waits are not separately observable here.",
+    "Filesystem timing includes identity checks inside mutation, excludes nested journal calls. Journal timing includes DB method overhead and final restore validation. Preview includes registration and revalidation. Segments do not sum to elapsed.",
+    "Retries count explicitly resubmitted canceled operations. Internal OS, SQLite and antivirus waits or retries were not traced. Original anomaly attribution remains incomplete. No performance gate changed."
+  ]
+}

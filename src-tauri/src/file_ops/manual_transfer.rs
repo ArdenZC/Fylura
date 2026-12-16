@@ -3541,6 +3541,9 @@ pub(crate) async fn execute_registered<R: Runtime>(
             .previews
             .get(&request.preview_id)
             .and_then(|p| p.tree_step.clone());
+        if duplicate_review.is_some() && tree_step.is_some() {
+            return Err("sync_comparison_changed".into());
+        }
         let (request, selection_sources) = runtime.take_transfer_with_sources(request)?;
         let paths = request
             .operations
@@ -3559,7 +3562,8 @@ pub(crate) async fn execute_registered<R: Runtime>(
                 None,
                 duplicate_review
                     .as_ref()
-                    .map(OperationPrecondition::Duplicate),
+                    .map(OperationPrecondition::Duplicate)
+                    .or_else(|| tree_step.as_ref().map(OperationPrecondition::TreeSync)),
             )
         })?;
         complete_browse_selection_batch(&runtime, &selection_sources, &result.logs);

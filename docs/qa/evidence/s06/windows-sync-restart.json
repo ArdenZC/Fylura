@@ -1,0 +1,49 @@
+{
+  "source": "f49b95d86036ece96f6e99ddc60f95a78be389f6",
+  "tree": "eec0a31bd7ceb3ac7b3a502c5ff9aaf0be876019",
+  "platform": "Windows desktop-runtime test binary",
+  "command": "cargo test --manifest-path src-tauri/Cargo.toml --features desktop-runtime --lib -- tree_sync schema52 future_schema53 --include-ignored --nocapture",
+  "results": [
+    "test file_ops::manual_transfer::tree_sync::tests::tree_sync_never_infers_deletion_on_first_contact_or_divergence ... ok",
+    "test db::schema::issue381_b4_p0_tests::schema52_sync_baselines_migrate_atomically_and_reject_conflicts ... ok",
+    "test file_ops::manual_transfer::tree_sync::restart_tests::tree_sync_changed_authority_and_incomplete_coverage ... ok",
+    "test db::queries::library_shadow::tests::schema40_and_future_schema53_sources_are_rejected_before_shadow_build ... ok",
+    "test file_ops::manual_transfer::tree_sync::tests::tree_sync_nested_restart_before_baseline ... ok",
+    "test file_ops::manual_transfer::tree_sync::tests::tree_sync_nested_copy_overwrite_and_mirror_round_trip ... ok",
+    "test file_ops::manual_transfer::tree_sync::restart_tests::tree_sync_process_loss ... ok",
+    "test db::queries::library_shadow::tests::schema41_through_schema52_build_verify_query_and_qualify_without_main_writes ... ok",
+    "test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 1767 filtered out; finished in 5.77s"
+  ],
+  "subprocess_exit": [
+    {
+      "point": "plan",
+      "exit_code": 86
+    },
+    {
+      "point": "dir",
+      "exit_code": 86
+    },
+    {
+      "point": "copy",
+      "exit_code": 86
+    },
+    {
+      "point": "trash",
+      "exit_code": 86
+    },
+    {
+      "point": "modified",
+      "exit_code": 86
+    },
+    {
+      "point": "during",
+      "exit_code": 87
+    }
+  ],
+  "limits": [
+    "Exit 86 stops after preview or after successful Journal execution before baseline update.",
+    "Exit 87 stops on the copying phase after staging creation. No claim of mid-byte resume.",
+    "The parent retained an SQLite connection while fresh child processes opened the same fixture.",
+    "Exclusive Windows file sharing denial and root replacement tested. OS ACL changes, physical device reconnection and native installed UI not verified."
+  ]
+}

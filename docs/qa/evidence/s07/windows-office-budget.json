@@ -1,0 +1,82 @@
+{
+  "date": "2026-12-16",
+  "platform": "Windows, unoptimized Rust test build",
+  "generate": "python scripts/prepareOfficePreviewFixtures.py",
+  "profile": "cargo test --manifest-path src-tauri/Cargo.toml --lib windows_illustrated_office_profile -- --ignored --nocapture",
+  "limits": {
+    "input_bytes": 2097152,
+    "read_chunk_bytes": 524288,
+    "selected_xml_total_bytes": 4194304,
+    "xml_member_bytes": 2097152,
+    "max_ratio": 100,
+    "text_chars": 32768,
+    "deadline_ms": 2000,
+    "cancel": "read chunks, ZIP entries, inflate blocks and every 256 XML events"
+  },
+  "method": "Three pages, sheets or slides. Illustrated samples embed two repository icons. Five trials per file. Real Windows Browse through Preview Core, extracted text only. Nearest rank. Process high-water mark includes databases and prior trials. No installed GUI or native layout validation.",
+  "columns": [
+    "case",
+    "format",
+    "size_bytes",
+    "p50_us",
+    "p95_us",
+    "max_us",
+    "peak_working_set_bytes"
+  ],
+  "summary": [
+    [
+      "ordinary",
+      "docx",
+      36689,
+      3583,
+      5190,
+      5190,
+      25133056
+    ],
+    [
+      "ordinary",
+      "xlsx",
+      11138,
+      12602,
+      12797,
+      12797,
+      25853952
+    ],
+    [
+      "ordinary",
+      "pptx",
+      29835,
+      3870,
+      4542,
+      4542,
+      25960448
+    ],
+    [
+      "illustrated",
+      "docx",
+      998712,
+      11779,
+      12456,
+      12456,
+      28057600
+    ],
+    [
+      "illustrated",
+      "xlsx",
+      975028,
+      19135,
+      21012,
+      21012,
+      28426240
+    ],
+    [
+      "illustrated",
+      "pptx",
+      991943,
+      10710,
+      12427,
+      12427,
+      28426240
+    ]
+  ]
+}

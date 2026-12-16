@@ -2,6 +2,10 @@
 use super::*;
 use std::{cell::Cell, fs};
 thread_local! {static STATS: Cell<(usize,usize,usize)> = const {Cell::new((0,0,0))};}
+thread_local! {static SQL: Cell<Duration> = const {Cell::new(Duration::ZERO)};}
+pub(super) fn sql(time: Duration) {
+    SQL.set(SQL.get() + time);
+}
 pub(super) fn scan() {
     let (n, o, b) = STATS.get();
     STATS.set((n + 1, o, b));
@@ -36,7 +40,19 @@ fn peak() -> usize {
 #[test]
 #[ignore = "Windows real-file profile, 100k files"]
 fn live_search_profile() {
-    let root = std::env::temp_dir().join(format!("fylura-s07-{}", uuid::Uuid::new_v4()));
+    run_profile(false);
+}
+
+#[test]
+#[ignore = "Windows full traversal, 100k real files"]
+fn deep_content_profile() {
+    run_profile(true);
+}
+
+fn run_profile(deep: bool) {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join(".tmp-tests")
+        .join(format!("fylura-s07-{}", uuid::Uuid::new_v4()));
     let dir = root.join("docs");
     fs::create_dir_all(&dir).unwrap();
     let db = Database::open(root.join("library.sqlite")).unwrap();
@@ -105,6 +121,79 @@ fn live_search_profile() {
         }
         tx.commit().unwrap();
         start = total + 1;
+        if deep {
+            for invalid in [0, 10, 50, 90, 100] {
+                conn.execute("UPDATE content_artifacts SET source_hash = CASE WHEN CAST(id AS INTEGER)%10 < ?1 THEN 'changed' ELSE content_fingerprint END",[invalid/10]).unwrap();
+                let request = ContentArtifactPageRequest {
+                    query: String::new(),
+                    scope: scope.clone(),
+                    expected_library_revision: current_library_revision(&conn).unwrap(),
+                    expected_content_revision: current_content_revision(&conn).unwrap(),
+                    limit: 100,
+                    cursor: None,
+                };
+                for term in ["absent", "largeprobe", "infrequent", "frequent"] {
+                    if term == "absent" && invalid != 0 {
+                        continue;
+                    }
+                    let mut req = request.clone();
+                    req.query = term.to_string();
+                    if term == "largeprobe" {
+                        req.limit = 3;
+                    }
+                    let mut seen = HashSet::new();
+                    let start = Instant::now();
+                    for page in 1..=total + 1 {
+                        STATS.set((0, 0, 0));
+                        SQL.set(Duration::ZERO);
+                        let clock = Instant::now();
+                        let result = db.query_content_artifacts(req.clone());
+                        let elapsed = clock.elapsed().as_micros();
+                        let (n, o, b) = STATS.get();
+                        let sql = SQL.get().as_micros();
+                        let (count, state) = match result {
+                            Ok(data) => {
+                                for hit in &data.artifacts {
+                                    assert!(seen.insert(hit.file_id.clone()));
+                                    assert!(
+                                        hit.file_id.parse::<i32>().unwrap() % 10 >= invalid / 10
+                                    );
+                                }
+                                req.cursor = data.next_cursor;
+                                (
+                                    data.artifacts.len(),
+                                    if req.cursor.is_none() { "end" } else { "more" },
+                                )
+                            }
+                            Err(err) if clock.elapsed() >= Duration::from_secs(30) => {
+                                eprintln!("deadline: {err}");
+                                (0, "deadline")
+                            }
+                            Err(err) => panic!("unexpected failure {err}"),
+                        };
+                        println!("DEEP,{total},{term},{invalid},{page},{count},{n},{o},{b},{sql},{elapsed},{},{},{state}",start.elapsed().as_micros(),peak());
+                        if state != "more" {
+                            if state == "end" {
+                                let expected = (1..=total)
+                                    .filter(|id| {
+                                        id % 10 >= invalid / 10
+                                            && match term {
+                                                "largeprobe" => *id <= 12,
+                                                "frequent" => *id > 12,
+                                                "infrequent" => *id > 12 && id % 1000 < 10,
+                                                _ => false,
+                                            }
+                                    })
+                                    .count();
+                                assert_eq!(seen.len(), expected);
+                            }
+                            break;
+                        }
+                    }
+                }
+            }
+            continue;
+        }
         for invalid in [0, 10, 50, 90] {
             conn.execute("UPDATE content_artifacts SET source_hash = CASE WHEN CAST(id AS INTEGER)>12 AND CAST(id AS INTEGER)%10 < ?1 THEN 'changed' ELSE content_fingerprint END",[invalid/10]).unwrap();
             let library = current_library_revision(&conn).unwrap();

@@ -1,0 +1,13 @@
+{
+  "platform": "Windows x64, cargo test unoptimized, 2026-12-16",
+  "command": "cargo test --manifest-path src-tauri/Cargo.toml --lib deep_content_profile -- --ignored --nocapture",
+  "fixture": "Real local files, synthetic FTS rows and hash mismatches by numeric id modulo ten. 12 large files of 4000011 bytes. Page limit 100 except largeprobe 3. Absent is a no-match control. Not production release throughput.",
+  "sampling": "Single traversal per condition. P50, P95 and maximum across page latencies by nearest rank. First, second, middle and last observed pages are individual samples. Timings include concurrent builds and system load. No causal inference between different invalidity rates.",
+  "original": "Started from 5bbaf36a with numeric-window query and test instrumentation. Interrupted after page 45 of the 100k frequent 90 percent traversal. Original observations retained.",
+  "tail": "Same 100k files and a SQLite backup of the interrupted test database. Reran frequent 90 percent from page one and ran the remaining 100 percent cells via the same profile loop. Includes XLSX changes, no workbook inputs in the search fixture.",
+  "counters": "Checked is the number of candidates submitted for live verification. Repeat checks are checked minus known matching fixture rows only for completed traversals. No repeated visible file IDs were accepted. SQL microseconds include candidate selection, sorting, statement preparation, stepping and snippets together. They exclude filesystem and policy checks. Memory is process peak working set including database setup, test assertions and earlier cells.",
+  "cost": "An authorized lookahead and intervening invalid rows are checked again on the following page. Window fills repeat ordered FTS selection after the cursor. Numeric FTS rowids may be reused for up to 30 seconds. Each batch checks the current FTS match, SQL eligibility, source hash and actual access anew.",
+  "limits": "A deadline is a cancelled request, never evidence of an empty page or successful full traversal. Retain original 30 second request budget. Windows offline-attribute coverage does not establish cloud-provider behavior. No physical slow external drive or macOS qualification.",
+  "cancel_us_after_injected_25ms_stall": 25710,
+  "historical_cancel_samples": "windows-content-search.json"
+}

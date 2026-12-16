@@ -55,7 +55,7 @@ impl Drop for Comparison {
     }
 }
 
-pub(super) const MAX_FILE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+pub(crate) const MAX_FILE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 
 impl FileWorkspaceRuntime {
     fn comparison_source(&self, entry: &BrowseEntryRef) -> Option<(PreviewSourceRef, String)> {

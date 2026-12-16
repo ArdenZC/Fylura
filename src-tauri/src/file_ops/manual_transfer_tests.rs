@@ -9,7 +9,7 @@ use crate::file_workspace::integration::{
 use crate::file_workspace::{EntryRef, WorkspacePlatform};
 use crate::platform::macos::quick_look::MacThumbnailService;
 
-fn runtime(f: &Fixture) -> FileWorkspaceRuntime {
+pub(super) fn runtime(f: &Fixture) -> FileWorkspaceRuntime {
     FileWorkspaceRuntime::new(
         f.db.clone(),
         MacThumbnailService::new(f.root.join("legacy-cache")),
@@ -17,7 +17,7 @@ fn runtime(f: &Fixture) -> FileWorkspaceRuntime {
     )
     .unwrap()
 }
-fn capture(runtime: &FileWorkspaceRuntime, f: &Fixture) -> Vec<TransferTicket> {
+pub(super) fn capture(runtime: &FileWorkspaceRuntime, f: &Fixture) -> Vec<TransferTicket> {
     runtime
         .capture_transfer(CaptureRequest {
             refs: vec![EntryRef::Managed {
@@ -2868,7 +2868,11 @@ fn preview_named(
         .unwrap()
 }
 
-fn capture_named(runtime: &FileWorkspaceRuntime, directory: &Path, name: &str) -> TransferTicket {
+pub(super) fn capture_named(
+    runtime: &FileWorkspaceRuntime,
+    directory: &Path,
+    name: &str,
+) -> TransferTicket {
     let browse = runtime
         .open_browse(BrowseOpenRequest {
             platform: if cfg!(windows) {

@@ -305,8 +305,15 @@ pub(crate) fn execute_moves_with_precondition(
                 | "copy_replace"
                 | "duplicate_replace"
                 | "permanent_delete"
-        ) || operation.file_id == super::RECOVERY_ACTION_FILE_ID
-        {
+        ) {
+            continue;
+        }
+        if operation.file_id == super::RECOVERY_ACTION_FILE_ID {
+            if operation.operation_type == "rename" {
+                if let Err(error) = db.reconcile_browse_rename(log) {
+                    append_operation_log_error(log, format!("file index sync failed: {error}"));
+                }
+            }
             continue;
         }
 

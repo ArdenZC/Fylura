@@ -201,6 +201,23 @@ pub(crate) fn execute_moves_with_precondition(
             let target = Path::new(&log.path_after);
             match file_namespace_fingerprint(target) {
                 Ok(identity) => {
+                    // Finalization runs after the entire batch, possibly after
+                    // another task ran while paused. A replacement at the same
+                    // path must never become the object owned by Copy Undo.
+                    if cfg!(windows)
+                        && log.source_full_hash.is_some()
+                        && (log.target_platform_file_id.is_none()
+                            || log.target_platform_volume_id.is_none()
+                            || identity.platform_file_id != log.target_platform_file_id
+                            || identity.platform_volume_id != log.target_platform_volume_id)
+                    {
+                        log.status = "manual_review".into();
+                        log.can_undo = false;
+                        log.can_restore = false;
+                        log.operation_phase = "target_committed".into();
+                        log.error_message = Some("Copied destination identity changed or could not be verified before batch completion.".into());
+                        continue;
+                    }
                     log.source_size = Some(identity.size);
                     log.source_modified_ns = identity.modified_ns.map(|value| value.to_string());
                     log.source_platform_file_id = identity.platform_file_id;

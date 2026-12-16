@@ -9,6 +9,8 @@ fn s08_measure_streaming_copy() {
         ("limited", 1, 8388608, 4),
         ("small", 16, 65536, 1),
         ("adjusted", 1, 8388608, 1),
+        ("slower", 1, 8388608, 8),
+        ("multiple_chunks", 1, 25165824, 12),
     ] {
         let f = Fixture::new();
         let runtime = runtime(&f);
@@ -63,10 +65,10 @@ fn s08_measure_streaming_copy() {
         set(limit);
         let started = Instant::now();
         let result = std::thread::scope(|scope| {
-            if scenario == "adjusted" {
+            if matches!(scenario, "adjusted" | "slower") {
                 scope.spawn(|| {
                     std::thread::sleep(std::time::Duration::from_millis(500));
-                    set(8);
+                    set(if scenario == "slower" { 2 } else { 8 });
                 });
             }
             execute_moves_with_persistence_with_progress(
@@ -87,7 +89,16 @@ fn s08_measure_streaming_copy() {
             "s08-metric,{scenario},{count},{bytes},{limit},{elapsed:.4},{:.4}",
             (bytes * count) as f64 / 1048576. / elapsed
         );
+        match scenario {
+            "limited" | "multiple_chunks" => assert!(elapsed >= 1.99),
+            "adjusted" => assert!(elapsed >= 1.40),
+            "slower" => assert!(elapsed >= 2.20),
+            "small" => assert!(elapsed >= 0.99),
+            _ => {}
+        }
         runtime.dispose();
+        drop(runtime);
+        f.finish();
     }
 }
 
@@ -132,9 +143,15 @@ fn s08_copy_boundary_survives_process_exit() {
                 confirmed: true,
             })
             .unwrap();
-        struct Stop;
+        struct Stop(bool);
         impl OperationProgressEmitter for Stop {
             fn emit_progress(&self, event: OperationProgressPayload) {
+                if self.0
+                    && event.phase.as_deref() == Some("copying")
+                    && event.processed_bytes.is_some_and(|n| n > 0)
+                {
+                    std::process::exit(73);
+                }
                 if event.phase.as_deref() == Some("completed") {
                     std::process::exit(73);
                 }
@@ -144,12 +161,19 @@ fn s08_copy_boundary_survives_process_exit() {
             &f.db,
             request,
             Arc::new(AtomicBool::new(false)),
-            &Stop,
+            &Stop(std::env::var_os("FYLURA_TEST_EXIT_MID_COPY").is_some()),
         )
         .unwrap();
         panic!("child never reached completed boundary");
     }
-    for variant in ["intact", "replace", "modify", "remove_source", "disconnect"] {
+    for variant in [
+        "intact",
+        "replace",
+        "modify",
+        "remove_source",
+        "disconnect",
+        "tamper_staging",
+    ] {
         let f = Fixture::unindexed();
         fs::create_dir(f.root.join("target")).unwrap();
         fs::write(f.root.join("second.txt"), b"second fixture").unwrap();
@@ -161,7 +185,13 @@ fn s08_copy_boundary_survives_process_exit() {
             .unwrap()
             .strip_prefix("m1-r4-")
             .unwrap();
-        let child = std::process::Command::new(std::env::current_exe().unwrap())
+        let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+        let mid_copy = variant == "tamper_staging";
+        if mid_copy {
+            fs::write(&f.source, vec![3u8; 16 * 1024 * 1024]).unwrap();
+            command.env("FYLURA_TEST_EXIT_MID_COPY", "1");
+        }
+        let child = command
             .arg("s08_copy_boundary_survives_process_exit")
             .env(ENV, nonce)
             .status()
@@ -172,7 +202,7 @@ fn s08_copy_boundary_survives_process_exit() {
         assert_eq!(pending.len(), 2);
         let first = pending
             .iter()
-            .find(|l| l.operation_phase == "completed")
+            .find(|l| l.operation_phase == if mid_copy { "copying" } else { "completed" })
             .unwrap();
         let second = pending
             .iter()
@@ -180,7 +210,21 @@ fn s08_copy_boundary_survives_process_exit() {
             .unwrap();
         let target = Path::new(&first.path_after);
         assert!(!Path::new(&second.path_after).exists());
+        let mut partial = None;
         match variant {
+            "tamper_staging" => {
+                assert!(!target.exists());
+                let staged = fs::read_dir(f.root.join("target"))
+                    .unwrap()
+                    .next()
+                    .unwrap()
+                    .unwrap()
+                    .path();
+                let size = fs::metadata(&staged).unwrap().len();
+                assert!(size > 0 && size < fs::metadata(&first.path_before).unwrap().len());
+                fs::write(&staged, b"tampered").unwrap();
+                partial = Some(staged);
+            }
             "replace" => {
                 let tmp = f.root.join("keep");
                 fs::rename(target, &tmp).unwrap();
@@ -193,6 +237,10 @@ fn s08_copy_boundary_survives_process_exit() {
         }
         assert_eq!(reconcile_pending_operation_journal(&db).unwrap(), 2);
         assert_eq!(reconcile_pending_operation_journal(&db).unwrap(), 0);
+        if let Some(staged) = partial {
+            assert_eq!(fs::read(staged).unwrap(), b"tampered");
+            assert!(!target.exists());
+        }
         let logs = db.get_operation_logs(None).unwrap();
         let completed = logs.iter().find(|l| l.id == first.id).unwrap();
         let untouched = logs.iter().find(|l| l.id == second.id).unwrap();
@@ -227,4 +275,52 @@ fn s08_copy_boundary_survives_process_exit() {
         drop(db);
         f.finish();
     }
+}
+
+#[cfg(windows)]
+#[test]
+fn s08_never_grants_undo_to_a_replacement_between_items() {
+    struct Swap(PathBuf);
+    impl OperationProgressEmitter for Swap {
+        fn emit_progress(&self, event: OperationProgressPayload) {
+            if event.processed == event.total && event.phase.is_none() {
+                let original = self.0.with_extension("saved");
+                fs::rename(&self.0, &original).unwrap();
+                fs::copy(original, &self.0).unwrap();
+            }
+        }
+    }
+    let f = Fixture::new();
+    let rt = runtime(&f);
+    let tickets = capture(&rt, &f);
+    let dest = f.root.join("destination");
+    fs::create_dir(&dest).unwrap();
+    let plan = preview(
+        &rt,
+        vec![tickets[0].id.clone()],
+        &dest,
+        TransferAction::Copy,
+        vec![],
+        vec![],
+    );
+    let request = rt
+        .take_transfer(TransferExecuteRequest {
+            preview_id: plan.id,
+            confirmed: true,
+        })
+        .unwrap();
+    let target = dest.join("original.txt");
+    let result = execute_moves_with_persistence_with_progress(
+        &f.db,
+        request,
+        Arc::new(AtomicBool::new(false)),
+        &Swap(target.clone()),
+    )
+    .unwrap();
+    assert_eq!(result.logs[0].status, "manual_review");
+    assert!(!result.logs[0].can_restore);
+    assert_eq!(fs::read(target).unwrap(), b"owned fixture");
+    rt.dispose();
+    drop(rt);
+    f.finish();
 }

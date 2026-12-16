@@ -278,8 +278,8 @@ pub(super) fn boundary(cancel: &Arc<AtomicBool>, completed: usize) -> bool {
 // Average pacing on the existing progress stream. OS fast copies with no
 // incremental progress cannot provide a sub-file throughput guarantee.
 pub(super) fn pace(cancel: &Arc<AtomicBool>, bytes: u64) {
-    let started = Instant::now();
-    while bytes > 0 && !cancel.load(Ordering::Acquire) {
+    let mut remaining = bytes as f64;
+    while remaining > 0.0 && !cancel.load(Ordering::Acquire) {
         let limit = QUEUE
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -289,12 +289,17 @@ pub(super) fn pace(cancel: &Arc<AtomicBool>, bytes: u64) {
         if limit == 0 {
             return;
         }
-        let budget = Duration::from_secs_f64(bytes as f64 / (limit as f64 * 1048576.));
-        let remaining = budget.saturating_sub(started.elapsed());
-        if remaining.is_zero() {
+        // Apply rate changes prospectively. Repricing earlier sleeps at
+        // the latest limit would erase debt on a speed-up or double-charge
+        // already paced bytes on a slow-down.
+        let rate = limit as f64 * 1048576.;
+        let interval = Duration::from_secs_f64(remaining / rate);
+        if interval.is_zero() {
             return;
         }
-        std::thread::sleep(remaining.min(Duration::from_millis(40)));
+        let started = Instant::now();
+        std::thread::sleep(interval.min(Duration::from_millis(40)));
+        remaining -= started.elapsed().as_secs_f64() * rate;
     }
 }
 

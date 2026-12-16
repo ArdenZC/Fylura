@@ -1,0 +1,18 @@
+{
+  "sha": "383ad559e1f3b117a246e5bb7a658adf99862e8c",
+  "tree": "1296582f07c7a75f0f8976084df7117236fd777d",
+  "mode": "Windows release native-qa performance-test-tauri. Synthetic invalid hashes. Pool, policy, boundary and file read + hash timers cover named regions, not all CPU. SQL includes selection and ordering. Rechecks include authorized lookahead. Process peak is cumulative. Concurrent local builds and other tests.",
+  "cancel_us": [
+    [
+      "10000",
+      "133"
+    ],
+    [
+      "100000",
+      "139"
+    ]
+  ],
+  "historicalDeadline": "../s07/windows-content-traversal.csv",
+  "firstAttempt": "Pre-commit optimized build returned content_cursor_stale after 3 slices in the 100k all-invalid traversal. The source advanced a SQL seek without reading a row. Preserve failed run separately. No proof of exact interleaving.",
+  "cleanup": "Search does not purge on file read failure. Existing policy invalidation, catalog purge and reindex own removal. Offline, placeholder and access failures remain non-destructive."
+}

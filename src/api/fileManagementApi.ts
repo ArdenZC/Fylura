@@ -15,6 +15,7 @@ export interface KnownLocation { id: string; kind: KnownLocationKind; displayNam
 export interface TransferBrowseDestination { sessionId: string; pathRef: BrowsePathRef; syncSource?: { sessionId: string; pathRef: BrowsePathRef; folder?: BrowseEntryRef } }
 export type SystemClipboardRequest = { kind: "read"; ticketIds?: string[] } | { kind: "write"; ticketIds: string[]; moveFiles: boolean };
 export interface SystemClipboardTransfer { tickets: TransferTicket[]; action: "copy" | "move"; owned: boolean }
+export interface TransferControlStatus { waiting: boolean; pauseRequested: boolean; paused: boolean; limitMib: number }
 export interface TreeSyncItem {
   path: string;
   directory: boolean;
@@ -23,7 +24,21 @@ export interface TreeSyncItem {
 }
 export type TreeSyncScan = {items: TreeSyncItem[]; visible: [number, number]; hidden: [number, number]; mirrorAllowed: boolean};
 export type TreeSyncRoot = Pick<TransferBrowseDestination, "sessionId" | "pathRef">;
+export interface TransferTask extends TransferControlStatus {
+  previewId: string;
+  source: string;
+  destination: string;
+  completed: number;
+  total: number;
+  priority: boolean;
+}
 export const fileManagementApi = {
+  transferTasks(): Promise<TransferTask[]> {
+    return invokeCommand("file_workspace_transfer_tasks", {});
+  },
+  controlTransfer(request: { previewId: string; cancel?: boolean; priority?: boolean; pause?: boolean; limitMib?: number }): Promise<TransferControlStatus> {
+    return invokeCommand("file_workspace_transfer_control", { request });
+  },
   scanTree(id: string, roots: [TreeSyncRoot, TreeSyncRoot]): Promise<TreeSyncScan> {
     return invokeCommand("file_workspace_sync_plan", { request: { kind: "scan", id, roots } });
   },
@@ -60,7 +75,7 @@ export const fileManagementApi = {
   nativeDragOut(request: { ticketIds: string[] }): Promise<void> {
     return invokeCommand("file_workspace_native_drag_out", { request });
   },
-  captureTransfer(request: { refs?: EntryRef[]; selection?: LibrarySelectionV1; releaseIds?: string[]; externalPaths?: string[] }): Promise<TransferTicket[]> {
+  captureTransfer(request: { refs?: EntryRef[]; selection?: LibrarySelectionV1; releaseIds?: string[]; externalPaths?: string[] } | { releaseIds?: never; retryLogId: string; action: string; destinationDirectory: string } | { releaseIds?: never; resumeLogId: string; restart: boolean; destinationDirectory: string }): Promise<TransferTicket[]> {
     return invokeCommand("file_workspace_transfer_capture", { request });
   },
   captureTransferSelectionPage(request: { sessionId: string; snapshotId: string; offset: number; excludedEntryIds?: string[]; advanceSnapshot?: boolean }): Promise<TransferTicket[]> {
@@ -71,8 +86,8 @@ export const fileManagementApi = {
   },
   executeTransfer(request: { previewId: string; confirmed: boolean }, duplicateReview?: {
     groupId: string; revision: number; keepFileId: string; copyFileId: string;
-  }): Promise<ExecuteOperationResult> {
-    return invokeCommand("file_workspace_transfer_execute", duplicateReview ? { request, duplicateReview } : { request });
+  }, priority?: boolean): Promise<ExecuteOperationResult> {
+    return invokeCommand("file_workspace_transfer_execute", duplicateReview ? { request, duplicateReview } : priority ? { request, priority } : { request });
   },
   createZip(request: { ticketIds: string[]; outputPath: string; compressionLevel?: number }): Promise<ExecuteOperationResult> {
     return invokeCommand("file_workspace_zip_create", { request });

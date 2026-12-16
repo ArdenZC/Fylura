@@ -81,6 +81,12 @@ pub(crate) fn restore_moves_with_persistence_with_app_data(
         let mut phase_observer =
             |event: crate::fs_safety::FileOperationEvent| {
                 let phase = match event {
+                    #[cfg(windows)]
+                    crate::fs_safety::FileOperationEvent::CopySession(_) => return Ok(()),
+                    #[cfg(windows)]
+                    crate::fs_safety::FileOperationEvent::DurableRange(_) => {
+                        return Err(crate::fs_safety::AtomicMoveError::UnsafePath)
+                    }
                     crate::fs_safety::FileOperationEvent::Phase(phase) => phase,
                     crate::fs_safety::FileOperationEvent::Progress(progress) => {
                         emitter.emit_progress(OperationProgressPayload {

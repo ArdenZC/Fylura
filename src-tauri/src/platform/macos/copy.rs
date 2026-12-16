@@ -668,6 +668,7 @@ pub(crate) fn copy_commit_source_stable(
         ClaimedEntryKind::File => {
             let handle = source_handle.as_ref().ok_or(AtomicMoveError::UnsafePath)?;
             if matches!(verification_policy, CopyVerificationPolicy::PhysicalClone)
+                && !crate::file_ops::transfer_control::streaming_required(cancel)
                 && clone_file_if_possible(handle, target_parent.raw_fd(), &staging_name).is_ok()
             {
                 let destination = open_file_at(target_parent.raw_fd(), &staging_name)?;
@@ -748,6 +749,7 @@ pub(crate) fn copy_commit_source_stable(
                         && source_root_device == destination_root_device
                         && local_apfs_descriptor(handle.as_raw_fd())
                         && local_apfs_descriptor(target_parent.raw_fd())
+                        && !crate::file_ops::transfer_control::streaming_required(cancel)
                         && directory_clone_strategy_eligible(source, target_parent.path());
                 let mut state = DirectoryCopyState::new(
                     source_root_device,
@@ -1069,6 +1071,7 @@ fn copy_object(
                 .open_read()
                 .map_err(|error| AtomicMoveError::Io(io::Error::other(error.to_string())))?;
             if matches!(verification_policy, CopyVerificationPolicy::PhysicalClone)
+                && !crate::file_ops::transfer_control::streaming_required(cancel)
                 && clone_file_if_possible(&source, target_parent_fd, staging_name).is_ok()
             {
                 let destination = open_file_at(target_parent_fd, staging_name)?;
@@ -1149,6 +1152,7 @@ fn copy_object(
                         && source_root_device == destination_root_device
                         && local_apfs_descriptor(source.as_raw_fd())
                         && local_apfs_descriptor(destination.as_raw_fd())
+                        && !crate::file_ops::transfer_control::streaming_required(cancel)
                         && clone_strategy_eligible;
                 let mut state = DirectoryCopyState::new(
                     source_root_device,

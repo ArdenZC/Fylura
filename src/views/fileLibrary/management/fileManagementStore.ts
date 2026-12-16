@@ -90,6 +90,7 @@ export interface ManagementTransferIntent {
   sourceContextKey?: string;
 }
 export interface ActiveTransferTask {
+  executionId?: string;
   id: string;
   origin: ManagementTransferIntent["origin"];
   intent: ManagementTransferIntent;
@@ -124,6 +125,10 @@ interface ManagementState {
   transferRunning: boolean;
   activeTransferId: string | null;
   transferTicketIds: string[];
+  transferPriority?: boolean;
+  backgroundCount: number;
+  transferReview: { name: string; count: number; destination: string }[];
+  queuedTickets: TransferTicket[];
   activeTransferTask: ActiveTransferTask | null;
   externalDropAction: TransferAction;
   pendingAction: "copy" | "cut" | "paste" | "move" | "basket" | "rename" | "trash" | "system_trash" | "create_directory" | "create_file" | "copy_other" | "move_other" | "zip_create" | "zip_extract" | null;
@@ -133,7 +138,7 @@ interface ManagementState {
 export const useFileManagementStore = create<ManagementState>((set, get) => ({
   owner: null, surface: null, surfaces: {}, activePaneId: null, pendingTransfer: null, transferOpen: false,
   transferActive: false, transferRunning: false, activeTransferId: null, activeTransferTask: null, externalDropAction: "copy",
-  basket: [], basketTotal: 0, clipboard: null, results: [], statuses: {}, basketOpen: false, transferTicketIds: [], pendingAction: null,
+  backgroundCount: 0, transferReview: [], queuedTickets: [], basket: [], basketTotal: 0, clipboard: null, results: [], statuses: {}, basketOpen: false, transferTicketIds: [], pendingAction: null,
   activatePane: (activePaneId) => {
     const entry = get().surfaces[activePaneId];
     set({ activePaneId, owner: entry?.owner ?? null, surface: entry?.read ?? null, basketOpen: false });

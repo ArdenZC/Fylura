@@ -38,6 +38,40 @@ pub fn reconcile_pending_operation_journal(db: &Database) -> Result<usize, Strin
             by_batch.entry(log.batch_id.clone()).or_default().push(log);
             continue;
         }
+        // A copy deliberately leaves the source in place. Never apply the
+        // move heuristic (missing source + present target) to such rows.
+        if matches!(log.operation_type.as_str(), "copy" | "duplicate")
+            && (before_state != OperationJournalPathState::Matches
+                || after_state != OperationJournalPathState::Missing
+                || !matches!(log.operation_phase.as_str(), "prepared" | "rolled_back"))
+        {
+            let recovered = log.operation_phase == "completed"
+                && before_state == OperationJournalPathState::Matches
+                && after_state == OperationJournalPathState::Matches
+                && claim.is_none()
+                && log.source_platform_file_id.is_some()
+                && log.source_platform_volume_id.is_some()
+                && log.source_full_hash.is_some()
+                && log.target_platform_file_id.is_some()
+                && log.target_platform_volume_id.is_some()
+                && after.symlink_metadata().is_ok_and(|m| m.is_file());
+            if recovered {
+                // Copy Restore owns the published object, never the source.
+                log.source_platform_file_id = log.target_platform_file_id.clone();
+                log.source_platform_volume_id = log.target_platform_volume_id.clone();
+                log.source_modified_ns = None;
+                log.status = "success".into();
+                log.error_message = None;
+            } else {
+                log.status = "manual_review".into();
+                log.operation_phase = "manual_review".into();
+                log.error_message = Some("Interrupted copy has no verified file boundary. Review source, staging and destination before starting a new transfer.".into());
+            }
+            log.can_undo = recovered;
+            log.can_restore = recovered;
+            by_batch.entry(log.batch_id.clone()).or_default().push(log);
+            continue;
+        }
         match (before_state, after_state, claim_state) {
             (
                 OperationJournalPathState::Missing,

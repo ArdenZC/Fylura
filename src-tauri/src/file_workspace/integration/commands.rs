@@ -658,14 +658,14 @@ pub async fn file_workspace_preview_asset_request<R: Runtime>(
 pub async fn file_workspace_transfer_capture<R: Runtime>(
     window: WebviewWindow<R>,
     runtime: State<'_, FileWorkspaceRuntimeOwner>,
-    request: crate::file_ops::manual_transfer::CaptureRequest,
+    request: crate::file_ops::manual_transfer::CaptureIntent,
 ) -> Result<Vec<crate::file_ops::manual_transfer::TransferTicket>, String> {
     require_main_window(&window)?;
     let runtime = runtime.acquire_for_window(&window)?;
     spawn_runtime(
         runtime.clone(),
         "workspace_transfer_capture",
-        move |runtime| runtime.capture_transfer(request),
+        move |runtime| runtime.capture_intent(request),
     )
     .await
 }
@@ -858,12 +858,30 @@ pub async fn file_workspace_transfer_preview<R: Runtime>(
     .await
 }
 #[tauri::command]
+pub async fn file_workspace_transfer_tasks<R: Runtime>(
+    window: WebviewWindow<R>,
+) -> Result<Vec<crate::file_ops::transfer_control::Task>, String> {
+    require_main_window(&window)?;
+    Ok(crate::file_ops::transfer_control::list())
+}
+
+#[tauri::command]
+pub async fn file_workspace_transfer_control<R: Runtime>(
+    window: WebviewWindow<R>,
+    request: crate::file_ops::transfer_control::ControlRequest,
+) -> Result<crate::file_ops::transfer_control::Status, String> {
+    require_main_window(&window)?;
+    crate::file_ops::transfer_control::control(request)
+}
+
+#[tauri::command]
 pub async fn file_workspace_transfer_execute<R: Runtime>(
     window: WebviewWindow<R>,
     app: tauri::AppHandle<R>,
     runtime: State<'_, FileWorkspaceRuntimeOwner>,
     cancel: State<'_, crate::file_ops::OperationCancellationToken>,
     request: crate::file_ops::manual_transfer::TransferExecuteRequest,
+    priority: Option<bool>,
     duplicate_review: Option<crate::dedupe::review::DuplicateReview>,
 ) -> Result<crate::file_ops::ExecuteMovesResult, String> {
     require_main_window(&window)?;
@@ -874,6 +892,7 @@ pub async fn file_workspace_transfer_execute<R: Runtime>(
         cancel.inner(),
         request,
         duplicate_review,
+        priority.unwrap_or_default(),
     )
     .await
 }

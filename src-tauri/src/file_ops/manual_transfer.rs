@@ -3,12 +3,14 @@
 //! not paths, managed imports, a clipboard filesystem or a second work queue.
 use super::*;
 mod clipboard;
+mod retry;
 pub mod tree_sync;
 use crate::db::{LibrarySelectionV1, OperationPreviewDto};
 use crate::file_workspace::browse::BrowseSelectionCompletion;
 use crate::file_workspace::integration::FileWorkspaceRuntime;
 use crate::file_workspace::{BrowseEntryRef, EntryRef};
 use crate::fs_safety::{DirectoryIdentity, PhysicalFileIdentity, VerifiedDirectory};
+pub use retry::CaptureIntent;
 use rusqlite::{params, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -27,6 +29,7 @@ pub(crate) struct TransferState {
 }
 #[derive(Clone)]
 pub(crate) struct Source {
+    continuation: Option<(String, bool)>,
     ticket: TransferTicket,
     file_id: String,
     identity: FileIdentityFingerprint,
@@ -811,6 +814,7 @@ impl FileWorkspaceRuntime {
             identity,
             relative_path,
             tree_guard: None,
+            continuation: None,
             browse_selection: None,
         })
     }
@@ -1053,7 +1057,12 @@ impl FileWorkspaceRuntime {
                 .lock()
                 .map_err(|_| "transfer_state_unavailable")?;
             if state.previews.len() >= 4 {
-                state.previews.clear();
+                state
+                    .previews
+                    .retain(|id, _| super::transfer_control::admitted(id));
+                if state.previews.len() >= 4 {
+                    return Err("transfer_queue_full".into());
+                }
             }
             state.previews.insert(
                 id.clone(),
@@ -1477,7 +1486,12 @@ impl FileWorkspaceRuntime {
             .map_err(|_| "transfer_state_unavailable")?;
         // Superseded previews have no consent authority; at most four remain.
         if state.previews.len() >= 4 {
-            state.previews.clear();
+            state
+                .previews
+                .retain(|id, _| super::transfer_control::admitted(id));
+            if state.previews.len() >= 4 {
+                return Err("transfer_queue_full".into());
+            }
         }
         if rows.iter().all(|r| r.skipped || r.error.is_none()) && !operations.is_empty() {
             state.previews.insert(
@@ -1535,7 +1549,7 @@ impl FileWorkspaceRuntime {
                 .ticket_ids
                 .iter()
                 .filter_map(|ticket_id| state.sources.get(ticket_id).cloned())
-                .filter(|source| source.browse_selection.is_some())
+                .filter(|source| source.browse_selection.is_some() || source.continuation.is_some())
                 .collect::<Vec<_>>();
             (plan, selection_sources)
         };
@@ -3153,6 +3167,7 @@ fn make_captured_source(
         identity,
         relative_path,
         tree_guard,
+        continuation: None,
         browse_selection: None,
     })
 }
@@ -3492,20 +3507,51 @@ pub(crate) async fn execute_registered<R: Runtime>(
     cancel: &OperationCancellationToken,
     request: TransferExecuteRequest,
     duplicate_review: Option<crate::dedupe::review::DuplicateReview>,
+    priority: bool,
 ) -> Result<ExecuteMovesResult, String> {
-    let guard = cancel.begin()?;
-    let cancel_flag = Arc::clone(&cancel.cancel);
+    if !request.confirmed {
+        return Err("transfer_confirmation_required".into());
+    }
+    let admission = {
+        let state = runtime
+            .inner
+            .transfers
+            .lock()
+            .map_err(|_| "transfer_state_unavailable")?;
+        let plan = state
+            .previews
+            .get(&request.preview_id)
+            .ok_or("operation_preview_stale")?;
+        let first = plan.operations.first().ok_or("operation_preview_stale")?;
+        super::transfer_control::Admission::register(
+            &request.preview_id,
+            priority,
+            first.source_path.clone(),
+            first.target_path.clone(),
+            plan.operations.len(),
+        )?
+    };
+    let token = cancel.clone();
     let app_data_dir = app.path().app_data_dir().ok();
     tauri::async_runtime::spawn_blocking(move || {
-        let _guard = guard;
-        let tree_step = runtime
+        admission.acquire(&token)?;
+        let cancel_flag = admission.cancel.clone();
+        let (tree_step, ordinary) = runtime
             .inner
             .transfers
             .lock()
             .map_err(|_| "transfer_state_unavailable")?
             .previews
             .get(&request.preview_id)
-            .and_then(|p| p.tree_step.clone());
+            .map(|p| {
+                (
+                    p.tree_step.clone(),
+                    p.tree_step.is_none() && p.sync_binding.is_none() && p.trees.is_empty(),
+                )
+            })
+            .ok_or("operation_preview_stale")?;
+        #[cfg(not(windows))]
+        let _ = ordinary;
         if duplicate_review.is_some() && tree_step.is_some() {
             return Err("sync_comparison_changed".into());
         }
@@ -3517,6 +3563,28 @@ pub(crate) async fn execute_registered<R: Runtime>(
             .collect::<Vec<_>>();
         let db = &runtime.inner.database;
         let emitter = TauriOperationProgressEmitter::new(app.clone());
+        let precondition = duplicate_review
+            .as_ref()
+            .map(OperationPrecondition::Duplicate)
+            .or_else(|| tree_step.as_ref().map(OperationPrecondition::TreeSync));
+        #[cfg(windows)]
+        let previous = retry::continuation(db, &selection_sources)?;
+        #[cfg(windows)]
+        let precondition = if let Some((prior, restart)) = previous.as_ref() {
+            if !ordinary || precondition.is_some() {
+                return Err("transfer_reference_expired".to_string());
+            }
+            Some(OperationPrecondition::ContinueCopy(prior, *restart))
+        } else {
+            precondition.or_else(|| {
+                (ordinary
+                    && request
+                        .operations
+                        .iter()
+                        .all(|op| op.operation_type == "copy"))
+                .then_some(OperationPrecondition::StreamCopy)
+            })
+        };
         let result = reconciliation::with_reconciliation_wake(&app, db, &paths, || {
             execute_moves_with_precondition(
                 db,
@@ -3525,10 +3593,7 @@ pub(crate) async fn execute_registered<R: Runtime>(
                 &emitter,
                 app_data_dir,
                 None,
-                duplicate_review
-                    .as_ref()
-                    .map(OperationPrecondition::Duplicate)
-                    .or_else(|| tree_step.as_ref().map(OperationPrecondition::TreeSync)),
+                precondition,
             )
         })?;
         complete_browse_selection_batch(&runtime, &selection_sources, &result.logs);

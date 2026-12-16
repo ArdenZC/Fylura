@@ -3558,6 +3558,7 @@ fn transfer_destination_browse_binding_rejects_another_directory_or_rebound_root
     assert_eq!(fs::read_dir(&destination).unwrap().count(), 0);
 }
 
+mod background;
 mod duplicate_review;
 
 #[test]
@@ -3832,3 +3833,62 @@ fn profile_rename(count: usize) {
     }
     f.finish();
 }
+
+#[test]
+fn s08_retry_rechecks_journal_status_identity_and_absent_target() {
+    let f = Fixture::new();
+    let runtime = runtime(&f);
+    let parent = f.root.join("retry");
+    fs::create_dir(&parent).unwrap();
+    let target = parent.join("original.txt");
+    let op = OperationPreviewRequest {
+        id: "item".into(),
+        file_id: f.id.clone(),
+        operation_type: "copy".into(),
+        source_path: normalize_path(&f.source),
+        target_path: normalize_path(&target),
+        old_name: "original.txt".into(),
+        new_name: "original.txt".into(),
+        is_executable: Some(true),
+    };
+    let mut log = journal::make_operation_log(
+        "retry",
+        "2026-01-01",
+        0,
+        &op,
+        "failed",
+        None,
+        op.target_path.clone(),
+    );
+    journal::apply_source_fingerprint(&mut log, &file_identity_fingerprint(&f.source).unwrap());
+    let id = log.id.clone();
+    let retry = || {
+        runtime.capture_intent(CaptureIntent::Retry {
+            retry_log_id: id.clone(),
+            action: "copy".into(),
+            destination_directory: normalize_path(&parent),
+        })
+    };
+    assert!(retry().is_err());
+    log.operation_phase = "rolled_back".into();
+    f.db.save_operation_logs("retry", std::slice::from_ref(&log))
+        .unwrap();
+    assert_eq!(retry().unwrap().len(), 1);
+    fs::write(&target, b"already done").unwrap();
+    assert!(retry().is_err());
+    fs::remove_file(&target).unwrap();
+    log.status = "success".into();
+    f.db.save_operation_logs("retry", std::slice::from_ref(&log))
+        .unwrap();
+    assert!(retry().is_err());
+    log.status = "failed".into();
+    f.db.save_operation_logs("retry", std::slice::from_ref(&log))
+        .unwrap();
+    fs::rename(&f.source, f.root.join("old")).unwrap();
+    fs::write(&f.source, b"owned fixture").unwrap();
+    assert!(retry().is_err());
+    runtime.dispose();
+}
+
+#[cfg(windows)]
+mod resume;

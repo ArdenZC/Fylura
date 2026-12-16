@@ -57,6 +57,8 @@ mod extractors;
 mod policy;
 mod preview;
 mod repository;
+#[cfg(all(test, windows))]
+mod search_profile;
 mod types;
 pub use commands::*;
 use eligibility::*;
@@ -1233,7 +1235,7 @@ impl Database {
         };
         let conn = self.conn()?;
         Ok((hit.status == "current"
-            && artifact_is_readable(&conn, &hit, library)
+            && artifact_is_readable(&conn, &hit, library, None)
             && current_content_revision(&conn)? == catalog
             && current_library_revision(&conn)? == library)
             .then_some(hit))
@@ -1243,15 +1245,46 @@ impl Database {
         &self,
         request: ContentArtifactPageRequest,
     ) -> Result<ContentArtifactPageDto, DbError> {
+        self.search_page(request, &CancellationToken::new())
+    }
+
+    fn search_page(
+        &self,
+        request: ContentArtifactPageRequest,
+        cancel: &CancellationToken,
+    ) -> Result<ContentArtifactPageDto, DbError> {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let check = || {
+            if cancel.is_cancelled() || Instant::now() >= deadline {
+                Err(DbError::Validation("content_query_cancelled".into()))
+            } else {
+                Ok(())
+            }
+        };
+        check()?;
         if request.query.chars().count() > MAX_QUERY_CHARS
             || request.limit == 0
             || request.limit > 100
         {
             return Err(DbError::Validation("content_query_invalid".into()));
         }
-        let conn = self.conn()?;
-        let library_revision = current_library_revision(&conn)?;
-        let content_revision = current_content_revision(&conn)?;
+        let mut pool_conn = self.conn()?;
+        let stop = cancel.clone();
+        pool_conn.progress_handler(
+            4096,
+            Some(move || stop.is_cancelled() || Instant::now() >= deadline),
+        )?;
+        struct ClearHandler<'a>(&'a mut Connection);
+        impl Drop for ClearHandler<'_> {
+            fn drop(&mut self) {
+                let _ = self.0.progress_handler(0, None::<fn() -> bool>);
+            }
+        }
+        let guard = ClearHandler(&mut pool_conn);
+        let conn = &*guard.0;
+
+        let library_revision = current_library_revision(conn)?;
+        let content_revision = current_content_revision(conn)?;
         if library_revision != request.expected_library_revision {
             return Err(DbError::Validation(
                 "content_library_revision_conflict".into(),
@@ -1262,7 +1295,7 @@ impl Database {
                 "content_catalog_revision_conflict".into(),
             ));
         }
-        let resolved = resolve_scope(&conn, &request.scope)?;
+        let resolved = resolve_scope(conn, &request.scope)?;
         if resolved.health.state != "healthy" {
             return Err(DbError::Validation("content_scope_unavailable".into()));
         }
@@ -1323,34 +1356,65 @@ impl Database {
                 "substr(snippet(content_artifact_fts,-1,char(57344),char(57345),'…',24),1,480)";
             params.push(SqlValue::Text(query));
         }
-        let mut sql = format!(
-            "SELECT ca.id, ca.file_id, ca.scan_root_id, ca.source_size, ca.source_mtime,
+        // Materialize only bounded candidate IDs before building excerpts.
+        // Continue after denied rows internally. The public cursor always
+        // refers to an authorized hit, never the last inspected candidate.
+        let fts_id = if needle.is_empty() {
+            "NULL"
+        } else {
+            "content_artifact_fts.rowid"
+        };
+        let excerpt = if needle.is_empty() {
+            "NULL".to_owned()
+        } else {
+            format!("(SELECT {excerpt} FROM content_artifact_fts WHERE rowid=batch.fts_id AND content_artifact_fts MATCH ?)")
+        };
+        let mut after = cursor.map(|c| (c.updated_at, c.id));
+        let mut artifacts = Vec::new();
+        loop {
+            check()?;
+            let mut bindings = params.clone();
+            let seek = if let Some((time, id)) = after.take() {
+                bindings.extend([
+                    SqlValue::Integer(time),
+                    SqlValue::Integer(time),
+                    SqlValue::Text(id),
+                ]);
+                " AND (ca.updated_at < ? OR (ca.updated_at = ? AND ca.id < ?))"
+            } else {
+                ""
+            };
+            if !needle.is_empty() {
+                bindings.push(SqlValue::Text(fts_query(&needle)));
+            }
+            let sql = format!(
+                "WITH batch AS MATERIALIZED (
+                SELECT ca.id, ca.updated_at, {fts_id} AS fts_id
+                FROM content_artifacts ca JOIN files f ON f.id=ca.file_id
+                JOIN content_scope_policies p ON p.scan_root_id=ca.scan_root_id
+                {index_join} WHERE {where_clause}{seek}
+                ORDER BY ca.updated_at DESC,ca.id DESC LIMIT 128)
+             SELECT ca.id, ca.file_id, ca.scan_root_id, ca.source_size, ca.source_mtime,
                     ca.source_is_dir, ca.source_hash, ca.extractor_family,
                     ca.extractor_version, ca.policy_revision, ca.provider_kind,
                     ca.provider_model, ca.prompt_policy_version, ca.content_fingerprint,
                     ca.status, ca.summary, ca.keywords_json, ca.language, ca.truncated,
                     ca.text_retained, ca.provenance_json, ca.revision, ca.created_at,
                     ca.updated_at, ca.last_run_id, f.name, {excerpt}
-             FROM content_artifacts ca JOIN files f ON f.id=ca.file_id
-             JOIN content_scope_policies p ON p.scan_root_id=ca.scan_root_id
-             {index_join}
-             WHERE {where_clause}"
-        );
-        if let Some(cursor) = cursor {
-            sql.push_str(" AND (ca.updated_at < ? OR (ca.updated_at = ? AND ca.id < ?))");
-            params.push(SqlValue::Integer(cursor.updated_at));
-            params.push(SqlValue::Integer(cursor.updated_at));
-            params.push(SqlValue::Text(cursor.id));
-        }
-        // Only readable hits may consume a page slot or create a cursor.
-        sql.push_str(" ORDER BY ca.updated_at DESC, ca.id DESC");
-        let mut artifacts = Vec::new();
-        {
+             FROM batch JOIN content_artifacts ca ON ca.id=batch.id JOIN files f ON f.id=ca.file_id
+             ORDER BY batch.updated_at DESC,batch.id DESC"
+            );
             let mut statement = conn.prepare(&sql)?;
-            let mut rows = statement.query(params_from_iter(params.iter()))?;
+            let mut rows = statement.query(params_from_iter(bindings.iter()))?;
+            let mut seen = 0;
             while let Some(row) = rows.next()? {
+                check()?;
+                #[cfg(all(test, windows))]
+                search_profile::scan();
                 let mut artifact = artifact_from_row(row)?;
-                if !artifact_is_readable(&conn, &artifact, library_revision) {
+                seen += 1;
+                after = Some((artifact.updated_at, artifact.id.clone()));
+                if !artifact_is_readable(conn, &artifact, library_revision, Some(cancel)) {
                     continue;
                 }
                 artifact.file_name = row.get(25)?;
@@ -1360,14 +1424,27 @@ impl Database {
                     break;
                 }
             }
+            if seen < 128 || artifacts.len() > request.limit as usize {
+                break;
+            }
+            drop(rows);
+            drop(statement);
+            if current_content_revision(conn)? != content_revision
+                || current_library_revision(conn)? != library_revision
+            {
+                return Err(DbError::Validation(
+                    "content_catalog_revision_conflict".into(),
+                ));
+            }
         }
+        check()?;
         // End the read snapshot before checking concurrent policy changes.
-        if current_library_revision(&conn)? != library_revision {
+        if current_library_revision(conn)? != library_revision {
             return Err(DbError::Validation(
                 "content_library_revision_conflict".into(),
             ));
         }
-        if current_content_revision(&conn)? != content_revision {
+        if current_content_revision(conn)? != content_revision {
             return Err(DbError::Validation(
                 "content_catalog_revision_conflict".into(),
             ));
@@ -2385,6 +2462,7 @@ impl Database {
             item_claim.source_mtime,
             &item_claim.source_hash,
             policy.max_bytes.max(0) as usize,
+            None,
         )?;
         let current = conn
             .query_row(
@@ -2419,6 +2497,7 @@ impl Database {
         expected_mtime: i64,
         expected_hash: &str,
         max_bytes: usize,
+        cancel: Option<&CancellationToken>,
     ) -> Result<(), DbError> {
         let eligibility = classify_path(path, false);
         if !eligibility.is_eligible() {
@@ -2441,8 +2520,11 @@ impl Database {
             ));
         }
         if !metadata.is_dir() {
-            let source_bytes = read_bounded_file(path, max_bytes)?;
-            if hash_bytes(&source_bytes) != expected_hash {
+            let mut digest = Hasher::new();
+            stream_bounded(path, max_bytes, cancel, |chunk| {
+                digest.update(chunk);
+            })?;
+            if digest.finalize().to_hex().as_str() != expected_hash {
                 return Err(DbError::Validation(
                     "content_source_changed_before_provider_send".into(),
                 ));
@@ -3373,7 +3455,12 @@ fn candidate_stream_fingerprint(
 }
 
 // Drop denied hits without forwarding path-bearing OS errors.
-fn artifact_is_readable(conn: &Connection, hit: &ContentArtifactDto, library: i64) -> bool {
+fn artifact_is_readable(
+    conn: &Connection,
+    hit: &ContentArtifactDto,
+    library: i64,
+    cancel: Option<&CancellationToken>,
+) -> bool {
     let Some(root) = hit.scan_root_id.as_deref() else {
         return false;
     };
@@ -3425,6 +3512,7 @@ fn artifact_is_readable(conn: &Connection, hit: &ContentArtifactDto, library: i6
         file.mtime,
         &hit.source_hash,
         policy.max_bytes as usize,
+        cancel,
     )
     .is_ok()
         && std::fs::canonicalize(path).is_ok_and(|after| after == canonical)
@@ -3813,6 +3901,19 @@ fn should_publish_failed_pdf_extraction(extraction: &Extraction) -> bool {
 }
 
 fn read_bounded_file(path: &Path, max_bytes: usize) -> Result<Vec<u8>, DbError> {
+    let mut bytes = Vec::new();
+    stream_bounded(path, max_bytes, None, |chunk| {
+        bytes.extend_from_slice(chunk)
+    })?;
+    Ok(bytes)
+}
+
+fn stream_bounded(
+    path: &Path,
+    max_bytes: usize,
+    cancel: Option<&CancellationToken>,
+    mut consume: impl FnMut(&[u8]),
+) -> Result<(), DbError> {
     let eligibility = classify_path(path, false);
     if !eligibility.is_eligible() {
         return Err(DbError::Validation(eligibility.reason().into()));
@@ -3846,24 +3947,38 @@ fn read_bounded_file(path: &Path, max_bytes: usize) -> Result<Vec<u8>, DbError> 
             File::open(path).map_err(|error| DbError::Validation(error.to_string()))
         }
     }?;
-    let mut bytes = Vec::with_capacity(metadata.len() as usize);
+    #[cfg(all(test, windows))]
+    search_profile::open();
+    let read = || -> std::io::Result<()> {
+        let mut input = &file;
+        let mut total = 0;
+        let mut buffer = [0u8; 64 * 1024];
+        loop {
+            if cancel.is_some_and(CancellationToken::is_cancelled) {
+                return Err(std::io::Error::other("cancelled"));
+            }
+            let n = input.read(&mut buffer)?;
+            if n == 0 {
+                break;
+            }
+            total += n;
+            if total > max_bytes {
+                return Err(std::io::Error::other("too large"));
+            }
+            #[cfg(all(test, windows))]
+            search_profile::read(n);
+            consume(&buffer[..n]);
+        }
+        Ok(())
+    };
     #[cfg(windows)]
-    crate::platform::windows::cloud_metadata::with_local_content_read(&file, || {
-        file.try_clone()?
-            .take(max_bytes as u64 + 1)
-            .read_to_end(&mut bytes)
-    })
-    .map_err(|_| DbError::Validation("content_source_read_failed".into()))?;
+    let result = crate::platform::windows::cloud_metadata::with_local_content_read(&file, read);
     #[cfg(not(windows))]
-    file.take(max_bytes as u64 + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|_| DbError::Validation("content_source_read_failed".into()))?;
-    if bytes.len() > max_bytes {
-        return Err(DbError::Validation(
-            "content_source_byte_limit_exceeded".into(),
-        ));
-    }
-    Ok(bytes)
+    let result = {
+        let mut read = read;
+        read()
+    };
+    result.map_err(|_| DbError::Validation("content_source_read_failed".into()))
 }
 
 fn modified_unix_seconds(metadata: &std::fs::Metadata) -> i64 {
@@ -5996,6 +6111,7 @@ mod tests {
             expected_mtime,
             &expected_hash,
             1024,
+            None,
         )
         .unwrap();
         // This models the extraction/send gap: the source changes after the
@@ -6008,6 +6124,7 @@ mod tests {
             expected_mtime,
             &expected_hash,
             1024,
+            None,
         );
         if boundary.is_ok() {
             provider_requests += 1;

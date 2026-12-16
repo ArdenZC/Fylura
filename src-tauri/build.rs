@@ -88,6 +88,7 @@ const COMMANDS: &[&str] = &[
     "get_content_run",
     "list_content_runs",
     "get_active_content_run_for_file",
+    "cancel_content_query",
     "cancel_content_run",
     "query_content_run_items",
     "get_content_artifact",

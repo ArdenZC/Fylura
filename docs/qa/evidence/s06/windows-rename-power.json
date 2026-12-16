@@ -1,0 +1,47 @@
+{
+  "original": "windows-rename-10000.csv",
+  "log_creation_local": "2026-12-16T08:51:14.6898246+08:00",
+  "log_final_write_local": "2026-12-16T09:26:43.6570877+08:00",
+  "test_duration_s": 2020.85,
+  "original_clock": "std::time::Instant",
+  "source": "System/Microsoft-Windows-Kernel-Power",
+  "events": [
+    {
+      "record_id": 270972,
+      "event_id": 506,
+      "local": "2026-12-16T08:54:21.9020522+08:00",
+      "message": "系统正在进入新型待机状态 \r\n\r\n原因: Lid。",
+      "kernel_reason": 15
+    },
+    {
+      "record_id": 270978,
+      "event_id": 507,
+      "local": "2026-12-16T08:57:32.4976175+08:00",
+      "message": "系统正在退出新型待机状态 \r\n\r\n原因: Austerity Battery Drain Budget Exceeded。",
+      "kernel_reason": 9009
+    },
+    {
+      "record_id": 270980,
+      "event_id": 506,
+      "local": "2026-12-16T08:57:32.4999214+08:00",
+      "message": "系统正在进入新型待机状态 \r\n\r\n原因: Austerity Battery Drain Budget Exceeded。",
+      "kernel_reason": 55
+    },
+    {
+      "record_id": 270987,
+      "event_id": 507,
+      "local": "2026-12-16T09:21:41.6677398+08:00",
+      "message": "系统正在退出新型待机状态 \r\n\r\n原因: Lid。",
+      "kernel_reason": 5929
+    },
+    {
+      "record_id": 270990,
+      "event_id": 506,
+      "local": "2026-12-16T09:22:10.6930605+08:00",
+      "message": "系统正在进入新型待机状态 \r\n\r\n原因: Idle Timeout。",
+      "kernel_reason": 12
+    }
+  ],
+  "standby_in_two_closed_intervals_s": 1639.763384,
+  "assessment": "Confirmed Modern Standby around batch 4. Original log has elapsed durations only. Process suspension duration and residual cause UNKNOWN. Last event has no paired wake within log window. No sample excluded."
+}

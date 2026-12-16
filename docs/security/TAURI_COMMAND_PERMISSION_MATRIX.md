@@ -60,7 +60,8 @@ existing Main-only capture/preview/confirm/execute permission boundary.
 | `file_workspace_basket_remove` | `main_state_mutation` | main | Remove explicitly selected persisted basket entry IDs | default | yes | basket lifecycle tests |
 | `file_workspace_basket_clear` | `main_state_mutation` | main | Clear persisted basket entries on explicit user request | default | yes | basket lifecycle tests |
 | `file_workspace_basket_reconcile_moves` | `main_state_mutation` | main | Update persisted basket location only from a successful journaled Move log and matching destination physical identity | default | yes | basket move reconciliation tests |
-| `file_workspace_transfer_preview` | `main_state_mutation` | main | Prepare identity-bound manual Copy/Move previews and non-overwrite conflicts | default | yes | U1 transfer regressions |
+| `file_workspace_sync_plan` | `main_state_mutation` | main | Compare two Browse-bound local roots and prepare single-use Transfer or Safe Trash previews. No execution. | default | yes | S06 tree sync |
+| `file_workspace_transfer_preview` | `main_state_mutation` | main | Prepare identity-bound manual Copy/Move previews and non-overwrite conflicts, reject overlapping Browse roots for sync Copy and folder creation | default | yes | U1 transfer regressions |
 | `file_workspace_transfer_execute` | `filesystem_mutation` | main | Execute confirmed opaque preview through existing cancellation, journal and reconciliation. Duplicate review additionally revalidates group revision, keeper, copy identities and full hashes before Safe Trash | default | yes | U1 transfer regressions |
 | `file_workspace_zip_create` | `filesystem_mutation` | main | Create a ZIP from bounded identity tickets, stream into a temporary sibling, publish without replacement, record in operation history and report progress/cancellation | default | yes | ZIP safety and operation history tests |
 | `file_workspace_zip_extract` | `filesystem_mutation` | main | Revalidate a ZIP ticket, preflight archive paths/types/size and stream files through temporary siblings with no overwrite; record partial outcomes in operation history | default | yes | ZIP traversal, conflict, cancellation and integrity tests |
@@ -87,6 +88,8 @@ existing Main-only capture/preview/confirm/execute permission boundary.
 | `file_workspace_change_pending` | `read_only` | main | Read one coalesced ephemeral Browse refresh hint | default | yes | W1-10 integration tests |
 | `file_workspace_change_refresh` | `main_state_mutation` | main | Consume a bounded change hint through the existing BrowseService | default | yes | W1-10 integration tests |
 | `file_workspace_change_dispose` | `main_state_mutation` | main | Dispose one ephemeral change monitor | default | yes | W1-10 integration tests |
+| `file_workspace_compare_content` | `read_only` | main | Compare two current Browse file refs through bounded local reads, returning equality only | default | yes | compare_content integration tests |
+| `file_workspace_cancel_compare` | `read_only` | main | Interrupt an active main-window comparison by request ID | default | yes | compare_content integration tests |
 | `file_workspace_read_eligibility` | `read_only` | main | Project current W1-07 content-read eligibility for an opaque source ref | default | yes | W1-10 integration tests |
 | `file_workspace_thumbnail_request` | `main_state_mutation` | main | Request a shared W1-08 thumbnail artifact from an opaque EntryRef | default | yes | W1-10 integration tests |
 | `file_workspace_thumbnail_cancel` | `main_state_mutation` | main | Cancel one requesting owner of a shared thumbnail task | default | yes | W1-10 integration tests |

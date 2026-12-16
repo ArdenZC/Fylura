@@ -10,6 +10,7 @@ import type { BrowseSelectionSnapshotInfo } from "../../../types/fileWorkspace";
 
 export interface ManagementSurface {
   browseSource?: BrowseSourceOwner;
+  previewEntry?: (entry: BrowseSourceOwner["entries"][number], trigger: HTMLElement) => void;
   directorySelection?: (BrowseSelectionSnapshotInfo & { sessionId: string; pathRefId: string; revision: number; excludedEntryIds: ReadonlySet<string> }) | null;
   signature: string;
   count: number | null;
@@ -69,7 +70,7 @@ export function transferDestinationContextKey(
 export interface PendingPaneTransfer {
   paneId: string; sourcePaneId?: string; sourceContextKey?: string;
   destinationContextKey?: string;
-  tickets: TransferTicket[]; action: TransferAction; destination: string;
+  tickets: TransferTicket[]; action: TransferAction; destination: string; newName?: string;
   destinationEntry?: BrowseEntryRef; destinationBrowse?: TransferBrowseDestination;
   destinationSavedPlace?: { id: string; routingHint: string }; external?: boolean;
 }

@@ -647,6 +647,13 @@ describe("W1-10 File Workspace integration", () => {
 });
 
 describe("File Workspace browser mock", () => {
+  it("never infers content equality from browser rows", async () => {
+    const ref = { kind: "ephemeral", browseSessionId: "mock", entryId: "mock" };
+    await expect(mockFileWorkspaceInvoke("file_workspace_compare_content", {
+      request: { left: ref, right: ref }
+    })).resolves.toBe("unknown");
+  });
+
   it("keeps Location -> Browse admission opaque, fresh, and fail-closed", async () => {
     const [managed] = await mockFileWorkspaceInvoke<Awaited<ReturnType<FileWorkspaceApi["locationList"]>>>(
       "file_workspace_location_list"

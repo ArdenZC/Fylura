@@ -209,6 +209,7 @@ const explicitContracts: CommandContract[] = [
       "file_workspace_basket_remove",
       "file_workspace_basket_clear",
       "file_workspace_basket_reconcile_moves",
+      "file_workspace_sync_plan",
       "file_workspace_transfer_preview",
       "file_workspace_transfer_execute",
       "file_workspace_zip_create",
@@ -379,6 +380,8 @@ const explicitContracts: CommandContract[] = [
       "file_workspace_location_list",
       "file_workspace_known_locations",
       "file_workspace_change_pending",
+      "file_workspace_compare_content",
+      "file_workspace_cancel_compare",
       "file_workspace_read_eligibility",
       "file_workspace_preview_snapshot",
     ],
@@ -696,6 +699,7 @@ describe("Tauri command permission contract", () => {
       "file_workspace_basket_remove",
       "file_workspace_basket_clear",
       "file_workspace_basket_reconcile_moves",
+      "file_workspace_sync_plan",
       "file_workspace_transfer_preview",
       "file_workspace_transfer_execute",
       "file_workspace_zip_create",
@@ -723,6 +727,8 @@ describe("Tauri command permission contract", () => {
       "file_workspace_change_pending",
       "file_workspace_change_refresh",
       "file_workspace_change_dispose",
+      "file_workspace_compare_content",
+      "file_workspace_cancel_compare",
       "file_workspace_read_eligibility",
       "file_workspace_thumbnail_request",
       "file_workspace_thumbnail_cancel",
@@ -738,6 +744,7 @@ describe("Tauri command permission contract", () => {
     // through the runtime worker pool.
     const directProjectionCommands = new Set(["file_workspace_known_locations"]);
     const directCancellationCommands = new Set([
+      "file_workspace_cancel_compare",
       "file_workspace_browse_cancel_enumeration",
       "file_workspace_change_pending",
       "file_workspace_thumbnail_cancel",
@@ -746,7 +753,7 @@ describe("Tauri command permission contract", () => {
       "file_workspace_preview_dispose",
     ]);
 
-    expect(commands).toHaveLength(48);
+    expect(commands).toHaveLength(51);
     for (const command of commands) {
       const parsed = functionBody(fileWorkspaceCommandsSource, command);
       expect(parsed, `${command} function body`).not.toBeNull();

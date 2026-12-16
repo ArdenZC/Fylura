@@ -12,10 +12,27 @@ export type KnownLocationKind = "folder" | "volume" | "cloud_provider";
 export type VolumeAvailability = "unknown" | "available" | "connected_unverified" | "permission_required" | "offline";
 export interface VolumeState { identity: string | null; kind: "unknown" | "local" | "removable" | "network" | "cloud_provider"; readOnly: boolean | null; availableBytes: number | null; totalBytes: number | null; canEject: boolean; availability?: VolumeAvailability }
 export interface KnownLocation { id: string; kind: KnownLocationKind; displayName: string; path: string; available: boolean; volume?: VolumeState | null }
-export interface TransferBrowseDestination { sessionId: string; pathRef: BrowsePathRef }
+export interface TransferBrowseDestination { sessionId: string; pathRef: BrowsePathRef; syncSource?: { sessionId: string; pathRef: BrowsePathRef; folder?: BrowseEntryRef } }
 export type SystemClipboardRequest = { kind: "read"; ticketIds?: string[] } | { kind: "write"; ticketIds: string[]; moveFiles: boolean };
 export interface SystemClipboardTransfer { tickets: TransferTicket[]; action: "copy" | "move"; owned: boolean }
+export interface TreeSyncItem {
+  path: string;
+  directory: boolean;
+  present: [boolean, boolean];
+  state: "first" | "changedLeft" | "changedRight" | "deletedLeft" | "deletedRight" | "both" | "conflict" | "deleteConflict" | "unknown";
+}
+export type TreeSyncScan = {items: TreeSyncItem[]; visible: [number, number]; hidden: [number, number]; mirrorAllowed: boolean};
+export type TreeSyncRoot = Pick<TransferBrowseDestination, "sessionId" | "pathRef">;
 export const fileManagementApi = {
+  scanTree(id: string, roots: [TreeSyncRoot, TreeSyncRoot]): Promise<TreeSyncScan> {
+    return invokeCommand("file_workspace_sync_plan", { request: { kind: "scan", id, roots } });
+  },
+  previewTreeStep(id: string, index: number, source: number, mirror: boolean): Promise<TransferPreview> {
+    return invokeCommand("file_workspace_sync_plan", { request: { kind: "preview", id, index, source, mirror } });
+  },
+  disposeTree(id: string): Promise<void> {
+    return invokeCommand("file_workspace_sync_plan", { request: { kind: "dispose", id } });
+  },
   basketPage(request: { offset: number; limit: number }): Promise<PersistentBasketPage> {
     return invokeCommand("file_workspace_basket_page", { request });
   },

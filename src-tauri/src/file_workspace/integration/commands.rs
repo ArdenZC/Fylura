@@ -459,6 +459,44 @@ pub async fn file_workspace_change_dispose<R: Runtime>(
 }
 
 #[tauri::command]
+pub async fn file_workspace_cancel_compare<R: Runtime>(
+    window: WebviewWindow<R>,
+    request: super::types::CancelCompareRequest,
+) -> Result<(), String> {
+    require_main_window(&window)?;
+    super::compare::Comparison::cancel(&request.request_id);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn file_workspace_compare_content<R: Runtime>(
+    window: WebviewWindow<R>,
+    runtime: State<'_, FileWorkspaceRuntimeOwner>,
+    request: super::types::CompareContentRequest,
+) -> Result<&'static str, String> {
+    require_main_window(&window)?;
+    let runtime = runtime.acquire_for_window(&window)?;
+    // Admit before spawning to avoid an unbounded queue of blocking reads.
+    let Some(job) = super::compare::Comparison::start(request.request_id) else {
+        return Ok("unknown");
+    };
+    spawn_runtime(
+        runtime.clone(),
+        "workspace_compare_content",
+        move |runtime| {
+            Ok(
+                match runtime.compare_content(&request.left, &request.right, || job.stopped()) {
+                    Some(true) => "same",
+                    Some(false) => "different",
+                    None => "unknown",
+                },
+            )
+        },
+    )
+    .await
+}
+
+#[tauri::command]
 pub async fn file_workspace_read_eligibility<R: Runtime>(
     window: WebviewWindow<R>,
     runtime: State<'_, FileWorkspaceRuntimeOwner>,
@@ -788,6 +826,20 @@ pub async fn file_workspace_native_drag_out<R: Runtime + 'static>(
         .map_err(|error| format!("native_drag_out_start_wait_failed:{error}"))??;
         Ok(())
     }
+}
+
+#[tauri::command]
+pub async fn file_workspace_sync_plan<R: Runtime>(
+    window: WebviewWindow<R>,
+    runtime: State<'_, FileWorkspaceRuntimeOwner>,
+    request: crate::file_ops::manual_transfer::tree_sync::Request,
+) -> Result<serde_json::Value, String> {
+    require_main_window(&window)?;
+    let runtime = runtime.acquire_for_window(&window)?;
+    spawn_runtime(runtime.clone(), "workspace_sync_plan", move |runtime| {
+        crate::file_ops::manual_transfer::tree_sync::handle(runtime, request)
+    })
+    .await
 }
 
 #[tauri::command]

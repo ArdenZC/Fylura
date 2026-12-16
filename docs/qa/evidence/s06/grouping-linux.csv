@@ -1,0 +1,4 @@
+items_per_side,complete_and_first_page_ms,maximum_timer_gap_ms,process_peak_rss_KiB,cancel_ms
+1000,11.87,8.03,49172,1.65
+10000,156.72,44.76,65208,5.39
+100000,1212.02,118.22,186540,0.92

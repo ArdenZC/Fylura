@@ -1,0 +1,4 @@
+file_mib,elapsed_ms,aggregate_mib_per_s,private_start_bytes,private_sampled_peak_bytes,rss_start_bytes,rss_sampled_peak_bytes,cancel_return_us,acl_revocation,same_path_replacement,remaining_leases
+256,248.483,2060.502,6864896,7135232,22831104,23465984,63,blocked,blocked,0
+1024,934.400,2191.781,6873088,7135232,23920640,24182784,20,blocked,blocked,0
+2048,1906.948,2147.935,7135232,7135232,24203264,24203264,30,blocked,blocked,0

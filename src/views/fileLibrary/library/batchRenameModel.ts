@@ -84,7 +84,7 @@ export function collectExecutableBatchRenamePreviews(
   previewErrors: Readonly<Record<string, string | undefined>>
 ): OperationPreview[] | null {
   const included = rows.filter((row) => !skippedIds.has(row.fileId));
-  if (!included.length) return null;
+  if (!included.length || rows.length > BATCH_RENAME_LIMIT) return null;
 
   const result: OperationPreview[] = [];
   for (const row of included) {
@@ -97,7 +97,7 @@ export function collectExecutableBatchRenamePreviews(
   return result;
 }
 
-function splitExtension(name: string) {
+export function splitExtension(name: string) {
   const dot = name.lastIndexOf(".");
   return dot > 0 ? [name.slice(0, dot), name.slice(dot)] as const : [name, ""] as const;
 }
@@ -128,4 +128,17 @@ export function validateBatchRenameName(oldName: string, newName: string): "empt
 export function keepBothCandidate(name: string, ordinal: number): string {
   const [stem, extension] = splitExtension(name);
   return `${stem} (${ordinal})${extension}`;
+}
+
+/** Independent user-reviewed batches. Never leave a final singleton that cannot enter Batch Rename. */
+export function renameRanges(total: number) {
+  const ranges: { start: number; end: number }[] = [];
+  if (!Number.isSafeInteger(total) || total < 2 || total > 10_000) return ranges;
+  for (let start = 0; start < total;) {
+    const end = Math.min(start + BATCH_RENAME_LIMIT, total);
+    const stop = total - end === 1 ? end - 1 : end;
+    ranges.push({ start, end: stop });
+    start = stop;
+  }
+  return ranges;
 }

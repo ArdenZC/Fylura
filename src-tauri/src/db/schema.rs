@@ -4,7 +4,18 @@ use serde_json::Value;
 use std::sync::OnceLock;
 
 /// 当前期望的 schema 版本号，每次需要改动 schema 时 +1
-pub(crate) const CURRENT_SCHEMA_VERSION: i32 = 51;
+pub(crate) const CURRENT_SCHEMA_VERSION: i32 = 52;
+const CREATE_SYNC_BASELINES: &str = "CREATE TABLE file_workspace_sync_baselines (
+root_pair TEXT NOT NULL,relative_path TEXT NOT NULL,left_state TEXT NOT NULL,right_state TEXT NOT NULL,batch_id TEXT NOT NULL,synced_at INTEGER NOT NULL,PRIMARY KEY(root_pair,relative_path)) WITHOUT ROWID";
+fn ensure_sync_baselines(conn: &Connection, migrating: bool) -> Result<(), DbError> {
+    let sql:Option<String>=conn.query_row("SELECT sql FROM sqlite_schema WHERE type='table' AND name='file_workspace_sync_baselines'",[],|r|r.get(0)).optional()?;
+    match sql {
+        None if migrating => conn.execute_batch(CREATE_SYNC_BASELINES)?,
+        Some(sql) if schema_sql_signature(&sql) == schema_sql_signature(CREATE_SYNC_BASELINES) => {}
+        _ => return Err(DbError::Validation("sync_baseline_schema_conflict".into())),
+    }
+    Ok(())
+}
 
 const CREATE_FILE_WORKSPACE_BASKET: &str = r#"
 CREATE TABLE IF NOT EXISTS file_workspace_basket (
@@ -332,6 +343,7 @@ pub(crate) fn migrate_with_cancellation(
             validate_global_search_covering_indexes(conn)?;
         }
         if version == CURRENT_SCHEMA_VERSION {
+            ensure_sync_baselines(conn, false)?;
             super::queries::organization::validate_one_off_sources(conn)?;
             super::schema_global_source_facts::validate(conn)?;
             super::schema_global_generations::validate(conn)?;
@@ -1164,6 +1176,11 @@ pub(crate) fn migrate_with_cancellation(
             ensure_global_index_hardening(conn)?;
             super::schema_global_source_facts::refresh_filename_first_triggers(conn)?;
             set_schema_version(conn, 51)?;
+        }
+        if version < 52 {
+            guard.check_cancelled()?;
+            ensure_sync_baselines(conn, true)?;
+            set_schema_version(conn, 52)?;
         }
         guard.check_cancelled()?;
         Ok(())
@@ -3733,6 +3750,40 @@ mod issue381_b4_p0_tests {
         assert_eq!(schema_version(&conn).unwrap(), 42);
         migrate(&conn).unwrap();
         assert_eq!(schema_version(&conn).unwrap(), CURRENT_SCHEMA_VERSION);
+    }
+
+    #[test]
+    fn schema52_sync_baselines_migrate_atomically_and_reject_conflicts() {
+        let conn = Connection::open_in_memory().unwrap();
+        migrate(&conn).unwrap();
+        conn.execute_batch("DROP TABLE file_workspace_sync_baselines; PRAGMA user_version=51; CREATE TABLE file_workspace_sync_baselines(unrelated INTEGER)").unwrap();
+        assert!(migrate(&conn).is_err());
+        assert_eq!(schema_version(&conn).unwrap(), 51);
+        conn.execute_batch("DROP TABLE file_workspace_sync_baselines")
+            .unwrap();
+        migrate(&conn).unwrap();
+        assert_eq!(schema_version(&conn).unwrap(), 52);
+        conn.execute_batch(
+            "INSERT INTO file_workspace_sync_baselines VALUES ('pair','file','a','b','batch',1)",
+        )
+        .unwrap();
+        migrate(&conn).unwrap();
+        assert_eq!(
+            conn.query_row(
+                "SELECT COUNT(*) FROM file_workspace_sync_baselines",
+                [],
+                |r| r.get::<_, i64>(0)
+            )
+            .unwrap(),
+            1
+        );
+        conn.execute_batch("DROP TABLE file_workspace_sync_baselines")
+            .unwrap();
+        assert!(migrate(&conn).is_err());
+        assert_eq!(schema_version(&conn).unwrap(), 52);
+        conn.execute_batch("PRAGMA user_version=53").unwrap();
+        assert!(migrate(&conn).is_err());
+        assert_eq!(schema_version(&conn).unwrap(), 53);
     }
 
     #[test]

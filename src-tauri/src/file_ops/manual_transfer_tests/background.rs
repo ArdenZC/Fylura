@@ -324,3 +324,75 @@ fn s08_never_grants_undo_to_a_replacement_between_items() {
     drop(rt);
     f.finish();
 }
+
+#[test]
+#[ignore = "Real elapsed 125 second admission boundary; run alone"]
+fn s08_wait_past_120_seconds_and_revalidate_before_execution() {
+    use crate::file_ops::transfer_control::{list, Admission};
+    use std::time::{Duration, Instant};
+    let f = Fixture::new();
+    let runtime = runtime(&f);
+    let target = f.root.join("after-wait");
+    fs::create_dir(&target).unwrap();
+    let changed = f.root.join("changed.txt");
+    fs::write(&changed, b"before").unwrap();
+    let captured = runtime
+        .capture_transfer(CaptureRequest {
+            refs: vec![],
+            selection: None,
+            release_ids: vec![],
+            external_paths: vec![normalize_path(&f.source), normalize_path(&changed)],
+        })
+        .unwrap();
+    let token = OperationCancellationToken::default();
+    let blocker = Admission::register("blocker", false, String::new(), String::new(), 1).unwrap();
+    blocker.acquire(&token).unwrap();
+    let mut jobs = vec![];
+    for ticket in captured {
+        let plan = preview(
+            &runtime,
+            vec![ticket.id],
+            &target,
+            TransferAction::Copy,
+            vec![],
+            vec![],
+        );
+        let admission =
+            Admission::register(&plan.id, false, ticket.path, normalize_path(&target), 1).unwrap();
+        jobs.push((
+            admission,
+            TransferExecuteRequest {
+                preview_id: plan.id,
+                confirmed: true,
+            },
+            ticket.name,
+        ));
+    }
+    assert_eq!(list().len(), 3);
+    fs::rename(&changed, f.root.join("previous.txt")).unwrap();
+    fs::write(&changed, b"before").unwrap();
+    let start = Instant::now();
+    let holder = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(125));
+        drop(blocker);
+    });
+    for (admission, request, name) in jobs {
+        admission.acquire(&token).unwrap();
+        let waited = start.elapsed().as_millis();
+        assert!(waited > 120_000);
+        let result = runtime.take_transfer(request);
+        if name == "changed.txt" {
+            assert!(result.is_err());
+            assert!(!target.join(&name).exists());
+            println!("s08-wait,changed,{waited},blocked");
+        } else {
+            let result = execute_moves_with_persistence(&f.db, result.unwrap()).unwrap();
+            assert_eq!(result.logs[0].status, "success");
+            assert_eq!(fs::read(target.join(&name)).unwrap(), b"owned fixture");
+            println!("s08-wait,unchanged,{waited},success");
+        }
+    }
+    holder.join().unwrap();
+    assert!(list().is_empty());
+    runtime.dispose();
+}

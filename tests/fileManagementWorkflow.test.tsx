@@ -87,7 +87,7 @@ beforeEach(() => {
   vi.spyOn(api,"extractZip").mockResolvedValue({ batch_id: "unzip-batch", logs: [{ ...result(["success"])[0]!, operation_type: "zip_extract", can_undo: false, can_restore: false } as OperationLog] });
   vi.spyOn(tauriApi,"onOperationProgress").mockResolvedValue(() => undefined);
   vi.spyOn(tauriApi,"cancelOperations").mockResolvedValue();
-  useFileManagementStore.setState({owner:"owner",queuedTickets:[],surface:()=>({signature:"selected",count:2,selection:{kind:"explicit",fileIds:["managed-one","managed-two"]},browse:{sessionId:"session",pathRef:{id:"root"}},routingHint:"C:/Target",refresh,clear}),basket:[],basketTotal:0,clipboard:null,results:[],statuses:{},basketOpen:false,pendingAction:null,surfaces:{},activePaneId:null,pendingTransfer:null,transferOpen:false,transferActive:false,transferRunning:false,activeTransferId:null,activeTransferTask:null,transferTicketIds:[],externalDropAction:"copy"});
+  useFileManagementStore.setState({owner:"owner",transferReview:[],queuedTickets:[],surface:()=>({signature:"selected",count:2,selection:{kind:"explicit",fileIds:["managed-one","managed-two"]},browse:{sessionId:"session",pathRef:{id:"root"}},routingHint:"C:/Target",refresh,clear}),basket:[],basketTotal:0,clipboard:null,results:[],statuses:{},basketOpen:false,pendingAction:null,surfaces:{},activePaneId:null,pendingTransfer:null,transferOpen:false,transferActive:false,transferRunning:false,activeTransferId:null,activeTransferTask:null,transferTicketIds:[],externalDropAction:"copy"});
   useOperationQueueStore.setState({ operationLogs: [], operationProgress: null, activeOperationKind: null, isOperationCanceling: false });
   mocks.platform = "win32"; mocks.navigate.mockReset().mockResolvedValue({}); mocks.setView.mockClear();
   mocks.openDirectory.mockReset().mockResolvedValue("C:/Target");
@@ -146,6 +146,11 @@ describe("File Library manual management workflow", () => {
     expect(api.executeTransfer).not.toHaveBeenCalled();
     expect(useFileManagementStore.getState().queuedTickets).toEqual([tickets[0]]);
     expect(api.captureTransfer).toHaveBeenCalledWith({ releaseIds: ["two"] });
+    expect(useFileManagementStore.getState().transferReview).toEqual([{name:"two.txt",count:1,destination:"D:/New"}]);
+    expect(document.body.textContent).toContain("Awaiting reconfirmation");
+    await click("Dismiss notice");
+    expect(useFileManagementStore.getState().transferReview).toEqual([]);
+    expect(api.executeTransfer).not.toHaveBeenCalled();
   });
   it("cancels pending items without mutation and preserves tickets held by the clipboard", async () => {
     useFileManagementStore.setState({ clipboard: { action: "copy", tickets: [tickets[0]!] } });

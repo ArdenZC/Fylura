@@ -86,10 +86,13 @@ mod reconciliation;
 ))]
 mod reconciliation_tests;
 mod recovery;
+#[cfg(test)]
+pub(crate) mod rename_probe;
 mod restore;
 #[cfg(all(test, any(target_os = "windows", target_os = "macos")))]
 mod restore_finalization_tests;
 mod reveal;
+pub mod transfer_control;
 mod types;
 mod validation;
 pub(crate) use authority::resolve_execute_selections;
@@ -640,7 +643,7 @@ pub fn cancel_operations<R: Runtime>(
     cancel: State<'_, OperationCancellationToken>,
 ) -> Result<(), String> {
     require_main_window(&window)?;
-    cancel.cancel.store(true, Ordering::Relaxed);
+    transfer_control::cancel_current(&cancel);
     Ok(())
 }
 

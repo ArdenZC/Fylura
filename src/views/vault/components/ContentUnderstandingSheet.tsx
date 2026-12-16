@@ -1,4 +1,5 @@
-import { FileSearch, Loader2, ShieldCheck, Sparkles, X } from "lucide-react";
+import { ContentSearchPanel } from "./ContentSearchPanel";
+import { FileSearch, ShieldCheck, Sparkles, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { tauriApi } from "../../../api/tauriApi";
 import { ModalPortal } from "../../../components/modal/ModalPortal";
@@ -430,14 +431,36 @@ export function ContentUnderstandingSheet({ open, detail, t, onClose, restoreFoc
               <legend className="px-1 text-xs font-semibold text-[var(--zc-text-tertiary)]">{t("contentPolicy")}</legend>
               <label className="flex items-start gap-2 text-sm"><input type="checkbox" checked={contentPolicy.enabled} onChange={(event) => { updatePolicyDirty(true); setContentPolicy({ ...contentPolicy, enabled: event.target.checked }); }} />{t("contentEnableAnalysis")}</label>
               <label className="flex items-start gap-2 text-sm"><input type="checkbox" checked={contentPolicy.localAllowed} onChange={(event) => { updatePolicyDirty(true); setContentPolicy({ ...contentPolicy, localAllowed: event.target.checked }); }} />{t("contentAllowLocal")}</label>
-              <label className="flex items-start gap-2 text-sm"><input type="checkbox" checked={contentPolicy.cloudAllowed} onChange={(event) => { updatePolicyDirty(true); setContentPolicy({ ...contentPolicy, cloudAllowed: event.target.checked }); }} />{t("contentAllowCloud")}</label>
+              <label className="flex items-start gap-2 text-sm"><input type="checkbox" disabled={contentPolicy.extractorFamilies.some(f => f === "log" || f === "source")} checked={contentPolicy.cloudAllowed} onChange={(event) => { updatePolicyDirty(true); setContentPolicy({ ...contentPolicy, cloudAllowed: event.target.checked }); }} />{t("contentAllowCloud")}</label>
+              {(["log", "source"] as const).map(family => (
+                <label key={family} className="flex items-start gap-2 text-sm">
+                  <input type="checkbox" disabled={contentPolicy.cloudAllowed}
+                    checked={contentPolicy.extractorFamilies.includes(family)}
+                    onChange={event => {
+                      updatePolicyDirty(true);
+                      const families = contentPolicy.extractorFamilies.filter(f => f !== family);
+                      if (event.target.checked) families.push(family);
+                      setContentPolicy({ ...contentPolicy, extractorFamilies: families });
+                    }} />
+                  {t(family === "log" ? "contentLocalLogs" : "contentLocalSource")}
+                </label>
+              ))}
+              <p className={mutedText}>{t("contentLocalOnlyHint")}</p>
+              <label className="flex items-start gap-2 text-sm">
+                <input type="checkbox" checked={contentPolicy.rawRetentionMode === "bounded"} onChange={(event) => {
+                  updatePolicyDirty(true);
+                  setContentPolicy({ ...contentPolicy, rawRetentionMode: event.target.checked ? "bounded" : "none", rawRetentionChars: event.target.checked ? contentPolicy.maxChars : 0 });
+                }} />
+                {t("contentRetainForSearch")}
+              </label>
+              {contentPolicy.rawRetentionMode === "bounded" ? <p className={mutedText}>{replaceCopy(t("contentRetentionLimit"), { count: contentPolicy.rawRetentionChars })}</p> : null}
               <div className="grid gap-2 sm:grid-cols-2">
                 <label className="grid gap-1 text-xs text-[var(--zc-text-secondary)]">{t("contentPerFileByteLimit")}<input className={inputSurface} type="number" min={1024} max={67108864} value={contentPolicy.maxBytes} onChange={(event) => { updatePolicyDirty(true); setContentPolicy({ ...contentPolicy, maxBytes: Number(event.target.value) }); }} /></label>
                 <label className="grid gap-1 text-xs text-[var(--zc-text-secondary)]">{t("contentPerFileCharLimit")}<input className={inputSurface} type="number" min={256} max={262144} value={contentPolicy.maxChars} onChange={(event) => { updatePolicyDirty(true); setContentPolicy({ ...contentPolicy, maxChars: Number(event.target.value) }); }} /></label>
               </div>
               {!contentPolicy.enabled ? <NoticeBanner tone="warning" title={t("contentPolicyOffTitle")}>{t("contentPolicyOffDesc")}</NoticeBanner> : null}
               {policyDirty ? <p className="text-xs text-[var(--zc-warning-text)]">{t("contentSavePolicyFirst")}</p> : null}
-              <button type="button" className={buttonSecondary} disabled={contentBusy} onClick={() => requestConfirmation(t("contentSavePolicyConfirm"), saveContentPolicy)}>{t("contentSaveRootPolicy")}</button>
+              <button type="button" className={buttonSecondary} disabled={contentBusy} onClick={() => requestConfirmation(contentPolicy.rawRetentionMode === "bounded" ? t("contentSavePolicyConfirm") + " " + replaceCopy(t("contentRetentionLimit"), { count: contentPolicy.rawRetentionChars }) : t("contentSavePolicyConfirm"), saveContentPolicy)}>{t("contentSaveRootPolicy")}</button>
             </fieldset>
           ) : <p className={mutedText}>{t("contentPolicyLoading")}</p>}
         </section>
@@ -490,7 +513,7 @@ export function ContentUnderstandingSheet({ open, detail, t, onClose, restoreFoc
           {recentContentRuns.length ? <p className={cn(mutedText, "text-xs")}>{replaceCopy(t("contentRecentRunsCount"), { count: recentContentRuns.length })}</p> : null}
         </section>
 
-        <ContentSearchPanel scope={contentScope} expectedLibraryRevision={detail.revision} t={t} />
+        <ContentSearchPanel key={JSON.stringify([detail.scanRootId, detail.revision, contentPolicy?.policyRevision, detail.contentRevision])} scope={contentScope} expectedLibraryRevision={detail.revision} t={t} />
         {contentMessage ? <p className="text-sm text-[var(--zc-text-secondary)]" aria-live="polite">{contentMessage}</p> : null}
       </div>
 
@@ -529,40 +552,6 @@ function ContentReviewDialog({ detail, preview, request, busy, t, onCancel, onCo
       </section>
     </div>
   </ModalPortal>;
-}
-
-function ContentSearchPanel({ scope, expectedLibraryRevision, t }: { scope: FileLibraryScopeV2 | null; expectedLibraryRevision: number; t: Translator }) {
-  const [query, setQuery] = useState("");
-  const [contentRevision, setContentRevision] = useState<number | null>(null);
-  const [cursor, setCursor] = useState<string | null>(null);
-  const [results, setResults] = useState<Array<{ id: string; summary: string | null }>>([]);
-  const [message, setMessage] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-  const requestEpoch = useRef(0);
-  const search = async (reset: boolean) => {
-    if (!scope) return;
-    const epoch = ++requestEpoch.current;
-    const submittedQuery = query;
-    setBusy(true);
-    setMessage(null);
-    try {
-      const revision = reset || contentRevision == null ? await tauriApi.getContentCatalogRevision() : contentRevision;
-      if (epoch !== requestEpoch.current) return;
-      const page = await tauriApi.queryContentArtifacts({ query: submittedQuery, scope, expectedLibraryRevision, expectedContentRevision: revision, limit: 10, cursor: reset ? null : cursor });
-      if (epoch !== requestEpoch.current) return;
-      setContentRevision(page.contentRevision);
-      setResults((current) => reset ? page.artifacts : [...current, ...page.artifacts]);
-      setCursor(page.nextCursor);
-    } catch (error) {
-      if (epoch !== requestEpoch.current) return;
-      const messageText = readableError(error);
-      setMessage(messageText.includes("browser_mock_content_unavailable") ? t("contentSearchUnavailable") : messageText.includes("stale") || messageText.includes("revision") ? t("contentSearchRemount") : t("contentSearchFailed"));
-      setCursor(null);
-    } finally {
-      if (epoch === requestEpoch.current) setBusy(false);
-    }
-  };
-  return <section className="grid gap-2" aria-labelledby="content-search-title"><h3 id="content-search-title" className="text-sm font-semibold">{t("contentSearchTitle")}</h3><div className="flex min-w-0 gap-2"><input className={cn(inputSurface, "min-w-0 flex-1")} value={query} onChange={(event) => { requestEpoch.current += 1; setQuery(event.target.value); setCursor(null); setContentRevision(null); setResults([]); setMessage(null); setBusy(false); }} placeholder={t("contentSearchPlaceholder")} /><button type="button" className={buttonSecondary} disabled={busy || !scope} onClick={() => void search(true).catch(() => undefined)}>{busy ? <Loader2 size={14} className="animate-spin" /> : null}{t("contentSearchAction")}</button></div>{results.length ? <ul className="grid gap-1 text-xs">{results.map((item) => <li key={item.id} className="truncate text-[var(--zc-text-secondary)]">{item.summary || t("contentNoArtifact")}</li>)}</ul> : message ? null : <p className={mutedText}>{t("contentSearchEmpty")}</p>}{cursor ? <button type="button" className="justify-self-start text-xs text-[var(--zc-primary)] underline" disabled={busy} onClick={() => void search(false).catch(() => undefined)}>{t("contentLoadMore")}</button> : null}{message ? <p className="text-xs text-[var(--zc-warning-text)]" aria-live="polite">{message}</p> : null}</section>;
 }
 
 function ContentField({ label, value }: { label: string; value: string }) {

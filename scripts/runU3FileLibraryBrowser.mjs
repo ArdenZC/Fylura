@@ -193,6 +193,8 @@ try {
   assert.equal(await compare.locator(".u3-batch-details").evaluate((details) => details.open), false);
   const visibleCompareRows = await compare.locator(".u3-compare-table").evaluate((table) => {
     const bounds = table.getBoundingClientRect();
+    const panel = table.closest(".u3-comparison-panel").getBoundingClientRect();
+    if (panel.height < 200 || panel.bottom > innerHeight) return 0;
     return [...table.querySelectorAll(".u3-compare-row")].filter((row) => {
       const rect = row.getBoundingClientRect();
       return rect.height > 0 && rect.bottom > bounds.top && rect.top < bounds.bottom;
@@ -205,6 +207,28 @@ try {
   assert.ok(Math.abs(beforeCompareTop - afterCompareTop) <= 1, "Comparison must not push the file list down");
   checks.push(`Files-first layout: first file at ${firstFileTop}px; comparison does not displace file rows`);
   await screenshot("02-compare-light.png");
+  const folderReview = compare.locator("details.sync-plan > summary");
+  await folderReview.click({timeout:5000});
+  const folderChoice = compare.getByRole("button", { name: /Create empty folder/ }).first();
+  await folderChoice.click({timeout:5000});
+  await compare.getByRole("button", { name: /Confirm empty folder/ }).waitFor({timeout:5000});
+  await screenshot("02-folder-review.png");
+  await folderReview.click();
+  checks.push("Missing folders require separate confirmation before Transfer");
+  await compare.getByRole("button", { name: "Left → Right", exact: true }).click();
+  await compare.locator(".sync-items").waitFor();
+  await screenshot("02-sync-plan.png");
+  await compare.getByRole("button", { name: "Left → Right", exact: true }).click();
+  const recursive = compare.getByRole("checkbox", { name: "Include subfolders" });
+  await recursive.check();
+  await compare.getByRole("button", { name: "Visible only on left 6", exact: true }).click();
+  await compare.getByText("MoveFolder/nested/payload.txt", { exact: true }).waitFor();
+  await screenshot("02-recursive.png");
+  await recursive.uncheck();
+  await compare.getByRole("button", { name: "Compare contents", exact: true }).click();
+  await compare.getByRole("button", { name: "Unverified 135", exact: true }).waitFor();
+  await compare.getByRole("button", { name: "Quick compare", exact: true }).click();
+  checks.push("S06 copy plan, recursive child and unsupported mock hashes stay distinct");
   await compare.getByRole("button", { name: "Metadata differs 2", exact: true }).click();
   await compare.locator(".u3-batch-details > summary").click();
   const actions = compare.locator(".u3-batch-actions > div");
@@ -307,6 +331,25 @@ try {
   await screenshot("11-task-center-folder-move.png");
   checks.push("Explicit folder Move feeds the shared task center and displays the resulting Journal/History item (browser-mock filesystem only)");
   await toolbar.locator("button.fm-result-trigger").filter({ hasText: "Tasks" }).click();
+  await openComparison();
+  await compare.getByRole("button", { name: "Right → Left", exact: true }).click();
+  const included = compare.locator(".sync-items input:checked");
+  for (const item of await included.all()) {
+    // Read the plan below by stable label, since removing one changes the checked set.
+    assert.equal(await item.isEnabled(), true);
+  }
+  const choices = compare.locator(".sync-items label");
+  for (const choice of await choices.all()) {
+    const box = choice.locator("input");
+    if (await box.isChecked() && !(await choice.innerText()).includes("Document-002.md")) await box.uncheck();
+  }
+  assert.equal(await included.count(), 1);
+  await compare.getByRole("button", { name: "Review copy · Right → Left" }).click();
+  await compare.getByRole("button", { name: "Confirm copy · Right → Left" }).click();
+  await compare.locator(".u3-comparison-panel").waitFor({ state: "hidden" });
+  await openComparison();
+  await compare.getByRole("button", { name: "Selected metadata matches 134", exact: true }).waitFor();
+  checks.push("Right-to-left sync copies only the explicitly included missing file and refreshes both panes");
   await page.getByRole("button", { name: "History", exact: true }).click();
   await page.getByRole("heading", { name: "Operation batches", exact: true }).waitFor();
   await screenshot("12-history.png");

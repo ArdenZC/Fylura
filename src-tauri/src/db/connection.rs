@@ -303,6 +303,7 @@ pub struct Database {
     pool: Pool<SqliteConnectionManager>,
     global_fts_recovery_session: Arc<()>,
     pub(crate) filename_search: Arc<FilenameSearchManager>,
+    pub(crate) content_window: Arc<Mutex<Option<crate::content::SearchWindow>>>,
     library_count_cache: Arc<Mutex<VecDeque<LibraryCountCacheEntry>>>,
     managed_ai_waker: ManagedAiWakeSlot,
     pub(crate) automation_wake: Arc<Mutex<Option<std::sync::Weak<AutomationWake>>>>,
@@ -397,6 +398,7 @@ impl Database {
             pool,
             global_fts_recovery_session: Arc::new(()),
             filename_search,
+            content_window: Default::default(),
             library_count_cache: Arc::new(Mutex::new(VecDeque::new())),
             managed_ai_waker: ManagedAiWakeSlot::default(),
             automation_wake: Arc::new(Mutex::new(None)),
@@ -582,7 +584,12 @@ impl Database {
     }
 
     pub(crate) fn conn(&self) -> Result<PooledSqliteConnection, DbError> {
+        #[cfg(test)]
+        let _probe_database =
+            crate::file_ops::rename_probe::span(crate::file_ops::rename_probe::Phase::Database);
         let connection = self.pool.get().map_err(DbError::from)?;
+        #[cfg(test)]
+        drop(_probe_database);
         let _policy = self
             .initial_index_wal_checkpoint_state
             .policy_lock

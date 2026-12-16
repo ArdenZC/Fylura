@@ -1320,6 +1320,19 @@ export interface AppSettings {
   launchAtLogin: boolean;
   backgroundIndexOnStartup: boolean;
   searchHotkey: string;
+  folderFilterShortcut?: string;
+  newTabShortcut?: string;
+  closeTabShortcut?: string;
+  copyShortcut?: string;
+  cutShortcut?: string;
+  pasteShortcut?: string;
+  renameShortcut?: string;
+  basketShortcut?: string;
+  backShortcut?: string;
+  forwardShortcut?: string;
+  previewShortcut?: string;
+  paneShortcut?: string;
+  compareShortcut?: string;
   searchScopeMode: SearchScopeMode;
   customSearchRoots: SearchRootSetting[];
   organizeRootMode: OrganizeRootMode;
@@ -1973,6 +1986,7 @@ export interface ContentArtifact {
 }
 
 export interface ContentArtifactPage {
+  verificationPending?: boolean;
   artifacts: ContentArtifact[];
   nextCursor: string | null;
   hasMore: boolean;

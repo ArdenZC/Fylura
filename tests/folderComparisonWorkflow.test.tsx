@@ -87,7 +87,7 @@ describe("comparison source-owned workflow",()=>{
     expect(host.querySelector('[role=table]')).toBeNull();
     await act(async()=>{Object.assign(sources[0],{pendingChange:null,query:{text:'sample',entryKind:'all'}});publish();});
     expect(host.textContent).toContain('Clear name and type filters');
-    await act(async()=>{Object.assign(sources[0],{query:{text:null,entryKind:'all'},entries:Array(10001).fill(entry('left','x'))});publish();});
+    await act(async()=>{Object.assign(sources[0],{query:{text:null,entryKind:'all'},entries:Array(100001).fill(entry('left','x'))});publish();});
     expect(host.textContent).toContain('Comparison capacity exceeded');
     expect(host.querySelector('[role=table]')).toBeNull();
   });

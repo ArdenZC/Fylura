@@ -122,6 +122,8 @@ fn sync_legacy_copy_flush_for_qa(_writer: &mut File) -> Result<(), AtomicMoveErr
     Ok(())
 }
 
+pub(crate) mod checkpoint;
+
 struct StagingFile<'a> {
     parent: &'a VerifiedDirectory,
     name: OsString,
@@ -129,6 +131,7 @@ struct StagingFile<'a> {
     handle: File,
     verified_identity: Option<identity::ExpectedFileIdentity>,
     committed: bool,
+    retained: bool,
 }
 
 impl<'a> StagingFile<'a> {
@@ -146,6 +149,7 @@ impl<'a> StagingFile<'a> {
             handle,
             verified_identity: None,
             committed: false,
+            retained: false,
         })
     }
 
@@ -285,7 +289,7 @@ impl<'a> StagingFile<'a> {
 
 impl Drop for StagingFile<'_> {
     fn drop(&mut self) {
-        if !self.committed {
+        if !self.committed && !self.retained {
             let _ = source_claim::delete_open_handle(
                 &self.handle,
                 self.parent,
@@ -458,7 +462,9 @@ fn copy_file_source_preserving_path(
         return Err(AtomicMoveError::SourceChanged);
     }
 
-    let mut staging = StagingFile::create(&target_parent, target_name)?;
+    let (mut staging, mut session) =
+        checkpoint::open(&target_parent, target_name, expected, &mut observer)?;
+    let resumed = session.as_ref().is_some_and(|s| s.offset > 0);
     let mut progress = crate::fs_safety::DirectoryTransferProgress::new("copying");
     progress.reset("copying", Some(1), Some(expected.size), &mut observer)?;
     if let Some(observer) = observer.as_deref_mut() {
@@ -475,6 +481,7 @@ fn copy_file_source_preserving_path(
                     source,
                     target: &staging.path,
                     expected: Some(expected),
+                    checkpoint: session.as_mut().map(|s| (s, &mut staging.retained)),
                     sync_each_file: false,
                 },
                 cancel,
@@ -495,7 +502,7 @@ fn copy_file_source_preserving_path(
     }
     progress.record_item(source, &mut observer)?;
     progress.finish(&mut observer)?;
-    staging.sync_and_verify(expected, cancel, false)?;
+    staging.sync_and_verify(expected, cancel, resumed)?;
     target_parent
         .ensure_unchanged()
         .map_err(map_directory_error)?;
@@ -1182,6 +1189,7 @@ fn copy_regular_file(
             source,
             target,
             expected: None,
+            checkpoint: None,
             sync_each_file,
         },
         cancel,
@@ -1194,6 +1202,7 @@ fn copy_regular_file(
 
 #[cfg(windows)]
 struct CopyFileContext<'a> {
+    checkpoint: Option<(&'a mut checkpoint::Session, &'a mut bool)>,
     source: &'a std::path::Path,
     target: &'a std::path::Path,
     expected: Option<&'a identity::ExpectedFileIdentity>,
@@ -1204,7 +1213,7 @@ struct CopyFileContext<'a> {
 fn copy_file_handle_to_target(
     reader: &mut File,
     writer: &mut File,
-    context: CopyFileContext<'_>,
+    mut context: CopyFileContext<'_>,
     cancel: Option<&AtomicBool>,
     progress: &mut crate::fs_safety::DirectoryTransferProgress,
     observer: &mut Option<&mut crate::fs_safety::PhaseObserver<'_>>,
@@ -1273,6 +1282,16 @@ fn copy_file_handle_to_target(
         hasher
     });
     let mut copied = 0_u64;
+    if let Some((session, _)) = context.checkpoint.as_mut() {
+        copied = measure_native_qa_copy_phase("checkpoint_recheck", || {
+            session.recheck(
+                reader,
+                writer,
+                hasher.as_mut().ok_or(AtomicMoveError::UnsafePath)?,
+                cancel,
+            )
+        })?;
+    }
     let mut buffer = measure_native_qa_copy_phase("directory_file_buffer", || {
         vec![0_u8; windows_copy_buffer_size(source_before.size)]
     });
@@ -1299,6 +1318,15 @@ fn copy_file_handle_to_target(
                     hasher.update(&buffer[..read]);
                 }
                 copied = copied.saturating_add(read as u64);
+                if let Some((session, retained)) = context.checkpoint.as_mut() {
+                    session.record(
+                        writer,
+                        copied,
+                        hasher.as_ref().ok_or(AtomicMoveError::UnsafePath)?,
+                        observer,
+                        retained,
+                    )?;
+                }
                 progress.record_bytes(context.source, read as u64, observer)?;
                 #[cfg(any(test, feature = "native-qa"))]
                 if copied < source_before.size
@@ -2489,6 +2517,7 @@ fn copy_file_from_claim(
                 source: claim.current_path(),
                 target: target_path,
                 expected: Some(claim.expected_identity()),
+                checkpoint: None,
                 sync_each_file: false,
             },
             cancel,
@@ -2590,6 +2619,14 @@ fn unique_staging_name(_target_name: &std::ffi::OsStr) -> OsString {
 
 #[cfg(windows)]
 fn create_staging_handle(parent: &VerifiedDirectory, name: &std::ffi::OsStr) -> io::Result<File> {
+    staging_handle(parent, name, false)
+}
+
+fn staging_handle(
+    parent: &VerifiedDirectory,
+    name: &std::ffi::OsStr,
+    reopen: bool,
+) -> io::Result<File> {
     use std::{
         mem,
         os::windows::{
@@ -2650,8 +2687,16 @@ fn create_staging_handle(parent: &VerifiedDirectory, name: &std::ffi::OsStr) -> 
             &mut io_status,
             std::ptr::null(),
             FILE_ATTRIBUTE_NORMAL,
-            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-            FILE_CREATE,
+            if reopen {
+                FILE_SHARE_READ
+            } else {
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE
+            },
+            if reopen {
+                windows_sys::Wdk::Storage::FileSystem::FILE_OPEN
+            } else {
+                FILE_CREATE
+            },
             FILE_NON_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT,
             std::ptr::null(),
             0,
@@ -3149,6 +3194,8 @@ mod tests {
         let mut progress_events = Vec::new();
         let mut observer = |event: crate::fs_safety::FileOperationEvent| {
             match event {
+                crate::fs_safety::FileOperationEvent::CopySession(_) => {}
+                crate::fs_safety::FileOperationEvent::DurableRange(_) => unreachable!(),
                 crate::fs_safety::FileOperationEvent::Phase(phase) => phases.push(phase),
                 crate::fs_safety::FileOperationEvent::Progress(progress) => {
                     progress_events.push(progress)

@@ -2606,7 +2606,7 @@ fn read_entry(entry: DirEntry) -> Result<PendingEntry, BrowseError> {
     })
 }
 
-fn is_hidden_entry(name: &str, metadata: &std::fs::Metadata) -> bool {
+pub(crate) fn is_hidden_entry(name: &str, metadata: &std::fs::Metadata) -> bool {
     if name.starts_with('.') {
         return true;
     }

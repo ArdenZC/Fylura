@@ -162,12 +162,14 @@ export function managementFixturePage(sessionId: string, directory: string, enum
     ref: { kind: "ephemeral", browseSessionId: sessionId, entryId: `${enumerationId}:${file.id}:${file.version}` },
     name: path.slice(path.lastIndexOf("/") + 1), displayPath: path, kind: file.directory ? "directory" : "file",
     ...(file.directory ? { pathRef: { id: `${enumerationId}:${file.id}:path` } } : { extension: path.split(".").at(-1), size: file.size ?? 10 }),
-    createdAt: file.created, modifiedAt: file.modified ?? 1, materialization: "unknown"
+    createdAt: file.created, modifiedAt: file.modified ?? 1, materialization: normalized.startsWith("C:/U3/") ? "local" : "unknown"
   }));
 }
 let systemClipboard: { tickets: TransferTicket[]; moveFiles: boolean } | null = null;
-export function isManagementCommand(command: string) { return ["file_workspace_eject_volume", "file_workspace_system_clipboard", "file_workspace_transfer_capture", "file_workspace_transfer_preview", "file_workspace_transfer_execute", "file_workspace_zip_create", "file_workspace_zip_extract", "file_workspace_places", "file_workspace_basket_add", "file_workspace_basket_page", "file_workspace_basket_capture", "file_workspace_basket_remove", "file_workspace_basket_clear", "file_workspace_basket_reconcile_moves"].includes(command); }
+export function isManagementCommand(command: string) { return ["file_workspace_eject_volume", "file_workspace_system_clipboard", "file_workspace_transfer_capture", "file_workspace_sync_plan", "file_workspace_transfer_preview", "file_workspace_transfer_tasks", "file_workspace_transfer_control", "file_workspace_transfer_execute", "file_workspace_zip_create", "file_workspace_zip_extract", "file_workspace_places", "file_workspace_basket_add", "file_workspace_basket_page", "file_workspace_basket_capture", "file_workspace_basket_remove", "file_workspace_basket_clear", "file_workspace_basket_reconcile_moves"].includes(command); }
 export function managementMock(command: string, request: any, resolve: (ref: EntryRef) => { name: string; path: string; isDirectory: boolean }, resolveLocation: (sessionId: string, pathRef?: { id: string }) => string) {
+  if (command === "file_workspace_transfer_tasks") return [];
+  if (command === "file_workspace_transfer_control") throw Error("transfer_not_active"); // Browser operations complete synchronously.
   if (command === "file_workspace_eject_volume") throw Error("storage_eject_unsupported");
   if (command === "file_workspace_zip_create" || command === "file_workspace_zip_extract") {
     const sourceTickets = command === "file_workspace_zip_create"
@@ -245,15 +247,31 @@ export function managementMock(command: string, request: any, resolve: (ref: Ent
     return { tickets: systemClipboard?.tickets ?? [], action: systemClipboard?.moveFiles ? "move" : "copy", owned: !!systemClipboard && systemClipboard.tickets.every((ticket) => request.ticketIds?.includes(ticket.id)) };
   }
   if (command.endsWith("_capture")) {
+    if ("retryLogId" in request || "resumeLogId" in request) throw Error("transfer_retry_source_changed");
     for (const id of request.releaseIds ?? []) tickets.delete(id);
     const refs: EntryRef[] = request.selection?.kind === "explicit" ? request.selection.fileIds.map((fileId: string) => ({ kind: "managed", fileId })) : request.refs ?? [];
     return refs.map((ref) => { const entry = resolve(ref); const old = [...tickets.values()].find((ticket) => ticket.path === entry.path); if (old) return old; const ticket = { id: `ticket-${++serial}`, ...entry }; tickets.set(ticket.id, ticket); return ticket; });
+  }
+  if (command === "file_workspace_sync_plan") {
+    if (request.kind === "dispose") return null;
+    throw Error("sync_native_identity_required");
   }
   if (command.endsWith("_preview")) {
     if (request.destinationBrowse) {
       if (request.destinationEntry) throw Error("transfer_destination_invalid");
       const bound = resolveLocation(request.destinationBrowse.sessionId, request.destinationBrowse.pathRef);
       const normalized = (path: string) => path.replace(/\\/g, "/").replace(/\/+$/, "");
+      const sync = request.destinationBrowse.syncSource;
+      if (sync) {
+        const a = normalized(resolveLocation(sync.sessionId, sync.pathRef)).toLowerCase() + "/";
+        const b = normalized(bound).toLowerCase() + "/";
+        if (a.startsWith(b) || b.startsWith(a)) throw Error("transfer_directory_into_itself");
+        if (request.action === "create_directory") {
+          const folder = resolve(sync.folder);
+          if (!folder.isDirectory || folder.name !== request.newName) throw Error("transfer_source_changed");
+        }
+        if (!["copy", "create_directory"].includes(request.action)) throw Error("transfer_sync_action_invalid");
+      }
       if (normalized(bound) !== normalized(request.destinationDirectory)) throw Error("transfer_destination_changed");
     }
     if (request.destinationEntry) {

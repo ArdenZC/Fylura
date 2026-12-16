@@ -1,3 +1,4 @@
+import { usePreviewShortcut } from "../preview/usePreviewShortcut";
 import { isFileLibraryFocusTarget } from "../fileLibraryInteraction";
 import { usePaneQuerySelector, usePane } from "../workbench/PaneContext";
 import { Bookmark, ChevronDown, FolderSearch, Layers, SlidersHorizontal, Tag } from "lucide-react";
@@ -8,6 +9,7 @@ import { cloneFileQuerySpec, explicitSingleSelectionId } from "../../../store/us
 import type { FileLibrarySummary, FileLibraryDetail } from "../../../types/domain";
 import { libraryScopeLabel, readableError } from "../../../utils/viewHelpers";
 import { buttonGhost, buttonSecondary, buttonSubtle, cn, buttonPrimary, raisedSurface } from "../../../utils/tw";
+import { LibraryContentSearch } from "./LibraryContentSearch";
 import { NoticeBanner, StateBlock, pageFrame } from "../../shared/ui";
 import { FileLibraryFilterPopover } from "../../vault/components/FileLibraryFilterPopover";
 import { ContentUnderstandingSheet } from "../../vault/components/ContentUnderstandingSheet";
@@ -186,6 +188,7 @@ export function LibraryMode() {
     const projected = previewSourceFromEntry(adaptLibrarySummary(file), source.collection);
     return projected ? [projected] : [];
   }));
+  usePreviewShortcut(previewSelected);
 
   const openLibraryPreview = useCallback((fileId: string, trigger: HTMLElement | null) => {
     const file = source.files.find((item) => item.id === fileId) ?? (source.detail?.id === fileId ? { ...source.detail, displayDirectory: source.detail.directory, tagCount: source.detail.tags.length } : undefined);
@@ -376,7 +379,9 @@ export function LibraryMode() {
               <button className={cn(buttonGhost, "min-h-8 px-2.5 py-1.5 text-xs")} onClick={() => void source.chooseFolders().catch(() => undefined)}><FolderSearch size={15} />{t("switchScanDirectory")}</button>
             </div>
           </div>
-          <div className="flex flex-wrap items-center gap-2"><button ref={personalTrigger} className={cn(buttonSubtle, "min-h-8 px-2 text-xs")} onClick={() => setPersonalOpen(true)}>{t("u4MyFiles")}</button>{showLibraryControls ? <><button data-library-manager="saved_views" className={cn(buttonSubtle, "min-h-8 px-2 text-xs")} onClick={() => setMetadataManager("saved_views")}><Bookmark size={14} />{t("libraryManageSavedViews")}</button><button data-library-manager="tags" className={cn(buttonSubtle, "min-h-8 px-2 text-xs")} onClick={() => setMetadataManager("tags")}><Tag size={14} />{t("libraryManageTags")}{source.tags.length ? ` · ${source.tags.length}` : ""}</button></> : null}</div>
+          <div className="flex flex-wrap items-center gap-2"><button ref={personalTrigger} className={cn(buttonSubtle, "min-h-8 px-2 text-xs")} onClick={() => setPersonalOpen(true)}>{t("u4MyFiles")}</button>{showLibraryControls ? <>
+            <LibraryContentSearch source={source} scopeText={scopeText} />
+            <button data-library-manager="saved_views" className={cn(buttonSubtle, "min-h-8 px-2 text-xs")} onClick={() => setMetadataManager("saved_views")}><Bookmark size={14} />{t("libraryManageSavedViews")}</button><button data-library-manager="tags" className={cn(buttonSubtle, "min-h-8 px-2 text-xs")} onClick={() => setMetadataManager("tags")}><Tag size={14} />{t("libraryManageTags")}{source.tags.length ? ` · ${source.tags.length}` : ""}</button></> : null}</div>
           {showLibraryControls ? <div className="flex min-h-0 flex-wrap items-center gap-1.5" aria-label={t("libraryAppliedFilters")}><span className="text-xs text-[var(--zc-text-tertiary)]">{activeFilterCount ? replaceCopy(t("libraryFiltersAppliedCount"), { count: activeFilterCount }) : t("libraryFilterAllOptions")}</span>{activeFilterCount ? <button className="text-xs text-[var(--zc-primary)] underline" onClick={source.clearFilters}>{t("libraryFilterClear")}</button> : null}</div> : null}
           {showLibraryControls && source.selection?.kind === "explicit" && source.selectedIds.size === source.files.length && source.totalCount !== null && source.totalCount > source.files.length ? <button className="justify-self-start text-xs text-[var(--zc-primary)] underline" onClick={source.selectAllMatching}>{t("librarySelectAllMatching")}</button> : null}
         </section>

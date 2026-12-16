@@ -52,7 +52,7 @@ existing Main-only capture/preview/confirm/execute permission boundary.
 | `file_workspace_eject_volume` | `main_state_mutation` | main | Explicit identity-checked native safe removal; serialized with existing operation run guard, OS veto preserved; no forced dismount | default | yes | storage identity/capacity and command permission tests |
 | `file_workspace_system_clipboard` | `main_state_mutation` | main | Explicit OS file clipboard read into existing Transfer tickets, or export live revalidated ticket paths; no renderer paths, background polling or filesystem mutation | default | yes | clipboard request/transfer ownership tests |
 | `file_workspace_native_drag_out` | `main_state_mutation` | main | Revalidate bounded Transfer ticket identities and start the OS file drag with backend-resolved paths; never accepts renderer paths | default | yes | identity-bound drag-out and permission tests |
-| `file_workspace_transfer_capture` | `main_state_mutation` | main | Resolve managed/Browse references into bounded session identity tickets | default | yes | U1 transfer regressions |
+| `file_workspace_transfer_capture` | `main_state_mutation` | main | Resolve managed/Browse references or revalidate a rolled-back Journal item or interrupted Windows Copy range with an absent target into fresh bounded session identity tickets | default | yes | U1 transfer regressions |
 | `file_workspace_transfer_capture_selection_page` | `main_state_mutation` | main | Capture one bounded page from a Rust-owned directory selection snapshot after revalidating the full direct-child identity set | default | yes | directory selection identity tests |
 | `file_workspace_basket_add` | `main_state_mutation` | main | Persist selected sources and physical identity metadata in SQLite; renderer-supplied runtime ticket IDs only | default | yes | basket identity and restart tests |
 | `file_workspace_basket_page` | `main_state_mutation` | main | Paginate persisted basket metadata and revalidate each entry's physical identity and availability | default | yes | basket state and pagination tests |
@@ -60,7 +60,10 @@ existing Main-only capture/preview/confirm/execute permission boundary.
 | `file_workspace_basket_remove` | `main_state_mutation` | main | Remove explicitly selected persisted basket entry IDs | default | yes | basket lifecycle tests |
 | `file_workspace_basket_clear` | `main_state_mutation` | main | Clear persisted basket entries on explicit user request | default | yes | basket lifecycle tests |
 | `file_workspace_basket_reconcile_moves` | `main_state_mutation` | main | Update persisted basket location only from a successful journaled Move log and matching destination physical identity | default | yes | basket move reconciliation tests |
-| `file_workspace_transfer_preview` | `main_state_mutation` | main | Prepare identity-bound manual Copy/Move previews and non-overwrite conflicts | default | yes | U1 transfer regressions |
+| `file_workspace_sync_plan` | `main_state_mutation` | main | Compare two Browse-bound local roots and prepare single-use Transfer or Safe Trash previews. No execution. | default | yes | S06 tree sync |
+| `file_workspace_transfer_preview` | `main_state_mutation` | main | Prepare identity-bound manual Copy/Move previews and non-overwrite conflicts, reject overlapping Browse roots for sync Copy and folder creation | default | yes | U1 transfer regressions |
+| `file_workspace_transfer_tasks` | `read_only` | main | Project scheduled tasks with first source and destination, item progress and queue order | default | yes | Transfer queue tests |
+| `file_workspace_transfer_control` | `main_state_mutation` | main | Reorder or cancel a queued or active preview-bound Transfer, pause at item boundaries, resume or pace streaming copies | default | yes | Transfer control regression |
 | `file_workspace_transfer_execute` | `filesystem_mutation` | main | Execute confirmed opaque preview through existing cancellation, journal and reconciliation. Duplicate review additionally revalidates group revision, keeper, copy identities and full hashes before Safe Trash | default | yes | U1 transfer regressions |
 | `file_workspace_zip_create` | `filesystem_mutation` | main | Create a ZIP from bounded identity tickets, stream into a temporary sibling, publish without replacement, record in operation history and report progress/cancellation | default | yes | ZIP safety and operation history tests |
 | `file_workspace_zip_extract` | `filesystem_mutation` | main | Revalidate a ZIP ticket, preflight archive paths/types/size and stream files through temporary siblings with no overwrite; record partial outcomes in operation history | default | yes | ZIP traversal, conflict, cancellation and integrity tests |
@@ -87,6 +90,8 @@ existing Main-only capture/preview/confirm/execute permission boundary.
 | `file_workspace_change_pending` | `read_only` | main | Read one coalesced ephemeral Browse refresh hint | default | yes | W1-10 integration tests |
 | `file_workspace_change_refresh` | `main_state_mutation` | main | Consume a bounded change hint through the existing BrowseService | default | yes | W1-10 integration tests |
 | `file_workspace_change_dispose` | `main_state_mutation` | main | Dispose one ephemeral change monitor | default | yes | W1-10 integration tests |
+| `file_workspace_compare_content` | `read_only` | main | Compare two current Browse file refs through bounded local reads, returning equality only | default | yes | compare_content integration tests |
+| `file_workspace_cancel_compare` | `read_only` | main | Interrupt an active main-window comparison by request ID | default | yes | compare_content integration tests |
 | `file_workspace_read_eligibility` | `read_only` | main | Project current W1-07 content-read eligibility for an opaque source ref | default | yes | W1-10 integration tests |
 | `file_workspace_thumbnail_request` | `main_state_mutation` | main | Request a shared W1-08 thumbnail artifact from an opaque EntryRef | default | yes | W1-10 integration tests |
 | `file_workspace_thumbnail_cancel` | `main_state_mutation` | main | Cancel one requesting owner of a shared thumbnail task | default | yes | W1-10 integration tests |
@@ -154,6 +159,7 @@ compatibility contract.
 | `get_content_run` | `read_only` | main | Read one durable content run by opaque ID | default | yes | content lifecycle tests |
 | `list_content_runs` | `read_only` | main | List bounded content run projections | default | yes | content paging tests |
 | `get_active_content_run_for_file` | `read_only` | main | Find the newest non-terminal durable content run for one file ID and return its run item | default | yes | active-run discovery tests |
+| `cancel_content_query` | `main_state_mutation` | main | Cancel one local search by opaque query UUID | default | yes | managed content cancellation tests |
 | `cancel_content_run` | `main_state_mutation` | main | Request content run cancellation under run revision CAS | default | yes | content cancellation tests |
 | `query_content_run_items` | `read_only` | main | Read content run items with an ordinal keyset cursor | default | yes | content item cursor tests |
 | `get_content_artifact` | `read_only` | main | Read bounded content facts by durable file ID | default | yes | artifact identity/privacy tests |

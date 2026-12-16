@@ -2189,3 +2189,224 @@ fn browse_launch_rejects_paths_foreign_stale_missing_and_non_file_refs() {
     runtime.dispose();
     assert!(runtime.resolve_browse_launch_path(&request).is_err());
 }
+
+#[test]
+fn compare_content_rejects_renderer_paths_and_managed_refs() {
+    let entry = serde_json::json!({"kind":"ephemeral","browseSessionId":"s","entryId":"e"});
+    for right in [
+        serde_json::json!({"path":"/tmp/entry"}),
+        serde_json::json!({"kind":"managed","fileId":"1"}),
+    ] {
+        assert!(
+            serde_json::from_value::<super::types::CompareContentRequest>(
+                serde_json::json!({"requestId":"test","left":entry,"right":right})
+            )
+            .is_err()
+        );
+    }
+}
+
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+#[test]
+fn compare_content_streams_only_current_eligible_browse_files() {
+    let fixture = Fixture::new("compare-content");
+    let runtime = fixture.runtime();
+    let mut bytes = vec![42u8; 300_000];
+    fs::write(fixture.root.join("left.bin"), &bytes).unwrap();
+    fs::write(fixture.root.join("right.bin"), &bytes).unwrap();
+    bytes[299_999] = 0;
+    fs::write(fixture.root.join("other.bin"), bytes).unwrap();
+    fs::File::create(fixture.root.join("large.bin"))
+        .unwrap()
+        .set_len(super::compare::MAX_FILE_BYTES + 1)
+        .unwrap();
+    let opened = runtime.open_browse(open_request(&fixture)).unwrap();
+    let enumerate = |id: &str| {
+        runtime
+            .start_enumeration(BrowseStartEnumerationRequest {
+                session_id: opened.session_id.clone(),
+                request_id: id.to_owned(),
+                path_ref: opened.root_path_ref.clone(),
+                page_size: 128,
+                query: Default::default(),
+            })
+            .unwrap()
+    };
+    let page = enumerate("compare");
+    let entry = |name: &str| {
+        &page
+            .entries
+            .iter()
+            .find(|e| e.name == name)
+            .unwrap()
+            .entry_ref
+    };
+    let compare = |right| runtime.compare_content(entry("left.bin"), entry(right), || false);
+    assert_eq!(compare("right.bin"), Some(true));
+    let polls = std::cell::Cell::new(0);
+    assert_eq!(
+        runtime.compare_content(entry("left.bin"), entry("right.bin"), || {
+            polls.set(polls.get() + 1);
+            polls.get() >= 3
+        }),
+        None
+    );
+    assert!(polls.get() >= 3);
+    assert_eq!(runtime.inner.read_gate.active_lease_count(), 0);
+    assert_eq!(compare("other.bin"), Some(false));
+    assert_eq!(compare("nested"), None);
+    assert_eq!(compare("large.bin"), None);
+    runtime
+        .inner
+        .read_gate
+        .set_test_eligibility(Some(ContentReadEligibility::MaterializationRequired));
+    assert_eq!(compare("right.bin"), None);
+    runtime.inner.read_gate.set_test_eligibility(None);
+    enumerate("refresh");
+    assert_eq!(compare("right.bin"), None);
+    assert_eq!(runtime.inner.read_gate.active_lease_count(), 0);
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "Windows large-file comparison, real ACL changes and resource measurements"]
+fn s06_large_comparison_evidence() {
+    use std::io::{Seek, Write};
+    use windows_sys::Win32::System::{
+        ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX},
+        Threading::GetCurrentProcess,
+    };
+    let memory = || {
+        let mut m = PROCESS_MEMORY_COUNTERS_EX {
+            cb: std::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32,
+            ..Default::default()
+        };
+        // SAFETY: the process pseudo-handle is valid and m matches the supplied size.
+        assert_ne!(
+            unsafe {
+                GetProcessMemoryInfo(GetCurrentProcess(), std::ptr::addr_of_mut!(m).cast(), m.cb)
+            },
+            0
+        );
+        (m.PrivateUsage, m.WorkingSetSize)
+    };
+    let fixture = Fixture::new("s06-hash");
+    let rt = fixture.runtime();
+    let chunk = vec![0x37_u8; 1024 * 1024];
+    for mib in [256, 1024, 2048] {
+        let dir = fixture.root.join(format!("pair-{mib}"));
+        fs::create_dir(&dir).unwrap();
+        let left = dir.join("left.bin");
+        let right = dir.join("right.bin");
+        for path in [&left, &right] {
+            let mut file = fs::File::create(path).unwrap();
+            for _ in 0..mib {
+                file.write_all(&chunk).unwrap();
+            }
+            file.sync_all().unwrap();
+        }
+        let mut req = open_request(&fixture);
+        req.routing_hint = dir.to_string_lossy().into_owned();
+        let opened = rt.open_browse(req).unwrap();
+        let page = rt
+            .start_enumeration(BrowseStartEnumerationRequest {
+                session_id: opened.session_id.clone(),
+                request_id: format!("large-{mib}"),
+                path_ref: opened.root_path_ref.clone(),
+                page_size: 128,
+                query: Default::default(),
+            })
+            .unwrap();
+        let entry = |name: &str| {
+            &page
+                .entries
+                .iter()
+                .find(|e| e.name == name)
+                .unwrap()
+                .entry_ref
+        };
+        let compare = |stop: &dyn Fn() -> bool| {
+            rt.compare_content(entry("left.bin"), entry("right.bin"), stop)
+        };
+        let base = memory();
+        let peak = std::cell::Cell::new(base);
+        let count = std::cell::Cell::new(0u64);
+        let start = Instant::now();
+        let result = compare(&|| {
+            count.set(count.get() + 1);
+            if count.get().is_multiple_of(64) {
+                let now = memory();
+                peak.set((peak.get().0.max(now.0), peak.get().1.max(now.1)));
+            }
+            false
+        });
+        let ms = start.elapsed().as_secs_f64() * 1000.;
+        assert_eq!(result, Some(true), "size={mib},ms={ms}");
+        let job = super::compare::Comparison::start(format!("s06-cancel-{mib}")).unwrap();
+        let cancelled = std::cell::Cell::new(None);
+        count.set(0);
+        assert_eq!(
+            compare(&|| {
+                count.set(count.get() + 1);
+                if count.get() == 64 {
+                    cancelled.set(Some(Instant::now()));
+                    super::compare::Comparison::cancel(&format!("s06-cancel-{mib}"));
+                }
+                job.stopped()
+            }),
+            None
+        );
+        let cancel_us = cancelled.get().unwrap().elapsed().as_micros();
+        assert_eq!(rt.inner.read_gate.active_lease_count(), 0);
+        let acl = |args: &[&str]| {
+            std::process::Command::new("icacls.exe")
+                .arg(&right)
+                .args(args)
+                .output()
+                .unwrap()
+                .status
+                .success()
+        };
+        count.set(0);
+        let denied = compare(&|| {
+            count.set(count.get() + 1);
+            if count.get() == 64 {
+                assert!(acl(&["/deny", "*S-1-1-0:(RD)"]));
+                assert!(fs::File::open(&right).is_err());
+            }
+            false
+        });
+        assert!(acl(&["/remove:d", "*S-1-1-0"]));
+        assert_eq!(denied, None);
+        assert!(count.get() >= 64);
+        count.set(0);
+        let replaced = compare(&|| {
+            count.set(count.get() + 1);
+            if count.get() == 64 {
+                fs::rename(&right, dir.join("replaced.bin")).unwrap();
+                let mut file = fs::File::create(&right).unwrap();
+                file.seek(std::io::SeekFrom::Start(mib as u64 * 1024 * 1024 - 1))
+                    .unwrap();
+                file.write_all(&[1]).unwrap();
+            }
+            false
+        });
+        assert!(count.get() >= 64);
+        assert_eq!(replaced, None);
+        assert_eq!(rt.inner.read_gate.active_lease_count(), 0);
+        println!(
+            "HASHCSV,{mib},{ms:.3},{:.3},{},{},{},{},{cancel_us},blocked,blocked,0",
+            2000. * mib as f64 / ms,
+            base.0,
+            peak.get().0,
+            base.1,
+            peak.get().1
+        );
+        rt.dispose_browse(super::types::BrowseSessionRequest {
+            session_id: opened.session_id,
+        })
+        .unwrap();
+        fs::remove_dir_all(dir).unwrap();
+    }
+    rt.dispose();
+}

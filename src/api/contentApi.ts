@@ -45,8 +45,12 @@ export const contentApi = {
   getContentArtifact(fileId: string): Promise<ContentArtifact | null> {
     return invokeCommand<ContentArtifact | null>("get_content_artifact", { fileId });
   },
-  queryContentArtifacts(request: { query: string; scope: FileLibraryScopeV2; expectedLibraryRevision: number; expectedContentRevision: number; limit: number; cursor?: string | null }): Promise<ContentArtifactPage> {
-    return invokeCommand<ContentArtifactPage>("query_content_artifacts", { request });
+  cancelContentQuery(queryId: string): Promise<void> {
+    return invokeCommand<void>("cancel_content_query", { queryId });
+  },
+  queryContentArtifacts(request: { queryId?: string; query: string; scope: FileLibraryScopeV2; expectedLibraryRevision: number; expectedContentRevision: number; limit: number; cursor?: string | null }): Promise<ContentArtifactPage> {
+    const { queryId, ...page } = request;
+    return invokeCommand<ContentArtifactPage>("query_content_artifacts", { request: page, queryId });
   },
   rebuildContentArtifact(fileId: string, expectedRevision: number, confirmed = true): Promise<ContentArtifact> {
     return invokeCommand<ContentArtifact>("rebuild_content_artifact", { request: { fileId, expectedRevision, confirmed } });

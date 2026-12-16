@@ -1,0 +1,6 @@
+.sync-plan { margin-block: 8px; padding: 8px; border: 1px solid var(--zc-border); border-radius: 7px; overflow-wrap: anywhere; }
+.sync-plan p { margin-block: 6px; }
+.sync-items { margin-block: 6px; max-height: 24vh; overflow: auto; }
+.sync-items label { padding: 4px; border-bottom: 1px solid var(--zc-border); flex-wrap: wrap; }
+.sync-items bdi { flex: 1 1 120px; white-space: pre-wrap; }
+.sync-items span { margin-inline-start: auto; font-variant-numeric: tabular-nums; }

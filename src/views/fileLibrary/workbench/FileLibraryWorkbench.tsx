@@ -1,3 +1,4 @@
+import { LinkedNavigation } from "./LinkedNavigation";
 import { WorkbenchLayout } from "./WorkbenchLayout";
 import { isTauri } from "@tauri-apps/api/core";
 import { FolderComparison } from "../compare/FolderComparison";
@@ -20,7 +21,9 @@ import {
   FileLibraryExperienceProvider,
   useFileLibraryExperience,
 } from "../FileLibraryExperienceProvider";
-import { useChromeContext, useI18nContext } from "../../../contexts/AppContexts";
+import { isFileLibraryShortcutExcludedTarget } from "../fileLibraryInteraction";
+import { FILE_SHORTCUTS, matchesAcceleratorEvent, matchesFileShortcut } from "../../../utils/hotkeys";
+import { useSettingsContext, useChromeContext, useI18nContext } from "../../../contexts/AppContexts";
 import { playOverlayEnter, playOverlayExit, playPaneEnter, prefersReducedMotion } from "../../../utils/motion";
 import { defaultFileLibraryProjection } from "../../../store/useFileLibraryV2Store";
 import { useFileLibraryStore } from "../../../store/useFileLibraryStore";
@@ -55,7 +58,7 @@ import type { Translator } from "../../../types/ui";
 import { useWorkbenchDrag } from "./useWorkbenchDrag";
 import { NamedWorkspaces } from "./NamedWorkspaces";
 import { useNativeFileDrop } from "./useNativeFileDrop";
-import { fileLibraryPathPlatform, normalizeFileLibraryPath } from "../pathSemantics";
+import { fileLibraryPathPlatform, mutationRefreshKey } from "../pathSemantics";
 import "./workbench.css";
 /* v5：文件页复刻层，必须排在工作台与文件库样式之后 */
 import "../../../styles/v5-files.css";
@@ -142,6 +145,8 @@ function WorkbenchSession({
 }) {
   const { controller: rootController } = useFileLibraryExperience();
   const { platform } = useChromeContext();
+  const { settings } = useSettingsContext();
+  const { newTabShortcut, closeTabShortcut } = settings;
   const { language, t } = useI18nContext();
   const tRef = useRef(t);
   tRef.current = t;
@@ -456,13 +461,15 @@ function WorkbenchSession({
   }, [model, rootController]);
   useEffect(() => {
     const key = (event: KeyboardEvent) => {
-      if (workspaceActive && event.key === "F6" && !event.defaultPrevented &&
+      if (event.isComposing || event.keyCode === 229) return;
+      const nextPane = matchesFileShortcut(event, "paneShortcut", settings, platform);
+      if (workspaceActive && (event.key === "F6" || nextPane && !isFileLibraryShortcutExcludedTarget(event.target)) && !event.defaultPrevented &&
           !document.querySelector('[aria-modal="true"]') && !useFileManagementStore.getState().transferOpen) {
         event.preventDefault();
         const snapshot = model.getSnapshot();
         const tab = snapshot.tabs.find((item) => item.id === snapshot.activeTabId)!;
         const index = tab.panes.findIndex((pane) => pane.id === tab.activePaneId);
-        const next = tab.panes[(index + (event.shiftKey ? -1 : 1) + tab.paneCount) % tab.paneCount];
+        const next = tab.panes[(index + (!nextPane && event.shiftKey ? -1 : 1) + tab.paneCount) % tab.paneCount];
         focus(tab.id, next.id);
         requestAnimationFrame(() => root.current?.querySelector<HTMLElement>(`[data-pane-id="${next.id}"]`)?.focus());
         return;
@@ -470,7 +477,7 @@ function WorkbenchSession({
       if (
         !workspaceActive ||
         event.defaultPrevented ||
-        event.isComposing ||
+        isFileLibraryShortcutExcludedTarget(event.target) ||
         event.altKey ||
         !(event.ctrlKey || event.metaKey) ||
         document.querySelector('[aria-modal="true"]') ||
@@ -481,10 +488,16 @@ function WorkbenchSession({
       const tab = snapshot.tabs.find(
         (item) => item.id === snapshot.activeTabId,
       )!;
-      if (event.key.toLowerCase() === "t") {
+      if (matchesFileShortcut(event, "compareShortcut", settings, platform)) {
+        const trigger = root.current?.querySelector<HTMLButtonElement>(".u3-compare-trigger button");
+        if (!trigger || trigger.disabled) return;
+        event.preventDefault();
+        trigger.focus();
+        trigger.click();
+      } else if (matchesAcceleratorEvent(event, newTabShortcut ?? FILE_SHORTCUTS.newTabShortcut, platform)) {
         event.preventDefault();
         add();
-      } else if (event.key.toLowerCase() === "w") {
+      } else if (matchesAcceleratorEvent(event, closeTabShortcut ?? FILE_SHORTCUTS.closeTabShortcut, platform)) {
         event.preventDefault();
         closeTab(tab.id);
       } else if (event.key === "Tab") {
@@ -500,7 +513,7 @@ function WorkbenchSession({
     };
     window.addEventListener("keydown", key);
     return () => window.removeEventListener("keydown", key);
-  }, [add, closeTab, focus, model, workspaceActive]);
+  }, [add, closeTab, focus, model, workspaceActive, newTabShortcut, closeTabShortcut, platform, settings]);
   const beforeMutation = useCallback(async () => {
     await Promise.all(
       [...previews.current.values()].map((preview) =>
@@ -512,7 +525,7 @@ function WorkbenchSession({
     async (directories: string[]) => {
       // These strings only route projection refresh, never filesystem authorization.
       const pathPlatform = fileLibraryPathPlatform(platform);
-      const key = (path: string) => normalizeFileLibraryPath(path, pathPlatform);
+      const key = (path: string) => mutationRefreshKey(path, pathPlatform);
       const touched = new Set(directories.map(key).filter((path): path is string => path !== null));
       const affected = model
         .getSnapshot()
@@ -840,7 +853,9 @@ function WorkbenchSession({
               <span>{t("wbCompareQuick")}</span>
             </button>
           ) : null}
-          {active.paneCount === 2 ? <FolderComparison key={active.id} compact={!wide} paneIds={visiblePanes.map((pane) => pane.id)} activate={(id) => focus(active.id, id)} /> : null}
+          {wide && destinationPane && <LinkedNavigation key={JSON.stringify(["linked-navigation", active.id, ...visiblePanes.map(p => p.id)])}
+            panes={visiblePanes} activeId={active.activePaneId} destinationId={destinationPane.id} locked={locked || transferLocked} />}
+          {active.paneCount >= 2 ? <FolderComparison key={JSON.stringify([active.id, ...visiblePanes.map(pane => pane.id)])} compact={!wide} paneIds={visiblePanes.map((pane) => pane.id)} activate={(id) => focus(active.id, id)} /> : null}
           <div className="wb-pane-menu" data-pane-menu data-open={paneMenuOpen ? "true" : "false"}>
             <button
               ref={paneMenuTriggerRef}

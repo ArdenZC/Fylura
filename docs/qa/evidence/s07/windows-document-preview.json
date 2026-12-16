@@ -1,0 +1,40 @@
+{
+  "date": "2026-12-16",
+  "platform": "Windows x64",
+  "layer": "Rust FileWorkspaceRuntime open_browse, create_preview, start_preview and dispose_preview on real local files. No installed GUI or macOS Quick Look.",
+  "fixtures": "src-tauri/tests/fixtures/content-s07 and temporary test-owned malformed or oversize files",
+  "baseline": "738b49795d930f9606e8f0091ec5b697205013c1 + new failing integration test",
+  "beforeStoppedAtDocx": {
+    "txt": "text",
+    "md": "safe_html",
+    "log": "text",
+    "rs": "text",
+    "pdf": "pdf_range",
+    "docx": "metadata"
+  },
+  "after": {
+    "txt": "text",
+    "md": "safe_html",
+    "log": "text",
+    "rs": "text",
+    "pdf": "pdf_range",
+    "docx": "text",
+    "xlsx": "text",
+    "pptx": "text",
+    "corrupt.docx": "metadata",
+    "oversize.xlsx": "metadata",
+    "invalid.txt": "metadata"
+  },
+  "scope": "Office output is extracted text only. The complete source must fit 524288 bytes. PDF verifies a length-matched range asset, not rendered pixels.",
+  "rust": {
+    "command": "cargo test --manifest-path src-tauri/Cargo.toml --lib -- content:: preview_providers:: native_preview_tests:: --nocapture --test-threads=2",
+    "passed": 53,
+    "ignored": [
+      "live_search_profile"
+    ]
+  },
+  "frontend": {
+    "command": "npm test -- tests/previewSecurityRegression.test.tsx tests/previewReader.test.tsx tests/fileLibraryW304PreviewProviders.test.ts tests/pdfPreviewRangeTransport.test.ts",
+    "passed": 31
+  }
+}

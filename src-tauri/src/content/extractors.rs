@@ -206,6 +206,12 @@ pub(super) fn pdf_text_extraction_with_limits_and_hook(
     if bytes.len() < 5 || !bytes.starts_with(b"%PDF-") {
         return blocked("content_pdf_invalid");
     }
+    // Standard encrypted PDFs may declare /Encrypt only in the trailer.
+    match contains_pdf_token_bounded(bytes, b"/Encrypt", deadline, cancel) {
+        Ok(true) => return blocked("content_encrypted_document"),
+        Ok(false) => {}
+        Err(stop) => return Ok(pdf_stop_extraction(stop)),
+    }
     let mut accumulator = PdfTextAccumulator::new(policy.max_chars.max(0) as usize);
     let mut objects = 0_usize;
     let mut pages = 0_i64;
@@ -244,13 +250,7 @@ pub(super) fn pdf_text_extraction_with_limits_and_hook(
             Ok(false) => {}
             Err(stop) => return Ok(pdf_stop_extraction(stop)),
         }
-        let encrypted = match contains_pdf_token_bounded(object, b"/Encrypt", deadline, cancel) {
-            Ok(value) => value,
-            Err(stop) => return Ok(pdf_stop_extraction(stop)),
-        };
-        if encrypted {
-            return blocked("content_encrypted_document");
-        }
+
         let is_page = match contains_pdf_type_page_bounded(object, deadline, cancel) {
             Ok(value) => value,
             Err(stop) => return Ok(pdf_stop_extraction(stop)),
@@ -940,6 +940,29 @@ pub(super) fn office_xml_extraction(
     policy: &ContentScopePolicyDto,
     names: &[&str],
 ) -> Result<Extraction, DbError> {
+    office_xml_bounded(
+        family,
+        bytes,
+        policy,
+        names,
+        policy.max_bytes as u64,
+        &|| true,
+    )
+}
+
+pub(super) fn office_xml_bounded(
+    family: &str,
+    bytes: Vec<u8>,
+    policy: &ContentScopePolicyDto,
+    names: &[&str],
+    xml_limit: u64,
+    active: &dyn Fn() -> bool,
+) -> Result<Extraction, DbError> {
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let running = || active() && Instant::now() < deadline;
+    if !running() {
+        return Err(DbError::Validation("content_extractor_cancelled".into()));
+    }
     let mut archive = ZipArchive::new(Cursor::new(bytes))
         .map_err(|_| DbError::Validation("content_office_container_invalid".into()))?;
     if archive.len() > 1_000 {
@@ -956,11 +979,19 @@ pub(super) fn office_xml_extraction(
         .iter()
         .map(|name| (*name).to_string())
         .collect::<Vec<_>>();
+    // Do not publish unused (possibly deleted) strings as a separate worksheet.
+    // Referenced cells are resolved through the bounded lookup below.
+    if family == "xlsx" {
+        target_names.retain(|name| name != "xl/sharedStrings.xml");
+    }
     let mut member_names = HashSet::new();
     // zip 9 indexes by raw filename bytes. Keep decoded-name lookup semantics
     // for Office discovery, after the existing duplicate-name validation.
     let mut member_indices = HashMap::new();
     for index in 0..archive.len() {
+        if !running() {
+            return Err(DbError::Validation("content_extractor_cancelled".into()));
+        }
         let entry = archive
             .by_index(index)
             .map_err(|_| DbError::Validation("content_office_container_invalid".into()))?;
@@ -993,6 +1024,9 @@ pub(super) fn office_xml_extraction(
     if family == "xlsx" || family == "pptx" {
         let mut discovered = Vec::new();
         for index in 0..archive.len() {
+            if !running() {
+                return Err(DbError::Validation("content_extractor_cancelled".into()));
+            }
             let entry = archive
                 .by_index(index)
                 .map_err(|_| DbError::Validation("content_office_container_invalid".into()))?;
@@ -1025,13 +1059,20 @@ pub(super) fn office_xml_extraction(
             reason: Some("content_page_limit_exceeded".into()),
         });
     }
-    let deadline = Instant::now() + Duration::from_secs(2);
+    let mut decompressed_bytes = 0_u64;
     let shared_strings = if family == "xlsx" {
         if let Some(&index) = member_indices.get("xl/sharedStrings.xml") {
             let mut entry = archive
                 .by_index(index)
                 .map_err(|_| DbError::Validation("content_office_container_invalid".into()))?;
-            let xml = match read_zip_entry_bounded(&mut entry, policy.max_bytes as u64, deadline) {
+            if entry.size() > xml_limit
+                || entry.size() > entry.compressed_size().saturating_mul(100)
+            {
+                return Err(DbError::Validation(
+                    "content_archive_entry_limit_exceeded".into(),
+                ));
+            }
+            let xml = match read_active_xml(&mut entry, xml_limit, deadline, active) {
                 Ok(xml) => xml,
                 Err(error) => {
                     let code = content_error_code(&error);
@@ -1049,7 +1090,8 @@ pub(super) fn office_xml_extraction(
                     });
                 }
             };
-            match parse_xlsx_shared_strings(&xml) {
+            decompressed_bytes = xml.len() as u64;
+            match parse_xlsx_shared_strings(&xml, &running) {
                 Ok(values) => values,
                 Err(_) => {
                     return Ok(Extraction {
@@ -1069,7 +1111,6 @@ pub(super) fn office_xml_extraction(
         Vec::new()
     };
     let mut text = String::new();
-    let mut decompressed_bytes = 0_u64;
     let mut total_rows = 0_i64;
     for name in &target_names {
         if Instant::now() > deadline {
@@ -1098,7 +1139,7 @@ pub(super) fn office_xml_extraction(
                 reason: Some("content_encrypted_document".into()),
             });
         }
-        if entry.size() > policy.max_bytes as u64
+        if entry.size() > xml_limit
             || (entry.compressed_size() > 0
                 && entry.size() > entry.compressed_size().saturating_mul(100))
         {
@@ -1111,7 +1152,8 @@ pub(super) fn office_xml_extraction(
                 reason: Some("content_archive_entry_limit_exceeded".into()),
             });
         }
-        let xml = match read_zip_entry_bounded(&mut entry, policy.max_bytes as u64, deadline) {
+        let remaining = (policy.max_bytes as u64).saturating_sub(decompressed_bytes);
+        let xml = match read_active_xml(&mut entry, xml_limit.min(remaining), deadline, active) {
             Ok(xml) => xml,
             Err(error) => {
                 let code = content_error_code(&error);
@@ -1141,9 +1183,9 @@ pub(super) fn office_xml_extraction(
             });
         }
         let parsed = if family == "xlsx" && name.starts_with("xl/worksheets/") {
-            parse_xlsx_sheet_text(&xml, &shared_strings, policy.max_rows)
+            parse_sheet_active(&xml, &shared_strings, policy.max_rows, &running)
         } else {
-            parse_xml_text(&xml).map(|text| (text, 0))
+            parse_xml_active(&xml, &running).map(|text| (text, 0))
         };
         let (part_text, rows) = match parsed {
             Ok(value) => value,
@@ -1196,16 +1238,29 @@ pub(super) fn office_xml_extraction(
     })
 }
 
+#[cfg(test)]
 pub(super) fn read_zip_entry_bounded<R: Read>(
     reader: &mut R,
     max_bytes: u64,
     deadline: Instant,
+) -> Result<Vec<u8>, DbError> {
+    read_active_xml(reader, max_bytes, deadline, &|| true)
+}
+
+fn read_active_xml<R: Read>(
+    reader: &mut R,
+    max_bytes: u64,
+    deadline: Instant,
+    active: &dyn Fn() -> bool,
 ) -> Result<Vec<u8>, DbError> {
     let mut bytes = Vec::new();
     let mut chunk = [0_u8; 32 * 1024];
     loop {
         if Instant::now() > deadline {
             return Err(DbError::Validation("content_extractor_timeout".into()));
+        }
+        if !active() {
+            return Err(DbError::Validation("content_extractor_cancelled".into()));
         }
         let read = reader
             .read(&mut chunk)
@@ -1256,13 +1311,22 @@ pub(super) fn register_office_member_name(
     }
 }
 
+#[cfg(test)]
 pub(super) fn parse_xml_text(xml: &[u8]) -> Result<String, DbError> {
+    parse_xml_active(xml, &|| true)
+}
+fn parse_xml_active(xml: &[u8], active: &dyn Fn() -> bool) -> Result<String, DbError> {
     let mut reader = XmlReader::from_reader(Cursor::new(xml));
     reader.config_mut().trim_text(false);
     let mut buffer = Vec::new();
     let mut text = String::new();
     let mut depth = 0_i32;
+    let mut events = 0usize;
     loop {
+        events += 1;
+        if events.is_multiple_of(256) && !active() {
+            return Err(DbError::Validation("content_extractor_cancelled".into()));
+        }
         match reader.read_event_into(&mut buffer) {
             Ok(Event::Start(_)) => enter_office_xml_depth(&mut depth)?,
             Ok(Event::End(_)) => {
@@ -1317,7 +1381,10 @@ pub(super) fn parse_xml_text(xml: &[u8]) -> Result<String, DbError> {
     Ok(text)
 }
 
-pub(super) fn parse_xlsx_shared_strings(xml: &[u8]) -> Result<Vec<String>, DbError> {
+fn parse_xlsx_shared_strings(
+    xml: &[u8],
+    active: &dyn Fn() -> bool,
+) -> Result<Vec<String>, DbError> {
     let mut reader = XmlReader::from_reader(Cursor::new(xml));
     reader.config_mut().trim_text(false);
     let mut buffer = Vec::new();
@@ -1325,7 +1392,12 @@ pub(super) fn parse_xlsx_shared_strings(xml: &[u8]) -> Result<Vec<String>, DbErr
     let mut in_item = false;
     let mut current = String::new();
     let mut depth = 0_i32;
+    let mut events = 0usize;
     loop {
+        events += 1;
+        if events.is_multiple_of(256) && !active() {
+            return Err(DbError::Validation("content_extractor_cancelled".into()));
+        }
         match reader.read_event_into(&mut buffer) {
             Ok(Event::Start(event)) if event.local_name().as_ref() == b"si" => {
                 enter_office_xml_depth(&mut depth)?;
@@ -1390,10 +1462,19 @@ pub(super) fn parse_xlsx_shared_strings(xml: &[u8]) -> Result<Vec<String>, DbErr
     Ok(values)
 }
 
+#[cfg(test)]
 pub(super) fn parse_xlsx_sheet_text(
     xml: &[u8],
     shared_strings: &[String],
     max_rows: i64,
+) -> Result<(String, i64), DbError> {
+    parse_sheet_active(xml, shared_strings, max_rows, &|| true)
+}
+fn parse_sheet_active(
+    xml: &[u8],
+    shared_strings: &[String],
+    max_rows: i64,
+    active: &dyn Fn() -> bool,
 ) -> Result<(String, i64), DbError> {
     let mut reader = XmlReader::from_reader(Cursor::new(xml));
     reader.config_mut().trim_text(false);
@@ -1405,7 +1486,12 @@ pub(super) fn parse_xlsx_sheet_text(
     let mut cell_value = String::new();
     let mut in_value = false;
     let mut depth = 0_i32;
+    let mut events = 0usize;
     loop {
+        events += 1;
+        if events.is_multiple_of(256) && !active() {
+            return Err(DbError::Validation("content_extractor_cancelled".into()));
+        }
         match reader.read_event_into(&mut buffer) {
             Ok(Event::Start(event)) if event.local_name().as_ref() == b"row" => {
                 enter_office_xml_depth(&mut depth)?;
@@ -1453,14 +1539,14 @@ pub(super) fn parse_xlsx_sheet_text(
                             .trim()
                             .parse::<usize>()
                             .ok()
-                            .and_then(|index| shared_strings.get(index).cloned())
+                            .and_then(|index| shared_strings.get(index).map(String::as_str))
                             .unwrap_or_default()
                     } else {
-                        cell_value.clone()
+                        cell_value.as_str()
                     };
                     if !value.is_empty() {
-                        text.push_str(value.trim());
-                        text.push('\t');
+                        append_office_text(&mut text, value.trim())?;
+                        append_office_text(&mut text, "\t")?;
                     }
                 }
                 in_cell = false;
@@ -1512,4 +1598,43 @@ pub(super) fn parse_xlsx_sheet_text(
 pub(super) fn bound_text(value: String, max_chars: usize) -> (String, bool) {
     let truncated = value.chars().count() > max_chars;
     (value.chars().take(max_chars).collect(), truncated)
+}
+
+#[cfg(test)]
+#[test]
+fn real_document_fixtures_extract_text_and_block_encrypted_pdf() {
+    let policy = default_policy("root", 0);
+    let read = |ext: &str| {
+        std::fs::read(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/fixtures/content-s07")
+                .join(format!("sample.{ext}")),
+        )
+        .unwrap()
+    };
+    for ext in ["txt", "md", "log", "rs"] {
+        let result = text_extraction(ext, read(ext), &policy).unwrap();
+        assert!(result.text.contains("FyluraSample"), "{ext}");
+    }
+    for (ext, parts) in [
+        ("docx", &["word/document.xml"][..]),
+        (
+            "xlsx",
+            &["xl/sharedStrings.xml", "xl/worksheets/sheet1.xml"][..],
+        ),
+        ("pptx", &["ppt/slides/slide1.xml"][..]),
+    ] {
+        let result = office_xml_extraction(ext, read(ext), &policy, parts).unwrap();
+        assert!(
+            result.text.contains("FyluraSample"),
+            "{ext}: {:?}",
+            result.reason
+        );
+    }
+    let result = pdf_text_extraction(read("pdf"), &policy).unwrap();
+    assert!(result.text.contains("FyluraSample"), "{:?}", result.reason);
+    let locked = include_bytes!("../../tests/fixtures/content-s07/locked.pdf");
+    let result = pdf_text_extraction(locked.to_vec(), &policy).unwrap();
+    assert!(result.text.is_empty());
+    assert_eq!(result.reason.as_deref(), Some("content_encrypted_document"));
 }

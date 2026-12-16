@@ -748,3 +748,26 @@ fn test_db_path() -> PathBuf {
         std::process::id()
     ))
 }
+
+#[test]
+fn file_shortcuts_round_trip_with_legacy_defaults() {
+    let path = test_db_path();
+    let db = Database::open(&path).expect("open test database");
+    let mut settings = get_app_settings(&db).unwrap();
+    assert_eq!(settings.folder_filter_shortcut, None);
+    settings.folder_filter_shortcut = Some("CmdOrCtrl+Shift+G".into());
+    settings.new_tab_shortcut = Some("CmdOrCtrl+J".into());
+    settings.close_tab_shortcut = Some("CmdOrCtrl+Shift+W".into());
+    settings.preview_shortcut = Some("CmdOrCtrl+Shift+U".into());
+    save_app_settings(&db, &settings).unwrap();
+    drop(db);
+    let db = Database::open(path).unwrap();
+    let saved = get_app_settings(&db).unwrap();
+    assert_eq!(
+        saved.folder_filter_shortcut,
+        settings.folder_filter_shortcut
+    );
+    assert_eq!(saved.preview_shortcut, settings.preview_shortcut);
+    assert_eq!(saved.new_tab_shortcut, settings.new_tab_shortcut);
+    assert_eq!(saved.close_tab_shortcut, settings.close_tab_shortcut);
+}

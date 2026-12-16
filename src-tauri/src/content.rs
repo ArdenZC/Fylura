@@ -57,6 +57,17 @@ mod extractors;
 mod policy;
 mod preview;
 mod repository;
+#[cfg(all(test, windows))]
+mod search_profile;
+mod search_window;
+pub(crate) use search_window::SearchWindow;
+
+#[cfg(test)]
+thread_local! {
+    // Interleave a real second SQLite connection while the result cursor is live.
+    static AFTER_READABLE_HIT: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
+}
+
 mod types;
 pub use commands::*;
 use eligibility::*;
@@ -68,6 +79,15 @@ use types::*;
 
 const CONTENT_VERSION: i32 = 1;
 const EXTRACTOR_VERSION: &str = "content-extractor-v1";
+const XLSX_VERSION: &str = "content-xlsx-referenced-cells-v2";
+
+fn extractor_version(family: &str) -> &'static str {
+    if family == "xlsx" {
+        XLSX_VERSION
+    } else {
+        EXTRACTOR_VERSION
+    }
+}
 const DEFAULT_MAX_BYTES: i64 = 8 * 1024 * 1024;
 const DEFAULT_MAX_CHARS: usize = 32 * 1024;
 const MAX_SAMPLE: u32 = 20;
@@ -466,6 +486,10 @@ pub struct ContentRunItemPageDto {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ContentArtifactDto {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub file_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub match_excerpt: Option<String>,
     pub id: String,
     pub file_id: String,
     pub scan_root_id: Option<String>,
@@ -676,12 +700,30 @@ impl Database {
     }
 
     pub fn recover_content_runs(&self) -> Result<usize, DbError> {
-        let conn = self.conn()?;
+        let mut db_conn = self.conn()?;
+        let conn = db_conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let now = crate::db::current_unix_seconds();
+        // XLSX v1 could emit unreferenced strings. Purge both FTS and derived
+        // fields atomically before admitting requests. Preserve only the stale
+        // artifact identity for explicit policy-checked rebuild, never relabel it.
+        conn.execute(
+            "DELETE FROM content_artifact_fts WHERE artifact_id IN (
+               SELECT id FROM content_artifacts WHERE extractor_family='xlsx' AND extractor_version<>?1)",
+            [XLSX_VERSION],
+        )?;
+        conn.execute(
+            "UPDATE content_artifacts SET status='stale', revision=revision+1,
+               summary=NULL, keywords_json='[]', raw_text=NULL, text_retained=0,
+               language=NULL, provenance_json='{}', updated_at=?1
+             WHERE extractor_family='xlsx' AND extractor_version<>?2 AND
+               (status<>'stale' OR summary IS NOT NULL OR keywords_json<>'[]'
+                OR raw_text IS NOT NULL OR text_retained<>0 OR language IS NOT NULL OR provenance_json<>'{}')",
+            params![now, XLSX_VERSION],
+        )?;
         conn.execute(
             "UPDATE content_artifacts SET status='stale', revision=revision+1,
                     updated_at=?1
-             WHERE status='current' AND extractor_version <> ?2",
+             WHERE status='current' AND extractor_family<>'xlsx' AND extractor_version <> ?2",
             params![now, EXTRACTOR_VERSION],
         )?;
         let changed = conn.execute(
@@ -709,6 +751,7 @@ impl Database {
               AND run_id IN (SELECT id FROM content_runs WHERE status='failed')",
             params![now],
         )?;
+        conn.commit()?;
         Ok(changed)
     }
 
@@ -808,6 +851,13 @@ impl Database {
                  SELECT policy_revision FROM content_scope_policies WHERE scan_root_id=?1
              )",
             params![request.root_id.trim(), now],
+        )?;
+        // Policy edits invalidate earlier extracts. Remove all their searchable
+        // fields in this transaction, including derived summaries and keywords.
+        tx.execute(
+            "DELETE FROM content_artifact_fts WHERE artifact_id IN
+            (SELECT id FROM content_artifacts WHERE scan_root_id=?1 AND status<>'current')",
+            params![request.root_id.trim()],
         )?;
         if request.policy.raw_retention_mode == "none" || request.policy.raw_retention_chars == 0 {
             tx.execute(
@@ -974,7 +1024,7 @@ impl Database {
                     candidate.root_id,
                     bool_i64(candidate.is_dir),
                     extractor_family,
-                    EXTRACTOR_VERSION,
+                    extractor_version(extractor_family.as_deref().unwrap_or_default()),
                     candidate.content_hash,
                     candidate.size,
                     candidate.mtime,
@@ -1209,19 +1259,69 @@ impl Database {
         .map_err(DbError::from)
     }
 
+    pub fn get_readable_content_artifact(
+        &self,
+        file_id: &str,
+    ) -> Result<Option<ContentArtifactDto>, DbError> {
+        let conn = self.conn()?;
+        let library = current_library_revision(&conn)?;
+        let catalog = current_content_revision(&conn)?;
+        drop(conn);
+        let Some(hit) = self.get_content_artifact(file_id)? else {
+            return Ok(None);
+        };
+        let conn = self.conn()?;
+        Ok((hit.status == "current"
+            && artifact_is_readable(&conn, &hit, library, None)
+            && current_content_revision(&conn)? == catalog
+            && current_library_revision(&conn)? == library)
+            .then_some(hit))
+    }
+
     pub fn query_content_artifacts(
         &self,
         request: ContentArtifactPageRequest,
     ) -> Result<ContentArtifactPageDto, DbError> {
+        self.search_page(request, &CancellationToken::new())
+    }
+
+    fn search_page(
+        &self,
+        request: ContentArtifactPageRequest,
+        cancel: &CancellationToken,
+    ) -> Result<ContentArtifactPageDto, DbError> {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let check = || {
+            if cancel.is_cancelled() || Instant::now() >= deadline {
+                Err(DbError::Validation("content_query_cancelled".into()))
+            } else {
+                Ok(())
+            }
+        };
+        check()?;
         if request.query.chars().count() > MAX_QUERY_CHARS
             || request.limit == 0
             || request.limit > 100
         {
             return Err(DbError::Validation("content_query_invalid".into()));
         }
-        let conn = self.conn()?;
-        let library_revision = current_library_revision(&conn)?;
-        let content_revision = current_content_revision(&conn)?;
+        let mut pool_conn = self.conn()?;
+        let stop = cancel.clone();
+        pool_conn.progress_handler(
+            4096,
+            Some(move || stop.is_cancelled() || Instant::now() >= deadline),
+        )?;
+        struct ClearHandler<'a>(&'a mut Connection);
+        impl Drop for ClearHandler<'_> {
+            fn drop(&mut self) {
+                let _ = self.0.progress_handler(0, None::<fn() -> bool>);
+            }
+        }
+        let guard = ClearHandler(&mut pool_conn);
+        let conn = &*guard.0;
+
+        let library_revision = current_library_revision(conn)?;
+        let content_revision = current_content_revision(conn)?;
         if library_revision != request.expected_library_revision {
             return Err(DbError::Validation(
                 "content_library_revision_conflict".into(),
@@ -1232,7 +1332,7 @@ impl Database {
                 "content_catalog_revision_conflict".into(),
             ));
         }
-        let resolved = resolve_scope(&conn, &request.scope)?;
+        let resolved = resolve_scope(conn, &request.scope)?;
         if resolved.health.state != "healthy" {
             return Err(DbError::Validation("content_scope_unavailable".into()));
         }
@@ -1255,7 +1355,20 @@ impl Database {
             .transpose()?;
         let mut params = resolved.params.clone();
         let needle = request.query.trim().to_lowercase();
-        let mut where_clause = format!("({}) AND ca.status = 'current'", resolved.clause);
+        // Require both path membership and the artifact's own authorized root.
+        let roots = &resolved.health.roots;
+        let slots = std::iter::repeat_n("?", roots.len())
+            .collect::<Vec<_>>()
+            .join(",");
+        params.extend(roots.iter().map(|root| SqlValue::Text(root.id.clone())));
+        let mut where_clause = format!(
+            "({}) AND ca.status = 'current' AND ca.scan_root_id IN ({slots})
+             AND ca.source_mtime=f.mtime AND ca.source_size=f.size AND f.is_dir=0
+             AND p.enabled=1 AND p.local_allowed=1 AND p.policy_revision=ca.policy_revision",
+            resolved.clause
+        );
+        let mut index_join = "";
+        let mut excerpt = "NULL";
         if !needle.is_empty() {
             let query = fts_query(&needle);
             if query.trim().is_empty() {
@@ -1267,32 +1380,162 @@ impl Database {
                     content_revision,
                 });
             }
-            where_clause.push_str(" AND ca.id IN (SELECT artifact_id FROM content_artifact_fts WHERE content_artifact_fts MATCH ?)");
+            index_join = "JOIN content_artifact_fts ON content_artifact_fts.artifact_id=ca.id";
+            where_clause.push_str(
+                " AND content_artifact_fts MATCH ?
+                  AND (content_artifact_fts.raw_text IS NULL OR
+                    (ca.text_retained=1 AND p.raw_retention_mode='bounded'
+                     AND length(ca.raw_text)<=p.raw_retention_chars
+                     AND content_artifact_fts.raw_text=ca.raw_text))",
+            );
+            // FTS token counts alone cannot bound a long uninterrupted string.
+            excerpt =
+                "substr(snippet(content_artifact_fts,-1,char(57344),char(57345),'…',24),1,480)";
             params.push(SqlValue::Text(query));
         }
-        let mut sql = format!(
-            "SELECT ca.id, ca.file_id, ca.scan_root_id, ca.source_size, ca.source_mtime,
+        // Materialize only bounded candidate IDs before building excerpts.
+        // Continue after denied rows internally. The public cursor always
+        // refers to an authorized hit, never the last inspected candidate.
+        let fts_id = if needle.is_empty() {
+            "NULL"
+        } else {
+            "content_artifact_fts.rowid"
+        };
+        let excerpt = if needle.is_empty() {
+            "NULL".to_owned()
+        } else {
+            format!("(SELECT {excerpt} FROM content_artifact_fts WHERE rowid=batch.fts_id AND content_artifact_fts MATCH ?)")
+        };
+        let mut window = SearchWindow::take(self, &request);
+        let mut after = cursor.map(|c| (c.updated_at, c.id));
+        let mut resume = None;
+        let mut artifacts = Vec::new();
+        loop {
+            check()?;
+            let mut bindings = params.clone();
+            let seek = if let Some((time, id)) = after.take() {
+                bindings.extend([
+                    SqlValue::Integer(time),
+                    SqlValue::Integer(time),
+                    SqlValue::Text(id),
+                ]);
+                " AND (ca.updated_at < ? OR (ca.updated_at = ? AND ca.id < ?))"
+            } else {
+                ""
+            };
+            #[cfg(all(test, windows))]
+            let sql_start = Instant::now();
+            // Keep the first-page path small. Later pages reuse a bounded window
+            // of numeric FTS rowids, never excerpts, grants or visible counts.
+            let mut restrict = String::new();
+            if !needle.is_empty() {
+                if !seek.is_empty() {
+                    if window.ids.is_empty() {
+                        window = SearchWindow::load(conn, &where_clause, seek, &bindings)?;
+                        if window.ids.is_empty() {
+                            break;
+                        }
+                    }
+                    restrict = window.restrict(&mut bindings);
+                }
+                bindings.push(SqlValue::Text(fts_query(&needle)));
+            }
+            let sql = format!(
+                "WITH batch AS MATERIALIZED (
+                SELECT ca.id, ca.updated_at, {fts_id} AS fts_id
+                FROM content_artifacts ca JOIN files f ON f.id=ca.file_id
+                JOIN content_scope_policies p ON p.scan_root_id=ca.scan_root_id
+                {index_join} WHERE {where_clause}{seek}{restrict}
+                ORDER BY ca.updated_at DESC,ca.id DESC LIMIT 128)
+             SELECT ca.id, ca.file_id, ca.scan_root_id, ca.source_size, ca.source_mtime,
                     ca.source_is_dir, ca.source_hash, ca.extractor_family,
                     ca.extractor_version, ca.policy_revision, ca.provider_kind,
                     ca.provider_model, ca.prompt_policy_version, ca.content_fingerprint,
                     ca.status, ca.summary, ca.keywords_json, ca.language, ca.truncated,
                     ca.text_retained, ca.provenance_json, ca.revision, ca.created_at,
-                    ca.updated_at, ca.last_run_id
-             FROM content_artifacts ca JOIN files f ON f.id=ca.file_id
-             WHERE {where_clause}"
-        );
-        if let Some(cursor) = cursor {
-            sql.push_str(" AND (ca.updated_at < ? OR (ca.updated_at = ? AND ca.id < ?))");
-            params.push(SqlValue::Integer(cursor.updated_at));
-            params.push(SqlValue::Integer(cursor.updated_at));
-            params.push(SqlValue::Text(cursor.id));
+                    ca.updated_at, ca.last_run_id, f.name, {excerpt}
+             FROM batch JOIN content_artifacts ca ON ca.id=batch.id JOIN files f ON f.id=ca.file_id
+             ORDER BY batch.updated_at DESC,batch.id DESC"
+            );
+            let mut statement = conn.prepare(&sql)?;
+            let mut rows = statement.query(params_from_iter(bindings.iter()))?;
+            let mut seen = 0;
+            #[cfg(all(test, windows))]
+            let mut sql_started = sql_start;
+            while let Some(row) = rows.next()? {
+                #[cfg(all(test, windows))]
+                search_profile::sql(sql_started.elapsed());
+                check()?;
+                #[cfg(all(test, windows))]
+                search_profile::scan();
+                let mut artifact = artifact_from_row(row)?;
+                seen += 1;
+                after = Some((artifact.updated_at, artifact.id.clone()));
+                if !artifact_is_readable(conn, &artifact, library_revision, Some(cancel)) {
+                    #[cfg(all(test, windows))]
+                    {
+                        sql_started = Instant::now();
+                    }
+                    continue;
+                }
+                #[cfg(test)]
+                if let Some(write) = AFTER_READABLE_HIT.take() {
+                    write();
+                }
+                artifact.file_name = row.get(25)?;
+                artifact.match_excerpt = row.get(26)?;
+                artifacts.push(artifact);
+                #[cfg(all(test, windows))]
+                {
+                    sql_started = Instant::now();
+                }
+                if artifacts.len() == request.limit as usize && !window.ids.is_empty() {
+                    resume = Some(window.after(seen));
+                }
+                if artifacts.len() > request.limit as usize {
+                    break;
+                }
+            }
+            #[cfg(all(test, windows))]
+            search_profile::sql(sql_started.elapsed());
+            if artifacts.len() > request.limit as usize {
+                break;
+            }
+            if window.ids.is_empty() {
+                if seen < 128 {
+                    break;
+                }
+            } else {
+                if seen != window.ids.len().min(128) {
+                    return Err(DbError::Validation("content_cursor_stale".into()));
+                }
+                window.advance(seen);
+                if window.ids.is_empty() && window.exhausted {
+                    break;
+                }
+            }
+            drop(rows);
+            drop(statement);
+            if current_content_revision(conn)? != content_revision
+                || current_library_revision(conn)? != library_revision
+            {
+                return Err(DbError::Validation(
+                    "content_catalog_revision_conflict".into(),
+                ));
+            }
         }
-        sql.push_str(" ORDER BY ca.updated_at DESC, ca.id DESC LIMIT ?");
-        params.push(SqlValue::Integer(i64::from(request.limit) + 1));
-        let mut artifacts = conn
-            .prepare(&sql)?
-            .query_map(params_from_iter(params.iter()), artifact_from_row)?
-            .collect::<Result<Vec<_>, _>>()?;
+        check()?;
+        // End the read snapshot before checking concurrent policy changes.
+        if current_library_revision(conn)? != library_revision {
+            return Err(DbError::Validation(
+                "content_library_revision_conflict".into(),
+            ));
+        }
+        if current_content_revision(conn)? != content_revision {
+            return Err(DbError::Validation(
+                "content_catalog_revision_conflict".into(),
+            ));
+        }
         let has_more = artifacts.len() > request.limit as usize;
         if has_more {
             artifacts.truncate(request.limit as usize);
@@ -1310,6 +1553,9 @@ impl Database {
         } else {
             None
         };
+        if let (Some(cursor), Some(window)) = (next_cursor.as_ref(), resume) {
+            window.publish(self, cursor, library_revision);
+        }
         Ok(ContentArtifactPageDto {
             artifacts,
             next_cursor,
@@ -2306,6 +2552,7 @@ impl Database {
             item_claim.source_mtime,
             &item_claim.source_hash,
             policy.max_bytes.max(0) as usize,
+            None,
         )?;
         let current = conn
             .query_row(
@@ -2340,6 +2587,7 @@ impl Database {
         expected_mtime: i64,
         expected_hash: &str,
         max_bytes: usize,
+        cancel: Option<&CancellationToken>,
     ) -> Result<(), DbError> {
         let eligibility = classify_path(path, false);
         if !eligibility.is_eligible() {
@@ -2362,8 +2610,11 @@ impl Database {
             ));
         }
         if !metadata.is_dir() {
-            let source_bytes = read_bounded_file(path, max_bytes)?;
-            if hash_bytes(&source_bytes) != expected_hash {
+            let mut digest = Hasher::new();
+            stream_bounded(path, max_bytes, cancel, |chunk| {
+                digest.update(chunk);
+            })?;
+            if digest.finalize().to_hex().as_str() != expected_hash {
                 return Err(DbError::Validation(
                     "content_source_changed_before_provider_send".into(),
                 ));
@@ -2924,7 +3175,7 @@ impl Database {
         let provenance = serde_json::json!({
             "source": "backend-local",
             "extractor": extraction.family,
-            "extractorVersion": EXTRACTOR_VERSION,
+            "extractorVersion": extractor_version(&extraction.family),
             "policyRevision": policy.policy_revision,
             "runId": run_id,
             "bounded": true,
@@ -2957,7 +3208,7 @@ impl Database {
                     params![
                         artifact_id,
                         extraction.family,
-                        EXTRACTOR_VERSION,
+                        extractor_version(&extraction.family),
                         source_hash.clone(),
                         now,
                         run_id,
@@ -2996,7 +3247,7 @@ impl Database {
                 bool_i64(candidate.is_dir),
                 source_hash.clone(),
                 extraction.family,
-                EXTRACTOR_VERSION,
+                extractor_version(&extraction.family),
                 policy.policy_revision,
                 content_fingerprint,
                 artifact_status,
@@ -3027,7 +3278,7 @@ impl Database {
             params![
                 format!("content-artifact-{}", candidate.id),
                 extraction.family,
-                EXTRACTOR_VERSION,
+                extractor_version(&extraction.family),
                 source_hash,
                 now,
                 run_id,
@@ -3293,6 +3544,73 @@ fn candidate_stream_fingerprint(
     Ok(hasher.finalize().to_hex().to_string())
 }
 
+// Drop denied hits without forwarding path-bearing OS errors.
+fn artifact_is_readable(
+    conn: &Connection,
+    hit: &ContentArtifactDto,
+    library: i64,
+    cancel: Option<&CancellationToken>,
+) -> bool {
+    if hit.extractor_family == "xlsx" && hit.extractor_version != XLSX_VERSION {
+        return false;
+    }
+    let Some(root) = hit.scan_root_id.as_deref() else {
+        return false;
+    };
+    let Ok(Some(file)) = load_candidate_by_id(conn, &hit.file_id, root) else {
+        return false;
+    };
+    let Ok(policy) = load_policy(conn, root) else {
+        return false;
+    };
+    if file.is_dir
+        || file.size != hit.source_size
+        || file.mtime != hit.source_mtime
+        || policy.max_bytes <= 0
+        || file.size > policy.max_bytes
+        || classify_candidate(&file, Some(&policy)).status != "supported"
+    {
+        return false;
+    }
+    let Ok(boundary) = revalidate_content_boundary(
+        conn,
+        &file,
+        library,
+        policy.root_revision,
+        hit.policy_revision,
+        &policy,
+    ) else {
+        return false;
+    };
+    let path = Path::new(&file.path);
+    let Ok(root) = std::fs::canonicalize(boundary) else {
+        return false;
+    };
+    let Ok(canonical) = std::fs::canonicalize(path) else {
+        return false;
+    };
+    // A known path can still open after a directory loses list permission.
+    if !canonical.starts_with(&root)
+        || canonical
+            .ancestors()
+            .skip(1)
+            .take_while(|dir| dir.starts_with(&root))
+            .any(|dir| std::fs::read_dir(dir).is_err())
+    {
+        return false;
+    }
+    Database::verify_provider_source_snapshot(
+        path,
+        file.size,
+        file.mtime,
+        &hit.source_hash,
+        policy.max_bytes as usize,
+        cancel,
+    )
+    .is_ok()
+        && std::fs::canonicalize(path).is_ok_and(|after| after == canonical)
+}
+
 fn load_candidate_by_id(
     conn: &Connection,
     file_id: &str,
@@ -3319,6 +3637,16 @@ fn load_candidate_by_id(
     )
     .optional()
     .map_err(DbError::from)
+}
+
+// Explicit policy opt-in. Existing plain-text grants must never include code or logs.
+fn local_text_family(extension: &str) -> Option<&'static str> {
+    match extension {
+        "log" => Some("log"),
+        "rs" | "js" | "jsx" | "ts" | "tsx" | "py" | "java" | "go" | "cpp" | "c" | "h" | "swift"
+        | "css" => Some("source"),
+        _ => None,
+    }
 }
 
 fn classify_candidate(
@@ -3352,51 +3680,57 @@ fn classify_candidate(
         .trim()
         .trim_start_matches('.')
         .to_ascii_lowercase();
-    let family = match extension.as_str() {
-        "txt" => "txt",
-        "md" | "markdown" => "md",
-        "csv" => "csv",
-        "pdf" => "pdf_text",
-        "docx" => "docx",
-        "xlsx" => "xlsx",
-        "pptx" => "pptx",
-        "doc" | "xls" | "ppt" => {
-            return ClassifiedCandidate {
-                status: "unsupported".into(),
-                extractor_family: None,
-                reason: Some("legacy_office_format".into()),
+    let family = if let Some(local) = local_text_family(&extension) {
+        local
+    } else {
+        match extension.as_str() {
+            "txt" => "txt",
+            "md" | "markdown" => "md",
+            "csv" => "csv",
+            "pdf" => "pdf_text",
+            "docx" => "docx",
+            "xlsx" => "xlsx",
+            "pptx" => "pptx",
+            "doc" | "xls" | "ppt" => {
+                return ClassifiedCandidate {
+                    status: "unsupported".into(),
+                    extractor_family: None,
+                    reason: Some("legacy_office_format".into()),
+                }
             }
-        }
-        "zip" | "7z" | "rar" | "tar" | "gz" => {
-            return ClassifiedCandidate {
-                status: "blocked".into(),
-                extractor_family: None,
-                reason: Some("archive_not_supported".into()),
+            "zip" | "7z" | "rar" | "tar" | "gz" => {
+                return ClassifiedCandidate {
+                    status: "blocked".into(),
+                    extractor_family: None,
+                    reason: Some("archive_not_supported".into()),
+                }
             }
-        }
-        "png" | "jpg" | "jpeg" | "gif" | "bmp" | "webp" => {
-            return ClassifiedCandidate {
-                status: "blocked".into(),
-                extractor_family: None,
-                reason: Some("image_ocr_not_enabled".into()),
+            "png" | "jpg" | "jpeg" | "gif" | "bmp" | "webp" => {
+                return ClassifiedCandidate {
+                    status: "blocked".into(),
+                    extractor_family: None,
+                    reason: Some("image_ocr_not_enabled".into()),
+                }
             }
-        }
-        "mp3" | "wav" | "mp4" | "mov" | "mkv" | "epub" | "mobi" => {
-            return ClassifiedCandidate {
-                status: "blocked".into(),
-                extractor_family: None,
-                reason: Some("media_or_ebook_not_supported".into()),
+            "mp3" | "wav" | "mp4" | "mov" | "mkv" | "epub" | "mobi" => {
+                return ClassifiedCandidate {
+                    status: "blocked".into(),
+                    extractor_family: None,
+                    reason: Some("media_or_ebook_not_supported".into()),
+                }
             }
-        }
-        _ => {
-            return ClassifiedCandidate {
-                status: "unsupported".into(),
-                extractor_family: None,
-                reason: Some("unsupported_extension".into()),
+            _ => {
+                return ClassifiedCandidate {
+                    status: "unsupported".into(),
+                    extractor_family: None,
+                    reason: Some("unsupported_extension".into()),
+                }
             }
         }
     };
-    if !policy.extractor_families.iter().any(|item| item == family) {
+    if !policy.extractor_families.iter().any(|item| item == family)
+        || (policy.cloud_allowed && local_text_family(&extension).is_some())
+    {
         return ClassifiedCandidate {
             status: "blocked".into(),
             extractor_family: Some(family.into()),
@@ -3545,6 +3879,21 @@ fn extract_candidate_with_pdf_hook(
     pdf_cancel: Option<&AtomicBool>,
     pdf_deadline_after: Option<Duration>,
 ) -> Result<Extraction, DbError> {
+    if let Some(local) = local_text_family(
+        &candidate
+            .extension
+            .trim()
+            .trim_start_matches('.')
+            .to_ascii_lowercase(),
+    ) {
+        if !policy.enabled
+            || !policy.local_allowed
+            || policy.cloud_allowed
+            || !policy.extractor_families.iter().any(|item| item == local)
+        {
+            return Err(DbError::Validation("extractor_family_disabled".into()));
+        }
+    }
     let path = Path::new(&candidate.path);
     let eligibility = classify_path(path, candidate.is_dir);
     if !eligibility.is_eligible() {
@@ -3595,39 +3944,66 @@ fn extract_candidate_with_pdf_hook(
         .trim()
         .trim_start_matches('.')
         .to_ascii_lowercase();
-    let mut extraction = match extension.as_str() {
-        "txt" => text_extraction("txt", source_bytes, policy),
-        "md" | "markdown" => text_extraction("md", source_bytes, policy),
-        "csv" => csv_extraction(source_bytes, policy),
-        "pdf" => match pdf_work_hook {
-            Some(hook) => pdf_text_extraction_with_limits_and_hook(
-                &source_bytes,
+    let mut extraction = if let Some(local) = local_text_family(&extension) {
+        text_extraction(local, source_bytes, policy)
+    } else {
+        match extension.as_str() {
+            "txt" => text_extraction("txt", source_bytes, policy),
+            "md" | "markdown" => text_extraction("md", source_bytes, policy),
+            "csv" => csv_extraction(source_bytes, policy),
+            "pdf" => match pdf_work_hook {
+                Some(hook) => pdf_text_extraction_with_limits_and_hook(
+                    &source_bytes,
+                    policy,
+                    Instant::now() + pdf_deadline_after.unwrap_or_else(|| Duration::from_secs(2)),
+                    pdf_cancel,
+                    Some(hook),
+                ),
+                None => pdf_text_extraction(source_bytes, policy),
+            },
+            "docx" => office_xml_extraction("docx", source_bytes, policy, &["word/document.xml"]),
+            "xlsx" => office_xml_extraction(
+                "xlsx",
+                source_bytes,
                 policy,
-                Instant::now() + pdf_deadline_after.unwrap_or_else(|| Duration::from_secs(2)),
-                pdf_cancel,
-                Some(hook),
+                &["xl/sharedStrings.xml", "xl/worksheets/sheet1.xml"],
             ),
-            None => pdf_text_extraction(source_bytes, policy),
-        },
-        "docx" => office_xml_extraction("docx", source_bytes, policy, &["word/document.xml"]),
-        "xlsx" => office_xml_extraction(
-            "xlsx",
-            source_bytes,
-            policy,
-            &["xl/sharedStrings.xml", "xl/worksheets/sheet1.xml"],
-        ),
-        "pptx" => office_xml_extraction("pptx", source_bytes, policy, &["ppt/slides/slide1.xml"]),
-        _ => Ok(Extraction {
-            family: "unsupported".into(),
-            text: String::new(),
-            source_hash: String::new(),
-            truncated: false,
-            status: "unsupported",
-            reason: Some("unsupported_extension".into()),
-        }),
+            "pptx" => {
+                office_xml_extraction("pptx", source_bytes, policy, &["ppt/slides/slide1.xml"])
+            }
+            _ => Ok(Extraction {
+                family: "unsupported".into(),
+                text: String::new(),
+                source_hash: String::new(),
+                truncated: false,
+                status: "unsupported",
+                reason: Some("unsupported_extension".into()),
+            }),
+        }
     }?;
     extraction.source_hash = source_hash;
     Ok(extraction)
+}
+
+/// Preview Core authorized this complete buffer via Read Gate. Extraction is
+/// ephemeral and performs no catalog reads, indexing, retention or network I/O.
+pub(crate) fn office_preview_text(
+    family: &str,
+    bytes: Vec<u8>,
+    active: &dyn Fn() -> bool,
+) -> Option<(String, bool)> {
+    let parts: &[&str] = match family {
+        "docx" => &["word/document.xml"],
+        // Discover worksheets and slides. Shared strings are a lookup table
+        // and may include deleted cells, so never emit the table itself.
+        "xlsx" | "pptx" => &[],
+        _ => return None,
+    };
+    let mut limits = default_policy("", 0);
+    limits.max_bytes = 4 * 1024 * 1024;
+    let extracted =
+        office_xml_bounded(family, bytes, &limits, parts, 2 * 1024 * 1024, active).ok()?;
+    (extracted.status == "completed").then_some((extracted.text, extracted.truncated))
 }
 
 fn should_publish_failed_pdf_extraction(extraction: &Extraction) -> bool {
@@ -3639,6 +4015,19 @@ fn should_publish_failed_pdf_extraction(extraction: &Extraction) -> bool {
 }
 
 fn read_bounded_file(path: &Path, max_bytes: usize) -> Result<Vec<u8>, DbError> {
+    let mut bytes = Vec::new();
+    stream_bounded(path, max_bytes, None, |chunk| {
+        bytes.extend_from_slice(chunk)
+    })?;
+    Ok(bytes)
+}
+
+fn stream_bounded(
+    path: &Path,
+    max_bytes: usize,
+    cancel: Option<&CancellationToken>,
+    mut consume: impl FnMut(&[u8]),
+) -> Result<(), DbError> {
     let eligibility = classify_path(path, false);
     if !eligibility.is_eligible() {
         return Err(DbError::Validation(eligibility.reason().into()));
@@ -3672,24 +4061,38 @@ fn read_bounded_file(path: &Path, max_bytes: usize) -> Result<Vec<u8>, DbError> 
             File::open(path).map_err(|error| DbError::Validation(error.to_string()))
         }
     }?;
-    let mut bytes = Vec::with_capacity(metadata.len() as usize);
+    #[cfg(all(test, windows))]
+    search_profile::open();
+    let read = || -> std::io::Result<()> {
+        let mut input = &file;
+        let mut total = 0;
+        let mut buffer = [0u8; 64 * 1024];
+        loop {
+            if cancel.is_some_and(CancellationToken::is_cancelled) {
+                return Err(std::io::Error::other("cancelled"));
+            }
+            let n = input.read(&mut buffer)?;
+            if n == 0 {
+                break;
+            }
+            total += n;
+            if total > max_bytes {
+                return Err(std::io::Error::other("too large"));
+            }
+            #[cfg(all(test, windows))]
+            search_profile::read(n);
+            consume(&buffer[..n]);
+        }
+        Ok(())
+    };
     #[cfg(windows)]
-    crate::platform::windows::cloud_metadata::with_local_content_read(&file, || {
-        file.try_clone()?
-            .take(max_bytes as u64 + 1)
-            .read_to_end(&mut bytes)
-    })
-    .map_err(|_| DbError::Validation("content_source_read_failed".into()))?;
+    let result = crate::platform::windows::cloud_metadata::with_local_content_read(&file, read);
     #[cfg(not(windows))]
-    file.take(max_bytes as u64 + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|_| DbError::Validation("content_source_read_failed".into()))?;
-    if bytes.len() > max_bytes {
-        return Err(DbError::Validation(
-            "content_source_byte_limit_exceeded".into(),
-        ));
-    }
-    Ok(bytes)
+    let result = {
+        let mut read = read;
+        read()
+    };
+    result.map_err(|_| DbError::Validation("content_source_read_failed".into()))
 }
 
 fn modified_unix_seconds(metadata: &std::fs::Metadata) -> i64 {
@@ -4167,6 +4570,20 @@ mod tests {
     }
 
     #[test]
+    fn source_and_log_use_separate_local_grants() {
+        let mut policy = default_policy("root", 0);
+        for (extension, family) in [("tsx", "source"), ("rs", "source"), ("log", "log")] {
+            assert_eq!(local_text_family(extension), Some(family));
+            assert!(!policy.extractor_families.iter().any(|v| v == family));
+        }
+        assert_eq!(local_text_family("env"), None);
+        policy.extractor_families.push("source".into());
+        assert!(validate_policy(&policy, "root").is_ok());
+        policy.cloud_allowed = true;
+        assert!(validate_policy(&policy, "root").is_err());
+    }
+
+    #[test]
     fn unsupported_and_ocr_only_formats_fail_closed() {
         let policy = default_policy("root", 0);
         let legacy = classify_candidate(
@@ -4323,6 +4740,89 @@ mod tests {
             .as_bytes(),
         );
         bytes
+    }
+
+    #[test]
+    fn office_preview_checks_cancellation_and_independent_xml_budgets() {
+        let workbook = include_bytes!("../tests/fixtures/task08-real/task08-multisheet.xlsx");
+        let calls = std::cell::Cell::new(0);
+        assert!(office_preview_text("xlsx", workbook.to_vec(), &|| {
+            calls.set(calls.get() + 1);
+            calls.get() < 4
+        })
+        .is_none());
+        assert_eq!(calls.get(), 4);
+        let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
+        for unit in 1..=3 {
+            writer
+                .start_file(
+                    format!("ppt/slides/slide{unit}.xml"),
+                    SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored),
+                )
+                .unwrap();
+            writer.write_all(b"<a>Sample text</a>").unwrap();
+        }
+        let archive = writer.finish().unwrap().into_inner();
+        let limits = default_policy("fixture", 0);
+        let one = office_xml_bounded("pptx", archive.clone(), &limits, &[], 12, &|| true).unwrap();
+        assert_eq!(
+            one.reason.as_deref(),
+            Some("content_archive_entry_limit_exceeded")
+        );
+        let total = office_xml_bounded(
+            "pptx",
+            archive,
+            &ContentScopePolicyDto {
+                max_bytes: 40,
+                ..limits
+            },
+            &[],
+            20,
+            &|| true,
+        )
+        .unwrap();
+        assert_eq!(
+            total.reason.as_deref(),
+            Some("content_decompressed_byte_limit_exceeded")
+        );
+        assert!(total.text.is_empty());
+    }
+
+    #[test]
+    fn xlsx_preview_and_extraction_exclude_unused_strings_and_bound_references() {
+        let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
+        let sheet = r#"<worksheet><row><c t="s"><v>0</v></c></row></worksheet>"#;
+        for (name, xml) in [
+            (
+                "xl/sharedStrings.xml",
+                "<sst><si><t>visible</t></si><si><t>deleted</t></si></sst>",
+            ),
+            ("xl/worksheets/sheet1.xml", sheet),
+        ] {
+            writer
+                .start_file(name, SimpleFileOptions::default())
+                .unwrap();
+            writer.write_all(xml.as_bytes()).unwrap();
+        }
+        let bytes = writer.finish().unwrap().into_inner();
+        let (preview, truncated) = office_preview_text("xlsx", bytes.clone(), &|| true).unwrap();
+        assert!(!truncated);
+        assert_eq!(preview.trim(), "visible");
+        let extraction = office_xml_extraction(
+            "xlsx",
+            bytes,
+            &default_policy("fixture", 0),
+            &["xl/sharedStrings.xml"],
+        )
+        .unwrap();
+        assert_eq!(extraction.text.trim(), "visible");
+        let repeated = sheet.repeat(5);
+        assert!(parse_xlsx_sheet_text(
+            repeated.as_bytes(),
+            &["x".repeat(OFFICE_MAX_TEXT_BYTES / 4)],
+            10
+        )
+        .is_err());
     }
 
     #[test]
@@ -5808,6 +6308,7 @@ mod tests {
             expected_mtime,
             &expected_hash,
             1024,
+            None,
         )
         .unwrap();
         // This models the extraction/send gap: the source changes after the
@@ -5820,6 +6321,7 @@ mod tests {
             expected_mtime,
             &expected_hash,
             1024,
+            None,
         );
         if boundary.is_ok() {
             provider_requests += 1;
@@ -6606,16 +7108,94 @@ mod tests {
     }
 
     #[test]
+    fn legacy_xlsx_recovery_scrubs_fts_and_rebuilds_only_with_consent() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join(".tmp-tests")
+            .join(format!("xlsx-upgrade-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("book.xlsx");
+        let bytes = include_bytes!("../tests/fixtures/content-s07/sample.xlsx");
+        std::fs::write(&file, bytes).unwrap();
+        let mtime = modified_unix_seconds(&file.metadata().unwrap());
+        let db = Database::open(dir.join("test.sqlite")).unwrap();
+        let conn = db.conn().unwrap();
+        conn.execute("INSERT INTO scan_roots(id, normalized_path, display_name, source_kind, enabled,health_status,current_generation,revision,needs_reconciliation,created_at,updated_at) VALUES ('book',?1,'book','file_library',1,'healthy',1,1,0,1,1)",[dir.to_string_lossy().replace('\\',"/")]).unwrap();
+        db.set_content_scope_policy(SetContentScopePolicyRequest {
+            version: CONTENT_VERSION,
+            root_id: "book".into(),
+            expected_root_revision: 1,
+            expected_policy_revision: 0,
+            confirmed: true,
+            policy: ContentScopePolicyDto {
+                root_revision: 1,
+                enabled: true,
+                local_allowed: true,
+                ..default_policy("book", 1)
+            },
+        })
+        .unwrap();
+        db.insert_file(crate::db::InsertFileRequest {
+            id: "workbook".into(),
+            path: file.to_string_lossy().replace('\\', "/"),
+            name: "book.xlsx".into(),
+            extension: "xlsx".into(),
+            size: bytes.len() as i64,
+            mtime,
+            ctime: 1,
+            is_dir: false,
+            state_code: 0,
+        })
+        .unwrap();
+        conn.execute("INSERT INTO content_artifacts(id,file_id,scan_root_id,source_size,source_mtime,source_is_dir,source_hash,extractor_family,extractor_version,policy_revision,content_fingerprint,status,summary,keywords_json,revision,created_at,updated_at,text_retained,raw_text)
+                        VALUES ('content-artifact-workbook','workbook','book',?1,?2,0,?3,'xlsx','content-extractor-v1',1,'old','current','orphan','[\"orphan\"]',1,1,1,1,'orphan')",params![bytes.len() as i64,mtime,hash_bytes(bytes)]).unwrap();
+        conn.execute("INSERT INTO content_artifact_fts(artifact_id,summary,keywords,raw_text) VALUES ('content-artifact-workbook','orphan','orphan','orphan')",[]).unwrap();
+        assert!(db
+            .get_readable_content_artifact("workbook")
+            .unwrap()
+            .is_none());
+        db.recover_content_runs().unwrap();
+        let rev = current_content_revision(&conn).unwrap();
+        db.recover_content_runs().unwrap();
+        assert_eq!(rev, current_content_revision(&conn).unwrap());
+        assert_eq!(conn.query_row("SELECT count(*) FROM content_artifact_fts WHERE content_artifact_fts MATCH 'orphan'",[],|r|r.get::<_,i64>(0)).unwrap(),0);
+        assert_eq!(conn.query_row("SELECT count(*) FROM content_artifacts WHERE status='stale' AND summary IS NULL AND keywords_json='[]' AND raw_text IS NULL AND text_retained=0",[],|r|r.get::<_,i64>(0)).unwrap(),1);
+        let request = |confirmed| ContentArtifactMutationRequest {
+            file_id: "workbook".into(),
+            expected_revision: 2,
+            confirmed,
+        };
+        assert!(db.rebuild_content_artifact(request(false)).is_err());
+        let fresh = db.rebuild_content_artifact(request(true)).unwrap();
+        assert_eq!(fresh.extractor_version, XLSX_VERSION);
+        assert!(fresh.summary.unwrap().contains("FyluraSample"));
+        db.recover_content_runs().unwrap();
+        assert!(db
+            .get_readable_content_artifact("workbook")
+            .unwrap()
+            .is_some());
+        drop(conn);
+        drop(db);
+        for _ in 0..50 {
+            if std::fs::remove_dir_all(&dir).is_ok() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn content_search_stale_cursor_and_scoped_purge_are_fail_closed() {
         let db_path = std::env::temp_dir().join(format!(
             "zen-content-scope-{}.sqlite3",
             uuid::Uuid::new_v4()
         ));
         let db = Database::open(&db_path).unwrap();
-        for (root_id, root_path) in [
-            ("purge-root-a", "C:/zen/purge-root-a"),
-            ("purge-root-b", "C:/zen/purge-root-b"),
-        ] {
+        let fixture = db_path.with_extension("files");
+        for root_id in ["purge-root-a", "purge-root-b"] {
+            let dir = fixture.join(root_id);
+            std::fs::create_dir_all(&dir).unwrap();
+            let root_path = dir.to_string_lossy().replace('\\', "/");
             db.conn()
                 .unwrap()
                 .execute(
@@ -6647,14 +7227,17 @@ mod tests {
             ("purge-file-a2", "purge-root-a", 2),
             ("purge-file-b1", "purge-root-b", 3),
         ] {
-            let path = format!("C:/zen/{root_id}/file-{ordinal}.txt");
+            let file = fixture.join(root_id).join(format!("file-{ordinal}.txt"));
+            std::fs::write(&file, b"Body").unwrap();
+            let path = file.to_string_lossy().replace('\\', "/");
+            let mtime = modified_unix_seconds(&file.metadata().unwrap());
             db.insert_file(crate::db::InsertFileRequest {
                 id: file_id.into(),
                 path,
                 name: format!("file-{ordinal}.txt"),
                 extension: "txt".into(),
                 size: 4,
-                mtime: ordinal,
+                mtime,
                 ctime: ordinal,
                 is_dir: false,
                 state_code: 0,
@@ -6668,14 +7251,136 @@ mod tests {
                         source_hash, extractor_family, extractor_version, policy_revision,
                         content_fingerprint, status, summary, keywords_json, provenance_json,
                         revision, created_at, updated_at
-                     ) VALUES (?1,?2,?3,4,?4,0,'hash','txt','content-extractor-v1',1,?1,'current',?1,'[]','{}',1,?4,?4)",
-                    params![format!("purge-artifact-{file_id}"), file_id, root_id, ordinal],
+                     ) VALUES (?1,?2,?3,4,?5,0,?6,'txt','content-extractor-v1',1,?1,'current',?1,'[]','{}',1,?4,?4)",
+                    params![format!("purge-artifact-{file_id}"), file_id, root_id, ordinal,mtime,hash_bytes(b"Body")],
                 )
                 .unwrap();
         }
         let scope = FileLibraryScopeV2::Roots {
             scan_root_ids: vec!["purge-root-a".into()],
         };
+        // Only retained body text contains the term. Both roots have hits.
+        db.conn().unwrap().execute_batch(
+            "UPDATE content_scope_policies SET raw_retention_mode='bounded', raw_retention_chars=128;
+             UPDATE content_artifacts SET text_retained=1, raw_text='Body research excerpt';
+             INSERT INTO content_artifact_fts(artifact_id, summary, raw_text)
+             SELECT id, summary, raw_text FROM content_artifacts;",
+        ).unwrap();
+        let lookup = || {
+            let library = current_library_revision(&db.conn().unwrap()).unwrap();
+            let catalog = current_content_revision(&db.conn().unwrap()).unwrap();
+            db.query_content_artifacts(ContentArtifactPageRequest {
+                query: "research".into(),
+                scope: scope.clone(),
+                expected_library_revision: library,
+                expected_content_revision: catalog,
+                limit: 10,
+                cursor: None,
+            })
+            .unwrap()
+        };
+        let hits = lookup().artifacts;
+        assert_eq!(hits.len(), 2);
+        assert_eq!(hits[0].file_name.as_deref(), Some("file-2.txt"));
+        assert_eq!(
+            hits[0].match_excerpt.as_deref(),
+            Some("Body \u{e000}research\u{e001} excerpt")
+        );
+        let file = fixture.join("purge-root-a/file-2.txt");
+        #[cfg(windows)]
+        {
+            // A real NTFS offline flag exercises the no-recall gate without
+            // configuring a cloud account or hydrating any user files.
+            let flag = |arg: &str| {
+                std::process::Command::new("attrib.exe")
+                    .arg(arg)
+                    .arg(&file)
+                    .status()
+                    .unwrap()
+                    .success()
+            };
+            assert!(flag("+O"));
+            let offline = lookup();
+            let direct = db.get_readable_content_artifact("purge-file-a2").unwrap();
+            assert!(flag("-O"));
+            assert!(direct.is_none());
+            assert_eq!(offline.artifacts.len(), 1);
+            assert_eq!(offline.artifacts[0].file_id, "purge-file-a1");
+            assert!(!offline.has_more && offline.next_cursor.is_none());
+        }
+        // A slow verification completion must not let a cancelled response
+        // escape. The delay is injected, not a measurement of a physical disk.
+        let token = CancellationToken::new();
+        let signal = token.clone();
+        let (sent, received) = std::sync::mpsc::channel();
+        AFTER_READABLE_HIT.set(Some(Box::new(move || {
+            signal.cancel();
+            sent.send(Instant::now()).unwrap();
+            std::thread::sleep(Duration::from_millis(25));
+        })));
+        let cancelled = db.search_page(
+            ContentArtifactPageRequest {
+                query: "research".into(),
+                scope: scope.clone(),
+                expected_library_revision: current_library_revision(&db.conn().unwrap()).unwrap(),
+                expected_content_revision: current_content_revision(&db.conn().unwrap()).unwrap(),
+                limit: 1,
+                cursor: None,
+            },
+            &token,
+        );
+        let elapsed = received.try_recv().unwrap().elapsed();
+        assert!(cancelled.is_err());
+        println!("DELAYED_CANCEL_US,{}", elapsed.as_micros());
+        assert_eq!(lookup().artifacts.len(), 2);
+        #[cfg(windows)]
+        for (target, count) in [(file.as_path(), 1), (file.parent().unwrap(), 0)] {
+            // Only modify the freshly created test fixture. RD is read-data
+            // for files and list-directory for directories. No inheritance.
+            let acl = |args: &[&str]| {
+                std::process::Command::new("icacls.exe")
+                    .arg(target)
+                    .args(args)
+                    .output()
+                    .unwrap()
+                    .status
+                    .success()
+            };
+            assert!(acl(&["/deny", "*S-1-1-0:(RD)"]));
+            let denied = lookup();
+            let direct = db.get_readable_content_artifact("purge-file-a2").unwrap();
+            assert!(acl(&["/remove:d", "*S-1-1-0"]));
+            assert_eq!(denied.artifacts.len(), count);
+            assert!(!denied.has_more && denied.next_cursor.is_none());
+            assert!(direct.is_none());
+            assert_eq!(lookup().artifacts.len(), 2);
+        }
+        let time = file.metadata().unwrap().modified().unwrap();
+        let saved = file.with_extension("old");
+        std::fs::rename(&file, &saved).unwrap();
+        assert_eq!(lookup().artifacts.len(), 1);
+        std::fs::write(&file, b"Fake").unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&file)
+            .unwrap()
+            .set_modified(time)
+            .unwrap();
+        let filtered = lookup();
+        assert_eq!(filtered.artifacts.len(), 1);
+        assert_eq!(filtered.artifacts[0].file_id, "purge-file-a1");
+        assert!(!filtered.has_more && filtered.next_cursor.is_none());
+        assert!(db
+            .get_readable_content_artifact("purge-file-a2")
+            .unwrap()
+            .is_none());
+        std::fs::remove_file(&file).unwrap();
+        std::fs::rename(&saved, &file).unwrap();
+        assert_eq!(lookup().artifacts.len(), 2);
+        db.conn().unwrap().execute(
+            "UPDATE content_scope_policies SET raw_retention_mode='none', raw_retention_chars=0", [],
+        ).unwrap();
+        assert!(lookup().artifacts.is_empty());
         let library_revision = current_library_revision(&db.conn().unwrap()).unwrap();
         let content_revision = current_content_revision(&db.conn().unwrap()).unwrap();
         let first = db
@@ -6805,7 +7510,51 @@ mod tests {
         assert!(db.get_content_artifact("purge-file-a1").unwrap().is_none());
         assert!(db.get_content_artifact("purge-file-a2").unwrap().is_none());
         assert!(db.get_content_artifact("purge-file-b1").unwrap().is_some());
+        // Restore only B's fixture policy after the earlier no-retention filter test.
+        db.conn().unwrap().execute(
+            "UPDATE content_scope_policies SET raw_retention_mode='bounded', raw_retention_chars=128 WHERE scan_root_id='purge-root-b'", [],
+        ).unwrap();
+        let mut policy = load_policy(&db.conn().unwrap(), "purge-root-b").unwrap();
+        policy.raw_retention_mode = "none".into();
+        policy.raw_retention_chars = 0;
+        let request = ContentArtifactPageRequest {
+            query: "research".into(),
+            scope: FileLibraryScopeV2::Roots {
+                scan_root_ids: vec!["purge-root-b".into()],
+            },
+            expected_library_revision: current_library_revision(&db.conn().unwrap()).unwrap(),
+            expected_content_revision: current_content_revision(&db.conn().unwrap()).unwrap(),
+            limit: 10,
+            cursor: None,
+        };
+        let writer = db.clone();
+        AFTER_READABLE_HIT.set(Some(Box::new(move || {
+            writer
+                .set_content_scope_policy(SetContentScopePolicyRequest {
+                    version: CONTENT_VERSION,
+                    root_id: "purge-root-b".into(),
+                    expected_root_revision: 1,
+                    expected_policy_revision: 1,
+                    confirmed: true,
+                    policy,
+                })
+                .unwrap();
+        })));
+        let outcome = db.query_content_artifacts(request);
+        assert!(AFTER_READABLE_HIT.take().is_none(), "writer did not run");
+        assert_eq!(
+            content_error_code(&outcome.unwrap_err()),
+            "content_catalog_revision_conflict"
+        );
+        let remaining:i64=db.conn().unwrap().query_row(
+            "SELECT count(*) FROM content_artifact_fts WHERE content_artifact_fts MATCH 'research'",[],|row|row.get(0)).unwrap();
+        assert_eq!(remaining, 0);
+        assert!(db
+            .get_readable_content_artifact("purge-file-b1")
+            .unwrap()
+            .is_none());
         drop(db);
+        std::fs::remove_dir_all(fixture).unwrap();
         let _ = std::fs::remove_file(db_path);
     }
 

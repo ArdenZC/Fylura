@@ -1,3 +1,4 @@
+import { matchesFileShortcut } from "../../../utils/hotkeys";
 import { isTauri } from "@tauri-apps/api/core";
 import { readSystemClipboardForPaste, writeSystemClipboardForCopy } from "./systemClipboardTransfer";
 import { usePane } from "../workbench/PaneContext";
@@ -1430,7 +1431,18 @@ export function FileManagementToolbar({ docked = false }: { docked?: boolean } =
   actionsRef.current = { collect, paste, moveSelection, renameSelection, createDirectory, trashSelection, undoLastOperation, showZipCreateDialog, showZipExtractDialog };
   useEffect(() => {
     const handle = (event: KeyboardEvent) => {
-      if (!focused || pane && useFileManagementStore.getState().activePaneId !== pane.id || event.defaultPrevented || event.isComposing || (event.altKey && !(event.metaKey && event.key.toLowerCase() === "v")) || isFileLibraryShortcutExcludedTarget(event.target) || busyRef.current || useFileManagementStore.getState().transferActive) return;
+      if (event.keyCode === 229 || document.querySelector('[aria-modal="true"]') || !focused || pane && useFileManagementStore.getState().activePaneId !== pane.id || event.defaultPrevented || event.isComposing || (event.altKey && !(event.metaKey && event.key.toLowerCase() === "v")) || isFileLibraryShortcutExcludedTarget(event.target) || busyRef.current || useFileManagementStore.getState().transferActive) return;
+      for (const action of ["copy", "cut", "paste", "rename", "basket"] as const) {
+        if (!matchesFileShortcut(event, `${action}Shortcut`, settings, platform)) continue;
+        const destination = currentSurface();
+        if (!destination || action !== "paste" && destination.count === 0) return;
+        if (action === "paste" && !isTauri() && !useFileManagementStore.getState().clipboard?.tickets.length) return;
+        event.preventDefault();
+        if (action === "paste") actionsRef.current.paste(false);
+        else if (action === "rename") actionsRef.current.renameSelection();
+        else actionsRef.current.collect(action);
+        return;
+      }
       const key = event.key.toLowerCase();
       if ((event.ctrlKey || event.metaKey) && !event.shiftKey && key === "z") { event.preventDefault(); void actionsRef.current.undoLastOperation(); return; }
       if (!event.ctrlKey && !event.metaKey && key === "f2") { event.preventDefault(); actionsRef.current.renameSelection(); return; }
@@ -1444,7 +1456,7 @@ export function FileManagementToolbar({ docked = false }: { docked?: boolean } =
       event.preventDefault(); if (key === "v") actionsRef.current.paste(event.metaKey && event.altKey); else actionsRef.current.collect(key === "x" ? "cut" : "copy");
     };
     window.addEventListener("keydown", handle); return () => window.removeEventListener("keydown", handle);
-  }, [focused, pane?.id]);
+  }, [focused, pane?.id, settings, platform]);
   useEffect(() => {
     const action = state.pendingAction; if (!action || !focused) return;
     useFileManagementStore.setState({ pendingAction: null });

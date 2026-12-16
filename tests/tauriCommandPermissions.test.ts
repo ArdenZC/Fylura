@@ -118,6 +118,7 @@ const explicitContracts: CommandContract[] = [
   ...groupedContracts("MAIN_WINDOW_MUTATION", "require_main_window", "src-tauri/src/content/commands.rs", [
     "set_content_scope_policy",
     "start_content_run",
+    "cancel_content_query",
     "cancel_content_run",
     "rebuild_content_artifact",
     "delete_content_artifact",

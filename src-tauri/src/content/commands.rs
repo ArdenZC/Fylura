@@ -122,19 +122,78 @@ pub fn get_content_artifact<R: Runtime>(
     file_id: String,
 ) -> Result<Option<ContentArtifactDto>, String> {
     require_main_window(&window)?;
-    db.get_content_artifact(&file_id)
+    db.get_readable_content_artifact(&file_id)
         .map_err(|error| error.to_string())
 }
 
 #[tauri::command]
-pub fn query_content_artifacts<R: Runtime>(
+pub fn cancel_content_query<R: Runtime>(
+    window: WebviewWindow<R>,
+    manager: State<'_, ContentRunManager>,
+    query_id: String,
+) -> Result<(), String> {
+    require_main_window(&window)?;
+    manager.cancel(&query_session(&query_id)?);
+    Ok(())
+}
+
+fn query_session(id: &str) -> Result<String, String> {
+    let uuid = uuid::Uuid::parse_str(id).map_err(|_| "content_query_invalid")?;
+    Ok(format!("live-search-{uuid}"))
+}
+
+#[tauri::command]
+pub async fn query_content_artifacts<R: Runtime>(
     window: WebviewWindow<R>,
     db: State<'_, Database>,
+    manager: State<'_, ContentRunManager>,
     request: ContentArtifactPageRequest,
+    query_id: Option<String>,
 ) -> Result<ContentArtifactPageDto, String> {
     require_main_window(&window)?;
-    db.query_content_artifacts(request)
-        .map_err(|error| error.to_string())
+    let session = query_session(&query_id.unwrap_or_else(|| uuid::Uuid::new_v4().to_string()))?;
+    let owner = manager
+        .register(&session)
+        .map_err(|_| "content_query_busy")?;
+    let db = db.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let token = owner.token();
+        let work = WorkRequest::new(
+            session.clone(),
+            WorkClass::Interactive,
+            ResourceHints {
+                cpu: 1,
+                io: 1,
+                open_handles: 1,
+                ..ResourceHints::empty()
+            },
+        )
+        .with_session_id(session)
+        .with_cancellation(token.clone());
+        let _lease = WorkScheduler::global()
+            .acquire_until(work, Some(Instant::now() + Duration::from_secs(15)))
+            .map_err(|_| "content_query_unavailable".to_string())?;
+        let result = db.search_page(request, &token);
+        drop(owner);
+        if token.is_cancelled() {
+            return Err("content_query_cancelled".into());
+        }
+        result.map_err(|e| match e {
+            DbError::Validation(code)
+                if matches!(
+                    code.as_str(),
+                    "content_catalog_revision_conflict"
+                        | "content_library_revision_conflict"
+                        | "content_cursor_stale"
+                ) =>
+            {
+                code
+            }
+            _ => "content_query_unavailable".into(),
+        })
+    })
+    .await
+    .map_err(|_| "content_query_unavailable".to_string())?
 }
 
 #[tauri::command]

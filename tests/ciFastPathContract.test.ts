@@ -177,7 +177,7 @@ describe("CI final performance remediation contract", () => {
     ];
 
     for (const [workflow, iterations] of expectedRaceIterations) {
-      const macosQuality = section(workflow, "rust-macos", "performance-prepare");
+      const macosQuality = section(workflow, "rust-macos", workflow === interactiveWorkflow ? "macos-apfs-profile" : "performance-prepare");
       const stepsStart = macosQuality.indexOf("    steps:");
       expect(stepsStart).toBeGreaterThanOrEqual(0);
       const jobHeader = macosQuality.slice(0, stepsStart);

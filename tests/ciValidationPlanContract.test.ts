@@ -738,12 +738,33 @@ describe("actual validation lane result collection", () => {
 describe("workflow lane and governance wiring", () => {
   const interactiveWorkflow = readWorkflow(".github/workflows/ci.yml");
   const fullWorkflow = readWorkflow(".github/workflows/ci-full.yml");
+  it("keeps the 100k APFS profile mandatory and independent of the Rust suite", () => {
+    const profile = workflowJobBlock(interactiveWorkflow, "macos-apfs-profile");
+    const rust = workflowJobBlock(interactiveWorkflow, "rust-macos");
+    const command = "macos_native_full_copy_profile_reports_sparse_clone_and_large_directory_performance";
+    expect(rust).not.toContain(command);
+    expect(interactiveWorkflow.split(command)).toHaveLength(2);
+    expect(profile).toContain("needs: [change-scope, validation-plan]");
+    expect(profile).toContain("needs.change-scope.outputs.macos_sensitive == 'true'");
+    expect(profile).toContain("runs-on: macos-latest");
+    expect(profile).toContain('ZC_MACOS_NATIVE_FULL_PROFILE: "1"');
+    expect(profile).toContain(command + " -- --exact --nocapture --test-threads=1");
+    expect(profile).toContain("set -euo pipefail");
+    expect(profile).toContain("directory100k entries=100000");
+    expect(profile).toContain("test result: ok. 1 passed; 0 failed;");
+    expect(profile).not.toContain("continue-on-error");
+    const aggregate = workflowJobBlock(interactiveWorkflow, "quality-macos");
+    expect(aggregate).toContain("MACOS_APFS: ${{ needs.macos-apfs-profile.result }}");
+    expect(aggregate).toContain('check_expected "$MACOS_EXPECTED" "$MACOS_APFS" macos-apfs-profile');
+  });
+
   const matrixJobDisplayNames: Record<string, string> = {
     "docs-only-lanes": "Documentation-only validation",
     "frontend-quality": "Frontend and format quality",
     "rust-windows": "Rust quality (windows-latest)",
     "windows-native-preview-handler": "Windows native Preview Handler",
     "rust-macos": "Rust quality (macos-latest)",
+    "macos-apfs-profile": "Native macOS APFS copy (arm64)",
     "performance-prepare": "Performance / Prepare",
     "performance-search": "Performance / Search",
     "performance-scan-schema": "Performance / Scan & Schema",
@@ -830,7 +851,7 @@ describe("workflow lane and governance wiring", () => {
       "needs: [change-scope, validation-plan, frontend-quality, rust-windows, windows-native-filesystem-smoke, windows-native-preview-handler, windows-global-index-service-qualification, performance-profile, build-windows, package-windows, package-smoke, dependency-audit]",
     );
     expect(qualityMacos).toContain(
-      "needs: [change-scope, validation-plan, frontend-quality, rust-macos, performance-profile, performance-macos-corpus, performance-macos, build-macos, package-macos, package-smoke, dependency-audit]",
+      "needs: [change-scope, validation-plan, frontend-quality, rust-macos, macos-apfs-profile, performance-profile, performance-macos-corpus, performance-macos, build-macos, package-macos, package-smoke, dependency-audit]",
     );
     expect(performanceProfile).toContain(
       'check_shard "$EXPECTED_WORKSPACE_FOUNDATION" "$ACTUAL_WORKSPACE_FOUNDATION" workspace-foundation',
@@ -872,6 +893,7 @@ describe("workflow lane and governance wiring", () => {
     ["quality-macos", [
       "frontend-quality",
       "rust-macos",
+      "macos-apfs-profile",
       "performance-macos-corpus",
       "performance-macos",
       "performance-prepare",
@@ -903,7 +925,7 @@ describe("workflow lane and governance wiring", () => {
     expect(block).not.toMatch(/^\s+(?:CI_GITHUB_TOKEN|GITHUB_TOKEN|GH_TOKEN|GH_ENTERPRISE_TOKEN|GITHUB_APP_TOKEN|GH_APP_TOKEN|ACTIONS_RUNTIME_TOKEN|ACTIONS_ID_TOKEN_REQUEST_TOKEN|AUTHORIZATION|BEARER_TOKEN):/mu);
     expect(block).not.toMatch(/Authorization:\s*Bearer/u);
     expect(interactiveWorkflow.match(/artifact_name: process\.env\.VALIDATION_ARTIFACT_NAME/g))
-      .toHaveLength(20);
+      .toHaveLength(21);
     for (const matrixJobId of expectedJobIds) {
       const matrixBlock = workflowJobBlock(interactiveWorkflow, matrixJobId);
       expect(matrixBlock).toContain("name: " + matrixJobDisplayNames[matrixJobId] + " (${{ matrix.validation_lane }})");
@@ -952,6 +974,7 @@ describe("workflow lane and governance wiring", () => {
       ["quality-windows", "dependency-audit", "needs.change-scope.outputs.dependency_sensitive"],
       ["quality-macos", "frontend-quality", "needs.change-scope.outputs.frontend_changed"],
       ["quality-macos", "rust-macos", "needs.change-scope.outputs.macos_sensitive"],
+      ["quality-macos", "macos-apfs-profile", "needs.change-scope.outputs.macos_sensitive"],
       ["quality-macos", "performance-macos-corpus", "needs.change-scope.outputs.full_validation == 'true' || needs.change-scope.outputs.performance_sensitive == 'true'"],
       ["quality-macos", "performance-macos", "needs.change-scope.outputs.full_validation == 'true' || needs.change-scope.outputs.performance_sensitive == 'true'"],
       ["quality-macos", "performance-prepare", "needs.change-scope.outputs.performance_any"],
@@ -977,7 +1000,7 @@ describe("workflow lane and governance wiring", () => {
   });
 
   it("publishes exactly one credential-free result artifact per validation matrix job", () => {
-    expect(interactiveWorkflow.match(/name: Upload sanitized validation lane result/g)).toHaveLength(20);
+    expect(interactiveWorkflow.match(/name: Upload sanitized validation lane result/g)).toHaveLength(21);
     expect(interactiveWorkflow.match(/name: Download validation lane result artifacts/g)).toHaveLength(4);
     for (const [jobId, displayName] of Object.entries(matrixJobDisplayNames)) {
       const block = workflowJobBlock(interactiveWorkflow, jobId);

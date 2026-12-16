@@ -38,23 +38,25 @@ describe("useAppSettings load and save epochs", () => {
     settingsMocks.getSettings.mockReturnValue(loaded.promise);
     const container = document.createElement("div");
     root = createRoot(container);
-    root.render(createElement(SettingsHarness, { onState: (state) => { latest = state; } }));
-    await flushPromises();
+    await act(async () => {
+      root?.render(createElement(SettingsHarness, { onState: (state) => { latest = state; } }));
+    });
 
     expect(latest?.isLoadingSettings).toBe(true);
-    const saving = latest?.updateSettings({ searchHotkey: "Ctrl+Shift+P" });
-    expect(settingsMocks.saveSettings).not.toHaveBeenCalled();
+    await act(async () => {
+      const saving = latest?.updateSettings({ searchHotkey: "Ctrl+Shift+P" });
+      expect(settingsMocks.saveSettings).not.toHaveBeenCalled();
 
-    loaded.resolve({
-      settings: { ...DEFAULT_APP_SETTINGS, searchHotkey: "Alt+K" },
-      revision: 7
+      loaded.resolve({
+        settings: { ...DEFAULT_APP_SETTINGS, searchHotkey: "Alt+K" },
+        revision: 7
+      });
+      settingsMocks.saveSettings.mockResolvedValue({
+        settings: { ...DEFAULT_APP_SETTINGS, searchHotkey: "Ctrl+Shift+P" },
+        revision: 8
+      });
+      await saving;
     });
-    settingsMocks.saveSettings.mockResolvedValue({
-      settings: { ...DEFAULT_APP_SETTINGS, searchHotkey: "Ctrl+Shift+P" },
-      revision: 8
-    });
-    await saving;
-    await flushPromises();
 
     expect(settingsMocks.saveSettings).toHaveBeenCalledWith({
       settings: { ...DEFAULT_APP_SETTINGS, searchHotkey: "Ctrl+Shift+P" },

@@ -3,6 +3,7 @@
 //! not paths, managed imports, a clipboard filesystem or a second work queue.
 use super::*;
 mod clipboard;
+pub mod tree_sync;
 use crate::db::{LibrarySelectionV1, OperationPreviewDto};
 use crate::file_workspace::browse::BrowseSelectionCompletion;
 use crate::file_workspace::integration::FileWorkspaceRuntime;
@@ -20,6 +21,7 @@ const EXTERNAL_TREE_ENTRY_LIMIT: usize =
 const EXTERNAL_TREE_DEPTH_LIMIT: usize = crate::fs_safety::identity::DIRECTORY_IDENTITY_DEPTH_LIMIT;
 #[derive(Default)]
 pub(crate) struct TransferState {
+    tree: tree_sync::Registry,
     sources: HashMap<String, Source>,
     previews: HashMap<String, TransferPlan>,
 }
@@ -46,6 +48,7 @@ struct TreeGuard {
     fingerprint: String,
 }
 struct TransferPlan {
+    tree_step: Option<tree_sync::Step>,
     sync_binding: Option<TransferPreviewRequest>,
     ticket_ids: Vec<String>,
     operations: Vec<OperationPreviewRequest>,
@@ -1055,6 +1058,7 @@ impl FileWorkspaceRuntime {
             state.previews.insert(
                 id.clone(),
                 TransferPlan {
+                    tree_step: None,
                     sync_binding: request.sync_binding(),
                     ticket_ids: Vec::new(),
                     operations: vec![operation.clone()],
@@ -1479,6 +1483,7 @@ impl FileWorkspaceRuntime {
             state.previews.insert(
                 id.clone(),
                 TransferPlan {
+                    tree_step: None,
                     sync_binding: request.sync_binding(),
                     ticket_ids: request.ticket_ids,
                     operations,
@@ -1534,6 +1539,9 @@ impl FileWorkspaceRuntime {
                 .collect::<Vec<_>>();
             (plan, selection_sources)
         };
+        if let Some(step) = &plan.tree_step {
+            step.validate(self)?;
+        }
         if let Some(binding) = &plan.sync_binding {
             self.resolve_transfer_destination(binding)?;
             if let Some(sync) = binding
@@ -3490,6 +3498,14 @@ pub(crate) async fn execute_registered<R: Runtime>(
     let app_data_dir = app.path().app_data_dir().ok();
     tauri::async_runtime::spawn_blocking(move || {
         let _guard = guard;
+        let tree_step = runtime
+            .inner
+            .transfers
+            .lock()
+            .map_err(|_| "transfer_state_unavailable")?
+            .previews
+            .get(&request.preview_id)
+            .and_then(|p| p.tree_step.clone());
         let (request, selection_sources) = runtime.take_transfer_with_sources(request)?;
         let paths = request
             .operations
@@ -3512,6 +3528,10 @@ pub(crate) async fn execute_registered<R: Runtime>(
             )
         })?;
         complete_browse_selection_batch(&runtime, &selection_sources, &result.logs);
+        if let Some(step) = tree_step {
+            step.record(&runtime, &result)
+                .map_err(|_| "sync_history_incomplete")?;
+        }
         Ok(result)
     })
     .await

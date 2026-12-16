@@ -3558,6 +3558,7 @@ fn transfer_destination_browse_binding_rejects_another_directory_or_rebound_root
     assert_eq!(fs::read_dir(&destination).unwrap().count(), 0);
 }
 
+mod background;
 mod duplicate_review;
 
 #[test]

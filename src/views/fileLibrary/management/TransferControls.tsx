@@ -36,8 +36,8 @@ export function TransferControls({ previewId }: { previewId: string }) {
     {zh ? "无法读取调度状态，重试" : "Task status unavailable. Retry"}</button>;
   if (!status) return null;
   return <div className="fm-toolbar">
-    <span role="status">{status.waiting ? (zh ? "等待调度" : "Queued")
-      : status.paused ? (zh ? "已在项目边界暂停" : "Paused between items")
+    <span role="status">{status.paused ? (zh ? "已在项目边界暂停" : "Paused between items")
+      : status.waiting ? (zh ? "等待调度" : "Queued")
       : status.pauseRequested ? (zh ? "当前项目完成后暂停" : "Pausing after this item")
       : (zh ? "正在执行" : "Executing")}</span>
     <button className={buttonSecondary} disabled={busy} onClick={() => void update({pause: !status.pauseRequested})}>

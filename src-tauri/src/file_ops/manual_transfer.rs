@@ -3507,13 +3507,30 @@ pub(crate) async fn execute_registered<R: Runtime>(
     if !request.confirmed {
         return Err("transfer_confirmation_required".into());
     }
-    let mut admission =
-        super::transfer_control::Admission::register(&request.preview_id, priority)?;
+    let admission = {
+        let state = runtime
+            .inner
+            .transfers
+            .lock()
+            .map_err(|_| "transfer_state_unavailable")?;
+        let plan = state
+            .previews
+            .get(&request.preview_id)
+            .ok_or("operation_preview_stale")?;
+        let first = plan.operations.first().ok_or("operation_preview_stale")?;
+        super::transfer_control::Admission::register(
+            &request.preview_id,
+            priority,
+            first.source_path.clone(),
+            first.target_path.clone(),
+            plan.operations.len(),
+        )?
+    };
     let token = cancel.clone();
     let app_data_dir = app.path().app_data_dir().ok();
     tauri::async_runtime::spawn_blocking(move || {
-        let _lease = admission.acquire(&token)?;
-        let cancel_flag = token.cancel.clone();
+        admission.acquire(&token)?;
+        let cancel_flag = admission.cancel.clone();
         let tree_step = runtime
             .inner
             .transfers

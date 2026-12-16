@@ -255,6 +255,7 @@
     "allow-file-workspace-basket-reconcile-moves",
     "allow-file-workspace-sync-plan",
     "allow-file-workspace-transfer-preview",
+    "allow-file-workspace-transfer-tasks",
     "allow-file-workspace-transfer-control",
     "allow-file-workspace-transfer-execute",
     "allow-file-workspace-zip-create",

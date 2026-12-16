@@ -71,6 +71,7 @@ beforeEach(() => {
   (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
   document.body.innerHTML = '<main id="app-shell-content"></main>'; host = document.createElement("div"); document.body.querySelector("main")!.appendChild(host); root = createRoot(host);
   vi.spyOn(api,"controlTransfer").mockResolvedValue({waiting:true,paused:false,pauseRequested:false,limitMib:0});
+  vi.spyOn(api,"transferTasks").mockResolvedValue([]);
   vi.spyOn(api,"captureTransfer").mockResolvedValue(tickets);
   vi.spyOn(api,"captureTransferSelectionPage").mockResolvedValue([]);
   vi.spyOn(api,"basketPage").mockResolvedValue({ entries: [], total: 0 });
@@ -95,6 +96,36 @@ beforeEach(() => {
 });
 afterEach(async () => { vi.useRealTimers(); await act(async () => root.unmount()); vi.restoreAllMocks(); document.body.innerHTML=""; });
 describe("File Library manual management workflow", () => {
+  it("submits B and C independently while A executes and cancels only C", async () => {
+    const finish: (()=>void)[] = [];
+    const previews: string[] = [];
+    vi.mocked(api.executeTransfer).mockImplementation(({previewId})=>new Promise(resolve=>{
+      previews.push(previewId);
+      finish.push(()=>resolve({batch_id:previewId,logs:[]}));
+    }));
+    vi.mocked(api.transferTasks).mockImplementation(async()=>previews.map((previewId,i)=>({
+      previewId, source:previewId+".txt", destination:"C:/Target", total:1, completed:0,
+      waiting:i!==0, paused:false, pauseRequested:false, priority:false, limitMib:0,
+    })));
+    await render();
+    await click(t("fmTasks"));
+    for (const id of ["A","B","C"]) {
+      const ticket={...tickets[0],id,path:"C:/Source/"+id+".txt",name:id+".txt"};
+      vi.mocked(api.previewTransfer).mockResolvedValueOnce({...actionPlan(ticket,"copy","C:/Target",ticket.name),id});
+      await act(async()=>useFileManagementStore.setState({queuedTickets:[ticket]}));
+      await click(t("fmQueueCopy"));
+    }
+    expect(previews).toEqual(["A","B","C"]);
+    expect(useFileManagementStore.getState().backgroundCount).toBe(3);
+    await vi.waitFor(()=>expect(document.querySelectorAll('section[aria-label="Background transfers"] article')).toHaveLength(3));
+    const task=document.querySelectorAll('section[aria-label="Background transfers"] article')[2];
+    await act(async()=>{Array.from(task.querySelectorAll("button")).find(b=>b.textContent===t("fmCancelRunning"))!.click();});
+    expect(api.controlTransfer).toHaveBeenCalledWith({previewId:"C",cancel:true});
+    expect(mocks.cancelOperations).not.toHaveBeenCalled();
+    await act(async()=>{finish.forEach(resolve=>resolve());});
+    await settle();
+    expect(useFileManagementStore.getState().backgroundCount).toBe(0);
+  });
   it("prioritizes queued items and dispatches only the first to the live Browse destination", async () => {
     await render();
     await click(t("fmTasks"));

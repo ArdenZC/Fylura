@@ -380,6 +380,7 @@ const explicitContracts: CommandContract[] = [
     "src-tauri/src/file_workspace/integration/commands.rs",
     [
       "file_workspace_location_list",
+      "file_workspace_transfer_tasks",
       "file_workspace_known_locations",
       "file_workspace_change_pending",
       "file_workspace_compare_content",
@@ -725,6 +726,7 @@ describe("Tauri command permission contract", () => {
       "file_workspace_browse_retain_path",
       "file_workspace_browse_dispose",
       "file_workspace_location_list",
+      "file_workspace_transfer_tasks",
       "file_workspace_known_locations",
       "file_workspace_change_start",
       "file_workspace_change_pending",
@@ -745,7 +747,7 @@ describe("Tauri command permission contract", () => {
     ] as const;
     // Pure read-only projections own no runtime state and must not be routed
     // through the runtime worker pool.
-    const directProjectionCommands = new Set(["file_workspace_known_locations"]);
+    const directProjectionCommands = new Set(["file_workspace_known_locations", "file_workspace_transfer_tasks"]);
     const directCancellationCommands = new Set([
       "file_workspace_transfer_control",
       "file_workspace_cancel_compare",
@@ -757,7 +759,7 @@ describe("Tauri command permission contract", () => {
       "file_workspace_preview_dispose",
     ]);
 
-    expect(commands).toHaveLength(51);
+    expect(commands).toHaveLength(52);
     for (const command of commands) {
       const parsed = functionBody(fileWorkspaceCommandsSource, command);
       expect(parsed, `${command} function body`).not.toBeNull();

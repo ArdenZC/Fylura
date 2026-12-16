@@ -23,8 +23,19 @@ export interface TreeSyncItem {
   state: "first" | "changedLeft" | "changedRight" | "deletedLeft" | "deletedRight" | "both" | "conflict" | "deleteConflict" | "unknown";
 }
 export type TreeSyncRoot = Pick<TransferBrowseDestination, "sessionId" | "pathRef">;
+export interface TransferTask extends TransferControlStatus {
+  previewId: string;
+  source: string;
+  destination: string;
+  completed: number;
+  total: number;
+  priority: boolean;
+}
 export const fileManagementApi = {
-  controlTransfer(request: { previewId: string; cancel?: boolean; pause?: boolean; limitMib?: number }): Promise<TransferControlStatus> {
+  transferTasks(): Promise<TransferTask[]> {
+    return invokeCommand("file_workspace_transfer_tasks", {});
+  },
+  controlTransfer(request: { previewId: string; cancel?: boolean; priority?: boolean; pause?: boolean; limitMib?: number }): Promise<TransferControlStatus> {
     return invokeCommand("file_workspace_transfer_control", { request });
   },
   scanTree(id: string, roots: [TreeSyncRoot, TreeSyncRoot]): Promise<TreeSyncItem[]> {

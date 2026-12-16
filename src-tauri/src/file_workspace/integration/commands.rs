@@ -858,6 +858,14 @@ pub async fn file_workspace_transfer_preview<R: Runtime>(
     .await
 }
 #[tauri::command]
+pub async fn file_workspace_transfer_tasks<R: Runtime>(
+    window: WebviewWindow<R>,
+) -> Result<Vec<crate::file_ops::transfer_control::Task>, String> {
+    require_main_window(&window)?;
+    Ok(crate::file_ops::transfer_control::list())
+}
+
+#[tauri::command]
 pub async fn file_workspace_transfer_control<R: Runtime>(
     window: WebviewWindow<R>,
     request: crate::file_ops::transfer_control::ControlRequest,

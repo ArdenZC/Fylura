@@ -188,6 +188,7 @@ const COMMANDS: &[&str] = &[
     "file_workspace_basket_reconcile_moves",
     "file_workspace_sync_plan",
     "file_workspace_transfer_preview",
+    "file_workspace_transfer_tasks",
     "file_workspace_transfer_control",
     "file_workspace_transfer_execute",
     "file_workspace_zip_create",

@@ -1,0 +1,31 @@
+{
+  "sourceHead": "261bbc58eef78a820de7b3ecbdddee16e31354e8",
+  "actualCheckoutSha": "261bbc58eef78a820de7b3ecbdddee16e31354e8",
+  "actualCheckoutTree": "98c387145022bb388f668ec8e1c6383019fa9077",
+  "environment": "Playwright Chromium / browser mock / simulated Windows renderer",
+  "viewports": [
+    "1600x1000",
+    "1280x800",
+    "980x800",
+    "820x800"
+  ],
+  "checks": [
+    "Current path identity through root, two nested folders, Back/Forward, Up and breadcrumb navigation; background Copy path follows each location",
+    "Wide Windows single-pane tree, path controls and Inspector align directly below the tabs",
+    "Sort remains pane/tab-local across tab activation",
+    "Pane focus switches between independent F: and G: roots; each status capacity and copied path follows the active pane",
+    "138 file entries per side and one left-only directory complete across multiple pages; six comparison statuses and exact case policy",
+    "Batch controls start collapsed; comparison results show at least four rows without scrolling at 1600x1000",
+    "Files-first layout: first file at 193px; comparison does not displace file rows",
+    "Missing folders require separate confirmation before Transfer",
+    "S06 copy plan, recursive child and unsupported mock hashes stay distinct",
+    "Filtered selection → Basket → conflict-only dialog blocks execution → Keep both + Skip → fresh preview auto-executes → result",
+    "Explicit no-conflict Move auto-executes without a confirmation dialog and refreshes comparison",
+    "Unsupported directory operation reports a nonmodal error and cannot execute",
+    "Explicit folder Move feeds the shared task center and displays the resulting Journal/History item (browser-mock filesystem only)",
+    "Right-to-left sync copies only the explicitly included missing file and refreshes both panes",
+    "History reachable from transfer results; mock operations do not claim native Restore qualification",
+    "Chinese and English, light and dark, 820/980/1280/1600 widths without page overflow"
+  ],
+  "errors": []
+}

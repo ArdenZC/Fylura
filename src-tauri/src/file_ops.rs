@@ -90,6 +90,7 @@ mod restore;
 #[cfg(all(test, any(target_os = "windows", target_os = "macos")))]
 mod restore_finalization_tests;
 mod reveal;
+pub mod transfer_control;
 mod types;
 mod validation;
 pub(crate) use authority::resolve_execute_selections;

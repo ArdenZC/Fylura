@@ -367,6 +367,7 @@ fn execute_moves_core_with_identity(
     let mut logs = Vec::with_capacity(request.operations.len());
 
     for (index, operation) in request.operations.iter().enumerate() {
+        super::transfer_control::boundary(&cancel_flag);
         let log = if is_operation_cancelled(&cancel_flag) {
             make_canceled_operation_log(&batch_id, &created_at, index, operation)
         } else {
@@ -375,6 +376,7 @@ fn execute_moves_core_with_identity(
                 prepared.map(|item| expected_identity_from_fingerprint(&item.fingerprint));
             let phase_log = RefCell::new(prepared.map(|item| item.journal_log.clone()));
             let actual_paths = RefCell::new(None::<ActualOperationPaths>);
+            let mut copied_bytes = 0;
             let mut observed_phase = None;
             let mut phase_observer = |event: crate::fs_safety::FileOperationEvent| {
                 match event {
@@ -465,6 +467,13 @@ fn execute_moves_core_with_identity(
                         });
                     }
                     crate::fs_safety::FileOperationEvent::Progress(progress) => {
+                        if progress.stage == "copying" {
+                            super::transfer_control::pace(
+                                &cancel_flag,
+                                progress.processed_bytes.saturating_sub(copied_bytes),
+                            );
+                            copied_bytes = progress.processed_bytes;
+                        }
                         emitter.emit_progress(OperationProgressPayload {
                             kind: "execute".to_string(),
                             batch_id: batch_id.clone(),

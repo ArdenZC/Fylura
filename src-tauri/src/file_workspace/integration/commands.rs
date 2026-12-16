@@ -844,12 +844,22 @@ pub async fn file_workspace_transfer_preview<R: Runtime>(
     .await
 }
 #[tauri::command]
+pub async fn file_workspace_transfer_control<R: Runtime>(
+    window: WebviewWindow<R>,
+    request: crate::file_ops::transfer_control::ControlRequest,
+) -> Result<crate::file_ops::transfer_control::Status, String> {
+    require_main_window(&window)?;
+    crate::file_ops::transfer_control::control(request)
+}
+
+#[tauri::command]
 pub async fn file_workspace_transfer_execute<R: Runtime>(
     window: WebviewWindow<R>,
     app: tauri::AppHandle<R>,
     runtime: State<'_, FileWorkspaceRuntimeOwner>,
     cancel: State<'_, crate::file_ops::OperationCancellationToken>,
     request: crate::file_ops::manual_transfer::TransferExecuteRequest,
+    priority: Option<bool>,
     duplicate_review: Option<crate::dedupe::review::DuplicateReview>,
 ) -> Result<crate::file_ops::ExecuteMovesResult, String> {
     require_main_window(&window)?;
@@ -860,6 +870,7 @@ pub async fn file_workspace_transfer_execute<R: Runtime>(
         cancel.inner(),
         request,
         duplicate_review,
+        priority.unwrap_or_default(),
     )
     .await
 }

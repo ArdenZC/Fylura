@@ -1050,7 +1050,12 @@ impl FileWorkspaceRuntime {
                 .lock()
                 .map_err(|_| "transfer_state_unavailable")?;
             if state.previews.len() >= 4 {
-                state.previews.clear();
+                state
+                    .previews
+                    .retain(|id, _| super::transfer_control::admitted(id));
+                if state.previews.len() >= 4 {
+                    return Err("transfer_queue_full".into());
+                }
             }
             state.previews.insert(
                 id.clone(),
@@ -1473,7 +1478,12 @@ impl FileWorkspaceRuntime {
             .map_err(|_| "transfer_state_unavailable")?;
         // Superseded previews have no consent authority; at most four remain.
         if state.previews.len() >= 4 {
-            state.previews.clear();
+            state
+                .previews
+                .retain(|id, _| super::transfer_control::admitted(id));
+            if state.previews.len() >= 4 {
+                return Err("transfer_queue_full".into());
+            }
         }
         if rows.iter().all(|r| r.skipped || r.error.is_none()) && !operations.is_empty() {
             state.previews.insert(
@@ -3484,12 +3494,18 @@ pub(crate) async fn execute_registered<R: Runtime>(
     cancel: &OperationCancellationToken,
     request: TransferExecuteRequest,
     duplicate_review: Option<crate::dedupe::review::DuplicateReview>,
+    priority: bool,
 ) -> Result<ExecuteMovesResult, String> {
-    let guard = cancel.begin()?;
-    let cancel_flag = Arc::clone(&cancel.cancel);
+    if !request.confirmed {
+        return Err("transfer_confirmation_required".into());
+    }
+    let mut admission =
+        super::transfer_control::Admission::register(&request.preview_id, priority)?;
+    let token = cancel.clone();
     let app_data_dir = app.path().app_data_dir().ok();
     tauri::async_runtime::spawn_blocking(move || {
-        let _guard = guard;
+        let _lease = admission.acquire(&token)?;
+        let cancel_flag = token.cancel.clone();
         let (request, selection_sources) = runtime.take_transfer_with_sources(request)?;
         let paths = request
             .operations

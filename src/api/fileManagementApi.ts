@@ -15,7 +15,11 @@ export interface KnownLocation { id: string; kind: KnownLocationKind; displayNam
 export interface TransferBrowseDestination { sessionId: string; pathRef: BrowsePathRef; syncSource?: { sessionId: string; pathRef: BrowsePathRef; folder?: BrowseEntryRef } }
 export type SystemClipboardRequest = { kind: "read"; ticketIds?: string[] } | { kind: "write"; ticketIds: string[]; moveFiles: boolean };
 export interface SystemClipboardTransfer { tickets: TransferTicket[]; action: "copy" | "move"; owned: boolean }
+export interface TransferControlStatus { waiting: boolean; pauseRequested: boolean; paused: boolean; limitMib: number }
 export const fileManagementApi = {
+  controlTransfer(request: { previewId: string; cancel?: boolean; pause?: boolean; limitMib?: number }): Promise<TransferControlStatus> {
+    return invokeCommand("file_workspace_transfer_control", { request });
+  },
   basketPage(request: { offset: number; limit: number }): Promise<PersistentBasketPage> {
     return invokeCommand("file_workspace_basket_page", { request });
   },
@@ -54,8 +58,8 @@ export const fileManagementApi = {
   },
   executeTransfer(request: { previewId: string; confirmed: boolean }, duplicateReview?: {
     groupId: string; revision: number; keepFileId: string; copyFileId: string;
-  }): Promise<ExecuteOperationResult> {
-    return invokeCommand("file_workspace_transfer_execute", duplicateReview ? { request, duplicateReview } : { request });
+  }, priority?: boolean): Promise<ExecuteOperationResult> {
+    return invokeCommand("file_workspace_transfer_execute", duplicateReview ? { request, duplicateReview } : priority ? { request, priority } : { request });
   },
   createZip(request: { ticketIds: string[]; outputPath: string; compressionLevel?: number }): Promise<ExecuteOperationResult> {
     return invokeCommand("file_workspace_zip_create", { request });

@@ -166,8 +166,9 @@ export function managementFixturePage(sessionId: string, directory: string, enum
   }));
 }
 let systemClipboard: { tickets: TransferTicket[]; moveFiles: boolean } | null = null;
-export function isManagementCommand(command: string) { return ["file_workspace_eject_volume", "file_workspace_system_clipboard", "file_workspace_transfer_capture", "file_workspace_transfer_preview", "file_workspace_transfer_execute", "file_workspace_zip_create", "file_workspace_zip_extract", "file_workspace_places", "file_workspace_basket_add", "file_workspace_basket_page", "file_workspace_basket_capture", "file_workspace_basket_remove", "file_workspace_basket_clear", "file_workspace_basket_reconcile_moves"].includes(command); }
+export function isManagementCommand(command: string) { return ["file_workspace_eject_volume", "file_workspace_system_clipboard", "file_workspace_transfer_capture", "file_workspace_transfer_preview", "file_workspace_transfer_control", "file_workspace_transfer_execute", "file_workspace_zip_create", "file_workspace_zip_extract", "file_workspace_places", "file_workspace_basket_add", "file_workspace_basket_page", "file_workspace_basket_capture", "file_workspace_basket_remove", "file_workspace_basket_clear", "file_workspace_basket_reconcile_moves"].includes(command); }
 export function managementMock(command: string, request: any, resolve: (ref: EntryRef) => { name: string; path: string; isDirectory: boolean }, resolveLocation: (sessionId: string, pathRef?: { id: string }) => string) {
+  if (command === "file_workspace_transfer_control") throw Error("transfer_not_active"); // Browser operations complete synchronously.
   if (command === "file_workspace_eject_volume") throw Error("storage_eject_unsupported");
   if (command === "file_workspace_zip_create" || command === "file_workspace_zip_extract") {
     const sourceTickets = command === "file_workspace_zip_create"

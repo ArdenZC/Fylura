@@ -59,6 +59,8 @@ mod preview;
 mod repository;
 #[cfg(all(test, windows))]
 mod search_profile;
+mod search_window;
+pub(crate) use search_window::SearchWindow;
 
 #[cfg(test)]
 thread_local! {
@@ -77,6 +79,15 @@ use types::*;
 
 const CONTENT_VERSION: i32 = 1;
 const EXTRACTOR_VERSION: &str = "content-extractor-v1";
+const XLSX_VERSION: &str = "content-xlsx-referenced-cells-v2";
+
+fn extractor_version(family: &str) -> &'static str {
+    if family == "xlsx" {
+        XLSX_VERSION
+    } else {
+        EXTRACTOR_VERSION
+    }
+}
 const DEFAULT_MAX_BYTES: i64 = 8 * 1024 * 1024;
 const DEFAULT_MAX_CHARS: usize = 32 * 1024;
 const MAX_SAMPLE: u32 = 20;
@@ -689,12 +700,30 @@ impl Database {
     }
 
     pub fn recover_content_runs(&self) -> Result<usize, DbError> {
-        let conn = self.conn()?;
+        let mut db_conn = self.conn()?;
+        let conn = db_conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let now = crate::db::current_unix_seconds();
+        // XLSX v1 could emit unreferenced strings. Purge both FTS and derived
+        // fields atomically before admitting requests. Preserve only the stale
+        // artifact identity for explicit policy-checked rebuild, never relabel it.
+        conn.execute(
+            "DELETE FROM content_artifact_fts WHERE artifact_id IN (
+               SELECT id FROM content_artifacts WHERE extractor_family='xlsx' AND extractor_version<>?1)",
+            [XLSX_VERSION],
+        )?;
+        conn.execute(
+            "UPDATE content_artifacts SET status='stale', revision=revision+1,
+               summary=NULL, keywords_json='[]', raw_text=NULL, text_retained=0,
+               language=NULL, provenance_json='{}', updated_at=?1
+             WHERE extractor_family='xlsx' AND extractor_version<>?2 AND
+               (status<>'stale' OR summary IS NOT NULL OR keywords_json<>'[]'
+                OR raw_text IS NOT NULL OR text_retained<>0 OR language IS NOT NULL OR provenance_json<>'{}')",
+            params![now, XLSX_VERSION],
+        )?;
         conn.execute(
             "UPDATE content_artifacts SET status='stale', revision=revision+1,
                     updated_at=?1
-             WHERE status='current' AND extractor_version <> ?2",
+             WHERE status='current' AND extractor_family<>'xlsx' AND extractor_version <> ?2",
             params![now, EXTRACTOR_VERSION],
         )?;
         let changed = conn.execute(
@@ -722,6 +751,7 @@ impl Database {
               AND run_id IN (SELECT id FROM content_runs WHERE status='failed')",
             params![now],
         )?;
+        conn.commit()?;
         Ok(changed)
     }
 
@@ -994,7 +1024,7 @@ impl Database {
                     candidate.root_id,
                     bool_i64(candidate.is_dir),
                     extractor_family,
-                    EXTRACTOR_VERSION,
+                    extractor_version(extractor_family.as_deref().unwrap_or_default()),
                     candidate.content_hash,
                     candidate.size,
                     candidate.mtime,
@@ -1376,7 +1406,9 @@ impl Database {
         } else {
             format!("(SELECT {excerpt} FROM content_artifact_fts WHERE rowid=batch.fts_id AND content_artifact_fts MATCH ?)")
         };
+        let mut window = SearchWindow::take(self, &request);
         let mut after = cursor.map(|c| (c.updated_at, c.id));
+        let mut resume = None;
         let mut artifacts = Vec::new();
         loop {
             check()?;
@@ -1391,7 +1423,21 @@ impl Database {
             } else {
                 ""
             };
+            #[cfg(all(test, windows))]
+            let sql_start = Instant::now();
+            // Keep the first-page path small. Later pages reuse a bounded window
+            // of numeric FTS rowids, never excerpts, grants or visible counts.
+            let mut restrict = String::new();
             if !needle.is_empty() {
+                if !seek.is_empty() {
+                    if window.ids.is_empty() {
+                        window = SearchWindow::load(conn, &where_clause, seek, &bindings)?;
+                        if window.ids.is_empty() {
+                            break;
+                        }
+                    }
+                    restrict = window.restrict(&mut bindings);
+                }
                 bindings.push(SqlValue::Text(fts_query(&needle)));
             }
             let sql = format!(
@@ -1399,7 +1445,7 @@ impl Database {
                 SELECT ca.id, ca.updated_at, {fts_id} AS fts_id
                 FROM content_artifacts ca JOIN files f ON f.id=ca.file_id
                 JOIN content_scope_policies p ON p.scan_root_id=ca.scan_root_id
-                {index_join} WHERE {where_clause}{seek}
+                {index_join} WHERE {where_clause}{seek}{restrict}
                 ORDER BY ca.updated_at DESC,ca.id DESC LIMIT 128)
              SELECT ca.id, ca.file_id, ca.scan_root_id, ca.source_size, ca.source_mtime,
                     ca.source_is_dir, ca.source_hash, ca.extractor_family,
@@ -1414,7 +1460,11 @@ impl Database {
             let mut statement = conn.prepare(&sql)?;
             let mut rows = statement.query(params_from_iter(bindings.iter()))?;
             let mut seen = 0;
+            #[cfg(all(test, windows))]
+            let mut sql_started = sql_start;
             while let Some(row) = rows.next()? {
+                #[cfg(all(test, windows))]
+                search_profile::sql(sql_started.elapsed());
                 check()?;
                 #[cfg(all(test, windows))]
                 search_profile::scan();
@@ -1422,6 +1472,10 @@ impl Database {
                 seen += 1;
                 after = Some((artifact.updated_at, artifact.id.clone()));
                 if !artifact_is_readable(conn, &artifact, library_revision, Some(cancel)) {
+                    #[cfg(all(test, windows))]
+                    {
+                        sql_started = Instant::now();
+                    }
                     continue;
                 }
                 #[cfg(test)]
@@ -1431,12 +1485,34 @@ impl Database {
                 artifact.file_name = row.get(25)?;
                 artifact.match_excerpt = row.get(26)?;
                 artifacts.push(artifact);
+                #[cfg(all(test, windows))]
+                {
+                    sql_started = Instant::now();
+                }
+                if artifacts.len() == request.limit as usize && !window.ids.is_empty() {
+                    resume = Some(window.after(seen));
+                }
                 if artifacts.len() > request.limit as usize {
                     break;
                 }
             }
-            if seen < 128 || artifacts.len() > request.limit as usize {
+            #[cfg(all(test, windows))]
+            search_profile::sql(sql_started.elapsed());
+            if artifacts.len() > request.limit as usize {
                 break;
+            }
+            if window.ids.is_empty() {
+                if seen < 128 {
+                    break;
+                }
+            } else {
+                if seen != window.ids.len().min(128) {
+                    return Err(DbError::Validation("content_cursor_stale".into()));
+                }
+                window.advance(seen);
+                if window.ids.is_empty() && window.exhausted {
+                    break;
+                }
             }
             drop(rows);
             drop(statement);
@@ -1477,6 +1553,9 @@ impl Database {
         } else {
             None
         };
+        if let (Some(cursor), Some(window)) = (next_cursor.as_ref(), resume) {
+            window.publish(self, cursor, library_revision);
+        }
         Ok(ContentArtifactPageDto {
             artifacts,
             next_cursor,
@@ -3096,7 +3175,7 @@ impl Database {
         let provenance = serde_json::json!({
             "source": "backend-local",
             "extractor": extraction.family,
-            "extractorVersion": EXTRACTOR_VERSION,
+            "extractorVersion": extractor_version(&extraction.family),
             "policyRevision": policy.policy_revision,
             "runId": run_id,
             "bounded": true,
@@ -3129,7 +3208,7 @@ impl Database {
                     params![
                         artifact_id,
                         extraction.family,
-                        EXTRACTOR_VERSION,
+                        extractor_version(&extraction.family),
                         source_hash.clone(),
                         now,
                         run_id,
@@ -3168,7 +3247,7 @@ impl Database {
                 bool_i64(candidate.is_dir),
                 source_hash.clone(),
                 extraction.family,
-                EXTRACTOR_VERSION,
+                extractor_version(&extraction.family),
                 policy.policy_revision,
                 content_fingerprint,
                 artifact_status,
@@ -3199,7 +3278,7 @@ impl Database {
             params![
                 format!("content-artifact-{}", candidate.id),
                 extraction.family,
-                EXTRACTOR_VERSION,
+                extractor_version(&extraction.family),
                 source_hash,
                 now,
                 run_id,
@@ -3472,6 +3551,9 @@ fn artifact_is_readable(
     library: i64,
     cancel: Option<&CancellationToken>,
 ) -> bool {
+    if hit.extractor_family == "xlsx" && hit.extractor_version != XLSX_VERSION {
+        return false;
+    }
     let Some(root) = hit.scan_root_id.as_deref() else {
         return false;
     };
@@ -3905,7 +3987,11 @@ fn extract_candidate_with_pdf_hook(
 
 /// Preview Core authorized this complete buffer via Read Gate. Extraction is
 /// ephemeral and performs no catalog reads, indexing, retention or network I/O.
-pub(crate) fn office_preview_text(family: &str, bytes: Vec<u8>) -> Option<(String, bool)> {
+pub(crate) fn office_preview_text(
+    family: &str,
+    bytes: Vec<u8>,
+    active: &dyn Fn() -> bool,
+) -> Option<(String, bool)> {
     let parts: &[&str] = match family {
         "docx" => &["word/document.xml"],
         // Discover worksheets and slides. Shared strings are a lookup table
@@ -3914,8 +4000,9 @@ pub(crate) fn office_preview_text(family: &str, bytes: Vec<u8>) -> Option<(Strin
         _ => return None,
     };
     let mut limits = default_policy("", 0);
-    limits.max_bytes = 2 * 1024 * 1024;
-    let extracted = office_xml_extraction(family, bytes, &limits, parts).ok()?;
+    limits.max_bytes = 4 * 1024 * 1024;
+    let extracted =
+        office_xml_bounded(family, bytes, &limits, parts, 2 * 1024 * 1024, active).ok()?;
     (extracted.status == "completed").then_some((extracted.text, extracted.truncated))
 }
 
@@ -4656,6 +4743,52 @@ mod tests {
     }
 
     #[test]
+    fn office_preview_checks_cancellation_and_independent_xml_budgets() {
+        let workbook = include_bytes!("../tests/fixtures/task08-real/task08-multisheet.xlsx");
+        let calls = std::cell::Cell::new(0);
+        assert!(office_preview_text("xlsx", workbook.to_vec(), &|| {
+            calls.set(calls.get() + 1);
+            calls.get() < 4
+        })
+        .is_none());
+        assert_eq!(calls.get(), 4);
+        let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
+        for unit in 1..=3 {
+            writer
+                .start_file(
+                    format!("ppt/slides/slide{unit}.xml"),
+                    SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored),
+                )
+                .unwrap();
+            writer.write_all(b"<a>Sample text</a>").unwrap();
+        }
+        let archive = writer.finish().unwrap().into_inner();
+        let limits = default_policy("fixture", 0);
+        let one = office_xml_bounded("pptx", archive.clone(), &limits, &[], 12, &|| true).unwrap();
+        assert_eq!(
+            one.reason.as_deref(),
+            Some("content_archive_entry_limit_exceeded")
+        );
+        let total = office_xml_bounded(
+            "pptx",
+            archive,
+            &ContentScopePolicyDto {
+                max_bytes: 40,
+                ..limits
+            },
+            &[],
+            20,
+            &|| true,
+        )
+        .unwrap();
+        assert_eq!(
+            total.reason.as_deref(),
+            Some("content_decompressed_byte_limit_exceeded")
+        );
+        assert!(total.text.is_empty());
+    }
+
+    #[test]
     fn xlsx_preview_and_extraction_exclude_unused_strings_and_bound_references() {
         let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
         let sheet = r#"<worksheet><row><c t="s"><v>0</v></c></row></worksheet>"#;
@@ -4672,7 +4805,7 @@ mod tests {
             writer.write_all(xml.as_bytes()).unwrap();
         }
         let bytes = writer.finish().unwrap().into_inner();
-        let (preview, truncated) = office_preview_text("xlsx", bytes.clone()).unwrap();
+        let (preview, truncated) = office_preview_text("xlsx", bytes.clone(), &|| true).unwrap();
         assert!(!truncated);
         assert_eq!(preview.trim(), "visible");
         let extraction = office_xml_extraction(
@@ -6975,6 +7108,83 @@ mod tests {
     }
 
     #[test]
+    fn legacy_xlsx_recovery_scrubs_fts_and_rebuilds_only_with_consent() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join(".tmp-tests")
+            .join(format!("xlsx-upgrade-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("book.xlsx");
+        let bytes = include_bytes!("../tests/fixtures/content-s07/sample.xlsx");
+        std::fs::write(&file, bytes).unwrap();
+        let mtime = modified_unix_seconds(&file.metadata().unwrap());
+        let db = Database::open(dir.join("test.sqlite")).unwrap();
+        let conn = db.conn().unwrap();
+        conn.execute("INSERT INTO scan_roots(id, normalized_path, display_name, source_kind, enabled,health_status,current_generation,revision,needs_reconciliation,created_at,updated_at) VALUES ('book',?1,'book','file_library',1,'healthy',1,1,0,1,1)",[dir.to_string_lossy().replace('\\',"/")]).unwrap();
+        db.set_content_scope_policy(SetContentScopePolicyRequest {
+            version: CONTENT_VERSION,
+            root_id: "book".into(),
+            expected_root_revision: 1,
+            expected_policy_revision: 0,
+            confirmed: true,
+            policy: ContentScopePolicyDto {
+                root_revision: 1,
+                enabled: true,
+                local_allowed: true,
+                ..default_policy("book", 1)
+            },
+        })
+        .unwrap();
+        db.insert_file(crate::db::InsertFileRequest {
+            id: "workbook".into(),
+            path: file.to_string_lossy().replace('\\', "/"),
+            name: "book.xlsx".into(),
+            extension: "xlsx".into(),
+            size: bytes.len() as i64,
+            mtime,
+            ctime: 1,
+            is_dir: false,
+            state_code: 0,
+        })
+        .unwrap();
+        conn.execute("INSERT INTO content_artifacts(id,file_id,scan_root_id,source_size,source_mtime,source_is_dir,source_hash,extractor_family,extractor_version,policy_revision,content_fingerprint,status,summary,keywords_json,revision,created_at,updated_at,text_retained,raw_text)
+                        VALUES ('content-artifact-workbook','workbook','book',?1,?2,0,?3,'xlsx','content-extractor-v1',1,'old','current','orphan','[\"orphan\"]',1,1,1,1,'orphan')",params![bytes.len() as i64,mtime,hash_bytes(bytes)]).unwrap();
+        conn.execute("INSERT INTO content_artifact_fts(artifact_id,summary,keywords,raw_text) VALUES ('content-artifact-workbook','orphan','orphan','orphan')",[]).unwrap();
+        assert!(db
+            .get_readable_content_artifact("workbook")
+            .unwrap()
+            .is_none());
+        db.recover_content_runs().unwrap();
+        let rev = current_content_revision(&conn).unwrap();
+        db.recover_content_runs().unwrap();
+        assert_eq!(rev, current_content_revision(&conn).unwrap());
+        assert_eq!(conn.query_row("SELECT count(*) FROM content_artifact_fts WHERE content_artifact_fts MATCH 'orphan'",[],|r|r.get::<_,i64>(0)).unwrap(),0);
+        assert_eq!(conn.query_row("SELECT count(*) FROM content_artifacts WHERE status='stale' AND summary IS NULL AND keywords_json='[]' AND raw_text IS NULL AND text_retained=0",[],|r|r.get::<_,i64>(0)).unwrap(),1);
+        let request = |confirmed| ContentArtifactMutationRequest {
+            file_id: "workbook".into(),
+            expected_revision: 2,
+            confirmed,
+        };
+        assert!(db.rebuild_content_artifact(request(false)).is_err());
+        let fresh = db.rebuild_content_artifact(request(true)).unwrap();
+        assert_eq!(fresh.extractor_version, XLSX_VERSION);
+        assert!(fresh.summary.unwrap().contains("FyluraSample"));
+        db.recover_content_runs().unwrap();
+        assert!(db
+            .get_readable_content_artifact("workbook")
+            .unwrap()
+            .is_some());
+        drop(conn);
+        drop(db);
+        for _ in 0..50 {
+            if std::fs::remove_dir_all(&dir).is_ok() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn content_search_stale_cursor_and_scoped_purge_are_fail_closed() {
         let db_path = std::env::temp_dir().join(format!(
             "zen-content-scope-{}.sqlite3",
@@ -7077,6 +7287,52 @@ mod tests {
             Some("Body \u{e000}research\u{e001} excerpt")
         );
         let file = fixture.join("purge-root-a/file-2.txt");
+        #[cfg(windows)]
+        {
+            // A real NTFS offline flag exercises the no-recall gate without
+            // configuring a cloud account or hydrating any user files.
+            let flag = |arg: &str| {
+                std::process::Command::new("attrib.exe")
+                    .arg(arg)
+                    .arg(&file)
+                    .status()
+                    .unwrap()
+                    .success()
+            };
+            assert!(flag("+O"));
+            let offline = lookup();
+            let direct = db.get_readable_content_artifact("purge-file-a2").unwrap();
+            assert!(flag("-O"));
+            assert!(direct.is_none());
+            assert_eq!(offline.artifacts.len(), 1);
+            assert_eq!(offline.artifacts[0].file_id, "purge-file-a1");
+            assert!(!offline.has_more && offline.next_cursor.is_none());
+        }
+        // A slow verification completion must not let a cancelled response
+        // escape. The delay is injected, not a measurement of a physical disk.
+        let token = CancellationToken::new();
+        let signal = token.clone();
+        let (sent, received) = std::sync::mpsc::channel();
+        AFTER_READABLE_HIT.set(Some(Box::new(move || {
+            signal.cancel();
+            sent.send(Instant::now()).unwrap();
+            std::thread::sleep(Duration::from_millis(25));
+        })));
+        let cancelled = db.search_page(
+            ContentArtifactPageRequest {
+                query: "research".into(),
+                scope: scope.clone(),
+                expected_library_revision: current_library_revision(&db.conn().unwrap()).unwrap(),
+                expected_content_revision: current_content_revision(&db.conn().unwrap()).unwrap(),
+                limit: 1,
+                cursor: None,
+            },
+            &token,
+        );
+        let elapsed = received.try_recv().unwrap().elapsed();
+        assert!(cancelled.is_err());
+        println!("DELAYED_CANCEL_US,{}", elapsed.as_micros());
+        assert_eq!(lookup().artifacts.len(), 2);
         #[cfg(windows)]
         for (target, count) in [(file.as_path(), 1), (file.parent().unwrap(), 0)] {
             // Only modify the freshly created test fixture. RD is read-data

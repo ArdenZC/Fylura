@@ -3,12 +3,13 @@ import { afterEach, expect, it, vi } from "vitest";
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { renderToString } from "react-dom/server";
-import { MountedLocationProjection, mountedLocations, networkAvailabilityFromBrowseError } from "../src/views/fileLibrary/navigation/mountedLocations";
+import { currentAvailableVolumeBytes, MountedLocationProjection, mountedLocations, networkAvailabilityFromBrowseError } from "../src/views/fileLibrary/navigation/mountedLocations";
 import { MountedVolumeList } from "../src/views/fileLibrary/navigation/MountedVolumeList";
 import type { KnownLocation } from "../src/api/fileManagementApi";
 import { fileManagementApi } from "../src/api/fileManagementApi";
 import { makeTranslator } from "../src/i18n";
 import { browsePlaceStatusLabel, projectKnownLocations, projectMountedNetworkStatuses, useBrowsePlaces } from "../src/views/fileLibrary/browse/useBrowsePlaces";
+import { mostSpecificFileLibraryRoot } from "../src/views/fileLibrary/pathSemantics";
 const usb: KnownLocation = { id: "usb", kind: "volume", path: "E:/", displayName: "USB", available: true };
 afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
 it("shares one foreground discovery request across panes and stops polling after the last pane closes", async () => {
@@ -27,6 +28,19 @@ it("shares one foreground discovery request across panes and stops polling after
   window.dispatchEvent(new Event("focus"));
   expect(load).toHaveBeenCalledTimes(2);
 });
+it("retries failed automatic discovery and clears the stale failure when a device returns", async () => {
+  vi.useFakeTimers();
+  const load = vi.fn().mockRejectedValueOnce(Error("temporary discovery failure")).mockResolvedValueOnce([usb]);
+  const projection = new MountedLocationProjection(load);
+  const stop = projection.subscribe(vi.fn());
+  await vi.advanceTimersByTimeAsync(0);
+  expect(load).toHaveBeenCalledTimes(1);
+  expect(projection.getSnapshot().failed).toBe(true);
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(load).toHaveBeenCalledTimes(2);
+  expect(projection.getSnapshot()).toMatchObject({ failed: false, locations: [usb] });
+  stop();
+});
 it("reflects unplug/replug and marks stale discovery unavailable on failure", async () => {
   const load = vi.fn().mockResolvedValueOnce([usb]).mockResolvedValueOnce([])
     .mockResolvedValueOnce([{ ...usb, displayName: "Replacement device" }]).mockRejectedValueOnce(Error("device unavailable"));
@@ -37,6 +51,52 @@ it("reflects unplug/replug and marks stale discovery unavailable on failure", as
   await projection.refresh();
   expect(projection.getSnapshot().failed).toBe(true);
   expect(projection.getSnapshot().locations[0].available).toBe(false);
+});
+it("clears stale capacity on disconnect or failed discovery, refreshes on reconnect, and preserves zero", async () => {
+  const local: KnownLocation = { ...usb, volume: { identity: "local-1", kind: "local", readOnly: false, availableBytes: 0, totalBytes: 100, canEject: false, availability: "available" } };
+  const nas: KnownLocation = {
+    id: "nas", kind: "volume", path: "\\\\nas.example\\share", displayName: "NAS", available: true,
+    volume: { identity: null, kind: "network", readOnly: null, availableBytes: 40, totalBytes: 100, canEject: false, availability: "available" }
+  };
+  const reconnectedNas: KnownLocation = { ...nas, volume: { ...nas.volume!, availableBytes: 64, totalBytes: 100 } };
+  const projection = new MountedLocationProjection(vi.fn()
+    .mockResolvedValueOnce([local, nas])
+    .mockResolvedValueOnce([])
+    .mockResolvedValueOnce([local, reconnectedNas])
+    .mockRejectedValueOnce(Error("discovery unavailable")));
+
+  await projection.refresh();
+  expect(currentAvailableVolumeBytes(projection.getSnapshot().locations[0])).toBe(0);
+  expect(currentAvailableVolumeBytes(projection.getSnapshot().locations[1])).toBe(40);
+
+  await projection.refresh();
+  expect(projection.getSnapshot().locations).toEqual([
+    { ...local, available: false, volume: { ...local.volume!, availableBytes: null, totalBytes: null, availability: "offline" } },
+    { ...nas, available: false, volume: { ...nas.volume!, availableBytes: null, totalBytes: null, availability: "offline" } }
+  ]);
+  expect(projection.getSnapshot().locations.map(currentAvailableVolumeBytes)).toEqual([null, null]);
+
+  await projection.refresh();
+  expect(currentAvailableVolumeBytes(projection.getSnapshot().locations[0])).toBe(0);
+  expect(currentAvailableVolumeBytes(projection.getSnapshot().locations[1])).toBe(64);
+
+  await projection.refresh();
+  expect(projection.getSnapshot().failed).toBe(true);
+  expect(projection.getSnapshot().locations.map(currentAvailableVolumeBytes)).toEqual([null, null]);
+  expect(projection.getSnapshot().locations.every((location) => !location.available)).toBe(true);
+  expect(projection.getSnapshot().locations[0]).toMatchObject({ volume: { availableBytes: null, totalBytes: null, availability: "unknown" } });
+  expect(projection.getSnapshot().locations[1]?.volume?.availability).toBe("unknown");
+  projection.recordNetworkBrowse(nas.id, nas.path, "permission_required");
+  expect(projection.getSnapshot().locations[1]).toMatchObject({ available: false, volume: { availableBytes: null, totalBytes: null, availability: "permission_required" } });
+  expect(currentAvailableVolumeBytes(projection.getSnapshot().locations[1])).toBeNull();
+});
+it("does not fall back to a parent volume when a more-specific mount has unknown capacity", () => {
+  const parent: KnownLocation = { ...usb, path: "F:/", volume: { identity: "parent", kind: "local", readOnly: false, availableBytes: 80, totalBytes: 100, canEject: false, availability: "available" } };
+  const disconnectedMount: KnownLocation = { ...usb, id: "nested", path: "F:/AuditRoot/Level one", available: false,
+    volume: { identity: "nested", kind: "local", readOnly: false, availableBytes: 12, totalBytes: 20, canEject: false, availability: "offline" } };
+  const current = mostSpecificFileLibraryRoot("F:/AuditRoot/Level one/Level two", [parent, disconnectedMount], "windows");
+  expect(current).toBe(disconnectedMount);
+  expect(currentAvailableVolumeBytes(current)).toBeNull();
 });
 it("binds eject to the displayed volume identity and preserves a system veto without retrying", async () => {
   const device: KnownLocation = { ...usb, volume: { identity: "original-volume", kind: "removable", readOnly: false, availableBytes: 100, totalBytes: 200, canEject: true } };

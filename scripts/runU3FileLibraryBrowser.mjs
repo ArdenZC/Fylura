@@ -18,6 +18,43 @@ async function setPaneCount(page, count) {
 async function readPaneCount(page) {
   return page.locator('[data-pane-menu] .wb-pane-menu-trigger').getAttribute('data-pane-count');
 }
+async function navigatePath(page, pane, value, expectedEntryName) {
+  if (await pane.locator(".wb-subpane-head").count()) await pane.locator(".wb-subpane-head").click();
+  await page.getByRole("button", { name: "Edit path (Ctrl/Cmd+L)", exact: true }).click();
+  await page.getByRole("textbox", { name: "Folder path", exact: true }).fill(value);
+  await page.getByRole("textbox", { name: "Folder path", exact: true }).press("Enter");
+  // An old pane listing can remain rendered while admission and enumeration
+  // finish. Wait for an entry unique to the requested destination before the
+  // caller exercises path copying or volume ownership.
+  await pane.locator(`[data-file-entry-name="${expectedEntryName}"]`).waitFor();
+  if (await pane.locator(".wb-subpane-path").count()) {
+    const paneId = await pane.getAttribute("data-pane-id");
+    await page.waitForFunction(({ id, path }) =>
+      document.querySelector(`[data-pane-id="${id}"] .wb-subpane-path`)?.getAttribute("title") === path,
+    { id: paneId, path: value });
+  }
+}
+async function copyBackgroundPath(page, pane) {
+  await page.evaluate(() => { window.__u3CopiedPath = null; });
+  await pane.locator('[data-shared-file-list-source="browse"]').dispatchEvent("contextmenu", {
+    bubbles: true, clientX: 340, clientY: 260, button: 2
+  });
+  const menu = page.getByRole("menu");
+  const copyPath = menu.getByRole("menuitem", { name: "Copy path", exact: true });
+  await copyPath.focus();
+  await page.keyboard.press("Enter");
+  await page.waitForFunction(() => window.__u3CopiedPath !== null);
+  return page.evaluate(() => window.__u3CopiedPath);
+}
+async function readStatusText(page, expectedText = "") {
+  const status = page.locator("[data-file-library-status]").filter({ visible: true }).first();
+  await status.waitFor();
+  if (expectedText) {
+    await page.waitForFunction((text) => [...document.querySelectorAll("[data-file-library-status]")]
+      .some((element) => element.checkVisibility() && element.textContent?.includes(text)), expectedText);
+  }
+  return status.innerText();
+}
 
 
 const actualCheckoutSha = execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim();
@@ -39,6 +76,7 @@ try {
   page = await browser.newPage({ viewport: { width: 1600, height: 1000 } });
   await page.addInitScript(() => {
     Object.defineProperty(navigator, "platform", { get: () => "Win32" });
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: async (value) => { window.__u3CopiedPath = value; } } });
     localStorage.setItem("zc-onboarding-complete", "true");
     localStorage.setItem("zc-language", "en");
   });
@@ -49,9 +87,30 @@ try {
   await page.getByRole("button", { name: "Files", exact: true }).click();
   assert.equal(await page.title(), "Fylura");
   const left = page.locator("[data-pane-id]").first();
-  await left.getByRole("button", { name: "Edit path (Ctrl/Cmd+L)", exact: true }).click();
-  await left.getByRole("textbox", { name: "Folder path", exact: true }).fill("C:/U3/Left");
-  await left.getByRole("textbox", { name: "Folder path", exact: true }).press("Enter");
+  await page.locator('[data-workbench-ready="true"]').waitFor();
+  await navigatePath(page, left, "F:/AuditRoot", "Level one");
+  assert.equal(await copyBackgroundPath(page, left), "F:/AuditRoot");
+  assert.match(await readStatusText(page, "GB free"), /128(?:\.0)? GB free/);
+  await left.locator('[data-file-entry-name="Level one"]').dblclick();
+  await left.locator('[data-file-entry-name="Level two"]').waitFor();
+  assert.equal(await copyBackgroundPath(page, left), "F:/AuditRoot/Level one");
+  await left.locator('[data-file-entry-name="Level two"]').dblclick();
+  await left.locator('[data-file-entry-name="payload.txt"]').waitFor();
+  assert.equal(await copyBackgroundPath(page, left), "F:/AuditRoot/Level one/Level two");
+  await left.getByRole("button", { name: "Back", exact: true }).click();
+  await left.locator('[data-file-entry-name="Level two"]').waitFor();
+  assert.equal(await copyBackgroundPath(page, left), "F:/AuditRoot/Level one");
+  await left.getByRole("button", { name: "Forward", exact: true }).click();
+  await left.locator('[data-file-entry-name="payload.txt"]').waitFor();
+  assert.equal(await copyBackgroundPath(page, left), "F:/AuditRoot/Level one/Level two");
+  await left.getByRole("navigation", { name: "Browse path", exact: true }).getByRole("button", { name: "Level one", exact: true }).click();
+  await left.locator('[data-file-entry-name="Level two"]').waitFor();
+  assert.equal(await copyBackgroundPath(page, left), "F:/AuditRoot/Level one");
+  await left.getByRole("navigation", { name: "Browse path", exact: true }).getByRole("button", { name: "F:/AuditRoot", exact: true }).click();
+  await left.locator('[data-file-entry-name="Level one"]').waitFor();
+  assert.equal(await copyBackgroundPath(page, left), "F:/AuditRoot");
+  checks.push("Current path identity through root, two nested folders, Back/Forward, Up and breadcrumb navigation; background Copy path follows each location");
+  await navigatePath(page, left, "C:/U3/Left", "Document-000.md");
   await left.locator("[data-file-library-query-menu] > summary").click();
   await left.locator("[data-browse-sort]").selectOption("size");
   await left.locator('[data-browse-entry-kind="directory"]').first().waitFor();
@@ -99,10 +158,22 @@ try {
   await setPaneCount(page, 2);
   await page.locator(".wb-tab-actions [data-file-library-context-toggle]").waitFor();
   const right = page.locator('[role="tabpanel"]:not([hidden]) [data-pane-id]').nth(1);
+  await navigatePath(page, left, "F:/AuditRoot", "Level one");
   await right.locator(".wb-subpane-head").click();
-  await page.getByRole("button", { name: "Edit path (Ctrl/Cmd+L)", exact: true }).click();
-  await page.getByRole("textbox", { name: "Folder path", exact: true }).fill("C:/U3/Right");
-  await page.getByRole("textbox", { name: "Folder path", exact: true }).press("Enter");
+  await navigatePath(page, right, "G:/OtherRoot", "other.txt");
+  assert.equal(await copyBackgroundPath(page, right), "G:/OtherRoot");
+  assert.match(await readStatusText(page, "1.2 TB free"), /1\.2 TB free/);
+  await left.locator(".wb-subpane-head").click();
+  assert.match(await readStatusText(page, "GB free"), /128(?:\.0)? GB free/);
+  assert.equal(await copyBackgroundPath(page, left), "F:/AuditRoot");
+  await right.locator(".wb-subpane-head").click();
+  assert.match(await readStatusText(page, "1.2 TB free"), /1\.2 TB free/);
+  assert.equal(await copyBackgroundPath(page, right), "G:/OtherRoot");
+  checks.push("Pane focus switches between independent F: and G: roots; each status capacity and copied path follows the active pane");
+  await left.locator(".wb-subpane-head").click();
+  await navigatePath(page, left, "C:/U3/Left", "Document-000.md");
+  await right.locator(".wb-subpane-head").click();
+  await navigatePath(page, right, "C:/U3/Right", "Document-000.md");
   await page.locator("[data-wb-multi-bar-slot] [data-file-library-query-menu] > summary").click();
   await page.locator("[data-wb-multi-bar-slot] [data-browse-sort]").waitFor();
   assert.equal(await page.locator("[data-wb-multi-bar-slot] [data-browse-sort]").inputValue(), "native");

@@ -15,23 +15,13 @@ import { fileManagementApi } from "../../../api/fileManagementApi";
 import { useFileLibraryExperience } from "../FileLibraryExperienceProvider";
 import { usePane } from "./PaneContext";
 import { readableError } from "../../../utils/viewHelpers";
+import { isBrowserMockEnabled } from "../../../utils/runtimeMode";
 import { workbenchTargetKey } from "./workbenchModel";
+import { fileLibraryPathCrumbs, fileLibraryPathPlatform } from "../pathSemantics";
 
-export function pathCrumbs(path: string) {
-  const normalized = path.replaceAll("\\", "/").replace(/\/+$/, "");
-  const parts = normalized.split("/").filter(Boolean);
-  const prefix = normalized.startsWith("//")
-    ? "//"
-    : normalized.startsWith("/")
-      ? "/"
-      : "";
-  return parts.map((label, index) => ({
-    label,
-    path:
-      prefix +
-      parts.slice(0, index + 1).join("/") +
-      (index === 0 && /^[A-Za-z]:$/.test(label) ? "/" : ""),
-  }));
+export function pathCrumbs(path: string, platform?: string) {
+  const inferredPlatform = platform ?? (/^(?:[A-Za-z]:[\\/]|\\\\)/.test(path) ? "win32" : "darwin");
+  return fileLibraryPathCrumbs(path, fileLibraryPathPlatform(inferredPlatform));
 }
 export function PathBar() {
   const pane = usePane();
@@ -129,12 +119,13 @@ export function PathBar() {
     setBusy(true);
     setError("");
     try {
-      if (platform !== "win32" && platform !== "darwin")
+      const mockMode = isBrowserMockEnabled();
+      if (platform !== "win32" && platform !== "darwin" && !mockMode)
         throw Error(t("wbPlatformUnavailable"));
       await controller.workspace.releaseReadmittableHistorySessions();
       const admitted = await controller.openBrowse(
         {
-          platform: platform === "win32" ? "windows" : "macos",
+          platform: platform === "darwin" ? "macos" : "windows",
           routingHint: path.trim(),
           displayHint: path.trim(),
         },
@@ -168,7 +159,15 @@ export function PathBar() {
   };
   return (
     <div className="wb-path-section">
-      <div className="wb-pathbar" aria-label={t("wbPathNavigation")}>
+      <div
+        className="wb-pathbar"
+        aria-label={t("wbPathNavigation")}
+        onClick={(event) => {
+          if (editing || busy || state.mode !== "browse") return;
+          if (event.target instanceof Element && event.target.closest("button:not(:disabled), input, form, a")) return;
+          edit();
+        }}
+      >
         <button
           type="button"
           className="wb-icon"
@@ -241,7 +240,7 @@ export function PathBar() {
             <nav className="wb-crumbs" hidden={!!pane && state.mode === "browse"} aria-label={t("browseBreadcrumbLabel")}>
               <FolderOpen size={14} />
               {pane?.routingHint ? (
-                pathCrumbs(pane.routingHint).map((crumb, index, crumbs) => (
+                pathCrumbs(pane.routingHint, platform).map((crumb, index, crumbs) => (
                   <button
                     key={crumb.path}
                     title={crumb.path}
@@ -270,7 +269,7 @@ export function PathBar() {
             <button
               className="wb-icon"
               aria-label={t("wbEditPath")}
-              title={t("wbEditPath")}
+              title={`${t("wbEditPath")} (${platform === "darwin" ? "⌘L" : "Ctrl+L"})`}
               onClick={edit}
             >
               <Pencil size={14} />

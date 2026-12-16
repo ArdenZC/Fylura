@@ -4236,6 +4236,7 @@ function mockCleanupTrashBatches(): CleanupTrashBatch[] {
       status: "success",
       items: items.map((item) => ({
         ...item,
+        isDir: true,
         ...(mockCleanupRestoreState.get(item.id) ?? {})
       }))
     }

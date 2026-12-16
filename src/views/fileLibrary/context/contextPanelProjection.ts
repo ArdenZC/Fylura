@@ -35,6 +35,7 @@ export interface BrowseContextProjection {
   readonly kind: ContextPanelContentKind;
   readonly selectedEntries: readonly BrowsePresentationEntry[];
   readonly selectedCount: number;
+  readonly selectionScope: "directory" | "loaded";
   readonly locationLabel: string;
   readonly locationAvailability?: string;
   readonly locationAvailabilityLabel?: string;
@@ -80,6 +81,7 @@ export function createLibraryContextProjection(
 export function createBrowseContextProjection({
   entries,
   selectedIds,
+  directorySelectionCount,
   locationLabel,
   locationAvailability,
   locationAvailabilityLabel,
@@ -94,6 +96,7 @@ export function createBrowseContextProjection({
   onPreview?: (entry: BrowsePresentationEntry, trigger: HTMLElement) => void;
   entries: readonly BrowsePresentationEntry[];
   selectedIds: ReadonlySet<string>;
+  directorySelectionCount: number | null;
   locationLabel: string;
   locationAvailability?: string;
   locationAvailabilityLabel?: string;
@@ -101,17 +104,22 @@ export function createBrowseContextProjection({
   t: Translator;
 }): BrowseContextProjection {
   const selectedEntries = entries.filter((entry) => selectedIds.has(entry.entryRef.entryId));
-  const selectedCount = selectedEntries.length;
-  const size = browseSizeProjection(selectedEntries);
+  const selectedCount = directorySelectionCount ?? selectedEntries.length;
+  const onlyLoadedDetails = selectedEntries.length < selectedCount;
+  const loadedSize = browseSizeProjection(selectedEntries);
+  const size = onlyLoadedDetails && loadedSize.state === "exact"
+    ? { ...loadedSize, state: "partial" as const }
+    : loadedSize;
   const typeCounts = browseTypeCounts(selectedEntries);
   return {
     source: "browse",
     onPreview,
     onReveal,
     actionError,
-    kind: selectedCount === 0 ? "none" : selectedCount === 1 ? "inspector" : "selection-summary",
+    kind: selectedCount === 0 ? "none" : selectedCount === 1 && !onlyLoadedDetails ? "inspector" : "selection-summary",
     selectedEntries,
     selectedCount,
+    selectionScope: directorySelectionCount === null ? "loaded" : "directory",
     locationLabel,
     locationAvailability,
     locationAvailabilityLabel,
@@ -149,12 +157,14 @@ export function browsePresentationEntryLabel(entry: BrowsePresentationEntry) {
 }
 
 export function browseSelectedSummaryText(
-  projection: Pick<BrowseContextProjection, "selectedCount" | "size" | "t">
+  projection: Pick<BrowseContextProjection, "selectedCount" | "selectionScope" | "size" | "language" | "t">
 ) {
   const sizeLabel = projection.size.state === "exact"
     ? projection.t("fileLibraryContextKnownSize")
     : projection.size.state === "partial"
       ? projection.t("fileLibraryContextPartialSize")
       : projection.t("fileLibraryContextUnknownSize");
-  return `${projection.t("browseSelectionLoaded").replace("{count}", String(projection.selectedCount))} · ${sizeLabel}`;
+  const countLabel = projection.t(projection.selectionScope === "directory" ? "browseSelectionDirectory" : "browseSelectionLoaded")
+    .replace("{count}", projection.selectedCount.toLocaleString(projection.language));
+  return `${countLabel} · ${sizeLabel}`;
 }

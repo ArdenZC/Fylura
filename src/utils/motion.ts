@@ -171,6 +171,11 @@ export function playExitGhost(element: Element | null | undefined): HTMLElement 
   ghost.querySelectorAll("[data-confirm-card]").forEach((node) => node.removeAttribute("data-confirm-card"));
   ghost.querySelectorAll("[data-confirm-backdrop]").forEach((node) => node.removeAttribute("data-confirm-backdrop"));
   ghost.removeAttribute("data-confirm-backdrop");
+  const sheetCard = ghost.querySelector<HTMLElement>("[data-side-sheet]");
+  const sheetSide = sheetCard?.getAttribute("data-side") === "left" ? "left" : sheetCard ? "right" : null;
+  ghost.querySelectorAll("[data-side-sheet]").forEach((node) => node.removeAttribute("data-side-sheet"));
+  ghost.querySelectorAll("[data-sheet-backdrop]").forEach((node) => node.removeAttribute("data-sheet-backdrop"));
+  ghost.removeAttribute("data-sheet-backdrop");
   ghost.setAttribute("data-zc-exit-ghost", "true");
   ghost.setAttribute("aria-hidden", "true");
   ghost.inert = true;
@@ -191,15 +196,23 @@ export function playExitGhost(element: Element | null | undefined): HTMLElement 
     ghost.remove();
     return null;
   }
-  const card = ghost.querySelector<HTMLElement>("[role='dialog'], [role='alertdialog']");
+  const card = sheetCard ?? ghost.querySelector<HTMLElement>("[role='dialog'], [role='alertdialog']");
+  ghost.removeAttribute("role");
+  ghost.querySelectorAll("[role]").forEach((node) => node.removeAttribute("role"));
+  const duration = sheetSide ? 165 : cssDuration("--zc-dur-pop-out", motionDuration.popOut);
   const animation = ghost.animate(
     [{ opacity: 1 }, { opacity: 0 }],
-    { duration: cssDuration("--zc-dur-pop-out", motionDuration.popOut), easing: cssToken("--zc-spring-out", motionEasing.out), fill: "forwards" }
+    { duration, easing: cssToken("--zc-spring-out", motionEasing.out), fill: "forwards" }
   );
   if (card) {
     card.animate(
-      [{ transform: "none" }, { transform: "translateY(4px) scale(.985)" }],
-      { duration: cssDuration("--zc-dur-pop-out", motionDuration.popOut), easing: cssToken("--zc-spring-out", motionEasing.out), fill: "forwards" }
+      sheetSide
+        ? [
+            { opacity: 1, transform: "translateX(0)" },
+            { opacity: 0, transform: sheetSide === "left" ? "translateX(-22px)" : "translateX(22px)" }
+          ]
+        : [{ transform: "none" }, { transform: "translateY(4px) scale(.985)" }],
+      { duration, easing: cssToken("--zc-spring-out", motionEasing.out), fill: "forwards" }
     );
   }
   animation.finished.catch(() => undefined).then(() => ghost.remove());

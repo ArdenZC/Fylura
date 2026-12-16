@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useState } from "react";
-import { Plus, ShieldCheck } from "lucide-react";
+import { Plus, ShieldCheck, Zap } from "lucide-react";
 import { tauriApi } from "../../api/tauriApi";
 import type { ScanRootDto } from "../../api/types";
 import { useI18nContext, useNavigationContext, useRulesContext } from "../../contexts/AppContexts";
@@ -81,7 +81,7 @@ export function AutomationWorkspace() {
         <span><strong className="font-semibold text-[var(--zc-text-primary)]">{t("automationFixedPolicy")}</strong> · {t("automationPolicyReviewDetail")}</span>
       </p>
       {(state.error || openError) && <p role="alert" className={`${warningSurface} rounded-xl p-3`}>{t(openError ? "automationOpenFailed" : state.error === "revision" ? "automationRevisionConflict" : "automationActionFailed")}</p>}
-      {state.loading ? <p role="status">{t("loading")}</p> : state.intents.length === 0 ? <div className="v340-panel p-7"><h2 className="font-semibold">{t("automationIntentEmptyTitle")}</h2><p className="mt-2 text-sm text-[var(--zc-text-secondary)]">{t("automationEmptyDescription")}</p><div className="mt-4"><Button variant="secondary" disabled={Boolean(state.busy)} onClick={() => setEditor("new")}><Plus size={14} aria-hidden="true" />{t("automationCreateFirstIntentAction")}</Button></div></div> : <div className="space-y-2.5">{state.intents.map((intent) => {
+      {state.loading ? <p role="status" className="zc-delayed-loading">{t("loading")}</p> : state.intents.length === 0 ? <div className="v340-panel p-7"><span aria-hidden="true" className="mb-3 grid size-9 place-items-center rounded-[10px] border border-[var(--zc-primary-border)] bg-[var(--zc-primary-soft)] text-[var(--zc-primary-text)]"><Zap size={17} strokeWidth={1.75} aria-hidden="true" /></span><h2 className="font-semibold">{t("automationIntentEmptyTitle")}</h2><p className="mt-1.5 text-sm text-[var(--zc-text-secondary)]">{t("automationEmptyDescription")}</p><div className="mt-4"><Button variant="secondary" disabled={Boolean(state.busy)} onClick={() => setEditor("new")}><Plus size={14} aria-hidden="true" />{t("automationCreateFirstIntentAction")}</Button></div></div> : <div className="space-y-2.5">{state.intents.map((intent) => {
         const run = state.runs.find((item) => item.intentId === intent.id);
         const isPending = state.busy === intent.id;
         return <article key={intent.id} className="v340-panel grid gap-2.5 px-4 py-3.5">

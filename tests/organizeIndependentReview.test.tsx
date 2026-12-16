@@ -234,6 +234,12 @@ function button(text: string): HTMLButtonElement {
   return found;
 }
 
+function groupCheckbox(groupId: string): HTMLButtonElement {
+  const found = container.querySelector<HTMLButtonElement>(`[data-organize-group-row="${groupId}"] [role="checkbox"]`);
+  if (!found) throw new Error(`Group checkbox not found: ${groupId}`);
+  return found;
+}
+
 type ReactProps = { onClick?: (event?: unknown) => unknown; onChange?: (event: unknown) => unknown };
 
 function reactProps(element: HTMLElement): ReactProps {
@@ -815,7 +821,7 @@ describe("Organize independent review behavior", () => {
     await act(async () => button("待我确认").click());
     await flush();
 
-    await act(async () => button("纳入整组").click());
+    await act(async () => groupCheckbox(reviewActionGroup.groupId).click());
     await flush();
     expect(document.querySelector('[role="alertdialog"]')?.textContent).toContain("确认接受整组建议");
     expect(apiMocks.updateOrganizationPlanGroupDecision).not.toHaveBeenCalled();
@@ -832,13 +838,41 @@ describe("Organize independent review behavior", () => {
     });
   });
 
+  it("renders a mixed group checkbox and includes the remaining eligible items on activation", async () => {
+    const partiallyAccepted: OrganizationPlanGroupSummary = {
+      ...readyGroup,
+      itemCount: 2,
+      acceptedCount: 1,
+      groupActions: { canAcceptAll: true, canKeepAll: true, canClearAll: true }
+    };
+    useOrganizationPlanStore.setState({ groups: [partiallyAccepted] });
+
+    await act(async () => root.render(createElement(ChromeProvider, { value: chrome, children: createElement(OrganizeSuggestionsView) })));
+    await flush();
+    const row = container.querySelector<HTMLElement>(`[data-organize-group-row="${partiallyAccepted.groupId}"]`);
+    const checkbox = row?.querySelector<HTMLButtonElement>('[role="checkbox"]');
+    expect(checkbox?.getAttribute("aria-checked")).toBe("mixed");
+    expect(checkbox?.disabled).toBe(false);
+
+    await act(async () => checkbox?.click());
+    await flush();
+    expect(apiMocks.updateOrganizationPlanGroupDecision).toHaveBeenCalledWith({
+      planId: plan.id,
+      groupId: partiallyAccepted.groupId,
+      expectedPlanRevision: plan.revision,
+      expectedProjectionFingerprint: partiallyAccepted.projectionFingerprint,
+      expectedItemCount: partiallyAccepted.itemCount,
+      decision: "accepted"
+    });
+  });
+
   it("keeps group acceptance available for a ready group and refreshes the plan after group acceptance", async () => {
     useOrganizationPlanStore.setState({ groups: [readyGroup] });
     apiMocks.queryOrganizationPlanGroupItems.mockResolvedValue({ planId: plan.id, groupId: readyGroup.groupId, planRevision: plan.revision, projectionFingerprint: readyGroup.projectionFingerprint, items: [readyItem], nextCursor: null, hasMore: false });
 
     await act(async () => root.render(createElement(ChromeProvider, { value: chrome, children: createElement(OrganizeSuggestionsView) })));
     await flush();
-    const include = button("纳入整组");
+    const include = groupCheckbox(readyGroup.groupId);
     expect(include.disabled).toBe(false);
     await act(async () => include.click());
     await flush();
@@ -863,8 +897,8 @@ describe("Organize independent review behavior", () => {
     useOrganizationPlanStore.setState({ groups: [mixedGroup] });
     await act(async () => root.render(createElement(ChromeProvider, { value: chrome, children: createElement(OrganizeSuggestionsView) })));
     await flush();
-    expect([...container.querySelectorAll<HTMLButtonElement>("button")].some((item) => item.textContent?.includes("纳入整组"))).toBe(false);
-    expect([...container.querySelectorAll<HTMLButtonElement>("button")].some((item) => item.textContent?.includes("全部保留原位"))).toBe(false);
+    expect(groupCheckbox(mixedGroup.groupId).disabled).toBe(true);
+    expect(groupCheckbox(mixedGroup.groupId).getAttribute("aria-checked")).toBe("false");
     act(() => root.unmount());
     root = createRoot(container);
 
@@ -879,7 +913,8 @@ describe("Organize independent review behavior", () => {
     apiMocks.queryOrganizationPlanGroupItems.mockResolvedValue({ planId: plan.id, groupId: keepGroup.groupId, planRevision: plan.revision, projectionFingerprint: keepGroup.projectionFingerprint, items: [keepItem], nextCursor: null, hasMore: false });
     await act(async () => root.render(createElement(ChromeProvider, { value: chrome, children: createElement(OrganizeSuggestionsView) })));
     await flush();
-    expect([...container.querySelectorAll<HTMLButtonElement>("button")].some((item) => item.textContent?.includes("纳入整组"))).toBe(false);
+    expect(groupCheckbox(keepGroup.groupId).disabled).toBe(true);
+    expect(groupCheckbox(keepGroup.groupId).getAttribute("aria-checked")).toBe("false");
     expect(container.textContent).toContain("无需移动");
   });
 
@@ -889,7 +924,7 @@ describe("Organize independent review behavior", () => {
     apiMocks.updateOrganizationPlanGroupDecision.mockRejectedValueOnce(new Error("organization_group_action_not_available"));
     await act(async () => root.render(createElement(ChromeProvider, { value: chrome, children: createElement(OrganizeSuggestionsView) })));
     await flush();
-    await act(async () => button("纳入整组").click());
+    await act(async () => groupCheckbox(readyGroup.groupId).click());
     await flush();
     expect(container.textContent).toContain("该整组操作当前不可用，请查看分组详情。");
     expect(useOrganizationPlanStore.getState().openPlan).not.toHaveBeenCalled();
@@ -986,7 +1021,7 @@ describe("Organize independent review behavior", () => {
 
     await act(async () => root.render(createElement(ChromeProvider, { value: chrome, children: createElement(OrganizeSuggestionsView) })));
     await flush();
-    await act(async () => button("纳入整组").click());
+    await act(async () => groupCheckbox(readyGroup.groupId).click());
     await flush();
 
     expect(apiMocks.updateOrganizationPlanGroupDecision).toHaveBeenCalledOnce();

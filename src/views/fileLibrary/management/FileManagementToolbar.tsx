@@ -368,9 +368,10 @@ export function FileManagementToolbar({ docked = false }: { docked?: boolean } =
     }
     if (isTauri() && action !== "basket") {
       void run(async () => {
+        setNotice("");
         if (useFileManagementStore.getState().transferActive) throw Error("transfer_busy");
-        await writeSystemClipboardForCopy(capturedSelection(), action === "cut");
-        setNotice(t("fmClipboardReady"));
+        const written = await writeSystemClipboardForCopy(capturedSelection(), action === "cut");
+        if (written) setNotice(t(action === "cut" ? "fmClipboardMoveReady" : "fmClipboardReady"));
       });
       return;
     }
@@ -399,7 +400,7 @@ export function FileManagementToolbar({ docked = false }: { docked?: boolean } =
         useFileManagementStore.setState({ clipboard: { action: action === "cut" ? "move" : "copy", tickets } });
         await releaseUnused(old.clipboard?.tickets.map((ticket) => ticket.id) ?? []);
       }
-      setNotice(t(action === "basket" ? "fmAdded" : "fmClipboardReady"));
+      setNotice(t(action === "basket" ? "fmAdded" : action === "cut" ? "fmClipboardMoveReady" : "fmClipboardReady"));
     });
   }
   async function addDirectorySelectionToBasket(current: NonNullable<ReturnType<typeof currentSurface>>) {
@@ -1360,6 +1361,7 @@ export function FileManagementToolbar({ docked = false }: { docked?: boolean } =
   function paste(forceMove = false) {
     if (isTauri() && pane) {
       void run(async () => {
+        setNotice("");
         const captured = await readSystemClipboardForPaste(pane.id);
         if (!captured.tickets.length) { setNotice(t("fmSystemClipboardEmpty")); return; }
         begin(captured.tickets, forceMove ? "move" : captured.action, captured.owned ? "clipboard" : "external");
@@ -1679,11 +1681,25 @@ export function FileManagementToolbar({ docked = false }: { docked?: boolean } =
       setMoreSlot(null);
       return;
     }
-    setTabCtaSlot(document.querySelector<HTMLElement>("[data-wb-tab-cta]"));
-    const syncMore = () => setMoreSlot(document.querySelector<HTMLElement>('[data-wb-more-slot="active"]'));
-    syncMore();
-    const raf = window.requestAnimationFrame(syncMore);
-    return () => window.cancelAnimationFrame(raf);
+    const syncSlots = () => {
+      setTabCtaSlot(document.querySelector<HTMLElement>("[data-wb-tab-cta]"));
+      setMoreSlot(document.querySelector<HTMLElement>('[data-wb-more-slot="active"]'));
+    };
+    syncSlots();
+    const raf = window.requestAnimationFrame(syncSlots);
+    // Browse mode can replace the command-bar host while the active pane and
+    // platform stay the same. Rebind a portal if its former More slot detached.
+    const observer = new MutationObserver(syncSlots);
+    observer.observe(document.documentElement, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ["data-wb-tab-cta", "data-wb-more-slot"]
+    });
+    return () => {
+      window.cancelAnimationFrame(raf);
+      observer.disconnect();
+    };
   }, [docked, focused, pane?.wideMultiPane, platform]);
 
   useEffect(() => {

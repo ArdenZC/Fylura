@@ -64,9 +64,14 @@
 .shared-file-list-header-cell {
   position: relative;
   min-width: 0;
+  overflow: visible;
+  white-space: nowrap;
+}
+
+.shared-file-list-header-cell > button,
+.shared-file-list-header-cell > span:not(.shared-file-list-column-resize) {
   overflow: hidden;
   text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .shared-file-list-header-cell > button {
@@ -94,10 +99,10 @@
 
 .shared-file-list-column-resize {
   position: absolute;
-  z-index: 2;
-  top: -10px;
+  z-index: 3;
+  top: -8px;
   right: -6px;
-  bottom: -10px;
+  bottom: -8px;
   width: 12px;
   cursor: col-resize;
   touch-action: none;
@@ -108,15 +113,21 @@
   top: 9px;
   bottom: 9px;
   left: 5px;
-  width: 1px;
+  width: 1.5px;
+  border-radius: 999px;
   background: transparent;
+  transition: background-color 120ms var(--zc-ease-standard);
   content: "";
+}
+
+.shared-file-list-header:hover .shared-file-list-column-resize::after {
+  background: var(--zc-divider);
 }
 
 .shared-file-list-column-resize:hover::after,
 .shared-file-list-column-resize:focus-visible::after,
 .shared-file-list-column-resize:active::after {
-  background: var(--zc-primary);
+  background: var(--zc-primary) !important;
 }
 
 .shared-file-list-column-resize:focus-visible {

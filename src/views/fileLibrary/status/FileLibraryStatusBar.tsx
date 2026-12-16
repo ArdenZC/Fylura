@@ -44,17 +44,14 @@ export function FileLibraryStatusBar({
 }) {
   const countText = statusCountText({ loadedCount, totalCount, t });
   const rawSelectionText = statusSelectionText({ selectionCount, selectionScope, selectedSize, t });
-  const showFolderTotal = folderTotalSize != null && folderTotalSize > 0
-    && (selectionScope === "none" || selectionCount === 1);
-  const selectionText = showFolderTotal
-    ? (language === "en" ? `Total ${formatBytesCompact(folderTotalSize)}` : `共 ${formatBytesCompact(folderTotalSize)}`)
-    : rawSelectionText;
+  const folderTotalText = folderDirectFilesSummary(folderTotalSize ?? null, selectionScope, t);
+  const selectionText = folderTotalText ?? rawSelectionText;
 
   if (finderMode) {
     const finderRightCount = selectionScope !== "none" && selectionCount !== null && selectionCount > 0
       ? (language === "en" ? `${selectionCount.toLocaleString()} selected` : `已选择 ${selectionCount.toLocaleString()} 个项目`)
       : (language === "en" ? `${(totalCount ?? loadedCount).toLocaleString()} items` : `${(totalCount ?? loadedCount).toLocaleString()} 个项目`);
-    const finderRightDisk = availableBytes != null && availableBytes > 0
+    const finderRightDisk = availableBytes != null
       ? ` · ${t("statusAvailableDisk").replace("{size}", formatBytes(availableBytes))}`
       : "";
     return (
@@ -95,6 +92,15 @@ export function FileLibraryStatusBar({
       {actions ? <span className="fl-status-actions">{actions}</span> : null}
     </footer>
   );
+}
+
+export function folderDirectFilesSummary(
+  folderTotalSize: number | null,
+  selectionScope: StatusSelectionScope,
+  t: Translator
+): string | null {
+  if (folderTotalSize === null || selectionScope !== "none") return null;
+  return t("statusFolderDirectFiles").replace("{size}", formatBytesCompact(folderTotalSize));
 }
 
 export function statusCountText({

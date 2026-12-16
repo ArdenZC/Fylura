@@ -9,7 +9,7 @@ import type { BrowsePresentationEntry } from "../presentation/contracts";
 import { launchBrowseEntry, openBrowseWindowsShellMenu, revealBrowseEntry } from "../../../api/fileWorkspaceApi";
 import { cn } from "../../../utils/tw";
 import { formatBytes } from "../../../utils/format";
-import { useMountedLocations } from "../navigation/mountedLocations";
+import { currentAvailableVolumeBytes, useMountedLocations } from "../navigation/mountedLocations";
 import { useFileLibraryExperience } from "../FileLibraryExperienceProvider";
 import {
   isActivatableLocation,
@@ -29,7 +29,14 @@ import { usePreviewExperience } from "../preview/PreviewExperienceProvider";
 import { SELECTED_PREVIEW_LIMIT, useSelectedPreview } from "../preview/useSelectedPreview";
 import { previewSourceFromEntry } from "../preview/previewSource";
 import { createPreviewSiblingNavigation } from "../preview/previewSiblingNavigation";
-import { FileLibraryContextMenu } from "../library/LibraryContextMenu";
+import {
+  FileLibraryContextMenu,
+  fileLibraryMenuAriaKeyShortcuts,
+  fileLibraryMenuShortcut
+} from "../library/LibraryContextMenu";
+import { fileLibraryPathCrumbs, fileLibraryPathPlatform, mostSpecificFileLibraryRoot } from "../pathSemantics";
+import { folderDirectFileSize } from "./folderSizeSemantics";
+import { currentWorkbenchBrowsePath } from "../workbench/workbenchModel";
 import { isFileLibraryFocusTarget } from "../fileLibraryInteraction";
 import { useBrowseContextMenu } from "./useBrowseContextMenu";
 import { useFileManagementStore } from "../management/fileManagementStore";
@@ -42,17 +49,7 @@ import "../../../styles/v4-files-ui.css";
 export function BrowseMode({ locationRow }: { locationRow?: ReactNode } = {}) {
   const query = usePaneQuerySelector();
   const pane = usePane();
-  const currentPath = pane?.routingHint ?? "";
-  const pathSegments = useMemo(() => {
-    if (!currentPath) return [] as { label: string; path: string }[];
-    const normalized = currentPath.replace(/\\/g, "/").replace(/\/+$/, "");
-    const parts = normalized.split("/").filter(Boolean);
-    return parts.map((label, index) => ({
-      label,
-      path: parts.slice(0, index + 1).join("/") + (index === 0 && /^[A-Za-z]:$/.test(label) ? "/" : "")
-    }));
-  }, [currentPath]);
-
+  const routingHint = pane?.routingHint ?? "";
   const hasLocalLocationRow = locationRow != null;
   const [breadcrumbHost, setBreadcrumbHost] = useState<HTMLElement | null>(null);
   const [multiStatusSlot, setMultiStatusSlot] = useState<HTMLElement | null>(null);
@@ -67,9 +64,17 @@ export function BrowseMode({ locationRow }: { locationRow?: ReactNode } = {}) {
     catch { return false; }
   });
   const { platform } = useCommandContext();
+  const pathPlatform = fileLibraryPathPlatform(platform);
   const mounted = useMountedLocations(!pane?.wideMultiPane && (pane?.visible ?? true));
   const source = useBrowseSourceOwner({ controller, state, t, platform, showHidden });
-  const syntheticCrumbs = source.breadcrumbs.length <= 1 && pathSegments.length > 1 ? pathSegments : null;
+  const currentPath = useMemo(() => state.detachedBrowse ? ""
+    : currentWorkbenchBrowsePath(routingHint, pane?.pathTargetKey, state.workspace.session.currentTarget) ?? "",
+  [pane?.pathTargetKey, routingHint, state.detachedBrowse, state.workspace.session.currentTarget]);
+  const pathSegments = useMemo(
+    () => currentPath ? fileLibraryPathCrumbs(currentPath, pathPlatform) : [],
+    [currentPath, pathPlatform]
+  );
+  const syntheticCrumbs = source.breadcrumbs.length <= 1 && pathSegments.length > 0 ? pathSegments : null;
   const showingLocationPicker = state.detachedBrowse || source.showLocationPicker || source.target === null || source.browse === null;
   const locationUnavailable = source.browse !== null && (source.browse.location.availability !== "available"
     || !source.browse.location.capabilities.canBrowse);
@@ -114,11 +119,14 @@ export function BrowseMode({ locationRow }: { locationRow?: ReactNode } = {}) {
       setMultiStatusSlot(null);
       return;
     }
-    const sync = () => setMultiStatusSlot(document.querySelector<HTMLElement>("[data-wb-multi-status-slot]"));
+    const sync = () => setMultiStatusSlot(
+      pane.rootRef.current?.closest<HTMLElement>("[data-workbench]")
+        ?.querySelector<HTMLElement>("[data-wb-multi-status-slot]") ?? null
+    );
     sync();
     const raf = window.requestAnimationFrame(sync);
     return () => window.cancelAnimationFrame(raf);
-  }, [pane?.wideMultiPane, focused]);
+  }, [pane?.rootRef, pane?.wideMultiPane, focused]);
 
   const [statusHost, setStatusHost] = useState<HTMLElement | null>(null);
   useLayoutEffect(() => {
@@ -126,11 +134,11 @@ export function BrowseMode({ locationRow }: { locationRow?: ReactNode } = {}) {
       setStatusHost(null);
       return;
     }
-    const sync = () => setStatusHost(document.querySelector<HTMLElement>("[data-file-library-status-host]"));
+    const sync = () => setStatusHost(query("[data-file-library-status-host]"));
     sync();
     const raf = window.requestAnimationFrame(sync);
     return () => window.cancelAnimationFrame(raf);
-  }, [pane?.wideMultiPane, focused]);
+  }, [pane?.wideMultiPane, focused, query]);
 
   const selectedSize = useMemo(() => {
     if (source.selectedCount === 0) return null;
@@ -141,13 +149,17 @@ export function BrowseMode({ locationRow }: { locationRow?: ReactNode } = {}) {
   }, [source.selectedCount, source.selectedIds, visibleEntries]);
 
   const folderTotalSize = useMemo(() => {
-    if (source.collection?.provenance.completion !== "complete") return null;
-    let sum = 0;
-    for (const entry of visibleEntries) {
-      if (entry.entryKind === "file" && typeof entry.size === "number") sum += entry.size;
-    }
-    return sum > 0 ? sum : null;
-  }, [source.collection?.provenance.completion, visibleEntries]);
+    return folderDirectFileSize({
+      complete: source.collection?.provenance.completion === "complete",
+      hasMore: source.hasMore,
+      knownCount: source.knownCount,
+      loadedCount: source.loadedCount,
+      queryText: source.query.text,
+      entryKind: source.query.entryKind,
+      allEntriesVisible: visibleEntries.length === source.entries.length,
+      entries: source.entries
+    });
+  }, [source.collection?.provenance.completion, source.entries, source.hasMore, source.knownCount, source.loadedCount, source.query, visibleEntries.length]);
 
   const visibleCollection = useMemo(() => source.collection === null ? null : ({
     ...source.collection,
@@ -313,6 +325,7 @@ export function BrowseMode({ locationRow }: { locationRow?: ReactNode } = {}) {
   const contextProjection = createBrowseContextProjection({
     entries: visibleEntries,
     selectedIds: source.selectedIds,
+    directorySelectionCount: source.directorySelection ? source.selectedCount : null,
     locationLabel: source.browse?.location.displayName ?? t("fileLibraryModeBrowse"),
     locationAvailability: source.browse?.location.availability,
     locationAvailabilityLabel: source.browse ? locationAvailabilityLabel(source.browse.location.availability, t) : undefined,
@@ -504,11 +517,12 @@ export function BrowseMode({ locationRow }: { locationRow?: ReactNode } = {}) {
     } },
     ...(contextMenu.entry.displayPath ? [{ label: t("fmCopyPath"), dividerBefore: true, action: () => { const path = contextMenu.entry.displayPath; closeContextMenu("action"); if (path) void copyTextToClipboard(path); } }] : []),
     { label: t("fmCopyName"), dividerBefore: !contextMenu.entry.displayPath, action: () => { const name = contextMenu.entry.displayName; closeContextMenu("action"); void copyTextToClipboard(name); } },
-    { label: t("fmProperties"), shortcut: "Alt+Enter", action: () => { closeContextMenu("action"); controller.setContextOpen(true); } },
+    { label: t("fmProperties"), action: () => { closeContextMenu("action"); controller.setContextOpen(true); } },
     ...(["copy", "cut", "paste", "move", "basket"] as const).map((action, index) => ({
       label: t(action === "basket" ? "fmAddBasket" : action === "copy" ? "fmCopy" : action === "cut" ? "fmCut" : action === "paste" ? "fmPaste" : "fmMove"),
       dividerBefore: index === 0,
-      shortcut: action === "copy" ? "Ctrl+C" : action === "cut" ? "Ctrl+X" : action === "paste" ? "Ctrl+V" : undefined,
+      shortcut: action === "copy" || action === "cut" || action === "paste" ? fileLibraryMenuShortcut(action, platform) : undefined,
+      ariaKeyShortcuts: action === "copy" || action === "cut" || action === "paste" ? fileLibraryMenuAriaKeyShortcuts(action, platform) : undefined,
       action: () => { closeContextMenu(action === "paste" || action === "move" ? "dialog-handoff" : "action"); useFileManagementStore.getState().requestAction(action); }
     })),
     { label: t("fmCompressSelection"), dividerBefore: true, action: () => {
@@ -523,7 +537,8 @@ export function BrowseMode({ locationRow }: { locationRow?: ReactNode } = {}) {
     } }] : []),
     {
       label: t("fmRename"),
-      shortcut: "F2",
+      shortcut: fileLibraryMenuShortcut("rename", platform),
+      ariaKeyShortcuts: fileLibraryMenuAriaKeyShortcuts("rename", platform),
       action: () => {
         source.selectEntry(contextMenu.entry.entryRef.entryId, "replace");
         closeContextMenu("dialog-handoff");
@@ -533,7 +548,8 @@ export function BrowseMode({ locationRow }: { locationRow?: ReactNode } = {}) {
     {
       label: t("fmSafeDelete"),
       dividerBefore: true,
-      shortcut: "Del",
+      shortcut: fileLibraryMenuShortcut("safe_delete", platform),
+      ariaKeyShortcuts: fileLibraryMenuAriaKeyShortcuts("safe_delete", platform),
       action: () => {
         closeContextMenu("dialog-handoff");
         requestAnimationFrame(() => useFileManagementStore.getState().requestAction("trash"));
@@ -542,7 +558,6 @@ export function BrowseMode({ locationRow }: { locationRow?: ReactNode } = {}) {
     {
       label: t("fmSystemDelete"),
       danger: true,
-      shortcut: "Shift+Del",
       action: () => {
         closeContextMenu("dialog-handoff");
         requestAnimationFrame(() => useFileManagementStore.getState().requestAction("system_trash"));
@@ -565,18 +580,18 @@ export function BrowseMode({ locationRow }: { locationRow?: ReactNode } = {}) {
     }
   ];
   const backgroundContextItems = backgroundMenu === null ? [] : [
-    { label: t("fmPaste"), action: () => { setBackgroundMenu(null); useFileManagementStore.getState().requestAction("paste"); } },
+    { label: t("fmPaste"), shortcut: fileLibraryMenuShortcut("paste", platform), ariaKeyShortcuts: fileLibraryMenuAriaKeyShortcuts("paste", platform), action: () => { setBackgroundMenu(null); useFileManagementStore.getState().requestAction("paste"); } },
     { label: t("fmNewFile"), action: () => { setBackgroundMenu(null); useFileManagementStore.getState().requestAction("create_file"); } },
-    { label: t("fmNewFolder"), action: () => {
+    { label: t("fmNewFolder"), shortcut: fileLibraryMenuShortcut("new_folder", platform), ariaKeyShortcuts: fileLibraryMenuAriaKeyShortcuts("new_folder", platform), action: () => {
       setBackgroundMenu(null);
       useFileManagementStore.getState().requestAction("create_directory");
     } },
-    { label: t("fmSelectPageCount").replace("{count}", source.currentPageCount.toLocaleString()), action: () => { source.selectCurrentPage(); setBackgroundMenu(null); } },
+    { label: t("fmSelectPageCount").replace("{count}", source.currentPageCount.toLocaleString()), dividerBefore: true, action: () => { source.selectCurrentPage(); setBackgroundMenu(null); } },
     { label: t("fmSelectDirectory"), action: () => { source.selectAllDirectory(); setBackgroundMenu(null); } },
     { label: t("fmInvertSelection"), action: () => { source.invertSelection(); setBackgroundMenu(null); } },
     { label: t("fmClearSelection"), action: () => { source.clearSelection(); setBackgroundMenu(null); } },
-    ...(currentPath ? [{ label: t("fmCopyPath"), action: () => { const path = currentPath; setBackgroundMenu(null); void copyTextToClipboard(path); } }] : []),
-    { label: t("browseRefresh"), action: () => { setBackgroundMenu(null); void source.refreshEnumeration(); } }
+    ...(currentPath ? [{ label: t("fmCopyPath"), dividerBefore: true, action: () => { const path = currentPath; setBackgroundMenu(null); void copyTextToClipboard(path); } }] : []),
+    { label: t("browseRefresh"), shortcut: fileLibraryMenuShortcut("refresh", platform), ariaKeyShortcuts: fileLibraryMenuAriaKeyShortcuts("refresh", platform), action: () => { setBackgroundMenu(null); void source.refreshEnumeration(); } }
   ];
   const navigateUp = () => {
     const displayParent = syntheticCrumbs?.at(-2);
@@ -596,7 +611,7 @@ export function BrowseMode({ locationRow }: { locationRow?: ReactNode } = {}) {
   const breadcrumbNavigation = (<nav className="browse-breadcrumbs" data-browse-breadcrumbs="true" aria-label={t("browseBreadcrumbLabel")}>
           {platform === "win32" && (
             <button className="wb-icon" type="button" aria-label={t("browseNavigateUp")} title={t("browseNavigateUp")}
-              disabled={source.breadcrumbs.length < 2 && !syntheticCrumbs} onClick={navigateUp}>
+              disabled={source.breadcrumbs.length < 2 && (syntheticCrumbs?.length ?? 0) < 2} onClick={navigateUp}>
               <ArrowUp size={15} aria-hidden="true" />
             </button>
           )}
@@ -834,9 +849,10 @@ export function BrowseMode({ locationRow }: { locationRow?: ReactNode } = {}) {
         </div>
       </div>
       {(() => {
-        const freeVol = mounted.locations.find((loc) => typeof loc.volume?.availableBytes === "number" && loc.volume.availableBytes > 0);
-        const freeBytes = freeVol?.volume?.availableBytes ?? null;
-        const freeSuffix = freeBytes
+        const capacityRoots = mounted.locations.filter((location) => location.kind === "volume" || location.kind === "cloud_provider");
+        const currentVolume = currentPath ? mostSpecificFileLibraryRoot(currentPath, capacityRoots, pathPlatform) : null;
+        const freeBytes = currentAvailableVolumeBytes(currentVolume);
+        const freeSuffix = freeBytes !== null
           ? ` | ${t("statusAvailableDisk").replace("{size}", formatBytes(freeBytes))}`
           : "";
         const locName = source.browse.location.displayName === "Finder"

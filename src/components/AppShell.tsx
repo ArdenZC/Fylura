@@ -34,6 +34,7 @@ import { ViewErrorBoundary } from "./ErrorBoundary";
 import { AmbientMesh, CloseChoiceDialog, WorkspaceTopActions } from "./ShellChrome";
 import { BrandMark } from "./ui/BrandMark";
 import { PressMotion } from "./motion/PressMotion";
+import { SegmentedMotion } from "./motion/SegmentedMotion";
 import { CountBadge } from "./motion/CountBadge";
 import { playOverlayEnter, playOverlayExit, playPageEnter, prefersReducedMotion } from "../utils/motion";
 import { requestBatchRename, requestSettingsSection } from "./spotlight/commandRegistry";
@@ -45,7 +46,7 @@ import { useFileLibraryStore } from "../store/useFileLibraryStore";
 import { useFileLibraryInspectorStore, useFileLibrarySelectionStore } from "../store/useFileLibraryV2Store";
 import { organizationPlanPendingReview, useOrganizationPlanStore } from "../store/useOrganizationPlanStore";
 import { useOperationQueueStore } from "../store/useOperationQueueStore";
-import { isRestorableLog, isSystemTrashOperation } from "../views/history/historyModel";
+import { isActiveCleanupTrashItem, isActiveSafeTrashLog } from "../views/history/historyModel";
 import { useBackgroundIndexerStore } from "../store/useBackgroundIndexerStore";
 import { resolveAIProcessingMode, useAIProcessingModeStore, type AIProcessingModeState } from "../store/useAIProcessingModeStore";
 import type { DashboardStats, LibraryScope } from "../types/domain";
@@ -219,6 +220,7 @@ export function AppShell() {
       {isSearchMode ? <SearchWindow /> : (
         <div className={appRoot} data-density={density}>
           <PressMotion />
+          <SegmentedMotion />
           <AmbientMesh />
           <div id={APP_SHELL_CONTENT_ID} className="zc-shell">
             <Titlebar
@@ -556,7 +558,7 @@ export const Sidebar = memo(function Sidebar({
   const { t } = useI18nContext();
   const previewActionCount = useOrganizationPlanStore((state) => organizationPlanPendingReview(state.plans, state.activePlan));
   const operationLogs = useOperationQueueStore((state) => state.operationLogs);
-  const [cleanupTrashItemCount, setCleanupTrashItemCount] = useState(0);
+  const [cleanupTrashItemCount, setCleanupTrashItemCount] = useState<number | null>(null);
   const aiModeStatus = useAIProcessingModeStore((state) => state.status);
   const aiModeSettings = useAIProcessingModeStore((state) => state.settings);
   const aiModeError = useAIProcessingModeStore((state) => state.error);
@@ -571,18 +573,25 @@ export const Sidebar = memo(function Sidebar({
   }, [loadAIProcessingMode]);
 
   useEffect(() => {
+    if (view === "safe_trash" || view === "restore") {
+      const onCount = (event: Event) => setCleanupTrashItemCount((event as CustomEvent<number | null>).detail);
+      window.addEventListener("zc:cleanup-trash-count", onCount);
+      return () => window.removeEventListener("zc:cleanup-trash-count", onCount);
+    }
     let disposed = false;
     const refreshCleanupCount = () => {
       void tauriApi.listCleanupTrashBatches().then((batches) => {
         if (!disposed) {
           setCleanupTrashItemCount(
             batches.reduce(
-              (sum, batch) => sum + (batch.items ? batch.items.filter((item) => item.status !== "restored").length : (batch.totalItems ?? 0)),
+              (sum, batch) => sum + (batch.items ? batch.items.filter(isActiveCleanupTrashItem).length : (batch.totalItems ?? 0)),
               0
             )
           );
         }
-      }).catch(() => undefined);
+      }).catch(() => {
+        if (!disposed) setCleanupTrashItemCount(null);
+      });
     };
     refreshCleanupCount();
     window.addEventListener("zc:safe-trash-updated", refreshCleanupCount);
@@ -593,10 +602,8 @@ export const Sidebar = memo(function Sidebar({
   }, [view]);
 
   const safeTrashCount = useMemo(() => {
-    const moveLogs = operationLogs.filter(
-      (log) => log.operation_type === "move_to_trash" && !isSystemTrashOperation(log) && isRestorableLog(log)
-    ).length;
-    return moveLogs + cleanupTrashItemCount;
+    const moveLogs = operationLogs.filter(isActiveSafeTrashLog).length;
+    return cleanupTrashItemCount === null ? 0 : moveLogs + cleanupTrashItemCount;
   }, [cleanupTrashItemCount, operationLogs]);
 
   useEffect(() => {

@@ -481,11 +481,11 @@ describe("U2 independent workspace instances", () => {
   });
 
   it("builds path-bar routing hints without treating them as access grants", () => {
-    expect(pathCrumbs("C:\\Team\\Reports")).toEqual([
-      { label: "C:", path: "C:/" },
-      { label: "Team", path: "C:/Team" },
-      { label: "Reports", path: "C:/Team/Reports" },
+    expect(pathCrumbs("C:\\Team\\Reports", "win32")).toEqual([
+      { label: "C:", path: "C:\\" },
+      { label: "Team", path: "C:\\Team" },
+      { label: "Reports", path: "C:\\Team\\Reports" },
     ]);
-    expect(pathCrumbs("/Users/zen").at(-1)?.path).toBe("/Users/zen");
+    expect(pathCrumbs("/Users/zen", "darwin").at(-1)?.path).toBe("/Users/zen");
   });
 });

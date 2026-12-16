@@ -18,7 +18,7 @@ export function writeSystemClipboardForCopy(capture: Promise<TransferTicket[]>, 
     const result = await admitted;
     if (!result.ok) throw result.error;
     const tickets = result.tickets;
-    if (!tickets.length) return;
+    if (!tickets.length) return false;
     if (useFileManagementStore.getState().transferActive) {
       await releaseTransferTickets(tickets);
       throw Error("transfer_busy");
@@ -28,6 +28,7 @@ export function writeSystemClipboardForCopy(capture: Promise<TransferTicket[]>, 
     const old = useFileManagementStore.getState().clipboard;
     useFileManagementStore.setState({ clipboard: { tickets, action: moveFiles ? "move" : "copy" } });
     if (old) await releaseTransferTickets(old.tickets);
+    return true;
   });
 }
 

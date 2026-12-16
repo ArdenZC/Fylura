@@ -168,7 +168,7 @@ function BrowseContextContent({
         </div>
         {actions}
         <dl className="file-library-context-facts">
-          {selected.displayPath ? <BrowseFact label={t("fileLibraryContextLocation")} value={friendlyLocation(selected.displayPath)} /> : null}
+          {selected.displayPath ? <BrowseFact label={t("fileLibraryContextLocation")} value={friendlyLocation(selected.displayPath)} title={selected.displayPath} /> : null}
           <BrowseFact label={t("fileLibraryContextSize")} value={selected.size === undefined ? "—" : formatBytesCompact(selected.size)} />
           <BrowseFact label={t("fileLibraryContextModified")} value={selected.modifiedAt === undefined ? "—" : formatRelativeDate(String(selected.modifiedAt), projection.language)} />
           {selected.createdAt === undefined ? null : <BrowseFact label={t("fileLibraryContextCreated")} value={formatDateOnly(String(selected.createdAt), projection.language)} />}
@@ -181,6 +181,7 @@ function BrowseContextContent({
           <dl className="file-library-context-facts is-nested">
             <BrowseFact label={t("fileLibraryContextType")} value={typeLabel} />
             <BrowseFact label={t("fileLibraryContextKind")} value={isDirectory ? t("browseFolder") : t("browseFile")} />
+            {selected.displayPath ? <BrowseFact label={t("fileLibraryContextAbsolutePath")} value={selected.displayPath} /> : null}
             <BrowseFact label={t("fmHiddenAttribute")} value={t(selected.isHidden ? "fmAttributeHidden" : "fmAttributeNotHidden")} />
             <BrowseFact label={t("fileLibraryContextMaterialization")} value={materializationLabel(selected.materialization, t)} />
             <BrowseFact label={t("fileLibraryContextAvailability")} value={availabilityValue} />
@@ -198,6 +199,7 @@ function BrowseContextContent({
     );
   }
 
+  const onlyLoadedDetails = projection.selectedEntries.length < projection.selectedCount;
   return (
     <section className="file-library-context-content-inner" aria-labelledby="file-library-context-selection-title">
       <div className="file-library-context-entry-heading">
@@ -211,9 +213,11 @@ function BrowseContextContent({
       <p className="file-library-context-selection-count">{browseSelectedSummaryText(projection)}</p>
       <dl className="file-library-context-facts">
         <BrowseFact label={t("fileLibraryContextSize")} value={browseSizeLabel(projection)} />
-        <BrowseFact label={t("fileLibraryContextTypes")} value={projection.typeCounts.map((item) => `${item.label} ×${item.count}`).join(" · ") || t("browseUnknownValue")} />
+        <BrowseFact label={t(onlyLoadedDetails ? "fileLibraryContextLoadedTypes" : "fileLibraryContextTypes")} value={projection.typeCounts.map((item) => `${item.label} ×${item.count}`).join(" · ") || t("browseUnknownValue")} />
       </dl>
-      <p className="file-library-context-note"><Info size={15} aria-hidden="true" />{t("fileLibraryContextBrowseMultiSafety")}</p>
+      {projection.selectionScope === "loaded" || onlyLoadedDetails ? (
+        <p className="file-library-context-note"><Info size={15} aria-hidden="true" />{t(onlyLoadedDetails ? "fileLibraryContextBrowseLoadedDetails" : "fileLibraryContextBrowseMultiSafety")}</p>
+      ) : null}
     </section>
   );
 }
@@ -249,8 +253,8 @@ function friendlyLocation(path: string) {
   return parts.length > 0 ? parts.join(" / ") : parent;
 }
 
-function BrowseFact({ label, value }: { label: string; value: string }) {
-  return <div><dt>{label}</dt><dd title={value}>{value}</dd></div>;
+function BrowseFact({ label, value, title }: { label: string; value: string; title?: string }) {
+  return <div><dt>{label}</dt><dd title={title ?? value}>{value}</dd></div>;
 }
 
 function browseSizeLabel(projection: BrowseContextProjection) {

@@ -2,7 +2,7 @@ import { requestOrganizationHistoryBatch, useOrganizationOperationProgress } fro
 import { OneOffOrganizeConsent } from "./OneOffOrganizeConsent";
 import { useOneOffOrganizeTask } from "./useOneOffOrganizeTask";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { Check, ChevronRight, CircleMinus, Edit3, FileText, Folder, History, ListRestart, LoaderCircle, MoreHorizontal, Play, Plus, RefreshCw, ShieldAlert, Sparkles, X } from "lucide-react";
+import { Check, ChevronRight, CircleMinus, Edit3, FileText, Folder, History, ListRestart, LoaderCircle, Minus, MoreHorizontal, Play, Plus, RefreshCw, ShieldAlert, Sparkles, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { tauriApi } from "../../api/tauriApi";
 import { useCommandContext, useI18nContext, useNavigationContext } from "../../contexts/AppContexts";
@@ -13,7 +13,12 @@ import type { Translator } from "../../types/ui";
 import { useFileMutationUnavailableCode } from "../../utils/fileMutationCapability";
 import { formatBytes } from "../../utils/format";
 import { pathDirLike, readableError } from "../../utils/viewHelpers";
-import { validateOrganizeFileNameForOriginal } from "./organizeModel";
+import {
+  organizationGroupInclusionAction,
+  organizationGroupInclusionState,
+  organizationPlanMetricSummary,
+  validateOrganizeFileNameForOriginal
+} from "./organizeModel";
 import { buttonGhost, cn, focusVisibleState, inputSurface, selectedFocusSurface, selectedFocusVisibleState, selectedSurface } from "../../utils/tw";
 import {
   Button,
@@ -98,6 +103,7 @@ export function OrganizeSuggestionsView() {
   const groups = useOrganizationPlanStore((state) => state.groups);
   const groupHasMore = useOrganizationPlanStore((state) => state.groupHasMore);
   const groupNextCursor = useOrganizationPlanStore((state) => state.groupNextCursor);
+  const groupProjectionFingerprint = useOrganizationPlanStore((state) => state.groupProjectionFingerprint);
   const dryRun = useOrganizationPlanStore((state) => state.dryRun);
   const executionResult = useOrganizationPlanStore((state) => state.executionResult);
   const planListState = useOrganizationPlanStore((state) => state.planListState);
@@ -152,6 +158,7 @@ export function OrganizeSuggestionsView() {
   const [aiReadinessError, setAiReadinessError] = useState(false);
   const mutationUnavailable = useFileMutationUnavailableCode();
   const groupListRef = useRef<HTMLDivElement | null>(null);
+  const planActionsDetailsRef = useRef<HTMLDetailsElement | null>(null);
   const groupRequestEpoch = useRef(0);
   const activeGroupIdRef = useRef<string | null>(null);
   const activeItemIdRef = useRef<string | null>(null);
@@ -216,14 +223,23 @@ export function OrganizeSuggestionsView() {
     if (activeTab === "decision") return group.readiness === "requires-decision";
     return group.readiness === "blocked";
   }), [activeTab, groups]);
-  const directoryCount = useMemo(
-    () => new Set(groups.map((group) => group.targetDirectory).filter(Boolean)).size,
-    [groups]
+  const groupSummaryComplete = Boolean(
+    plan
+    && activePlanState === "loaded"
+    && groupProjectionFingerprint
+    && !groupHasMore
+    && groupNextCursor === null
+    && !isLoading
   );
-  const conflictTotal = useMemo(
-    () => groups.reduce((total, group) => total + group.conflictCount, 0),
-    [groups]
-  );
+  const planMetrics = plan
+    ? organizationPlanMetricSummary(plan, dryRun, groups, groupSummaryComplete)
+    : null;
+  const executableMetricSourceHint = planMetrics?.executableCountSource === "dry-run"
+    ? t("organizeMetricDryRunSource")
+    : t("organizeMetricPlanSummarySource");
+  const targetDirectoryMetricHint = planMetrics?.targetDirectoryCount === null || !planMetrics
+    ? t("organizeMetricTargetsUnavailableHint")
+    : t("organizeMetricMoveHint").replace("{count}", String(planMetrics.targetDirectoryCount));
 
   const activeItem = groupItems.find((item) => item.id === activeItemId) ?? null;
   const canReview = Boolean(plan && ["ready", "partially_completed"].includes(plan.status));
@@ -567,6 +583,30 @@ export function OrganizeSuggestionsView() {
     }
   }
 
+  useEffect(() => {
+    const onPointerDown = (event: PointerEvent) => {
+      const details = planActionsDetailsRef.current;
+      if (details?.open && event.target instanceof Node && !details.contains(event.target)) {
+        details.open = false;
+      }
+    };
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      const details = planActionsDetailsRef.current;
+      if (event.key === "Escape" && details?.open) {
+        event.preventDefault();
+        event.stopPropagation();
+        details.open = false;
+        details.querySelector("summary")?.focus();
+      }
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, []);
+
   async function handleRefreshPlan() {
     try {
       await refreshPlan();
@@ -763,12 +803,12 @@ export function OrganizeSuggestionsView() {
               </div>
               <div className="flex flex-wrap items-center gap-2">
                 <span className="text-xs text-[var(--zc-text-tertiary)]">{t("organizePlanGroupBy")}</span>
-                <details className="relative">
+                <details ref={planActionsDetailsRef} className="relative zc-popover-details">
                   <summary className={cn(buttonGhost, "cursor-pointer list-none")}>{t("organizePlanActions")} <MoreHorizontal size={14} aria-hidden="true" /></summary>
                   <div className="absolute right-0 z-20 mt-1 grid min-w-52 gap-1 rounded-[var(--zc-radius-field)] border border-[var(--zc-border-strong)] bg-[var(--zc-surface-overlay)] p-1 shadow-[var(--zc-shadow-menu)]" role="menu">
-                    <Button variant="ghost" size="compact" className="justify-start" disabled={isMutating || !["stale", "ready", "partially_completed"].includes(plan.status)} onClick={() => void handleRefreshPlan().catch(() => undefined)}><RefreshCw size={14} aria-hidden="true" />{t("organizePlanRefresh")}</Button>
-                    <Button variant="ghost" size="compact" className="justify-start" disabled={isMutating || !needsAnalysisCount || !canGenerateSemanticProposals || (plan?.sourceKind === "one_off" && !oneOff.consent)} title={needsAnalysisCount && !canGenerateSemanticProposals ? t(plan?.sourceKind === "one_off" ? "organizeOneOffProviderError" : "organizeReadinessAnalyzeBlocked") : undefined} onClick={() => void handleAnalyzeMissing().catch(() => undefined)}><Sparkles size={14} aria-hidden="true" />{t("organizePlanAnalyze")}</Button>
-                    <Button variant="ghost" size="compact" className="justify-start" disabled={isMutating || !canCancel} onClick={() => void handleCancelPlan().catch(() => undefined)}><X size={14} aria-hidden="true" />{t("organizePlanCancel")}</Button>
+                    <Button variant="ghost" size="compact" className="justify-start" disabled={isMutating || !["stale", "ready", "partially_completed"].includes(plan.status)} onClick={() => { if (planActionsDetailsRef.current) planActionsDetailsRef.current.open = false; void handleRefreshPlan().catch(() => undefined); }}><RefreshCw size={14} aria-hidden="true" />{t("organizePlanRefresh")}</Button>
+                    <Button variant="ghost" size="compact" className="justify-start" disabled={isMutating || !needsAnalysisCount || !canGenerateSemanticProposals || (plan?.sourceKind === "one_off" && !oneOff.consent)} title={needsAnalysisCount && !canGenerateSemanticProposals ? t(plan?.sourceKind === "one_off" ? "organizeOneOffProviderError" : "organizeReadinessAnalyzeBlocked") : undefined} onClick={() => { if (planActionsDetailsRef.current) planActionsDetailsRef.current.open = false; void handleAnalyzeMissing().catch(() => undefined); }}><Sparkles size={14} aria-hidden="true" />{t("organizePlanAnalyze")}</Button>
+                    <Button variant="ghost" size="compact" className="justify-start" disabled={isMutating || !canCancel} onClick={() => { if (planActionsDetailsRef.current) planActionsDetailsRef.current.open = false; void handleCancelPlan().catch(() => undefined); }}><X size={14} aria-hidden="true" />{t("organizePlanCancel")}</Button>
                   </div>
                 </details>
                 <Button variant="secondary" size="compact" onClick={openHistory}><History size={14} aria-hidden="true" />{t("organizeViewHistory")}</Button>
@@ -778,10 +818,20 @@ export function OrganizeSuggestionsView() {
               ariaLabel={t("organizePlanMetricLabel")}
               density="compact"
               items={[
-                { label: t("organizeMetricMove"), value: plan.materializedCount.toLocaleString(), hint: t("organizeMetricMoveHint").replace("{count}", String(directoryCount)) },
-                { label: t("organizeMetricConflicts"), value: conflictTotal.toLocaleString(), hint: t("organizeMetricConflictsHint") },
+                {
+                  label: t("organizeMetricMove"),
+                  value: planMetrics?.executableItemCount.toLocaleString() ?? "—",
+                  hint: `${executableMetricSourceHint} · ${targetDirectoryMetricHint}`
+                },
+                {
+                  label: t("organizeMetricConflicts"),
+                  value: planMetrics?.conflictCount?.toLocaleString() ?? "—",
+                  hint: planMetrics?.conflictCount === null
+                    ? t("organizeMetricConflictUnavailableHint")
+                    : t("organizeMetricConflictsHint")
+                },
                 { label: t("organizeMetricDuration"), value: t("organizeMetricDurationValue"), hint: t("organizeMetricDurationHint") },
-                { label: t("organizeMetricDeletes"), value: "0", hint: t("organizeMetricDeletesHint") }
+                { label: t("organizeMetricDeletes"), value: t("organizeMetricDeleteNotApplicable"), hint: t("organizeMetricDeletesHint") }
               ]}
             />
           </section>
@@ -864,6 +914,13 @@ export function OrganizeSuggestionsView() {
                       {virtualRows.map((virtualRow) => {
                         const group = visibleGroups[virtualRow.index];
                         const active = group.groupId === activeGroupId;
+                        const inclusionState = organizationGroupInclusionState(group);
+                        const inclusionAction = organizationGroupInclusionAction(group);
+                        const groupStatus = [
+                          group.readiness === "ready" ? null : readinessLabel(group.readiness, t),
+                          group.riskLevel === "Normal" ? null : riskLabel(group.riskLevel, t),
+                          groupDecisionState(group, t)
+                        ].filter((value): value is string => Boolean(value));
                         return (
                           <div
                             key={group.groupId}
@@ -881,21 +938,22 @@ export function OrganizeSuggestionsView() {
                               <div className="flex min-w-0 items-start gap-2.5">
                                 <button
                                   type="button"
+                                  role="checkbox"
                                   className={cn(
                                     "zc-org-check-indicator mt-0.5",
-                                    group.acceptedCount > 0 && group.excludedCount === 0 && "is-checked"
+                                    inclusionState === "all" && "is-checked",
+                                    inclusionState === "partial" && "is-mixed"
                                   )}
-                                  aria-pressed={group.acceptedCount > 0 && group.excludedCount === 0}
-                                  aria-label={group.groupActions.canAcceptAll ? t("organizeGroupInclude") : t("organizeGroupDetails")}
-                                  disabled={isMutating || !canReview}
+                                  aria-checked={inclusionState === "partial" ? "mixed" : inclusionState === "all"}
+                                  aria-label={t("organizeGroupInclude")}
+                                  disabled={isMutating || !canReview || inclusionAction === null}
                                   onClick={(event) => {
                                     event.stopPropagation();
-                                    const included = group.acceptedCount > 0 && group.excludedCount === 0;
-                                    void handleGroupDecision(group, included ? "undecided" : "accepted").catch(() => undefined);
+                                    if (inclusionAction) void handleGroupDecision(group, inclusionAction).catch(() => undefined);
                                   }}
                                 >
-                                  {group.acceptedCount > 0 && group.excludedCount === 0 ? <Check size={10} /> : null}
-                                  {group.groupActions.canAcceptAll ? <span className="sr-only">{t("organizeGroupInclude")}</span> : null}
+                                  {inclusionState === "all" ? <Check size={10} aria-hidden="true" /> : null}
+                                  {inclusionState === "partial" ? <Minus size={10} aria-hidden="true" /> : null}
                                 </button>
                                 <div className="min-w-0">
                                   <div className="flex min-w-0 items-center gap-1.5">
@@ -913,7 +971,7 @@ export function OrganizeSuggestionsView() {
                                     </span>
                                   </div>
                                   <p className="mt-0.5 truncate text-xs text-[var(--zc-text-secondary)]">
-                                    {cleanGroupReason(group, t)}
+                                    {cleanGroupReason(group, t)}{groupStatus.length ? ` · ${groupStatus.join(" · ")}` : ""}
                                   </p>
                                 </div>
                               </div>
@@ -929,7 +987,7 @@ export function OrganizeSuggestionsView() {
                                     openGroup(group);
                                   }}
                                 >
-                                  {t("organizeGroupChangeTarget")}
+                                  {plan.sourceKind === "one_off" ? t("organizeGroupChangeTarget") : t("organizeGroupInspectAction")}
                                 </button>
                               </div>
                             </div>
@@ -960,9 +1018,11 @@ export function OrganizeSuggestionsView() {
 
           <footer className="v340-action-bar shrink-0" data-organize-review-action>
             <span className="v340-action-bar-note">
-              {plan.summary.remainingExecutable > 0
-                ? t("organizeFooterMoveSummary").replace("{count}", plan.summary.remainingExecutable.toLocaleString())
-                : t("organizeFooterZeroIncluded").replace("{total}", plan.materializedCount.toLocaleString())}
+              {planMetrics?.executableCountSource === "dry-run"
+                ? t("organizeFooterDryRunSummary").replace("{count}", planMetrics.executableItemCount.toLocaleString())
+                : (planMetrics?.executableItemCount ?? 0) > 0
+                  ? t("organizeFooterPlanSummary").replace("{count}", planMetrics!.executableItemCount.toLocaleString())
+                  : t("organizeFooterZeroIncluded").replace("{total}", plan.materializedCount.toLocaleString())}
             </span>
             <div className="flex items-center gap-2">
               <Button variant="ghost" disabled={isMutating || !canCancel} onClick={() => void handleCancelPlan().catch(() => undefined)}>{t("organizePlanCancel")}</Button>
@@ -1213,9 +1273,11 @@ function readinessLabel(readiness: OrganizationPlanGroupSummary["readiness"], t:
 
 function groupDecisionState(group: OrganizationPlanGroupSummary, t: Translator): string | null {
   if (group.proposalKind === "keep") return t("organizeGroupNoMove");
-  if (group.itemCount > 0 && group.acceptedCount === group.itemCount && !group.groupActions.canAcceptAll) {
-    return t("organizeGroupIncluded");
-  }
+  const inclusionState = organizationGroupInclusionState(group);
+  if (inclusionState === "all") return t("organizeGroupIncluded");
+  if (inclusionState === "partial") return t("organizeGroupPartiallyIncluded");
+  if (group.itemCount > 0 && group.excludedCount >= group.itemCount) return t("organizeDecisionKept");
+  if (group.excludedCount > 0) return t("organizeGroupPartiallyKept");
   if (group.readiness === "reviewed" && !group.groupActions.canAcceptAll) {
     return t("organizeGroupReviewed");
   }

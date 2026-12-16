@@ -1,4 +1,5 @@
 import { createElement, type ReactNode } from "react";
+import { AlertCircle, AlertTriangle, Inbox, Info } from "lucide-react";
 import type { Density } from "../../types/ui";
 import { cn } from "../../utils/tw";
 import { dangerSurface, infoSurface, metadataText, quietText, successSurface, warningSurface } from "./surfaces";
@@ -71,6 +72,15 @@ export function StateBlock({
           ? "border-[var(--zc-info-border)] bg-[var(--zc-info-soft)]"
           : "border-[var(--zc-border)] bg-[var(--zc-surface-subtle)]";
   const isCompact = density === "compact";
+  const StateIcon = tone === "error" ? AlertCircle : tone === "warning" ? AlertTriangle : tone === "info" ? Info : Inbox;
+  const iconToneClass =
+    tone === "error"
+      ? "border-[var(--zc-danger-border)] bg-[var(--zc-surface)] text-[var(--zc-danger-text)]"
+      : tone === "warning"
+        ? "border-[var(--zc-warning-border)] bg-[var(--zc-surface)] text-[var(--zc-warning-text)]"
+        : tone === "info"
+          ? "border-[var(--zc-info-border)] bg-[var(--zc-surface)] text-[var(--zc-info-text)]"
+          : "border-[var(--zc-divider)] bg-[var(--zc-surface)] text-[var(--zc-text-tertiary)]";
 
   return createElement(
     "div",
@@ -88,7 +98,15 @@ export function StateBlock({
     },
     createElement(
       "div",
-      { className: cn("grid max-w-xl", isCompact ? "gap-2" : "gap-3") },
+      { className: cn("grid max-w-xl justify-items-center", isCompact ? "gap-2" : "gap-2.5") },
+      createElement(
+        "span",
+        {
+          className: cn("grid place-items-center rounded-[9px] border shadow-[var(--zc-shadow-xs)]", isCompact ? "size-7" : "size-8", iconToneClass),
+          "aria-hidden": "true"
+        },
+        createElement(StateIcon, { size: isCompact ? 14 : 16, strokeWidth: 1.7, "aria-hidden": "true" })
+      ),
       createElement(
         "div",
         null,

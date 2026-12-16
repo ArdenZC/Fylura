@@ -29,7 +29,20 @@ export function WorkbenchLayout({ tab, model, wide, revealCount, children, label
             next[index + 1] = pair - next[index];
             model.setSizes(tab.id, axis, next);
         };
-        return <div key={`${axis}-${index}`} role="separator" tabIndex={disabled ? -1 : 0} aria-label={`${label} ${index + 1}`} aria-orientation={vertical ? "vertical" : "horizontal"} aria-valuemin={20} aria-valuemax={80} aria-valuenow={Math.round(sizes[index] / (sizes[index] + sizes[index + 1]) * 100)} className={`wb-divider wb-divider-${vertical ? "column" : "row"}`} style={vertical ? { left: `${position}%` } : { top: `${position}%` }} onKeyDown={(event) => {
+        const resetPair = () => {
+            const current = model.getSnapshot().tabs.find((item) => item.id === tab.id);
+            if (!current)
+                return;
+            const next = [...current[axis]];
+            const pair = next[index] + next[index + 1];
+            next[index] = pair / 2;
+            next[index + 1] = pair / 2;
+            model.setSizes(tab.id, axis, next);
+        };
+        return <div key={`${axis}-${index}`} role="separator" tabIndex={disabled ? -1 : 0} aria-label={`${label} ${index + 1}`} aria-orientation={vertical ? "vertical" : "horizontal"} aria-valuemin={20} aria-valuemax={80} aria-valuenow={Math.round(sizes[index] / (sizes[index] + sizes[index + 1]) * 100)} className={`wb-divider wb-divider-${vertical ? "column" : "row"}`} style={vertical ? { left: `${position}%` } : { top: `${position}%` }} onDoubleClick={() => {
+                if (!disabled)
+                    resetPair();
+            }} onKeyDown={(event) => {
                 if (disabled)
                     return;
                 const direction = vertical ? ["ArrowLeft", "ArrowRight"] : ["ArrowUp", "ArrowDown"];

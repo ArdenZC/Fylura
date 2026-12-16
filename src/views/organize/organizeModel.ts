@@ -1,4 +1,5 @@
 import type { FileRecord, LibraryScope, OperationLog, OperationPreview } from "../../types/domain";
+import type { OrganizationPlanGroupSummary } from "../../types/domain";
 import { normalizeProposedFileNameExtension } from "../../utils/fileNaming";
 import { applyPreviewNameOverride, normalizePathLike } from "../../utils/viewHelpers";
 
@@ -47,6 +48,53 @@ export interface OperationResultSummary {
   restorable: number;
 }
 export type OperationResultState = "success" | "partial" | "failed" | "canceled" | "no-changes";
+
+export type OrganizationGroupInclusionState = "none" | "partial" | "all";
+export type OrganizationGroupInclusionAction = "accepted" | "undecided" | null;
+
+export function organizationGroupInclusionState(
+  group: Pick<OrganizationPlanGroupSummary, "itemCount" | "acceptedCount" | "excludedCount">
+): OrganizationGroupInclusionState {
+  if (group.itemCount <= 0) return "none";
+  if (group.acceptedCount >= group.itemCount && group.excludedCount === 0) return "all";
+  return group.acceptedCount > 0 ? "partial" : "none";
+}
+
+export function organizationGroupInclusionAction(
+  group: Pick<OrganizationPlanGroupSummary, "itemCount" | "acceptedCount" | "excludedCount" | "groupActions">
+): OrganizationGroupInclusionAction {
+  const state = organizationGroupInclusionState(group);
+  if (state === "all") return group.groupActions.canClearAll ? "undecided" : null;
+  if (state === "partial") {
+    if (group.groupActions.canAcceptAll) return "accepted";
+    return group.groupActions.canClearAll ? "undecided" : null;
+  }
+  return group.itemCount > 0 && group.groupActions.canAcceptAll ? "accepted" : null;
+}
+
+export interface OrganizationPlanMetricSummary {
+  executableItemCount: number;
+  executableCountSource: "plan-summary" | "dry-run";
+  targetDirectoryCount: number | null;
+  conflictCount: number | null;
+}
+
+export function organizationPlanMetricSummary(
+  plan: { id: string; revision: number; summary: { remainingExecutable: number } },
+  dryRun: { planId: string; planRevision: number; executableCount: number } | null,
+  groups: readonly Pick<OrganizationPlanGroupSummary, "targetDirectory" | "conflictCount">[],
+  groupsComplete: boolean
+): OrganizationPlanMetricSummary {
+  const currentDryRun = dryRun?.planId === plan.id && dryRun.planRevision === plan.revision ? dryRun : null;
+  return {
+    executableItemCount: currentDryRun?.executableCount ?? plan.summary.remainingExecutable,
+    executableCountSource: currentDryRun ? "dry-run" : "plan-summary",
+    targetDirectoryCount: groupsComplete
+      ? new Set(groups.map((group) => group.targetDirectory).filter((directory): directory is string => Boolean(directory))).size
+      : null,
+    conflictCount: groupsComplete ? groups.reduce((total, group) => total + group.conflictCount, 0) : null
+  };
+}
 
 export function organizeScopeKey(scope: LibraryScope): string {
   if (scope.kind === "all") return "all";

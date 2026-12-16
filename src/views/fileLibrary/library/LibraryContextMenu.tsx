@@ -1,9 +1,9 @@
-import { useEffect, useRef, type KeyboardEvent } from "react";
+import { useEffect, useLayoutEffect, useRef, type KeyboardEvent } from "react";
 import { createPortal } from "react-dom";
 import { playOverlayEnter, playOverlayExit } from "../../../utils/motion";
 import type { FileLibrarySummary } from "../../../types/domain";
 import type { Translator } from "../../../types/ui";
-import { cn, focusVisibleState } from "../../../utils/tw";
+import { cn } from "../../../utils/tw";
 import { libraryRevealLabel } from "../presentation/fileLibraryPresentation";
 
 export interface LibraryContextMenuState {
@@ -19,29 +19,83 @@ export interface FileLibraryContextMenuItem {
   disabled?: boolean;
   title?: string;
   shortcut?: string;
+  ariaKeyShortcuts?: string;
   dividerBefore?: boolean;
   danger?: boolean;
 }
 
+export type FileLibraryMenuShortcutAction =
+  | "copy"
+  | "cut"
+  | "paste"
+  | "rename"
+  | "safe_delete"
+  | "new_folder"
+  | "refresh";
+
+export function fileLibraryMenuShortcut(
+  action: FileLibraryMenuShortcutAction,
+  platform: NodeJS.Platform | "browser" = "browser"
+): string {
+  const isMac = platform === "darwin";
+  switch (action) {
+    case "copy":
+      return isMac ? "⌘C" : "Ctrl+C";
+    case "cut":
+      return isMac ? "⌘X" : "Ctrl+X";
+    case "paste":
+      return isMac ? "⌘V" : "Ctrl+V";
+    case "rename":
+      return "F2";
+    case "safe_delete":
+      return isMac ? "⌘⌫" : "Del";
+    case "new_folder":
+      return isMac ? "⇧⌘N" : "Ctrl+Shift+N";
+    case "refresh":
+      return isMac ? "⌘R" : "F5";
+  }
+}
+
+export function fileLibraryMenuAriaKeyShortcuts(
+  action: FileLibraryMenuShortcutAction,
+  platform: NodeJS.Platform | "browser" = "browser"
+): string {
+  const isMac = platform === "darwin";
+  switch (action) {
+    case "copy":
+      return isMac ? "Meta+C" : "Control+C";
+    case "cut":
+      return isMac ? "Meta+X" : "Control+X";
+    case "paste":
+      return isMac ? "Meta+V" : "Control+V";
+    case "rename":
+      return "F2";
+    case "safe_delete":
+      return isMac ? "Meta+Backspace" : "Delete";
+    case "new_folder":
+      return isMac ? "Shift+Meta+N" : "Control+Shift+N";
+    case "refresh":
+      return isMac ? "Meta+R" : "F5";
+  }
+}
+
 export function libraryTransferMenuItems({
   t,
+  platform = "browser",
   closeContextMenu,
   requestAction,
 }: {
   t: Translator;
+  platform?: NodeJS.Platform | "browser";
   closeContextMenu: (reason?: "action" | "dialog-handoff") => void;
   requestAction: (action: "copy" | "cut" | "paste" | "basket") => void;
 }): FileLibraryContextMenuItem[] {
-  const shortcuts: Record<"copy" | "cut" | "paste" | "basket", string | undefined> = {
-    copy: "Ctrl+C",
-    cut: "Ctrl+X",
-    paste: "Ctrl+V",
-    basket: undefined
-  };
   return (["copy", "cut", "paste", "basket"] as const).map((action) => {
+    const hasShortcut = action !== "basket";
     return {
       label: t(action === "basket" ? "fmAddBasket" : action === "copy" ? "fmCopy" : action === "cut" ? "fmCut" : "fmPaste"),
-      shortcut: shortcuts[action],
+      shortcut: hasShortcut ? fileLibraryMenuShortcut(action, platform) : undefined,
+      ariaKeyShortcuts: hasShortcut ? fileLibraryMenuAriaKeyShortcuts(action, platform) : undefined,
       action: () => {
         closeContextMenu(action === "paste" ? "dialog-handoff" : "action");
         requestAction(action);
@@ -70,17 +124,19 @@ export function FileLibraryContextMenu({
   const itemRefs = useRef<HTMLButtonElement[]>([]);
   const menuRef = useRef<HTMLDivElement | null>(null);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const menu = menuRef.current;
     if (menu && typeof window !== "undefined") {
-      const rect = menu.getBoundingClientRect();
       const vw = Math.max(window.innerWidth || 0, 320);
       const vh = Math.max(window.innerHeight || 0, 240);
-      const clampedLeft = Math.max(8, Math.min(x, vw - rect.width - 10));
-      const clampedTop = Math.max(8, Math.min(y, vh - rect.height - 10));
+      menu.style.maxHeight = `${Math.max(160, vh - 16)}px`;
+      const rect = menu.getBoundingClientRect();
+      const menuWidth = Math.max(menu.offsetWidth, rect.width);
+      const menuHeight = Math.max(menu.offsetHeight, rect.height);
+      const clampedLeft = Math.max(8, Math.min(x, vw - menuWidth - 10));
+      const clampedTop = Math.max(8, Math.min(y, vh - menuHeight - 10));
       menu.style.left = `${clampedLeft}px`;
       menu.style.top = `${clampedTop}px`;
-      menu.style.maxHeight = `${Math.max(160, vh - 16)}px`;
     }
     itemRefs.current.find((item) => item && !item.disabled)?.focus();
     const above = y > window.innerHeight / 2;
@@ -151,7 +207,7 @@ export function FileLibraryContextMenu({
       {items.map((item, index) => (
         <div key={`${item.label}-${index}`} className="contents">
           {item.dividerBefore && index > 0 ? (
-            <div role="separator" className="my-1 h-px bg-[var(--zc-divider)]" />
+            <div role="separator" className="my-0.5 h-px bg-[var(--zc-divider)]" />
           ) : null}
           <button
             ref={(element) => {
@@ -159,20 +215,27 @@ export function FileLibraryContextMenu({
             }}
             type="button"
             role="menuitem"
+            aria-label={item.label}
+            aria-keyshortcuts={item.ariaKeyShortcuts ?? item.shortcut}
             disabled={item.disabled}
             title={item.title}
             data-shortcut={item.shortcut}
+            data-danger={item.danger ? "true" : undefined}
             className={cn(
-              "zc-context-menuitem flex h-[27px] min-h-[27px] items-center justify-between gap-4 rounded-[6px] px-2.5 text-left text-[12.5px] font-normal",
+              "zc-context-menuitem group flex h-[27px] min-h-[27px] items-center justify-between gap-4 rounded-[6px] px-2.5 text-left text-[12.5px] font-normal",
               item.danger ? "text-[var(--zc-danger-text)]" : "text-[var(--zc-text-primary)]",
               "hover:bg-[var(--zc-primary)] hover:text-white",
               "focus:bg-[var(--zc-primary)] focus:text-white focus:outline-none",
-              "disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent disabled:hover:text-[var(--zc-text-secondary)]",
-              "after:ml-auto after:font-mono after:text-[11px] after:opacity-60 after:content-[attr(data-shortcut)] hover:after:opacity-90 focus:after:opacity-90"
+              "disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent disabled:hover:text-[var(--zc-text-secondary)]"
             )}
             onClick={(event) => { if (!item.disabled) item.action(event.currentTarget); }}
           >
             <span className="truncate">{item.label}</span>
+            {item.shortcut ? (
+              <kbd aria-hidden="true" className="ml-auto shrink-0 pl-3 font-mono text-[11px] opacity-65 group-hover:opacity-95 group-focus:opacity-95">
+                {item.shortcut}
+              </kbd>
+            ) : null}
           </button>
         </div>
       ))}
@@ -213,7 +276,7 @@ export function LibraryContextMenu({
   onViewSuggestions: () => void;
   onClearSelection: () => void;
 }) {
-  const items: Array<{ label: string; action: (trigger: HTMLElement | null) => void }> = [
+  const items: FileLibraryContextMenuItem[] = [
     ...transferItems,
     { label: t("libraryPreview"), action: onPreview },
     ...(onMove ? [{ label: t("libraryManualMove"), action: () => onMove() }] : []),

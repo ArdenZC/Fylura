@@ -25,6 +25,15 @@ function deferred() {
 }
 
 describe("OS clipboard Paste admission", () => {
+  it("reports an empty capture without writing to or replacing the clipboard", async () => {
+    useFileManagementStore.setState({ clipboard: { tickets: [ticket], action: "copy" } });
+    const clipboard = vi.spyOn(fileManagementApi, "systemClipboard");
+
+    await expect(writeSystemClipboardForCopy(Promise.resolve([]), true)).resolves.toBe(false);
+
+    expect(clipboard).not.toHaveBeenCalled();
+    expect(useFileManagementStore.getState().clipboard?.tickets).toEqual([ticket]);
+  });
   it("admits OS files without an internal clipboard and preserves the OS move intent", async () => {
     const request = deferred();
     const pending = readSystemClipboardForPaste("a");

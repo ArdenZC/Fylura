@@ -8,6 +8,7 @@ import { createPortal } from "react-dom";
 import { useChromeContext, useI18nContext } from "../../contexts/AppContexts";
 import type { WorkspaceViewMode } from "../../fileWorkspace";
 import { playViewSwap } from "../../utils/motion";
+import { isBrowserMockEnabled } from "../../utils/runtimeMode";
 import { useFileLibraryExperience } from "./FileLibraryExperienceProvider";
 import { isManagedLibraryBrowserFixture, type FileLibraryMode } from "./fileLibraryExperience";
 import { ContextPanelPresentationProvider } from "./context/contextPanelPresentation";
@@ -237,6 +238,46 @@ function FileLibraryPane() {
   const paneBadgeLetter = ["A", "B", "C", "D"][pane?.paneIndex ?? 0] ?? "A";
   const rawSubpanePath = pane?.routingHint || targetLabel;
   const subpaneDisplayPath = pane?.routingHint ? formatFriendlySubpanePath(pane.routingHint) : targetLabel;
+  const [editingSubpanePath, setEditingSubpanePath] = useState(false);
+  const [subpanePathDraft, setSubpanePathDraft] = useState("");
+  const subpanePathInputRef = useRef<HTMLInputElement | null>(null);
+
+  const openSubpanePathEditor = useCallback(() => {
+    setSubpanePathDraft(pane?.routingHint || "");
+    setEditingSubpanePath(true);
+    requestAnimationFrame(() => {
+      subpanePathInputRef.current?.focus();
+      subpanePathInputRef.current?.select();
+    });
+  }, [pane?.routingHint]);
+
+  const submitSubpanePath = useCallback(async (nextPath: string) => {
+    const trimmed = nextPath.trim();
+    if (!trimmed) {
+      setEditingSubpanePath(false);
+      return;
+    }
+    if (platform !== "win32" && platform !== "darwin" && !isBrowserMockEnabled()) {
+      setEditingSubpanePath(false);
+      return;
+    }
+    try {
+      await controller.workspace.releaseReadmittableHistorySessions();
+      await controller.openBrowse(
+        {
+          platform: platform === "darwin" ? "macos" : "windows",
+          routingHint: trimmed,
+          displayHint: trimmed
+        },
+        () => pane?.visible ?? true
+      );
+      await controller.workspace.releaseReadmittableHistorySessions();
+    } catch {
+      /* retain previous pane location on invalid path */
+    } finally {
+      setEditingSubpanePath(false);
+    }
+  }, [controller, pane?.visible, platform]);
   const finderSingleSlot = useFinderSingleSlot(platform === "darwin" && state.mode === "browse" && !pane?.wideMultiPane && (pane?.focused ?? true));
   const browseOwnsLocationRow = (platform === "win32" || platform === "darwin") && state.mode === "browse" && layout === "large" && !pane?.wideMultiPane;
   const dockedNavigationSlot = browseOwnsLocationRow && ownsTabActions && tabNavigationSlot && !finderSingleSlot ? tabNavigationSlot : undefined;
@@ -308,7 +349,40 @@ function FileLibraryPane() {
                 {ownsMultiToolbar && multiToolbarSlot ? createPortal(locationRowNode, multiToolbarSlot) : null}
                 <header className="wb-subpane-head" data-subpane-focused={pane.focused ? "true" : "false"}>
                   <span className="wb-subpane-badge">{paneBadgeLetter}</span>
-                  <span className="wb-subpane-path" title={rawSubpanePath}>{subpaneDisplayPath}</span>
+                  {editingSubpanePath ? (
+                    <form
+                      className="wb-subpane-path-form"
+                      onSubmit={(event) => {
+                        event.preventDefault();
+                        void submitSubpanePath(subpanePathDraft);
+                      }}
+                    >
+                      <input
+                        ref={subpanePathInputRef}
+                        className="wb-subpane-path-input"
+                        aria-label={t("wbPathInput")}
+                        value={subpanePathDraft}
+                        placeholder={t("fmPathHint")}
+                        onChange={(event) => setSubpanePathDraft(event.target.value)}
+                        onBlur={() => setEditingSubpanePath(false)}
+                        onKeyDown={(event) => {
+                          if (event.key === "Escape") {
+                            event.preventDefault();
+                            event.stopPropagation();
+                            setEditingSubpanePath(false);
+                          }
+                        }}
+                      />
+                    </form>
+                  ) : (
+                    <span
+                      className="wb-subpane-path wb-subpane-path-trigger"
+                      title={rawSubpanePath}
+                      onDoubleClick={openSubpanePathEditor}
+                    >
+                      {subpaneDisplayPath}
+                    </span>
+                  )}
                   {commandBarSurface?.filterBadges?.map((badge) => (
                     <button
                       key={badge.key}
@@ -412,13 +486,34 @@ function useWorkbenchSlot(selector: string) {
 
 function useMultiToolbarSlot(active: boolean) {
   const [slot, setSlot] = useState<HTMLElement | null>(null);
+  const pane = usePane();
   useLayoutEffect(() => {
     if (!active) {
       setSlot(null);
       return;
     }
-    setSlot(document.querySelector<HTMLElement>("[data-wb-multi-bar-slot]"));
-  }, [active]);
+    let observedRoot: HTMLElement | null = null;
+    let observer: MutationObserver | null = null;
+    const sync = () => {
+      const workbench = pane?.rootRef.current?.closest<HTMLElement>("[data-workbench]") ?? null;
+      const nextSlot = workbench?.querySelector<HTMLElement>("[data-wb-multi-bar-slot]") ?? null;
+      setSlot((current) => current === nextSlot ? current : nextSlot);
+      if (observer && workbench && workbench !== observedRoot) {
+        observer.disconnect();
+        observer.observe(workbench, { childList: true, subtree: true });
+        observedRoot = workbench;
+      }
+    };
+    observer = new MutationObserver(sync);
+    const initialRoot = pane?.rootRef.current?.closest<HTMLElement>("[data-workbench]") ?? document.body;
+    observer.observe(initialRoot, { childList: true, subtree: true });
+    sync();
+    const raf = window.requestAnimationFrame(sync);
+    return () => {
+      window.cancelAnimationFrame(raf);
+      observer.disconnect();
+    };
+  }, [active, pane?.id, pane?.rootRef]);
   return slot;
 }
 

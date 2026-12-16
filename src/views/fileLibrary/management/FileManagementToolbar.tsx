@@ -980,7 +980,7 @@ export function FileManagementToolbar({ docked = false }: { docked?: boolean } =
           const destination = intent.destinationPaneId && useFileManagementStore.getState().surfaces[intent.destinationPaneId]?.read();
           if (destination && !intent.destinationEntry && destination.routingHint
             && transferDestinationContextKey(destination) === intent.destinationContextKey) {
-            directories.push(destination.routingHint);
+            if (!directories.includes(destination.routingHint)) directories.push(destination.routingHint);
           }
           if (pane) await pane.afterMutation(directories); else await affectedSurface?.refresh();
         }

@@ -20,6 +20,7 @@ export function TransferQueue({ selectionCount, destination, busy, capture, run,
   const { t, language } = useI18nContext();
   const priority = useFileManagementStore(s => !!s.transferPriority);
   const queue = useFileManagementStore((state) => state.queuedTickets);
+  const review = useFileManagementStore(s => s.transferReview);
   const full = queue.length + selectionCount > LIMIT;
 
   function addSelection() {
@@ -46,6 +47,16 @@ export function TransferQueue({ selectionCount, destination, busy, capture, run,
   }
 
   return <section className="fm-task-entry fm-transfer-queue" aria-label={t("fmQueue")}>
+    {review.length > 0 && <div role="status">
+      <strong>{language === "zh" ? "等待重新确认" : "Awaiting reconfirmation"}</strong>
+      <p>{language === "zh" ? "请核对历史，重新选择未完成的文件和目标，再加入队列。" : "Check History, reselect unfinished files and destination, then queue again."}</p>
+      {review.map((entry, index) => <div className="fm-task-heading" key={index}>
+        <span className="fm-path"><bdi>{entry.name}</bdi> ({entry.count}) → <bdi>{entry.destination}</bdi></span>
+        <button className={buttonSecondary} onClick={() => useFileManagementStore.setState(s => ({
+          transferReview: s.transferReview.filter(item => item !== entry),
+        }))}>{language === "zh" ? "知道了" : "Dismiss notice"}</button>
+      </div>)}
+    </div>}
     <div className="fm-task-heading">
       <strong role="status">{t("fmQueue")} · {queue.length}/{LIMIT}</strong>
       <button className={buttonSecondary} disabled={busy || !selectionCount || full} onClick={addSelection}>{t("fmQueueAdd")}</button>

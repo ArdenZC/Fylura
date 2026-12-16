@@ -1175,6 +1175,11 @@ export function FileManagementToolbar({ docked = false }: { docked?: boolean } =
         const directories = [outcome.preview.destinationDirectory, ...claimed.map(ticket => parentPath(ticket.path))];
         if (pane) await pane.afterMutation(directories); else await currentSurface()?.refresh();
       } catch (value) {
+        if (/stale|expired|source_changed|destination_changed|target_changed|reconfirmation_required|permission_denied/i.test(String(value))) {
+          // Display only. No ticket, preview or executable path is retained for replay.
+          const review = { name: claimed[0].name, count: claimed.length, destination: destinationDirectory };
+          useFileManagementStore.setState(s => ({transferReview: [review, ...s.transferReview].slice(0, 100)}));
+        }
         if (mounted.current) setError(describeError(value));
       } finally {
         useFileManagementStore.setState(s => ({backgroundCount: Math.max(0,s.backgroundCount - 1)}));
@@ -1833,7 +1838,7 @@ export function FileManagementToolbar({ docked = false }: { docked?: boolean } =
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [focused, selectedBrowseEntries.length]);
 
-  const taskBadgeCount = state.backgroundCount + state.queuedTickets.length + (taskAttentionCount > 0 ? taskAttentionCount : operationTaskBatches.length);
+  const taskBadgeCount = state.transferReview.length + state.backgroundCount + state.queuedTickets.length + (taskAttentionCount > 0 ? taskAttentionCount : operationTaskBatches.length);
   const organizeCtaButton = (
     <button type="button" className="fm-organize-cta" data-fm-primary-organize onClick={() => openOrganizeFromWorkspace(true)}>
       {(!compactDock || platform === "darwin") && <Sparkles size={13} aria-hidden="true" />}
@@ -1938,7 +1943,7 @@ export function FileManagementToolbar({ docked = false }: { docked?: boolean } =
         <ScheduledTransfers foreground={state.activeTransferTask?.executionId} pending={state.backgroundCount}/>
         <TransferQueue selectionCount={surface?.count ?? 0} destination={surface?.browse ? surface.routingHint : undefined}
           busy={busy || state.transferOpen || state.backgroundCount >= 4} capture={capturedSelection} run={run} dispatch={dispatchQueued} />
-        {!operationTaskBatches.length && !state.activeTransferTask && !state.backgroundCount && !state.queuedTickets.length && <p className="fm-empty">{t("fmTaskNoHistory")}</p>}
+        {!operationTaskBatches.length && !state.activeTransferTask && !state.backgroundCount && !state.transferReview.length && !state.queuedTickets.length && <p className="fm-empty">{t("fmTaskNoHistory")}</p>}
         <ul className="fm-task-list">{operationTaskBatches.map((batch) => {
           const live = activeOperationKind === "execute" && operationProgress?.batchId === batch.id;
           const firstOperation = batch.logs[0];

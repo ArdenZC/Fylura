@@ -366,8 +366,15 @@ fn execute_moves_core_with_identity(
     let mut progress = OperationProgressBuffer::new("execute", batch_id.clone(), total);
     let mut logs = Vec::with_capacity(request.operations.len());
 
+    let mut resumed = false;
     for (index, operation) in request.operations.iter().enumerate() {
-        super::transfer_control::boundary(&cancel_flag);
+        resumed |= super::transfer_control::boundary(&cancel_flag, index);
+        if resumed
+            && !is_operation_cancelled(&cancel_flag)
+            && super::manual_transfer::revalidate(operation).is_err()
+        {
+            cancel_flag.store(true, std::sync::atomic::Ordering::Release);
+        }
         let log = if is_operation_cancelled(&cancel_flag) {
             make_canceled_operation_log(&batch_id, &created_at, index, operation)
         } else {

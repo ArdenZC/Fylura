@@ -641,7 +641,7 @@ pub fn cancel_operations<R: Runtime>(
     cancel: State<'_, OperationCancellationToken>,
 ) -> Result<(), String> {
     require_main_window(&window)?;
-    cancel.cancel.store(true, Ordering::Relaxed);
+    transfer_control::cancel_current(&cancel);
     Ok(())
 }
 

@@ -4,3 +4,4 @@ replace,manual_review,false,failed
 modify,manual_review,false,failed
 remove_source,manual_review,false,failed
 destination_directory_renamed,manual_review,false,failed
+tamper_staging,manual_review,false,failed

@@ -25,6 +25,7 @@ export function ContentSearchPanel({ scope, expectedLibraryRevision, t, onPrevie
   const [cursor, setCursor] = useState<string | null>(null);
   const [results, setResults] = useState<ContentHit[]>([]);
   const [message, setMessage] = useState<string | null>(null);
+  const [pending, setPending] = useState(false);
   const [busy, setBusy] = useState(false);
   const requestEpoch = useRef(0);
   const active = useRef<string | null>(null);
@@ -38,7 +39,7 @@ export function ContentSearchPanel({ scope, expectedLibraryRevision, t, onPrevie
     const epoch = ++requestEpoch.current;
     const submittedQuery = query;
     setBusy(true);
-    if (reset) setResults([]);
+    if (reset) { setResults([]); setCursor(null); setPending(false); }
     setMessage(null);
     try {
       const revision = reset || contentRevision == null ? await tauriApi.getContentCatalogRevision() : contentRevision;
@@ -50,10 +51,17 @@ export function ContentSearchPanel({ scope, expectedLibraryRevision, t, onPrevie
       setContentRevision(page.contentRevision);
       setResults((current) => reset ? page.artifacts : [...current, ...page.artifacts]);
       setCursor(page.nextCursor);
+      setPending(Boolean(page.verificationPending));
+      setMessage(page.verificationPending ? t("contentSearchPartial") : null);
     } catch (error) {
       if (epoch !== requestEpoch.current) return;
       const messageText = readableError(error);
-      setMessage(messageText.includes("browser_mock_content_unavailable") ? t("contentSearchUnavailable") : messageText.includes("stale") || messageText.includes("revision") ? t("contentSearchRemount") : t("contentSearchFailed"));
+      if (messageText.includes("content_query_timeout")) setMessage(t("contentSearchTimeout"));
+      else if (messageText.includes("content_query_cancelled")) setMessage(t("contentSearchCancelled"));
+      else if (messageText.includes("content_scope_unavailable") || messageText.includes("content_access_changed")) setMessage(t("contentSearchAccess"));
+      else if (messageText.includes("browser_mock_content_unavailable")) setMessage(t("contentSearchUnavailable"));
+      else if (messageText.includes("stale") || messageText.includes("revision")) setMessage(t("contentSearchRemount"));
+      else setMessage(t("contentSearchFailed"));
       setCursor(null);
       setResults([]);
       setContentRevision(null);
@@ -128,6 +136,7 @@ export function ContentSearchPanel({ scope, expectedLibraryRevision, t, onPrevie
       {busy && <button type="button" className={buttonSecondary} onClick={() => {
         requestEpoch.current += 1;
         cancelSearch();
+        setMessage(t("contentSearchCancelled"));
         setBusy(false);
         setCursor(null);
         setResults([]);
@@ -152,6 +161,6 @@ export function ContentSearchPanel({ scope, expectedLibraryRevision, t, onPrevie
           }}>{t("libraryRevealFile")}</button>
         </div>
       </li>)}</ul> : null}
-    {cursor ? <button type="button" className={buttonSecondary} disabled={busy} onClick={() => void search(false)}>{t("contentLoadMore")}</button> : null}
+    {cursor ? <button type="button" className={buttonSecondary} disabled={busy} onClick={() => void search(false)}>{pending ? t("contentSearchContinue") : t("contentLoadMore")}</button> : null}
   </section>;
 }

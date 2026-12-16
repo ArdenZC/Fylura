@@ -1314,10 +1314,14 @@ impl FileWorkspaceRuntime {
                     let source_parent = operation_directory
                         .canonicalize()
                         .map_err(|error| error.to_string())?;
-                    let requested_parent = directory
-                        .canonicalize()
-                        .map_err(|error| error.to_string())?;
-                    if source_parent != requested_parent {
+                    // Identical input needs one live lookup per row. Never cache
+                    // the result across rows or skip resolving aliases.
+                    if operation_directory.as_os_str() != directory.as_os_str()
+                        && source_parent
+                            != directory
+                                .canonicalize()
+                                .map_err(|error| error.to_string())?
+                    {
                         return Err("transfer_rename_same_directory_required".into());
                     }
                 }

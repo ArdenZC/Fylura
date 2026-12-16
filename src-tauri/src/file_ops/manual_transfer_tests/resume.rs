@@ -172,8 +172,15 @@ fn qualify(mib: u64, stops: usize) {
         written: Cell::new(0),
         exit_after: u64::MAX,
     };
+    #[cfg(feature = "native-qa")]
+    crate::file_ops::reset_native_qa_copy_phase_timings();
     let started = Instant::now();
     let result = execute(&f, Some(&log), &meter).unwrap();
+    #[cfg(feature = "native-qa")]
+    println!(
+        "resume-ns,{mib},{}",
+        serde_json::to_string(&crate::file_ops::native_qa_copy_phase_timings()).unwrap()
+    );
     let elapsed = started.elapsed().as_secs_f64();
     assert_eq!(result.logs[0].status, "success", "{:?}", result.logs);
     assert_eq!(meter.written.get(), mib * MIB - offset);
@@ -207,7 +214,7 @@ fn qualify(mib: u64, stops: usize) {
 #[test]
 #[ignore = "Windows large-file process interruption and resume"]
 fn s08_measure_copy_resume() {
-    for size in [256, 1024, 1280] {
+    for size in [256, 1024, 1280, 4096] {
         qualify(size, 2);
     }
 }
@@ -216,27 +223,37 @@ fn s08_measure_copy_resume() {
 #[ignore = "Windows checkpoint interval comparison"]
 fn s08_stride_comparison() {
     use crate::fs_safety::copy_commit::checkpoint::QA_STRIDE;
-    for (round, strides) in [[0, 16, 64, 128], [128, 64, 16, 0], [64, 0, 128, 16]]
-        .into_iter()
-        .enumerate()
-    {
-        for stride in strides {
-            let f = sample(256);
-            QA_STRIDE.set(if stride == 0 { u64::MAX } else { stride * MIB });
-            let start = Instant::now();
-            let result = execute(
-                &f,
-                None,
-                &Meter {
-                    written: Cell::new(0),
-                    exit_after: u64::MAX,
-                },
-            )
-            .unwrap();
-            let elapsed = start.elapsed().as_secs_f64();
-            assert_eq!(result.logs[0].status, "success");
-            println!("stride-result,{round},256,{stride},{elapsed:.5}");
-            f.finish();
+    for size in [256, 1024, 4096] {
+        for (round, strides) in [[0, 16, 64, 128], [128, 64, 16, 0], [64, 0, 128, 16]]
+            .into_iter()
+            .enumerate()
+        {
+            for stride in strides {
+                let f = sample(size);
+                #[cfg(feature = "native-qa")]
+                crate::file_ops::reset_native_qa_copy_phase_timings();
+                QA_STRIDE.set(if stride == 0 { u64::MAX } else { stride * MIB });
+                let start = Instant::now();
+                let result = execute(
+                    &f,
+                    None,
+                    &Meter {
+                        written: Cell::new(0),
+                        exit_after: u64::MAX,
+                    },
+                )
+                .unwrap();
+                let elapsed = start.elapsed().as_secs_f64();
+                assert_eq!(result.logs[0].status, "success");
+                #[cfg(feature = "native-qa")]
+                println!(
+                    "stride-ns,{round},{size},{stride},{}",
+                    serde_json::to_string(&crate::file_ops::native_qa_copy_phase_timings())
+                        .unwrap()
+                );
+                println!("stride-result,{round},{size},{stride},{elapsed:.5}");
+                f.finish();
+            }
         }
     }
     QA_STRIDE.set(64 * MIB);

@@ -170,9 +170,19 @@ pub async fn query_content_artifacts<R: Runtime>(
         )
         .with_session_id(session)
         .with_cancellation(token.clone());
+        let admission_deadline = Instant::now() + Duration::from_secs(15);
         let _lease = WorkScheduler::global()
-            .acquire_until(work, Some(Instant::now() + Duration::from_secs(15)))
-            .map_err(|_| "content_query_unavailable".to_string())?;
+            .acquire_until(work, Some(admission_deadline))
+            .map_err(|_| {
+                if token.is_cancelled() {
+                    "content_query_cancelled"
+                } else if Instant::now() >= admission_deadline {
+                    "content_query_timeout"
+                } else {
+                    "content_query_unavailable"
+                }
+                .to_string()
+            })?;
         let result = db.search_page(request, &token);
         drop(owner);
         if token.is_cancelled() {
@@ -185,6 +195,10 @@ pub async fn query_content_artifacts<R: Runtime>(
                     "content_catalog_revision_conflict"
                         | "content_library_revision_conflict"
                         | "content_cursor_stale"
+                        | "content_access_changed"
+                        | "content_scope_unavailable"
+                        | "content_query_timeout"
+                        | "content_query_cancelled"
                 ) =>
             {
                 code

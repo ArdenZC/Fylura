@@ -18,6 +18,12 @@ pub(super) fn read(size: usize) {
     let (n, o, b) = STATS.get();
     STATS.set((n, o, b + size));
 }
+thread_local! {static TIMES: Cell<[u128;4]> = const {Cell::new([0;4])};}
+pub(super) fn phase(index: usize, start: Instant) {
+    let mut t = TIMES.get();
+    t[index] += start.elapsed().as_nanos();
+    TIMES.set(t);
+}
 fn peak() -> usize {
     use windows_sys::Win32::System::{
         ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS},
@@ -133,9 +139,6 @@ fn run_profile(deep: bool) {
                     cursor: None,
                 };
                 for term in ["absent", "largeprobe", "infrequent", "frequent"] {
-                    if term == "absent" && invalid != 0 {
-                        continue;
-                    }
                     let mut req = request.clone();
                     req.query = term.to_string();
                     if term == "largeprobe" {
@@ -146,6 +149,7 @@ fn run_profile(deep: bool) {
                     for page in 1..=total + 1 {
                         STATS.set((0, 0, 0));
                         SQL.set(Duration::ZERO);
+                        TIMES.set([0; 4]);
                         let clock = Instant::now();
                         let result = db.query_content_artifacts(req.clone());
                         let elapsed = clock.elapsed().as_micros();
@@ -159,6 +163,14 @@ fn run_profile(deep: bool) {
                                         hit.file_id.parse::<i32>().unwrap() % 10 >= invalid / 10
                                     );
                                 }
+                                if data.verification_pending {
+                                    assert!(data
+                                        .next_cursor
+                                        .as_deref()
+                                        .unwrap()
+                                        .starts_with("verify:"));
+                                    println!("SLICE,{total},{term},{invalid},{page}");
+                                }
                                 req.cursor = data.next_cursor;
                                 (
                                     data.artifacts.len(),
@@ -171,6 +183,8 @@ fn run_profile(deep: bool) {
                             }
                             Err(err) => panic!("unexpected failure {err}"),
                         };
+                        let [pool, policy, path, read_hash] = TIMES.get();
+                        println!("TIMES,{pool},{policy},{path},{read_hash}");
                         println!("DEEP,{total},{term},{invalid},{page},{count},{n},{o},{b},{sql},{elapsed},{},{},{state}",start.elapsed().as_micros(),peak());
                         if state != "more" {
                             if state == "end" {
@@ -192,6 +206,29 @@ fn run_profile(deep: bool) {
                     }
                 }
             }
+            let token = CancellationToken::new();
+            let cancel_req = ContentArtifactPageRequest {
+                query: "frequent".into(),
+                scope: scope.clone(),
+                expected_library_revision: current_library_revision(&conn).unwrap(),
+                expected_content_revision: current_content_revision(&conn).unwrap(),
+                limit: 100,
+                cursor: None,
+            };
+            std::thread::scope(|t| {
+                let stop = t.spawn(|| {
+                    std::thread::sleep(Duration::from_millis(10));
+                    token.cancel();
+                    Instant::now()
+                });
+                assert!(
+                    matches!(db.search_page(cancel_req,&token), Err(DbError::Validation(s)) if s=="content_query_cancelled")
+                );
+                println!(
+                    "CANCEL,{total},{}",
+                    stop.join().unwrap().elapsed().as_micros()
+                );
+            });
             continue;
         }
         for invalid in [0, 10, 50, 90] {

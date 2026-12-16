@@ -61,6 +61,7 @@ fn child(id: &str, phase: &str) -> ! {
                     "plan" | "dir" => "folder",
                     "copy" | "trash" => "folder/file",
                     "modified" => "other",
+                    "recorded" => "again",
                     "during" => "in-flight",
                     _ => panic!("unexpected fault point"),
                 }
@@ -93,7 +94,10 @@ fn child(id: &str, phase: &str) -> ! {
     )
     .unwrap();
     assert_eq!(result.logs[0].status, "success");
-    // Simulate process loss before Step::record.
+    if phase == "recorded" {
+        step.record(&runtime, &result).unwrap();
+    }
+    // Other faults simulate process loss before Step::record.
     std::process::exit(86)
 }
 
@@ -104,6 +108,14 @@ fn tree_sync_process_loss() {
         child(&id, &std::env::var("FYLURA_SYNC_TEST_PHASE").unwrap());
     }
     let f = Fixture::new();
+    // No pool or workspace survives in the parent while a child runs.
+    drop(f.db);
+    let reopen = || {
+        session(
+            &f.root,
+            &Database::open(f.root.join("fixture.sqlite3")).unwrap(),
+        )
+    };
     let id = f
         .root
         .file_name()
@@ -137,16 +149,29 @@ fn tree_sync_process_loss() {
     run("dir");
     assert!(right.join("folder").is_dir());
     run("copy");
-    let (rt, roots) = session(&f.root, &f.db);
+    let (rt, roots) = reopen();
     assert!(open(&rt, &roots).items.is_empty());
     assert_eq!(fs::read(right.join("folder/file")).unwrap(), b"abc");
     fs::remove_file(left.join("folder/file")).unwrap();
     assert_eq!(open(&rt, &roots).items[0].state, "deletedLeft");
+    rt.dispose();
+    drop(rt);
     run("trash");
+    let (rt, roots) = reopen();
     assert!(open(&rt, &roots).items.is_empty());
     assert!(!right.join("folder/file").exists());
+    rt.dispose();
+    drop(rt);
+    fs::write(left.join("again"), "committed").unwrap();
+    run("recorded");
+    let (rt, roots) = reopen();
+    assert!(open(&rt, &roots).items.is_empty());
+    assert_eq!(fs::read(right.join("again")).unwrap(), b"committed");
     fs::write(left.join("other"), "old").unwrap();
+    rt.dispose();
+    drop(rt);
     run("modified");
+    let (rt, roots) = reopen();
     fs::write(right.join("other"), "new").unwrap();
     let review = open(&rt, &roots);
     assert_eq!(review.items[0].state, "unknown");
@@ -160,7 +185,10 @@ fn tree_sync_process_loss() {
     .prepare(&rt)
     .is_err());
     fs::write(left.join("in-flight"), [1u8; 65536]).unwrap();
+    rt.dispose();
+    drop(rt);
     run("during");
+    let (rt, roots) = reopen();
     let review = open(&rt, &roots);
     assert!(review
         .items
@@ -170,7 +198,11 @@ fn tree_sync_process_loss() {
     assert_eq!(fs::read(right.join("other")).unwrap(), b"new");
     rt.dispose();
     drop(rt);
-    f.finish();
+    Fixture {
+        db: Database::open(f.root.join("fixture.sqlite3")).unwrap(),
+        ..f
+    }
+    .finish();
 }
 
 #[test]
@@ -183,6 +215,19 @@ fn tree_sync_changed_authority_and_incomplete_coverage() {
     fs::write(left.join(".hidden"), "secret").unwrap();
     fs::write(left.join("visible"), "v").unwrap();
     let (rt, roots) = session(&f.root, &f.db);
+    let acl = |args: &[&str]| {
+        std::process::Command::new("icacls.exe")
+            .arg(left.join("visible"))
+            .args(args)
+            .output()
+            .unwrap()
+            .status
+            .success()
+    };
+    assert!(acl(&["/deny", "*S-1-1-0:(RD)"]));
+    let denied = scan(&rt, roots.clone(), Arc::new(AtomicBool::new(false)));
+    assert!(acl(&["/remove:d", "*S-1-1-0"]));
+    assert!(denied.is_err());
     let plan = open(&rt, &roots);
     assert_eq!(plan.hidden, [1, 0]);
     assert_eq!(plan.visible, [1, 0]);

@@ -1,6 +1,6 @@
 # Fylura Project Status
 
-Last verified: 2026-12-15 against `master@1faaf56c03983c307d070a8626df245603f6b9bc` (#626). Fylura remains v1.0.0 with the independently accepted v3.42 design. The Owner accepted S01–S05 for stage completion and limited new development to [S06–S08](ROADMAP.md#product-capability-roadmap). S06 comparison, sync and rename continue in #644. S07 covers retrieval, preview and shortcuts. S08 covers transfer and linked panes. S09 and S10 are paused, including the withdrawn S10-T theme work. Preserve existing visual settings and AI functionality. After S08, switch to integration, usability, performance, security, installed acceptance and release preparation. RELEASE=NO_GO. [#487](https://github.com/ArdenZC/Fylura/issues/487) owns native acceptance.
+Last verified: 2026-12-15 against `master@1faaf56c03983c307d070a8626df245603f6b9bc` (#626). Fylura remains v1.0.0 with the independently accepted v3.42 design. Q01 freezes new feature scope across S01–S08. The unified development candidate is [draft #647](https://github.com/ArdenZC/Fylura/pull/647), starting at 1baf4cf5. Focus on quality, compatibility and installed acceptance. #642 stays frozen. S09, S10 and new themes remain paused. RELEASE=NO_GO. [#487](https://github.com/ArdenZC/Fylura/issues/487) owns native acceptance.
 
 ## S01–S05 consolidation review register · 2026-12-15
 

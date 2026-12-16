@@ -7,6 +7,8 @@ const WINDOW: usize = 8192;
 
 #[derive(Default)]
 pub(crate) struct SearchWindow {
+    pub(super) policy: Option<String>,
+    continuation: Option<(String, i64, ContentCursor)>,
     cursor_hash: String,
     library: i64,
     created: Option<Instant>,
@@ -32,6 +34,37 @@ impl SearchWindow {
                         .is_some_and(|time| time.elapsed() < Duration::from_secs(30))
             })
             .unwrap_or_default()
+    }
+
+    // One single-use capability per database. The denied seek key stays here.
+    pub(super) fn resume(&mut self, query: &str, revision: i64) -> Result<ContentCursor, DbError> {
+        self.continuation
+            .take()
+            .filter(|(q, r, _)| q == query && *r == revision)
+            .map(|(_, _, key)| key)
+            .ok_or_else(|| DbError::Validation("content_cursor_stale".into()))
+    }
+
+    pub(super) fn pause(
+        mut self,
+        db: &Database,
+        request: &ContentArtifactPageRequest,
+        query: String,
+        (updated_at, id): (i64, String),
+    ) -> Result<String, DbError> {
+        let token = format!("verify:{}", uuid::Uuid::new_v4());
+        self.cursor_hash = hash_bytes(&token);
+        self.created = Some(Instant::now());
+        self.library = request.expected_library_revision;
+        self.continuation = Some((
+            query,
+            request.expected_content_revision,
+            ContentCursor { updated_at, id },
+        ));
+        *db.content_window
+            .lock()
+            .map_err(|_| DbError::Validation("content_query_unavailable".into()))? = Some(self);
+        Ok(token)
     }
 
     pub(super) fn load(

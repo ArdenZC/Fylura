@@ -713,6 +713,26 @@ describe("Content Understanding independent review behavior", () => {
     expect(container.textContent).toContain(t("contentSearchRemount"));
   });
 
+  it("continues incomplete verification without treating a timeout as an empty result", async () => {
+    vi.spyOn(tauriApi, "getContentCatalogRevision").mockResolvedValue(3);
+    const query = vi.spyOn(tauriApi, "queryContentArtifacts")
+      .mockResolvedValueOnce({ artifacts: [], verificationPending: true, nextCursor: "opaque", hasMore: true, libraryRevision: 7, contentRevision: 3 })
+      .mockRejectedValueOnce(new Error("content_query_timeout"))
+      .mockRejectedValueOnce(new Error("content_scope_unavailable"))
+      .mockRejectedValueOnce(new Error("content_query_cancelled"))
+      .mockResolvedValueOnce({ artifacts: [], nextCursor: null, hasMore: false, libraryRevision: 7, contentRevision: 3 });
+    await act(async () => root.render(<ContentSearchPanel scope={{ kind: "all_enabled_roots" }} expectedLibraryRevision={7} t={t} />));
+    const input = container.querySelector("input")!;
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(input, "memo");
+    await act(async () => { input.dispatchEvent(new InputEvent("input", { bubbles: true })); });
+    for (const status of ["contentSearchPartial","contentSearchTimeout","contentSearchAccess","contentSearchCancelled","contentSearchEmpty"] as const) {
+      await act(async () => findButton(t(status === "contentSearchTimeout" ? "contentSearchContinue" : "contentSearchAction")).click());
+      await flush();
+      expect(container.querySelector('[role="status"]')?.textContent).toBe(t(status));
+    }
+    expect(query.mock.calls[1][0]).toMatchObject({ cursor: "opaque", expectedContentRevision: 3 });
+  });
+
   it("does not publish a stale content search after the query changes", async () => {
     let resolveAlpha: (page: any) => void = () => undefined;
     const cancel = vi.spyOn(tauriApi, "cancelContentQuery").mockResolvedValue(undefined);

@@ -1986,6 +1986,7 @@ export interface ContentArtifact {
 }
 
 export interface ContentArtifactPage {
+  verificationPending?: boolean;
   artifacts: ContentArtifact[];
   nextCursor: string | null;
   hasMore: boolean;

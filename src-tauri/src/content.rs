@@ -540,6 +540,7 @@ pub struct ContentArtifactPageRequest {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ContentArtifactPageDto {
+    pub verification_pending: bool,
     pub artifacts: Vec<ContentArtifactDto>,
     pub next_cursor: Option<String>,
     pub has_more: bool,
@@ -1290,10 +1291,29 @@ impl Database {
         request: ContentArtifactPageRequest,
         cancel: &CancellationToken,
     ) -> Result<ContentArtifactPageDto, DbError> {
-        let deadline = Instant::now() + Duration::from_secs(30);
+        let start = Instant::now();
+        let deadline = start + Duration::from_secs(30);
+        let result = self.search_slice(request, cancel, deadline, start + Duration::from_secs(5));
+        if cancel.is_cancelled() {
+            return Err(DbError::Validation("content_query_cancelled".into()));
+        }
+        if Instant::now() >= deadline {
+            return Err(DbError::Validation("content_query_timeout".into()));
+        }
+        result
+    }
+    fn search_slice(
+        &self,
+        request: ContentArtifactPageRequest,
+        cancel: &CancellationToken,
+        deadline: Instant,
+        yield_at: Instant,
+    ) -> Result<ContentArtifactPageDto, DbError> {
         let check = || {
-            if cancel.is_cancelled() || Instant::now() >= deadline {
+            if cancel.is_cancelled() {
                 Err(DbError::Validation("content_query_cancelled".into()))
+            } else if Instant::now() >= deadline {
+                Err(DbError::Validation("content_query_timeout".into()))
             } else {
                 Ok(())
             }
@@ -1305,7 +1325,11 @@ impl Database {
         {
             return Err(DbError::Validation("content_query_invalid".into()));
         }
+        #[cfg(all(test, windows))]
+        let acquire = Instant::now();
         let mut pool_conn = self.conn()?;
+        #[cfg(all(test, windows))]
+        search_profile::phase(0, acquire);
         let stop = cancel.clone();
         pool_conn.progress_handler(
             4096,
@@ -1327,11 +1351,6 @@ impl Database {
                 "content_library_revision_conflict".into(),
             ));
         }
-        if content_revision != request.expected_content_revision {
-            return Err(DbError::Validation(
-                "content_catalog_revision_conflict".into(),
-            ));
-        }
         let resolved = resolve_scope(conn, &request.scope)?;
         if resolved.health.state != "healthy" {
             return Err(DbError::Validation("content_scope_unavailable".into()));
@@ -1341,10 +1360,44 @@ impl Database {
             "scope": &request.scope,
         }))?);
         let scope_fingerprint = hash_bytes(serde_json::to_vec(&request.scope)?);
+        let policy_binding = || -> Result<String, DbError> {
+            let mut revisions = Vec::new();
+            for root in &resolved.health.roots {
+                let policy = load_policy(conn, &root.id)?;
+                revisions.push((
+                    &root.id,
+                    policy.root_revision,
+                    policy.policy_revision,
+                    policy.local_allowed,
+                    policy.enabled,
+                ));
+            }
+            revisions.sort_unstable();
+            Ok(hash_bytes(serde_json::to_vec(&revisions)?))
+        };
+        let mut window = SearchWindow::take(self, &request);
+        let continuing = request
+            .cursor
+            .as_deref()
+            .is_some_and(|c| c.starts_with("verify:"));
+        if continuing
+            && window.policy.is_some()
+            && window.policy.as_ref() != Some(&policy_binding()?)
+        {
+            return Err(DbError::Validation("content_access_changed".into()));
+        }
+        if content_revision != request.expected_content_revision {
+            return Err(DbError::Validation(
+                "content_catalog_revision_conflict".into(),
+            ));
+        }
         let cursor = request
             .cursor
             .as_deref()
             .map(|value| {
+                if value.starts_with("verify:") {
+                    return window.resume(&query_fingerprint, content_revision);
+                }
                 decode_content_cursor(
                     value,
                     &query_fingerprint,
@@ -1373,6 +1426,7 @@ impl Database {
             let query = fts_query(&needle);
             if query.trim().is_empty() {
                 return Ok(ContentArtifactPageDto {
+                    verification_pending: false,
                     artifacts: Vec::new(),
                     next_cursor: None,
                     has_more: false,
@@ -1406,12 +1460,17 @@ impl Database {
         } else {
             format!("(SELECT {excerpt} FROM content_artifact_fts WHERE rowid=batch.fts_id AND content_artifact_fts MATCH ?)")
         };
-        let mut window = SearchWindow::take(self, &request);
+        let mut pending = false;
+        let mut advanced = false;
         let mut after = cursor.map(|c| (c.updated_at, c.id));
         let mut resume = None;
         let mut artifacts = Vec::new();
         loop {
             check()?;
+            if advanced && Instant::now() >= yield_at {
+                pending = true;
+                break;
+            }
             let mut bindings = params.clone();
             let seek = if let Some((time, id)) = after.take() {
                 bindings.extend([
@@ -1466,8 +1525,13 @@ impl Database {
                 #[cfg(all(test, windows))]
                 search_profile::sql(sql_started.elapsed());
                 check()?;
+                if seen > 0 && Instant::now() >= yield_at {
+                    pending = true;
+                    break;
+                }
                 #[cfg(all(test, windows))]
                 search_profile::scan();
+                advanced = true;
                 let mut artifact = artifact_from_row(row)?;
                 seen += 1;
                 after = Some((artifact.updated_at, artifact.id.clone()));
@@ -1498,6 +1562,12 @@ impl Database {
             }
             #[cfg(all(test, windows))]
             search_profile::sql(sql_started.elapsed());
+            if pending {
+                if !window.ids.is_empty() {
+                    window.advance(seen);
+                }
+                break;
+            }
             if artifacts.len() > request.limit as usize {
                 break;
             }
@@ -1536,6 +1606,19 @@ impl Database {
                 "content_catalog_revision_conflict".into(),
             ));
         }
+        if pending {
+            let key = after.ok_or_else(|| DbError::Validation("content_cursor_stale".into()))?;
+            window.policy = Some(policy_binding()?);
+            let token = window.pause(self, &request, query_fingerprint, key)?;
+            return Ok(ContentArtifactPageDto {
+                verification_pending: true,
+                artifacts,
+                next_cursor: Some(token),
+                has_more: true,
+                library_revision,
+                content_revision,
+            });
+        }
         let has_more = artifacts.len() > request.limit as usize;
         if has_more {
             artifacts.truncate(request.limit as usize);
@@ -1557,6 +1640,7 @@ impl Database {
             window.publish(self, cursor, library_revision);
         }
         Ok(ContentArtifactPageDto {
+            verification_pending: false,
             artifacts,
             next_cursor,
             has_more,
@@ -3560,9 +3644,13 @@ fn artifact_is_readable(
     let Ok(Some(file)) = load_candidate_by_id(conn, &hit.file_id, root) else {
         return false;
     };
+    #[cfg(all(test, windows))]
+    let stamp = Instant::now();
     let Ok(policy) = load_policy(conn, root) else {
         return false;
     };
+    #[cfg(all(test, windows))]
+    search_profile::phase(1, stamp);
     if file.is_dir
         || file.size != hit.source_size
         || file.mtime != hit.source_mtime
@@ -3572,6 +3660,8 @@ fn artifact_is_readable(
     {
         return false;
     }
+    #[cfg(all(test, windows))]
+    let stamp = Instant::now();
     let Ok(boundary) = revalidate_content_boundary(
         conn,
         &file,
@@ -3599,6 +3689,8 @@ fn artifact_is_readable(
     {
         return false;
     }
+    #[cfg(all(test, windows))]
+    search_profile::phase(2, stamp);
     Database::verify_provider_source_snapshot(
         path,
         file.size,
@@ -4063,6 +4155,8 @@ fn stream_bounded(
     }?;
     #[cfg(all(test, windows))]
     search_profile::open();
+    #[cfg(all(test, windows))]
+    let hash_time = Instant::now();
     let read = || -> std::io::Result<()> {
         let mut input = &file;
         let mut total = 0;
@@ -4087,6 +4181,8 @@ fn stream_bounded(
     };
     #[cfg(windows)]
     let result = crate::platform::windows::cloud_metadata::with_local_content_read(&file, read);
+    #[cfg(all(test, windows))]
+    search_profile::phase(3, hash_time);
     #[cfg(not(windows))]
     let result = {
         let mut read = read;
@@ -7279,6 +7375,61 @@ mod tests {
             })
             .unwrap()
         };
+        let req = ContentArtifactPageRequest {
+            query: "research".into(),
+            scope: scope.clone(),
+            expected_library_revision: current_library_revision(&db.conn().unwrap()).unwrap(),
+            expected_content_revision: current_content_revision(&db.conn().unwrap()).unwrap(),
+            limit: 10,
+            cursor: None,
+        };
+        let slice = || {
+            db.search_slice(
+                req.clone(),
+                &CancellationToken::new(),
+                Instant::now() + Duration::from_secs(30),
+                Instant::now(),
+            )
+            .unwrap()
+        };
+        let partial = slice();
+        assert!(partial.verification_pending && partial.has_more);
+        assert_eq!(partial.artifacts.len(), 1);
+        let token = partial.next_cursor.unwrap();
+        assert!(uuid::Uuid::parse_str(token.strip_prefix("verify:").unwrap()).is_ok());
+        let next = ContentArtifactPageRequest {
+            cursor: Some(token),
+            ..req.clone()
+        };
+        let tail = db.query_content_artifacts(next.clone()).unwrap();
+        assert!(!tail.verification_pending && tail.next_cursor.is_none());
+        assert_eq!(tail.artifacts.len(), 1);
+        assert_ne!(tail.artifacts[0].id, partial.artifacts[0].id);
+        assert!(db.query_content_artifacts(next).is_err());
+        let wrong = ContentArtifactPageRequest {
+            cursor: slice().next_cursor,
+            query: "other".into(),
+            ..req.clone()
+        };
+        assert!(db.query_content_artifacts(wrong).is_err());
+        let changed = ContentArtifactPageRequest {
+            cursor: slice().next_cursor,
+            ..req.clone()
+        };
+        db.conn()
+            .unwrap()
+            .execute("UPDATE content_scope_policies SET local_allowed=0", [])
+            .unwrap();
+        assert!(
+            matches!(db.query_content_artifacts(changed),Err(DbError::Validation(code)) if code=="content_access_changed")
+        );
+        db.conn()
+            .unwrap()
+            .execute("UPDATE content_scope_policies SET local_allowed=1", [])
+            .unwrap();
+        assert!(
+            matches!(db.search_slice(req,&CancellationToken::new(),Instant::now(),Instant::now()),Err(DbError::Validation(code)) if code=="content_query_timeout")
+        );
         let hits = lookup().artifacts;
         assert_eq!(hits.len(), 2);
         assert_eq!(hits[0].file_name.as_deref(), Some("file-2.txt"));
@@ -7330,7 +7481,9 @@ mod tests {
             &token,
         );
         let elapsed = received.try_recv().unwrap().elapsed();
-        assert!(cancelled.is_err());
+        assert!(
+            matches!(cancelled,Err(DbError::Validation(code)) if code=="content_query_cancelled")
+        );
         println!("DELAYED_CANCEL_US,{}", elapsed.as_micros());
         assert_eq!(lookup().artifacts.len(), 2);
         #[cfg(windows)]

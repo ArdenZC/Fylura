@@ -213,13 +213,16 @@ impl Session {
         if written >= self.size || written - self.offset < stride() {
             return Ok(());
         }
-        writer.sync_all().map_err(AtomicMoveError::Io)?;
+        crate::file_ops::measure_native_qa_copy_phase("checkpoint_sync", || writer.sync_all())
+            .map_err(AtomicMoveError::Io)?;
         self.offset = written;
         self.digest = hasher.finalize().to_hex().to_string();
         let json = serde_json::to_string(self).map_err(|_| AtomicMoveError::UnsafePath)?;
-        observer.as_deref_mut().ok_or(AtomicMoveError::UnsafePath)?(
-            FileOperationEvent::DurableRange(format!("copy-range-v1:{json}")),
-        )?;
+        crate::file_ops::measure_native_qa_copy_phase("checkpoint_journal", || {
+            observer.as_deref_mut().ok_or(AtomicMoveError::UnsafePath)?(
+                FileOperationEvent::DurableRange(format!("copy-range-v1:{json}")),
+            )
+        })?;
         *retained = true;
         Ok(())
     }

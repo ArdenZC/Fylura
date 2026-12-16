@@ -1283,12 +1283,14 @@ fn copy_file_handle_to_target(
     });
     let mut copied = 0_u64;
     if let Some((session, _)) = context.checkpoint.as_mut() {
-        copied = session.recheck(
-            reader,
-            writer,
-            hasher.as_mut().ok_or(AtomicMoveError::UnsafePath)?,
-            cancel,
-        )?;
+        copied = measure_native_qa_copy_phase("checkpoint_recheck", || {
+            session.recheck(
+                reader,
+                writer,
+                hasher.as_mut().ok_or(AtomicMoveError::UnsafePath)?,
+                cancel,
+            )
+        })?;
     }
     let mut buffer = measure_native_qa_copy_phase("directory_file_buffer", || {
         vec![0_u8; windows_copy_buffer_size(source_before.size)]

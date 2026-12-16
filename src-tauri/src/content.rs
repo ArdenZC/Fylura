@@ -52,6 +52,8 @@ use tauri::{Runtime, State, WebviewWindow};
 use zip::ZipArchive;
 
 mod commands;
+#[cfg(all(test, windows))]
+mod search_profile;
 mod eligibility;
 mod extractors;
 mod policy;
@@ -1349,6 +1351,8 @@ impl Database {
             let mut statement = conn.prepare(&sql)?;
             let mut rows = statement.query(params_from_iter(params.iter()))?;
             while let Some(row) = rows.next()? {
+                #[cfg(all(test, windows))]
+                search_profile::scan();
                 let mut artifact = artifact_from_row(row)?;
                 if !artifact_is_readable(&conn, &artifact, library_revision) {
                     continue;
@@ -3846,6 +3850,8 @@ fn read_bounded_file(path: &Path, max_bytes: usize) -> Result<Vec<u8>, DbError> 
             File::open(path).map_err(|error| DbError::Validation(error.to_string()))
         }
     }?;
+    #[cfg(all(test, windows))]
+    search_profile::open();
     let mut bytes = Vec::with_capacity(metadata.len() as usize);
     #[cfg(windows)]
     crate::platform::windows::cloud_metadata::with_local_content_read(&file, || {
@@ -3858,6 +3864,8 @@ fn read_bounded_file(path: &Path, max_bytes: usize) -> Result<Vec<u8>, DbError> 
     file.take(max_bytes as u64 + 1)
         .read_to_end(&mut bytes)
         .map_err(|_| DbError::Validation("content_source_read_failed".into()))?;
+    #[cfg(all(test, windows))]
+    search_profile::read(bytes.len());
     if bytes.len() > max_bytes {
         return Err(DbError::Validation(
             "content_source_byte_limit_exceeded".into(),

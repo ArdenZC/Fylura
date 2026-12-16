@@ -3674,6 +3674,7 @@ fn reviewed_rename_batch(
     paths: &[String],
 ) -> ExecuteMovesRequest {
     let mut tickets = Vec::new();
+    let _preview = rename_probe::span(rename_probe::Phase::Preview);
     for part in paths.chunks(250) {
         tickets.extend(
             runtime
@@ -3720,6 +3721,17 @@ fn reviewed_rename_batch(
 #[test]
 #[ignore = "Real 10000-item qualification with 500-item consent units and cancellation"]
 fn s06_ten_thousand_rename_and_restore() {
+    profile_rename(10_000);
+}
+
+#[test]
+#[ignore = "Two independent 500-item runs with cancellation and restore"]
+fn s06_profile_500() {
+    profile_rename(500);
+    profile_rename(500);
+}
+
+fn profile_rename(count: usize) {
     struct CancelAtTen(Arc<AtomicBool>);
     impl OperationProgressEmitter for CancelAtTen {
         fn emit_progress(&self, payload: OperationProgressPayload) {
@@ -3730,7 +3742,7 @@ fn s06_ten_thousand_rename_and_restore() {
     }
     let f = Fixture::new();
     let parent = f.source.parent().unwrap();
-    let paths: Vec<_> = (0..10000)
+    let paths: Vec<_> = (0..count)
         .map(|n| {
             let path = parent.join(format!("item-{n:05}.txt"));
             fs::write(&path, n.to_string()).unwrap();
@@ -3739,6 +3751,7 @@ fn s06_ten_thousand_rename_and_restore() {
         .collect();
     let mut batches = Vec::new();
     for (index, part) in paths.chunks(500).enumerate() {
+        let profile = rename_probe::batch("execute", index);
         let start = std::time::Instant::now();
         let rt = runtime(&f);
         let request = reviewed_rename_batch(&rt, parent, part);
@@ -3790,6 +3803,7 @@ fn s06_ten_thousand_rename_and_restore() {
             "S06CSV,execute,{index},500,{retried},{}",
             start.elapsed().as_millis()
         );
+        profile.report(retried);
         batches.push(ids);
     }
     for (n, path) in paths.iter().enumerate() {
@@ -3800,6 +3814,7 @@ fn s06_ten_thousand_rename_and_restore() {
         );
     }
     for (index, ids) in batches.iter().enumerate().rev() {
+        let profile = rename_probe::batch("restore", index);
         let start = std::time::Instant::now();
         let logs = f.db.get_operation_logs_by_ids(ids).unwrap();
         let restored = restore_moves_with_persistence(&f.db, RestoreMovesRequest { logs }).unwrap();
@@ -3809,9 +3824,11 @@ fn s06_ten_thousand_rename_and_restore() {
             "S06CSV,restore,{index},500,0,{}",
             start.elapsed().as_millis()
         );
+        profile.report(0);
     }
     for (n, path) in paths.iter().enumerate() {
         assert_eq!(fs::read_to_string(path).unwrap(), n.to_string());
         assert!(!parent.join(format!("done-item-{n:05}.txt")).exists());
     }
+    f.finish();
 }

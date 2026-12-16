@@ -595,6 +595,10 @@ impl Database {
         &self,
         log: &OperationLogDto,
     ) -> Result<(), DbError> {
+        #[cfg(test)]
+        let _probe_journal =
+            crate::file_ops::rename_probe::span(crate::file_ops::rename_probe::Phase::Journal);
+
         for attempt in 0..RESTORE_FINALIZATION_MAX_ATTEMPTS {
             match self.finalize_successful_operation_restore_once(log) {
                 Err(error)

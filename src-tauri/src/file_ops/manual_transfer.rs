@@ -3552,6 +3552,9 @@ pub(crate) async fn execute_registered<R: Runtime>(
             .ok_or("operation_preview_stale")?;
         #[cfg(not(windows))]
         let _ = ordinary;
+        if duplicate_review.is_some() && tree_step.is_some() {
+            return Err("sync_comparison_changed".into());
+        }
         let (request, selection_sources) = runtime.take_transfer_with_sources(request)?;
         let paths = request
             .operations
@@ -3562,7 +3565,8 @@ pub(crate) async fn execute_registered<R: Runtime>(
         let emitter = TauriOperationProgressEmitter::new(app.clone());
         let precondition = duplicate_review
             .as_ref()
-            .map(OperationPrecondition::Duplicate);
+            .map(OperationPrecondition::Duplicate)
+            .or_else(|| tree_step.as_ref().map(OperationPrecondition::TreeSync));
         #[cfg(windows)]
         let previous = retry::continuation(db, &selection_sources)?;
         #[cfg(windows)]

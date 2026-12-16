@@ -266,6 +266,10 @@ impl Database {
     }
 
     pub fn prepare_operation_restores(&self, logs: &[OperationLogDto]) -> Result<(), DbError> {
+        #[cfg(test)]
+        let _probe_journal =
+            crate::file_ops::rename_probe::span(crate::file_ops::rename_probe::Phase::Journal);
+
         if logs.is_empty() {
             return Ok(());
         }
@@ -346,6 +350,10 @@ impl Database {
         batch_id: &str,
         logs: &[OperationLogDto],
     ) -> Result<(), DbError> {
+        #[cfg(test)]
+        let _probe_journal =
+            crate::file_ops::rename_probe::span(crate::file_ops::rename_probe::Phase::Journal);
+
         let mut conn = self.conn()?;
         let tx = conn.transaction()?;
         let created_at = logs
@@ -520,6 +528,10 @@ impl Database {
     }
 
     pub fn update_operation_phase(&self, log: &OperationLogDto) -> Result<(), DbError> {
+        #[cfg(test)]
+        let _probe_journal =
+            crate::file_ops::rename_probe::span(crate::file_ops::rename_probe::Phase::Journal);
+
         let conn = self.conn()?;
         conn.execute(
             r#"
@@ -560,6 +572,10 @@ impl Database {
     /// separate from phase updates: the actual URL callback runs before the
     /// first claim, while phase changes may happen later in the transaction.
     pub fn update_operation_actual_paths(&self, log: &OperationLogDto) -> Result<(), DbError> {
+        #[cfg(test)]
+        let _probe_journal =
+            crate::file_ops::rename_probe::span(crate::file_ops::rename_probe::Phase::Journal);
+
         let conn = self.conn()?;
         conn.execute(
             r#"
@@ -592,6 +608,10 @@ impl Database {
     }
 
     pub fn update_operation_restore_phase(&self, log: &OperationLogDto) -> Result<(), DbError> {
+        #[cfg(test)]
+        let _probe_journal =
+            crate::file_ops::rename_probe::span(crate::file_ops::rename_probe::Phase::Journal);
+
         let conn = self.conn()?;
         conn.execute(
             r#"
@@ -685,6 +705,10 @@ impl Database {
         &self,
         logs: &[OperationLogDto],
     ) -> Result<(), DbError> {
+        #[cfg(test)]
+        let _probe_journal =
+            crate::file_ops::rename_probe::span(crate::file_ops::rename_probe::Phase::Journal);
+
         self.update_operation_restore_logs(logs)
     }
 

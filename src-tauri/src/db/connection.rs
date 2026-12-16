@@ -582,7 +582,12 @@ impl Database {
     }
 
     pub(crate) fn conn(&self) -> Result<PooledSqliteConnection, DbError> {
+        #[cfg(test)]
+        let _probe_database =
+            crate::file_ops::rename_probe::span(crate::file_ops::rename_probe::Phase::Database);
         let connection = self.pool.get().map_err(DbError::from)?;
+        #[cfg(test)]
+        drop(_probe_database);
         let _policy = self
             .initial_index_wal_checkpoint_state
             .policy_lock

@@ -1,5 +1,5 @@
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
-import { fileManagementApi as api, type TreeSyncItem } from "../../../api/fileManagementApi";
+import { fileManagementApi as api, type TreeSyncScan } from "../../../api/fileManagementApi";
 import { useI18nContext } from "../../../contexts/AppContexts";
 import { useOperationQueueStore } from "../../../store/useOperationQueueStore";
 import type { BrowseSourceOwner } from "../browse/browseSourceOwner";
@@ -24,14 +24,15 @@ const dispose = (id: string) => api.disposeTree(id).catch(() => undefined);
 
 export function TreeSync({ sources, ready, locked, onBusy }: Props) {
   const zh = useI18nContext().language === "zh";
-  const [items, setItems] = useState<TreeSyncItem[]>();
+  const [scope, setScope] = useState<TreeSyncScan>();
+  const items = scope?.items;
   const [direction, setDirection] = useState<Direction>("both");
   const [overwrite, setOverwrite] = useState(false);
   const [mirror, setMirror] = useState(false);
   const [excluded, setExcluded] = useState(new Set<string>());
   const [page, setPage] = useState(0);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState(false);
+  const [error, setError] = useState("");
   const [confirm, setConfirm] = useState(false);
   const [progress, setProgress] = useState(0);
   const [result, setResult] = useState<Awaited<ReturnType<typeof executeSteps>>>();
@@ -51,21 +52,21 @@ export function TreeSync({ sources, ready, locked, onBusy }: Props) {
   function clear() {
     if (current.current) void dispose(current.current);
     current.current = "";
-    setItems(undefined); setResult(undefined); setError(false); setConfirm(false);
+    setScope(undefined); setResult(undefined); setError(""); setConfirm(false);
     setMirror(false); setOverwrite(false); setExcluded(new Set()); setPage(0);
     setBusy(false); onBusy(false);
   }
   async function scan() {
     const id = crypto.randomUUID();
     current.current = id;
-    setError(false); setBusy(true); onBusy(true);
+    setError(""); setBusy(true); onBusy(true);
     const root = (source: BrowseSourceOwner) => ({ sessionId: source.sessionId!, pathRef: source.currentPathRef! });
     try {
       const rows = await api.scanTree(id, [root(sources[0]), root(sources[1])]);
-      if (current.current === id) setItems(rows);
+      if (current.current === id) setScope(rows);
       else void dispose(id);
-    } catch {
-      if (current.current === id) setError(true);
+    } catch (reason) {
+      if (current.current === id) setError(String(reason));
       void dispose(id);
     } finally {
       if (current.current === id) { setBusy(false); onBusy(false); }
@@ -87,14 +88,20 @@ export function TreeSync({ sources, ready, locked, onBusy }: Props) {
       else void dispose(id);
     }
   }
-  if (!items) return <div className="u3-compare-controls">
+  if (!scope || !items) return <div className="u3-compare-controls">
     {busy ? <button onClick={clear}>{zh ? "取消整树核验" : "Cancel tree scan"}</button> :
       <button disabled={locked || !ready} onClick={scan}>{zh ? "核验并规划整树同步" : "Verify and plan tree sync"}</button>}
-    {error && <span role="alert">{zh ? "无法完整核验。请检查目录重叠、链接、名称、权限或设备。" : "Verification failed. Check overlap, links, names, access and devices."}</span>}
+    {error && <span role="alert">{error.includes("sync_file_limit") ? (zh ? "存在超过 2 GiB 的文件，未生成计划。" : "A file exceeds 2 GiB. No plan was created.") :
+      error.includes("sync_depth") || error.includes("sync_capacity") ? (zh ? "超过 128 层或 20 万项，未生成计划。" : "Depth or entry limit exceeded. No plan was created.") : zh ? "无法完整核验。请检查目录重叠、链接、名称、权限或设备。" : "Verification failed. Check overlap, links, names, access and devices."}</span>}
   </div>;
   const frozen = blocked || !!result || confirm;
   return <section className="sync-plan">
     <strong>{zh ? "整树同步" : "Tree sync"} · {sources[0].browse?.location.displayName} ↔ {sources[1].browse?.location.displayName}</strong>
+    <p>{zh ? "可见项目（左 / 右）" : "Visible entries (left / right)"} {scope.visible.join(" / ")} ·
+      {zh ? " 跳过隐藏项及其子树（左 / 右）" : " Hidden entries and subtrees skipped (left / right)"} {scope.hidden.join(" / ")} ·
+      {zh ? " 差异或待审核" : " Differences or pending review"} {items.length}</p>
+    {!scope.mirrorAllowed && <p role="alert">{zh ? "存在无法与历史核对的项目，镜像移除已阻止。请检查操作历史并重新扫描。" :
+      "Some items could not be reconciled with History. Mirror removal is blocked. Review History and rescan."}</p>}
     <p>{zh ? "双向模式仅合并单侧新增和有成功基线的单侧更改。取消目录勾选会排除其子树。关闭时在当前项后停止。" :
       "Two-way mode merges additions and verified one-sided changes. Excluding a folder excludes its subtree. Closing stops after this item."}</p>
     <div className="u3-compare-controls">
@@ -103,7 +110,7 @@ export function TreeSync({ sources, ready, locked, onBusy }: Props) {
         {(zh ? ["左 → 右", "右 → 左", "双向"] : ["Left → Right", "Right → Left", "Two-way"])[i]}</button>)}
       {!mirror && <label><input type="checkbox" disabled={frozen} checked={overwrite} onChange={e => setOverwrite(e.target.checked)}/>
         {zh ? "允许覆盖差异文件" : "Allow replacements"}</label>}
-      {direction !== "both" && <label><input type="checkbox" disabled={frozen} checked={mirror} onChange={e => setMirror(e.target.checked)}/>
+      {direction !== "both" && <label><input type="checkbox" disabled={frozen || !scope.mirrorAllowed} checked={mirror} onChange={e => setMirror(e.target.checked)}/>
         {zh ? "单独预览镜像移除" : "Review mirror removals separately"}</label>}
     </div>
     {mirror && <p role="alert">{zh ? "仅将有成功同步记录、源已删除且目标未变的文件移入安全回收站。可从历史恢复。" :

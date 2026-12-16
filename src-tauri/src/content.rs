@@ -59,6 +59,13 @@ mod preview;
 mod repository;
 #[cfg(all(test, windows))]
 mod search_profile;
+
+#[cfg(test)]
+thread_local! {
+    // Interleave a real second SQLite connection while the result cursor is live.
+    static AFTER_READABLE_HIT: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
+}
+
 mod types;
 pub use commands::*;
 use eligibility::*;
@@ -1416,6 +1423,10 @@ impl Database {
                 after = Some((artifact.updated_at, artifact.id.clone()));
                 if !artifact_is_readable(conn, &artifact, library_revision, Some(cancel)) {
                     continue;
+                }
+                #[cfg(test)]
+                if let Some(write) = AFTER_READABLE_HIT.take() {
+                    write();
                 }
                 artifact.file_name = row.get(25)?;
                 artifact.match_excerpt = row.get(26)?;
@@ -7243,18 +7254,42 @@ mod tests {
         assert!(db.get_content_artifact("purge-file-a1").unwrap().is_none());
         assert!(db.get_content_artifact("purge-file-a2").unwrap().is_none());
         assert!(db.get_content_artifact("purge-file-b1").unwrap().is_some());
+        // Restore only B's fixture policy after the earlier no-retention filter test.
+        db.conn().unwrap().execute(
+            "UPDATE content_scope_policies SET raw_retention_mode='bounded', raw_retention_chars=128 WHERE scan_root_id='purge-root-b'", [],
+        ).unwrap();
         let mut policy = load_policy(&db.conn().unwrap(), "purge-root-b").unwrap();
         policy.raw_retention_mode = "none".into();
         policy.raw_retention_chars = 0;
-        db.set_content_scope_policy(SetContentScopePolicyRequest {
-            version: CONTENT_VERSION,
-            root_id: "purge-root-b".into(),
-            expected_root_revision: 1,
-            expected_policy_revision: 1,
-            confirmed: true,
-            policy,
-        })
-        .unwrap();
+        let request = ContentArtifactPageRequest {
+            query: "research".into(),
+            scope: FileLibraryScopeV2::Roots {
+                scan_root_ids: vec!["purge-root-b".into()],
+            },
+            expected_library_revision: current_library_revision(&db.conn().unwrap()).unwrap(),
+            expected_content_revision: current_content_revision(&db.conn().unwrap()).unwrap(),
+            limit: 10,
+            cursor: None,
+        };
+        let writer = db.clone();
+        AFTER_READABLE_HIT.set(Some(Box::new(move || {
+            writer
+                .set_content_scope_policy(SetContentScopePolicyRequest {
+                    version: CONTENT_VERSION,
+                    root_id: "purge-root-b".into(),
+                    expected_root_revision: 1,
+                    expected_policy_revision: 1,
+                    confirmed: true,
+                    policy,
+                })
+                .unwrap();
+        })));
+        let outcome = db.query_content_artifacts(request);
+        assert!(AFTER_READABLE_HIT.take().is_none(), "writer did not run");
+        assert_eq!(
+            content_error_code(&outcome.unwrap_err()),
+            "content_catalog_revision_conflict"
+        );
         let remaining:i64=db.conn().unwrap().query_row(
             "SELECT count(*) FROM content_artifact_fts WHERE content_artifact_fts MATCH 'research'",[],|row|row.get(0)).unwrap();
         assert_eq!(remaining, 0);

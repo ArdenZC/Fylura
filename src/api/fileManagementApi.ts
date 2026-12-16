@@ -74,7 +74,7 @@ export const fileManagementApi = {
   nativeDragOut(request: { ticketIds: string[] }): Promise<void> {
     return invokeCommand("file_workspace_native_drag_out", { request });
   },
-  captureTransfer(request: { refs?: EntryRef[]; selection?: LibrarySelectionV1; releaseIds?: string[]; externalPaths?: string[] }): Promise<TransferTicket[]> {
+  captureTransfer(request: { refs?: EntryRef[]; selection?: LibrarySelectionV1; releaseIds?: string[]; externalPaths?: string[] } | { releaseIds?: never; retryLogId: string; action: string; destinationDirectory: string }): Promise<TransferTicket[]> {
     return invokeCommand("file_workspace_transfer_capture", { request });
   },
   captureTransferSelectionPage(request: { sessionId: string; snapshotId: string; offset: number; excludedEntryIds?: string[]; advanceSnapshot?: boolean }): Promise<TransferTicket[]> {

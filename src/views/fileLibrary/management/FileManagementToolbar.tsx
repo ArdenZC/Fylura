@@ -1186,7 +1186,7 @@ export function FileManagementToolbar({ docked = false }: { docked?: boolean } =
   async function retryFailedOperation(log: OperationLog) {
     if (!canRetryOperation(log)) return;
     await run(async () => {
-      const tickets = await api.captureTransfer({ externalPaths: [log.path_before] });
+      const tickets = await api.captureTransfer({ retryLogId: log.id, action: log.operation_type, destinationDirectory: parentPath(log.path_after) });
       if (tickets.length !== 1) {
         await releaseUnused(tickets.map((ticket) => ticket.id));
         throw Error("transfer_retry_source_changed");

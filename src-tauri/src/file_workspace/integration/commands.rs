@@ -658,14 +658,14 @@ pub async fn file_workspace_preview_asset_request<R: Runtime>(
 pub async fn file_workspace_transfer_capture<R: Runtime>(
     window: WebviewWindow<R>,
     runtime: State<'_, FileWorkspaceRuntimeOwner>,
-    request: crate::file_ops::manual_transfer::CaptureRequest,
+    request: crate::file_ops::manual_transfer::CaptureIntent,
 ) -> Result<Vec<crate::file_ops::manual_transfer::TransferTicket>, String> {
     require_main_window(&window)?;
     let runtime = runtime.acquire_for_window(&window)?;
     spawn_runtime(
         runtime.clone(),
         "workspace_transfer_capture",
-        move |runtime| runtime.capture_transfer(request),
+        move |runtime| runtime.capture_intent(request),
     )
     .await
 }

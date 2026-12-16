@@ -598,7 +598,7 @@ describe("File Library manual management workflow", () => {
     expect(button(t("fmRetrySafe"))).toBeTruthy();
     vi.mocked(api.captureTransfer).mockResolvedValueOnce([tickets[0]!]);
     await click(t("fmRetrySafe"));
-    expect(api.captureTransfer).toHaveBeenCalledWith({ externalPaths: ["C:/Source/one.txt"] });
+    expect(api.captureTransfer).toHaveBeenCalledWith({ retryLogId: retryable.id, action: "copy", destinationDirectory: "C:/Target" });
     expect(api.previewTransfer).toHaveBeenCalledWith({ ticketIds: ["one"], action: "copy", destinationDirectory: "C:/Target", skip: [], keepBoth: [], overwrite: [] });
   });
   it("keeps recovery-required results distinct from failed operations", async () => {

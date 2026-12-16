@@ -16,9 +16,25 @@ export interface TransferBrowseDestination { sessionId: string; pathRef: BrowseP
 export type SystemClipboardRequest = { kind: "read"; ticketIds?: string[] } | { kind: "write"; ticketIds: string[]; moveFiles: boolean };
 export interface SystemClipboardTransfer { tickets: TransferTicket[]; action: "copy" | "move"; owned: boolean }
 export interface TransferControlStatus { waiting: boolean; pauseRequested: boolean; paused: boolean; limitMib: number }
+export interface TreeSyncItem {
+  path: string;
+  directory: boolean;
+  present: [boolean, boolean];
+  state: "first" | "changedLeft" | "changedRight" | "deletedLeft" | "deletedRight" | "both" | "conflict" | "deleteConflict" | "unknown";
+}
+export type TreeSyncRoot = Pick<TransferBrowseDestination, "sessionId" | "pathRef">;
 export const fileManagementApi = {
   controlTransfer(request: { previewId: string; cancel?: boolean; pause?: boolean; limitMib?: number }): Promise<TransferControlStatus> {
     return invokeCommand("file_workspace_transfer_control", { request });
+  },
+  scanTree(id: string, roots: [TreeSyncRoot, TreeSyncRoot]): Promise<TreeSyncItem[]> {
+    return invokeCommand("file_workspace_sync_plan", { request: { kind: "scan", id, roots } });
+  },
+  previewTreeStep(id: string, index: number, source: number, mirror: boolean): Promise<TransferPreview> {
+    return invokeCommand("file_workspace_sync_plan", { request: { kind: "preview", id, index, source, mirror } });
+  },
+  disposeTree(id: string): Promise<void> {
+    return invokeCommand("file_workspace_sync_plan", { request: { kind: "dispose", id } });
   },
   basketPage(request: { offset: number; limit: number }): Promise<PersistentBasketPage> {
     return invokeCommand("file_workspace_basket_page", { request });

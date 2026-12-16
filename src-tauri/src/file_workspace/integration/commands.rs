@@ -829,6 +829,20 @@ pub async fn file_workspace_native_drag_out<R: Runtime + 'static>(
 }
 
 #[tauri::command]
+pub async fn file_workspace_sync_plan<R: Runtime>(
+    window: WebviewWindow<R>,
+    runtime: State<'_, FileWorkspaceRuntimeOwner>,
+    request: crate::file_ops::manual_transfer::tree_sync::Request,
+) -> Result<serde_json::Value, String> {
+    require_main_window(&window)?;
+    let runtime = runtime.acquire_for_window(&window)?;
+    spawn_runtime(runtime.clone(), "workspace_sync_plan", move |runtime| {
+        crate::file_ops::manual_transfer::tree_sync::handle(runtime, request)
+    })
+    .await
+}
+
+#[tauri::command]
 pub async fn file_workspace_transfer_preview<R: Runtime>(
     window: WebviewWindow<R>,
     runtime: State<'_, FileWorkspaceRuntimeOwner>,

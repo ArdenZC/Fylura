@@ -930,9 +930,9 @@ fn main_bytes(f: &Fixture) -> (Vec<u8>, Option<Vec<u8>>) {
 }
 
 #[test]
-fn schema41_through_schema51_build_verify_query_and_qualify_without_main_writes() {
+fn schema41_through_schema52_build_verify_query_and_qualify_without_main_writes() {
     let _test = TEST.lock().unwrap_or_else(|e| e.into_inner());
-    for version in 41..=51 {
+    for version in 41..=52 {
         let f = fixture();
         let conn = f.db.conn().unwrap();
         assert_eq!(

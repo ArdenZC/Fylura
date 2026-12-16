@@ -3892,6 +3892,22 @@ fn extract_candidate_with_pdf_hook(
     Ok(extraction)
 }
 
+/// Preview Core authorized this complete buffer via Read Gate. Extraction is
+/// ephemeral and performs no catalog reads, indexing, retention or network I/O.
+pub(crate) fn office_preview_text(family: &str, bytes: Vec<u8>) -> Option<(String, bool)> {
+    let parts: &[&str] = match family {
+        "docx" => &["word/document.xml"],
+        // Discover worksheets and slides. Shared strings are a lookup table
+        // and may include deleted cells, so never emit the table itself.
+        "xlsx" | "pptx" => &[],
+        _ => return None,
+    };
+    let mut limits = default_policy("", 0);
+    limits.max_bytes = 2 * 1024 * 1024;
+    let extracted = office_xml_extraction(family, bytes, &limits, parts).ok()?;
+    (extracted.status == "completed").then_some((extracted.text, extracted.truncated))
+}
+
 fn should_publish_failed_pdf_extraction(extraction: &Extraction) -> bool {
     !(extraction.family == "pdf_text"
         && matches!(
@@ -4626,6 +4642,43 @@ mod tests {
             .as_bytes(),
         );
         bytes
+    }
+
+    #[test]
+    fn xlsx_preview_and_extraction_exclude_unused_strings_and_bound_references() {
+        let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
+        let sheet = r#"<worksheet><row><c t="s"><v>0</v></c></row></worksheet>"#;
+        for (name, xml) in [
+            (
+                "xl/sharedStrings.xml",
+                "<sst><si><t>visible</t></si><si><t>deleted</t></si></sst>",
+            ),
+            ("xl/worksheets/sheet1.xml", sheet),
+        ] {
+            writer
+                .start_file(name, SimpleFileOptions::default())
+                .unwrap();
+            writer.write_all(xml.as_bytes()).unwrap();
+        }
+        let bytes = writer.finish().unwrap().into_inner();
+        let (preview, truncated) = office_preview_text("xlsx", bytes.clone()).unwrap();
+        assert!(!truncated);
+        assert_eq!(preview.trim(), "visible");
+        let extraction = office_xml_extraction(
+            "xlsx",
+            bytes,
+            &default_policy("fixture", 0),
+            &["xl/sharedStrings.xml"],
+        )
+        .unwrap();
+        assert_eq!(extraction.text.trim(), "visible");
+        let repeated = sheet.repeat(5);
+        assert!(parse_xlsx_sheet_text(
+            repeated.as_bytes(),
+            &["x".repeat(OFFICE_MAX_TEXT_BYTES / 4)],
+            10
+        )
+        .is_err());
     }
 
     #[test]

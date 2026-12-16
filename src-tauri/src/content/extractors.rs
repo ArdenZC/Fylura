@@ -956,6 +956,11 @@ pub(super) fn office_xml_extraction(
         .iter()
         .map(|name| (*name).to_string())
         .collect::<Vec<_>>();
+    // Do not publish unused (possibly deleted) strings as a separate worksheet.
+    // Referenced cells are resolved through the bounded lookup below.
+    if family == "xlsx" {
+        target_names.retain(|name| name != "xl/sharedStrings.xml");
+    }
     let mut member_names = HashSet::new();
     // zip 9 indexes by raw filename bytes. Keep decoded-name lookup semantics
     // for Office discovery, after the existing duplicate-name validation.
@@ -1453,14 +1458,14 @@ pub(super) fn parse_xlsx_sheet_text(
                             .trim()
                             .parse::<usize>()
                             .ok()
-                            .and_then(|index| shared_strings.get(index).cloned())
+                            .and_then(|index| shared_strings.get(index).map(String::as_str))
                             .unwrap_or_default()
                     } else {
-                        cell_value.clone()
+                        cell_value.as_str()
                     };
                     if !value.is_empty() {
-                        text.push_str(value.trim());
-                        text.push('\t');
+                        append_office_text(&mut text, value.trim())?;
+                        append_office_text(&mut text, "\t")?;
                     }
                 }
                 in_cell = false;

@@ -313,6 +313,7 @@ impl PreviewProvider for SourceCodePreviewProvider {
             source: snapshot.source.clone(),
             source_version: snapshot.source_version.clone(),
             language: Some(language),
+            office: None,
         }))
     }
 }
@@ -349,7 +350,7 @@ impl PreviewProvider for PlainTextPreviewProvider {
             && !crate::file_workspace::preview_structured::is_structured_or_table_hint(
                 &snapshot.metadata,
             )
-            && is_plain_text_hint(&snapshot.metadata)
+            && supports_text_preview(snapshot)
         {
             ProviderProbe::Compatible
         } else {
@@ -366,7 +367,7 @@ impl PreviewProvider for PlainTextPreviewProvider {
             || crate::file_workspace::preview_structured::is_structured_or_table_hint(
                 &snapshot.metadata,
             )
-            || !is_plain_text_hint(&snapshot.metadata)
+            || !supports_text_preview(snapshot)
         {
             return Err(PreviewProviderError::Unsupported);
         }
@@ -374,14 +375,34 @@ impl PreviewProvider for PlainTextPreviewProvider {
             source: snapshot.source.clone(),
             source_version: snapshot.source_version.clone(),
             language: None,
+            office: office_family(&snapshot.metadata),
         }))
     }
+}
+
+fn office_family(metadata: &PreviewMetadata) -> Option<&'static str> {
+    let extension = metadata.extension.as_deref()?.trim_start_matches('.');
+    ["docx", "xlsx", "pptx"]
+        .into_iter()
+        .find(|family| extension.eq_ignore_ascii_case(family))
+}
+
+fn supports_text_preview(snapshot: &PreviewSourceSnapshot) -> bool {
+    if office_family(&snapshot.metadata).is_some() {
+        return snapshot.entry_kind == PreviewEntryKind::File
+            && snapshot
+                .metadata
+                .size_bytes
+                .is_some_and(|size| size > 0 && size <= u64::from(PREVIEW_TEXT_READ_BYTES));
+    }
+    is_plain_text_hint(&snapshot.metadata)
 }
 
 struct PreparedTextPreview {
     source: PreviewSourceRef,
     source_version: String,
     language: Option<&'static str>,
+    office: Option<&'static str>,
 }
 
 impl PreparedPreview for PreparedTextPreview {
@@ -396,7 +417,25 @@ impl PreparedPreview for PreparedTextPreview {
             context,
             environment.preview_read,
         )?;
-        let (text, completeness) = decode_text(read)?;
+        let (text, completeness) = if let Some(family) = self.office {
+            if !read.complete {
+                return Err(PreviewProviderError::Unsupported);
+            }
+            context.ensure_active().map_err(map_context_error)?;
+            let (text, truncated) = crate::content::office_preview_text(family, read.bytes)
+                .ok_or(PreviewProviderError::CorruptSource)?;
+            context.ensure_active().map_err(map_context_error)?;
+            (
+                text,
+                if truncated {
+                    PreviewCompleteness::Partial
+                } else {
+                    PreviewCompleteness::Complete
+                },
+            )
+        } else {
+            decode_text(read)?
+        };
         Ok(PreviewProviderResult {
             representation: PreviewRepresentation::Text {
                 text,

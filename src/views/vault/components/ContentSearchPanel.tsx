@@ -27,6 +27,12 @@ export function ContentSearchPanel({ scope, expectedLibraryRevision, t, onPrevie
   const [message, setMessage] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const requestEpoch = useRef(0);
+  const active = useRef<string | null>(null);
+  function cancelSearch() {
+    const id = active.current;
+    active.current = null;
+    if (id) void tauriApi.cancelContentQuery(id).catch(() => undefined);
+  }
   const search = async (reset: boolean) => {
     if (!scope || busy || !query.trim()) return;
     const epoch = ++requestEpoch.current;
@@ -37,7 +43,9 @@ export function ContentSearchPanel({ scope, expectedLibraryRevision, t, onPrevie
     try {
       const revision = reset || contentRevision == null ? await tauriApi.getContentCatalogRevision() : contentRevision;
       if (epoch !== requestEpoch.current) return;
-      const page = await tauriApi.queryContentArtifacts({ query: submittedQuery, scope, expectedLibraryRevision, expectedContentRevision: revision, limit: 10, cursor: reset ? null : cursor });
+      const queryId = crypto.randomUUID();
+      active.current = queryId;
+      const page = await tauriApi.queryContentArtifacts({ queryId, query: submittedQuery, scope, expectedLibraryRevision, expectedContentRevision: revision, limit: 10, cursor: reset ? null : cursor });
       if (epoch !== requestEpoch.current) return;
       setContentRevision(page.contentRevision);
       setResults((current) => reset ? page.artifacts : [...current, ...page.artifacts]);
@@ -50,7 +58,7 @@ export function ContentSearchPanel({ scope, expectedLibraryRevision, t, onPrevie
       setResults([]);
       setContentRevision(null);
     } finally {
-      if (epoch === requestEpoch.current) setBusy(false);
+      if (epoch === requestEpoch.current) { active.current = null; setBusy(false); }
     }
   };
   const title = useId();
@@ -59,7 +67,7 @@ export function ContentSearchPanel({ scope, expectedLibraryRevision, t, onPrevie
     // OS permissions can change without a catalog revision while another
     // window is active. Drop both rendered excerpts and outstanding replies.
     function invalidate() {
-      requestEpoch.current += 1;
+      requestEpoch.current += 1; cancelSearch();
       setBusy(false);
       setResults([]);
       setCursor(null);
@@ -69,7 +77,7 @@ export function ContentSearchPanel({ scope, expectedLibraryRevision, t, onPrevie
     invalidate();
     window.addEventListener("blur", invalidate);
     return () => {
-      requestEpoch.current += 1;
+      requestEpoch.current += 1; cancelSearch();
       window.removeEventListener("blur", invalidate);
     };
   }, [scopeKey, expectedLibraryRevision]);
@@ -108,7 +116,7 @@ export function ContentSearchPanel({ scope, expectedLibraryRevision, t, onPrevie
     }}>
       <input type="search" aria-labelledby={title} maxLength={256} className={cn(inputSurface, "min-w-0 flex-1")}
         value={query} placeholder={t("contentSearchPlaceholder")} onChange={(event) => {
-          requestEpoch.current += 1;
+          requestEpoch.current += 1; cancelSearch();
           setQuery(event.target.value);
           setCursor(null);
           setContentRevision(null);
@@ -117,6 +125,14 @@ export function ContentSearchPanel({ scope, expectedLibraryRevision, t, onPrevie
           setBusy(false);
         }} />
       <button type="submit" className={buttonSecondary} disabled={busy || !scope || !query.trim()}>{t("contentSearchAction")}</button>
+      {busy && <button type="button" className={buttonSecondary} onClick={() => {
+        requestEpoch.current += 1;
+        cancelSearch();
+        setBusy(false);
+        setCursor(null);
+        setResults([]);
+        setContentRevision(null);
+      }}>{t("cancel")}</button>}
     </form>
     <p role="status" className={mutedText}>
       {busy ? t("loading") : message ?? (contentRevision !== null && !results.length ? t("contentSearchEmpty") : null)}

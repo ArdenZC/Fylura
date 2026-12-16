@@ -586,6 +586,7 @@ fn main() {
             fylura_tauri::content::get_content_run,
             fylura_tauri::content::list_content_runs,
             fylura_tauri::content::get_active_content_run_for_file,
+            fylura_tauri::content::cancel_content_query,
             fylura_tauri::content::cancel_content_run,
             fylura_tauri::content::query_content_run_items,
             fylura_tauri::content::get_content_artifact,

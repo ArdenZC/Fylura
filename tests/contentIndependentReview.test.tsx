@@ -715,6 +715,7 @@ describe("Content Understanding independent review behavior", () => {
 
   it("does not publish a stale content search after the query changes", async () => {
     let resolveAlpha: (page: any) => void = () => undefined;
+    const cancel = vi.spyOn(tauriApi, "cancelContentQuery").mockResolvedValue(undefined);
     const alphaPage = new Promise((resolve) => { resolveAlpha = resolve; });
     const getRevision = vi.spyOn(tauriApi, "getContentCatalogRevision").mockResolvedValue(1);
     const search = vi.spyOn(tauriApi, "queryContentArtifacts").mockImplementation(({ query }: { query: string }) => {
@@ -737,6 +738,7 @@ describe("Content Understanding independent review behavior", () => {
     await act(async () => findButton(t("contentSearchAction")).click());
     await flush(6);
 
+    expect(cancel).toHaveBeenCalledWith(search.mock.calls[0][0].queryId);
     expect(getRevision).toHaveBeenCalledTimes(2);
     expect(container.textContent).toContain("Beta result");
     resolveAlpha({ artifacts: [{ id: "artifact-alpha", summary: "Alpha result" }], nextCursor: null, hasMore: false, libraryRevision: 7, contentRevision: 1 });

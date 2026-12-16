@@ -109,6 +109,31 @@ fn live_search_profile() {
             conn.execute("UPDATE content_artifacts SET source_hash = CASE WHEN CAST(id AS INTEGER)>12 AND CAST(id AS INTEGER)%10 < ?1 THEN 'changed' ELSE content_fingerprint END",[invalid/10]).unwrap();
             let library = current_library_revision(&conn).unwrap();
             let catalog = current_content_revision(&conn).unwrap();
+            if invalid == 0 {
+                for run in 1..=5 {
+                    let token = CancellationToken::new();
+                    let request = ContentArtifactPageRequest {
+                        query: "frequent".into(),
+                        scope: scope.clone(),
+                        expected_library_revision: library,
+                        expected_content_revision: catalog,
+                        limit: 100,
+                        cursor: None,
+                    };
+                    let latency = std::thread::scope(|threads| {
+                        let stopper = threads.spawn(|| {
+                            std::thread::sleep(Duration::from_millis(5));
+                            let t = Instant::now();
+                            token.cancel();
+                            t
+                        });
+                        assert!(db.search_page(request, &token).is_err());
+                        let finished = Instant::now();
+                        finished.duration_since(stopper.join().unwrap()).as_micros()
+                    });
+                    println!("CANCEL,{total},{run},{latency}");
+                }
+            }
             for keyword in ["frequent", "infrequent", "largeprobe"] {
                 if keyword == "largeprobe" && invalid != 0 {
                     continue;

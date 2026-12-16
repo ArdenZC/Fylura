@@ -397,6 +397,22 @@ fn execute_moves_core_with_identity(
                                 // transaction succeeds.
                                 log.status = "pending".to_string();
                                 log.error_message = None;
+                                // Keep the original source proof until the batch commits.
+                                // A completed file also needs its published object ID so
+                                // restart never adopts an equal-content replacement.
+                                if phase == "completed"
+                                    && matches!(
+                                        operation.operation_type.as_str(),
+                                        "copy" | "duplicate"
+                                    )
+                                    && log.source_full_hash.is_some()
+                                {
+                                    if let Ok(identity) =
+                                        file_namespace_fingerprint(Path::new(&log.path_after))
+                                    {
+                                        apply_target_fingerprint(log, &identity);
+                                    }
+                                }
                                 if operation.operation_type == "move"
                                     && phase == "target_committed"
                                     && Path::new(&log.path_after)

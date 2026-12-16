@@ -1,0 +1,6 @@
+first_item_after_process_exit,first_status,first_can_restore,second_unstarted_status
+intact,success,true,failed
+replace,manual_review,false,failed
+modify,manual_review,false,failed
+remove_source,manual_review,false,failed
+destination_directory_renamed,manual_review,false,failed

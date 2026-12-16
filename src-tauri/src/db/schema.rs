@@ -7,10 +7,10 @@ use std::sync::OnceLock;
 pub(crate) const CURRENT_SCHEMA_VERSION: i32 = 52;
 const CREATE_SYNC_BASELINES: &str = "CREATE TABLE file_workspace_sync_baselines (
 root_pair TEXT NOT NULL,relative_path TEXT NOT NULL,left_state TEXT NOT NULL,right_state TEXT NOT NULL,batch_id TEXT NOT NULL,synced_at INTEGER NOT NULL,PRIMARY KEY(root_pair,relative_path)) WITHOUT ROWID";
-fn ensure_sync_baselines(conn: &Connection) -> Result<(), DbError> {
+fn ensure_sync_baselines(conn: &Connection, migrating: bool) -> Result<(), DbError> {
     let sql:Option<String>=conn.query_row("SELECT sql FROM sqlite_schema WHERE type='table' AND name='file_workspace_sync_baselines'",[],|r|r.get(0)).optional()?;
     match sql {
-        None => conn.execute_batch(CREATE_SYNC_BASELINES)?,
+        None if migrating => conn.execute_batch(CREATE_SYNC_BASELINES)?,
         Some(sql) if schema_sql_signature(&sql) == schema_sql_signature(CREATE_SYNC_BASELINES) => {}
         _ => return Err(DbError::Validation("sync_baseline_schema_conflict".into())),
     }
@@ -343,7 +343,7 @@ pub(crate) fn migrate_with_cancellation(
             validate_global_search_covering_indexes(conn)?;
         }
         if version == CURRENT_SCHEMA_VERSION {
-            ensure_sync_baselines(conn)?;
+            ensure_sync_baselines(conn, false)?;
             super::queries::organization::validate_one_off_sources(conn)?;
             super::schema_global_source_facts::validate(conn)?;
             super::schema_global_generations::validate(conn)?;
@@ -1179,7 +1179,7 @@ pub(crate) fn migrate_with_cancellation(
         }
         if version < 52 {
             guard.check_cancelled()?;
-            ensure_sync_baselines(conn)?;
+            ensure_sync_baselines(conn, true)?;
             set_schema_version(conn, 52)?;
         }
         guard.check_cancelled()?;
@@ -3777,6 +3777,10 @@ mod issue381_b4_p0_tests {
             .unwrap(),
             1
         );
+        conn.execute_batch("DROP TABLE file_workspace_sync_baselines")
+            .unwrap();
+        assert!(migrate(&conn).is_err());
+        assert_eq!(schema_version(&conn).unwrap(), 52);
         conn.execute_batch("PRAGMA user_version=53").unwrap();
         assert!(migrate(&conn).is_err());
         assert_eq!(schema_version(&conn).unwrap(), 53);

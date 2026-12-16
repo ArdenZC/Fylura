@@ -512,6 +512,24 @@ impl MaterializationReadGate {
         Ok(self.resolve_eligible(source)?.source_version)
     }
 
+    /// Reopen through the same platform authority. An already-open handle
+    /// can remain readable after an ACL change during a long comparison.
+    pub(crate) fn comparison_access_current(
+        &self,
+        source: &PreviewSourceRef,
+        version: &str,
+    ) -> bool {
+        let Ok(current) = self.resolve_eligible(source) else {
+            return false;
+        };
+        current.source_version == version
+            && current
+                .path
+                .parent()
+                .is_some_and(|dir| fs::read_dir(dir).is_ok())
+            && open_authoritative_file(&current.path, &current.identity).is_ok()
+    }
+
     /// Return only a backend-derived leaf name for adapters that need to keep
     /// a safe extension while staging already-authorized bytes.  The path is
     /// resolved and consumed entirely inside the read-gate authority; no path

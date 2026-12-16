@@ -185,6 +185,7 @@ const COMMANDS: &[&str] = &[
     "file_workspace_basket_remove",
     "file_workspace_basket_clear",
     "file_workspace_basket_reconcile_moves",
+    "file_workspace_sync_plan",
     "file_workspace_transfer_preview",
     "file_workspace_transfer_tasks",
     "file_workspace_transfer_control",

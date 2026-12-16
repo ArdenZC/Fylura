@@ -683,6 +683,7 @@ fn main() {
             fylura_tauri::file_workspace::integration::commands::file_workspace_basket_remove,
             fylura_tauri::file_workspace::integration::commands::file_workspace_basket_clear,
             fylura_tauri::file_workspace::integration::commands::file_workspace_basket_reconcile_moves,
+            fylura_tauri::file_workspace::integration::commands::file_workspace_sync_plan,
             fylura_tauri::file_workspace::integration::commands::file_workspace_transfer_preview,
             fylura_tauri::file_workspace::integration::commands::file_workspace_transfer_tasks,
             fylura_tauri::file_workspace::integration::commands::file_workspace_transfer_control,

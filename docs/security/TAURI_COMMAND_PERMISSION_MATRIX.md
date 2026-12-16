@@ -60,6 +60,7 @@ existing Main-only capture/preview/confirm/execute permission boundary.
 | `file_workspace_basket_remove` | `main_state_mutation` | main | Remove explicitly selected persisted basket entry IDs | default | yes | basket lifecycle tests |
 | `file_workspace_basket_clear` | `main_state_mutation` | main | Clear persisted basket entries on explicit user request | default | yes | basket lifecycle tests |
 | `file_workspace_basket_reconcile_moves` | `main_state_mutation` | main | Update persisted basket location only from a successful journaled Move log and matching destination physical identity | default | yes | basket move reconciliation tests |
+| `file_workspace_sync_plan` | `main_state_mutation` | main | Compare two Browse-bound local roots and prepare single-use Transfer or Safe Trash previews. No execution. | default | yes | S06 tree sync |
 | `file_workspace_transfer_preview` | `main_state_mutation` | main | Prepare identity-bound manual Copy/Move previews and non-overwrite conflicts, reject overlapping Browse roots for sync Copy and folder creation | default | yes | U1 transfer regressions |
 | `file_workspace_transfer_tasks` | `read_only` | main | Project scheduled tasks with first source and destination, item progress and queue order | default | yes | Transfer queue tests |
 | `file_workspace_transfer_control` | `main_state_mutation` | main | Reorder or cancel a queued or active preview-bound Transfer, pause at item boundaries, resume or pace streaming copies | default | yes | Transfer control regression |

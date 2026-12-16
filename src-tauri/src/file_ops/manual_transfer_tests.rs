@@ -3645,48 +3645,7 @@ fn s06_full_rename_batch_round_trip() {
             normalize_path(&path)
         })
         .collect();
-    let mut tickets = Vec::new();
-    for part in paths.chunks(250) {
-        tickets.extend(
-            runtime
-                .capture_transfer(CaptureRequest {
-                    refs: vec![],
-                    selection: None,
-                    release_ids: vec![],
-                    external_paths: part.to_vec(),
-                })
-                .unwrap(),
-        );
-    }
-    assert_eq!(tickets.len(), 500);
-    let plan = runtime
-        .preview_transfer(TransferPreviewRequest {
-            ticket_ids: tickets.iter().map(|t| t.id.clone()).collect(),
-            action: TransferAction::Rename,
-            destination_directory: normalize_path(parent),
-            destination_entry: None,
-            destination_browse: None,
-            new_name: None,
-            new_names: tickets
-                .iter()
-                .map(|t| (t.id.clone(), format!("done-{}", t.name)))
-                .collect(),
-            keep_both: vec![],
-            overwrite: vec![],
-            skip: vec![],
-        })
-        .unwrap();
-    assert_eq!(plan.rows.len(), 500);
-    assert!(plan
-        .rows
-        .iter()
-        .all(|r| r.error.is_none() && r.preview.is_some()));
-    let execution = runtime
-        .take_transfer(TransferExecuteRequest {
-            preview_id: plan.id,
-            confirmed: true,
-        })
-        .unwrap();
+    let execution = reviewed_rename_batch(&runtime, parent, &paths);
     let result = execute_moves_with_persistence(&f.db, execution).unwrap();
     assert_eq!(result.logs.len(), 500);
     assert!(result
@@ -3707,6 +3666,154 @@ fn s06_full_rename_batch_round_trip() {
     assert!(restored.logs.iter().all(|l| l.restore_status == "restored"));
     for (n, path) in paths.iter().enumerate() {
         assert_eq!(fs::read_to_string(path).unwrap(), n.to_string());
+    }
+}
+
+fn reviewed_rename_batch(
+    runtime: &FileWorkspaceRuntime,
+    parent: &Path,
+    paths: &[String],
+) -> ExecuteMovesRequest {
+    let mut tickets = Vec::new();
+    for part in paths.chunks(250) {
+        tickets.extend(
+            runtime
+                .capture_transfer(CaptureRequest {
+                    refs: vec![],
+                    selection: None,
+                    release_ids: vec![],
+                    external_paths: part.to_vec(),
+                })
+                .unwrap(),
+        );
+    }
+    assert_eq!(tickets.len(), paths.len());
+    let plan = runtime
+        .preview_transfer(TransferPreviewRequest {
+            ticket_ids: tickets.iter().map(|t| t.id.clone()).collect(),
+            action: TransferAction::Rename,
+            destination_directory: normalize_path(parent),
+            destination_entry: None,
+            destination_browse: None,
+            new_name: None,
+            new_names: tickets
+                .iter()
+                .map(|t| (t.id.clone(), format!("done-{}", t.name)))
+                .collect(),
+            keep_both: vec![],
+            overwrite: vec![],
+            skip: vec![],
+        })
+        .unwrap();
+    assert_eq!(plan.rows.len(), paths.len());
+    assert!(plan
+        .rows
+        .iter()
+        .all(|r| r.error.is_none() && r.preview.is_some()));
+    runtime
+        .take_transfer(TransferExecuteRequest {
+            preview_id: plan.id,
+            confirmed: true,
+        })
+        .unwrap()
+}
+
+#[test]
+#[ignore = "Real 10000-item qualification with 500-item consent units and cancellation"]
+fn s06_ten_thousand_rename_and_restore() {
+    struct CancelAtTen(Arc<AtomicBool>);
+    impl OperationProgressEmitter for CancelAtTen {
+        fn emit_progress(&self, payload: OperationProgressPayload) {
+            if payload.processed >= 10 {
+                self.0.store(true, Ordering::Relaxed);
+            }
+        }
+    }
+    let f = Fixture::new();
+    let parent = f.source.parent().unwrap();
+    let paths: Vec<_> = (0..10000)
+        .map(|n| {
+            let path = parent.join(format!("item-{n:05}.txt"));
+            fs::write(&path, n.to_string()).unwrap();
+            normalize_path(&path)
+        })
+        .collect();
+    let mut batches = Vec::new();
+    for (index, part) in paths.chunks(500).enumerate() {
+        let start = std::time::Instant::now();
+        let rt = runtime(&f);
+        let request = reviewed_rename_batch(&rt, parent, part);
+        let mut logs = if index == 0 {
+            let flag = Arc::new(AtomicBool::new(false));
+            execute_moves_with_persistence_with_progress(
+                &f.db,
+                request,
+                flag.clone(),
+                &CancelAtTen(flag),
+            )
+            .unwrap()
+            .logs
+        } else {
+            execute_moves_with_persistence(&f.db, request).unwrap().logs
+        };
+        assert_eq!(logs.len(), 500);
+        rt.dispose();
+        let mut retried = 0;
+        if index == 0 {
+            let ids = logs.iter().map(|l| l.id.clone()).collect::<Vec<_>>();
+            let recorded = f.db.get_operation_logs_by_ids(&ids).unwrap();
+            assert_eq!(recorded.len(), 500);
+            assert_eq!(
+                recorded.iter().filter(|l| l.status == "skipped").count(),
+                490
+            );
+            logs.retain(|l| l.status == "success");
+            assert_eq!(logs.len(), 10);
+            let remaining = part
+                .iter()
+                .filter(|p| Path::new(p).exists())
+                .cloned()
+                .collect::<Vec<_>>();
+            assert_eq!(remaining.len(), 490);
+            retried = remaining.len();
+            let rt = runtime(&f);
+            let request = reviewed_rename_batch(&rt, parent, &remaining);
+            logs.extend(execute_moves_with_persistence(&f.db, request).unwrap().logs);
+            rt.dispose();
+        }
+        let ids = logs.iter().map(|l| l.id.clone()).collect::<Vec<_>>();
+        let recorded = f.db.get_operation_logs_by_ids(&ids).unwrap();
+        assert_eq!(recorded.len(), 500);
+        assert!(recorded
+            .iter()
+            .all(|l| l.status == "success" && l.can_restore));
+        println!(
+            "S06CSV,execute,{index},500,{retried},{}",
+            start.elapsed().as_millis()
+        );
+        batches.push(ids);
+    }
+    for (n, path) in paths.iter().enumerate() {
+        assert!(!Path::new(path).exists());
+        assert_eq!(
+            fs::read_to_string(parent.join(format!("done-item-{n:05}.txt"))).unwrap(),
+            n.to_string()
+        );
+    }
+    for (index, ids) in batches.iter().enumerate().rev() {
+        let start = std::time::Instant::now();
+        let logs = f.db.get_operation_logs_by_ids(ids).unwrap();
+        let restored = restore_moves_with_persistence(&f.db, RestoreMovesRequest { logs }).unwrap();
+        assert_eq!(restored.logs.len(), 500);
+        assert!(restored.logs.iter().all(|l| l.restore_status == "restored"));
+        println!(
+            "S06CSV,restore,{index},500,0,{}",
+            start.elapsed().as_millis()
+        );
+    }
+    for (n, path) in paths.iter().enumerate() {
+        assert_eq!(fs::read_to_string(path).unwrap(), n.to_string());
+        assert!(!parent.join(format!("done-item-{n:05}.txt")).exists());
     }
 }
 

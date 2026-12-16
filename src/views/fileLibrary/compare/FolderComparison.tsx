@@ -3,6 +3,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useI18nContext } from "../../../contexts/AppContexts";
 import { useFileManagementStore } from "../management/fileManagementStore";
 import { FolderSteps, rootRows } from "./FolderSteps";
+import { TreeSync } from "./TreeSync";
 import { SyncPlan } from "./SyncPlan";
 import { useComparison } from "./useComparison";
 import type { Difference } from "./compareFolders";
@@ -27,7 +28,9 @@ export function FolderComparison({ paneIds: available, activate, compact = false
   const [pair, setPair] = useState([0, 1]);
   const paneIds = pair.map(i => available[i]);
   const surfaces = useFileManagementStore((s) => s.surfaces);
-  const locked = useFileManagementStore((s) => s.transferOpen || s.transferActive);
+  const [syncBusy, setSyncBusy] = useState(false);
+  const transferring = useFileManagementStore((s) => s.transferOpen || s.transferActive);
+  const locked = transferring || syncBusy;
   const sources = paneIds.map((id) => surfaces[id]?.read().browseSource);
   const [open, setOpen] = useState(false);
   const [running, setRunning] = useState(false);
@@ -40,14 +43,14 @@ export function FolderComparison({ paneIds: available, activate, compact = false
   const trigger = useRef<HTMLButtonElement | null>(null);
   const root = useRef<HTMLElement | null>(null);
   useEffect(() => {
-    if (!open) return;
+    if (!open || syncBusy) return;
     const dismiss = (event: PointerEvent) => {
       const target = event.target;
       if (target instanceof Element && !root.current?.contains(target) && !target.closest('[aria-modal="true"]')) setOpen(false);
     };
     document.addEventListener("pointerdown", dismiss);
     return () => document.removeEventListener("pointerdown", dismiss);
-  }, [open]);
+  }, [open, syncBusy]);
   const [left, right] = sources;
   const ready = !!left?.browse && !!right?.browse && !left.showLocationPicker && !right.showLocationPicker;
   const filteredSource = sources.some((s) => s?.query.text || s?.query.entryKind !== "all");
@@ -92,7 +95,7 @@ export function FolderComparison({ paneIds: available, activate, compact = false
     activate(paneIds[side]); useFileManagementStore.getState().requestAction(kind);
   }
   return <section ref={root} className="u3-comparison" data-open={open} aria-label={t("u3Compare")} onKeyDown={(event) => {
-    if (event.key === "Escape" && !event.defaultPrevented && open) {
+    if (event.key === "Escape" && !event.defaultPrevented && open && !syncBusy) {
       event.preventDefault(); event.stopPropagation(); setOpen(false); trigger.current?.focus();
     }
   }}>
@@ -122,15 +125,18 @@ export function FolderComparison({ paneIds: available, activate, compact = false
         <label><input type="checkbox" checked={recursive} disabled={locked || (!canDescend && !recursive)} onChange={e => { setRecursive(e.target.checked); setPage(0); }}/>{zh ? "递归子目录" : "Include subfolders"}</label>
         <label><input type="checkbox" checked={modified && !content} disabled={locked || content} onChange={(e) => { setModified(e.target.checked); setPage(0); }}/>{t("u3CompareModified")}</label>
       </div>
-      <p className="u3-compare-help">{content ? (zh ? "BLAKE3 · 仅核验不超过 64 MiB 的本地文件。未核实项不可作为相同结论。" : "BLAKE3 · Local files up to 64 MiB. Unverified pairs are not matches.") : recursive ? (zh ? "递归元数据比较，不证明内容相同。" : "Recursive metadata comparison does not prove equal content.") : t("u3MetadataOnly")}
+      <p className="u3-compare-help">{content ? (zh ? "BLAKE3 · 仅核验不超过 2 GiB 的本地文件。未核实项不可作为相同结论。" : "BLAKE3 · Local files up to 2 GiB. Unverified pairs are not matches.") : recursive ? (zh ? "递归元数据比较，不证明内容相同。" : "Recursive metadata comparison does not prove equal content.") : t("u3MetadataOnly")}
         {!canDescend && (zh ? " 请直接打开两个根目录以递归比较。" : " Open both folders as roots to include subfolders.")}</p>
-      <details className="u3-compare-help"><summary>{t("u3Conditions")}</summary>{zh ? "精确匹配可见名称，不推断卷的大小写规则。每侧当前层最多 10 万项，递归最多 20 万行、128 层。结果为逐项观察，跳过隐藏项。递归同步逐层复核，进入子目录后重新比较。" : "Exact visible names, no assumed volume case rules. Up to 100k entries per side at this level or 200k recursive rows, 128 levels deep. Observations are not atomic. Hidden items are skipped. Review one level at a time and compare again inside each folder."}</details>
+      <details className="u3-compare-help"><summary>{t("u3Conditions")}</summary>{zh ? "精确匹配可见名称，不推断卷的大小写规则。每侧当前层最多 10 万项，递归最多 20 万行、128 层。结果为逐项观察，跳过隐藏项。整树同步在执行前重新核验双方文件。" : "Exact visible names, no assumed volume case rules. Up to 100k entries per side at this level or 200k recursive rows, 128 levels deep. Observations are not atomic. Hidden items are skipped. Tree sync rechecks both sides before execution."}</details>
       <div role="status" aria-live="polite">{!ready ? t("u3NeedFolders") : filteredSource ? t("u3ClearFilters") : overflow ? t("u3CompareLimit") : failed ? t("u3CompareFailed") : pending ? t("u3Changed") : !running ? t("u3Paused") : !complete ? `${t("u3Comparing")} ${sources.map((s) => s?.loadedCount ?? 0).join(" / ")}` : comparison.failed ? t("u3CompareFailed") : !usable ? `${t("u3Comparing")} ${comparison.count}` : `${recursive ? (zh ? "递归结果" : "Recursive results") : t("u3Compared")} ${rows.length}`}</div>
       {(incomplete || comparison.partial) && <p role="alert">{t("u3Incomplete")} {t("u3CompareCoverage")}</p>}
       {admitted && !usable && rows.length > 0 && <div className="u3-compare-help" aria-live="polite">
         {zh ? "扫描中 · 首批只读结果，完成后可筛选" : "Scanning · First results are read-only until completion"}
         <ol className="s06-first">{rows.map(row => <li key={row.key}><bdi>{row.name}</bdi> · {label(row.status)}</li>)}</ol>
       </div>}
+      {recursive && canDescend && left?.sessionId && right?.sessionId &&
+        <TreeSync key={JSON.stringify(sources.map(s => [s?.sessionId, s?.currentPathRef?.id]))}
+          sources={[left, right]} ready={!!planRows} locked={transferring} onBusy={setSyncBusy}/>}
       {usable && <>
         <div className="u3-compare-filters" role="group" aria-label={t("u3Filter")}>
           <button aria-pressed={filter === "all"} onClick={() => { setFilter("all"); setPage(0); }}>{t("u3All")} {rows.length}</button>

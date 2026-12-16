@@ -459,7 +459,7 @@ export function LibraryMode() {
             openLibraryPreview(fileId, trigger);
           }}
           onMove={() => { closeContextMenu("dialog-handoff"); useFileManagementStore.getState().requestAction("move"); }}
-          transferItems={libraryTransferMenuItems({t,closeContextMenu,requestAction:(action)=>useFileManagementStore.getState().requestAction(action)})}
+          transferItems={libraryTransferMenuItems({t,platform,closeContextMenu,requestAction:(action)=>useFileManagementStore.getState().requestAction(action)})}
           onRename={capabilities?.renameAvailable && !contextMenu.file.isDirectory && !contextMenu.file.isStale ? () => {
             closeContextMenu("dialog-handoff"); source.setExplicitSelection([contextMenu.file.id], contextMenu.file.id);
             setRenameFile(contextMenu.file);

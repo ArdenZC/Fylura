@@ -334,7 +334,7 @@ function ShieldAlertIcon() {
   return <FileWarning size={16} className="mt-0.5 shrink-0" aria-hidden="true" />;
 }
 
-function cleanupStatusLabel(item: CleanupTrashItem, preview: CleanupRestorePreviewItem | undefined, previewState: CleanupPreviewState, t: Translator) {
+export function cleanupStatusLabel(item: CleanupTrashItem, preview: CleanupRestorePreviewItem | undefined, previewState: CleanupPreviewState, t: Translator) {
   if (previewState === "loading") return t("cleanupPreviewLoading");
   if (previewState === "failed") return t("cleanupPreviewFailed");
   if (previewState === "unavailable" || !preview) return t("cleanupPreviewUnavailable");

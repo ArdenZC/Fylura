@@ -15,6 +15,7 @@ import { fileManagementApi } from "../../../api/fileManagementApi";
 import { useFileLibraryExperience } from "../FileLibraryExperienceProvider";
 import { usePane } from "./PaneContext";
 import { readableError } from "../../../utils/viewHelpers";
+import { isBrowserMockEnabled } from "../../../utils/runtimeMode";
 import { workbenchTargetKey } from "./workbenchModel";
 import { fileLibraryPathCrumbs, fileLibraryPathPlatform } from "../pathSemantics";
 
@@ -118,12 +119,13 @@ export function PathBar() {
     setBusy(true);
     setError("");
     try {
-      if (platform !== "win32" && platform !== "darwin")
+      const mockMode = isBrowserMockEnabled();
+      if (platform !== "win32" && platform !== "darwin" && !mockMode)
         throw Error(t("wbPlatformUnavailable"));
       await controller.workspace.releaseReadmittableHistorySessions();
       const admitted = await controller.openBrowse(
         {
-          platform: platform === "win32" ? "windows" : "macos",
+          platform: platform === "darwin" ? "macos" : "windows",
           routingHint: path.trim(),
           displayHint: path.trim(),
         },
@@ -157,7 +159,15 @@ export function PathBar() {
   };
   return (
     <div className="wb-path-section">
-      <div className="wb-pathbar" aria-label={t("wbPathNavigation")}>
+      <div
+        className="wb-pathbar"
+        aria-label={t("wbPathNavigation")}
+        onClick={(event) => {
+          if (editing || busy || state.mode !== "browse") return;
+          if (event.target instanceof Element && event.target.closest("button:not(:disabled), input, form, a")) return;
+          edit();
+        }}
+      >
         <button
           type="button"
           className="wb-icon"
@@ -259,7 +269,7 @@ export function PathBar() {
             <button
               className="wb-icon"
               aria-label={t("wbEditPath")}
-              title={t("wbEditPath")}
+              title={`${t("wbEditPath")} (${platform === "darwin" ? "⌘L" : "Ctrl+L"})`}
               onClick={edit}
             >
               <Pencil size={14} />

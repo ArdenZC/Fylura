@@ -4,6 +4,7 @@ import {
   Clock3,
   Cloud,
   Cpu,
+  HardDrive,
   House,
   Inbox,
   Folder,
@@ -33,6 +34,7 @@ import { ViewErrorBoundary } from "./ErrorBoundary";
 import { AmbientMesh, CloseChoiceDialog, WorkspaceTopActions } from "./ShellChrome";
 import { BrandMark } from "./ui/BrandMark";
 import { PressMotion } from "./motion/PressMotion";
+import { SegmentedMotion } from "./motion/SegmentedMotion";
 import { CountBadge } from "./motion/CountBadge";
 import { playOverlayEnter, playOverlayExit, playPageEnter, prefersReducedMotion } from "../utils/motion";
 import { requestBatchRename, requestSettingsSection } from "./spotlight/commandRegistry";
@@ -44,6 +46,7 @@ import { useFileLibraryStore } from "../store/useFileLibraryStore";
 import { useFileLibraryInspectorStore, useFileLibrarySelectionStore } from "../store/useFileLibraryV2Store";
 import { organizationPlanPendingReview, useOrganizationPlanStore } from "../store/useOrganizationPlanStore";
 import { useOperationQueueStore } from "../store/useOperationQueueStore";
+import { isActiveCleanupTrashItem, isActiveSafeTrashLog } from "../views/history/historyModel";
 import { useBackgroundIndexerStore } from "../store/useBackgroundIndexerStore";
 import { resolveAIProcessingMode, useAIProcessingModeStore, type AIProcessingModeState } from "../store/useAIProcessingModeStore";
 import type { DashboardStats, LibraryScope } from "../types/domain";
@@ -217,6 +220,7 @@ export function AppShell() {
       {isSearchMode ? <SearchWindow /> : (
         <div className={appRoot} data-density={density}>
           <PressMotion />
+          <SegmentedMotion />
           <AmbientMesh />
           <div id={APP_SHELL_CONTENT_ID} className="zc-shell">
             <Titlebar
@@ -254,33 +258,26 @@ export function AppShell() {
                         </button>
                       ) : view === "cleanup" ? (
                         <div className="flex flex-wrap items-center gap-2">
-                          <button type="button" className={cn("zc-quiet-text-btn", focusVisibleState)} onClick={() => setView("safe_trash")}>
+                          <button type="button" className={cn("zc-quiet-pill", focusVisibleState)} onClick={() => setView("safe_trash")}>
                             {t("openSafeTrash")}
-                          </button>
-                          <button
-                            type="button"
-                            className={cn("zc-quiet-pill", focusVisibleState)}
-                            onClick={() => window.dispatchEvent(new CustomEvent("zc:cleanup-rescan"))}
-                          >
-                            <RotateCw size={13.5} aria-hidden="true" />
-                            <span>{t("overviewRescanAction")}</span>
                           </button>
                         </div>
                       ) : view === "safe_trash" ? (
                         <div className="flex flex-wrap items-center gap-2">
                           <button
                             type="button"
-                            className={cn("zc-quiet-pill", focusVisibleState)}
-                            onClick={() => window.dispatchEvent(new CustomEvent("zc:trash-select-all"))}
+                            className={cn("zc-quiet-text-btn", focusVisibleState)}
+                            onClick={() => setView("restore")}
                           >
-                            {language === "en" ? "Select all" : "全选"}
+                            {t("safeTrashViewHistory")}
                           </button>
                           <button
                             type="button"
-                            className={cn("zc-danger-solid-btn", focusVisibleState)}
-                            onClick={() => window.dispatchEvent(new CustomEvent("zc:trash-empty"))}
+                            className={cn("zc-quiet-pill", focusVisibleState)}
+                            onClick={() => window.dispatchEvent(new CustomEvent("zc:trash-refresh"))}
                           >
-                            {language === "en" ? "Empty Safe Trash" : "清空回收站"}
+                            <RotateCw size={13.5} aria-hidden="true" />
+                            <span>{t("safeTrashRefresh")}</span>
                           </button>
                         </div>
                       ) : view === "restore" ? (
@@ -311,7 +308,7 @@ export function AppShell() {
                   <ToastContainer />
                   <div className={viewStageClass} ref={viewStageRef}>
                     {(hasOpenedLibrary || view === "library") && <div hidden={view !== "library"} className="h-full min-h-0 min-w-0">
-                      <ViewErrorBoundary><Suspense fallback={<div className={softPanel}>{t("loading")}</div>}><FileLibraryWorkspace active={view === "library"}/></Suspense></ViewErrorBoundary>
+                      <ViewErrorBoundary><Suspense fallback={<div className="flex h-full min-h-32 items-center justify-center p-6 text-xs text-[var(--zc-text-tertiary)]">{t("loading")}</div>}><FileLibraryWorkspace active={view === "library"}/></Suspense></ViewErrorBoundary>
                     </div>}
                     {view !== "library" && <ViewErrorBoundary key={view}>
                       <AppViewContent />
@@ -561,7 +558,7 @@ export const Sidebar = memo(function Sidebar({
   const { t } = useI18nContext();
   const previewActionCount = useOrganizationPlanStore((state) => organizationPlanPendingReview(state.plans, state.activePlan));
   const operationLogs = useOperationQueueStore((state) => state.operationLogs);
-  const [cleanupTrashItemCount, setCleanupTrashItemCount] = useState(0);
+  const [cleanupTrashItemCount, setCleanupTrashItemCount] = useState<number | null>(null);
   const aiModeStatus = useAIProcessingModeStore((state) => state.status);
   const aiModeSettings = useAIProcessingModeStore((state) => state.settings);
   const aiModeError = useAIProcessingModeStore((state) => state.error);
@@ -576,18 +573,37 @@ export const Sidebar = memo(function Sidebar({
   }, [loadAIProcessingMode]);
 
   useEffect(() => {
+    if (view === "safe_trash" || view === "restore") {
+      const onCount = (event: Event) => setCleanupTrashItemCount((event as CustomEvent<number | null>).detail);
+      window.addEventListener("zc:cleanup-trash-count", onCount);
+      return () => window.removeEventListener("zc:cleanup-trash-count", onCount);
+    }
     let disposed = false;
-    void tauriApi.listCleanupTrashBatches().then((batches) => {
-      if (!disposed) {
-        setCleanupTrashItemCount(batches.reduce((sum, batch) => sum + (batch.items?.length ?? batch.totalItems ?? 0), 0));
-      }
-    }).catch(() => undefined);
-    return () => { disposed = true; };
+    const refreshCleanupCount = () => {
+      void tauriApi.listCleanupTrashBatches().then((batches) => {
+        if (!disposed) {
+          setCleanupTrashItemCount(
+            batches.reduce(
+              (sum, batch) => sum + (batch.items ? batch.items.filter(isActiveCleanupTrashItem).length : (batch.totalItems ?? 0)),
+              0
+            )
+          );
+        }
+      }).catch(() => {
+        if (!disposed) setCleanupTrashItemCount(null);
+      });
+    };
+    refreshCleanupCount();
+    window.addEventListener("zc:safe-trash-updated", refreshCleanupCount);
+    return () => {
+      disposed = true;
+      window.removeEventListener("zc:safe-trash-updated", refreshCleanupCount);
+    };
   }, [view]);
 
   const safeTrashCount = useMemo(() => {
-    const moveLogs = operationLogs.filter((log) => log.operation_type === "move_to_trash" && log.status === "success" && log.restore_status !== "restored").length;
-    return moveLogs + cleanupTrashItemCount;
+    const moveLogs = operationLogs.filter(isActiveSafeTrashLog).length;
+    return cleanupTrashItemCount === null ? 0 : moveLogs + cleanupTrashItemCount;
   }, [cleanupTrashItemCount, operationLogs]);
 
   useEffect(() => {
@@ -703,7 +719,9 @@ export const Sidebar = memo(function Sidebar({
           title={rail ? t("localWorkspace") : undefined}
           onClick={() => setWsMenuOpen((open) => !open)}
         >
-          <span className="zc-sidebar-avatar" aria-hidden="true">ZS</span>
+          <span className="zc-sidebar-avatar" aria-hidden="true">
+            <HardDrive size={13} strokeWidth={1.8} />
+          </span>
           <div className="zc-sidebar-account-text">
             <strong>{t("localWorkspace")}</strong>
             {/* The subtitle states the mode the app actually reports, so it can
@@ -827,7 +845,7 @@ const AppViewContent = memo(function AppViewContent() {
   else if (view === "restore") content = <RestoreView />;
   else if (view === "safe_trash") content = <RestoreView safeTrashOnly />;
   else content = <SettingsView />;
-  return <Suspense fallback={<div className={softPanel}>{t("loading")}</div>}>{content}</Suspense>;
+  return <Suspense fallback={<div className="flex h-full min-h-32 items-center justify-center p-6 text-xs text-[var(--zc-text-tertiary)]">{t("loading")}</div>}>{content}</Suspense>;
 });
 
 export function shouldShowAIProcessingModeStatus(state: AIProcessingModeState) {

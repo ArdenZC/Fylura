@@ -214,9 +214,9 @@ export function OnboardingDialog() {
 
   return (
     <ModalPortal modalId="onboarding-dialog" initialFocusRef={primaryRef} onEscape={leaveIntro}>
-      <div className="fixed inset-0 z-50 grid place-items-center overflow-y-auto bg-[var(--zc-overlay)] p-3 sm:p-6">
+      <div className="fixed inset-0 z-50 grid place-items-center overflow-y-auto bg-[var(--zc-overlay)] p-3 sm:p-5">
         <section
-          className={cn(overlaySurface, "grid max-h-[calc(100dvh-1.5rem)] w-full max-w-4xl grid-rows-[auto_minmax(0,1fr)_auto] gap-4 overflow-hidden p-4 sm:max-h-[calc(100dvh-3rem)] sm:gap-5 sm:p-7")}
+          className={cn(overlaySurface, "grid max-h-[calc(100dvh-1.5rem)] w-full max-w-4xl grid-rows-[auto_minmax(0,1fr)_auto] gap-3.5 overflow-hidden p-4 sm:max-h-[calc(100dvh-2.5rem)] sm:gap-4 sm:p-6")}
           role="dialog"
           aria-modal="true"
           aria-labelledby={titleId}
@@ -226,8 +226,8 @@ export function OnboardingDialog() {
             <div className="flex min-w-0 items-center gap-3">
               <BrandMark size="app" decorative />
               <div className="min-w-0">
-                <p className="text-xs font-semibold uppercase tracking-[0.12em] text-[var(--zc-primary-text)]">Fylura</p>
-                <h2 id={titleId} className="mt-1 truncate text-lg font-semibold text-[var(--zc-text-primary)] sm:text-xl">{t("onboardingIntroTitle")}</h2>
+                <p className="text-xs font-semibold tracking-[0.06em] text-[var(--zc-primary-text)]">Fylura</p>
+                <h2 id={titleId} className="mt-0.5 truncate text-lg font-semibold text-[var(--zc-text-primary)] sm:text-xl">{t("onboardingIntroTitle")}</h2>
               </div>
             </div>
             <div className="flex shrink-0 items-center gap-2">
@@ -245,7 +245,14 @@ export function OnboardingDialog() {
           </header>
 
           <div id={descriptionId} className="min-h-0 overflow-y-auto overscroll-contain pr-1" data-onboarding-step={step + 1}>
-            {isBrowserMockEnabled() ? <p className="mb-3 text-xs leading-5 text-[var(--zc-text-tertiary)]" data-onboarding-presentation-only>{t("aiReadinessBrowserMock")}</p> : null}
+            {isBrowserMockEnabled() ? (
+              <p
+                className="mb-3 inline-flex items-center rounded-[var(--zc-radius-control)] border border-[var(--zc-divider)] bg-[var(--zc-surface-subtle)] px-2.5 py-1 text-xs leading-5 text-[var(--zc-text-secondary)]"
+                data-onboarding-presentation-only
+              >
+                {t("aiReadinessBrowserMock")}
+              </p>
+            ) : null}
             {step === FILES_STEP ? <FilesScene t={t} /> : null}
             {step === ORGANIZE_STEP ? <OrganizeScene t={t} aiNote={aiNote} onConfigureAI={() => openProviderSettings(providerMode)} /> : null}
             {step === CLEANUP_STEP ? <CleanupScene t={t} aiNote={aiNote} onConfigureAI={() => openProviderSettings(providerMode)} /> : null}
@@ -266,7 +273,7 @@ export function OnboardingDialog() {
             ) : null}
           </div>
 
-          <footer className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--zc-divider)] pt-4">
+          <footer className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--zc-divider)] pt-3.5">
             <button type="button" className={buttonGhost} data-onboarding-skip onClick={leaveIntro}>
               {t("onboardingSkipIntro")}
             </button>
@@ -278,11 +285,11 @@ export function OnboardingDialog() {
               ) : null}
               {step === 0 ? (
                 <>
-                  <button type="button" className={buttonSecondary} data-onboarding-next onClick={() => setStep(1)}>
-                    {t("onboardingNext")}
-                  </button>
-                  <button ref={primaryRef} type="button" className={buttonPrimary} data-onboarding-start onClick={leaveIntro}>
+                  <button type="button" className={buttonSecondary} data-onboarding-start onClick={leaveIntro}>
                     {t("onboardingStartUsing")}
+                  </button>
+                  <button ref={primaryRef} type="button" className={buttonPrimary} data-onboarding-next onClick={() => setStep(1)}>
+                    {t("onboardingNext")}
                   </button>
                 </>
               ) : step < SCENE_COUNT - 1 ? (
@@ -312,12 +319,12 @@ type Translator = ReturnType<typeof useI18nContext>["t"];
 
 function SceneHeading({ icon, title, lead }: { icon: React.ReactNode; title: string; lead: string }) {
   return (
-    <div className="grid gap-2">
+    <div className="grid gap-1.5">
       <div className="flex items-center gap-2 text-[var(--zc-primary-text)]">
         {icon}
-        <h3 className="text-base font-semibold text-[var(--zc-text-primary)] sm:text-lg">{title}</h3>
+        <h3 className="text-base font-semibold text-[var(--zc-text-primary)]">{title}</h3>
       </div>
-      <p className="text-sm leading-6 text-[var(--zc-text-secondary)]">{lead}</p>
+      <p className="text-sm leading-5 text-[var(--zc-text-secondary)]">{lead}</p>
     </div>
   );
 }
@@ -326,8 +333,8 @@ function ScenePoints({ points }: { points: readonly string[] }) {
   return (
     <ul className="grid gap-2 sm:grid-cols-2">
       {points.map((point) => (
-        <li key={point} className="flex items-start gap-2 rounded-[var(--zc-radius-field)] border border-[var(--zc-border)] bg-[var(--zc-surface-subtle)] px-3 py-2 text-sm leading-5 text-[var(--zc-text-secondary)]">
-          <Check size={15} className="mt-0.5 shrink-0 text-[var(--zc-success-text)]" aria-hidden="true" />
+        <li key={point} className="flex items-start gap-2 rounded-[var(--zc-radius-field)] border border-[var(--zc-border)] bg-[var(--zc-surface-subtle)] px-3 py-1.5 text-sm leading-5 text-[var(--zc-text-secondary)]">
+          <Check size={14} className="mt-0.5 shrink-0 text-[var(--zc-success-text)]" aria-hidden="true" />
           <span>{point}</span>
         </li>
       ))}
@@ -380,8 +387,8 @@ function ShowcasePane({ rows, accent = false }: { rows: number; accent?: boolean
 
 function FilesScene({ t }: { t: Translator }) {
   return (
-    <div className="grid gap-4">
-      <SceneHeading icon={<Layers size={19} aria-hidden="true" />} title={t("onboardingFilesTitle")} lead={t("onboardingFilesLead")} />
+    <div className="grid gap-3">
+      <SceneHeading icon={<Layers size={18} aria-hidden="true" />} title={t("onboardingFilesTitle")} lead={t("onboardingFilesLead")} />
       <FilesShowcase t={t} />
       <ScenePoints points={[
         t("onboardingFilesPointBrowse"),
@@ -399,10 +406,12 @@ function FlowSteps({ steps }: { steps: readonly { title: string; description: st
   return (
     <ol className="grid gap-2 sm:grid-cols-2">
       {steps.map((step, index) => (
-        <li key={step.title} className="grid gap-1 rounded-[var(--zc-radius-field)] border border-[var(--zc-border)] bg-[var(--zc-surface-subtle)] p-3">
-          <span className="text-[11px] font-semibold uppercase tracking-[0.1em] text-[var(--zc-primary-text)]">{String(index + 1).padStart(2, "0")}</span>
-          <strong className="text-sm text-[var(--zc-text-primary)]">{step.title}</strong>
-          <span className="text-sm leading-5 text-[var(--zc-text-secondary)]">{step.description}</span>
+        <li key={step.title} className="grid gap-0.5 rounded-[var(--zc-radius-field)] border border-[var(--zc-border)] bg-[var(--zc-surface-subtle)] px-3 py-2">
+          <div className="flex items-baseline gap-2">
+            <span className="text-[11px] font-semibold tabular-nums text-[var(--zc-primary-text)]">{String(index + 1).padStart(2, "0")}</span>
+            <strong className="text-sm text-[var(--zc-text-primary)]">{step.title}</strong>
+          </div>
+          <span className="text-xs leading-5 text-[var(--zc-text-secondary)]">{step.description}</span>
         </li>
       ))}
     </ol>
@@ -411,7 +420,7 @@ function FlowSteps({ steps }: { steps: readonly { title: string; description: st
 
 function AINote({ note, onConfigureAI, t }: { note: string; onConfigureAI: () => void; t: Translator }) {
   return (
-    <div className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--zc-radius-field)] border border-[var(--zc-border)] bg-[var(--zc-surface-subtle)] p-3">
+    <div className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--zc-radius-field)] border border-[var(--zc-border)] bg-[var(--zc-surface-subtle)] px-3 py-2">
       <span className="min-w-0 flex-1 text-xs leading-5 text-[var(--zc-text-secondary)]" data-onboarding-ai-readiness>{note}</span>
       <button type="button" className={buttonSecondary} data-onboarding-configure-ai onClick={onConfigureAI}>
         <Cpu size={14} aria-hidden="true" />
@@ -423,8 +432,8 @@ function AINote({ note, onConfigureAI, t }: { note: string; onConfigureAI: () =>
 
 function OrganizeScene({ t, aiNote, onConfigureAI }: { t: Translator; aiNote: string; onConfigureAI: () => void }) {
   return (
-    <div className="grid gap-4">
-      <SceneHeading icon={<Sparkles size={19} aria-hidden="true" />} title={t("onboardingOrganizeTitle")} lead={t("onboardingOrganizeLead")} />
+    <div className="grid gap-3">
+      <SceneHeading icon={<Sparkles size={18} aria-hidden="true" />} title={t("onboardingOrganizeTitle")} lead={t("onboardingOrganizeLead")} />
       <FlowSteps steps={[
         { title: t("onboardingOrganizeStepPick"), description: t("onboardingOrganizeStepPickDesc") },
         { title: t("onboardingOrganizeStepPlan"), description: t("onboardingOrganizeStepPlanDesc") },
@@ -439,15 +448,15 @@ function OrganizeScene({ t, aiNote, onConfigureAI }: { t: Translator; aiNote: st
 
 function CleanupScene({ t, aiNote, onConfigureAI }: { t: Translator; aiNote: string; onConfigureAI: () => void }) {
   return (
-    <div className="grid gap-4">
-      <SceneHeading icon={<Trash2 size={19} aria-hidden="true" />} title={t("onboardingCleanupTitle")} lead={t("onboardingCleanupLead")} />
+    <div className="grid gap-3">
+      <SceneHeading icon={<Trash2 size={18} aria-hidden="true" />} title={t("onboardingCleanupTitle")} lead={t("onboardingCleanupLead")} />
       <FlowSteps steps={[
         { title: t("onboardingCleanupStepScan"), description: t("onboardingCleanupStepScanDesc") },
         { title: t("onboardingCleanupStepPlan"), description: t("onboardingCleanupStepPlanDesc") },
         { title: t("onboardingCleanupStepReview"), description: t("onboardingCleanupStepReviewDesc") },
         { title: t("onboardingCleanupStepTrash"), description: t("onboardingCleanupStepTrashDesc") }
       ]} />
-      <p className="flex items-start gap-2 rounded-[var(--zc-radius-field)] border border-[var(--zc-border)] bg-[var(--zc-surface-subtle)] p-3 text-xs leading-5 text-[var(--zc-text-secondary)]">
+      <p className="flex items-start gap-2 rounded-[var(--zc-radius-field)] border border-[var(--zc-border)] bg-[var(--zc-surface-subtle)] px-3 py-2 text-xs leading-5 text-[var(--zc-text-secondary)]">
         <ShieldCheck size={15} className="mt-0.5 shrink-0 text-[var(--zc-success-text)]" aria-hidden="true" />
         <span>{t("onboardingCleanupSafety")}</span>
       </p>
@@ -482,9 +491,9 @@ function SearchScene({
   error: string;
 }) {
   return (
-    <div className="grid gap-4">
-      <SceneHeading icon={<Search size={19} aria-hidden="true" />} title={t("onboardingSearchTitle")} lead={t("onboardingSearchLead")} />
-      <p className="text-sm leading-6 text-[var(--zc-text-secondary)]">{t("onboardingSearchExplain")}</p>
+    <div className="grid gap-3">
+      <SceneHeading icon={<Search size={18} aria-hidden="true" />} title={t("onboardingSearchTitle")} lead={t("onboardingSearchLead")} />
+      <p className="text-sm leading-5 text-[var(--zc-text-secondary)]">{t("onboardingSearchExplain")}</p>
 
       <section className="grid gap-2" aria-label={t("onboardingSearchSourcesTitle")}>
         <h4 className="text-xs font-semibold uppercase tracking-[0.1em] text-[var(--zc-text-tertiary)]">{t("onboardingSearchSourcesTitle")}</h4>

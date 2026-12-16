@@ -6,13 +6,14 @@ import type { Language } from "../../../i18n";
 import type { FileWorkspaceController } from "../../../fileWorkspace";
 import type { ThumbnailRequest, ThumbnailVariant } from "../../../types/fileWorkspace";
 import type { Translator } from "../../../types/ui";
-import { formatBytes, formatDate } from "../../../utils/format";
+import { formatBytesCompact, formatRelativeDate } from "../../../utils/format";
 import { buttonSecondary, cn, virtualSpacer } from "../../../utils/tw";
 import type {
   BrowsePresentationEntry,
   LibraryPresentationEntry,
   PresentationEntry
 } from "../presentation/contracts";
+import { fileKindToken } from "../presentation/fileKind";
 import type { PresentationInteractionProjection, PresentationSelectionIntent } from "./interactionContracts";
 import { selectionIntentFromModifiers } from "./interactionAdapters";
 import { resolvePresentationContextMenuTarget } from "./contextMenuTarget";
@@ -472,8 +473,8 @@ const SharedFileGridCell = memo(function SharedFileGridCell({
   const details = [
     missingLabel,
     entry.typeHint,
-    entry.size === undefined ? undefined : formatBytes(entry.size),
-    entry.modifiedAt === undefined ? undefined : formatDate(String(entry.modifiedAt), language)
+    entry.size === undefined ? undefined : formatBytesCompact(entry.size),
+    entry.modifiedAt === undefined ? undefined : formatRelativeDate(String(entry.modifiedAt), language)
   ].filter(Boolean).join(" · ");
   const statusLabel = thumbnail.kind === "loading"
     ? t("fileLibraryThumbnailLoading")
@@ -504,7 +505,7 @@ const SharedFileGridCell = memo(function SharedFileGridCell({
       onDoubleClick={onDoubleClick}
       onContextMenu={onContextMenu}
     >
-      <div className="shared-file-grid-thumbnail" aria-hidden="true">
+      <div className="shared-file-grid-thumbnail" data-file-kind={fileKindToken(entry, isDirectory)} aria-hidden="true">
         {thumbnail.kind === "ready" ? (
           <img
             src={thumbnail.url}

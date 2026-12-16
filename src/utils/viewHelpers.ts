@@ -38,7 +38,24 @@ export function compactPath(value: string | null | undefined, maxLength = 42) {
   if (!value) return "-";
   const displayValue = formatDisplayPath(value);
   if (displayValue.length <= maxLength) return displayValue;
-  return `${displayValue.slice(0, Math.max(8, Math.floor(maxLength * 0.45)))}...${displayValue.slice(-Math.max(8, Math.floor(maxLength * 0.35)))}`;
+  const sep = displayValue.includes("\\") ? "\\" : "/";
+  const parts = displayValue.split(sep).filter(Boolean);
+  if (parts.length >= 3) {
+    const leadingPrefix = displayValue.startsWith("\\\\") ? "\\\\" : displayValue.startsWith("/") ? "/" : "";
+    const head = `${leadingPrefix}${parts[0]}`;
+    const tailParts: string[] = [];
+    let tailLen = 0;
+    for (let idx = parts.length - 1; idx >= 1; idx -= 1) {
+      const candidate = parts[idx]!;
+      const nextLen = tailLen === 0 ? candidate.length : tailLen + 1 + candidate.length;
+      if (tailParts.length > 0 && head.length + 3 + nextLen > maxLength) break;
+      tailParts.unshift(candidate);
+      tailLen = nextLen;
+    }
+    const joined = `${head}${sep}...${sep}${tailParts.join(sep)}`;
+    if (joined.length <= maxLength + 6) return joined;
+  }
+  return `${displayValue.slice(0, Math.max(8, Math.floor(maxLength * 0.42)))}...${displayValue.slice(-Math.max(10, Math.floor(maxLength * 0.42)))}`;
 }
 
 export function formatDisplayPath(path: string, platform?: "windows" | "unix") {
@@ -308,10 +325,13 @@ export function prefersDarkScheme(): boolean {
 export function detectBrowserPlatform(): NodeJS.Platform | "browser" {
   if (typeof navigator === "undefined") return "browser";
   const platform = navigator.platform.toLowerCase();
+  if (platform.includes("mac")) return "darwin";
+  if (platform.includes("win")) return "win32";
+  if (platform.includes("linux")) return "linux";
   const userAgent = navigator.userAgent.toLowerCase();
-  if (platform.includes("win") || userAgent.includes("windows")) return "win32";
-  if (platform.includes("mac") || userAgent.includes("mac os")) return "darwin";
-  if (platform.includes("linux") || userAgent.includes("linux")) return "linux";
+  if (userAgent.includes("mac os") || userAgent.includes("macintosh")) return "darwin";
+  if (userAgent.includes("windows")) return "win32";
+  if (userAgent.includes("linux")) return "linux";
   return "browser";
 }
 

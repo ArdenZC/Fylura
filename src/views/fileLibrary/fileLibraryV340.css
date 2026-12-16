@@ -703,6 +703,39 @@
   background: transparent;
 }
 
+.wb-divider-column::before,
+.wb-divider-row::before {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  z-index: 1;
+  transform: translate(-50%, -50%) scale(0.85);
+  border-radius: 999px;
+  background: var(--zc-primary);
+  opacity: 0;
+  content: "";
+  transition:
+    opacity 140ms var(--zc-ease-standard),
+    transform 160ms var(--zc-spring-smooth, cubic-bezier(0.32, 0.72, 0, 1));
+}
+
+.wb-divider-column::before {
+  width: 4px;
+  height: 28px;
+}
+
+.wb-divider-row::before {
+  width: 28px;
+  height: 4px;
+}
+
+.wb-divider:hover::before,
+.wb-divider:focus-visible::before,
+.wb-divider:active::before {
+  opacity: 1;
+  transform: translate(-50%, -50%) scale(1);
+}
+
 .wb-divider-column::after,
 .wb-divider-row::after {
   position: absolute;

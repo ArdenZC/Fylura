@@ -411,13 +411,27 @@ export function SideSheet({
   initialFocusRef?: RefObject<HTMLElement | null>;
 }) {
   const headingRef = useRef<HTMLHeadingElement | null>(null);
+  const backdropRef = useRef<HTMLDivElement | null>(null);
+  const ghostRef = useRef<HTMLElement | null>(null);
+  const [present, setPresent] = useState(open);
   const titleId = useId();
   const descriptionId = useId();
-  if (!open) return null;
+  useLayoutEffect(() => {
+    if (open) {
+      ghostRef.current?.remove();
+      ghostRef.current = null;
+      setPresent(true);
+      return;
+    }
+    if (!present) return;
+    ghostRef.current = playExitGhost(backdropRef.current);
+    setPresent(false);
+  }, [open, present]);
+  if (!present) return null;
 
   const sheet = createElement(
     "div",
-    { className: "fixed inset-0 bg-[var(--zc-overlay)]", role: "presentation", onMouseDown: (event: MouseEvent<HTMLDivElement>) => { if (event.target === event.currentTarget) onClose(); } },
+    { ref: backdropRef, "data-sheet-backdrop": "true", className: "fixed inset-0 bg-[var(--zc-overlay)]", role: "presentation", onMouseDown: (event: MouseEvent<HTMLDivElement>) => { if (event.target === event.currentTarget) onClose(); } },
     createElement(
       "section",
       {
@@ -622,7 +636,7 @@ export function SegmentedControl<T extends string>({
 }) {
   return createElement(
     "div",
-    { className: cn(segmented, "justify-start md:justify-end"), role: "group", "aria-label": ariaLabel },
+    { className: cn("zc-seg", segmented, "justify-start md:justify-end"), "data-segmented-control": "true", role: "group", "aria-label": ariaLabel },
     ...options.map((option) =>
       createElement(
         "button",

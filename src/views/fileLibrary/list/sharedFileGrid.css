@@ -92,7 +92,7 @@
 .shared-file-grid-thumbnail {
   position: relative;
   display: grid;
-  min-height: 132px;
+  min-height: 110px;
   flex: 1 1 auto;
   place-items: center;
   overflow: hidden;
@@ -130,11 +130,13 @@
 }
 
 .shared-file-grid-name {
+  flex-shrink: 0;
   overflow: hidden;
+  padding-bottom: 1px;
   color: var(--zc-text-primary);
   font-size: 12px;
-  font-weight: 650;
-  line-height: 1.35;
+  font-weight: 560;
+  line-height: 1.4;
   text-overflow: ellipsis;
   display: -webkit-box;
   -webkit-box-orient: vertical;
@@ -142,6 +144,7 @@
 }
 
 .shared-file-grid-details {
+  flex-shrink: 0;
   overflow: hidden;
   min-height: 16px;
   color: var(--zc-text-tertiary);

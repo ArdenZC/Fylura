@@ -4,6 +4,25 @@ use rusqlite::{params, OptionalExtension, Row};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 impl Database {
+    /// Transfer the sealed range in one transaction. The prior History row
+    /// becomes non-resumable before the new attempt opens a writable handle.
+    #[cfg(windows)]
+    pub(crate) fn claim_copy_range(
+        &self,
+        previous: &OperationLogDto,
+        next: &OperationLogDto,
+        restart: bool,
+    ) -> Result<bool, DbError> {
+        let mut conn = self.conn()?;
+        let tx = conn.transaction()?;
+        if tx.execute("UPDATE operation_logs SET target_full_hash=NULL,error_message='copy_checkpoint_transferred' WHERE id=?1 AND status='manual_review' AND operation_type='copy' AND target_full_hash=?2",
+            params![previous.id,previous.target_full_hash])?!=1 {return Ok(false);}
+        if tx.execute("UPDATE operation_logs SET target_full_hash=?1, operation_phase='copying' WHERE id=?2 AND status='pending' AND operation_phase='prepared' AND operation_type='copy'",
+            params![if restart {None} else {previous.target_full_hash.as_deref()},next.id])?!=1 {return Ok(false);}
+        tx.commit()?;
+        Ok(true)
+    }
+
     pub fn get_operation_batch(
         &self,
         batch_id: &str,

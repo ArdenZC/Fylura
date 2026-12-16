@@ -247,7 +247,7 @@ export function managementMock(command: string, request: any, resolve: (ref: Ent
     return { tickets: systemClipboard?.tickets ?? [], action: systemClipboard?.moveFiles ? "move" : "copy", owned: !!systemClipboard && systemClipboard.tickets.every((ticket) => request.ticketIds?.includes(ticket.id)) };
   }
   if (command.endsWith("_capture")) {
-    if ("retryLogId" in request) throw Error("transfer_retry_source_changed");
+    if ("retryLogId" in request || "resumeLogId" in request) throw Error("transfer_retry_source_changed");
     for (const id of request.releaseIds ?? []) tickets.delete(id);
     const refs: EntryRef[] = request.selection?.kind === "explicit" ? request.selection.fileIds.map((fileId: string) => ({ kind: "managed", fileId })) : request.refs ?? [];
     return refs.map((ref) => { const entry = resolve(ref); const old = [...tickets.values()].find((ticket) => ticket.path === entry.path); if (old) return old; const ticket = { id: `ticket-${++serial}`, ...entry }; tickets.set(ticket.id, ticket); return ticket; });

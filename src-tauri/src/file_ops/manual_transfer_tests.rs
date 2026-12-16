@@ -3872,3 +3872,6 @@ fn s08_retry_rechecks_journal_status_identity_and_absent_target() {
     assert!(retry().is_err());
     runtime.dispose();
 }
+
+#[cfg(windows)]
+mod resume;

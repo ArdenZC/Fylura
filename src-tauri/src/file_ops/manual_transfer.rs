@@ -29,6 +29,7 @@ pub(crate) struct TransferState {
 }
 #[derive(Clone)]
 pub(crate) struct Source {
+    continuation: Option<(String, bool)>,
     ticket: TransferTicket,
     file_id: String,
     identity: FileIdentityFingerprint,
@@ -813,6 +814,7 @@ impl FileWorkspaceRuntime {
             identity,
             relative_path,
             tree_guard: None,
+            continuation: None,
             browse_selection: None,
         })
     }
@@ -1547,7 +1549,7 @@ impl FileWorkspaceRuntime {
                 .ticket_ids
                 .iter()
                 .filter_map(|ticket_id| state.sources.get(ticket_id).cloned())
-                .filter(|source| source.browse_selection.is_some())
+                .filter(|source| source.browse_selection.is_some() || source.continuation.is_some())
                 .collect::<Vec<_>>();
             (plan, selection_sources)
         };
@@ -3165,6 +3167,7 @@ fn make_captured_source(
         identity,
         relative_path,
         tree_guard,
+        continuation: None,
         browse_selection: None,
     })
 }
@@ -3533,14 +3536,22 @@ pub(crate) async fn execute_registered<R: Runtime>(
     tauri::async_runtime::spawn_blocking(move || {
         admission.acquire(&token)?;
         let cancel_flag = admission.cancel.clone();
-        let tree_step = runtime
+        let (tree_step, ordinary) = runtime
             .inner
             .transfers
             .lock()
             .map_err(|_| "transfer_state_unavailable")?
             .previews
             .get(&request.preview_id)
-            .and_then(|p| p.tree_step.clone());
+            .map(|p| {
+                (
+                    p.tree_step.clone(),
+                    p.tree_step.is_none() && p.sync_binding.is_none() && p.trees.is_empty(),
+                )
+            })
+            .ok_or("operation_preview_stale")?;
+        #[cfg(not(windows))]
+        let _ = ordinary;
         let (request, selection_sources) = runtime.take_transfer_with_sources(request)?;
         let paths = request
             .operations
@@ -3549,6 +3560,27 @@ pub(crate) async fn execute_registered<R: Runtime>(
             .collect::<Vec<_>>();
         let db = &runtime.inner.database;
         let emitter = TauriOperationProgressEmitter::new(app.clone());
+        let precondition = duplicate_review
+            .as_ref()
+            .map(OperationPrecondition::Duplicate);
+        #[cfg(windows)]
+        let previous = retry::continuation(db, &selection_sources)?;
+        #[cfg(windows)]
+        let precondition = if let Some((prior, restart)) = previous.as_ref() {
+            if !ordinary || precondition.is_some() {
+                return Err("transfer_reference_expired".to_string());
+            }
+            Some(OperationPrecondition::ContinueCopy(prior, *restart))
+        } else {
+            precondition.or_else(|| {
+                (ordinary
+                    && request
+                        .operations
+                        .iter()
+                        .all(|op| op.operation_type == "copy"))
+                .then_some(OperationPrecondition::StreamCopy)
+            })
+        };
         let result = reconciliation::with_reconciliation_wake(&app, db, &paths, || {
             execute_moves_with_precondition(
                 db,
@@ -3557,9 +3589,7 @@ pub(crate) async fn execute_registered<R: Runtime>(
                 &emitter,
                 app_data_dir,
                 None,
-                duplicate_review
-                    .as_ref()
-                    .map(OperationPrecondition::Duplicate),
+                precondition,
             )
         })?;
         complete_browse_selection_batch(&runtime, &selection_sources, &result.logs);

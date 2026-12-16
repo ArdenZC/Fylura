@@ -97,6 +97,14 @@ function taskBatchStatus(batch: OperationHistoryBatch, live: boolean, t: Transla
   if (batch.success > 0) return t("fmTaskCompleted");
   return t("fmTaskNeedsReview");
 }
+function copyCheckpoint(log: OperationLog) {
+  const proof = log.target_full_hash;
+  if (log.status !== "manual_review" || log.operation_type !== "copy" || !proof?.startsWith("copy-range-v1:")) return 0;
+  try {
+    const { offset, size } = JSON.parse(proof.slice("copy-range-v1:".length));
+    return Number.isSafeInteger(offset) && offset > 0 && offset < size ? Number(offset) : 0;
+  } catch { return 0; }
+}
 function canRetryOperation(log: OperationLog) {
   return log.status === "failed" && log.operation_phase === "rolled_back"
     && (log.operation_type === "copy" || log.operation_type === "move" || log.operation_type === "duplicate")
@@ -1187,10 +1195,13 @@ export function FileManagementToolbar({ docked = false }: { docked?: boolean } =
       }
     })();
   }
-  async function retryFailedOperation(log: OperationLog) {
-    if (!canRetryOperation(log)) return;
+  async function retryFailedOperation(log: OperationLog, restart?: boolean) {
+    if (restart === undefined ? !canRetryOperation(log) : !copyCheckpoint(log)) return;
     await run(async () => {
-      const tickets = await api.captureTransfer({ retryLogId: log.id, action: log.operation_type, destinationDirectory: parentPath(log.path_after) });
+      const destinationDirectory = parentPath(log.path_after);
+      const tickets = await api.captureTransfer(restart === undefined
+        ? { retryLogId: log.id, action: log.operation_type, destinationDirectory }
+        : { resumeLogId: log.id, restart, destinationDirectory });
       if (tickets.length !== 1) {
         await releaseUnused(tickets.map((ticket) => ticket.id));
         throw Error("transfer_retry_source_changed");
@@ -1956,6 +1967,13 @@ export function FileManagementToolbar({ docked = false }: { docked?: boolean } =
                 <p className="fm-path" title={log.path_after}>{t("fmDestination")}: {log.path_after}</p>
                 <p className="fm-muted">{taskPhaseLabel(log.operation_phase)}</p>
                 {log.error_message && <p role="alert" className="fm-item-error">{localizedStableError(log.error_message, t)}</p>}
+                {copyCheckpoint(log) > 0 && <>
+                  <p className="fm-muted">{language === "zh"
+                    ? `已持久化 ${Math.floor(copyCheckpoint(log) / 1048576)} MiB。继续前会核验来源、目录和暂存内容。重新开始会保留旧暂存文件。`
+                    : `${Math.floor(copyCheckpoint(log) / 1048576)} MiB saved. Resume verifies the source, folder and staged bytes. Restart preserves the old staging file.`}</p>
+                  <button className={buttonSecondary} disabled={busy || state.transferActive} onClick={() => void retryFailedOperation(log, false)}>{language === "zh" ? "核验并继续复制" : "Verify and resume copy"}</button>
+                  <button className={buttonSecondary} disabled={busy || state.transferActive} onClick={() => void retryFailedOperation(log, true)}>{language === "zh" ? "从头重新复制" : "Restart copy"}</button>
+                </>}
                 {canRetryOperation(log) && <button className={buttonSecondary} disabled={busy || state.transferActive} onClick={() => void retryFailedOperation(log)}>{t("fmRetrySafe")}</button>}
               </li>)}</ul>
             </details>

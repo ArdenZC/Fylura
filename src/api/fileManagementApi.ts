@@ -21,9 +21,10 @@ export interface TreeSyncItem {
   present: [boolean, boolean];
   state: "first" | "changedLeft" | "changedRight" | "deletedLeft" | "deletedRight" | "both" | "conflict" | "deleteConflict" | "unknown";
 }
+export type TreeSyncScan = {items: TreeSyncItem[]; visible: [number, number]; hidden: [number, number]; mirrorAllowed: boolean};
 export type TreeSyncRoot = Pick<TransferBrowseDestination, "sessionId" | "pathRef">;
 export const fileManagementApi = {
-  scanTree(id: string, roots: [TreeSyncRoot, TreeSyncRoot]): Promise<TreeSyncItem[]> {
+  scanTree(id: string, roots: [TreeSyncRoot, TreeSyncRoot]): Promise<TreeSyncScan> {
     return invokeCommand("file_workspace_sync_plan", { request: { kind: "scan", id, roots } });
   },
   previewTreeStep(id: string, index: number, source: number, mirror: boolean): Promise<TransferPreview> {

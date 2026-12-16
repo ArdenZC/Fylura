@@ -66,6 +66,7 @@ pub(crate) fn execute_moves_with_persistence_with_progress_and_app_data(
 
 pub(crate) enum OperationPrecondition<'a> {
     ExpectedIdentity(crate::fs_safety::ExpectedFileIdentity),
+    TreeSync(&'a manual_transfer::tree_sync::Step),
     Duplicate(&'a crate::dedupe::review::DuplicateReview),
 }
 
@@ -80,7 +81,12 @@ pub(crate) fn execute_moves_with_precondition(
 ) -> Result<ExecuteMovesResult, String> {
     crate::fs_safety::platform_support::ensure_supported_file_mutation()
         .map_err(|error| error.to_string())?;
+    let mut tree_step = None;
     let (duplicate_review, expected_identity) = match precondition {
+        Some(OperationPrecondition::TreeSync(step)) => {
+            tree_step = Some(step);
+            (None, None)
+        }
         Some(OperationPrecondition::Duplicate(review)) => {
             // Only the single-transfer Safe Trash dispatch performs the late pair check.
             let [op] = request.operations.as_slice() else {
@@ -99,6 +105,9 @@ pub(crate) fn execute_moves_with_precondition(
     let created_at = current_timestamp_ms().to_string();
     let mut prepared_operations =
         persist_pending_operation_journal(db, &request, &batch_id, &created_at)?;
+    if let Some(step) = tree_step {
+        step.fence(db, &batch_id)?;
+    }
     if let Some(expected_identity) = expected_identity {
         if operations.len() != 1 {
             return Err("operation_identity_override_requires_single_operation".into());

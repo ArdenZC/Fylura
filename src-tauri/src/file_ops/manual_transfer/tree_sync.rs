@@ -1,5 +1,8 @@
 //! A session plan owns observations only. Every step must obtain and consume a
 //! fresh Transfer preview. A process restart drops all unconsumed authority.
+mod restart;
+#[cfg(all(test, windows))]
+mod restart_tests;
 use super::*;
 use std::{collections::BTreeMap, sync::Mutex};
 
@@ -67,6 +70,9 @@ fn stamp(path: &Path, cancel: &AtomicBool) -> Result<Option<Stamp>, String> {
         VerifiedDirectory::open_existing(path).map_err(|_| STALE)?;
         None
     } else {
+        if before.size > crate::file_workspace::integration::COMPARE_MAX_FILE_BYTES {
+            return Err("sync_file_limit".into());
+        }
         if before.link_count != Some(1) {
             return Err("sync_link".into());
         }
@@ -92,7 +98,11 @@ fn object_key(identity: &PhysicalFileIdentity) -> Result<String, String> {
     ))
 }
 
-fn read_tree(root: &Path, cancel: &AtomicBool) -> Result<BTreeMap<String, Stamp>, String> {
+fn read_tree(
+    root: &Path,
+    cancel: &AtomicBool,
+    hidden: &mut usize,
+) -> Result<BTreeMap<String, Stamp>, String> {
     let mut entries = BTreeMap::new();
     let mut pending = vec![(PathBuf::new(), 0usize)];
     let volume = object(root)?.platform_volume_id.ok_or(STALE)?;
@@ -110,12 +120,16 @@ fn read_tree(root: &Path, cancel: &AtomicBool) -> Result<BTreeMap<String, Stamp>
             if cancel.load(Ordering::Acquire) {
                 return Err("sync_cancelled".into());
             }
+            if entries.len() + *hidden >= LIMIT_ROWS {
+                return Err("sync_capacity".into());
+            }
             let child = entry.map_err(|_| STALE)?.path();
             let name = utf8_file_name(&child)?;
             // Hidden entries (including retained replacement backups) are never
             // planned. A hidden counterpart still blocks a step at revalidation.
             let meta = fs::symlink_metadata(&child).map_err(|_| STALE)?;
             if crate::file_workspace::browse::is_hidden_entry(&name, &meta) {
+                *hidden += 1;
                 continue;
             }
             if name.trim() != name || name.contains(['/', '\\']) {
@@ -151,6 +165,8 @@ struct Item {
     present: [bool; 2],
     #[serde(skip)]
     observed: Pair,
+    #[serde(skip)]
+    baseline: Option<String>,
 }
 
 fn classify(now: &Pair, last: Option<&Pair>) -> &'static str {
@@ -179,11 +195,14 @@ struct Plan {
     paths: [PathBuf; 2],
     key: String,
     items: Vec<Item>,
+    visible: [usize; 2],
+    hidden: [usize; 2],
+    mirror_allowed: bool,
     parents: Mutex<HashMap<(usize, String), String>>,
     cancel: Arc<AtomicBool>,
 }
 #[derive(Clone)]
-pub(super) struct Step {
+pub(crate) struct Step {
     plan: Arc<Plan>,
     index: usize,
     source: usize,
@@ -223,9 +242,10 @@ fn scan(
 ) -> Result<Plan, String> {
     let paths = [resolve(runtime, &roots[0])?, resolve(runtime, &roots[1])?];
     let key = pair_key(&paths)?;
+    let mut hidden = [0, 0];
     let trees = [
-        read_tree(&paths[0], &cancel)?,
-        read_tree(&paths[1], &cancel)?,
+        read_tree(&paths[0], &cancel, &mut hidden[0])?,
+        read_tree(&paths[1], &cancel, &mut hidden[1])?,
     ];
     let mut names = std::collections::BTreeSet::new();
     let mut spellings = HashSet::new();
@@ -242,26 +262,43 @@ fn scan(
             }
         }
     }
+    if pair_key(&paths)? != key {
+        return Err(STALE.into());
+    }
+    let unresolved = restart::reconcile(&runtime.inner.database, &key, &paths, &trees, &cancel)?;
+    names.extend(unresolved.iter().cloned());
+    if names.len() > LIMIT_ROWS {
+        return Err("sync_capacity".into());
+    }
     let db = runtime.inner.database.conn().map_err(|_| STALE)?;
-    let mut stmt=db.prepare("SELECT left_state,right_state FROM file_workspace_sync_baselines WHERE root_pair=?1 AND relative_path=?2").map_err(|_|STALE)?;
+    let mut stmt=db.prepare("SELECT left_state,right_state,batch_id,synced_at FROM file_workspace_sync_baselines WHERE root_pair=?1 AND relative_path=?2").map_err(|_|STALE)?;
     let mut items = Vec::new();
     for path in names {
         if cancel.load(Ordering::Acquire) {
             return Err("sync_cancelled".into());
         }
         let observed = [trees[0].get(&path).cloned(), trees[1].get(&path).cloned()];
-        let last: Option<(String, String)> = stmt
-            .query_row(params![key, path], |r| Ok((r.get(0)?, r.get(1)?)))
+        let last: Option<(String, String, String, i64)> = stmt
+            .query_row(params![key, path], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+            })
             .optional()
             .map_err(|_| STALE)?;
+        let baseline = last.as_ref().map(|row| row.2.clone());
+        let unknown = unresolved.contains(&path) || last.as_ref().is_some_and(|row| row.3 == 0);
         let last = match last {
-            Some((a, b)) => Some([
+            Some(_) if unknown => None,
+            Some((a, b, _, _)) => Some([
                 serde_json::from_str(&a).map_err(|_| STALE)?,
                 serde_json::from_str(&b).map_err(|_| STALE)?,
             ]),
             None => None,
         };
-        let state = classify(&observed, last.as_ref());
+        let state = if unknown {
+            "unknown"
+        } else {
+            classify(&observed, last.as_ref())
+        };
         if state == "equal" {
             continue;
         }
@@ -272,6 +309,7 @@ fn scan(
             directory,
             present: [observed[0].is_some(), observed[1].is_some()],
             observed,
+            baseline,
         });
     }
     if pair_key(&paths)? != key {
@@ -281,6 +319,9 @@ fn scan(
         roots,
         paths,
         key,
+        visible: [trees[0].len(), trees[1].len()],
+        hidden,
+        mirror_allowed: items.iter().all(|i| i.state != "unknown"),
         items,
         parents: Mutex::new(parents),
         cancel,
@@ -342,7 +383,8 @@ impl Step {
         let from = self.source;
         let to = 1 - from;
         if self.mirror {
-            if item.directory
+            if !self.plan.mirror_allowed
+                || item.directory
                 || item.present[from]
                 || !matches!(item.state, "deletedLeft" | "deletedRight")
             {
@@ -451,6 +493,10 @@ impl Step {
             if a.directory != b.directory || a.hash != b.hash {
                 return Err(STALE.into());
             }
+            #[cfg(windows)]
+            if !item.directory && !restart::published(&result.logs[0], &paths[target], b) {
+                return Err(STALE.into());
+            }
             if item.directory {
                 self.plan
                     .parents
@@ -462,13 +508,13 @@ impl Step {
         }
         let db = runtime.inner.database.conn().map_err(|_| STALE)?;
         if self.mirror {
-            db.execute(
-                "DELETE FROM file_workspace_sync_baselines WHERE root_pair=?1 AND relative_path=?2",
-                params![self.plan.key, item.path],
+            if db.execute(
+                "DELETE FROM file_workspace_sync_baselines WHERE root_pair=?1 AND relative_path=?2 AND batch_id=?3 AND synced_at=0",
+                params![self.plan.key, item.path,result.batch_id],
             )
-            .map_err(|_| STALE)?;
+            .map_err(|_| STALE)?!=1 {return Err(STALE.into())}
         } else {
-            db.execute("INSERT OR REPLACE INTO file_workspace_sync_baselines(root_pair,relative_path,left_state,right_state,batch_id,synced_at) VALUES(?1,?2,?3,?4,?5,unixepoch())",params![self.plan.key,item.path,serde_json::to_string(&now[0]).map_err(|_|STALE)?,serde_json::to_string(&now[1]).map_err(|_|STALE)?,result.batch_id]).map_err(|_|STALE)?;
+            if db.execute("UPDATE file_workspace_sync_baselines SET left_state=?3,right_state=?4,synced_at=unixepoch() WHERE root_pair=?1 AND relative_path=?2 AND batch_id=?5 AND synced_at=0",params![self.plan.key,item.path,serde_json::to_string(&now[0]).map_err(|_|STALE)?,serde_json::to_string(&now[1]).map_err(|_|STALE)?,result.batch_id]).map_err(|_|STALE)?!=1 {return Err(STALE.into())}
         }
         Ok(())
     }
@@ -518,7 +564,7 @@ pub(crate) fn handle(
             if cancel.load(Ordering::Acquire) {
                 return Err(STALE.into());
             }
-            let response = serde_json::to_value(&plan.items).map_err(|_| STALE)?;
+            let response = serde_json::json!({"items":plan.items,"visible":plan.visible,"hidden":plan.hidden,"mirrorAllowed":plan.mirror_allowed});
             let mut state = lock()?;
             if cancel.load(Ordering::Acquire) {
                 return Err(STALE.into());
@@ -596,6 +642,15 @@ mod tests {
     #[test]
     #[cfg(any(windows, target_os = "macos"))]
     fn tree_sync_nested_copy_overwrite_and_mirror_round_trip() {
+        round_trip(false);
+    }
+    #[test]
+    #[cfg(windows)]
+    fn tree_sync_nested_restart_before_baseline() {
+        round_trip(true);
+    }
+    #[cfg(any(windows, target_os = "macos"))]
+    fn round_trip(interrupt_before_record: bool) {
         use crate::file_ops::manual_rename_tests::Fixture;
         use crate::file_workspace::{integration::types::BrowseOpenRequest, WorkspacePlatform};
         use crate::platform::macos::quick_look::MacThumbnailService;
@@ -631,7 +686,7 @@ mod tests {
         });
         let open =
             || Arc::new(scan(&runtime, roots.clone(), Arc::new(AtomicBool::new(false))).unwrap());
-        let run = |plan: Arc<Plan>, index, mirror| {
+        let run = |plan: Arc<Plan>, index, mirror, interrupt: bool| {
             let step = Step {
                 plan,
                 index,
@@ -645,32 +700,49 @@ mod tests {
                     confirmed: true,
                 })
                 .unwrap();
-            let result = execute_moves_with_persistence(&f.db, request).unwrap();
+            let result = execute_moves_with_precondition(
+                &f.db,
+                request,
+                Arc::new(AtomicBool::new(false)),
+                &NoopOperationProgressEmitter,
+                None,
+                None,
+                Some(OperationPrecondition::TreeSync(&step)),
+            )
+            .unwrap();
             assert_eq!(result.logs[0].status, "success");
-            step.record(&runtime, &result).unwrap();
+            if !interrupt || !interrupt_before_record {
+                step.record(&runtime, &result).unwrap();
+            }
             result.logs
         };
         let plan = open();
         assert_eq!(plan.items.len(), 3);
-        for i in 0..3 {
-            run(plan.clone(), i, false);
-        }
+        run(plan, 0, false, true);
+        let after_directory = open();
+        assert_eq!(after_directory.items.len(), 2);
+        run(after_directory.clone(), 0, false, false);
+        run(after_directory, 1, false, true);
         assert!(open().items.is_empty());
         let target = right.join("a/b/file.txt");
         assert_eq!(fs::read(&target).unwrap(), b"first");
         fs::write(left.join("a/b/file.txt"), "other").unwrap();
         let changed = open();
         assert_eq!(changed.items[0].state, "changedLeft");
-        run(changed, 0, false);
+        run(changed, 0, false, true);
+        assert!(open().items.is_empty());
         assert_eq!(fs::read(&target).unwrap(), b"other");
         fs::remove_file(left.join("a/b/file.txt")).unwrap();
         let deleted = open();
         assert_eq!(deleted.items[0].state, "deletedLeft");
-        let logs = run(deleted, 0, true);
+        let logs = run(deleted, 0, true, true);
+        assert!(open().items.is_empty());
         assert!(!target.exists());
         restore_moves_with_persistence(&f.db, RestoreMovesRequest { logs }).unwrap();
         assert_eq!(fs::read(&target).unwrap(), b"other");
         assert_eq!(open().items[0].state, "first");
         runtime.dispose();
+        drop(runtime);
+        f.finish();
     }
 }

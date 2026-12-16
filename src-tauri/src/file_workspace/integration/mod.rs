@@ -9,6 +9,7 @@ mod browse;
 mod change;
 pub mod commands;
 mod compare;
+pub(crate) use compare::MAX_FILE_BYTES as COMPARE_MAX_FILE_BYTES;
 mod connected_locations;
 mod folder;
 mod known_locations;

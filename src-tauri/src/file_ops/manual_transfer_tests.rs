@@ -3830,4 +3830,5 @@ fn profile_rename(count: usize) {
         assert_eq!(fs::read_to_string(path).unwrap(), n.to_string());
         assert!(!parent.join(format!("done-item-{n:05}.txt")).exists());
     }
+    f.finish();
 }

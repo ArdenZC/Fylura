@@ -975,6 +975,13 @@ export function FileManagementToolbar({ docked = false }: { docked?: boolean } =
       try {
         if (!directoryBulk && !basketBulk) {
           const directories = [acceptedPlan.destinationDirectory, ...intent.tickets.map((ticket) => parentPath(ticket.path))].filter(Boolean);
+          // A child Browse location can have a display hint different from the
+          // canonical Journal path. Only invalidate the captured destination.
+          const destination = intent.destinationPaneId && useFileManagementStore.getState().surfaces[intent.destinationPaneId]?.read();
+          if (destination && !intent.destinationEntry && destination.routingHint
+            && transferDestinationContextKey(destination) === intent.destinationContextKey) {
+            directories.push(destination.routingHint);
+          }
           if (pane) await pane.afterMutation(directories); else await affectedSurface?.refresh();
         }
         await useOperationQueueStore.getState().refreshOperationLogs();

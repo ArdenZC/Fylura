@@ -55,7 +55,7 @@ impl Drop for Comparison {
     }
 }
 
-pub(super) const MAX_FILE_BYTES: u64 = 64 * 1024 * 1024;
+pub(super) const MAX_FILE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 
 impl FileWorkspaceRuntime {
     fn comparison_source(&self, entry: &BrowseEntryRef) -> Option<(PreviewSourceRef, String)> {
@@ -78,10 +78,20 @@ impl FileWorkspaceRuntime {
         if stopped() {
             return None;
         }
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + Duration::from_secs(60);
         // Pin both versions before either read. Browse refs can expire on refresh.
         let a = self.comparison_source(left)?;
         let b = self.comparison_source(right)?;
+        let recheck = || {
+            [&a, &b].iter().all(|(source, version)| {
+                self.inner
+                    .read_gate
+                    .comparison_access_current(source, version)
+            })
+        };
+        if !recheck() {
+            return None;
+        }
         let hash = |(source, version): &(PreviewSourceRef, String)| {
             if stopped() {
                 return None;
@@ -94,6 +104,7 @@ impl FileWorkspaceRuntime {
                 deadline,
             );
             let mut digest = blake3::Hasher::new();
+            let checks = std::cell::Cell::new(0_u32);
             self.inner
                 .read_gate
                 .stream_verified_source_to_writer(
@@ -106,6 +117,12 @@ impl FileWorkspaceRuntime {
                     },
                     || {
                         if stopped() || Instant::now() >= deadline {
+                            return Err(PreviewReadAccessError::LeaseInvalid);
+                        }
+                        // The gate checks the lease both before and after each
+                        // 256 KiB chunk. Refresh both ACLs every ~16 MiB.
+                        checks.set(checks.get() + 1);
+                        if checks.get().is_multiple_of(128) && !recheck() {
                             return Err(PreviewReadAccessError::LeaseInvalid);
                         }
                         // Disposing, refreshing or cancelling either enumeration revokes
@@ -127,6 +144,8 @@ impl FileWorkspaceRuntime {
         if stopped()
             || self.comparison_source(left)? != a
             || self.comparison_source(right)? != b
+            || !recheck()
+            || stopped()
             || Instant::now() >= deadline
         {
             return None;

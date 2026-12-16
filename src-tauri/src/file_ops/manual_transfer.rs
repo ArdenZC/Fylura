@@ -3,6 +3,8 @@
 //! not paths, managed imports, a clipboard filesystem or a second work queue.
 use super::*;
 mod clipboard;
+mod retry;
+pub use retry::CaptureIntent;
 use crate::db::{LibrarySelectionV1, OperationPreviewDto};
 use crate::file_workspace::browse::BrowseSelectionCompletion;
 use crate::file_workspace::integration::FileWorkspaceRuntime;

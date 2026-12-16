@@ -86,6 +86,8 @@ mod reconciliation;
 ))]
 mod reconciliation_tests;
 mod recovery;
+#[cfg(test)]
+pub(crate) mod rename_probe;
 mod restore;
 #[cfg(all(test, any(target_os = "windows", target_os = "macos")))]
 mod restore_finalization_tests;

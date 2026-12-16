@@ -367,6 +367,8 @@ fn execute_moves_core_with_identity(
     let mut logs = Vec::with_capacity(request.operations.len());
 
     for (index, operation) in request.operations.iter().enumerate() {
+        #[cfg(test)]
+        let _sample = super::rename_probe::item(index);
         let log = if is_operation_cancelled(&cancel_flag) {
             make_canceled_operation_log(&batch_id, &created_at, index, operation)
         } else {
@@ -515,6 +517,10 @@ fn execute_moves_core_with_identity(
                     }
                     Ok(())
                 };
+            #[cfg(test)]
+            let _probe_filesystem = crate::file_ops::rename_probe::span(
+                crate::file_ops::rename_probe::Phase::Filesystem,
+            );
             let mut log = execute_preview_operation_with_app_data(
                 &batch_id,
                 &created_at,
@@ -534,6 +540,8 @@ fn execute_moves_core_with_identity(
                     ),
                 },
             );
+            #[cfg(test)]
+            drop(_probe_filesystem);
             // A post-commit failure is returned as a fresh operation log by
             // `execute_preview_operation_with_app_data`. Preserve the
             // identity proof written by the phase observer before the final

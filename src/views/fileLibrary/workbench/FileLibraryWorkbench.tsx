@@ -171,6 +171,7 @@ function WorkbenchSession({
   const grid = active.paneCount === 4 && active.layout === "grid";
   const wide = bounds.width >= (grid ? 1000 : active.paneCount * 500) && (!grid || bounds.height >= 640);
   const visiblePanes = active.panes.slice(0, active.paneCount);
+  const activeLetter = "ABCD"[visiblePanes.findIndex(pane => pane.id === active.activePaneId)];
   const destinationPane = visiblePanes.find((pane) => pane.id === targets[active.id] && pane.id !== active.activePaneId)
     ?? visiblePanes.find((pane) => pane.id !== active.activePaneId);
 
@@ -1022,7 +1023,7 @@ function WorkbenchSession({
         >
           <div className="wb-mt-panes" role="tablist" aria-label={t("wbActivePane")}>
             {visiblePanes.map((pane, idx) => {
-              const letter = ["A", "B", "C", "D"][idx] ?? String(idx + 1);
+              const letter = "ABCD"[idx] ?? String(idx + 1);
               const shortName = pane.path.split(/[/\\]/).filter(Boolean).at(-1)
                 || pane.controller.getState().workspace.browse?.location.displayName
                 || t("fileLibraryNoFolderOpen");
@@ -1033,7 +1034,23 @@ function WorkbenchSession({
                   type="button"
                   role="tab"
                   className="wb-mt-pane-btn"
+                  aria-label={`${t("wbPane")} ${letter} · ${shortName}`}
+                  tabIndex={isSel ? 0 : -1}
                   aria-selected={isSel}
+                  onKeyDown={event => {
+                    if (event.nativeEvent.isComposing || event.keyCode === 229 || event.altKey || event.ctrlKey || event.metaKey) return;
+                    const count = visiblePanes.length;
+                    const next = event.key === "Home" ? 0
+                      : event.key === "End" ? count - 1
+                      : event.key === "ArrowLeft" ? (idx + count - 1) % count
+                      : event.key === "ArrowRight" ? (idx + 1) % count : -1;
+                    if (next < 0 || locked) return;
+                    event.preventDefault();
+                    event.stopPropagation();
+                    const button = event.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>('[role="tab"]')[next];
+                    button?.focus();
+                    focus(active.id, visiblePanes[next].id);
+                  }}
                   disabled={locked}
                   title={`${letter}: ${pane.path || shortName} (F6)`}
                   onClick={() => focus(active.id, pane.id)}
@@ -1134,7 +1151,8 @@ function WorkbenchSession({
         );
       })}
       {active.paneCount > 1 && wide ? (
-        <div className="wb-multi-status-slot" data-wb-multi-status-slot="" />
+        <div className="wb-multi-status-slot" data-wb-multi-status-slot=""
+          data-active-pane-label={activeLetter ? `${t("wbPane")} ${activeLetter}` : undefined} />
       ) : null}
     </div>
   );

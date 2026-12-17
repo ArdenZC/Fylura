@@ -221,6 +221,14 @@ try {
     const paneTabs = narrowSwitcher.getByRole('tab');
     await narrowSwitcher.waitFor();
     assert.equal(await paneTabs.count(), 4);
+    await paneTabs.nth(3).focus();
+    for (const [key, index] of [['Home', 0], ['ArrowLeft', 3], ['ArrowRight', 0], ['End', 3]]) {
+      await page.keyboard.press(key);
+      await paneTabs.nth(index).and(narrowSwitcher.locator('[aria-selected="true"]')).waitFor();
+      assert.equal(await paneTabs.nth(index).evaluate(el => el === document.activeElement), true);
+      assert.equal(await narrowSwitcher.locator('[role="tab"][tabindex="0"]').count(), 1);
+      assert.equal(await panes.nth(index).getAttribute('data-focused'), 'true');
+    }
     await paneTabs.nth(1).click();
     await paneTabs.nth(1).and(narrowSwitcher.locator('[aria-selected="true"]')).waitFor();
     await paneTabs.nth(2).click();

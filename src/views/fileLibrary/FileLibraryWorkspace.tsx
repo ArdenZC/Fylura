@@ -364,7 +364,10 @@ function FileLibraryPane() {
               <>
                 {ownsMultiToolbar && multiToolbarSlot ? createPortal(locationRowNode, multiToolbarSlot) : null}
                 <header className="wb-subpane-head" data-subpane-focused={pane.focused ? "true" : "false"}>
-                  <span className="wb-subpane-badge">{paneBadgeLetter}</span>
+                  <span className="wb-subpane-badge">
+                    <span className="wb-glass-label">{t("wbPane")} </span>{paneBadgeLetter}
+                    {pane.focused && <span className="wb-glass-label"> · {t("wbCurrentPaneShort")}</span>}
+                  </span>
                   {editingSubpanePath ? (
                     <form
                       className="wb-subpane-path-form"

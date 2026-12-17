@@ -1,5 +1,6 @@
 @import "./inspector.css";
 @import "./controls.css";
+@import "./multiPane.css";
 @import "./workbenchGlass.css";
 
 [data-wallpaper="aurora_bay"] { background-image: url("./wallpapers/aurora_bay.svg?no-inline"); }
@@ -215,7 +216,6 @@
   width: 14px;
   height: 14px;
 }
-:root[data-appearance="liquid"] .wb-subpane-head,
 :root[data-appearance="liquid"] .wb-workbench .shared-file-list-header {
   background: rgb(var(--glass-rgb) / .32);
   border-radius: 13px;

@@ -1,7 +1,7 @@
 import { usePreviewShortcut } from "../preview/usePreviewShortcut";
 import { createPortal } from "react-dom";
 import { usePaneQuerySelector, usePane } from "../workbench/PaneContext";
-import { ArrowUp, ChevronRight, Clock3, Folder, FolderOpen, LoaderCircle, MapPin, RefreshCw, Star } from "lucide-react";
+import { ArrowUp, ChevronRight, Download, FileText, House, Monitor, Folder, FolderOpen, LoaderCircle, MapPin, RefreshCw } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useLayoutEffect, useState, type ReactNode } from "react";
 import { NoticeBanner, SearchField, StateBlock } from "../../shared/ui";
 import { useCommandContext, useI18nContext } from "../../../contexts/AppContexts";
@@ -44,6 +44,7 @@ import { useFileManagementStore } from "../management/fileManagementStore";
 import { useBrowseManagementSurface } from "../management/useManagementSurfaces";
 import { useAppStore } from "../../../store/useAppStore";
 import "./browseMode.css";
+import "./browseStart.css";
 /* v4：组件样式之后再压一层，避免被 browseMode.css 覆盖 */
 import "../../../styles/v4-files-ui.css";
 
@@ -932,36 +933,21 @@ export function BrowseLocationPicker({
 
   return (
     <div className="browse-mode" data-browse-source-owner="browse" data-browse-state="locations">
-      <header className="browse-mode-header">
-        <div className="browse-location-intro min-w-0">
-          {/* v3.44 起始页：图标 → 标题 → 一行说明 */}
-          <span className="browse-start-icon" aria-hidden="true"><Folder size={18} /></span>
-          <h2 className="browse-mode-title truncate text-base font-semibold">{detached ? t("fileLibraryBrowseDetachedTitle") : t("browseLocationsTitle")}</h2>
-          <p className="browse-mode-description">
-            {detached ? t("fileLibraryBrowseDetachedDesc") : t("browseLocationsDesc")}
-          </p>
+      <header className="browse-start-heading">
+        <div className="min-w-0">
+          <h2>{detached ? t("fileLibraryBrowseDetachedTitle") : t("browseLocationsTitle")}</h2>
+          <p>{detached ? t("fileLibraryBrowseDetachedDesc") : t("browseLocationsDesc")}</p>
         </div>
-        <div className="flex flex-wrap items-center justify-end gap-2">
-          <button
-            className="browse-action"
-            type="button"
-            disabled={source.admissionLoading}
-            data-browse-choose-folder="true"
-            onClick={() => void source.chooseFolder()}
-          >
-            <FolderOpen size={15} aria-hidden="true" />
-            {t("browseChooseFolder")}
-          </button>
-          <button
-            className="browse-action"
-            type="button"
-            disabled={source.locationState === "loading" || source.admissionLoading}
-            onClick={() => { void source.loadLocations(); void places.reload(); }}
-          >
-            <RefreshCw size={15} aria-hidden="true" />
-            {t("browseLocationsRetry")}
-          </button>
-        </div>
+        <button
+          className="browse-action browse-start-choose"
+          type="button"
+          disabled={source.admissionLoading}
+          data-browse-choose-folder="true"
+          onClick={() => void source.chooseFolder()}
+        >
+          <FolderOpen size={15} aria-hidden="true" />
+          {t("browseChooseFolder")}
+        </button>
       </header>
 
       {unavailable && <div role="alert" className="grid min-w-0 gap-2 p-3 text-sm">
@@ -989,7 +975,18 @@ export function BrowseLocationPicker({
       <BrowsePlacesSection places={places} t={t} />
 
       <div className="browse-location-panel">
-        <h3 className="browse-location-section-title">{t("browseLocationsLibraryTitle")}</h3>
+        <div className="browse-start-library-heading">
+          <h3 className="browse-location-section-title">{t("browseLocationsLibraryTitle")}</h3>
+          <button
+            className="browse-action"
+            type="button"
+            disabled={source.locationState === "loading" || source.admissionLoading}
+            onClick={() => { void source.loadLocations(); void places.reload(); }}
+          >
+            <RefreshCw size={15} aria-hidden="true" />
+            {t("browseLocationsRetry")}
+          </button>
+        </div>
         {showLoading ? (
           <StateBlock
             tone="info"
@@ -1001,12 +998,6 @@ export function BrowseLocationPicker({
             tone="error"
             title={t("browseLocationsEmptyTitle")}
             description={t("browseLocationsEmptyDesc")}
-            primaryAction={(
-              <button className="browse-action" type="button" onClick={() => void source.loadLocations()}>
-                <RefreshCw size={15} aria-hidden="true" />
-                {t("browseLocationsRetry")}
-              </button>
-            )}
           />
         ) : showEmpty ? (
           <StateBlock
@@ -1032,7 +1023,8 @@ function BrowsePlacesSection({
   places: ReturnType<typeof useBrowsePlaces>;
   t: ReturnType<typeof useI18nContext>["t"];
 }) {
-  if (places.state === "loading" && places.entries.length === 0) {
+  const shortcuts = places.entries.filter((entry) => entry.kind === "system" && !entry.volume);
+  if (places.state === "loading" && shortcuts.length === 0) {
     return (
       <section className="browse-places" data-browse-places-state="loading" aria-busy="true">
         <h3 className="browse-location-section-title">{t("browsePlacesTitle")}</h3>
@@ -1040,7 +1032,7 @@ function BrowsePlacesSection({
       </section>
     );
   }
-  if (places.entries.length === 0) {
+  if (shortcuts.length === 0) {
     return (
       <section className="browse-places" data-browse-places-state={places.state}>
         <h3 className="browse-location-section-title">{t("browsePlacesTitle")}</h3>
@@ -1053,13 +1045,20 @@ function BrowsePlacesSection({
       <h3 className="browse-location-section-title">{t("browsePlacesTitle")}</h3>
       <div className="browse-location-grid" data-browse-places="true">
         {/* 起始页的「常用位置」只放系统文件夹；磁盘卷与收藏/最近位置另有归属 */}
-        {places.entries.filter((entry) => entry.kind === "system" && !entry.volume).map((entry) => (
+        {shortcuts.map((entry) => (
           <BrowsePlaceCard key={entry.key} entry={entry} places={places} t={t} />
         ))}
       </div>
     </section>
   );
 }
+
+const placeIcons: Record<string, typeof Folder> = {
+  "system:home": House,
+  "system:desktop": Monitor,
+  "system:downloads": Download,
+  "system:documents": FileText
+};
 
 function BrowsePlaceCard({
   entry,
@@ -1071,16 +1070,12 @@ function BrowsePlaceCard({
   t: ReturnType<typeof useI18nContext>["t"];
 }) {
   const opening = places.openingKey === entry.key;
-  const icon = entry.kind === "favorite"
-    ? <Star size={17} aria-hidden="true" />
-    : entry.kind === "recent"
-      ? <Clock3 size={17} aria-hidden="true" />
-      : <Folder size={17} aria-hidden="true" />;
-  /* v3.44 的常用位置是整块可点的卡：图标 / 名称 / 状态，没有第二颗按钮 */
+  const Icon = placeIcons[entry.key] ?? Folder;
   return (
     <article
       className={`browse-location-card browse-place-card${entry.openable ? "" : " is-unavailable"}`}
       data-browse-place={entry.kind}
+      data-shortcut={entry.key}
       data-browse-place-openable={entry.openable ? "true" : "false"}
     >
       <button
@@ -1092,7 +1087,7 @@ function BrowsePlaceCard({
         onClick={() => void places.openPlace(entry)}
       >
         <span className="browse-location-card-icon browse-place-icon" aria-hidden="true">
-          {opening ? <LoaderCircle className="animate-spin" size={16} /> : icon}
+          {opening ? <LoaderCircle className="animate-spin" size={16} /> : <Icon size={18} />}
         </span>
         <strong className="browse-place-name">{entry.label}</strong>
         <span className="browse-place-meta">{opening ? t("browseLocationOpening") : browsePlaceStatusLabel(entry, t)}</span>

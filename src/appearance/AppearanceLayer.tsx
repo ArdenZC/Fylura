@@ -1,6 +1,6 @@
 import { useLayoutEffect } from "react";
 import { defaults, preferenceKey, syncAppearance, useAppearance, type Appearance } from "./preferences";
-import { restorePhoto, usePhoto } from "./wallpaper";
+import { photoKey, readabilityBoost, restorePhoto, usePhoto } from "./wallpaper";
 import type { Preset } from "./preferences";
 
 export function wallpaperName(p: Appearance, dark: boolean): Preset | "photo" | "solid" {
@@ -22,6 +22,7 @@ export function AppearanceLayer({ dark }: { dark: boolean }) {
     } catch { /* optional UI preferences */ }
     const sync = (e: StorageEvent) => {
       if (e.key === null || e.key === preferenceKey) syncAppearance();
+      if (e.key === null || e.key === photoKey) restorePhoto(true);
     };
     window.addEventListener("storage", sync);
     return () => window.removeEventListener("storage", sync);
@@ -35,9 +36,11 @@ export function AppearanceLayer({ dark }: { dark: boolean }) {
     root.toggleAttribute("data-solid-glass", p.reduceTransparency);
     root.toggleAttribute("data-custom-glass", p.clarity !== defaults.clarity || p.background !== "default");
     root.style.setProperty("--glass-adjust", String((defaults.clarity - p.clarity) * 0.0024));
-    root.style.setProperty("--glass-protection", name === "photo" || name === "solid" ? ".12" : "0");
+    const boost = name === "photo" || name === "solid"
+      ? readabilityBoost(name === "photo" ? tint : p.color, dark) : 0;
+    root.style.setProperty("--glass-protection", String(boost));
     root.style.setProperty("--ambient-photo", name === "photo" && p.tint === "auto" && tint ? tint : "transparent");
-  }, [p, name, tint]);
+  }, [p, name, tint, dark]);
 
   useLayoutEffect(() => {
     if (p.style !== "liquid" || p.motion !== "full" || window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;

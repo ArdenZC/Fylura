@@ -1,7 +1,7 @@
 import { create } from "zustand";
 
 // Keep a bounded, re-encoded local copy. No path, metadata, or executable SVG input.
-const key = "zc-wallpaper-jpeg-v1";
+export const photoKey = "zc-wallpaper-jpeg-v1";
 const maxLength = 1_200_000;
 type Photo = { url: string; tint: string; busy: boolean; failed: boolean };
 export const usePhoto = create<Photo>(() => ({ url: "", tint: "", busy: false, failed: false }));
@@ -19,26 +19,37 @@ function replace(url: string, tint: string) {
   if (old) URL.revokeObjectURL(old);
 }
 
-export function restorePhoto() {
-  if (usePhoto.getState().url) return;
+export function restorePhoto(refresh = false) {
+  if (!refresh && usePhoto.getState().url) return;
   try {
-    const raw = localStorage.getItem(key);
-    if (!raw) return;
+    const raw = localStorage.getItem(photoKey);
+    if (!raw) return replace("", "");
     const { data, tint } = JSON.parse(raw);
     if (!/^#[0-9a-f]{6}$/i.test(tint)) throw Error("Invalid tint");
     replace(install(data), tint);
-  } catch { usePhoto.setState({ failed: true }); }
+  } catch {
+    replace("", "");
+    usePhoto.setState({ failed: true });
+  }
 }
 
 export function removePhoto() {
   try {
-    localStorage.removeItem(key);
+    localStorage.removeItem(photoKey);
     replace("", "");
     return true;
   } catch {
     usePhoto.setState({ failed: true });
     return false;
   }
+}
+
+/** Approximate risk from the sampled background, never a text contrast measurement. */
+export function readabilityBoost(tint: string, dark: boolean) {
+  if (!/^#[a-f0-9]{6}$/i.test(tint)) return 0.14;
+  const channels = [1, 3, 5].map(i => parseInt(tint.slice(i, i + 2), 16) / 255);
+  const brightness = channels[0] * .213 + channels[1] * .715 + channels[2] * .072;
+  return .08 + .22 * (dark ? brightness : 1 - brightness);
 }
 
 export function sampleTint(image: CanvasImageSource) {
@@ -81,7 +92,7 @@ export async function importPhoto(file: File) {
       if (data.length > maxLength) continue;
       const tint = sampleTint(canvas);
       const url = install(data);
-      try { localStorage.setItem(key, JSON.stringify({ data, tint })); }
+      try { localStorage.setItem(photoKey, JSON.stringify({ data, tint })); }
       catch { URL.revokeObjectURL(url); return false; }
       replace(url, tint);
       return true;

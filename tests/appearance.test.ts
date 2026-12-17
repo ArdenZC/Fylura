@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { defaults, readAppearance } from "../src/appearance/preferences";
+import { readabilityBoost } from "../src/appearance/wallpaper";
 import { wallpaperName } from "../src/appearance/AppearanceLayer";
 
 describe("appearance compatibility", () => {
@@ -16,6 +17,12 @@ describe("appearance compatibility", () => {
       zoom: 2000, blur: -1, x: "100", motion: "off", reduceTransparency: "true"
     }) });
     expect(value).toEqual({ ...defaults, zoom: 180, blur: 0, motion: "off" });
+  });
+
+  it("raises protection for backgrounds opposite to the theme", () => {
+    expect(readabilityBoost("#ffffff", true)).toBeGreaterThan(readabilityBoost("#000000", true));
+    expect(readabilityBoost("#000000", false)).toBeGreaterThan(readabilityBoost("#ffffff", false));
+    expect(readabilityBoost("", false)).toBeGreaterThan(0);
   });
 
   it("switches the automatic wallpaper only, preserving explicit choices in both modes", () => {

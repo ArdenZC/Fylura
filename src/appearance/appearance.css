@@ -29,7 +29,7 @@
   background: linear-gradient(155deg,#edf9ff32,transparent 55%), var(--ambient-photo);
   opacity: .18;
 }
-.dark .appearance-layer::after { background: #020e29; opacity: .32; }
+.dark .appearance-layer::after { background: linear-gradient(#020e29c9,#020e29c9), var(--ambient-photo); opacity: .32; }
 :root[data-appearance="liquid"] {
   --glass-rgb: 248 252 255;
   --glass-clear: .34;
@@ -204,6 +204,7 @@
 }
 @media (forced-colors: active) {
   .appearance-layer { display: none; }
+  :root[data-appearance="liquid"] .wb-workbench .shared-file-list-icon[data-file-kind]:not([data-file-kind="folder"]) > svg:first-child { stroke: CanvasText; }
   .ap-controls button[aria-pressed="true"] { outline: 2px solid Highlight; }
 }
 
@@ -219,16 +220,17 @@
 :root[data-appearance="classic"][data-solid-glass] { --classic-adjust: .6; }
 :root[data-appearance="liquid"] .zc-inspector-bottom-actions { grid-template-columns: repeat(auto-fit,minmax(130px,1fr)); }
 :root[data-appearance="liquid"] .wb-workbench .shared-file-list-icon[data-file-kind]:not([data-file-kind="folder"]) {
-  background: linear-gradient(142deg,#ffffff38,transparent), currentColor;
+  background: linear-gradient(142deg,#ffffff26,transparent), color-mix(in srgb,currentColor 82%,#062454);
   box-shadow: inset 0 1px 1px #ffffff73, 0 2px 4px #132e511f;
   width: 23px;
+  flex-basis: 23px;
   height: 23px;
   display: inline-grid;
   place-items: center;
   border-radius: 7px;
 }
-:root[data-appearance="liquid"] .wb-workbench .shared-file-list-icon[data-file-kind]:not([data-file-kind="folder"]) svg {
-  color: white;
+:root[data-appearance="liquid"] .wb-workbench .shared-file-list-icon[data-file-kind]:not([data-file-kind="folder"]) > svg:first-child {
+  stroke: white;
   width: 14px;
   height: 14px;
 }

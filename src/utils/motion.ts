@@ -37,7 +37,7 @@ function cssDuration(name: string, fallback: number) {
 
 export function prefersReducedMotion() {
   try {
-    return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    return document.documentElement.dataset.glassMotion === "off" || window.matchMedia("(prefers-reduced-motion: reduce)").matches;
   } catch {
     return false;
   }

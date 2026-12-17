@@ -397,7 +397,7 @@
 }
 
 .zc-preview-safe-html-root :where(blockquote) {
-  border-left: 3px solid var(--zc-primary);
+  border-radius: 8px;
   background: color-mix(in srgb, var(--zc-surface-subtle) 72%, transparent);
   padding: .35rem .85rem;
   color: var(--zc-text-secondary);

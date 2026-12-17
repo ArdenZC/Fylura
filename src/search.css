@@ -75,3 +75,9 @@ textarea:focus-visible {
     scroll-behavior: auto !important;
   }
 }
+
+[data-appearance="liquid"] [data-command-modal="true"] {
+  border-radius: 22px;
+  background: color-mix(in srgb, var(--zc-surface) 95%, transparent);
+  backdrop-filter: blur(36px);
+}

@@ -4,7 +4,7 @@ Current delivery truth is in [STATUS](STATUS.md). [ADR-0016](DECISIONS/0016-file
 
 ## Product capability roadmap
 
-The current product scope ends at S08. S06, S07 and S08 proceed in parallel where independent. After S08, stop adding features and focus on integration, usability, performance, security, installed Windows/macOS acceptance and release preparation. Existing AI functions receive maintenance only. Keep the current v3.42 visual design, Light/Dark/System and density controls.
+The current product scope ends at S08. S06, S07 and S08 proceed in parallel where independent. After S08, stop adding features and focus on integration, usability, performance, security, installed Windows/macOS acceptance and release preparation. Existing AI functions receive maintenance only. The approved appearance exception adds Liquid Glass v3.0 alongside the #649 Classic shell. Retain Light/Dark/System, density and existing workbench behavior. Verify the file workspace and wallpaper controls on both native platforms before release.
 
 | Stage | Product outcome and scope |
 | --- | --- |

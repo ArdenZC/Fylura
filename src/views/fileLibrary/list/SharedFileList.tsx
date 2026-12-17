@@ -17,7 +17,8 @@ import {
 } from "lucide-react";
 import { useMarkTargets } from "../context/useMarkTargets";
 import { getAllBrowseTags, type BrowsePersonalMark, useBrowsePersonalMarksSnapshot } from "../context/browsePersonalMarksStore";
-import { memo, useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent, type PointerEvent as ReactPointerEvent } from "react";
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent, type PointerEvent as ReactPointerEvent } from "react";
+import { useAppearance } from "../../../appearance/preferences";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import type { BrowseSortSpec } from "../../../types/fileWorkspace";
 import type { Language } from "../../../i18n";
@@ -94,7 +95,8 @@ export function loadedSelectionState(interaction: PresentationInteractionProject
   return { selected, all, some: selected > 0 && !all };
 }
 
-export function listRowHeight(density: string | undefined) {
+export function listRowHeight(density: string | undefined, liquid = false) {
+  if (liquid) return density === "compact" ? 34 : 44;
   return density === "compact" ? ROW_HEIGHT_COMPACT : ROW_HEIGHT_DEFAULT;
 }
 
@@ -211,7 +213,8 @@ export function SharedFileList({
   const loadMoreInFlightRef = useRef(false);
   const typeAheadRef = useRef({ text: "", time: 0 });
   const density = useAppStore((state) => state.density);
-  const rowHeight = listRowHeight(pane?.wideMultiPane ? "compact" : density);
+  const liquid = useAppearance(s => s.value.style === "liquid");
+  const rowHeight = listRowHeight(pane?.wideMultiPane ? "compact" : density, liquid);
   const shellRef = useRef<HTMLDivElement | null>(null);
   const [containerWidth, setContainerWidth] = useState(0);
   const rowVirtualizer = useVirtualizer({
@@ -223,8 +226,13 @@ export function SharedFileList({
 
   // A density change alters every row's height, so the virtualiser must
   // re-measure instead of keeping the previous estimate.
-  useEffect(() => {
+  const previousHeight = useRef(rowHeight);
+  useLayoutEffect(() => {
+    const element = scrollRef.current;
+    const anchor = (element?.scrollTop ?? 0) / previousHeight.current;
     rowVirtualizer.measure();
+    if (element && previousHeight.current !== rowHeight) element.scrollTop = anchor * rowHeight;
+    previousHeight.current = rowHeight;
   }, [rowHeight, rowVirtualizer]);
 
   useEffect(() => {

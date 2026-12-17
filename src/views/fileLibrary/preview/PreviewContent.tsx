@@ -1,3 +1,4 @@
+import { sampleTint } from "../../../appearance/wallpaper";
 import { PreviewReader } from "./PreviewReader";
 import { File, Folder, LoaderCircle, TriangleAlert } from "lucide-react";
 import { Children, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
@@ -632,7 +633,16 @@ function ImageRepresentation({
       className="zc-preview-image-value"
       src={displayedAsset.url}
       alt={alt}
-      onLoad={() => handleImageLoad(displayedAsset.url!)}
+      onLoad={event => {
+        handleImageLoad(displayedAsset.url!);
+        const image = event.currentTarget;
+        if (document.documentElement.dataset.appearance !== "liquid") return;
+        // Only use pixels already granted to the preview. Never re-open a file.
+        try {
+          const tint = sampleTint(image);
+          image.closest<HTMLElement>(".zc-preview-image-stage")?.style.setProperty("--preview-tint", tint);
+        } catch { /* keep the neutral stage when canvas access is unavailable */ }
+      }}
       onError={() => markImageFailure("failed")}
     />
   );

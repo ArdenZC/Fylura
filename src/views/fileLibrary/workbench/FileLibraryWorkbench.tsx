@@ -1,3 +1,4 @@
+import { useAppearance } from "../../../appearance/preferences";
 import { LinkedNavigation } from "./LinkedNavigation";
 import { WorkbenchLayout } from "./WorkbenchLayout";
 import { isTauri } from "@tauri-apps/api/core";
@@ -643,7 +644,9 @@ function WorkbenchSession({
 
   const [paneMenuOpen, setPaneMenuOpen] = useState(false);
   const [paneMenuClosing, setPaneMenuClosing] = useState(false);
-  const [multiTreeOpen, setMultiTreeOpen] = useState(true);
+  const liquid = useAppearance(s => s.value.style === "liquid");
+  const [multiTreeOverride, setMultiTreeOpen] = useState<boolean | undefined>();
+  const multiTreeOpen = multiTreeOverride ?? !liquid;
   const paneMenuRef = useRef<HTMLDivElement | null>(null);
   const paneMenuTriggerRef = useRef<HTMLButtonElement | null>(null);
   const paneMenuTimerRef = useRef<number | null>(null);
@@ -763,7 +766,7 @@ function WorkbenchSession({
                 data-file-library-nav-toggle="true"
                 aria-label={multiTreeOpen ? t("fileLibraryNavigationClose") : t("fileLibraryNavigationOpen")}
                 aria-expanded={multiTreeOpen}
-                onClick={() => setMultiTreeOpen((open) => !open)}
+                onClick={() => setMultiTreeOpen(!multiTreeOpen)}
               >
                 {multiTreeOpen ? <PanelLeftClose size={15} aria-hidden="true" /> : <PanelLeftOpen size={15} aria-hidden="true" />}
                 <span>{t("fileLibraryNavigationLabel")}</span>

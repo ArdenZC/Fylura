@@ -37,8 +37,9 @@ import { PressMotion } from "./motion/PressMotion";
 import { SegmentedMotion } from "./motion/SegmentedMotion";
 import { CountBadge } from "./motion/CountBadge";
 import { playOverlayEnter, playOverlayExit, playPageEnter, prefersReducedMotion } from "../utils/motion";
+import { AppearanceLayer } from "../appearance/AppearanceLayer";
 import { requestBatchRename, requestSettingsSection } from "./spotlight/commandRegistry";
-import { useCommandContext, useI18nContext, useNavigationContext, useWindowContext } from "../contexts/AppContexts";
+import { useCommandContext, useI18nContext, useNavigationContext, useThemeContext, useWindowContext } from "../contexts/AppContexts";
 import { useAppStore } from "../store/useAppStore";
 import { useWatcherStatusStore } from "../store/useWatcherStatusStore";
 import { deriveWatcherPresentation, watcherPresentationNeedsAttention } from "../utils/watcherPresentation";
@@ -164,6 +165,7 @@ export function AppShell() {
   const sidebarRail = useAppStore((state) => state.sidebarRail);
   const setSidebarHidden = useAppStore((state) => state.setSidebarHidden);
   const setSidebarRail = useAppStore((state) => state.setSidebarRail);
+  const { effectiveTheme } = useThemeContext();
   const density = useAppStore((state) => state.density);
   const previewActionCount = useOrganizationPlanStore((state) => organizationPlanPendingReview(state.plans, state.activePlan));
   const executionIntent = useOperationQueueStore((state) => state.executionIntent);
@@ -213,6 +215,7 @@ export function AppShell() {
       {!isSearchMode && <SearchLibraryHandoff />}
       {isSearchMode ? <SearchWindow /> : (
         <div className={appRoot} data-density={density}>
+          <AppearanceLayer dark={effectiveTheme === "dark"} />
           <PressMotion />
           <SegmentedMotion />
           <AmbientMesh />

@@ -10,6 +10,7 @@
 @import "./styles/v6-pages.css";
 @import "./styles/v7-shell.css";
 @import "./styles/v342-flagship.css";
+@import "./appearance/appearance.css";
 
 :root {
   color-scheme: light;

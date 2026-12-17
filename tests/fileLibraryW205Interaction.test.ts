@@ -4,7 +4,8 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { useAppearance } from "../src/appearance/preferences";
 import { makeTranslator } from "../src/i18n";
 import type { FileLibrarySummary } from "../src/types/domain";
 import type { BrowseEntry } from "../src/types/fileWorkspace";
@@ -236,7 +237,13 @@ describe("W2-05 interaction convergence", () => {
     expect(list.getAttribute("aria-activedescendant")).toBe(focusedRowId);
   });
 
-  it("defines bounded no-focus keyboard destinations instead of relying on -1 arithmetic", async () => {
+  it.each([
+    ["classic", "browse-2"],
+    ["liquid", "browse-3"]
+  ] as const)("defines bounded no-focus keyboard destinations for %s", async (style, pageTarget) => {
+    const previous = useAppearance.getState().value;
+    useAppearance.setState({ value: { ...previous, style } });
+    onTestFinished(() => { useAppearance.setState({ value: previous }); });
     const entries = Array.from({ length: 8 }, (_, index) =>
       adaptBrowseEntry(browseEntry(`browse-${index}`))
     );
@@ -249,7 +256,7 @@ describe("W2-05 interaction convergence", () => {
     expect(nextNavigationIndex("Home", -1, 8, list)).toBe(0);
     expect(nextNavigationIndex("End", -1, 8, list)).toBe(7);
     expect(nextNavigationIndex("PageUp", -1, 8, list)).toBe(0);
-    // Page size follows the v3.40 46px row measured inside the mounted list.
+    // The helper defaults to Classic. The mounted list passes its effective row height.
     expect(nextNavigationIndex("PageDown", -1, 8, list)).toBe(2);
     expect(nextNavigationIndex("ArrowUp", 0, 8, list)).toBe(0);
     expect(nextNavigationIndex("ArrowDown", 7, 8, list)).toBe(7);
@@ -262,7 +269,7 @@ describe("W2-05 interaction convergence", () => {
       ["Home", "browse-0"],
       ["End", "browse-7"],
       ["PageUp", "browse-0"],
-      ["PageDown", "browse-2"]
+      ["PageDown", pageTarget]
     ] as const) {
       setFocusedId.mockClear();
       await act(async () => {

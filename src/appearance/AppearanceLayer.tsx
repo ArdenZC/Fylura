@@ -57,18 +57,23 @@ export function AppearanceLayer({ dark }: { dark: boolean }) {
   }, [p.style, p.motion]);
 
   if (!visible) return null;
+  return <div aria-hidden="true" className="appearance-layer">
+    <WallpaperImage p={p} dark={dark} photo={photo} />
+  </div>;
+}
+
+export function WallpaperImage({ p, dark, photo }: { p: Appearance; dark: boolean; photo: string }) {
+  const name = wallpaperName(p, dark);
   const background = name === "photo" && !photo ? (dark ? "deep_ocean" : "glacier_dawn") : name;
   return (
-    <div aria-hidden="true" className="appearance-layer">
-      <div data-wallpaper={background} style={{
-        backgroundImage: background === "photo" ? `url("${photo}")` : undefined,
-        backgroundColor: background === "solid" ? p.color : undefined,
-        backgroundSize: p.fit === "center" ? "auto" : p.fit,
-        backgroundPosition: `${p.x}% ${p.y}%`,
-        transformOrigin: `${p.x}% ${p.y}%`,
-        transform: `scale(${p.zoom / 100})`,
-        filter: p.blur ? `blur(${p.blur}px)` : undefined
-      }} />
-    </div>
+    <div data-wallpaper={background} style={{
+      backgroundImage: background === "photo" ? `url("${photo}")` : undefined,
+      backgroundColor: background === "solid" ? p.color : undefined,
+      backgroundSize: p.fit === "center" ? "auto" : p.fit,
+      backgroundPosition: `${p.x}% ${p.y}%`,
+      transformOrigin: `${p.x}% ${p.y}%`,
+      transform: `scale(${p.zoom / 100})`,
+      filter: p.blur ? `blur(${p.blur}px)` : undefined
+    }} />
   );
 }

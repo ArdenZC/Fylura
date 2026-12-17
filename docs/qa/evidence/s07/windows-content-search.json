@@ -1,0 +1,71 @@
+{
+  "platform": "Windows x64, cargo test unoptimized debug=0, 2026-12-16",
+  "baseline": "747d1140f42bed7da82540b283051b8ac24c9ab1",
+  "bounded": "search_page and search_profile.rs in the commit introducing this evidence",
+  "command": "cargo test --manifest-path src-tauri/Cargo.toml --lib live_search_profile -- --ignored --nocapture",
+  "method": "Five trials per cell, nearest rank P50/P95 (P95 is maximum). Sequential runs, uncontrolled background load. Process peak working set includes setup and earlier trials. Real local files with seeded SQLite FTS rows, synthetic stored hash mismatches by ID modulo 10 except 12 large files of 4000011 bytes. Candidate counts measure application-level checks, opens measure successful content opens. Up to two pages of ten hits, including authorization of lookahead. Not exhaustive traversal. No IPC or UI timing.",
+  "cancelMethod": "frequent, 0% invalid, page size 100, cancel after 5 ms. Measured from cancellation signal to database call returning an error.",
+  "cancelColumns": [
+    "index_size",
+    "run",
+    "latency_us"
+  ],
+  "cancel": [
+    [
+      10000,
+      1,
+      1903
+    ],
+    [
+      10000,
+      2,
+      199
+    ],
+    [
+      10000,
+      3,
+      403
+    ],
+    [
+      10000,
+      4,
+      191
+    ],
+    [
+      10000,
+      5,
+      4889
+    ],
+    [
+      100000,
+      1,
+      107
+    ],
+    [
+      100000,
+      2,
+      130
+    ],
+    [
+      100000,
+      3,
+      132
+    ],
+    [
+      100000,
+      4,
+      744
+    ],
+    [
+      100000,
+      5,
+      375
+    ]
+  ],
+  "unverified": [
+    "external volume",
+    "cloud placeholder",
+    "concurrent policy updates during measured workload",
+    "macOS"
+  ]
+}

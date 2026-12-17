@@ -559,7 +559,28 @@ export interface StartAnalysisRunRequest {
   requestKey?: string | null;
 }
 
+export interface StorageRankedEntry {
+  name: string;
+  parent: string;
+  path: string;
+  bytes: number;
+}
+
+export interface StorageUsage {
+  directBytes: number;
+  directoryCount: number;
+  logicalBytes: number;
+  fileCount: number;
+  skipped: number;
+  permissionDenied: number;
+  directories: StorageRankedEntry[];
+  files: StorageRankedEntry[];
+  types: Partial<Record<"images" | "video" | "audio" | "documents" | "apps" | "archives" | "other", number>>;
+}
+
 export interface AnalysisRun {
+  /** Display-only, current-session projection of the completed run revision. */
+  storageUsage?: StorageUsage;
   id: string;
   requestKey: string;
   requestAttempt: number;
@@ -904,7 +925,7 @@ export interface FilePersonalMetadataResponse {
 export type FilePersonalMetadataRequest =
   | { kind: "get"; fileId: string }
   | { kind: "update"; fileId: string; note: string; favorite: boolean; expectedRevision: number }
-  | { kind: "list"; favorites: boolean; offset: number };
+  | { kind: "list"; favorites: boolean; offset: number; tagId?: string };
 
 export interface FileLibraryDetail {
   id: string;
@@ -1026,6 +1047,12 @@ export interface DeleteUserTagRequest {
   expectedUsageCount: number;
   expectedRevision: number;
 }
+
+export interface GlobalSavedQuery {
+  globalSearch: { text: string; filters: GlobalSearchFilters; modifiedWithinDays?: 7 | 30 };
+}
+
+export type SmartFolder = Omit<LibrarySavedView, "query"> & { query: GlobalSavedQuery };
 
 export interface LibrarySavedView {
   id: string;
@@ -1293,6 +1320,19 @@ export interface AppSettings {
   launchAtLogin: boolean;
   backgroundIndexOnStartup: boolean;
   searchHotkey: string;
+  folderFilterShortcut?: string;
+  newTabShortcut?: string;
+  closeTabShortcut?: string;
+  copyShortcut?: string;
+  cutShortcut?: string;
+  pasteShortcut?: string;
+  renameShortcut?: string;
+  basketShortcut?: string;
+  backShortcut?: string;
+  forwardShortcut?: string;
+  previewShortcut?: string;
+  paneShortcut?: string;
+  compareShortcut?: string;
   searchScopeMode: SearchScopeMode;
   customSearchRoots: SearchRootSetting[];
   organizeRootMode: OrganizeRootMode;
@@ -1352,6 +1392,34 @@ export interface FileRecord {
   is_stale?: boolean;
 }
 
+export type KnownGlobalIndexStatusCode =
+  | "discovered"
+  | "building"
+  | "indexing"
+  | "partially_searchable"
+  | "syncing"
+  | "ready"
+  | "partial"
+  | "paused"
+  | "rebuild_required"
+  | "recovery_required"
+  | "permission_required"
+  | "authorization_required"
+  | "busy"
+  | "database_busy"
+  | "service_busy"
+  | "spotlight_unavailable"
+  | "spotlight_not_indexed"
+  | "spotlight_external_not_indexed"
+  | "fsevents_unavailable"
+  | "watcher_unavailable"
+  | "offline"
+  | "unavailable"
+  | "error";
+
+/** Backend status strings remain forward compatible while known states stay discoverable. */
+export type GlobalIndexStatusCode = KnownGlobalIndexStatusCode | (string & {});
+
 export interface GlobalVolume {
   id: string;
   platform: string;
@@ -1363,7 +1431,7 @@ export interface GlobalVolume {
   enabled: boolean;
   scopeAuthorizationState: "not_required" | "not_authorized" | "legacy_confirmation_required" | "authorized";
   provider: string;
-  indexStatus: string;
+  indexStatus: GlobalIndexStatusCode;
   lastError: string | null;
   journalId: string | null;
   journalCursor: string | null;
@@ -1393,7 +1461,24 @@ export interface GlobalSearchResult {
   rank: number;
 }
 
+/** Ranges are inclusive. Sizes use bytes and dates use Unix seconds. */
+export interface GlobalSearchFilters {
+  name?: string;
+  extension?: string;
+  kind?: "file" | "directory";
+  minSize?: number;
+  maxSize?: number;
+  modifiedFrom?: number;
+  modifiedTo?: number;
+  createdFrom?: number;
+  createdTo?: number;
+  path?: string;
+  sourceId?: string;
+  mode?: "literal" | "terms" | "wildcard" | "regex" | "boolean" | "pinyin" | "initials";
+}
+
 export interface GlobalSearchRequest {
+  filters?: GlobalSearchFilters;
   version: 2;
   requestId: string;
   query: string;
@@ -1404,9 +1489,10 @@ export interface GlobalSearchRequest {
 
 export interface GlobalSearchSourceHealth {
   sourceId: string;
+  authorized?: boolean;
   enabled: boolean;
   provider: string;
-  status: string;
+  status: GlobalIndexStatusCode;
   lastError: string | null;
   updatedAt: number;
 }
@@ -1414,6 +1500,10 @@ export interface GlobalSearchSourceHealth {
 export type GlobalSearchResultState = "pending" | "complete" | "partial" | "empty" | "failed" | "no_source";
 
 export interface GlobalSearchResponse {
+  nextCursor?: string | null;
+  nextOffset?: number | null;
+  exactTotal?: number | null;
+  windowFull?: boolean;
   version: 2;
   requestId: string;
   normalizedQuery: string;
@@ -1442,7 +1532,7 @@ export interface GlobalIndexSource {
 export interface GlobalIndexStatus {
   platform: string;
   enabled: boolean;
-  status: string;
+  status: GlobalIndexStatusCode;
   providerStatus?: string | null;
   processedEntries: number;
   collectionComplete: boolean;
@@ -1896,6 +1986,7 @@ export interface ContentArtifact {
 }
 
 export interface ContentArtifactPage {
+  verificationPending?: boolean;
   artifacts: ContentArtifact[];
   nextCursor: string | null;
   hasMore: boolean;

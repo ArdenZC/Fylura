@@ -224,6 +224,75 @@ fn fts_benchmark_100k() {
     );
 }
 
+// Diagnostic only. Keep the one-shot gate above independent of these reads and caches.
+#[test]
+#[ignore]
+fn fts_optimize_paired_diagnostics() {
+    let dir = benchmark_temp_dir();
+    fs::create_dir_all(&dir).unwrap();
+    let db = Database::open(dir.join("seed.sqlite3")).unwrap();
+    insert_benchmark_rows(&db, DEFAULT_ROWS);
+    mark_benchmark_filter_rows(&db);
+
+    // Snapshot both sides through SQLite so committed WAL frames are included.
+    let before = dir.join("before.sqlite3");
+    let after = dir.join("after.sqlite3");
+    let snapshot = |path: &PathBuf| {
+        Connection::open(db.path())
+            .unwrap()
+            .backup(
+                rusqlite::MAIN_DB,
+                path,
+                None::<fn(rusqlite::backup::Progress)>,
+            )
+            .unwrap();
+    };
+    snapshot(&before);
+    let elapsed = db.optimize_search_index().unwrap();
+    snapshot(&after);
+    println!(
+        "sqlite={} rows={DEFAULT_ROWS} optimize_ms={elapsed}",
+        rusqlite::version()
+    );
+    drop(db);
+
+    let query = OPTIMIZE_PROBE_QUERY;
+    let phrase = build_benchmark_fts_query(query).unwrap();
+    for (stage, path) in [("before", &before), ("after", &after)] {
+        let conn = Connection::open(path).unwrap();
+        let segments: i64 = conn
+            .query_row("SELECT count(DISTINCT segid) FROM files_fts_idx", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        println!("stage={stage} segments={segments}");
+        let warmup = measure_on_connection(&conn, query, &phrase, true).unwrap();
+        print_diagnostics_line(stage, 0, &warmup);
+    }
+
+    // A new connection matches the gate. Repeat on it to expose page-cache effects.
+    // Neither mode flushes the OS file cache.
+    println!("pair,position,stage,connection,matches,rows,count_ms,search_ms");
+    for pair in 1..=20 {
+        let mut order = [("before", &before), ("after", &after)];
+        if pair % 2 == 0 {
+            order.reverse();
+        }
+        for (position, (stage, path)) in order.into_iter().enumerate() {
+            let conn = Connection::open(path).unwrap();
+            for mode in ["fresh", "reused"] {
+                let d = measure_on_connection(&conn, query, &phrase, false).unwrap();
+                assert_eq!((d.match_count, d.rows), (100, 50));
+                println!(
+                    "{pair},{position},{stage},{mode},{},{},{:.6},{:.6}",
+                    d.match_count, d.rows, d.count_ms, d.search_ms
+                );
+            }
+        }
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
 fn print_diagnostics_line(label: &str, run: usize, diagnostics: &QueryDiagnostics) {
     println!(
         "[fts-bench] label={label} scenario={} query={} run={run} matches={} count_ms={:.3} search_ms={:.3} total_ms={:.3} rows={}",
@@ -245,23 +314,32 @@ fn measure_query(
     let fts_query = build_benchmark_fts_query(query).unwrap_or_default();
     let conn = Connection::open(db.path())?;
 
+    measure_on_connection(&conn, query, &fts_query, explain)
+}
+
+fn measure_on_connection(
+    conn: &Connection,
+    query: &str,
+    fts_query: &str,
+    explain: bool,
+) -> Result<QueryDiagnostics, rusqlite::Error> {
     if explain {
         let count_params: [&dyn ToSql; 1] = [&fts_query];
         let search_params: [&dyn ToSql; 2] = [&fts_query, &SEARCH_LIMIT];
-        print_query_plan(&conn, query, "count", COUNT_SQL, &count_params)?;
-        print_query_plan(&conn, query, "search", SEARCH_SQL, &search_params)?;
+        print_query_plan(conn, query, "count", COUNT_SQL, &count_params)?;
+        print_query_plan(conn, query, "search", SEARCH_SQL, &search_params)?;
     }
 
     let total_start = Instant::now();
 
     let count_start = Instant::now();
-    let match_count = conn.query_row(COUNT_SQL, params![fts_query.as_str()], |row| row.get(0))?;
+    let match_count = conn.query_row(COUNT_SQL, params![fts_query], |row| row.get(0))?;
     let count_ms = duration_ms(count_start.elapsed());
 
     let search_start = Instant::now();
     let mut stmt = conn.prepare(SEARCH_SQL)?;
     let rows = stmt
-        .query_map(params![fts_query.as_str(), SEARCH_LIMIT], |row| {
+        .query_map(params![fts_query, SEARCH_LIMIT], |row| {
             row.get::<_, String>(0)
         })?
         .collect::<Result<Vec<_>, _>>()?;

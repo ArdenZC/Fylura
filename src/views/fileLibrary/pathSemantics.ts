@@ -73,6 +73,17 @@ export function normalizeFileLibraryPath(path: string, platform: FileLibraryPath
   return fileLibraryPathCrumbs(path, platform).at(-1)?.path ?? null;
 }
 
+/** Compare display and journal paths for invalidating a view only. Never
+ * convert these keys to Browse references or use them to authorize a write. */
+export function mutationRefreshKey(path: string, platform: FileLibraryPathPlatform): string | null {
+  const hint = platform === "windows"
+    ? path.replaceAll("\\", "/")
+        .replace(/^\/\/\?\/UNC\//i, "//")
+        .replace(/^\/\/\?\/(?=[A-Za-z]:\/)/, "")
+    : path;
+  return normalizeFileLibraryPath(hint, platform);
+}
+
 /** Append actual filesystem entry names to a checked routing hint. */
 export function appendFileLibraryPathSegments(
   path: string,

@@ -6,6 +6,8 @@ mod cloud_files_fixture;
 mod native_copy_resources;
 #[path = "support/native_copy_target.rs"]
 mod native_copy_target;
+#[path = "support/windows_buffer_profile.rs"]
+mod windows_buffer_profile;
 
 use native_copy_resources::NativeProcessMonitor;
 
@@ -2308,6 +2310,10 @@ fn native_file_hardening_smoke() {
         .expect("final-log recovered record");
     assert_eq!(final_log_recovered.status, "success");
     assert_eq!(final_log_recovered.operation_phase, "completed");
+
+    if env::var("ZC_WINDOWS_NATIVE_COPY_PROFILE").as_deref() == Ok("buffer") {
+        windows_buffer_profile::run(&db, &source_volume.join(format!("buffer-{run_id}")));
+    }
 
     if env::var("ZC_WINDOWS_NATIVE_COPY_PROFILE").as_deref() == Ok("1") {
         let copy_root = source_volume.join(format!("copy-performance-{run_id}"));

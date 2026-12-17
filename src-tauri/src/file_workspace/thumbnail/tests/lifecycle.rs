@@ -78,7 +78,12 @@ fn final_owner_cancellation_abandons_work_and_releases_capacity() {
     renderer.wait = Some(Arc::clone(&wait));
     renderer.entered = Some(Arc::clone(&entered));
     let renderer = Arc::new(renderer);
-    let service = service(gate, renderer, None, ThumbnailServiceConfig::default());
+    let service = service(
+        Arc::clone(&gate),
+        renderer,
+        None,
+        ThumbnailServiceConfig::default(),
+    );
     let task = service
         .request(ThumbnailRequest::new(
             "cancel-final",
@@ -90,14 +95,10 @@ fn final_owner_cancellation_abandons_work_and_releases_capacity() {
     wait_until(&entered);
     assert!(task.cancel());
     assert_eq!(task.join().unwrap_err(), ThumbnailError::Cancelled);
+    assert_eq!(gate.leases.load(Ordering::SeqCst), 0);
+    assert_eq!(service.inner.scheduler.snapshot().running, 0);
+    assert_eq!(service.active_request_count(), 0);
     release_wait(&wait);
-    for _ in 0..10_000 {
-        if service.inner.scheduler.snapshot().running == 0 && service.active_request_count() == 0 {
-            return;
-        }
-        thread::yield_now();
-    }
-    panic!("cancelled thumbnail work did not return to steady state");
 }
 
 #[test]
@@ -330,6 +331,11 @@ fn repeated_request_cancel_cycles_return_to_steady_state() {
             assert!(task.cancel());
             release_wait(&wait);
             assert_eq!(task.join().unwrap_err(), ThumbnailError::Cancelled);
+            assert_eq!(gate.leases.load(Ordering::SeqCst), 0);
+            assert_eq!(
+                service.inner.scheduler.snapshot().granted,
+                ResourceHints::empty()
+            );
         } else {
             release_wait(&wait);
             task.join().expect("request result");
@@ -341,4 +347,42 @@ fn repeated_request_cancel_cycles_return_to_steady_state() {
         service.inner.scheduler.snapshot().granted,
         ResourceHints::empty()
     );
+}
+
+#[test]
+fn shared_renderer_panic_releases_lease_before_same_key_retry() {
+    let gate = Arc::new(FakeGate::new("v1"));
+    let wait = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
+    let mut renderer = FakeRenderer::new(true);
+    renderer.panic_once.store(true, Ordering::SeqCst);
+    renderer.wait = Some(Arc::clone(&wait));
+    let renders = Arc::clone(&renderer.renders);
+    let service = service(
+        Arc::clone(&gate),
+        Arc::new(renderer),
+        None,
+        ThumbnailServiceConfig::default(),
+    );
+    let request = |id: &str| {
+        service
+            .request(ThumbnailRequest::new(
+                id,
+                source("shared"),
+                ThumbnailVariant::Small,
+                WorkClass::Interactive,
+            ))
+            .unwrap()
+    };
+    let first = request("first");
+    let second = request("second");
+    release_wait(&wait);
+    for task in [first, second] {
+        assert_eq!(task.join().unwrap_err(), ThumbnailError::RendererFailed);
+    }
+    assert_eq!(gate.leases.load(Ordering::SeqCst), 0);
+    assert_eq!(service.inner.scheduler.snapshot().running, 0);
+    assert_eq!(request("retry").join().unwrap().bytes, b"png");
+    assert_eq!(renders.load(Ordering::SeqCst), 2);
+    assert_eq!(gate.leases.load(Ordering::SeqCst), 0);
+    assert_eq!(service.active_request_count(), 0);
 }

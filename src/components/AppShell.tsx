@@ -574,6 +574,7 @@ export const Sidebar = memo(function Sidebar({
 
   useEffect(() => {
     if (view === "safe_trash" || view === "restore") {
+      // Reuse the history view's current generation, including manual refreshes.
       const onCount = (event: Event) => setCleanupTrashItemCount((event as CustomEvent<number | null>).detail);
       window.addEventListener("zc:cleanup-trash-count", onCount);
       return () => window.removeEventListener("zc:cleanup-trash-count", onCount);

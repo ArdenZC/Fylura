@@ -50,6 +50,7 @@ export function acceleratorFromKeyboardEvent(
   platform: NodeJS.Platform | "browser" = "browser"
 ): string | null {
   const key = normalizeEventKey(event.key);
+  if (event.ctrlKey && event.metaKey) return null;
   if (!key || BLOCKED_KEYS.has(key) || MODIFIER_KEYS.has(key)) return null;
 
   const parts: string[] = [];
@@ -126,4 +127,62 @@ function normalizeEventKey(key: string): string {
 function upperKey(key: string): string {
   if (key === " ") return "Space";
   return key.length === 1 ? key.toUpperCase() : `${key.slice(0, 1).toUpperCase()}${key.slice(1)}`;
+}
+
+export const FILE_SHORTCUTS = {
+  folderFilterShortcut: "CmdOrCtrl+F",
+  newTabShortcut: "CmdOrCtrl+T",
+  closeTabShortcut: "CmdOrCtrl+W",
+  copyShortcut: "",
+  cutShortcut: "",
+  pasteShortcut: "",
+  renameShortcut: "",
+  basketShortcut: "",
+  backShortcut: "",
+  forwardShortcut: "",
+  previewShortcut: "",
+  paneShortcut: "",
+  compareShortcut: "",
+};
+
+export type FileShortcut = keyof typeof FILE_SHORTCUTS;
+type Bindings = Partial<Record<FileShortcut, string>> & { searchHotkey: string };
+
+// Exact modifiers keep editing, pane navigation and file management commands independent.
+export function shortcutConflict(
+  action: FileShortcut | "searchHotkey",
+  next: string,
+  settings: Bindings,
+  platform: NodeJS.Platform | "browser"
+): FileShortcut | "searchHotkey" | "reserved" | null {
+  if (!next && action !== "searchHotkey" && FILE_SHORTCUTS[action] === "") return null;
+  const candidate = parseAccelerator(next, platform);
+  if (!candidate || candidate.alt && candidate.key === " " || candidate.meta && candidate.key === " ") return "reserved";
+  const matches = (binding: string) => matchesAcceleratorEvent({
+    key: candidate.key, ctrlKey: candidate.ctrl, metaKey: candidate.meta,
+    altKey: candidate.alt, shiftKey: candidate.shift
+  }, binding, platform);
+  if (action !== "searchHotkey" && matches(settings.searchHotkey)) return "searchHotkey";
+  for (const key of Object.keys(FILE_SHORTCUTS) as FileShortcut[]) {
+    if (key !== action && matches(settings[key] ?? FILE_SHORTCUTS[key])) return key;
+  }
+  if (action !== "searchHotkey" && !/^CmdOrCtrl\+(Shift\+)?[A-Z]$/.test(next)) return "reserved";
+  if (candidate.meta && candidate.ctrl || candidate.meta && platform !== "darwin") return "reserved";
+  if (!candidate.ctrl && !candidate.meta && !candidate.alt) return "reserved";
+  if (!/^[a-z0-9 ]$/.test(candidate.key)) return "reserved";
+  if ((candidate.meta || candidate.ctrl) && (
+    "acvxzylrqhi".includes(candidate.key) ||
+    candidate.shift && "np".includes(candidate.key)
+  )) return "reserved";
+  return null;
+}
+
+export function matchesFileShortcut(
+  event: KeyboardEvent, action: FileShortcut, settings: Bindings, platform: NodeJS.Platform | "browser"
+) {
+  if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.repeat ||
+      (!event.ctrlKey && !event.metaKey) || event.altKey) return false;
+  const binding = settings[action] ?? FILE_SHORTCUTS[action];
+  return !!binding && matchesAcceleratorEvent(event, binding, platform)
+    && !shortcutConflict(action, binding, settings, platform);
 }

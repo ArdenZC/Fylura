@@ -155,7 +155,7 @@ where
     objc2::exception::catch(std::panic::AssertUnwindSafe(|| {
         autoreleasepool(|_| {
             super::trace_native_qa_phase("spotlight.initial.query_create", "begin");
-            let query = new_scoped_query(source_root);
+            let query = new_scoped_query(source_root)?;
             super::trace_native_qa_phase("spotlight.initial.query_create", "end");
             super::trace_native_qa_phase("spotlight.initial.start_query", "begin");
             if !query.startQuery() {
@@ -341,7 +341,13 @@ fn run_update_watcher(
     stop_signal: &NativeRunLoopStopSignal,
 ) {
     super::trace_native_qa_phase("spotlight.realtime.query_create", "begin");
-    let query = new_scoped_query(source_root);
+    let query = match new_scoped_query(source_root) {
+        Ok(query) => query,
+        Err(error) => {
+            super::record_async_watcher_error(pending, wake, error);
+            return;
+        }
+    };
     super::trace_native_qa_phase("spotlight.realtime.query_create", "end");
     let center = NSNotificationCenter::defaultCenter();
     let pending_for_block = pending.clone();
@@ -463,22 +469,34 @@ fn record_realtime_start_failure(pending: &Mutex<PendingUpdates>, wake: &GlobalI
     );
 }
 
-fn new_scoped_query(source_root: &Path) -> Retained<NSMetadataQuery> {
+fn new_scoped_query(source_root: &Path) -> Result<Retained<NSMetadataQuery>, String> {
     let query = NSMetadataQuery::new();
-    // NSMetadataQuery accepts metadata comparison predicates, not TRUEPREDICATE.
-    // The constant format contains no interpolation or caller-controlled input.
-    let predicate = unsafe {
-        NSPredicate::predicateWithFormat_argumentArray(
-            &NSString::from_str("kMDItemFSName LIKE '*'"),
-            None,
-        )
-    };
+    // Metadata query strings use Spotlight's own comparison grammar. NSPredicate
+    // format strings are a different grammar and can produce a failed query.
+    let predicate = NSPredicate::predicateFromMetadataQueryString(&NSString::from_str(
+        "kMDItemFSName == \"*\"",
+    ))
+    .ok_or_else(|| "macos_spotlight_query_predicate_invalid".to_string())?;
     query.setPredicate(Some(&predicate));
     let root = NSURL::fileURLWithPath(&NSString::from_str(&source_root.to_string_lossy()));
     let scope: &AnyObject = root.as_ref();
     let scopes: Retained<NSArray<AnyObject>> = NSArray::from_slice(&[scope]);
     unsafe { query.setSearchScopes(&scopes) };
-    query
+    Ok(query)
+}
+
+#[cfg(test)]
+mod scoped_query_tests {
+    use super::new_scoped_query;
+    use std::path::Path;
+
+    #[test]
+    fn scoped_query_constructs_a_spotlight_metadata_predicate() {
+        objc2::rc::autoreleasepool(|_| {
+            new_scoped_query(Path::new("/Volumes/Fylura-Spotlight-Test"))
+                .expect("construct scoped Spotlight query");
+        });
+    }
 }
 
 fn full_disk_access_required() -> bool {

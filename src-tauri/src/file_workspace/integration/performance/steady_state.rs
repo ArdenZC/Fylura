@@ -233,18 +233,14 @@ fn warm_preview_execution(
     assert_eq!(counts.preview_sessions, 0);
 }
 
-fn run_epoch(
+#[cfg(windows)]
+mod diagnostics;
+
+fn preview_cycles(
     runtime: &crate::file_workspace::integration::FileWorkspaceRuntime,
-    fixture: &WorkspaceFixture,
+    pages: &[BrowsePageDto],
     epoch: usize,
-) -> EpochObservation {
-    let opened = open_fixture(runtime, fixture, &format!("resource-10k-epoch-{epoch}"));
-    let pages = enumerate_fixture(
-        runtime,
-        &opened.session_id,
-        &opened.root_path_ref,
-        &format!("resource-browse-epoch-{epoch}"),
-    );
+) -> (ProcessResources, ProcessResources, ProcessResources) {
     let preview_entry = pages
         .first()
         .and_then(|page| page.entries.first())
@@ -289,6 +285,16 @@ fn run_epoch(
     }
     let preview_after = resources::snapshot();
 
+    (preview_before, preview_after, preview_peak)
+}
+
+fn thumbnail_cycles(
+    runtime: &crate::file_workspace::integration::FileWorkspaceRuntime,
+    pages: &[BrowsePageDto],
+    session_id: &str,
+    epoch: usize,
+    preview_after: ProcessResources,
+) -> (ProcessResources, ProcessResources) {
     let mut thumbnail_peak = preview_after;
     for index in 0..CYCLES_PER_EPOCH {
         let thumbnail_entry = pages
@@ -303,7 +309,7 @@ fn run_epoch(
                 source: thumbnail_entry.entry_ref.clone().into(),
                 variant: ThumbnailVariantDto::Small,
                 work_class: WorkClass::Foreground,
-                session_id: Some(opened.session_id.clone()),
+                session_id: Some(session_id.to_owned()),
             })
             .expect("test renderer thumbnail cycle");
         assert!(!artifact.bytes.is_empty());
@@ -311,6 +317,25 @@ fn run_epoch(
         assert_eq!(runtime.resource_counts().thumbnail_requests, 0);
     }
     let thumbnail_after = resources::snapshot();
+
+    (thumbnail_after, thumbnail_peak)
+}
+
+fn run_epoch(
+    runtime: &crate::file_workspace::integration::FileWorkspaceRuntime,
+    fixture: &WorkspaceFixture,
+    epoch: usize,
+) -> EpochObservation {
+    let opened = open_fixture(runtime, fixture, &format!("resource-10k-epoch-{epoch}"));
+    let pages = enumerate_fixture(
+        runtime,
+        &opened.session_id,
+        &opened.root_path_ref,
+        &format!("resource-browse-epoch-{epoch}"),
+    );
+    let (preview_before, preview_after, preview_peak) = preview_cycles(runtime, &pages, epoch);
+    let (thumbnail_after, thumbnail_peak) =
+        thumbnail_cycles(runtime, &pages, &opened.session_id, epoch, preview_after);
 
     runtime
         .dispose_browse(BrowseSessionRequest {

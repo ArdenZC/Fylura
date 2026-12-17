@@ -19,11 +19,11 @@ export class SpotlightQueryController {
     this.sourceRevision = null;
   }
 
-  nextRequest(query: string, limit: number): GlobalSearchRequest {
+  nextRequest(query: string, limit: number, offset = 0): GlobalSearchRequest {
     this.sequence += 1;
     const requestId = `spotlight:${this.session}:${this.sequence}`;
     this.latestRequestId = requestId;
-    return { version: 2, requestId, query, limit, offset: 0, cursor: null };
+    return { version: 2, requestId, query, limit, offset, cursor: null };
   }
 
   accepts(response: Pick<GlobalSearchResponse, "requestId">) {

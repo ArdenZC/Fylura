@@ -27,7 +27,7 @@ import {
   isActivatableLocation,
   locationAvailabilityLabel,
   locationRefSessionId,
-  mergeBrowseEntries,
+  createBrowsePageMerger,
   useBrowseSourceOwner,
   type BrowseSourceOwner
 } from "../src/views/fileLibrary/browse/browseSourceOwner";
@@ -273,10 +273,24 @@ function location(availability: LocationDescriptor["availability"], canBrowse: b
 }
 
 describe("W2-04 Browse source owner contracts", () => {
+  it("appends only new rows across pages and isolates opaque refs and enumerations", () => {
+    const merge = createBrowsePageMerger();
+    const first = browseEntry({ ref: { kind: "ephemeral", browseSessionId: "a:b", entryId: "c" } });
+    const second = browseEntry({ ref: { kind: "ephemeral", browseSessionId: "a", entryId: "b:c" } });
+    const prior = merge([first]);
+    const next = merge([first, second, first]);
+    expect(prior.entries).toHaveLength(1);
+    expect(next.entries[0]).toBe(prior.entries[0]);
+    expect(next.added.map(row => row.entryRef)).toEqual([second.ref]);
+    expect(merge([]).entries).toBe(next.entries);
+    expect(merge([first]).entries).toBe(next.entries);
+    expect(createBrowsePageMerger()([first]).entries).toHaveLength(1);
+  });
+
   it("deduplicates within the live session and preserves opaque directory refs", () => {
     const first = browseEntry();
     const duplicate = browseEntry({ name: "Updated display name" });
-    const merged = mergeBrowseEntries([], [first, duplicate]);
+    const merged = createBrowsePageMerger()([first, duplicate]).entries;
 
     expect(merged).toHaveLength(1);
     expect(merged[0]?.displayName).toBe("Folder");
@@ -695,6 +709,30 @@ describe("W2-04 Browse source owner contracts", () => {
     late.reject(new Error("browse_directory_offline"));
     await settleSourceOwner();
     expect(mountedLocations.getSnapshot().locations[0]).toMatchObject({ available: true, volume: { availability: "available" } });
+  });
+
+  it("checks on window return and refreshes only when the active monitor has a hint", async () => {
+    let changed = false;
+    const fixture = sourceOwnerApi({
+      changePending: vi.fn(async ({ monitorId }: Parameters<FileWorkspaceApi["changePending"]>[0]) => changed
+        ? { monitorId, sequence: 1, hint: { kind: "content_changed" as const } } : null)
+    });
+    const mounted = await mountSourceOwner(fixture.api);
+    await act(async () => {
+      await mounted.experience.openBrowse({ platform: "windows", routingHint: "fixture" });
+    });
+    await settleSourceOwner();
+    await act(async () => { window.dispatchEvent(new Event("focus")); });
+    expect(fixture.changePending).toHaveBeenCalledOnce();
+    expect(fixture.changeRefresh).not.toHaveBeenCalled();
+    changed = true;
+    await act(async () => {
+      window.dispatchEvent(new Event("focus"));
+      window.dispatchEvent(new Event("focus"));
+    });
+    expect(fixture.changePending).toHaveBeenCalledTimes(2);
+    expect(fixture.changeRefresh).toHaveBeenCalledOnce();
+    expect(fixture.browseStartEnumeration).toHaveBeenCalledOnce();
   });
 
   it("checks an active monitor once and refreshes through the existing change seam when a hint exists", async () => {

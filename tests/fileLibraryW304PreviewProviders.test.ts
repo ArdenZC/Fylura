@@ -120,3 +120,19 @@ describe("W3-04 shared Preview representation renderer", () => {
     expect(html).not.toMatch(/download|fetch|hydrate/i);
   });
 });
+
+describe("Preview fidelity and fallback", () => {
+  it.each(["docx", "xlsx", "pptx", "pdf"])("discloses that %s text omits layout", extension => {
+    const html = renderToStaticMarkup(renderPreviewBody("content", { ...source, extension }, null, "en", t,
+      snapshot({ family: "text", text: "FyluraSample", language: null })));
+    expect(html).toContain("Extracted text · original layout omitted");
+    expect(html).toContain("FyluraSample");
+  });
+
+  it("avoids an empty native host when no geometry bridge is available", () => {
+    const html = renderToStaticMarkup(renderPreviewBody("content", source, null, "en", t,
+      snapshot({ family: "native_opaque", host: "zen_floating", token: "opaque" })));
+    expect(html).toContain('data-preview-native-state="unavailable"');
+    expect(html).not.toContain("opaque");
+  });
+});

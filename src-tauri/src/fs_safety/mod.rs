@@ -44,6 +44,10 @@ pub use verified_directory::{DirectoryIdentity, VerifiedDirectory};
 
 #[derive(Debug, Clone)]
 pub(crate) enum FileOperationEvent {
+    #[cfg(windows)]
+    CopySession(std::sync::Arc<std::sync::OnceLock<Option<String>>>),
+    #[cfg(windows)]
+    DurableRange(String),
     Phase(String),
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     Progress(FileOperationProgress),

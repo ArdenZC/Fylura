@@ -85,3 +85,17 @@ export function runPreparedTestBinary({
   requireSuccessfulProcess(result, context);
   return result;
 }
+
+// Attribution uses fresh processes after the measured test exits. No diagnostic
+// observation can replace its outcome or join its five settled samples.
+export function runResourceDiagnostics(options, run = runPreparedTestBinary) {
+  for (const workload of ["browse", "preview", "thumbnail", "combined"]) {
+    run({
+      ...options,
+      testName: "file_workspace::integration::performance::steady_state::diagnostics::isolated_resource_lifetime",
+      testThreads: 1,
+      ignored: true,
+      env: { ...options.env, FYLURA_RESOURCE_WORKLOAD: workload },
+    });
+  }
+}

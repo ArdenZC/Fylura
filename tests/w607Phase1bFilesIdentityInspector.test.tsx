@@ -137,6 +137,23 @@ describe("W6-07 Phase 1B Files identity and continuity", () => {
     browseInput.removeEventListener("keydown", excludedListener);
     expect(excludedHandled).toBe(false);
 
+    const remap = (event: KeyboardEvent) => focusLocalFileLibrarySearch(event, {
+      enabled: true, searchInputRef: { current: libraryInput }
+    }, "CmdOrCtrl+Shift+G", "win32");
+    sourceSurface.addEventListener("keydown", remap);
+    browseInput.addEventListener("keydown", remap);
+    const send = (target: HTMLElement, key: string, isComposing = false) =>
+      target.dispatchEvent(new KeyboardEvent("keydown", {
+        bubbles: true, cancelable: true, key, ctrlKey: true, shiftKey: key === "g", isComposing
+      }));
+    browseInput.focus();
+    expect(send(browseInput, "g")).toBe(true);
+    expect(send(sourceSurface, "f")).toBe(true);
+    expect(send(sourceSurface, "g", true)).toBe(true);
+    expect(document.activeElement).toBe(browseInput);
+    expect(send(sourceSurface, "g")).toBe(false);
+    expect(document.activeElement).toBe(libraryInput);
+
     sourceSurface.remove();
     libraryInput.remove();
     browseInput.remove();

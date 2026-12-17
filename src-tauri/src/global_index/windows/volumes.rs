@@ -116,6 +116,10 @@ pub(crate) fn source_identity_current(source: &GlobalVolume) -> bool {
     })
 }
 
+pub(super) fn source_id(stable_volume_id: &str) -> String {
+    format!("gv_{}", blake3::hash(stable_volume_id.as_bytes()).to_hex())
+}
+
 fn describe_volume(mount_path: &str, drive_kind_code: u32) -> Option<GlobalSourceDescriptor> {
     let root = to_wide(mount_path);
     let mut volume_name = [0u16; 261];
@@ -155,7 +159,7 @@ fn describe_volume(mount_path: &str, drive_kind_code: u32) -> Option<GlobalSourc
     let now = crate::global_index::models::unix_now();
     Some(GlobalSourceDescriptor {
         volume: GlobalVolume {
-            id: format!("gv_{}", blake3::hash(stable_volume_id.as_bytes()).to_hex()),
+            id: source_id(&stable_volume_id),
             platform: "windows".to_string(),
             stable_volume_id,
             display_name: {
@@ -193,7 +197,7 @@ fn source_enabled_by_default(_drive_kind_code: u32, _native_provider_supported: 
     false
 }
 
-fn volume_guid(mount_path: &str) -> Option<String> {
+pub(super) fn volume_guid(mount_path: &str) -> Option<String> {
     let root = to_wide(mount_path);
     let mut buffer = [0u16; 51];
     let success = unsafe {

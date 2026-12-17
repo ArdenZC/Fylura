@@ -25,10 +25,11 @@ export interface DedupeStore {
   start: (request?: StartDedupeRunRequest) => Promise<DedupeRun>;
   cancel: (runId: string) => Promise<DedupeRun>;
   retry: (runId: string) => Promise<DedupeRun>;
-  loadGroups: (reset?: boolean) => Promise<void>;
+  loadGroups: (reset?: boolean, rootId?: string) => Promise<void>;
   clearError: () => void;
 }
 
+let pageRequest = 0;
 let listenerPromise: Promise<void> | null = null;
 let listenerCleanup: (() => void | Promise<void>) | null = null;
 
@@ -147,14 +148,16 @@ export const useDedupeStore = create<DedupeStore>((set, get) => ({
     return run;
   },
 
-  loadGroups: async (reset = false) => {
-    if (get().isLoadingGroups || (!reset && !get().groupsHasMore)) return;
-    set({ isLoadingGroups: true, error: null });
+  loadGroups: async (reset = false, rootId) => {
+    if (!reset && (get().isLoadingGroups || !get().groupsHasMore)) return;
+    const request = ++pageRequest;
+    set({ isLoadingGroups: true, error: null, ...(reset ? { groups: [], groupsCursor: null, groupsHasMore: false } : {}) });
     try {
       const page: DedupeGroupPage = await tauriApi.listDuplicateGroups(
         reset ? null : get().groupsCursor,
-        30
+        30, rootId
       );
+      if (request !== pageRequest) return;
       set((state) => ({
         groups: reset ? page.groups : [...state.groups, ...page.groups],
         groupsCursor: page.nextCursor,
@@ -162,6 +165,7 @@ export const useDedupeStore = create<DedupeStore>((set, get) => ({
         isLoadingGroups: false
       }));
     } catch (error) {
+      if (request !== pageRequest) return;
       set({ isLoadingGroups: false, error: error instanceof Error ? error.message : String(error) });
     }
   },

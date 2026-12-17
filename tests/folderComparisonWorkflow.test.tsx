@@ -39,6 +39,26 @@ beforeEach(async()=>{
 });
 afterEach(async()=>{await act(async()=>root.unmount());host.remove();vi.restoreAllMocks();});
 describe("comparison source-owned workflow",()=>{
+  it("reopens comparison once on Enter after a Move unlocks the toolbar", async () => {
+    await click("Compare folders");
+    await click("Visible only on left 1");
+    await click("Select filtered side");
+    await click("Move to other pane");
+    expect(useFileManagementStore.getState().pendingAction).toBe("move_other");
+    const trigger = host.querySelector<HTMLButtonElement>(".u3-compare-trigger button")!;
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+    await act(async () => { useFileManagementStore.setState({ transferActive: true }); });
+    expect(trigger.disabled).toBe(true);
+    await act(async () => { useFileManagementStore.setState({ transferActive: false }); });
+    trigger.focus();
+    for (const repeat of [false, true]) {
+      const event = new KeyboardEvent("keydown", { key: "Enter", repeat, bubbles: true, cancelable: true });
+      await act(async () => { trigger.dispatchEvent(event); });
+      expect(event.defaultPrevented).toBe(true);
+      expect(trigger.getAttribute("aria-expanded")).toBe("true");
+    }
+    expect(document.activeElement).toBe(trigger);
+  });
   it("filters and selects the complete filtered side without overwriting the peer, then hands off the existing cross-pane action", async()=>{
     await click("Compare folders");
     await click("Visible only on left 1");
@@ -67,7 +87,7 @@ describe("comparison source-owned workflow",()=>{
     expect(host.querySelector('[role=table]')).toBeNull();
     await act(async()=>{Object.assign(sources[0],{pendingChange:null,query:{text:'sample',entryKind:'all'}});publish();});
     expect(host.textContent).toContain('Clear name and type filters');
-    await act(async()=>{Object.assign(sources[0],{query:{text:null,entryKind:'all'},entries:Array(10001).fill(entry('left','x'))});publish();});
+    await act(async()=>{Object.assign(sources[0],{query:{text:null,entryKind:'all'},entries:Array(100001).fill(entry('left','x'))});publish();});
     expect(host.textContent).toContain('Comparison capacity exceeded');
     expect(host.querySelector('[role=table]')).toBeNull();
   });

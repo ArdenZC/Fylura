@@ -26,6 +26,12 @@ import {
 } from "../src/views/fileLibrary/preview/PreviewContent";
 import type { PreviewSourceProjection } from "../src/views/fileLibrary/preview/previewSource";
 
+const getPdfDocument = vi.hoisted(() => vi.fn());
+vi.mock("pdfjs-dist", async (importOriginal) => ({
+  ...await importOriginal<typeof import("pdfjs-dist")>(),
+  getDocument: getPdfDocument
+}));
+
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
 const t = ((key: string) => key) as Translator;
@@ -138,6 +144,28 @@ function deferred<T>() {
 }
 
 describe("W6-08 Quick Preview experience state and bounded content", () => {
+  it.each(["ready", "corrupt"])("releases the PDF loading task exactly once for a %s document", async (status) => {
+    const root = createRoot(document.createElement("div"));
+    const destroy = vi.fn(async () => undefined);
+    const pdf = snapshot({ family: "pdf", assetToken: "pdf", lengthBytes: 10, mediaType: "application/pdf" });
+    getPdfDocument.mockImplementationOnce(() => ({
+      destroy,
+      promise: status === "ready"
+        ? Promise.resolve({ numPages: 0, destroy })
+        : Promise.reject(Object.assign(new Error(), { name: "InvalidPDFException" }))
+    }));
+    try {
+      await act(async () => {
+        root.render(renderPreviewBody("content", source, null, "en", t, pdf, vi.fn()));
+      });
+      await act(async () => vi.dynamicImportSettled());
+      expect(destroy).toHaveBeenCalledTimes(status === "ready" ? 0 : 1);
+    } finally {
+      act(() => root.unmount());
+    }
+    expect(destroy).toHaveBeenCalledTimes(1);
+  });
+
   it("projects ready, partial, fallback, unavailable, failed, permission, and materialization states distinctly", () => {
     expect(previewPresentationState("content", snapshot({ family: "text", text: "ready", language: null }))).toBe("ready");
     expect(previewPresentationState("content", snapshot({ family: "text", text: "partial", language: null }, "partial"))).toBe("partial");

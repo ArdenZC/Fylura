@@ -64,7 +64,7 @@ const expectedCheckoutSha = process.env.U3_EXPECTED_CHECKOUT_SHA;
 if (expectedCheckoutSha) assertCheckoutEvidence(expectedCheckoutSha, actualCheckoutSha);
 const output = path.resolve(process.env.U3_OUTPUT_DIR ?? ".tmp-tests/u3-browser");
 await mkdir(output, { recursive: true });
-const server = await createServer({ server: { host: "127.0.0.1", port: 0, strictPort: false } });
+const server = await createServer({ cacheDir: ".tmp-tests/vite-U3FileLibrary", server: { hmr: false, host: "127.0.0.1", port: 0, strictPort: false } });
 await server.listen();
 const baseUrl = server.resolvedUrls?.local?.[0]?.replace(/\/$/u, "");
 if (!baseUrl) throw new Error("U3 browser gate: Vite did not expose a local URL.");
@@ -193,6 +193,8 @@ try {
   assert.equal(await compare.locator(".u3-batch-details").evaluate((details) => details.open), false);
   const visibleCompareRows = await compare.locator(".u3-compare-table").evaluate((table) => {
     const bounds = table.getBoundingClientRect();
+    const panel = table.closest(".u3-comparison-panel").getBoundingClientRect();
+    if (panel.height < 200 || panel.bottom > innerHeight) return 0;
     return [...table.querySelectorAll(".u3-compare-row")].filter((row) => {
       const rect = row.getBoundingClientRect();
       return rect.height > 0 && rect.bottom > bounds.top && rect.top < bounds.bottom;
@@ -205,6 +207,28 @@ try {
   assert.ok(Math.abs(beforeCompareTop - afterCompareTop) <= 1, "Comparison must not push the file list down");
   checks.push(`Files-first layout: first file at ${firstFileTop}px; comparison does not displace file rows`);
   await screenshot("02-compare-light.png");
+  const folderReview = compare.locator("details.sync-plan > summary");
+  await folderReview.click({timeout:5000});
+  const folderChoice = compare.getByRole("button", { name: /Create empty folder/ }).first();
+  await folderChoice.click({timeout:5000});
+  await compare.getByRole("button", { name: /Confirm empty folder/ }).waitFor({timeout:5000});
+  await screenshot("02-folder-review.png");
+  await folderReview.click();
+  checks.push("Missing folders require separate confirmation before Transfer");
+  await compare.getByRole("button", { name: "Left → Right", exact: true }).click();
+  await compare.locator(".sync-items").waitFor();
+  await screenshot("02-sync-plan.png");
+  await compare.getByRole("button", { name: "Left → Right", exact: true }).click();
+  const recursive = compare.getByRole("checkbox", { name: "Include subfolders" });
+  await recursive.check();
+  await compare.getByRole("button", { name: "Visible only on left 6", exact: true }).click();
+  await compare.getByText("MoveFolder/nested/payload.txt", { exact: true }).waitFor();
+  await screenshot("02-recursive.png");
+  await recursive.uncheck();
+  await compare.getByRole("button", { name: "Compare contents", exact: true }).click();
+  await compare.getByRole("button", { name: "Unverified 135", exact: true }).waitFor();
+  await compare.getByRole("button", { name: "Quick compare", exact: true }).click();
+  checks.push("S06 copy plan, recursive child and unsupported mock hashes stay distinct");
   await compare.getByRole("button", { name: "Metadata differs 2", exact: true }).click();
   await compare.locator(".u3-batch-details > summary").click();
   const actions = compare.locator(".u3-batch-actions > div");
@@ -246,7 +270,13 @@ try {
   await actions.first().getByRole("button", { name: "Move to other pane", exact: true }).click();
   await toolbar.getByRole("button", { name: "Operation results · 1/1", exact: true }).waitFor();
   assert.equal(await page.getByRole("dialog").count(), 0);
-  await openComparison();
+  // Move closes comparison. The toolbar reflows as transfer actions unlock.
+  // Verify the closed state and reopen from the keyboard without targeting
+  // moving coordinates. The initial opening above still exercises the mouse.
+  const reopen = compare.getByRole("button", { name: "Compare folders", exact: true, expanded: false, disabled: false });
+  await reopen.waitFor();
+  await reopen.press("Enter");
+  await compare.locator(".u3-comparison-panel").waitFor();
   await compare.getByRole("button", { name: "Visible only on left 2", exact: true }).waitFor();
   assert.equal(await page.locator(".fm-notice[role=alert]")
     .filter({ hasText: "The source selection or destination changed." }).count(), 0);
@@ -301,6 +331,25 @@ try {
   await screenshot("11-task-center-folder-move.png");
   checks.push("Explicit folder Move feeds the shared task center and displays the resulting Journal/History item (browser-mock filesystem only)");
   await toolbar.locator("button.fm-result-trigger").filter({ hasText: "Tasks" }).click();
+  await openComparison();
+  await compare.getByRole("button", { name: "Right → Left", exact: true }).click();
+  const included = compare.locator(".sync-items input:checked");
+  for (const item of await included.all()) {
+    // Read the plan below by stable label, since removing one changes the checked set.
+    assert.equal(await item.isEnabled(), true);
+  }
+  const choices = compare.locator(".sync-items label");
+  for (const choice of await choices.all()) {
+    const box = choice.locator("input");
+    if (await box.isChecked() && !(await choice.innerText()).includes("Document-002.md")) await box.uncheck();
+  }
+  assert.equal(await included.count(), 1);
+  await compare.getByRole("button", { name: "Review copy · Right → Left" }).click();
+  await compare.getByRole("button", { name: "Confirm copy · Right → Left" }).click();
+  await compare.locator(".u3-comparison-panel").waitFor({ state: "hidden" });
+  await openComparison();
+  await compare.getByRole("button", { name: "Selected metadata matches 134", exact: true }).waitFor();
+  checks.push("Right-to-left sync copies only the explicitly included missing file and refreshes both panes");
   await page.getByRole("button", { name: "History", exact: true }).click();
   await page.getByRole("heading", { name: "Operation batches", exact: true }).waitFor();
   await screenshot("12-history.png");

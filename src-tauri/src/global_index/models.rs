@@ -26,6 +26,7 @@ pub const MACOS_FILE_ATTRIBUTE_CLOUD_NOT_LOCAL: i64 = 1_i64 << 61;
 
 pub const INDEX_STATUS_DISCOVERED: &str = "discovered";
 pub const INDEX_STATUS_INDEXING: &str = "indexing";
+pub const INDEX_STATUS_PARTIALLY_SEARCHABLE: &str = "partially_searchable";
 pub const INDEX_STATUS_SYNCING: &str = "syncing";
 pub const INDEX_STATUS_READY: &str = "ready";
 pub const INDEX_STATUS_PAUSED: &str = "paused";
@@ -180,11 +181,14 @@ pub struct GlobalSearchRequest {
     pub offset: u32,
     #[serde(default)]
     pub cursor: Option<String>,
+    #[serde(default)]
+    pub filters: SearchFilters,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct GlobalSearchSourceHealth {
+    pub authorized: bool,
     pub source_id: String,
     pub enabled: bool,
     pub provider: String,
@@ -199,6 +203,10 @@ pub struct GlobalSearchResponse {
     pub version: u32,
     pub request_id: String,
     pub normalized_query: String,
+    pub next_offset: Option<u32>,
+    pub next_cursor: Option<String>,
+    pub exact_total: Option<u32>,
+    pub window_full: bool,
     pub results: Vec<GlobalSearchResult>,
     pub index_status: GlobalIndexStatus,
     pub collection_complete: bool,
@@ -452,4 +460,21 @@ fn default_true() -> bool {
 
 fn default_search_limit() -> u32 {
     80
+}
+
+#[derive(Debug, Default, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SearchFilters {
+    pub name: Option<String>,
+    pub extension: Option<String>,
+    pub kind: Option<String>,
+    pub min_size: Option<i64>,
+    pub max_size: Option<i64>,
+    pub modified_from: Option<i64>,
+    pub modified_to: Option<i64>,
+    pub created_from: Option<i64>,
+    pub created_to: Option<i64>,
+    pub path: Option<String>,
+    pub source_id: Option<String>,
+    pub mode: Option<String>,
 }

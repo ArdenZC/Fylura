@@ -7,13 +7,15 @@ import { buttonSecondary, cn, focusVisibleState } from "../../../utils/tw";
 import type { BrowsePresentationEntry } from "../presentation/contracts";
 import { usePreviewExperience } from "../preview/PreviewExperienceProvider";
 import {
-  addCustomBrowseTag,
+  saveCustomTag,
   getAllBrowseTags,
-  getBrowseMark,
+  type MarkTarget,
   resolveBrowseTagLabel,
-  updateBrowseMark,
+  updateBrowseMarks,
   useBrowsePersonalMarksSnapshot
 } from "./browsePersonalMarksStore";
+
+import { useMarkTargets } from "./useMarkTargets";
 
 export function BrowsePersonalMarksSection({
   entry,
@@ -24,11 +26,23 @@ export function BrowsePersonalMarksSection({
   t: Translator;
   onOpenPreview?: (trigger: HTMLButtonElement) => void;
 }) {
-  useBrowsePersonalMarksSnapshot();
+  const targets = useMarkTargets([entry]);
+  const target = targets?.[0];
+  if (!target) return <p className="p-3 text-xs" role="status">{t(targets ? "markUnavailable" : "libraryLoadingResults")}</p>;
+  return <MarkEditor key={target.key} target={target} t={t} onOpenPreview={onOpenPreview} />;
+}
+
+function MarkEditor({ target, t, onOpenPreview }: {
+  target: MarkTarget; t: Translator; onOpenPreview?: (trigger: HTMLButtonElement) => void;
+}) {
+  const mark = useBrowsePersonalMarksSnapshot()[target.key];
   const { setView } = useNavigationContext();
   const { state: previewState, controller: previewController } = usePreviewExperience();
-  const key = entry.displayPath || entry.displayName;
-  const mark = getBrowseMark(key);
+  const [error, setError] = useState(false);
+  function update(updater: Parameters<typeof updateBrowseMarks>[1]) {
+    try { updateBrowseMarks([target], updater); setError(false); return true; }
+    catch { setError(true); return false; }
+  }
   const starred = mark?.starred ?? false;
   const tagIds = mark?.tagIds ?? [];
   const [noteDraft, setNoteDraft] = useState(mark?.note ?? "");
@@ -37,44 +51,39 @@ export function BrowsePersonalMarksSection({
   const [customTagInput, setCustomTagInput] = useState("");
 
   useEffect(() => {
-    setNoteDraft(getBrowseMark(key)?.note ?? "");
-    setNoteSavedFlash(false);
-    setTagPickerOpen(false);
-  }, [key]);
+    setNoteDraft(mark?.note ?? "");
+  }, [mark?.note]);
 
   const allTags = getAllBrowseTags();
   const attachedTags = allTags.filter((tag) => tagIds.includes(tag.id));
   const availableTags = allTags.filter((tag) => !tagIds.includes(tag.id));
 
   function toggleStar() {
-    updateBrowseMark(key, (prev) => ({ starred: !prev.starred }), entry.displayName);
+    update((prev) => ({ starred: !prev.starred }));
   }
 
   function addTag(tagId: string) {
-    updateBrowseMark(
-      key,
-      (prev) => ({ tagIds: prev.tagIds.includes(tagId) ? prev.tagIds : [...prev.tagIds, tagId] }),
-      entry.displayName
+    update(
+      (prev) => ({ tagIds: prev.tagIds.includes(tagId) ? prev.tagIds : [...prev.tagIds, tagId] })
     );
     setTagPickerOpen(false);
   }
 
   function removeTag(tagId: string) {
-    updateBrowseMark(
-      key,
-      (prev) => ({ tagIds: prev.tagIds.filter((id) => id !== tagId) }),
-      entry.displayName
+    update(
+      (prev) => ({ tagIds: prev.tagIds.filter((id) => id !== tagId) })
     );
   }
 
   function saveNote() {
-    updateBrowseMark(key, () => ({ note: noteDraft.trim() }), entry.displayName);
+    if (!update(() => ({ note: noteDraft }))) return;
     setNoteSavedFlash(true);
     window.setTimeout(() => setNoteSavedFlash(false), 1600);
   }
 
   return (
     <div className="zc-browse-personal-marks" data-browse-personal-marks="true">
+      {error && <p role="alert">{t("markSaveError")}</p>}
       <div className="zc-personal-row">
         <span className="zc-personal-label">{t("inspectorPersonalMarks")}</span>
         <button
@@ -118,7 +127,9 @@ export function BrowsePersonalMarksSection({
                   className="zc-tag-picker-create"
                   onSubmit={(event) => {
                     event.preventDefault();
-                    const created = addCustomBrowseTag(customTagInput);
+                    let created;
+                    try { created = saveCustomTag(customTagInput, t); } catch { setError(true); return; }
+                    setError(!created);
                     if (created) {
                       setCustomTagInput("");
                       addTag(created.id);
@@ -126,6 +137,7 @@ export function BrowsePersonalMarksSection({
                   }}
                 >
                   <input
+                    maxLength={80} aria-label={t("markName")}
                     value={customTagInput}
                     onChange={(event) => setCustomTagInput(event.target.value)}
                     placeholder={t("inspectorTagsLabel")}
@@ -165,6 +177,7 @@ export function BrowsePersonalMarksSection({
         </div>
         <textarea
           id="browse-inspector-personal-note"
+          maxLength={16000}
           rows={2}
           value={noteDraft}
           onChange={(event) => setNoteDraft(event.target.value)}

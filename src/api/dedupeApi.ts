@@ -22,8 +22,8 @@ export const dedupeApi = {
   getActiveDedupeRun(): Promise<DedupeRun | null> {
     return invokeCommand<DedupeRun | null>("get_active_dedupe_run");
   },
-  listDuplicateGroups(cursor?: string | null, limit = 50): Promise<DedupeGroupPage> {
-    return invokeCommand<DedupeGroupPage>("list_duplicate_groups", { cursor: cursor ?? null, limit });
+  listDuplicateGroups(cursor?: string | null, limit = 50, rootId?: string): Promise<DedupeGroupPage> {
+    return invokeCommand<DedupeGroupPage>("list_duplicate_groups", { cursor: cursor ?? null, limit, rootId: rootId ?? null });
   },
   getDuplicateGroup(groupId: string): Promise<DedupeGroup | null> {
     return invokeCommand<DedupeGroup | null>("get_duplicate_group", { groupId });

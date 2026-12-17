@@ -175,6 +175,20 @@ describe("W3-06 shared image preview renderer", () => {
     expect(createdUrls).toEqual(["blob:w306-1"]);
   });
 
+  it("snapshots only the approved byte window and releases each URL on rapid switching", async () => {
+    const bytes = new Uint8Array([255, 137, 80, 78, 71, 255]);
+    const request = async () => ({ mediaType: "image/png", bytes: bytes.subarray(1, 5) });
+    for (let i = 0; i < 20; i++) {
+      await act(async () => root?.render(renderImage(imageSnapshot(String(i)), request)));
+      expect(createdUrls.length - revokedUrls.length).toBe(1);
+    }
+    const blob = vi.mocked(URL.createObjectURL).mock.calls[0][0] as Blob;
+    bytes.fill(0);
+    expect(new Uint8Array(await blob.arrayBuffer())).toEqual(new Uint8Array([137, 80, 78, 71]));
+    act(() => root?.unmount());
+    expect(revokedUrls).toEqual(createdUrls);
+  });
+
   it("fails closed on an asset media-type mismatch", async () => {
     const requestPreviewAsset = vi.fn(async () => ({
       mediaType: "image/jpeg",

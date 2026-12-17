@@ -7,6 +7,7 @@ import { tauriApi } from "../src/api/tauriApi";
 import { makeTranslator } from "../src/i18n";
 import type { ContentScopePolicy, FileLibraryDetail } from "../src/types/domain";
 import { resetModalInfrastructureForTests } from "../src/components/modal/ModalPortal";
+import { ContentSearchPanel } from "../src/views/vault/components/ContentSearchPanel";
 import { ContentUnderstandingSheet, type ContentRefreshResult } from "../src/views/vault/components/ContentUnderstandingSheet";
 
 const t = makeTranslator("zh");
@@ -462,6 +463,22 @@ describe("Content Understanding independent review behavior", () => {
     expect(container.textContent).toContain("Concurrent summary");
   });
 
+  it("requires separate local grants for logs and code and excludes provider use", async () => {
+    vi.spyOn(tauriApi, "getContentScopePolicy").mockResolvedValue(policy);
+    await act(async () => root.render(createElement(Harness)));
+    await flush();
+    const check = (text: string) => [...container.querySelectorAll("label")]
+      .find(label => label.textContent?.includes(text))!.querySelector("input")!;
+    expect(check("日志文件").checked).toBe(false);
+    await act(async () => check("源码（").click());
+    expect(check("日志文件").checked).toBe(false);
+    expect(check("允许云端理解").disabled).toBe(true);
+    await act(async () => check("源码（").click());
+    await act(async () => check("允许云端理解").click());
+    expect(check("日志文件").disabled).toBe(true);
+    expect(check("源码（").disabled).toBe(true);
+  });
+
   it("refreshes policy after a save conflict and uses the new revision on a manual retry", async () => {
     const refreshed = detail({ revision: 9, contentRevision: 4, contentSummary: "Concurrent policy summary" });
     const latestPolicy = { ...policy, rootRevision: 5, policyRevision: 3, enabled: false };
@@ -666,8 +683,59 @@ describe("Content Understanding independent review behavior", () => {
     expect(getRun.mock.calls.length).toBe(terminalPollCalls);
   });
 
+  it("renders FTS markers as text and revalidates the managed hit before preview", async () => {
+    const file = detail();
+    const onPreview = vi.fn();
+    vi.spyOn(tauriApi, "getContentCatalogRevision").mockResolvedValue(3);
+    vi.spyOn(tauriApi, "queryContentArtifacts").mockResolvedValue({
+      artifacts: [{ id: "artifact", fileId: file.id, revision: 2, fileName: "memo.txt", matchExcerpt: "<img> \uE000memo\uE001" } as never],
+      nextCursor: null, hasMore: false, libraryRevision: 7, contentRevision: 3
+    });
+    vi.spyOn(tauriApi, "getFileLibraryDetail").mockResolvedValueOnce(file).mockResolvedValueOnce({ ...file, isStale: true });
+    await act(async () => root.render(<ContentSearchPanel scope={{ kind: "all_enabled_roots" }} expectedLibraryRevision={7} t={t} onPreview={onPreview} />));
+    const input = container.querySelector("input")!;
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(input, "memo");
+    await act(async () => { input.dispatchEvent(new InputEvent("input", { bubbles: true })); });
+    await act(async () => findButton(t("contentSearchAction")).click());
+    await flush();
+    expect(container.querySelector("mark")?.textContent).toBe("memo");
+    expect(container.querySelector("img")).toBeNull();
+    expect(container.textContent).toContain("<img>");
+    await act(async () => { window.dispatchEvent(new Event("blur")); });
+    expect(container.textContent).not.toContain("memo.txt");
+    expect(container.querySelector("mark")).toBeNull();
+    await act(async () => findButton(t("contentSearchAction")).click());
+    await flush();
+    await act(async () => findButton(t("openPreview")).click());
+    expect(onPreview).toHaveBeenCalledWith(file);
+    await act(async () => findButton(t("openPreview")).click());
+    expect(onPreview).toHaveBeenCalledTimes(1);
+    expect(container.textContent).toContain(t("contentSearchRemount"));
+  });
+
+  it("continues incomplete verification without treating a timeout as an empty result", async () => {
+    vi.spyOn(tauriApi, "getContentCatalogRevision").mockResolvedValue(3);
+    const query = vi.spyOn(tauriApi, "queryContentArtifacts")
+      .mockResolvedValueOnce({ artifacts: [], verificationPending: true, nextCursor: "opaque", hasMore: true, libraryRevision: 7, contentRevision: 3 })
+      .mockRejectedValueOnce(new Error("content_query_timeout"))
+      .mockRejectedValueOnce(new Error("content_scope_unavailable"))
+      .mockRejectedValueOnce(new Error("content_query_cancelled"))
+      .mockResolvedValueOnce({ artifacts: [], nextCursor: null, hasMore: false, libraryRevision: 7, contentRevision: 3 });
+    await act(async () => root.render(<ContentSearchPanel scope={{ kind: "all_enabled_roots" }} expectedLibraryRevision={7} t={t} />));
+    const input = container.querySelector("input")!;
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(input, "memo");
+    await act(async () => { input.dispatchEvent(new InputEvent("input", { bubbles: true })); });
+    for (const status of ["contentSearchPartial","contentSearchTimeout","contentSearchAccess","contentSearchCancelled","contentSearchEmpty"] as const) {
+      await act(async () => findButton(t(status === "contentSearchTimeout" ? "contentSearchContinue" : "contentSearchAction")).click());
+      await flush();
+      expect(container.querySelector('[role="status"]')?.textContent).toBe(t(status));
+    }
+    expect(query.mock.calls[1][0]).toMatchObject({ cursor: "opaque", expectedContentRevision: 3 });
+  });
+
   it("does not publish a stale content search after the query changes", async () => {
     let resolveAlpha: (page: any) => void = () => undefined;
+    const cancel = vi.spyOn(tauriApi, "cancelContentQuery").mockResolvedValue(undefined);
     const alphaPage = new Promise((resolve) => { resolveAlpha = resolve; });
     const getRevision = vi.spyOn(tauriApi, "getContentCatalogRevision").mockResolvedValue(1);
     const search = vi.spyOn(tauriApi, "queryContentArtifacts").mockImplementation(({ query }: { query: string }) => {
@@ -690,6 +758,7 @@ describe("Content Understanding independent review behavior", () => {
     await act(async () => findButton(t("contentSearchAction")).click());
     await flush(6);
 
+    expect(cancel).toHaveBeenCalledWith(search.mock.calls[0][0].queryId);
     expect(getRevision).toHaveBeenCalledTimes(2);
     expect(container.textContent).toContain("Beta result");
     resolveAlpha({ artifacts: [{ id: "artifact-alpha", summary: "Alpha result" }], nextCursor: null, hasMore: false, libraryRevision: 7, contentRevision: 1 });

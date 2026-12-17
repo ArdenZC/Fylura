@@ -563,6 +563,22 @@ impl Database {
             vec![file_id.to_string()],
             target_path,
             new_name,
+            false,
+        )
+    }
+
+    /// An ephemeral Browse reference cannot supply a managed file ID. Resolve
+    /// only an existing, unique managed owner after the rename committed.
+    pub(crate) fn reconcile_browse_rename(&self, log: &OperationLogDto) -> Result<bool, DbError> {
+        if log.operation_type != "rename" || log.status != "success" {
+            return Ok(false);
+        }
+        self.update_file_record_after_path_change(
+            path_lookup_candidates(&log.path_before, &log.path_before),
+            Vec::new(),
+            &log.path_after,
+            &log.name_after,
+            true,
         )
     }
 
@@ -583,6 +599,7 @@ impl Database {
             Vec::new(),
             &log.path_before,
             &log.name_before,
+            false,
         )
     }
 
@@ -595,6 +612,10 @@ impl Database {
         &self,
         log: &OperationLogDto,
     ) -> Result<(), DbError> {
+        #[cfg(test)]
+        let _probe_journal =
+            crate::file_ops::rename_probe::span(crate::file_ops::rename_probe::Phase::Journal);
+
         for attempt in 0..RESTORE_FINALIZATION_MAX_ATTEMPTS {
             match self.finalize_successful_operation_restore_once(log) {
                 Err(error)
@@ -1416,6 +1437,7 @@ impl Database {
         identity_candidates: Vec<String>,
         target_path: &str,
         new_name: &str,
+        browse_rename: bool,
     ) -> Result<bool, DbError> {
         let target = PathBuf::from(target_path);
         let metadata = fs::metadata(&target)?;
@@ -1456,6 +1478,27 @@ impl Database {
         )?;
         let verified_source_uid =
             verify_legacy_source_identity_tx(&tx, &current_id, physical.as_ref())?;
+        if browse_rename {
+            // Never merge rows on path alone or remove a watcher-owned target.
+            // Ambiguous observations are left to the normal root reconciliation.
+            if is_dir
+                || verified_source_uid.is_none()
+                || physical.as_ref().and_then(|p| p.link_count) != Some(1)
+                || managed_root_ids_for_path_tx(&tx, &old_path)?.is_empty()
+                || verified_legacy_source_rows_for_physical_tx(&tx, physical.as_ref())?.len() != 1
+            {
+                return Ok(false);
+            }
+            for candidate in &target_candidates {
+                if tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM files WHERE id=?1 OR path=?1)",
+                    [candidate],
+                    |r| r.get::<_, bool>(0),
+                )? {
+                    return Ok(false);
+                }
+            }
+        }
         let mut root_epochs = HashMap::<String, (i64, i64)>::new();
         let old_claim_roots = {
             let mut statement = tx.prepare(

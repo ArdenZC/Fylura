@@ -1,3 +1,4 @@
+import { usePreviewShortcut } from "../preview/usePreviewShortcut";
 import { createPortal } from "react-dom";
 import { usePaneQuerySelector, usePane } from "../workbench/PaneContext";
 import { ArrowUp, ChevronRight, Clock3, Folder, FolderOpen, LoaderCircle, MapPin, RefreshCw, Star } from "lucide-react";
@@ -93,10 +94,13 @@ export function BrowseMode({ locationRow }: { locationRow?: ReactNode } = {}) {
       return () => window.cancelAnimationFrame(raf);
     }
   }, [paneId, pane?.wideMultiPane, focused, hasLocalLocationRow, showingLocationPicker, locationUnavailable]);
-  useBrowseManagementSurface(source, !state.detachedBrowse && !source.showLocationPicker);
   // Keep row geometry stable between the two clicks of a double-click.
   useEffect(() => setRevealError(null), [source.sessionId, source.currentPathRef?.id]);
   const { controller: previewController, state: previewState } = usePreviewExperience();
+  useBrowseManagementSurface(source, !state.detachedBrowse && !source.showLocationPicker, (entry, trigger) => {
+    source.setFocusedId(entry.entryRef.entryId);
+    previewController.open(previewSourceFromEntry(entry, source.collection), trigger);
+  });
   const visibleEntries = useMemo(() => showHidden ? source.entries : source.entries.filter((entry) => !entry.isHidden), [showHidden, source.entries]);
   // Size is only summed when every selected entry is loaded and reports a
   // size; a partial sum would misstate how much is selected.
@@ -320,6 +324,7 @@ export function BrowseMode({ locationRow }: { locationRow?: ReactNode } = {}) {
     const projected = previewSourceFromEntry(entry, source.collection);
     return projected ? [projected] : [];
   }));
+  usePreviewShortcut(previewSelected);
 
   const contextOpen = state.workspace.session.presentation.contextOpen === true;
   const contextProjection = createBrowseContextProjection({
@@ -466,11 +471,7 @@ export function BrowseMode({ locationRow }: { locationRow?: ReactNode } = {}) {
         // An error may follow a partially completed Shell verb, so refresh
         // even though Fylura cannot report or journal that operation's result.
         shouldRefresh = true;
-        setRevealError(error instanceof Error && error.message === "shell_menu_selection_mixed_folders"
-          ? t("browseShellMenuMixedFolders")
-          : error instanceof Error && error.message === "shell_menu_already_open"
-            ? t("browseShellMenuAlreadyOpen")
-            : t("browseShellMenuUnavailable"));
+        setRevealError(t(browseShellMenuErrorKey(error)));
       })
       .finally(() => {
         window.clearTimeout(slowTimer);
@@ -885,6 +886,31 @@ export function BrowseMode({ locationRow }: { locationRow?: ReactNode } = {}) {
   );
 }
 
+function browseShellMenuErrorKey(error: unknown) {
+  const code = error instanceof Error ? error.message : "";
+  switch (code) {
+    case "shell_menu_selection_mixed_folders": return "browseShellMenuMixedFolders";
+    case "shell_menu_selection_limit": return "browseShellMenuSelectionLimit";
+    case "shell_menu_already_open": return "browseShellMenuAlreadyOpen";
+    case "shell_menu_not_packaged":
+    case "shell_menu_helper_not_packaged":
+    case "shell_menu_helper_unavailable": return "browseShellMenuHelperNotPackaged";
+    case "shell_menu_helper_path_invalid": return "browseShellMenuHelperPathInvalid";
+    case "shell_menu_helper_start_failed": return "browseShellMenuHelperStartFailed";
+    case "shell_menu_helper_write_failed": return "browseShellMenuHelperWriteFailed";
+    case "shell_menu_helper_wait_failed": return "browseShellMenuHelperWaitFailed";
+    case "shell_menu_helper_response_invalid": return "browseShellMenuHelperResponseInvalid";
+    case "shell_menu_helper_abnormal_exit": return "browseShellMenuHelperAbnormalExit";
+    case "shell_menu_com_initialization_failed": return "browseShellMenuComFailed";
+    case "shell_menu_create_failed": return "browseShellMenuCreateFailed";
+    case "shell_menu_selection_invalid":
+    case "shell_menu_entry_changed_or_unavailable":
+    case "shell_menu_identity_unavailable": return "browseShellMenuSelectionChanged";
+    case "shell_menu_entry_unavailable": return "browseShellMenuSelectionChanged";
+    default: return "browseShellMenuUnavailable";
+  }
+}
+
 export function BrowseLocationPicker({
   detached,
   source,
@@ -894,6 +920,7 @@ export function BrowseLocationPicker({
   source: ReturnType<typeof useBrowseSourceOwner>;
   t: ReturnType<typeof useI18nContext>["t"];
 }) {
+  const unavailable = usePane()?.restoreError;
   const showLoading = source.locationState === "loading" && source.locations.length === 0;
   const showFailed = source.locationState === "failed" && source.locations.length === 0;
   const showEmpty = source.locationState === "ready" && source.locations.length === 0;
@@ -937,6 +964,12 @@ export function BrowseLocationPicker({
         </div>
       </header>
 
+      {unavailable && <div role="alert" className="grid min-w-0 gap-2 p-3 text-sm">
+        <p>{t("wbUnavailableFolder")}</p>
+        <p className="break-all">{unavailable}</p>
+        <button type="button" className="browse-action justify-self-start" disabled={source.admissionLoading}
+          onClick={() => void source.openKnownLocation(unavailable)}>{t("wbRetryFolder")}</button>
+      </div>}
       {source.locationError ? (
         <NoticeBanner tone="warning" title={t("browseLocationUnavailable")}>
           {t("browseLocationsDesc")}

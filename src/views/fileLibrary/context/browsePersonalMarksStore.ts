@@ -1,5 +1,4 @@
 import { useSyncExternalStore } from "react";
-import { tauriApi } from "../../../api/tauriApi";
 import type { Translator } from "../../../types/ui";
 
 export interface BrowseTagOption {
@@ -14,6 +13,8 @@ export interface BrowsePersonalMark {
   note: string;
   tagIds: string[];
   updatedAt: number;
+  displayPath?: string;
+  replaced?: boolean;
 }
 
 export const DEFAULT_BROWSE_TAGS: readonly BrowseTagOption[] = [
@@ -29,132 +30,117 @@ const STORAGE_KEY = "fylura:browse-personal-marks-v1";
 const CUSTOM_TAGS_KEY = "fylura:browse-custom-tags-v1";
 const listeners = new Set<() => void>();
 
+const unavailableMarks: Record<string, BrowsePersonalMark> = {};
 let cachedMarks: Record<string, BrowsePersonalMark> | null = null;
 let cachedCustomTags: BrowseTagOption[] | null = null;
 
-export function normalizeMarkKey(pathOrName: string): string {
-  return pathOrName.replace(/\\/g, "/").replace(/\/+$/, "").trim().toLowerCase();
-}
+// V1 path records remain visible in the collection, but cannot be matched to
+// live files. Only the backend can supply a fingerprint for an ephemeral ref.
+export interface MarkTarget { key: string; displayPath: string }
 
 function loadMarksMap(): Record<string, BrowsePersonalMark> {
-  if (cachedMarks) return cachedMarks;
-  try {
-    const raw = window.localStorage.getItem(STORAGE_KEY);
-    cachedMarks = raw ? (JSON.parse(raw) as Record<string, BrowsePersonalMark>) : {};
-  } catch {
-    cachedMarks = {};
+  if (!cachedMarks) {
+    try {
+      cachedMarks = JSON.parse(window.localStorage.getItem(STORAGE_KEY) ?? "{}");
+    } catch { return unavailableMarks; }
   }
-  return cachedMarks!;
+  return cachedMarks ?? unavailableMarks;
 }
 
 function saveMarksMap(next: Record<string, BrowsePersonalMark>) {
+  if (cachedMarks === null) throw Error("marks_unreadable");
+  window.localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
   cachedMarks = next;
-  try {
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
-  } catch {
-    // Keep session state when storage is unavailable.
-  }
   listeners.forEach((listener) => listener());
 }
 
 export function getCustomBrowseTags(): BrowseTagOption[] {
-  if (cachedCustomTags) return cachedCustomTags;
-  try {
-    const raw = window.localStorage.getItem(CUSTOM_TAGS_KEY);
-    cachedCustomTags = raw ? (JSON.parse(raw) as BrowseTagOption[]) : [];
-  } catch {
-    cachedCustomTags = [];
+  if (!cachedCustomTags) {
+    try {
+      cachedCustomTags = JSON.parse(window.localStorage.getItem(CUSTOM_TAGS_KEY) ?? "[]");
+    } catch { return []; }
   }
-  return cachedCustomTags!;
+  return cachedCustomTags ?? [];
+}
+
+function saveTags(tags: BrowseTagOption[]) {
+  if (cachedCustomTags === null) throw Error("tags_unreadable");
+  window.localStorage.setItem(CUSTOM_TAGS_KEY, JSON.stringify(tags));
+  cachedCustomTags = tags;
+  cachedMarks = { ...loadMarksMap() };
+  listeners.forEach((listener) => listener());
 }
 
 export function getAllBrowseTags(): BrowseTagOption[] {
   return [...DEFAULT_BROWSE_TAGS, ...getCustomBrowseTags()];
 }
 
-export function addCustomBrowseTag(name: string, color = "#3b82f6"): BrowseTagOption | null {
-  const trimmed = name.trim();
-  if (!trimmed) return null;
-  const id = `custom:${trimmed.toLowerCase()}`;
-  const existing = getAllBrowseTags().find((t) => t.id === id || t.customName?.toLowerCase() === trimmed.toLowerCase());
-  if (existing) return existing;
-  const created: BrowseTagOption = { id, customName: trimmed, color };
-  cachedCustomTags = [...getCustomBrowseTags(), created];
-  try {
-    window.localStorage.setItem(CUSTOM_TAGS_KEY, JSON.stringify(cachedCustomTags));
-  } catch {
-    // Session fallback.
-  }
-  void tauriApi.createUserTag({ displayName: trimmed, colorToken: "blue" }).catch(() => undefined);
-  listeners.forEach((listener) => listener());
+export function saveCustomTag(name: string, t: Translator, id?: string): BrowseTagOption | null {
+  const customName = name.trim();
+  const tags = getCustomBrowseTags();
+  if (!customName || customName.length > 80 || (id && !tags.some(tag => tag.id === id))
+    || getAllBrowseTags().some(tag => tag.id !== id && resolveBrowseTagLabel(tag, t).toLowerCase() === customName.toLowerCase())) return null;
+  const created = { id: id ?? "custom:" + crypto.randomUUID(), customName, color: "#3b82f6" };
+  saveTags(id ? tags.map(tag => tag.id === id ? { ...tag, customName } : tag) : [...tags, created]);
   return created;
 }
 
-export function getBrowseMark(pathOrName: string | undefined): BrowsePersonalMark | null {
-  if (!pathOrName) return null;
-  const map = loadMarksMap();
-  return map[normalizeMarkKey(pathOrName)] ?? null;
+export function deleteCustomTag(id: string) {
+  const tags = getCustomBrowseTags();
+  if (!tags.some(tag => tag.id === id)) return;
+  const next = { ...loadMarksMap() };
+  for (const [key, mark] of Object.entries(next)) {
+    if (mark.tagIds.includes(id)) put(next, key, { ...mark, tagIds: mark.tagIds.filter(item => item !== id) });
+  }
+  saveMarksMap(next);
+  saveTags(tags.filter(tag => tag.id !== id));
 }
 
-export function updateBrowseMark(
-  pathOrName: string,
-  updater: (current: BrowsePersonalMark) => Partial<BrowsePersonalMark>,
-  displayName?: string
-): BrowsePersonalMark {
-  const key = normalizeMarkKey(pathOrName);
-  const map = loadMarksMap();
-  const prev = map[key] ?? { starred: false, note: "", tagIds: [], updatedAt: 0 };
-  const patch = updater(prev);
-  const next: BrowsePersonalMark = {
-    starred: patch.starred ?? prev.starred,
-    note: patch.note ?? prev.note,
-    tagIds: patch.tagIds ?? prev.tagIds,
-    updatedAt: Date.now()
-  };
-  const nextMap = { ...map };
-  if (!next.starred && !next.note.trim() && next.tagIds.length === 0) {
-    delete nextMap[key];
-  } else {
-    nextMap[key] = next;
-  }
-  saveMarksMap(nextMap);
+function put(map: Record<string, BrowsePersonalMark>, key: string, mark: BrowsePersonalMark) {
+  if (!mark.starred && !mark.note && !mark.tagIds.length) delete map[key];
+  else map[key] = mark;
+}
 
-  // Best-effort sync to durable File Library personal metadata when file is indexed.
-  if (displayName && (patch.starred !== undefined || patch.note !== undefined)) {
-    void tauriApi.searchFiles(displayName, 8).then(async (records) => {
-      const match = records.find((r) => normalizeMarkKey(r.path) === key);
-      if (!match) return;
-      const current = await tauriApi.personalMetadata({ kind: "get", fileId: match.id });
-      if (!current.metadata?.editable) return;
-      await tauriApi.personalMetadata({
-        kind: "update",
-        fileId: match.id,
-        note: next.note,
-        favorite: next.starred,
-        expectedRevision: current.metadata.revision
-      });
-    }).catch(() => undefined);
+export function observeTargets(targets: MarkTarget[]) {
+  const marks = loadMarksMap();
+  const byKey = new Map(targets.map(target => [target.key, target.displayPath]));
+  const paths = new Set(byKey.values());
+  let next: typeof marks | undefined;
+  for (const [key, mark] of Object.entries(marks)) {
+    if (!mark.displayPath) continue;
+    const path = byKey.get(key);
+    if (path && (path !== mark.displayPath || mark.replaced)) {
+      (next ??= { ...marks })[key] = { ...mark, displayPath: path, replaced: false };
+    } else if (!path && paths.has(mark.displayPath) && !mark.replaced) {
+      (next ??= { ...marks })[key] = { ...mark, replaced: true };
+    }
   }
-  return next;
+  if (next) saveMarksMap(next);
+}
+
+export function updateBrowseMarks(targets: MarkTarget[], updater: (current: BrowsePersonalMark) => Partial<BrowsePersonalMark>) {
+  const map = { ...loadMarksMap() };
+  for (const { key, displayPath } of targets) {
+    const prev = map[key] ?? { starred: false, note: "", tagIds: [], updatedAt: 0 };
+    put(map, key, { ...prev, ...updater(prev), displayPath, replaced: false, updatedAt: Date.now() });
+  }
+  saveMarksMap(map);
 }
 
 export function countBrowseMarksByTag(): Record<string, number> {
   const counts: Record<string, number> = {};
   for (const mark of Object.values(loadMarksMap())) {
-    for (const tagId of mark.tagIds) {
-      counts[tagId] = (counts[tagId] ?? 0) + 1;
-    }
+    for (const tagId of mark.tagIds) counts[tagId] = (counts[tagId] ?? 0) + 1;
   }
   return counts;
 }
 
 export function countStarredOrNotedBrowseMarks(): number {
-  return Object.values(loadMarksMap()).filter((m) => m.starred || m.note.trim().length > 0).length;
+  return Object.values(loadMarksMap()).filter((m) => m.starred || m.note.trim()).length;
 }
 
 export function resolveBrowseTagLabel(tag: BrowseTagOption, t: Translator): string {
-  if (tag.customName) return tag.customName;
-  return tag.labelKey ? t(tag.labelKey) : tag.id;
+  return tag.customName ?? (tag.labelKey ? t(tag.labelKey) : tag.id);
 }
 
 function subscribe(listener: () => void) {
@@ -162,17 +148,6 @@ function subscribe(listener: () => void) {
   return () => { listeners.delete(listener); };
 }
 
-function getSnapshot() {
-  return cachedMarks;
-}
-
 export function useBrowsePersonalMarksSnapshot() {
-  return useSyncExternalStore(
-    subscribe,
-    () => {
-      loadMarksMap();
-      return getSnapshot();
-    },
-    () => getSnapshot()
-  );
+  return useSyncExternalStore(subscribe, loadMarksMap, loadMarksMap);
 }

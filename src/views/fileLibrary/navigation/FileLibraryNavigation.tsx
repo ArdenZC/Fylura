@@ -1,3 +1,4 @@
+import { MarkCollection } from "../context/MarkCollection";
 import { networkAvailabilityFromBrowseError, useMountedLocations } from "./mountedLocations";
 import { MountedVolumeList } from "./MountedVolumeList";
 import { useBrowsePlaces } from "../browse/useBrowsePlaces";
@@ -21,7 +22,6 @@ import {
   Monitor,
   Network,
   Package,
-  Plus,
   RotateCw,
   Shapes,
   Sparkles,
@@ -30,7 +30,6 @@ import {
   type LucideIcon
 } from "lucide-react";
 import {
-  addCustomBrowseTag,
   countBrowseMarksByTag,
   countStarredOrNotedBrowseMarks,
   getAllBrowseTags,
@@ -116,8 +115,7 @@ export function FileLibraryNavigation({
     external: platform !== "darwin",
     managedLocations: true
   }));
-  const [addingTag, setAddingTag] = useState(false);
-  const [newTagName, setNewTagName] = useState("");
+  const [collection, setCollection] = useState<{ tag: string; trigger: HTMLElement }>();
   const toggleSection = useCallback((id: string) => {
     setCollapsedSections((prev) => ({ ...prev, [id]: !prev[id] }));
   }, []);
@@ -369,7 +367,7 @@ export function FileLibraryNavigation({
           <button type="button" className="zc-nav-inline-action" onClick={() => applySmartFilter("")}>{platform === "darwin" ? t("navManageTags") : "+ 保存"}</button>
         </div>
         {isSectionOpen("smart") ? <div className="file-library-navigation-list">
-          <button type="button" className="file-library-navigation-item zc-smart-nav-item" onClick={() => applySmartFilter("")}>
+          <button type="button" className="file-library-navigation-item zc-smart-nav-item" onClick={event => setCollection({ tag: "", trigger: event.currentTarget })}>
             <Sparkles size={14} aria-hidden="true" />
             <span>{t("navSmartStarredNotes")}</span>
             {starredOrNotedCount > 0 ? <small className="zc-nav-item-count">{starredOrNotedCount}</small> : null}
@@ -396,29 +394,15 @@ export function FileLibraryNavigation({
             {platform !== "darwin" ? (isSectionOpen("tags") ? <ChevronDown size={11} aria-hidden="true" /> : <ChevronRight size={11} aria-hidden="true" />) : null}
             <span className="file-library-navigation-section-title">{platform === "darwin" ? t("inspectorTagsLabel") : t("navColorTags")}</span>
           </button>
-          <button type="button" className="zc-nav-inline-action" onClick={() => setAddingTag((v) => !v)}>{t("navManageTags")}</button>
+          <button type="button" className="zc-nav-inline-action" onClick={event => setCollection({ tag: "*", trigger: event.currentTarget })}>{t("navManageTags")}</button>
         </div>
-        {addingTag ? (
-          <form
-            className="zc-nav-tag-form"
-            onSubmit={(event) => {
-              event.preventDefault();
-              if (addCustomBrowseTag(newTagName)) {
-                setNewTagName("");
-                setAddingTag(false);
-              }
-            }}
-          >
-            <input value={newTagName} onChange={(event) => setNewTagName(event.target.value)} placeholder={t("inspectorTagsLabel")} />
-            <button type="submit" disabled={!newTagName.trim()} aria-label={t("inspectorAddTag")}><Plus size={12} aria-hidden="true" /></button>
-          </form>
-        ) : null}
+        {collection && <MarkCollection initial={collection.tag} t={t} onClose={() => setCollection(undefined)} restoreFocus={() => collection.trigger} openPlace={openPlace} />}
         {isSectionOpen("tags") ? <div className="file-library-navigation-list">
           {allBrowseTags.map((tag) => {
             const label = resolveBrowseTagLabel(tag, t);
             const cnt = tagCounts[tag.id] ?? 0;
             return (
-              <button key={tag.id} type="button" className="file-library-navigation-item zc-tag-nav-item" onClick={() => applySmartFilter("")}>
+              <button key={tag.id} type="button" className="file-library-navigation-item zc-tag-nav-item" onClick={event => setCollection({ tag: tag.id, trigger: event.currentTarget })}>
                 <i className="zc-tag-dot" style={{ backgroundColor: tag.color }} aria-hidden="true" />
                 <span>{label}</span>
                 {cnt > 0 ? <small className="zc-nav-item-count">{cnt}</small> : null}

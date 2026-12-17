@@ -506,12 +506,16 @@ fn punctuation_search_preserves_literal_prefix_semantics_and_glob_escaping() {
         "what?",
         "what-question",
         "ordinary-report",
+        "draft-B[7]-final.pdf",
     ];
     let entries = names
         .iter()
         .enumerate()
         .map(|(index, name)| {
             let mut entry = test_entry(&format!(r"C:\Global\{name}"), name, false);
+            if name.ends_with(".pdf") {
+                entry.extension = "pdf".into();
+            }
             entry.platform_file_id = format!("punctuation-{index}");
             entry.modified_at_fs = Some(10);
             entry
@@ -527,6 +531,8 @@ fn punctuation_search_preserves_literal_prefix_semantics_and_glob_escaping() {
         ("[name]", ["[name]", "[name]-backup"].as_slice()),
         ("file*", ["file*"].as_slice()),
         ("what?", ["what?"].as_slice()),
+        ("B[7]", ["draft-B[7]-final.pdf"].as_slice()),
+        (".PDF", ["draft-B[7]-final.pdf"].as_slice()),
     ] {
         let results = db
             .search_global_entries(query, 20, 0)

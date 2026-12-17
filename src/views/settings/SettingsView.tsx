@@ -47,8 +47,10 @@ import {
   resolveAIClassificationPreset,
   type AIClassificationPresetId
 } from "./aiSettingsModel";
-import { acceleratorFromKeyboardEvent, formatHotkeyLabel, isValidSearchHotkey } from "../../utils/hotkeys";
+import { FileShortcuts, shortcutMessages } from "./sections/FileShortcuts";
+import { shortcutConflict, FILE_SHORTCUTS, acceleratorFromKeyboardEvent, formatHotkeyLabel, isValidSearchHotkey } from "../../utils/hotkeys";
 import { compactPath, localizedStableError, normalizePathLike, readableError } from "../../utils/viewHelpers";
+import { globalIndexStatusText as translateGlobalIndexStatus } from "../../utils/globalIndexStatus";
 import { buttonSecondary, cn } from "../../utils/tw";
 import {
   ConfirmDialog,
@@ -227,28 +229,7 @@ function readDeveloperMode() {
 }
 
 function globalIndexStatusText(status: string, t: Translator) {
-  const statusKeys: Record<string, Parameters<Translator>[0]> = {
-    discovered: "globalIndexStatusDiscovered",
-    authorization_required: "globalIndexStatusAuthorizationRequired",
-    indexing: "globalIndexStatusIndexing",
-    syncing: "globalIndexStatusSyncing",
-    ready: "globalIndexStatusReady",
-    partial: "globalIndexStatusPartial",
-    paused: "globalIndexStatusPaused",
-    rebuild_required: "globalIndexStatusRebuildRequired",
-    permission_required: "globalIndexStatusPermissionRequired",
-    watcher_unavailable: "globalIndexStatusWatcherUnavailable",
-    database_busy: "globalIndexStatusDatabaseBusy",
-    service_busy: "globalIndexStatusServiceBusy",
-    spotlight_unavailable: "globalIndexStatusSpotlightUnavailable",
-    spotlight_not_indexed: "globalIndexStatusSpotlightNotIndexed",
-    spotlight_external_not_indexed: "globalIndexStatusSpotlightExternalNotIndexed",
-    fsevents_unavailable: "globalIndexStatusFseventsUnavailable",
-    unavailable: "globalIndexStatusUnavailable",
-    error: "globalIndexStatusError"
-  };
-  const key = statusKeys[status] ?? "globalIndexStatusUnknown";
-  return t(key);
+  return translateGlobalIndexStatus(status, t);
 }
 
 export function globalIndexProviderStatusText(status: string | null | undefined, t: Translator) {
@@ -342,6 +323,7 @@ export function SettingsView() {
       restoreRetentionDays,
       launchAtLogin,
       backgroundIndexOnStartup,
+      folderFilterShortcut, newTabShortcut, closeTabShortcut, copyShortcut, cutShortcut, pasteShortcut, renameShortcut, basketShortcut, backShortcut, forwardShortcut, previewShortcut, paneShortcut, compareShortcut,
       searchHotkey,
       searchScopeMode,
       customSearchRoots,
@@ -503,9 +485,9 @@ export function SettingsView() {
       recordHotkeyFromEvent(event);
     }
 
-    window.addEventListener("keydown", handleWindowKeyDown);
-    return () => window.removeEventListener("keydown", handleWindowKeyDown);
-  }, [isRecordingHotkey, hotkey, platform]);
+    window.addEventListener("keydown", handleWindowKeyDown, true);
+    return () => window.removeEventListener("keydown", handleWindowKeyDown, true);
+  }, [isRecordingHotkey, hotkey, platform, folderFilterShortcut, newTabShortcut, closeTabShortcut, copyShortcut, cutShortcut, pasteShortcut, renameShortcut, basketShortcut, backShortcut, forwardShortcut, previewShortcut, paneShortcut, compareShortcut]);
 
   useEffect(() => {
     let disposed = false;
@@ -704,6 +686,14 @@ export function SettingsView() {
       return;
     }
 
+    const conflict = shortcutConflict("searchHotkey", next, {
+      searchHotkey, folderFilterShortcut, newTabShortcut, closeTabShortcut, copyShortcut, cutShortcut, pasteShortcut, renameShortcut, basketShortcut, backShortcut, forwardShortcut, previewShortcut, paneShortcut, compareShortcut
+    }, platform);
+    if (conflict) {
+      const copy = shortcutMessages[language];
+      showStatus(conflict === "reserved" ? copy.reserved : t("hotkeyConflictHint"), "warning");
+      return;
+    }
     const saved = await setSearchHotkey(next);
     const status = await tauriApi.getGlobalHotkeyStatus().catch(() => null);
     setGlobalHotkeyStatus(status);
@@ -715,8 +705,10 @@ export function SettingsView() {
   }
 
   function recordHotkeyFromEvent(event: globalThis.KeyboardEvent) {
+    if (event.isComposing || event.keyCode === 229 || event.key === "Tab") return;
     event.preventDefault();
     event.stopPropagation();
+    if (event.repeat || ["Meta", "Control", "Shift", "Alt"].includes(event.key)) return;
     if (event.key === "Escape") {
       setIsRecordingHotkey(false);
       setRecordingHotkeyPreview("");
@@ -1107,7 +1099,7 @@ export function SettingsView() {
           launchAtLogin={launchAtLogin}
           onLaunchAtLogin={(next) => void updateLaunchAtLogin(next)}
           searchHotkeyLabel={hotkey}
-          folderFilterHotkeyLabel={formatHotkeyLabel("CmdOrCtrl+F", platform)}
+          folderFilterHotkeyLabel={formatHotkeyLabel(folderFilterShortcut ?? FILE_SHORTCUTS.folderFilterShortcut, platform)}
           onOpenSearchSettings={() => focusSettingsSection("settings-search")}
           searchScopeMode={platform === "win32" ? undefined : searchScopeMode}
           onSearchScopeMode={platform === "win32" ? undefined : (next) => void updateSearchScopeMode(next)}
@@ -1131,6 +1123,8 @@ export function SettingsView() {
         <GlobalSearchSettingsSection
           t={t}
           platform={platform}
+          shortcuts={<FileShortcuts />}
+          onCancelRecording={() => { setIsRecordingHotkey(false); setRecordingHotkeyPreview(""); }}
           searchHotkey={searchHotkey}
           hotkey={hotkey}
           isRecordingHotkey={isRecordingHotkey}

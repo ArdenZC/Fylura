@@ -53,7 +53,7 @@ pub(crate) fn execute_moves_with_persistence_with_progress_and_app_data(
     app_data_dir: Option<PathBuf>,
     caller_batch_id: Option<String>,
 ) -> Result<ExecuteMovesResult, String> {
-    execute_moves_with_persistence_and_expected_identity(
+    execute_moves_with_precondition(
         db,
         request,
         cancel_flag,
@@ -64,22 +64,109 @@ pub(crate) fn execute_moves_with_persistence_with_progress_and_app_data(
     )
 }
 
-pub(crate) fn execute_moves_with_persistence_and_expected_identity(
+pub(crate) enum OperationPrecondition<'a> {
+    #[cfg(windows)]
+    ContinueCopy(&'a OperationLogDto, bool),
+    #[cfg(windows)]
+    StreamCopy,
+    ExpectedIdentity(crate::fs_safety::ExpectedFileIdentity),
+    TreeSync(&'a manual_transfer::tree_sync::Step),
+    Duplicate(&'a crate::dedupe::review::DuplicateReview),
+}
+
+pub(crate) fn execute_moves_with_precondition(
     db: &Database,
     request: ExecuteMovesRequest,
     cancel_flag: Arc<AtomicBool>,
     emitter: &impl OperationProgressEmitter,
     app_data_dir: Option<PathBuf>,
     caller_batch_id: Option<String>,
-    expected_identity: Option<crate::fs_safety::ExpectedFileIdentity>,
+    precondition: Option<OperationPrecondition<'_>>,
 ) -> Result<ExecuteMovesResult, String> {
     crate::fs_safety::platform_support::ensure_supported_file_mutation()
         .map_err(|error| error.to_string())?;
+    let mut tree_step = None;
+    #[cfg(windows)]
+    let mut continuation = None;
+    #[cfg(windows)]
+    let enable_range = matches!(
+        &precondition,
+        Some(OperationPrecondition::ContinueCopy(..) | OperationPrecondition::StreamCopy)
+    );
+    let (duplicate_review, expected_identity) = match precondition {
+        #[cfg(windows)]
+        Some(OperationPrecondition::StreamCopy) => (None, None),
+        #[cfg(windows)]
+        Some(OperationPrecondition::ContinueCopy(prior, restart)) => {
+            let [op] = request.operations.as_slice() else {
+                return Err("transfer_reference_expired".into());
+            };
+            if op.operation_type != "copy"
+                || prior.path_after != op.target_path
+                || prior.path_before != op.source_path
+                || prior.source_full_hash.is_none()
+                || !prior
+                    .target_full_hash
+                    .as_deref()
+                    .is_some_and(|h| h.starts_with("copy-range-v1:"))
+                || !super::recovery::journal_identity_matches(prior, Path::new(&op.source_path))
+                    .unwrap_or(false)
+            {
+                return Err("transfer_retry_source_changed".into());
+            }
+            continuation = Some((prior, restart));
+            (None, None)
+        }
+        Some(OperationPrecondition::TreeSync(step)) => {
+            tree_step = Some(step);
+            (None, None)
+        }
+        Some(OperationPrecondition::Duplicate(review)) => {
+            // Only the single-transfer Safe Trash dispatch performs the late pair check.
+            let [op] = request.operations.as_slice() else {
+                return Err("duplicate_review_stale".into());
+            };
+            if !op.id.starts_with("op-transfer-") || op.operation_type != "move_to_trash" {
+                return Err("duplicate_review_stale".into());
+            }
+            (Some((db, review)), None)
+        }
+        Some(OperationPrecondition::ExpectedIdentity(identity)) => (None, Some(identity)),
+        None => (None, None),
+    };
     let operations = request.operations.clone();
     let batch_id = caller_batch_id.unwrap_or_else(|| new_job_id("operation-batch"));
     let created_at = current_timestamp_ms().to_string();
     let mut prepared_operations =
         persist_pending_operation_journal(db, &request, &batch_id, &created_at)?;
+    if let Some(step) = tree_step {
+        step.fence(db, &batch_id)?;
+    }
+    #[cfg(windows)]
+    if let Some((prior, restart)) = continuation {
+        let prepared = prepared_operations
+            .get_mut(&operations[0].id)
+            .ok_or("operation_preview_stale")?;
+        let log = &mut prepared.journal_log;
+        if log.source_full_hash != prior.source_full_hash
+            || log.source_platform_file_id != prior.source_platform_file_id
+            || log.source_platform_volume_id != prior.source_platform_volume_id
+            || log.source_modified_ns != prior.source_modified_ns
+            || !db
+                .claim_copy_range(prior, log, restart)
+                .map_err(|_| "transfer_reference_expired")?
+        {
+            log.status = "manual_review".into();
+            log.operation_phase = "manual_review".into();
+            db.save_operation_logs(&batch_id, std::slice::from_ref(log))
+                .map_err(|e| e.to_string())?;
+            return Err("transfer_reference_expired".into());
+        }
+        if !restart {
+            log.target_full_hash = prior.target_full_hash.clone();
+        }
+        log.operation_phase = "copying".into();
+    }
     if let Some(expected_identity) = expected_identity {
         if operations.len() != 1 {
             return Err("operation_identity_override_requires_single_operation".into());
@@ -105,8 +192,11 @@ pub(crate) fn execute_moves_with_persistence_and_expected_identity(
         batch_id,
         created_at,
         OperationPersistenceContext {
+            #[cfg(windows)]
+            enable_range,
             prepared_operations: Some(&prepared_operations),
             journal_db: Some(db),
+            duplicate_review,
         },
     );
 
@@ -181,6 +271,23 @@ pub(crate) fn execute_moves_with_persistence_and_expected_identity(
             let target = Path::new(&log.path_after);
             match file_namespace_fingerprint(target) {
                 Ok(identity) => {
+                    // Finalization runs after the entire batch, possibly after
+                    // another task ran while paused. A replacement at the same
+                    // path must never become the object owned by Copy Undo.
+                    if cfg!(windows)
+                        && log.source_full_hash.is_some()
+                        && (log.target_platform_file_id.is_none()
+                            || log.target_platform_volume_id.is_none()
+                            || identity.platform_file_id != log.target_platform_file_id
+                            || identity.platform_volume_id != log.target_platform_volume_id)
+                    {
+                        log.status = "manual_review".into();
+                        log.can_undo = false;
+                        log.can_restore = false;
+                        log.operation_phase = "target_committed".into();
+                        log.error_message = Some("Copied destination identity changed or could not be verified before batch completion.".into());
+                        continue;
+                    }
                     log.source_size = Some(identity.size);
                     log.source_modified_ns = identity.modified_ns.map(|value| value.to_string());
                     log.source_platform_file_id = identity.platform_file_id;
@@ -268,8 +375,15 @@ pub(crate) fn execute_moves_with_persistence_and_expected_identity(
                 | "copy_replace"
                 | "duplicate_replace"
                 | "permanent_delete"
-        ) || operation.file_id == super::RECOVERY_ACTION_FILE_ID
-        {
+        ) {
+            continue;
+        }
+        if operation.file_id == super::RECOVERY_ACTION_FILE_ID {
+            if operation.operation_type == "rename" {
+                if let Err(error) = db.reconcile_browse_rename(log) {
+                    append_operation_log_error(log, format!("file index sync failed: {error}"));
+                }
+            }
             continue;
         }
 
@@ -318,15 +432,21 @@ pub(crate) fn execute_moves_core_with_progress_and_app_data(
         batch_id,
         created_at,
         OperationPersistenceContext {
+            #[cfg(windows)]
+            enable_range: false,
             prepared_operations: None,
             journal_db: None,
+            duplicate_review: None,
         },
     )
 }
 
 pub(crate) struct OperationPersistenceContext<'a> {
+    #[cfg(windows)]
+    enable_range: bool,
     prepared_operations: Option<&'a std::collections::HashMap<String, PreparedOperation>>,
     journal_db: Option<&'a Database>,
+    duplicate_review: Option<(&'a Database, &'a crate::dedupe::review::DuplicateReview)>,
 }
 
 fn execute_moves_core_with_identity(
@@ -344,8 +464,18 @@ fn execute_moves_core_with_identity(
     let mut progress = OperationProgressBuffer::new("execute", batch_id.clone(), total);
     let mut logs = Vec::with_capacity(request.operations.len());
 
+    let mut resumed = false;
     for (index, operation) in request.operations.iter().enumerate() {
-        let log = if is_operation_cancelled(&cancel_flag) {
+        #[cfg(test)]
+        let _sample = super::rename_probe::item(index);
+        resumed |= super::transfer_control::boundary(&cancel_flag, index);
+        if resumed
+            && !is_operation_cancelled(&cancel_flag)
+            && super::manual_transfer::revalidate(operation).is_err()
+        {
+            cancel_flag.store(true, std::sync::atomic::Ordering::Release);
+        }
+        let mut log = if is_operation_cancelled(&cancel_flag) {
             make_canceled_operation_log(&batch_id, &created_at, index, operation)
         } else {
             let prepared = prepared_operations.and_then(|items| items.get(&operation.id));
@@ -353,19 +483,73 @@ fn execute_moves_core_with_identity(
                 prepared.map(|item| expected_identity_from_fingerprint(&item.fingerprint));
             let phase_log = RefCell::new(prepared.map(|item| item.journal_log.clone()));
             let actual_paths = RefCell::new(None::<ActualOperationPaths>);
+            let mut copied_bytes = 0;
             let mut observed_phase = None;
             let mut phase_observer = |event: crate::fs_safety::FileOperationEvent| {
                 match event {
+                    #[cfg(windows)]
+                    crate::fs_safety::FileOperationEvent::CopySession(response) => {
+                        if persistence.enable_range
+                            && operation.operation_type == "copy"
+                            && operation.old_name == operation.new_name
+                            && operation.id.starts_with("op-transfer-")
+                            && journal_db.is_some()
+                        {
+                            if let Some(log) = phase_log.borrow().as_ref() {
+                                let _ = response.set(log.target_full_hash.clone());
+                            }
+                        }
+                    }
+                    #[cfg(windows)]
+                    crate::fs_safety::FileOperationEvent::DurableRange(proof) => {
+                        let db = journal_db.ok_or(crate::fs_safety::AtomicMoveError::UnsafePath)?;
+                        let mut row = phase_log.borrow_mut();
+                        let log = row
+                            .as_mut()
+                            .ok_or(crate::fs_safety::AtomicMoveError::UnsafePath)?;
+                        let mut next = log.clone();
+                        next.target_full_hash = Some(proof);
+                        db.update_operation_phase(&next).map_err(|_| {
+                            crate::fs_safety::AtomicMoveError::Io(std::io::Error::other(
+                                "copy_checkpoint_write_failed",
+                            ))
+                        })?;
+                        *log = next;
+                    }
                     crate::fs_safety::FileOperationEvent::Phase(phase) => {
                         observed_phase = Some(phase.clone());
                         if let Some(db) = journal_db {
                             let mut phase_log = phase_log.borrow_mut();
                             if let Some(log) = phase_log.as_mut() {
                                 log.operation_phase = phase.clone();
+                                if matches!(phase.as_str(), "target_committed" | "completed")
+                                    && log
+                                        .target_full_hash
+                                        .as_deref()
+                                        .is_some_and(|h| h.starts_with("copy-range-v1:"))
+                                {
+                                    log.target_full_hash = None;
+                                }
                                 // Keep the row pending until the final log
                                 // transaction succeeds.
                                 log.status = "pending".to_string();
                                 log.error_message = None;
+                                // Keep the original source proof until the batch commits.
+                                // A completed file also needs its published object ID so
+                                // restart never adopts an equal-content replacement.
+                                if phase == "completed"
+                                    && matches!(
+                                        operation.operation_type.as_str(),
+                                        "copy" | "duplicate"
+                                    )
+                                    && log.source_full_hash.is_some()
+                                {
+                                    if let Ok(identity) =
+                                        file_namespace_fingerprint(Path::new(&log.path_after))
+                                    {
+                                        apply_target_fingerprint(log, &identity);
+                                    }
+                                }
                                 if operation.operation_type == "move"
                                     && phase == "target_committed"
                                     && Path::new(&log.path_after)
@@ -443,6 +627,13 @@ fn execute_moves_core_with_identity(
                         });
                     }
                     crate::fs_safety::FileOperationEvent::Progress(progress) => {
+                        if progress.stage == "copying" {
+                            super::transfer_control::pace(
+                                &cancel_flag,
+                                progress.processed_bytes.saturating_sub(copied_bytes),
+                            );
+                            copied_bytes = progress.processed_bytes;
+                        }
                         emitter.emit_progress(OperationProgressPayload {
                             kind: "execute".to_string(),
                             batch_id: batch_id.clone(),
@@ -493,12 +684,17 @@ fn execute_moves_core_with_identity(
                     }
                     Ok(())
                 };
+            #[cfg(test)]
+            let _probe_filesystem = crate::file_ops::rename_probe::span(
+                crate::file_ops::rename_probe::Phase::Filesystem,
+            );
             let mut log = execute_preview_operation_with_app_data(
                 &batch_id,
                 &created_at,
                 index,
                 operation,
                 OperationExecutionContext {
+                    duplicate_review: persistence.duplicate_review,
                     cancel_flag: Some(cancel_flag.as_ref()),
                     app_data_dir: app_data_dir.as_deref(),
                     expected_identity: expected_identity.as_ref(),
@@ -511,6 +707,8 @@ fn execute_moves_core_with_identity(
                     ),
                 },
             );
+            #[cfg(test)]
+            drop(_probe_filesystem);
             // A post-commit failure is returned as a fresh operation log by
             // `execute_preview_operation_with_app_data`. Preserve the
             // identity proof written by the phase observer before the final
@@ -560,6 +758,28 @@ fn execute_moves_core_with_identity(
             }
             log
         };
+        if log.status != "success" && operation.operation_type == "copy" {
+            if log.target_full_hash.is_none()
+                && !matches!(
+                    log.operation_phase.as_str(),
+                    "target_committed" | "completed"
+                )
+            {
+                log.target_full_hash = prepared_operations
+                    .and_then(|ops| ops.get(&operation.id))
+                    .and_then(|p| p.journal_log.target_full_hash.clone());
+            }
+            if log
+                .target_full_hash
+                .as_deref()
+                .is_some_and(|s| s.starts_with("copy-range-v1:"))
+            {
+                log.status = "manual_review".into();
+                log.operation_phase = "manual_review".into();
+                log.can_restore = false;
+                log.can_undo = false;
+            }
+        }
         let current_path = operation.source_path.clone();
         logs.push(log);
         progress.record(emitter, (index + 1) as u64, current_path);

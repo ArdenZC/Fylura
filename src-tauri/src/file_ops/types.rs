@@ -240,6 +240,7 @@ impl OperationCancellationToken {
     }
 
     pub fn cancel_for_lifecycle(&self) {
+        super::transfer_control::cancel_waiting();
         self.cancel.store(true, Ordering::Release);
     }
 }

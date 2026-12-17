@@ -1,0 +1,32 @@
+{
+  "source": "383ad559e1f3b117a246e5bb7a658adf99862e8c",
+  "tree": "1296582f07c7a75f0f8976084df7117236fd777d",
+  "time": "2026-12-16T12:44:35.3885996Z",
+  "platform": "Microsoft Windows NT 10.0.26300.0",
+  "nsis": "F80AFBCB06B3719F6CE4DF30F07D1AE7D409772C533D90FD14AEAE54E9242817",
+  "product": "Fylura",
+  "company": "",
+  "version": "1.0.0",
+  "signature": "NotSigned",
+  "preexistingProfile": true,
+  "method": "NSIS /S",
+  "finished": true,
+  "exitCode": 0,
+  "service": {
+    "Name": "FyluraGlobalIndex",
+    "PathName": "\"C:\\Program Files\\Fylura\\fylura.exe\" --index-service",
+    "StartName": "LocalSystem",
+    "State": "Running"
+  },
+  "registry": {
+    "DisplayName": "Fylura",
+    "DisplayVersion": "1.0.0",
+    "Publisher": "startlan",
+    "UninstallString": "\"C:\\Program Files\\Fylura\\uninstall.exe\""
+  },
+  "binVersion": "1.0.0",
+  "exactBinary": false,
+  "installedSHA": "39357B560BB1824C7B3C876C20D3B53411D247DCC5C3FBDC8F3B0EBEB2A5F2B1",
+  "embeddedSHA": "39357B560BB1824C7B3C876C20D3B53411D247DCC5C3FBDC8F3B0EBEB2A5F2B1",
+  "compareNote": "exactBinary compares unpackaged cargo output. The bundle changes exactly three bytes UNK to NSS. Installed EXE compared independently to the NSIS payload."
+}

@@ -64,6 +64,9 @@ global-search-windows-release-performance-contract = [
 ]
 
 [dependencies]
+regex = "1"
+pinyin = { version = "0.11", default-features = false, features = ["plain", "heteronym"] }
+tokio = { version = "1", features = ["sync"] }
 blake3 = "1"
 csv = "1.4"
 dirs = "5"

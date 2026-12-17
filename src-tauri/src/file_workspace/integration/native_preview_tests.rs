@@ -90,6 +90,14 @@ fn open_sources(
     runtime: &FileWorkspaceRuntime,
     fixture: &Fixture,
 ) -> (String, PreviewSourceRef, PreviewSourceRef, PreviewSourceRef) {
+    open_with_document(runtime, fixture, "native.pdf")
+}
+
+fn open_with_document(
+    runtime: &FileWorkspaceRuntime,
+    fixture: &Fixture,
+    name: &str,
+) -> (String, PreviewSourceRef, PreviewSourceRef, PreviewSourceRef) {
     let opened = runtime
         .open_browse(BrowseOpenRequest {
             global_entry_id: None,
@@ -129,7 +137,7 @@ fn open_sources(
         opened.session_id,
         source_for("alpha.txt"),
         source_for("beta.txt"),
-        source_for("native.pdf"),
+        source_for(name),
     )
 }
 
@@ -596,4 +604,152 @@ fn runtime_dispose_cancels_inflight_native_staging_and_releases_composition() {
     assert_eq!(runtime.inner.read_gate.active_lease_count(), 0);
     assert_no_native_stage_roots(&fixture);
     assert_eq!(runtime.inner.host_provided.count(), 0);
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_real_documents_use_preview_core_and_bound_office_fallback() {
+    use crate::file_workspace::preview::PreviewRepresentation;
+    for ext in [
+        "txt",
+        "md",
+        "log",
+        "rs",
+        "pdf",
+        "docx",
+        "xlsx",
+        "pptx",
+        "corrupt.docx",
+        "oversize.xlsx",
+        "invalid.txt",
+    ] {
+        let fixture = Fixture::new("document-preview");
+        let name = format!("sample.{ext}");
+        let path = fixture.root.join(&name);
+        match ext {
+            "corrupt.docx" => fs::write(&path, b"wrong format").unwrap(),
+            "oversize.xlsx" => fs::write(&path, vec![0; 2 * 1024 * 1024 + 1]).unwrap(),
+            "invalid.txt" => fs::write(&path, [0xff, 0xfe, 0xff]).unwrap(),
+            _ => {
+                fs::copy(
+                    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                        .join("tests/fixtures/content-s07")
+                        .join(&name),
+                    &path,
+                )
+                .unwrap();
+            }
+        }
+        let runtime = fixture.runtime();
+        let (_, _, _, source) = open_with_document(&runtime, &fixture, &name);
+        let preview_id = create_preview(&runtime, "document-preview", source);
+        let snapshot = runtime
+            .start_preview(PreviewSessionRequest {
+                preview_id: preview_id.clone(),
+                native_presentation: None,
+            })
+            .unwrap();
+        let envelope = snapshot.representation.unwrap();
+        let kind = match &envelope.representation {
+            PreviewRepresentation::Text { text, .. } if text.contains("FyluraSample") => "text",
+            PreviewRepresentation::SafeHtml { html } if html.contains("FyluraSample") => {
+                "safe_html"
+            }
+            PreviewRepresentation::Pdf { length_bytes, .. }
+                if *length_bytes == path.metadata().unwrap().len() =>
+            {
+                "pdf_range"
+            }
+            PreviewRepresentation::Metadata { .. } => "metadata",
+            _ => "unexpected",
+        };
+        println!("DOCUMENT,{ext},{kind}");
+        assert_eq!(
+            kind,
+            match ext {
+                "md" => "safe_html",
+                "pdf" => "pdf_range",
+                "corrupt.docx" | "oversize.xlsx" | "invalid.txt" => "metadata",
+                _ => "text",
+            },
+            "{ext}"
+        );
+        runtime
+            .dispose_preview(PreviewSessionRequest {
+                preview_id,
+                native_presentation: None,
+            })
+            .unwrap();
+        assert_native_empty(&runtime);
+        assert!(runtime.dispose());
+    }
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "Run scripts/prepareOfficePreviewFixtures.py before this Windows profile"]
+fn windows_illustrated_office_profile() {
+    use crate::file_workspace::preview::PreviewRepresentation;
+    use windows_sys::Win32::System::{
+        ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS},
+        Threading::GetCurrentProcess,
+    };
+    for mode in ["ordinary", "illustrated"] {
+        for family in ["docx", "xlsx", "pptx"] {
+            let fixture = Fixture::new("illustrated-office");
+            let name = format!("{mode}.{family}");
+            let src = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join(".tmp-tests/office-profile")
+                .join(&name);
+            let size = fs::copy(src, fixture.root.join(&name)).unwrap();
+            assert_eq!(size > 512 * 1024, mode == "illustrated");
+            let runtime = fixture.runtime();
+            let (_, _, _, source) = open_with_document(&runtime, &fixture, &name);
+            for trial in 1..=5 {
+                let start = Instant::now();
+                let preview_id =
+                    create_preview(&runtime, &format!("office-{trial}"), source.clone());
+                let snapshot = runtime
+                    .start_preview(PreviewSessionRequest {
+                        preview_id: preview_id.clone(),
+                        native_presentation: None,
+                    })
+                    .unwrap();
+                let elapsed = start.elapsed().as_micros();
+                let envelope = snapshot.representation.unwrap();
+                let PreviewRepresentation::Text { text, .. } = envelope.representation else {
+                    panic!("no text for {name}")
+                };
+                assert!(
+                    text.contains("FyluraSample") && text.contains("report 3"),
+                    "{name}"
+                );
+                let mut counters = PROCESS_MEMORY_COUNTERS::default();
+                // SAFETY: the current process handle and correctly sized writable counter structure are valid for this call.
+                assert_ne!(
+                    unsafe {
+                        GetProcessMemoryInfo(
+                            GetCurrentProcess(),
+                            &mut counters,
+                            std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32,
+                        )
+                    },
+                    0
+                );
+                println!(
+                    "OFFICE,{mode},{family},{trial},{size},{},{elapsed},{}",
+                    text.len(),
+                    counters.PeakWorkingSetSize
+                );
+                runtime
+                    .dispose_preview(PreviewSessionRequest {
+                        preview_id,
+                        native_presentation: None,
+                    })
+                    .unwrap();
+                assert_native_empty(&runtime);
+            }
+            assert!(runtime.dispose());
+        }
+    }
 }

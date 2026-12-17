@@ -1,0 +1,17 @@
+{
+  "source": "09e29498a3f79bea63422bbd660322a531e5c070",
+  "tree": "cd8cd26f2ebf4a27d5e17102f8cd60ac3ea50f5d",
+  "time": "2026-12-16T12:57:38.3795494Z",
+  "nsis": "00CBBA7DD52F4A7A56B4C3CF3BCAE718BFE72BC074287BC4DCCC4288778712EE",
+  "signature": "NotSigned",
+  "embeddedSHA": "E93F51BC323DB48DEC915BB4A736BCAB2BC3FC15B3E2B0175D9A6BC0DA765651",
+  "finished": true,
+  "exitCode": 0,
+  "installedSHA": "E93F51BC323DB48DEC915BB4A736BCAB2BC3FC15B3E2B0175D9A6BC0DA765651",
+  "service": {
+    "Name": "FyluraGlobalIndex",
+    "PathName": "\"C:\\Program Files\\Fylura\\fylura.exe\" --index-service",
+    "StartName": "LocalSystem",
+    "State": "Running"
+  }
+}

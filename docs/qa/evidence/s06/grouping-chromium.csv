@@ -1,0 +1,4 @@
+items_per_side,complete_and_first_page_ms,maximum_timer_gap_ms,peak_sampled_js_heap_bytes,cancel_ms
+1000,23.50,23.50,2005167,0.40
+10000,1158.90,183.20,7374069,0.40
+100000,2064.40,146.60,46166981,2.60

@@ -177,6 +177,13 @@ describe("CI change routing", () => {
     const interactiveWorkflow = readWorkflow(".github/workflows/ci.yml");
     const fullWorkflow = readWorkflow(".github/workflows/ci-full.yml");
 
+    expect(performanceWorkflow).toContain("if: inputs.buffer_only");
+    expect(performanceWorkflow).toContain("if: ${{ !inputs.buffer_only }}");
+    expect(performanceWorkflow).toContain("-CopyBufferProfile");
+    expect(smokeScript).toContain("CopyBufferProfile = [bool]$CopyBufferProfile");
+    expect(smokeScript).toContain("Windows buffer-only entries=$count sample=$sample mode=$mode ");
+    expect(interactiveWorkflow).not.toContain("-CopyBufferProfile");
+    expect(fullWorkflow).not.toContain("-CopyBufferProfile");
     expect(smokeScript).toContain("CopyPerformanceProfile = [bool]$CopyPerformanceProfile");
     expect(smokeScript).toContain("if ($config.CopyPerformanceProfile -eq $true)");
     expect(smokeScript).toContain("Remove-Item Env:ZC_WINDOWS_NATIVE_COPY_PROFILE");
@@ -302,6 +309,7 @@ describe("CI change routing", () => {
       "src-tauri/tauri.windows.package.conf.json",
       "scripts/buildWindowsPackage.mjs",
       "scripts/buildWindowsShellMenuHelper.mjs",
+      "scripts/verifyWindowsNsisLifecycle.ps1",
     ]) {
       const scope = route([changedPath]);
       expect(scope.package_sensitive, changedPath).toBe(true);

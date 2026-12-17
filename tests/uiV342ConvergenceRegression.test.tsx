@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 
+import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { act, createElement } from "react";
@@ -304,5 +305,12 @@ describe("v3.42 UI/UX convergence & cross-platform polish regressions", () => {
     expect(formatBrowseParentSubtitle("C:\\Users\\Zen\\Documents\\Workspace")).toBe("Documents / Workspace");
     expect(formatBrowseParentSubtitle("/Users/zen/Documents/Brand")).toBe("Documents / Brand");
     expect(formatBrowseParentSubtitle(undefined)).toBeUndefined();
+  });
+
+  it("keeps all 16–256px Windows taskbar/desktop ICO and macOS ICNS icon frames orientation-aligned with build/icon.png", () => {
+    const output = execFileSync(process.execPath, [resolve("scripts/verifyFyluraIcons.mjs")], {
+      encoding: "utf8"
+    });
+    expect(output).toContain("orientation parity, and native small frames: PASS");
   });
 });

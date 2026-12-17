@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import {
-  DEFAULT_SEARCH_HOTKEY,
+  DEFAULT_SEARCH_HOTKEY, shortcutConflict, matchesFileShortcut, FILE_SHORTCUTS,
   acceleratorFromKeyboardEvent,
   formatHotkeyLabel,
   isValidSearchHotkey,
@@ -76,5 +76,34 @@ describe("search hotkeys", () => {
     expect(setSearchHotkey).toContain("return false");
     expect(setSearchHotkey).toContain("registerGlobalSearchHotkey(previous)");
     expect(setSearchHotkey).toContain("if (savedSettings.searchHotkey === next) return true");
+  });
+});
+
+describe("Files shortcuts", () => {
+  it("checks platform aliases and both directions of global conflicts", () => {
+    const settings = { searchHotkey: "Command+K", newTabShortcut: "CmdOrCtrl+Shift+G" };
+    expect(shortcutConflict("folderFilterShortcut", "CmdOrCtrl+K", settings, "darwin")).toBe("searchHotkey");
+    expect(shortcutConflict("searchHotkey", "Shift+Ctrl+G", settings, "win32")).toBe("newTabShortcut");
+    expect(shortcutConflict("folderFilterShortcut", "CmdOrCtrl+W", settings, "win32")).toBe("closeTabShortcut");
+    expect(shortcutConflict("closeTabShortcut", "CmdOrCtrl+Shift+G", DEFAULT_APP_SETTINGS, "darwin")).toBeNull();
+  });
+
+  it.each(["Alt+F4", "Shift+K", "CmdOrCtrl+L", "CmdOrCtrl+V", "CmdOrCtrl+Shift+N", "CmdOrCtrl+Delete"])(
+    "keeps %s unavailable", next => {
+      expect(shortcutConflict("newTabShortcut", next, DEFAULT_APP_SETTINGS, "win32")).toBe("reserved");
+    }
+  );
+});
+
+describe("Files action registry", () => {
+  it.each(Object.keys(FILE_SHORTCUTS) as (keyof typeof FILE_SHORTCUTS)[])("resolves %s only for a valid, unique chord", action => {
+    const event = keyEvent({ key: "u", ctrlKey: true, shiftKey: true });
+    const settings = { ...DEFAULT_APP_SETTINGS, [action]: "CmdOrCtrl+Shift+U" };
+    expect(matchesFileShortcut(event, action, settings, "win32")).toBe(true);
+    expect(matchesFileShortcut(event, action, { ...settings, searchHotkey: "Control+Shift+U" }, "win32")).toBe(false);
+    for (const block of [{ repeat: true }, { isComposing: true }, { keyCode: 229 }, { defaultPrevented: true }]) {
+      expect(matchesFileShortcut(keyEvent({ ...event, ...block }), action, settings, "win32")).toBe(false);
+    }
+    expect(matchesFileShortcut(event, action, { ...settings, [action]: FILE_SHORTCUTS[action] }, "win32")).toBe(false);
   });
 });

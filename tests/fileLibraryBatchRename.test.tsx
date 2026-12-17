@@ -70,6 +70,25 @@ afterEach(() => {
 });
 
 describe("FL-19 batch rename handoff", () => {
+  it("blocks swaps locally, keeps skipped rows excluded on rule changes and supports undo", async () => {
+    const getPreviews = vi.fn();
+    await act(async () => root.render(<BatchRenameDialog files={files} t={t} onClose={vi.fn()} getPreviews={getPreviews} restoreFocus={() => null}/>));
+    await setTargetName("alpha.txt", "beta.txt");
+    await setTargetName("beta.txt", "alpha.txt");
+    await clickReview();
+    expect(getPreviews).not.toHaveBeenCalled();
+    expect(document.body.textContent).toContain(t("renameOccupied"));
+    const skip = document.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+    await act(async () => skip.click());
+    await act(async () => button(t("renameAdd")).click());
+    expect(skip.checked).toBe(true);
+    expect(document.querySelectorAll("fieldset label select")).toHaveLength(2);
+    await act(async () => button(t("renameUndo")).click());
+    expect(document.querySelectorAll("fieldset label select")).toHaveLength(1);
+    expect(document.body.textContent).toContain(t("renameOccupied"));
+    expect(button(t("libraryBatchRenameContinue")).disabled).toBe(true);
+  });
+
   it("uses one batch preview request for the default Files rename flow", async () => {
     const getPreviews = vi.fn(async (rows: { fileId: string; name: string }[]) => ({
       previews: Object.fromEntries(rows.map((row) => [row.fileId, operationPreview(row.fileId, row.name)]))

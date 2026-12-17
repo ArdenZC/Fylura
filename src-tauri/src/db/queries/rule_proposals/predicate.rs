@@ -28,10 +28,51 @@ pub(super) fn compile_candidate_predicate(
         "OR" => " OR ",
         _ => return Err(DbError::Validation("rule_operator_invalid".to_string())),
     };
-    Ok(CompiledPredicate {
-        sql: groups.join(root_joiner),
-        params,
-    })
+    let mut sql = groups.join(root_joiner);
+    if let Some(ext) = indexed_extension(candidate) {
+        // SQLite lower() folds ASCII only. Seek the existing binary index
+        // with all spellings, retaining the exact predicate for every row.
+        let count = 1_usize << ext.len();
+        let mut values = Vec::with_capacity(count + params.len());
+        for mask in 0..count {
+            let spelling = ext
+                .chars()
+                .enumerate()
+                .map(|(i, c)| {
+                    if mask & (1 << i) == 0 {
+                        c.to_ascii_lowercase()
+                    } else {
+                        c.to_ascii_uppercase()
+                    }
+                })
+                .collect();
+            values.push(SqlValue::Text(spelling));
+        }
+        values.extend(params);
+        params = values;
+        let slots = std::iter::repeat_n("?", count)
+            .collect::<Vec<_>>()
+            .join(",");
+        sql = format!("(f.extension IN ({slots}) AND ({sql}))");
+    }
+    Ok(CompiledPredicate { sql, params })
+}
+
+// Only a single necessary condition is safe to lift out of nested AND/OR
+// groups. Bound fan-out at 16 and exclude the virtual extension "folder".
+fn indexed_extension(candidate: &CanonicalRuleAstV1) -> Option<&str> {
+    let [group] = candidate.groups.as_slice() else {
+        return None;
+    };
+    let [condition] = group.conditions.as_slice() else {
+        return None;
+    };
+    let ext = condition.value.as_str()?;
+    (condition.field.as_str() == "extension"
+        && condition.operator.as_str() == "equals"
+        && (1..=4).contains(&ext.len())
+        && ext.bytes().all(|b| b.is_ascii_alphabetic()))
+    .then_some(ext)
 }
 
 fn compile_condition(

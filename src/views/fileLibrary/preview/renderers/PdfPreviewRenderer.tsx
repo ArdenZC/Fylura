@@ -190,16 +190,26 @@ export function PdfPreviewRenderer({
     let active = true;
     let terminalStatus: Exclude<PdfStatus, "loading" | "ready" | "stale"> | null = null;
     let loadingTask: PDFDocumentLoadingTask | null = null;
-    let loadedDocument: PDFDocumentProxy | null = null;
     let rangeTransport: PreviewPdfRangeTransport | null = null;
     setStatus("loading");
     setDocumentProxy(null);
     setCurrentPage(1);
     setTotalPages(0);
 
+    // PDFDocumentProxy.destroy delegates to this same task. Release it once,
+    // including when loading fails while the terminal UI stays mounted.
+    const releaseTask = () => {
+      rangeTransport?.abort();
+      rangeTransport = null;
+      void loadingTask?.destroy().catch(() => undefined);
+      loadingTask = null;
+    };
+
     const settleTerminal = (next: Exclude<PdfStatus, "loading" | "ready" | "stale">) => {
       if (!active || terminalStatus !== null) return;
       terminalStatus = next;
+      releaseTask();
+      setDocumentProxy(null);
       setStatus(next);
     };
 
@@ -243,21 +253,14 @@ export function PdfPreviewRenderer({
         const task = loadingTask;
         transport.setErrorHandler(() => {
           settleTerminal("failed");
-          transport.abort();
-          void task.destroy().catch(() => undefined);
         });
         // PDF.js exposes the password callback on the loading task. Keeping it
         // out of getDocument's init object avoids a version-dependent no-op.
         task.onPassword = (_setPassword: (password: string) => void, _reason: number) => {
           settleTerminal("encrypted");
-          transport.abort();
-          void task.destroy().catch(() => undefined);
         };
-        loadedDocument = await task.promise;
-        if (!active || terminalStatus !== null) {
-          void loadedDocument.destroy();
-          return;
-        }
+        const loadedDocument = await task.promise;
+        if (!active || terminalStatus !== null) return;
         setTotalPages(loadedDocument.numPages);
         setDocumentProxy(loadedDocument);
         setStatus("ready");
@@ -278,10 +281,8 @@ export function PdfPreviewRenderer({
 
     return () => {
       active = false;
-      rangeTransport?.abort();
+      releaseTask();
       if (terminalStatus === null) setStatus("stale");
-      void loadingTask?.destroy().catch(() => undefined);
-      if (loadedDocument !== null) void loadedDocument.destroy();
     };
   }, [representation.assetToken, representation.lengthBytes, representation.mediaType, requestKey, requestPreviewAsset, snapshot.previewId, snapshot.requestId, source.displayName, sourceVersion]);
 

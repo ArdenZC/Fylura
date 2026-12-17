@@ -1238,3 +1238,67 @@
   height: 26px;
   min-height: 26px;
 }
+
+.zc-preview-text {
+  width: min(100%, 56rem);
+}
+
+.zc-preview-reader-tools,
+.zc-preview-reader-tools > div {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+
+.zc-preview-reader-tools {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  margin-bottom: 12px;
+  padding: 6px;
+  background: var(--zc-surface);
+  border: 1px solid var(--zc-divider);
+  border-radius: var(--zc-radius-control);
+  color: var(--zc-text-secondary);
+  font-size: .78rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.zc-preview-reader-tools > div {
+  margin-left: auto;
+}
+
+.zc-preview-reader-tools input {
+  flex: 1 1 9rem;
+  min-width: 0;
+  background: var(--zc-surface-subtle);
+  padding: 4px 8px;
+  color: var(--zc-text-primary);
+  border-radius: var(--zc-radius-control);
+}
+
+.zc-preview-reader-tools button {
+  display: grid;
+  place-items: center;
+  min-width: 28px;
+  min-height: 28px;
+  border-radius: var(--zc-radius-control);
+}
+
+.zc-preview-reader-tools button:disabled {
+  opacity: .45;
+}
+
+.zc-preview-reader-tools button:enabled:hover {
+  background: var(--zc-surface-hover);
+}
+
+.zc-preview-reader-tools :focus-visible {
+  outline: 2px solid var(--zc-focus);
+}
+
+.zc-preview-reader-body mark {
+  color: HighlightText;
+  background: Highlight;
+}

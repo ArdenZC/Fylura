@@ -58,7 +58,8 @@ describe("W2-08 search, sort and presentation contracts", () => {
     expect(browseSourceOwner).toContain("window.clearTimeout");
     expect(browseSourceOwner).toContain('entries.length === 0');
     expect(browseMode).not.toContain('data-file-library-local-search-state="unavailable"');
-    expect(workspace).toContain('event.key.toLowerCase() !== "f"');
+    expect(workspace).toContain("FILE_SHORTCUTS.folderFilterShortcut");
+    expect(workspace).toContain("matchesAcceleratorEvent(event, accelerator, platform)");
     expect(workspace).toContain("event.isComposing");
   });
 });

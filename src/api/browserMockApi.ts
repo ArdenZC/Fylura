@@ -37,6 +37,7 @@ import type {
   AnalysisFindingEvidence,
   AnalysisFindingPage,
   AnalysisRun,
+  StorageUsage,
   StartAnalysisRunRequest,
   ExecuteOperationResult,
   FileLibraryFilters,
@@ -54,6 +55,7 @@ import type {
   GlobalSearchResult,
   GlobalSearchSourceHealth,
   LibrarySavedView,
+  GlobalSavedQuery,
   LibrarySelectionV1,
   LibraryScope,
   ManagedScope,
@@ -619,7 +621,9 @@ const mockFileTagIds = new Map<string, Set<string>>([
   ["mock-report", new Set(["mock-tag-work"])],
   ["mock-duplicate", new Set(["mock-tag-review"])]
 ]);
-let mockLibrarySavedViews: LibrarySavedView[] = [];
+type MockSavedView = Omit<LibrarySavedView, "query"> & { query: LibrarySavedView["query"] | GlobalSavedQuery };
+let mockLibrarySavedViews: MockSavedView[] = [];
+let mockSavedViewSequence = 0;
 let mockOrganizationPlans: OrganizationPlan[] = [];
 const mockOrganizationItems = new Map<string, OrganizationPlanItem[]>();
 
@@ -731,9 +735,9 @@ const mockDuplicateGroups: DedupeGroup[] = [
     memberCount: 2,
     physicalCopyCount: 2,
     hardlinkAliasCount: 0,
-    exactReclaimableBytes: 810_000,
+    exactReclaimableBytes: null,
     potentialReclaimableBytes: 810_000,
-    reclaimableConfidence: "exact",
+    reclaimableConfidence: "estimated",
     status: "active",
     lastBuiltRunId: "mock-dedupe-run",
     revision: 1,
@@ -747,6 +751,11 @@ const mockDuplicateGroups: DedupeGroup[] = [
   }
 ];
 
+const mockKeeper = file({ id: "mock-invoice", name: "invoice.pdf", path: "C:/Users/Zen/Documents/invoice.pdf",
+  directory: "C:/Users/Zen/Documents", extension: "pdf", size: 810_000, file_type: "Document", purpose: "Finance", lifecycle: "Active", confidence: 0.7 });
+function mockReviewFile(id: string) {
+  return id === mockKeeper.id ? mockKeeper : mockFiles.find((item) => item.id === id);
+}
 const mockDuplicateMembers: DedupeGroupMember[] = [
   {
     groupId: "mock-duplicate-group",
@@ -823,7 +832,7 @@ export async function mockInvokeCommand<T>(command: string, args?: Record<string
   if (isManagementCommand(command)) {
     return managementMock(command, args?.request ?? {}, (ref) => {
       if (ref.kind === "ephemeral") return resolveManagementMockEntry(ref);
-      const file = mockFiles.find((file) => file.id === ref.fileId);
+      const file = mockReviewFile(ref.fileId);
       if (!file) throw Error("library_file_not_found");
       return { name: file.name, path: file.path.replace(/\\/g, "/"), isDirectory: false };
     }, resolveManagementMockLocation) as T;
@@ -994,12 +1003,16 @@ export async function mockInvokeCommand<T>(command: string, args?: Record<string
     }
     case "revalidate_analysis_finding":
       return structuredClone(mockAnalysisFindings.find((finding) => finding.id === String(args?.findingId ?? "")) ?? null) as T;
-    case "list_duplicate_groups":
+    case "list_duplicate_groups": {
+      const root = mockManagedScanRoots().find((item) => item.id === args?.rootId);
+      const groups = args?.rootId == null ? mockDuplicateGroups : mockDuplicateGroups.filter((group) => root
+        && mockDuplicateMembers.filter((member) => member.groupId === group.id && member.pathSnapshot.startsWith(root.normalizedPath + "/")).length >= 2);
       return {
-        groups: mockDuplicateGroups,
+        groups,
         nextCursor: null,
         limit: Number(args?.limit ?? 50)
       } satisfies DedupeGroupPage as T;
+    }
     case "get_duplicate_group":
       return (mockDuplicateGroups.find((group) => group.id === String(args?.groupId ?? "")) ?? null) as T;
     case "list_duplicate_group_members":
@@ -1070,6 +1083,7 @@ export async function mockInvokeCommand<T>(command: string, args?: Record<string
       const saved = JSON.parse(localStorage.getItem("zc-u4-mock-personal") ?? "{}") as Record<string, import("../types/domain").FilePersonalMetadata>;
       if (request.kind === "list") {
         const items = Object.values(saved).filter((item) => request.favorites ? item.favorite : item.note.length > 0)
+          .filter(item => !request.tagId || mockFileTagIds.get(item.fileId)?.has(request.tagId))
           .flatMap((item) => { try { const file = getMockFileLibraryDetail(item.fileId); return [{ fileId: file.id, name: file.name, isStale: file.isStale }]; } catch { return []; } })
           .sort((a,b) => a.name.localeCompare(b.name) || a.fileId.localeCompare(b.fileId));
         return { metadata: null, items: items.slice(request.offset, request.offset + 40), hasMore: items.length > request.offset + 40 } as T;
@@ -1107,9 +1121,9 @@ export async function mockInvokeCommand<T>(command: string, args?: Record<string
     case "list_library_saved_views":
       return mockLibrarySavedViews as T;
     case "create_library_saved_view":
-      return createMockLibrarySavedView(args?.request as CreateLibrarySavedViewRequest | undefined) as T;
+      return createMockLibrarySavedView(args?.request as MockCreateView | undefined) as T;
     case "update_library_saved_view":
-      return updateMockLibrarySavedView(args?.request as UpdateLibrarySavedViewRequest | undefined) as T;
+      return updateMockLibrarySavedView(args?.request as MockUpdateView | undefined) as T;
     case "delete_library_saved_view":
       return deleteMockLibrarySavedView(args?.request as DeleteLibrarySavedViewRequest | undefined) as T;
     case "create_organization_plan":
@@ -1281,6 +1295,7 @@ export async function mockInvokeCommand<T>(command: string, args?: Record<string
     case "get_content_run":
     case "list_content_runs":
     case "get_active_content_run_for_file":
+    case "cancel_content_query":
     case "cancel_content_run":
     case "query_content_run_items":
     case "get_content_artifact":
@@ -1817,19 +1832,20 @@ function applyMockRuleProposal(request?: Record<string, unknown>) {
   return { proposal: applied, rule, catalogRevision: mockCatalogRevision };
 }
 
-function startMockDedupeRun(request?: { parentScanSessionId?: string | null }): DedupeRun {
+function startMockDedupeRun(request?: { parentScanSessionId?: string | null; scope?: {kind: string; rootIds?: string[]} }): DedupeRun {
+  const scoped = request?.scope?.kind === "explicitEnabledScanRoots";
   const now = Math.floor(Date.now() / 1000);
   const run: DedupeRun = {
     id: `mock-dedupe-run-${Date.now()}`,
     requestKey: `mock-dedupe-request-${Date.now()}`,
     requestAttempt: 1,
     parentScanSessionId: request?.parentScanSessionId ?? null,
-    scope: { kind: "all_managed_file_library", rootIds: [] },
+    scope: scoped ? { kind: "explicit_enabled_scan_roots", rootIds: request?.scope?.rootIds } : { kind: "all_managed_file_library", rootIds: [] },
     scopeSnapshot: [],
     scopeHash: "mock-scope-hash",
     scopeSnapshotHash: "mock-snapshot-hash",
-    publicationMode: "authoritative",
-    status: "completed",
+    publicationMode: scoped ? "diagnostic" : "authoritative",
+    status: scoped ? "completed_with_warnings" : "completed",
     phase: "completed",
     revision: 2,
     cancelRequested: false,
@@ -1845,7 +1861,7 @@ function startMockDedupeRun(request?: { parentScanSessionId?: string | null }): 
     fullHashedFiles: mockFiles.length,
     duplicateGroups: 1,
     duplicateMembers: 2,
-    exactReclaimableBytes: 810_000,
+    exactReclaimableBytes: 0,
     potentialReclaimableBytes: 810_000,
     processedFiles: mockFiles.length,
     processedBytes: mockFiles.reduce((total, file) => total + file.size, 0),
@@ -1862,6 +1878,51 @@ function startMockDedupeRun(request?: { parentScanSessionId?: string | null }): 
   };
   mockDedupeRuns = [run, ...mockDedupeRuns].slice(0, 20);
   return run;
+}
+
+// Derive every view from the same synthetic tree so drill-down and paging
+// reconcile with the parent folder, including files directly in the root.
+function mockStorageUsage(root: string): StorageUsage {
+  type Kind = keyof StorageUsage["types"];
+  const tree: [string, number, Kind][] = [
+    ["Projects/Exports/Presentation.mov", 250_000_000, "video"],
+    ["Projects/Notes.pdf", 210_000_000, "documents"],
+    ["Media/Footage/Fieldwork.mp4", 180_000_000, "video"],
+    ["Archive/Source.zip", 160_000_000, "archives"],
+    ["Media/Photo.jpg", 110_000_000, "images"],
+    ["Backup.bin", 50_000_000, "other"],
+    ["Reports/Annual.pdf", 15_999_988, "documents"],
+    ["Reports/mock-file.txt", 12, "documents"]
+  ];
+  for (let n = 1; n <= 24; n++) tree.push([`Session ${String(n).padStart(2, "0")}/Draft.pdf`, 1_000_000, "documents"]);
+  const prefix = tree.map(([path]) => path.slice(0, path.lastIndexOf("/") + 1))
+    .flatMap(dir => [dir, dir.slice(0, dir.indexOf("/") + 1)])
+    .filter(dir => dir && (root + "/").endsWith("/" + dir))
+    .sort((a, b) => b.length - a.length)[0] ?? "";
+  const folders = new Map<string, number>();
+  const usage: StorageUsage = {
+    logicalBytes: 0, fileCount: 0, directBytes: 0, directoryCount: 0, skipped: prefix ? 0 : 2, permissionDenied: prefix ? 0 : 1,
+    directories: [], files: [], types: {}
+  };
+  for (const [path, bytes, kind] of tree) {
+    if (!path.startsWith(prefix)) continue;
+    const local = path.slice(prefix.length);
+    const slash = local.lastIndexOf("/");
+    if (slash < 0) usage.directBytes += bytes;
+    else {
+      const name = local.split("/")[0];
+      folders.set(name, (folders.get(name) ?? 0) + bytes);
+    }
+    usage.files.push({ name: local.slice(slash + 1), bytes, path: root + "/" + local, parent: slash < 0 ? root : root + "/" + local.slice(0, slash) });
+    usage.types[kind] = (usage.types[kind] ?? 0) + bytes;
+    usage.logicalBytes += bytes;
+    usage.fileCount++;
+  }
+  usage.directories = Array.from(folders, ([name, bytes]) => ({ name, bytes, parent: root, path: root + "/" + name }));
+  usage.directoryCount = folders.size;
+  usage.directories.sort((a, b) => b.bytes - a.bytes);
+  usage.files.sort((a, b) => b.bytes - a.bytes);
+  return usage;
 }
 
 function startMockAnalysisRun(request?: StartAnalysisRunRequest): AnalysisRun {
@@ -1889,6 +1950,9 @@ function startMockAnalysisRun(request?: StartAnalysisRunRequest): AnalysisRun {
   const reviewPath = `${rootPath.replace(/[\\/]$/, "")}/course-video.mp4`;
   const run: AnalysisRun = {
     id: `mock-analysis-run-${Date.now()}`,
+    ...((scenario === "none" || scenario === "rich") && requestedPaths.length === 1 ? {
+      storageUsage: mockStorageUsage(rootPath)
+    } : {}),
     requestKey: request?.requestKey ?? `mock-analysis-request-${Date.now()}`,
     requestAttempt: 1,
     scope: { kind: "approved_cleanup_paths", paths: requestedPaths },
@@ -2521,7 +2585,7 @@ function getMockFileLibraryDetail(fileId: string): FileLibraryDetail {
   const interactionFixtureMatch = /^w2-05-interaction-file-(\d{6})$/u.exec(fileId);
   const file = interactionFixtureMatch && isW205InteractionFixtureEnabled()
     ? toW205FixtureFile(Number(interactionFixtureMatch[1]) - 1)
-    : mockFiles.find((item) => item.id === fileId);
+    : mockReviewFile(fileId);
   if (!file) throw new Error("library_file_not_found");
   return {
     id: file.id,
@@ -2730,14 +2794,15 @@ function refreshMockTagUsage() {
   }));
 }
 
-function createMockLibrarySavedView(request?: CreateLibrarySavedViewRequest): LibrarySavedView {
+type MockCreateView = Omit<CreateLibrarySavedViewRequest, "query"> & Pick<MockSavedView, "query">;
+function createMockLibrarySavedView(request?: MockCreateView): MockSavedView {
   const displayName = String(request?.displayName ?? "").trim();
   if (!displayName) throw new Error("library_saved_view_name_invalid");
   if (!request?.query) throw new Error("library_saved_view_query_invalid");
   if (mockLibrarySavedViews.some((view) => view.displayName.toLowerCase() === displayName.toLowerCase())) throw new Error("library_saved_view_conflict");
   const timestamp = Math.floor(Date.now() / 1000);
-  const view: LibrarySavedView = {
-    id: `browser-library-view-${Date.now()}`,
+  const view: MockSavedView = {
+    id: `browser-library-view-${++mockSavedViewSequence}`,
     displayName,
     query: request.query,
     queryFingerprint: mockLibraryFingerprint(request?.query),
@@ -2751,12 +2816,17 @@ function createMockLibrarySavedView(request?: CreateLibrarySavedViewRequest): Li
   return view;
 }
 
-function updateMockLibrarySavedView(request?: UpdateLibrarySavedViewRequest): LibrarySavedView {
+type MockUpdateView = Omit<UpdateLibrarySavedViewRequest, "query"> & Pick<MockSavedView, "query">;
+function updateMockLibrarySavedView(request?: MockUpdateView): MockSavedView {
   const index = mockLibrarySavedViews.findIndex((view) => view.id === request?.id);
   if (index < 0) throw new Error("library_saved_view_stale_or_missing");
   const current = mockLibrarySavedViews[index];
   if (current.revision !== request?.expectedRevision) throw new Error("library_saved_view_stale_or_missing");
-  const updated: LibrarySavedView = {
+  const name = request.displayName.trim();
+  if (!name || name.length > 128) throw new Error("library_saved_view_name_invalid");
+  if (mockLibrarySavedViews.some(view => view.id !== current.id && view.displayName.toLowerCase() === name.toLowerCase())) throw new Error("library_saved_view_conflict");
+  if (("globalSearch" in current.query) !== ("globalSearch" in request.query)) throw new Error("library_saved_view_kind_mismatch");
+  const updated: MockSavedView = {
     ...current,
     displayName: String(request?.displayName ?? "").trim(),
     query: request?.query,
@@ -3405,13 +3475,14 @@ function defaultFileLibraryQueryForMock(marker: string): FileQueryRequestV2["que
   };
 }
 
-function invalidMockSavedViewReferences(query: FileQueryRequestV2["query"] | undefined) {
+function invalidMockSavedViewReferences(query: MockSavedView["query"] | undefined) {
   if (!query) return ["query_missing"];
+  if ("globalSearch" in query) return [];
   const tagIds = [...query.filters.tagsAllOf, ...query.filters.tagsAnyOf, ...query.filters.tagsNoneOf];
   return tagIds.filter((id, index, all) => !mockUserTags.some((tag) => tag.id === id) && all.indexOf(id) === index);
 }
 
-function mockLibraryFingerprint(query: FileQueryRequestV2["query"] | undefined) {
+function mockLibraryFingerprint(query: MockSavedView["query"] | undefined) {
   const value = JSON.stringify(query ?? null);
   let digest = "";
   for (let lane = 0; lane < 8; lane += 1) {
@@ -3490,14 +3561,31 @@ export function mockGlobalSearchResponseForTests(
   const limit = request?.limit ?? 80;
   const offset = request?.cursor ? Number(request.cursor) : (request?.offset ?? 0);
   const normalized = query.trim().toLowerCase();
-  const hasEnabledSources = sourceHealth.some((source) => source.enabled);
-  const results = normalized && hasEnabledSources
-    ? entries
-    .filter((entry) => `${entry.name} ${entry.path} ${entry.extension}`.toLowerCase().includes(normalized))
-    .slice(offset, offset + limit)
+  const enabled = new Set(sourceHealth.filter(source => source.enabled && source.authorized !== false
+    && source.status !== "authorization_required" && source.status !== "permission_required").map(source => source.sourceId));
+  const hasEnabledSources = sourceHealth.some(source => source.enabled);
+  const complete = hasEnabledSources && sourceHealth.every(source => !source.enabled || (enabled.has(source.sourceId) && source.status === "ready"));
+  const filters = request?.filters ?? {};
+  // Complex expressions use the bounded native matcher. Never run user regex in the renderer.
+  if (filters.mode && filters.mode !== "literal") throw new Error("global_search_preview_unsupported");
+  const matchesRange = (value: number | null, from?: number, to?: number) =>
+    (from == null && to == null) || (value != null && (from == null || value >= from) && (to == null || value <= to));
+  const matches = (normalized || Object.keys(filters).some(key => key !== "mode")) && hasEnabledSources
+    ? entries.filter(entry =>
+      enabled.has(entry.volumeId)
+      && (!filters.sourceId || entry.volumeId === filters.sourceId)
+      && (!filters.kind || entry.isDirectory === (filters.kind === "directory"))
+      && (!filters.name || entry.name.toLowerCase().includes(filters.name.toLowerCase()))
+      && (!filters.path || entry.path.toLowerCase().replaceAll("\\", "/").includes(filters.path.toLowerCase().replaceAll("\\", "/")))
+      && (!filters.extension || entry.extension.toLowerCase() === filters.extension.toLowerCase().replace(/^\./, ""))
+      && matchesRange(entry.isDirectory || entry.size < 0 ? null : entry.size, filters.minSize, filters.maxSize)
+      && matchesRange(entry.modifiedAtFs, filters.modifiedFrom, filters.modifiedTo)
+      && matchesRange(entry.createdAtFs, filters.createdFrom, filters.createdTo)
+      && `${entry.name} ${entry.path} ${entry.extension}`.toLowerCase().includes(normalized))
     : [];
+  const results = matches.slice(offset, offset + limit);
   const indexStatus = hasEnabledSources
-    ? mockGlobalIndexStatus()
+    ? { ...mockGlobalIndexStatus(), collectionComplete: complete, status: complete ? "ready" : "partially_searchable" }
     : {
       ...mockGlobalIndexStatus(),
       enabled: false,
@@ -3514,10 +3602,14 @@ export function mockGlobalSearchResponseForTests(
     version: 2,
     requestId: request?.requestId ?? "browser-request",
     normalizedQuery: query.trim(),
+    nextOffset: offset + limit < matches.length ? offset + limit : null,
+    nextCursor: offset + limit < matches.length ? String(offset + limit) : null,
+    exactTotal: hasEnabledSources && indexStatus.collectionComplete ? matches.length : null,
+    windowFull: false,
     results,
     indexStatus,
     collectionComplete: hasEnabledSources && indexStatus.collectionComplete,
-    resultState: results.length ? "complete" : hasEnabledSources ? "empty" : "no_source",
+    resultState: !hasEnabledSources ? "no_source" : complete ? (results.length ? "complete" : "empty") : (results.length ? "partial" : "pending"),
     sourceRevision: `browser-source-revision-${hasEnabledSources ? "1" : "0"}`,
     sourceHealth
   };
@@ -3526,6 +3618,7 @@ export function mockGlobalSearchResponseForTests(
 function defaultMockGlobalSourceHealth(): GlobalSearchSourceHealth[] {
   return [{
     sourceId: "mock-volume",
+    authorized: true,
     enabled: true,
     provider: "recursive_fallback",
     status: "ready",

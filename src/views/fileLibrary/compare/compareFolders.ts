@@ -1,36 +1,78 @@
 import type { BrowsePresentationEntry } from "../presentation/contracts";
-export type Difference = "left" | "right" | "different" | "same" | "directory" | "unknown";
+export type Difference = "left" | "right" | "different" | "same" | "directory" | "unknown" | "conflict";
 export interface ComparisonRow {
   key: string;
   name: string;
   left?: BrowsePresentationEntry;
   right?: BrowsePresentationEntry;
   status: Difference;
+  rootObservation?: ({ kind: string; size?: number; modifiedAt?: number; materialization?: string } | undefined)[];
 }
 /** Exact names are deliberate: neither OS name nor display path proves a volume's case rules. */
-export function compareFolders(left: readonly BrowsePresentationEntry[], right: readonly BrowsePresentationEntry[], modified = true): ComparisonRow[] {
-  const names = new Map<string, { left: BrowsePresentationEntry[]; right: BrowsePresentationEntry[] }>();
-  for (const [side, entries] of [["left", left], ["right", right]] as const) for (const entry of entries) {
-    let group = names.get(entry.displayName);
-    if (!group) { group = { left: [], right: [] }; names.set(entry.displayName, group); }
-    group[side].push(entry);
+export function* pairNames(left: readonly string[], right: readonly string[]): Generator<[number, number, boolean] | null> {
+  // Most names occur at most once per side. Allocate index lists only for collisions.
+  type Indices = number | number[];
+  const groups = new Map<string, [Indices, Indices]>();
+  let steps = 0;
+  for (const [side, entries] of [left, right].entries()) {
+    for (let i = 0; i < entries.length; i++) {
+      if (++steps % 2048 === 0) yield null;
+      const name = entries[i];
+      let group = groups.get(name);
+      if (!group) { group = [-1, -1]; groups.set(name, group); }
+      const previous = group[side];
+      if (typeof previous === "number") group[side] = previous === -1 ? i : [previous, i];
+      else previous.push(i);
+    }
   }
-  const rows: ComparisonRow[] = [];
-  for (const [name, group] of names) {
-    // Lossy native filename display can collide. Do not silently overwrite a ref or pair ambiguous names.
-    if (group.left.length > 1 || group.right.length > 1) {
-      for (const side of ["left", "right"] as const) for (const entry of group[side]) {
-        rows.push({ key: `${side}:${entry.entryRef.entryId}`, name, [side]: entry, status: "unknown" });
-      }
+  for (const [a, b] of groups.values()) {
+    if (typeof a === "number" && typeof b === "number") {
+      yield [a, b, false];
       continue;
     }
-    const a = group.left[0], b = group.right[0];
-    const status: Difference = !a ? "right" : !b ? "left"
-      : a.entryKind !== b.entryKind ? "different"
-      : a.entryKind === "directory" ? "directory"
-      : a.size === undefined || b.size === undefined || modified && (a.modifiedAt === undefined || b.modifiedAt === undefined) ? "unknown"
-      : a.size !== b.size || modified && a.modifiedAt !== b.modifiedAt ? "different" : "same";
-    rows.push({ key: name, name, left: a, right: b, status });
+    for (const i of typeof a === "number" ? [a] : a) if (i !== -1) yield [i, -1, true];
+    for (const j of typeof b === "number" ? [b] : b) if (j !== -1) yield [-1, j, true];
+  }
+}
+
+export function pairRow(a: BrowsePresentationEntry | undefined, b: BrowsePresentationEntry | undefined,
+  ambiguous: boolean, modified: boolean): ComparisonRow {
+  const name = (a ?? b)!.displayName;
+  const status: Difference = ambiguous ? "unknown" : !a ? "right" : !b ? "left"
+    : a.entryKind !== b.entryKind ? "different"
+    : a.entryKind === "directory" ? "directory"
+    : a.size === undefined || b.size === undefined || modified && (a.modifiedAt === undefined || b.modifiedAt === undefined) ? "unknown"
+    : a.size !== b.size || modified && a.modifiedAt !== b.modifiedAt ? "different" : "same";
+  const key = ambiguous ? JSON.stringify([a ? "left" : "right", (a ?? b)!.entryRef.entryId]) : JSON.stringify([name]);
+  return { key, name, left: a, right: b, status };
+}
+
+function* groupFolders(left: readonly BrowsePresentationEntry[], right: readonly BrowsePresentationEntry[], modified = true): Generator<void, ComparisonRow[]> {
+  const rows: ComparisonRow[] = [];
+  const pairs = pairNames(left.map(entry => entry.displayName), right.map(entry => entry.displayName));
+  for (const pair of pairs) {
+    if (!pair) { yield; continue; }
+    rows.push(pairRow(left[pair[0]], right[pair[1]], pair[2], modified));
+    if (rows.length % 2048 === 0) yield;
   }
   return rows;
+}
+
+export function compareFolders(...args: Parameters<typeof groupFolders>) {
+  const iterator = groupFolders(...args);
+  for (;;) {
+    const step = iterator.next();
+    if (step.done) return step.value;
+  }
+}
+
+/** Yield between bounded chunks, without cloning pane entries or sending display paths to a worker. */
+export async function compareInTurns(signal: AbortSignal, ...args: Parameters<typeof groupFolders>) {
+  const iterator = groupFolders(...args);
+  for (;;) {
+    signal.throwIfAborted();
+    const step = iterator.next();
+    if (step.done) return step.value;
+    await new Promise<void>((resume) => setTimeout(resume, 0));
+  }
 }

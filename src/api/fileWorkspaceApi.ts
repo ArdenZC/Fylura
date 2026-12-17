@@ -2,6 +2,7 @@ import { invokeCommand } from "./core";
 import { parsePreviewSnapshot } from "./fileWorkspacePreviewWire";
 import type {
   BrowseCancelRequest,
+  BrowseEntryRef,
   BrowseNextPageRequest,
   BrowseOpenRequest,
   BrowseOpenResponse,
@@ -149,7 +150,20 @@ function decodePreviewAssetIpcResponse(payload: ArrayBuffer | Uint8Array): Previ
   };
 }
 
-export const fileWorkspaceApi: FileWorkspaceApi = {
+export const fileWorkspaceApi: FileWorkspaceApi & {
+  compareContent(left: BrowseEntryRef, right: BrowseEntryRef, signal?: AbortSignal): Promise<"same" | "different" | "unknown">;
+} = {
+  async compareContent(left, right, signal) {
+    signal?.throwIfAborted();
+    const requestId = crypto.randomUUID();
+    const cancel = () => { void command("file_workspace_cancel_compare", { requestId }).catch(() => undefined); };
+    signal?.addEventListener("abort", cancel, { once: true });
+    try {
+      return await command<"same" | "different" | "unknown">("file_workspace_compare_content", { left, right, requestId });
+    } finally {
+      signal?.removeEventListener("abort", cancel);
+    }
+  },
   browseOpen: (request) => command("file_workspace_browse_open", request),
   browseRestore: (request) => command("file_workspace_browse_restore", request),
   locationBrowse: (request) => command("file_workspace_location_browse", request),
@@ -190,6 +204,10 @@ export const fileWorkspaceApi: FileWorkspaceApi = {
     await command<ArrayBuffer>("file_workspace_preview_asset_request", request)
   )
 };
+
+export function browseMarkKeys(entryRefs: import("../types/fileWorkspace").BrowseEntryRef[]): Promise<(string | null)[]> {
+  return invokeCommand("file_workspace_browse_mark_keys", { request: { entryRefs } });
+}
 
 /** Reveal uses only a live source-owned ref; it never accepts a renderer path. */
 export function revealBrowseEntry(entryRef: import("../types/fileWorkspace").BrowseEntryRef): Promise<void> {

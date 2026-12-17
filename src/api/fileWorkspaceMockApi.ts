@@ -1,4 +1,4 @@
-import { managementFixturePage, managementMock } from "./fileManagementMock";
+import { managementMarkId, managementFixturePage, managementMock } from "./fileManagementMock";
 import type {
   BrowseEntry,
   BrowseOpenRequest,
@@ -39,6 +39,7 @@ function browserDemoDevices(): boolean {
 
 const FILE_WORKSPACE_COMMANDS = new Set([
   "file_workspace_browse_open",
+  "file_workspace_browse_mark_keys",
   "file_workspace_browse_reveal",
   "file_workspace_browse_launch",
   "file_workspace_browse_shell_menu",
@@ -60,6 +61,8 @@ const FILE_WORKSPACE_COMMANDS = new Set([
   "file_workspace_change_pending",
   "file_workspace_change_refresh",
   "file_workspace_change_dispose",
+  "file_workspace_compare_content",
+  "file_workspace_cancel_compare",
   "file_workspace_read_eligibility",
   "file_workspace_thumbnail_request",
   "file_workspace_thumbnail_cancel",
@@ -472,6 +475,21 @@ export async function mockFileWorkspaceInvoke<T>(
         resolveManagementMockEntry(entryRef as import("../types/fileWorkspace").EntryRef);
       }
       throw new Error("browser_mock_shell_menu_unavailable");
+    case "file_workspace_browse_mark_keys": {
+      const refs = request?.entryRefs;
+      if (!Array.isArray(refs) || !refs.length || refs.length > 128) throw Error("workspace_invalid_mark_batch");
+      return refs.map((ref) => {
+        try {
+          const entry = resolveManagementMockEntry(ref);
+          if (entry.isDirectory) return null;
+          const session = getSession(ref.browseSessionId);
+          if (session.entries.get(ref.entryId)?.enumerationId !== session.enumeration?.enumerationId) return null;
+          const id = managementMarkId(entry.path);
+          // Synthetic non-filesystem samples have no identity beyond the live ref.
+          return id ? "mock:" + id : "sample:" + ref.browseSessionId + ":" + ref.entryId;
+        } catch { return null; }
+      }) as T;
+    }
     case "file_workspace_browse_reveal":
       resolveManagementMockEntry(request?.entryRef as import("../types/fileWorkspace").EntryRef);
       throw new Error("browser_mock_reveal_unavailable");
@@ -584,6 +602,10 @@ export async function mockFileWorkspaceInvoke<T>(
     case "file_workspace_change_dispose":
       monitors.delete(String(request?.monitorId ?? ""));
       return undefined as T;
+    case "file_workspace_compare_content":
+      return "unknown" as T;
+    case "file_workspace_cancel_compare":
+      return undefined as T;
     case "file_workspace_read_eligibility":
       return readEligibility(request as unknown as ReadEligibilityRequest) as T;
     case "file_workspace_thumbnail_request": {
@@ -649,7 +671,9 @@ function browseLocation(request: LocationBrowseRequest): BrowseOpenResponse {
     || source.location.ref.locationId !== request.location.locationId) {
     throw new Error("workspace_location_ref_mismatch");
   }
-  return newBrowseSession(source.location.displayName || "Browse", true);
+  const fresh = newBrowseSession(source.location.displayName || "Browse", true);
+  getSession(fresh.sessionId).routingHint = source.routingHint;
+  return fresh;
 }
 
 function newBrowseSession(displayName: string, admitted: boolean): BrowseOpenResponse {
@@ -1727,6 +1751,8 @@ function previewStart(request: MockArgs): PreviewSnapshot | Promise<PreviewSnaps
     ? metadataCapabilities()
     : rich.providerId === "builtin.folder"
     ? metadataCapabilities()
+    : rich.representation.family === "text" || rich.representation.family === "safe_html"
+    ? { ...metadataCapabilities(), canSelectText: true, canSearch: true, canZoom: true }
     : { ...metadataCapabilities(), canSelectText: true };
   const fixture304 = w304Stats();
   if (fixture304 !== null) {

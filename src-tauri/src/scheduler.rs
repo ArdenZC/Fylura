@@ -1791,13 +1791,15 @@ mod tests {
     }
 
     fn wait_for_queued(scheduler: &WorkScheduler, queued: usize) {
-        for _ in 0..10_000 {
-            if scheduler.snapshot().queued >= queued {
-                return;
-            }
-            thread::yield_now();
+        // Yield counts can expire before the OS first schedules a new worker.
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while scheduler.snapshot().queued < queued {
+            assert!(
+                Instant::now() < deadline,
+                "scheduler did not reach queued count {queued}"
+            );
+            thread::sleep(Duration::from_millis(1));
         }
-        panic!("scheduler did not reach queued count {queued}");
     }
 
     #[test]

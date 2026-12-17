@@ -5,10 +5,20 @@ import {
   isFileLibraryPathWithinRoot,
   mostSpecificFileLibraryRoot,
   normalizeFileLibraryPath,
+  mutationRefreshKey,
   sameFileLibraryPath
 } from "../src/views/fileLibrary/pathSemantics";
 
 describe("File Library absolute path semantics", () => {
+  it("routes Windows paste and Restore updates without admitting device paths", () => {
+    expect(mutationRefreshKey("//?/d:/Q01/child/", "windows")).toBe(mutationRefreshKey("D:\\Q01\\child", "windows"));
+    expect(mutationRefreshKey("\\\\?\\UNC\\nas\\docs\\A", "windows")).toBe(mutationRefreshKey("//nas/docs/A", "windows"));
+    expect(mutationRefreshKey("//?/GLOBALROOT/Device", "windows")).toBeNull();
+    expect(mutationRefreshKey("//?/D:/Q01/../child", "windows")).toBeNull();
+    expect(mutationRefreshKey("//?/D:/Q01/child", "windows")).not.toBe(mutationRefreshKey("D:/Q01/Child", "windows"));
+    expect(normalizeFileLibraryPath("//?/D:/Q01/child", "windows")).toBeNull();
+  });
+
   it("preserves drive, UNC share, POSIX and mounted-volume roots in breadcrumbs", () => {
     expect(fileLibraryPathCrumbs("C:\\Users\\Example\\Documents", "windows")).toEqual([
       { label: "C:", path: "C:\\" },

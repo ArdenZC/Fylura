@@ -28,6 +28,8 @@ const ZEN_HOSTS: &[PreviewHostKind] = &[PreviewHostKind::ZenFloating, PreviewHos
 
 fn text_capabilities() -> PreviewCapabilities {
     PreviewCapabilities {
+        can_search: true,
+        can_zoom: true,
         can_select_text: true,
         ..PreviewCapabilities::default()
     }
@@ -311,6 +313,7 @@ impl PreviewProvider for SourceCodePreviewProvider {
             source: snapshot.source.clone(),
             source_version: snapshot.source_version.clone(),
             language: Some(language),
+            office: None,
         }))
     }
 }
@@ -347,7 +350,7 @@ impl PreviewProvider for PlainTextPreviewProvider {
             && !crate::file_workspace::preview_structured::is_structured_or_table_hint(
                 &snapshot.metadata,
             )
-            && is_plain_text_hint(&snapshot.metadata)
+            && supports_text_preview(snapshot)
         {
             ProviderProbe::Compatible
         } else {
@@ -364,7 +367,7 @@ impl PreviewProvider for PlainTextPreviewProvider {
             || crate::file_workspace::preview_structured::is_structured_or_table_hint(
                 &snapshot.metadata,
             )
-            || !is_plain_text_hint(&snapshot.metadata)
+            || !supports_text_preview(snapshot)
         {
             return Err(PreviewProviderError::Unsupported);
         }
@@ -372,14 +375,36 @@ impl PreviewProvider for PlainTextPreviewProvider {
             source: snapshot.source.clone(),
             source_version: snapshot.source_version.clone(),
             language: None,
+            office: office_family(&snapshot.metadata).zip(snapshot.metadata.size_bytes),
         }))
     }
+}
+
+const OFFICE_INPUT_BYTES: u64 = 2 * 1024 * 1024;
+
+fn office_family(metadata: &PreviewMetadata) -> Option<&'static str> {
+    let extension = metadata.extension.as_deref()?.trim_start_matches('.');
+    ["docx", "xlsx", "pptx"]
+        .into_iter()
+        .find(|family| extension.eq_ignore_ascii_case(family))
+}
+
+fn supports_text_preview(snapshot: &PreviewSourceSnapshot) -> bool {
+    if office_family(&snapshot.metadata).is_some() {
+        return snapshot.entry_kind == PreviewEntryKind::File
+            && snapshot
+                .metadata
+                .size_bytes
+                .is_some_and(|size| size > 0 && size <= OFFICE_INPUT_BYTES);
+    }
+    is_plain_text_hint(&snapshot.metadata)
 }
 
 struct PreparedTextPreview {
     source: PreviewSourceRef,
     source_version: String,
     language: Option<&'static str>,
+    office: Option<(&'static str, u64)>,
 }
 
 impl PreparedPreview for PreparedTextPreview {
@@ -388,13 +413,57 @@ impl PreparedPreview for PreparedTextPreview {
         context: &PreviewOperationContext,
         environment: PreviewProviderEnvironment<'_>,
     ) -> Result<PreviewProviderResult, PreviewProviderError> {
-        let read = read_source_prefix(
-            &self.source,
-            &self.source_version,
-            context,
-            environment.preview_read,
-        )?;
-        let (text, completeness) = decode_text(read)?;
+        let (text, completeness) = if let Some((family, size)) = self.office {
+            let bounded = context
+                .with_deadline(std::time::Instant::now() + std::time::Duration::from_secs(2));
+            let reader = environment
+                .preview_read
+                .ok_or(PreviewProviderError::Failed)?;
+            let mut bytes = Vec::with_capacity(size as usize);
+            while bytes.len() < size as usize {
+                bounded.ensure_active().map_err(map_context_error)?;
+                let limit =
+                    (size - bytes.len() as u64).min(u64::from(PREVIEW_TEXT_READ_BYTES)) as u32;
+                let read = reader
+                    .read_source_bounded(
+                        &self.source,
+                        &self.source_version,
+                        BoundedContentReadRequest {
+                            offset_bytes: bytes.len() as u64,
+                            max_bytes: limit,
+                        },
+                        &bounded,
+                    )
+                    .map_err(map_content_read_error)?;
+                if read.bytes.is_empty() || read.bytes.len() > limit as usize {
+                    return Err(PreviewProviderError::Failed);
+                }
+                bytes.extend_from_slice(&read.bytes);
+                if read.complete != (bytes.len() == size as usize) {
+                    return Err(PreviewProviderError::IdentityChanged);
+                }
+            }
+            let result = crate::content::office_preview_text(family, bytes, &|| {
+                bounded.ensure_active().is_ok()
+            });
+            bounded.ensure_active().map_err(map_context_error)?;
+            let (text, truncated) = result.ok_or(PreviewProviderError::CorruptSource)?;
+            (
+                text,
+                if truncated {
+                    PreviewCompleteness::Partial
+                } else {
+                    PreviewCompleteness::Complete
+                },
+            )
+        } else {
+            decode_text(read_source_prefix(
+                &self.source,
+                &self.source_version,
+                context,
+                environment.preview_read,
+            )?)?
+        };
         Ok(PreviewProviderResult {
             representation: PreviewRepresentation::Text {
                 text,
@@ -812,7 +881,8 @@ mod tests {
             }
         );
         assert!(provider.descriptor().reads_content);
-        assert!(!provider.descriptor().capabilities.can_search);
+        assert!(provider.descriptor().capabilities.can_search);
+        assert!(provider.descriptor().capabilities.can_zoom);
     }
 
     #[test]

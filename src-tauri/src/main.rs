@@ -67,6 +67,18 @@ fn main() {
     #[cfg(all(windows, feature = "native-qa"))]
     if launch_args
         .get(1)
+        .is_some_and(|argument| argument == "--global-index-acl-qa")
+    {
+        if let Err(error) = fylura_tauri::global_index::windows::acl_qa::run(&launch_args[2..]) {
+            eprintln!("Global Index ordinary-account QA failed: {error}");
+            std::process::exit(1);
+        }
+        std::process::exit(0);
+    }
+
+    #[cfg(all(windows, feature = "native-qa"))]
+    if launch_args
+        .get(1)
         .is_some_and(|argument| argument == "--global-index-recovery-qa")
     {
         let result = fylura_tauri::global_index::windows::recovery_qa::run(&launch_args[2..]);
@@ -574,6 +586,7 @@ fn main() {
             fylura_tauri::content::get_content_run,
             fylura_tauri::content::list_content_runs,
             fylura_tauri::content::get_active_content_run_for_file,
+            fylura_tauri::content::cancel_content_query,
             fylura_tauri::content::cancel_content_run,
             fylura_tauri::content::query_content_run_items,
             fylura_tauri::content::get_content_artifact,
@@ -671,12 +684,16 @@ fn main() {
             fylura_tauri::file_workspace::integration::commands::file_workspace_basket_remove,
             fylura_tauri::file_workspace::integration::commands::file_workspace_basket_clear,
             fylura_tauri::file_workspace::integration::commands::file_workspace_basket_reconcile_moves,
+            fylura_tauri::file_workspace::integration::commands::file_workspace_sync_plan,
             fylura_tauri::file_workspace::integration::commands::file_workspace_transfer_preview,
+            fylura_tauri::file_workspace::integration::commands::file_workspace_transfer_tasks,
+            fylura_tauri::file_workspace::integration::commands::file_workspace_transfer_control,
             fylura_tauri::file_workspace::integration::commands::file_workspace_transfer_execute,
             fylura_tauri::file_workspace::integration::commands::file_workspace_zip_create,
             fylura_tauri::file_workspace::integration::commands::file_workspace_zip_extract,
             fylura_tauri::file_workspace::integration::commands::file_workspace_places,
             fylura_tauri::file_workspace::integration::commands::file_workspace_browse_open,
+            fylura_tauri::file_workspace::integration::commands::file_workspace_browse_mark_keys,
             fylura_tauri::file_workspace::integration::commands::file_workspace_browse_reveal,
             fylura_tauri::file_workspace::integration::commands::file_workspace_browse_launch,
             fylura_tauri::file_workspace::integration::commands::file_workspace_browse_shell_menu,
@@ -697,6 +714,8 @@ fn main() {
             fylura_tauri::file_workspace::integration::commands::file_workspace_change_pending,
             fylura_tauri::file_workspace::integration::commands::file_workspace_change_refresh,
             fylura_tauri::file_workspace::integration::commands::file_workspace_change_dispose,
+            fylura_tauri::file_workspace::integration::commands::file_workspace_compare_content,
+            fylura_tauri::file_workspace::integration::commands::file_workspace_cancel_compare,
             fylura_tauri::file_workspace::integration::commands::file_workspace_read_eligibility,
             fylura_tauri::file_workspace::integration::commands::file_workspace_thumbnail_request,
             fylura_tauri::file_workspace::integration::commands::file_workspace_thumbnail_cancel,

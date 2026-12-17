@@ -1,6 +1,6 @@
 import type { LibrarySourceOwner } from "../library/librarySourceOwner";
 import type { BrowseSourceOwner } from "../browse/browseSourceOwner";
-import { useFileManagementSurface } from "./fileManagementStore";
+import { useFileManagementSurface, type ManagementSurface } from "./fileManagementStore";
 
 /** Adapt the existing source owners; selection and refresh stay with their source. */
 export function useLibraryManagementSurface(source: LibrarySourceOwner) {
@@ -16,10 +16,10 @@ export function useLibraryManagementSurface(source: LibrarySourceOwner) {
   });
 }
 
-export function useBrowseManagementSurface(source: BrowseSourceOwner, enabled: boolean) {
+export function useBrowseManagementSurface(source: BrowseSourceOwner, enabled: boolean, previewEntry?: ManagementSurface["previewEntry"]) {
   useFileManagementSurface({
     signature: JSON.stringify(["browse", source.sessionId, source.currentPathRef?.id, source.query, source.selectedEntryRefs, source.directorySelection?.snapshotId, source.directorySelection?.revision, source.collection?.provenance.enumerationId, source.entries.length, source.enumerationState, source.pendingChange, source.changeState]),
-    browseSource: source,
+    browseSource: source, previewEntry,
     directorySelection: source.directorySelection,
     count: source.selectedCount,
     hasDirectorySelection: Math.max(0, (source.directorySelection?.directoryCount ?? 0) - source.entries.filter(

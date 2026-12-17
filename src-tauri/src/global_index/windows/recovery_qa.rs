@@ -405,6 +405,9 @@ impl GlobalIndexSink for PauseSink<'_> {
         self.sink
             .resolve_parent_path(volume_id, parent_platform_file_id)
     }
+    fn find_entry_by_id(&mut self, id: &str) -> Result<Option<GlobalEntry>, GlobalIndexError> {
+        self.sink.find_entry_by_id(id)
+    }
     fn find_entry_by_identity(
         &mut self,
         volume_id: &str,

@@ -13,6 +13,8 @@ import type { BackgroundRootState, FolderDeleteConfirmState } from "./settingsSe
 export interface GlobalSearchSettingsSectionProps {
   t: Translator;
   platform: NodeJS.Platform | "browser";
+  shortcuts?: React.ReactNode;
+  onCancelRecording?: () => void;
   searchHotkey: string;
   hotkey: string;
   isRecordingHotkey: boolean;
@@ -40,6 +42,8 @@ export interface GlobalSearchSettingsSectionProps {
 export function GlobalSearchSettingsSection({
   t,
   platform,
+  shortcuts,
+  onCancelRecording,
   searchHotkey,
   hotkey,
   isRecordingHotkey,
@@ -76,7 +80,7 @@ export function GlobalSearchSettingsSection({
       </SettingsRow>
       {isRecordingHotkey ? (
         <SettingsInlineMessage role="status">
-          <div ref={hotkeyCaptureRef} className={cn("mt-2 grid gap-2 rounded-xl border border-[var(--zc-info-border)] bg-[var(--zc-info-soft)] px-3 py-3", focusVisibleState)} tabIndex={0}>
+          <div onBlur={onCancelRecording} ref={hotkeyCaptureRef} className={cn("mt-2 grid gap-2 rounded-xl border border-[var(--zc-info-border)] bg-[var(--zc-info-soft)] px-3 py-3", focusVisibleState)} tabIndex={0}>
             <span>{t("recordingHotkey")}</span>
             <span className={quietText}>{t("hotkeyCaptureCurrent")}: {recordingHotkeyPreview || hotkey}</span>
             <span className={quietText}>{t("settingsEscapeKey")}: {t("cancel")}</span>
@@ -92,6 +96,7 @@ export function GlobalSearchSettingsSection({
           </button>
         ))}
       </div>
+      {shortcuts}
       {platform === "win32" ? <SettingsInlineMessage tone="info" role="status">
         <div className="grid justify-items-start gap-2">
           <strong>{t("searchScopeSettings")}</strong>

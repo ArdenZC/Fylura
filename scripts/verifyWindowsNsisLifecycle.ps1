@@ -137,6 +137,20 @@ function Assert-Preview([bool]$Present) {
         }
     }
 }
+function Assert-ShellMenuHelper {
+    $triple = 'x86_64-pc-windows-msvc'
+    $resourceDir = Join-Path $installDir 'resources'
+    $candidates = @(
+        [pscustomobject]@{ path = (Join-Path (Join-Path $resourceDir 'binaries') "fylura-shell-menu-helper-$triple.exe"); location = 'resource-binaries' },
+        [pscustomobject]@{ path = (Join-Path $resourceDir 'fylura-shell-menu-helper.exe'); location = 'resource-flat' },
+        [pscustomobject]@{ path = (Join-Path $installDir 'fylura-shell-menu-helper.exe'); location = 'app-sibling' }
+    )
+    $resolved = $candidates | Where-Object { Test-Path -LiteralPath $_.path -PathType Leaf } | Select-Object -First 1
+    Assert-Condition ($null -ne $resolved) 'Installed NSIS package did not place a Shell helper at any path accepted by the runtime resolver.'
+    $exitCode = Invoke-CurrentUserProcess $resolved.path @()
+    Assert-Condition ($exitCode -eq 2) "Installed Shell helper did not start through the resolver path (expected usage exit 2, got $exitCode)."
+    return $resolved.location
+}
 function Assert-Service {
     $s = Get-Service -Name $service -ErrorAction SilentlyContinue
     try {
@@ -341,13 +355,14 @@ try {
     $fresh = Install
     Assert-Condition ($fresh -eq 0) "Fresh install failed with exit code $fresh."
     Assert-Condition ((Test-Path -LiteralPath $main -PathType Leaf) -and (Test-Path -LiteralPath $uninstaller -PathType Leaf)) 'Fresh install did not publish expected program files.'
+    $shellHelperLocation = Assert-ShellMenuHelper
     $entries = @(Get-FyluraUninstallEntries)
     Assert-Condition ($entries.Count -eq 1) 'Fresh install did not register exactly one uninstall entry.'
     $regPath = "Registry::HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\$($entries[0].key)"
     Assert-Condition ((Get-ItemProperty -LiteralPath $regPath -Name UninstallString).UninstallString -eq ('"' + $uninstaller + '"')) 'Uninstall registration is not the direct NSIS uninstaller.'
     Assert-Service
     Assert-Preview $true
-    Record-Phase 'fresh-install' @{ directUninstaller = $true; serviceRunning = $true; previewRegistered = $true }
+    Record-Phase 'fresh-install' @{ directUninstaller = $true; serviceRunning = $true; previewRegistered = $true; shellHelperInstalled = $true; shellHelperExecutable = $true; shellHelperResolverLocation = $shellHelperLocation }
 
     $outside = Join-Path $taskRoot 'safe-trash-source'
     $organized = Join-Path $taskRoot 'organized-files'
@@ -436,10 +451,11 @@ if row is None or "qa_alpha" not in row[0] or "qa_beta" not in row[0]: raise Sys
     }
     Assert-Service
     Assert-Preview $true
+    $reinstallShellHelperLocation = Assert-ShellMenuHelper
     $dbOutput = @(& $python $verify $files.database 2>&1)
     Assert-Condition ($LASTEXITCODE -eq 0) "Reinstalled application could not read settings: $(($dbOutput | Out-String).Trim())"
     foreach ($target in $targets.Values) { Assert-Condition (Has-Credential $target) "Reinstall lost credential $target." }
-    Record-Phase 'reinstall' @{ databaseReadable = $true; serviceRunning = $true; previewRegistered = $true }
+    Record-Phase 'reinstall' @{ databaseReadable = $true; serviceRunning = $true; previewRegistered = $true; shellHelperInstalled = $true; shellHelperExecutable = $true; shellHelperResolverLocation = $reinstallShellHelperLocation }
 
     Seed-Autostart
     $full = Invoke-Uninstaller @('/S', '/DELETE_APP_DATA', '/CONFIRM_DELETE_APP_DATA')

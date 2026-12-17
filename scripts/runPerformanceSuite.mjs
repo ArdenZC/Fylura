@@ -21,7 +21,7 @@ import {
   validateBinaryManifest,
   validateFixtureManifest,
 } from "./performanceArtifactManifest.mjs";
-import { runPreparedTestBinary } from "./runPreparedPerformanceBinary.mjs";
+import { runPreparedTestBinary, runResourceDiagnostics } from "./runPreparedPerformanceBinary.mjs";
 
 const root = process.cwd();
 
@@ -200,7 +200,7 @@ function main(argv) {
   for (const benchmark of benchmarks) {
     const benchmarkStarted = Date.now();
     console.log(`Running ${benchmark.label} from prepared binary...`);
-    runPreparedTestBinary({
+    const invocation = {
       executable: manifestTargetPath(preparedBinaries, binaryManifest, benchmark.targetKey),
       testName: benchmark.testName,
       ignored: benchmark.ignored,
@@ -208,7 +208,21 @@ function main(argv) {
       cwd: root,
       env: { ...benchmarkEnv, ...benchmark.env },
       timeoutMs: 45 * 60 * 1000,
-    });
+    };
+    try {
+      runPreparedTestBinary(invocation);
+    } finally {
+      if (benchmark.id === "workspace_foundation_resource_steady_state"
+          && process.platform === "win32" && process.env.FYLURA_RESOURCE_DIAGNOSTICS === "true") {
+        try {
+          runResourceDiagnostics(invocation);
+        } catch (error) {
+          // Preserve the original failure if both the hard gate and trace failed.
+          console.error("Resource attribution incomplete:", error);
+          process.exitCode = 1;
+        }
+      }
+    }
     console.log(
       `[perf-phase] suite=${suite} phase=benchmark id=${benchmark.id} ms=${Date.now() - benchmarkStarted}`,
     );

@@ -1,5 +1,5 @@
 //! Native file URLs and per-item action metadata, under Fylura's app identity.
-use super::ClipboardFiles;
+use super::{file_url_to_path, ClipboardFiles};
 use objc2::{rc::autoreleasepool, runtime::ProtocolObject};
 use objc2_app_kit::{NSPasteboard, NSPasteboardItem, NSPasteboardTypeFileURL, NSPasteboardWriting};
 use objc2_foundation::{NSArray, NSString};
@@ -23,10 +23,7 @@ pub(super) fn read(_owner: Option<usize>) -> Result<ClipboardFiles, String> {
                 let Some(value) = item.stringForType(file_type) else {
                     continue;
                 };
-                let url = url::Url::parse(&value.to_string())
-                    .map_err(|_| "workspace_clipboard_invalid_files")?;
-                let path = url
-                    .to_file_path()
+                let path = file_url_to_path(&value.to_string())
                     .map_err(|_| "workspace_clipboard_invalid_files")?;
                 let path = path
                     .into_os_string()

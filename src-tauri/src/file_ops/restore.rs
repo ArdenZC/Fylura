@@ -75,10 +75,18 @@ pub(crate) fn restore_moves_with_persistence_with_app_data(
     let mut progress = OperationProgressBuffer::new("restore", batch_id.clone(), total);
     let mut logs = Vec::with_capacity(request.logs.len());
     for (index, log) in prepared_logs.iter().enumerate() {
+        #[cfg(test)]
+        let _sample = super::rename_probe::item(index);
         let mut phase_log = log.clone();
         let mut phase_observer =
             |event: crate::fs_safety::FileOperationEvent| {
                 let phase = match event {
+                    #[cfg(windows)]
+                    crate::fs_safety::FileOperationEvent::CopySession(_) => return Ok(()),
+                    #[cfg(windows)]
+                    crate::fs_safety::FileOperationEvent::DurableRange(_) => {
+                        return Err(crate::fs_safety::AtomicMoveError::UnsafePath)
+                    }
                     crate::fs_safety::FileOperationEvent::Phase(phase) => phase,
                     crate::fs_safety::FileOperationEvent::Progress(progress) => {
                         emitter.emit_progress(OperationProgressPayload {
@@ -162,6 +170,9 @@ pub(crate) fn restore_moves_with_persistence_with_app_data(
                 });
                 Ok(())
             };
+        #[cfg(test)]
+        let _probe_filesystem =
+            crate::file_ops::rename_probe::span(crate::file_ops::rename_probe::Phase::Filesystem);
         let result = if is_operation_cancelled(&cancel_flag) {
             mark_restore_canceled(log)
         } else if is_copy_operation_log(log) {
@@ -179,6 +190,8 @@ pub(crate) fn restore_moves_with_persistence_with_app_data(
                 Some(&mut phase_observer),
             )
         };
+        #[cfg(test)]
+        drop(_probe_filesystem);
         let result = if result.restore_status == "restored" {
             if let Err(failure) = operation_restore_final_identity_check(&result) {
                 let mut review = result;
@@ -505,7 +518,7 @@ fn restore_copy_operation_with_persistence(
             );
         }
     }
-    let trash_result = execute_moves_with_persistence_and_expected_identity(
+    let trash_result = execute_moves_with_precondition(
         db,
         ExecuteMovesRequest {
             operations: vec![trash_operation],
@@ -514,7 +527,9 @@ fn restore_copy_operation_with_persistence(
         &NoopOperationProgressEmitter,
         app_data_dir.map(Path::to_path_buf),
         None,
-        Some(expected_copy_identity),
+        Some(OperationPrecondition::ExpectedIdentity(
+            expected_copy_identity,
+        )),
     );
     let trash_log = match trash_result {
         Ok(result) => match result.logs.into_iter().next() {

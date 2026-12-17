@@ -8,10 +8,11 @@ import { buttonGhost, cn, focusVisibleState } from "../../utils/tw";
 import { compactPath, formatDisplayPath } from "../../utils/viewHelpers";
 import { fileKindToken } from "../fileLibrary/presentation/fileKind";
 import type { PresentationEntry } from "../fileLibrary/presentation/contracts";
+import { globalIndexStatusTranslationKey } from "../../utils/globalIndexStatus";
 import type { OverviewActivity, OverviewBackgroundTask } from "./overviewModel";
 
 export interface OverviewSystemCoverageModel {
-  search: "ready" | "partial" | "attention" | "unknown";
+  search: string;
   managedCount: number;
   managedTotal: number;
   managedAttention: number;
@@ -25,9 +26,11 @@ export function OverviewSystemCoverage({ coverage, t }: { coverage: OverviewSyst
     ? t("overviewSystemSearchReady")
     : coverage.search === "partial"
       ? t("overviewSystemSearchPartial")
-      : coverage.search === "attention"
+      : coverage.search === "attention" || coverage.search === "no_source"
         ? t("overviewSystemSearchAttention")
-        : t("overviewSystemUnknown");
+        : coverage.search === "unknown"
+          ? t("overviewSystemUnknown")
+          : t(globalIndexStatusTranslationKey(coverage.search));
   return (
     <section className="v340-section" aria-labelledby="overview-system-coverage-title">
       <div className="v340-section-head">

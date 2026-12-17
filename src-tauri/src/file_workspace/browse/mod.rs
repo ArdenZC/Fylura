@@ -348,6 +348,7 @@ enum SelectionNamespaceChangeKind {
     Create,
     Remove,
     Rename,
+    DataOrMetadata,
     PathChange,
     Unknown,
 }
@@ -389,13 +390,22 @@ impl SelectionChangeMonitor {
                     Ok(event) => event,
                     Err(_) => {
                         callback_unavailable.store(true, Ordering::Release);
+                        callback_wake.notify_all();
                         return;
                     }
                 };
+                if event.need_rescan() {
+                    callback_unavailable.store(true, Ordering::Release);
+                    callback_wake.notify_all();
+                    return;
+                }
                 let kind = match event.kind {
                     EventKind::Create(_) => SelectionNamespaceChangeKind::Create,
                     EventKind::Remove(_) => SelectionNamespaceChangeKind::Remove,
                     EventKind::Modify(ModifyKind::Name(_)) => SelectionNamespaceChangeKind::Rename,
+                    EventKind::Modify(ModifyKind::Data(_) | ModifyKind::Metadata(_)) => {
+                        SelectionNamespaceChangeKind::DataOrMetadata
+                    }
                     EventKind::Any => SelectionNamespaceChangeKind::PathChange,
                     EventKind::Modify(_) => SelectionNamespaceChangeKind::PathChange,
                     EventKind::Other => SelectionNamespaceChangeKind::Unknown,
@@ -403,6 +413,7 @@ impl SelectionChangeMonitor {
                 };
                 if event.paths.is_empty() {
                     callback_unavailable.store(true, Ordering::Release);
+                    callback_wake.notify_all();
                     return;
                 }
                 match callback_changes.lock() {
@@ -430,6 +441,80 @@ impl SelectionChangeMonitor {
         })
     }
 
+    /// FSEvents can deliver a create from before subscription while the
+    /// baseline is being installed. Only the original, still-identical child
+    /// can account for that event. Never apply this exception to a published
+    /// selection or to a path outside the captured selection.
+    #[cfg(any(target_os = "macos", test))]
+    fn reconcile_initial_creates(
+        &self,
+        directory: &Path,
+        entries: &[BrowseSelectionEntry],
+        path_order: &[usize],
+    ) -> Result<(), BrowseError> {
+        // notify translates one FSEvents record with ITEM_CREATED and
+        // ITEM_MODIFIED into separate callbacks. A follow-up can arrive while
+        // we check the create. Keep the correlation local to this installation.
+        let mut created = HashSet::new();
+        for _ in 0..2 {
+            let pending = std::mem::take(
+                &mut *self
+                    .changes
+                    .lock()
+                    .map_err(|_| BrowseError::SelectionSnapshotStale)?,
+            );
+            if self.unavailable.load(Ordering::Acquire) {
+                #[cfg(test)]
+                eprintln!("selection baseline rejected: watcher unavailable or rescan required");
+                return Err(BrowseError::SelectionSnapshotStale);
+            }
+            if pending.is_empty() {
+                return Ok(());
+            }
+            Self::check_initial_events(directory, entries, path_order, &mut created, pending)?;
+        }
+        // Do not chase a busy directory, or accept lost notifications.
+        self.reconcile(directory, &HashSet::new(), false, false)?;
+        Ok(())
+    }
+
+    #[cfg(any(target_os = "macos", test))]
+    fn check_initial_events(
+        directory: &Path,
+        entries: &[BrowseSelectionEntry],
+        path_order: &[usize],
+        created: &mut HashSet<usize>,
+        pending: Vec<SelectionNamespaceChange>,
+    ) -> Result<(), BrowseError> {
+        for event in pending {
+            for path in event.paths {
+                if path == directory || path.parent() != Some(directory) {
+                    continue;
+                }
+                #[cfg(test)]
+                eprintln!("selection baseline child event: {:?}", event.kind);
+                let index = path_order
+                    .binary_search_by(|&i| entries[i].path.cmp(&path))
+                    .map_err(|_| BrowseError::SelectionSnapshotStale)?;
+                match event.kind {
+                    SelectionNamespaceChangeKind::Create => {
+                        created.insert(index);
+                    }
+                    SelectionNamespaceChangeKind::DataOrMetadata if created.contains(&index) => {}
+                    _ => return Err(BrowseError::SelectionSnapshotStale),
+                }
+                // Check again for each follow-up; the file could have changed
+                // between callbacks, even if the path remained the same.
+                let live = capture_browse_identity(&path)
+                    .map_err(|_| BrowseError::SelectionSnapshotStale)?;
+                if live != entries[path_order[index]].identity {
+                    return Err(BrowseError::SelectionSnapshotStale);
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Namespace events are reconciled against the only changes authorized by
     /// successful journal results. Any uncorrelated event or watcher failure
     /// invalidates this session's snapshot instead of silently changing its
@@ -453,6 +538,13 @@ impl SelectionChangeMonitor {
         let mut observed_removals = HashSet::new();
         let mut directory_changed = false;
         for change in changes {
+            // Once published, the normal strict path-change rules always apply.
+            let kind = match change.kind {
+                SelectionNamespaceChangeKind::DataOrMetadata => {
+                    SelectionNamespaceChangeKind::PathChange
+                }
+                other => other,
+            };
             for path in change.paths {
                 if path == directory {
                     // Native Windows and macOS watchers can report the parent
@@ -466,7 +558,7 @@ impl SelectionChangeMonitor {
                     continue;
                 }
                 if matches!(
-                    change.kind,
+                    kind,
                     SelectionNamespaceChangeKind::Create | SelectionNamespaceChangeKind::PathChange
                 ) && (path == directory.join(".fylura-trash")
                     || path == directory.join(".zen-canvas-trash"))
@@ -480,7 +572,7 @@ impl SelectionChangeMonitor {
                     continue;
                 }
                 if matches!(
-                    change.kind,
+                    kind,
                     SelectionNamespaceChangeKind::Create | SelectionNamespaceChangeKind::PathChange
                 ) && (path == directory.join(".fylura-retirement")
                     || path == directory.join(".zen-canvas-retirement"))
@@ -497,7 +589,7 @@ impl SelectionChangeMonitor {
                     && is_private_source_claim_path(&path)
                     && path_is_missing(&path)
                     && matches!(
-                        change.kind,
+                        kind,
                         SelectionNamespaceChangeKind::Create
                             | SelectionNamespaceChangeKind::Remove
                             | SelectionNamespaceChangeKind::Rename
@@ -506,7 +598,7 @@ impl SelectionChangeMonitor {
                 {
                     continue;
                 }
-                match change.kind {
+                match kind {
                     SelectionNamespaceChangeKind::Remove | SelectionNamespaceChangeKind::Rename
                         if allowed_removals.contains(&path) && path_is_missing(&path) =>
                     {
@@ -532,6 +624,7 @@ impl SelectionChangeMonitor {
                     | SelectionNamespaceChangeKind::Remove
                     | SelectionNamespaceChangeKind::Rename
                     | SelectionNamespaceChangeKind::PathChange
+                    | SelectionNamespaceChangeKind::DataOrMetadata
                     | SelectionNamespaceChangeKind::Unknown => {
                         return Err(BrowseError::SelectionSnapshotStale);
                     }
@@ -572,7 +665,9 @@ impl SelectionChangeMonitor {
                     .wait_timeout(changes, std::time::Duration::from_millis(20))
                     .map_err(|_| BrowseError::SelectionSnapshotStale)?;
                 if result.timed_out() && changes.is_empty() {
-                    if directory_changed && observed_removals.is_empty() {
+                    if self.unavailable.load(Ordering::Acquire)
+                        || (directory_changed && observed_removals.is_empty())
+                    {
                         return Err(BrowseError::SelectionSnapshotStale);
                     }
                     return Ok(());
@@ -1130,7 +1225,8 @@ impl BrowseService {
                 continue;
             }
             let stored = session.entries.get(entry_id);
-            let owned = stored.is_some_and(|stored| stored.enumeration_id == page.enumeration_id);
+            let owned =
+                stored.is_some_and(|stored| stored.enumeration_id.as_ref() == page.enumeration_id);
             if !owned {
                 continue;
             }
@@ -1218,16 +1314,19 @@ impl BrowseService {
         // events; the before/after directory identity check closes this short
         // gap while avoiding false invalidation of a stable snapshot.
         let change_monitor = Arc::new(SelectionChangeMonitor::watch(&path)?);
-        let after_directory_identity =
-            capture_browse_identity(&path).map_err(map_browse_identity_error)?;
-        let initial_changes = change_monitor.reconcile(&path, &HashSet::new(), false, false);
-        if !same_directory_state(&directory_identity, &after_directory_identity)
-            || initial_changes.is_err()
-        {
-            return Err(BrowseError::SelectionSnapshotStale);
-        }
         let mut path_order = (0..entries.len()).collect::<Vec<_>>();
         path_order.sort_unstable_by(|left, right| entries[*left].path.cmp(&entries[*right].path));
+        #[cfg(target_os = "macos")]
+        change_monitor.reconcile_initial_creates(&path, &entries, &path_order)?;
+        #[cfg(not(target_os = "macos"))]
+        change_monitor.reconcile(&path, &HashSet::new(), false, false)?;
+        let after_directory_identity =
+            capture_browse_identity(&path).map_err(map_browse_identity_error)?;
+        if !same_directory_state(&directory_identity, &after_directory_identity) {
+            #[cfg(test)]
+            eprintln!("selection baseline rejected: parent state changed");
+            return Err(BrowseError::SelectionSnapshotStale);
+        }
 
         let snapshot = BrowseSelectionSnapshot {
             id: opaque_id(),
@@ -1329,11 +1428,22 @@ impl BrowseService {
             .removed
             .lock()
             .map_err(|_| BrowseError::StateUnavailable)?;
-        if snapshot
-            .change_monitor
-            .reconcile(&snapshot.path, &removed, false, false)
-            .is_err()
-        {
+        // Windows can report the same parent timestamp for consecutive creates.
+        // Use the existing notification drain before trusting that timestamp.
+        #[cfg(windows)]
+        let reconciliation = snapshot.change_monitor.reconcile_until_quiet(
+            &snapshot.path,
+            &removed,
+            &HashSet::new(),
+            false,
+            false,
+        );
+        #[cfg(not(windows))]
+        let reconciliation =
+            snapshot
+                .change_monitor
+                .reconcile(&snapshot.path, &removed, false, false);
+        if reconciliation.is_err() {
             self.invalidate_selection_snapshot(session_id, snapshot_id)?;
             return Err(BrowseError::SelectionSnapshotStale);
         }
@@ -1675,7 +1785,7 @@ impl BrowseService {
             .entries
             .get(entry_id)
             .ok_or(BrowseError::InvalidEntryRef)?;
-        if entry.enumeration_id != current.identity.enumeration_id {
+        if entry.enumeration_id.as_ref() != current.identity.enumeration_id {
             return Err(BrowseError::StaleEnumeration);
         }
         Ok(ResolvedBrowseEntry {
@@ -1706,7 +1816,7 @@ impl BrowseService {
         session
             .entries
             .get(entry_id)
-            .map(|entry| entry.enumeration_id.clone())
+            .map(|entry| entry.enumeration_id.to_string())
             .ok_or(BrowseError::InvalidEntryRef)
     }
 
@@ -1895,7 +2005,7 @@ impl BrowseService {
                 Some(register_path(
                     session,
                     pending.path.clone(),
-                    pending.directory_identity.clone(),
+                    pending.directory_identity,
                     self.limits.max_path_refs,
                 )?)
             } else {
@@ -1909,9 +2019,9 @@ impl BrowseService {
             register_entry(
                 session,
                 entry_id,
-                pending.path.clone(),
+                pending.path,
                 pending.kind,
-                &enumeration.identity.enumeration_id,
+                Arc::clone(&enumeration.entry_generation),
                 path_ref.as_ref().map(|value| value.id.clone()),
                 None,
             );
@@ -2049,13 +2159,16 @@ struct StoredPath {
 struct StoredEntry {
     path: PathBuf,
     kind: BrowseEntryKind,
-    enumeration_id: String,
+    enumeration_id: Arc<str>,
     path_ref_id: Option<String>,
     identity: Option<PhysicalFileIdentity>,
 }
 
 #[derive(Debug)]
 struct EnumerationState {
+    // Published rows share only the immutable ID. Keeping the state itself
+    // here would also pin the directory handle and sort buffer.
+    entry_generation: Arc<str>,
     identity: BrowseEnumerationRef,
     query: BrowseQuerySpecV1,
     source: Mutex<EnumerationSource>,
@@ -2076,6 +2189,7 @@ impl EnumerationState {
         query: BrowseQuerySpecV1,
     ) -> Self {
         Self {
+            entry_generation: Arc::from(identity.enumeration_id.as_str()),
             identity,
             query,
             source: Mutex::new(EnumerationSource {
@@ -2492,7 +2606,7 @@ fn read_entry(entry: DirEntry) -> Result<PendingEntry, BrowseError> {
     })
 }
 
-fn is_hidden_entry(name: &str, metadata: &std::fs::Metadata) -> bool {
+pub(crate) fn is_hidden_entry(name: &str, metadata: &std::fs::Metadata) -> bool {
     if name.starts_with('.') {
         return true;
     }
@@ -2560,7 +2674,7 @@ fn register_entry(
     entry_id: String,
     path: PathBuf,
     kind: BrowseEntryKind,
-    enumeration_id: &str,
+    enumeration_id: Arc<str>,
     path_ref_id: Option<String>,
     identity: Option<PhysicalFileIdentity>,
 ) {
@@ -2569,7 +2683,7 @@ fn register_entry(
         StoredEntry {
             path,
             kind,
-            enumeration_id: enumeration_id.to_string(),
+            enumeration_id,
             path_ref_id,
             identity,
         },
@@ -2597,12 +2711,12 @@ fn invalidate_entries_for_enumeration(session: &mut BrowseSessionState, enumerat
     let path_ref_ids = session
         .entries
         .values()
-        .filter(|entry| entry.enumeration_id == enumeration_id)
+        .filter(|entry| entry.enumeration_id.as_ref() == enumeration_id)
         .filter_map(|entry| entry.path_ref_id.clone())
         .collect::<Vec<_>>();
     session
         .entries
-        .retain(|_, entry| entry.enumeration_id != enumeration_id);
+        .retain(|_, entry| entry.enumeration_id.as_ref() != enumeration_id);
     for path_ref_id in path_ref_ids {
         remove_path_if_unpinned(session, &path_ref_id);
     }
@@ -4060,6 +4174,129 @@ mod tests {
     }
 
     #[test]
+    fn initial_create_must_match_the_captured_child_and_live_identity() {
+        let fixture = Fixture::new();
+        let selected = fixture.root.join("selected.txt");
+        fs::write(&selected, b"initial").unwrap();
+        let entries =
+            read_selection_directory(&fixture.root, &BrowseQuerySpecV1::default(), false).unwrap();
+        assert_eq!(entries.len(), 1);
+        // Keep the injected batch independent of the OS delivery schedule.
+        let quiet = Fixture::new();
+        let monitor = SelectionChangeMonitor::watch(&quiet.root).unwrap();
+        let inject = |path: &Path, kind| {
+            monitor
+                .changes
+                .lock()
+                .unwrap()
+                .push(SelectionNamespaceChange {
+                    kind,
+                    paths: vec![path.to_path_buf()],
+                });
+        };
+        let check = || monitor.reconcile_initial_creates(&fixture.root, &entries, &[0]);
+        inject(&selected, SelectionNamespaceChangeKind::Create);
+        check().expect("delayed create for the same baseline object");
+        inject(&selected, SelectionNamespaceChangeKind::PathChange);
+        assert!(matches!(check(), Err(BrowseError::SelectionSnapshotStale)));
+        inject(&selected, SelectionNamespaceChangeKind::Remove);
+        assert!(matches!(check(), Err(BrowseError::SelectionSnapshotStale)));
+        inject(
+            &fixture.root.join(".fylura-trash"),
+            SelectionNamespaceChangeKind::Create,
+        );
+        assert!(matches!(check(), Err(BrowseError::SelectionSnapshotStale)));
+        fs::write(&selected, b"changed identity metadata").unwrap();
+        inject(&selected, SelectionNamespaceChangeKind::Create);
+        assert!(matches!(check(), Err(BrowseError::SelectionSnapshotStale)));
+        monitor.unavailable.store(true, Ordering::Release);
+        assert!(matches!(check(), Err(BrowseError::SelectionSnapshotStale)));
+    }
+
+    #[test]
+    fn lost_notifications_invalidate_both_initial_and_published_selection() {
+        let fixture = Fixture::new();
+        let monitor = SelectionChangeMonitor::watch(&fixture.root).unwrap();
+        // Queue overflow and notify rescan both latch this signal. A later
+        // empty batch cannot prove that the captured namespace is intact.
+        monitor.unavailable.store(true, Ordering::Release);
+        assert!(matches!(
+            monitor.reconcile_initial_creates(&fixture.root, &[], &[]),
+            Err(BrowseError::SelectionSnapshotStale)
+        ));
+        assert!(matches!(
+            monitor.reconcile(&fixture.root, &HashSet::new(), false, false),
+            Err(BrowseError::SelectionSnapshotStale)
+        ));
+    }
+
+    #[test]
+    fn split_initial_write_requires_a_matching_create_and_unchanged_identity() {
+        let fixture = Fixture::new();
+        let first = fixture.root.join("first.txt");
+        let second = fixture.root.join("second.txt");
+        fs::write(&first, b"first").unwrap();
+        fs::write(&second, b"second").unwrap();
+        let entries =
+            read_selection_directory(&fixture.root, &BrowseQuerySpecV1::default(), false).unwrap();
+        let event = |path: &Path, kind| SelectionNamespaceChange {
+            kind,
+            paths: vec![path.to_owned()],
+        };
+        let mut created = HashSet::new();
+        let mut check = |path: &Path, kind| {
+            SelectionChangeMonitor::check_initial_events(
+                &fixture.root,
+                &entries,
+                &[0, 1],
+                &mut created,
+                vec![event(path, kind)],
+            )
+        };
+        use SelectionNamespaceChangeKind::{Create, DataOrMetadata, PathChange, Rename};
+        assert!(matches!(
+            check(&first, DataOrMetadata),
+            Err(BrowseError::SelectionSnapshotStale)
+        ));
+        check(&first, Create).unwrap();
+        check(&first, DataOrMetadata).expect("split create and write notifications");
+        for (path, kind) in [
+            (&second, DataOrMetadata),
+            (&first, Rename),
+            (&first, PathChange),
+        ] {
+            assert!(matches!(
+                check(path, kind),
+                Err(BrowseError::SelectionSnapshotStale)
+            ));
+        }
+        let quiet = Fixture::new();
+        let monitor = SelectionChangeMonitor::watch(&quiet.root).unwrap();
+        monitor
+            .changes
+            .lock()
+            .unwrap()
+            .extend([event(&first, Create), event(&first, DataOrMetadata)]);
+        monitor
+            .reconcile_initial_creates(&fixture.root, &entries, &[0, 1])
+            .unwrap();
+        monitor
+            .changes
+            .lock()
+            .unwrap()
+            .push(event(&first, DataOrMetadata));
+        assert!(matches!(
+            monitor.reconcile(&fixture.root, &HashSet::new(), false, false),
+            Err(BrowseError::SelectionSnapshotStale)
+        ));
+        fs::write(&first, b"changed length").unwrap();
+        assert!(matches!(
+            check(&first, DataOrMetadata),
+            Err(BrowseError::SelectionSnapshotStale)
+        ));
+    }
+
+    #[test]
     fn directory_selection_rejects_unrelated_private_root_creation() {
         for name in [
             ".fylura-trash",
@@ -4440,6 +4677,46 @@ mod tests {
             Err(BrowseError::StaleEnumeration)
         );
         assert!(service.next_page(&first.session_id, &cursor, 1).is_ok());
+    }
+
+    #[test]
+    fn pages_share_generation_without_pinning_the_enumeration() {
+        let fixture = Fixture::new();
+        create_fixture_files(&fixture, 3);
+        let service = service(BrowseLimits::default());
+        let opened = service.start_session(fixture.directory()).unwrap();
+        let id = &opened.session_id;
+        let first = service
+            .start_enumeration(id, "shared", &opened.root_path_ref, 1)
+            .unwrap();
+        let second = service
+            .next_page(id, first.next_cursor.as_deref().unwrap(), 1)
+            .unwrap();
+        let weak = {
+            let sessions = service.sessions.lock().unwrap();
+            let state = &sessions[id];
+            let active = state.active.as_ref().unwrap();
+            assert_eq!(state.entries.len(), 2);
+            assert!(state
+                .entries
+                .values()
+                .all(|entry| Arc::ptr_eq(&entry.enumeration_id, &active.entry_generation)));
+            Arc::downgrade(&active.entry_generation)
+        };
+        service.release_page(&first).unwrap();
+        assert_eq!(
+            service
+                .resolve_entry_generation(&second.entries[0].entry_ref)
+                .unwrap(),
+            second.enumeration_id
+        );
+        service.cancel_request(id, "shared").unwrap();
+        assert!(weak.upgrade().is_none());
+        assert_eq!(
+            service.resolve_entry_generation(&second.entries[0].entry_ref),
+            Err(BrowseError::InvalidEntryRef)
+        );
+        service.dispose_session(id).unwrap();
     }
 
     #[test]

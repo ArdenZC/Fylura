@@ -73,6 +73,14 @@ function render(representation: PreviewRepresentation) {
 }
 
 describe("W3-09 merged-provider renderer security harness", () => {
+  it.each(["docx", "xlsx", "pptx"])("labels %s as inert extracted text without original layout", (extension) => {
+    const document = snapshot({ family: "text", language: null, text: "<script>not markup</script>" });
+    const html = renderToStaticMarkup(renderPreviewBody("content", { ...source, extension }, null, "en", t, document));
+    expect(html).toContain("Extracted text · original layout omitted");
+    expect(html).toContain("&lt;script&gt;not markup&lt;/script&gt;");
+    expect(html).not.toContain("<script>");
+  });
+
   it("allows only the controlled Preview image blob transport in Tauri CSP", () => {
     const config = JSON.parse(readFileSync(resolve("src-tauri/tauri.conf.json"), "utf8")) as {
       app?: { security?: { csp?: string } };

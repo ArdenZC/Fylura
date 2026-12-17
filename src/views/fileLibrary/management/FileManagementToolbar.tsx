@@ -1,3 +1,4 @@
+import { matchesFileShortcut } from "../../../utils/hotkeys";
 import { isTauri } from "@tauri-apps/api/core";
 import { readSystemClipboardForPaste, writeSystemClipboardForCopy } from "./systemClipboardTransfer";
 import { usePane } from "../workbench/PaneContext";
@@ -28,9 +29,11 @@ import { isFileLibraryShortcutExcludedTarget } from "../fileLibraryInteraction";
 import { usePreviewExperience } from "../preview/PreviewExperienceProvider";
 import { transferDestinationContextKey, transferSourceContextKey, useFileManagementStore, type ManagementSurface, type ManagementTransferIntent } from "./fileManagementStore";
 import { releaseTransferTickets } from "./transferTicketOwnership";
+import { ScheduledTransfers } from "./ScheduledTransfers";
+import { TransferQueue } from "./TransferQueue";
 import { orchestrateTransfer } from "./transferOrchestrator";
 import { BatchRenameDialog } from "../library/BatchRenameDialog";
-import { isBrowseBatchRenameSelectionEligible } from "../library/batchRenameModel";
+import { isBrowseBatchRenameSelectionEligible, renameRanges } from "../library/batchRenameModel";
 import "./fileManagement.css";
 
 const PAGE_SIZE = 40;
@@ -95,6 +98,14 @@ function taskBatchStatus(batch: OperationHistoryBatch, live: boolean, t: Transla
   if (batch.success > 0) return t("fmTaskCompleted");
   return t("fmTaskNeedsReview");
 }
+function copyCheckpoint(log: OperationLog) {
+  const proof = log.target_full_hash;
+  if (log.status !== "manual_review" || log.operation_type !== "copy" || !proof?.startsWith("copy-range-v1:")) return 0;
+  try {
+    const { offset, size } = JSON.parse(proof.slice("copy-range-v1:".length));
+    return Number.isSafeInteger(offset) && offset > 0 && offset < size ? Number(offset) : 0;
+  } catch { return 0; }
+}
 function canRetryOperation(log: OperationLog) {
   return log.status === "failed" && log.operation_phase === "rolled_back"
     && (log.operation_type === "copy" || log.operation_type === "move" || log.operation_type === "duplicate")
@@ -107,7 +118,7 @@ function formatTransferEta(seconds: number) {
   return `${Math.floor(total / 3600)}:${String(Math.floor(total / 60) % 60).padStart(2, "0")}:${String(total % 60).padStart(2, "0")}`;
 }
 export function FileManagementToolbar({ docked = false }: { docked?: boolean } = {}) {
-  const { t } = useI18nContext(); const { platform } = useChromeContext(); const { setView } = useNavigationContext();
+  const { t, language } = useI18nContext(); const { platform } = useChromeContext(); const { setView } = useNavigationContext();
   const { settings } = useSettingsContext();
   const { controller } = useFileLibraryExperience(); const { controller: previewController } = usePreviewExperience();
   const pane = usePane();
@@ -223,7 +234,7 @@ export function FileManagementToolbar({ docked = false }: { docked?: boolean } =
   const [zipExtractOpen, setZipExtractOpen] = useState(false);
   const [zipExtractTarget, setZipExtractTarget] = useState<ZipExtractTarget>("here");
   const [zipConflictPolicy, setZipConflictPolicy] = useState<"skip" | "keep_both">("skip");
-  const [batchRenameTickets, setBatchRenameTickets] = useState<TransferTicket[]>([]);
+  const [batchRenameTickets, setBatchRenameTickets] = useState<(TransferTicket & { modifiedAt?: number; createdAt?: number })[]>([]);
   const [batchRenameSourceKey, setBatchRenameSourceKey] = useState<string | null>(null);
   const [newName, setNewName] = useState("");
   const nameInputRef = useRef<HTMLInputElement | null>(null);
@@ -238,8 +249,11 @@ export function FileManagementToolbar({ docked = false }: { docked?: boolean } =
   const selectedBrowseEntries = surface?.browseSource?.entries.filter((entry) =>
     surface.browseSource?.selectedIds.has(entry.entryRef.entryId)
   ) ?? [];
-  const canBatchRenameBrowse = isBrowseBatchRenameSelectionEligible(
-    selectedBrowseEntries.map((entry) => ({ id: entry.entryRef.entryId, entryKind: entry.entryKind })),
+  const [renameRange, setRenameRange] = useState<{ signature: string; index: number }>();
+  const ranges = renameRanges(selectedBrowseEntries.length);
+  const range = ranges[renameRange && renameRange.signature === surface?.signature ? renameRange.index : 0];
+  const canBatchRenameBrowse = !!range && isBrowseBatchRenameSelectionEligible(
+    selectedBrowseEntries.slice(range.start, range.end).map((entry) => ({ id: entry.entryRef.entryId, entryKind: entry.entryKind })),
     Boolean(surface?.directorySelection)
   );
   const selectedZip = selectedBrowseEntries.length === 1
@@ -291,7 +305,7 @@ export function FileManagementToolbar({ docked = false }: { docked?: boolean } =
   const describeError = useCallback((value: unknown) => {
     const detail = readableError(value);
     if (detail.startsWith("symlink_or_reparse_point") || detail.startsWith("reparse_point") || detail.startsWith("symlink")) return localizedStableError(detail, t);
-    const key = detail.includes("directory_selection_batch_required") ? "fmDirectorySelectionBatchRequired" : detail.includes("directory_selection_changed") || detail.includes("browse_selection_snapshot_stale") ? "fmDirectorySelectionChanged" : detail.includes("basket_transfer_limit_1000") ? "fmBasketTransferLimit" : detail.includes("basket_entry_unavailable") || detail.includes("basket_entry_changed") ? "fmBasketEntryUnavailable" : detail.includes("basket_limit_100000") ? "fmBasketLimit" : detail.includes("basket_changed") ? "fmBasketChanged" : detail.includes("cloud_file_requires_download") ? "fmCloudRequiresDownload" : /storage_volume_read_only|read.only file system|os error 30\b|拒绝写入/i.test(detail) ? "fmReadOnlyVolume" : /storage_insufficient_space|no space left|disk.*full|not enough space|os error (28|39|112)\b/i.test(detail) ? "fmInsufficientSpace" : detail.includes("workspace_clipboard_external_limit") ? "fmSystemClipboardLimit" : detail.includes("workspace_clipboard") ? "fmSystemClipboardUnavailable" : detail.includes("windows_special_metadata_unsupported") ? "fmWindowsSpecialMetadataUnsupported" : detail.includes("directory_tree_limit_exceeded") || detail.includes("transfer_directory_depth_limit") || detail.includes("transfer_directory_entry_limit") ? "fmDirectoryTreeLimit" : detail.includes("cross_volume_move") ? "fmCrossVolumeMove" : detail.includes("windows_directory") || detail.includes("empty_directory") ? "fmWindowsDirectories" : detail.includes("target_exists") ? "fmConflict" : detail.includes("limit_1000") ? "fmLimit" : detail.includes("source_changed") || detail.includes("source_tree_changed") || detail.includes("expired") || detail.includes("preview_stale") ? "fmStale" : "fmFailed";
+    const key = detail.includes("directory_selection_batch_required") ? "fmDirectorySelectionBatchRequired" : detail.includes("directory_selection_changed") || detail.includes("browse_selection_snapshot_stale") ? "fmDirectorySelectionChanged" : detail.includes("basket_transfer_limit_1000") ? "fmBasketTransferLimit" : detail.includes("basket_entry_unavailable") || detail.includes("basket_entry_changed") ? "fmBasketEntryUnavailable" : detail.includes("basket_limit_100000") ? "fmBasketLimit" : detail.includes("basket_changed") ? "fmBasketChanged" : detail.includes("cloud_file_requires_download") ? "fmCloudRequiresDownload" : /storage_volume_read_only|read.only file system|os error 30\b|拒绝写入/i.test(detail) ? "fmReadOnlyVolume" : /storage_volume_offline|device not ready|device not connected|os error (21|53|64|1167)\b|设备未就绪|设备未连接/i.test(detail) ? "fmBasketStatusOffline" : /storage_insufficient_space|no space left|disk.*full|not enough space|os error (28|39|112)\b/i.test(detail) ? "fmInsufficientSpace" : detail.includes("workspace_clipboard_external_limit") ? "fmSystemClipboardLimit" : detail.includes("workspace_clipboard") ? "fmSystemClipboardUnavailable" : detail.includes("windows_special_metadata_unsupported") ? "fmWindowsSpecialMetadataUnsupported" : detail.includes("directory_tree_limit_exceeded") || detail.includes("transfer_directory_depth_limit") || detail.includes("transfer_directory_entry_limit") ? "fmDirectoryTreeLimit" : detail.includes("cross_volume_move") ? "fmCrossVolumeMove" : detail.includes("windows_directory") || detail.includes("empty_directory") ? "fmWindowsDirectories" : detail.includes("target_exists") ? "fmConflict" : detail.includes("limit_1000") ? "fmLimit" : detail.includes("source_changed") || detail.includes("source_tree_changed") || detail.includes("expired") || detail.includes("preview_stale") ? "fmStale" : "fmFailed";
     return `${t(key)} ${detail}`;
   }, [t]);
   const run = useCallback(async (work: () => Promise<void>) => {
@@ -746,7 +760,7 @@ export function FileManagementToolbar({ docked = false }: { docked?: boolean } =
     }
     if (intent.destinationPaneId) {
       const target = store.surfaces[intent.destinationPaneId]?.read();
-      if (!target || transferDestinationContextKey(target, intent.destinationEntry) !== intent.destinationContextKey) return false;
+      if (!target || transferDestinationContextKey(target, intent.destinationEntry, intent.destinationBrowse?.syncSource ? intent.destinationBrowse : undefined) !== intent.destinationContextKey) return false;
     }
     return true;
   }
@@ -804,7 +818,11 @@ export function FileManagementToolbar({ docked = false }: { docked?: boolean } =
           useOperationQueueStore.setState({ activeOperationKind: "execute", isOperationCanceling: false, operationProgress: null });
           if (transferCancelRequested()) throw Error("transfer_cancelled");
           executionSent.current = true;
-          return api.executeTransfer({ previewId: acceptedPlan.id, confirmed: true });
+          useFileManagementStore.setState(({activeTransferTask: task}) => ({
+            activeTransferTask: task?.id === intent.id ? {...task, executionId: acceptedPlan.id} : task,
+          }));
+          const request = { previewId: acceptedPlan.id, confirmed: true };
+          return useFileManagementStore.getState().transferPriority ? api.executeTransfer(request, undefined, true) : api.executeTransfer(request);
         },
       });
       if (outcome.kind === "conflicts") {
@@ -957,6 +975,13 @@ export function FileManagementToolbar({ docked = false }: { docked?: boolean } =
       try {
         if (!directoryBulk && !basketBulk) {
           const directories = [acceptedPlan.destinationDirectory, ...intent.tickets.map((ticket) => parentPath(ticket.path))].filter(Boolean);
+          // A child Browse location can have a display hint different from the
+          // canonical Journal path. Only invalidate the captured destination.
+          const destination = intent.destinationPaneId && useFileManagementStore.getState().surfaces[intent.destinationPaneId]?.read();
+          if (destination && !intent.destinationEntry && destination.routingHint
+            && transferDestinationContextKey(destination) === intent.destinationContextKey) {
+            if (!directories.includes(destination.routingHint)) directories.push(destination.routingHint);
+          }
           if (pane) await pane.afterMutation(directories); else await affectedSurface?.refresh();
         }
         await useOperationQueueStore.getState().refreshOperationLogs();
@@ -1033,7 +1058,7 @@ export function FileManagementToolbar({ docked = false }: { docked?: boolean } =
     const store = useFileManagementStore.getState();
     const createAction = action === "create_directory" || action === "create_file";
     if (!tickets.length && !createAction) return;
-    if ((action === "rename" && ((tickets.length === 1 && !options.newName?.trim()) || (tickets.length > 1 && (!options.newNames || Object.keys(options.newNames).length !== tickets.length))))
+    if ((action === "rename" && ((tickets.length === 1 && !options.newName?.trim() && !options.newNames?.[tickets[0].id]?.trim()) || (tickets.length > 1 && (!options.newNames || Object.keys(options.newNames).length !== tickets.length))))
       || (createAction && !options.newName?.trim())) {
       setError(describeError(action === "rename" ? "transfer_rename_selection_invalid" : action === "create_file" ? "transfer_create_file_request_invalid" : "transfer_create_directory_request_invalid"));
       if (origin === "selection" || origin === "external" || origin === "basket") void releaseUnused(tickets.map((ticket) => ticket.id));
@@ -1099,15 +1124,92 @@ export function FileManagementToolbar({ docked = false }: { docked?: boolean } =
     if (!useFileManagementStore.getState().transferRunning) { closeTransfer(); return; }
     cancelRequested.current = true;
     useFileManagementStore.setState((current) => ({ activeTransferTask: current.activeTransferTask?.id === activeTask.id ? { ...current.activeTransferTask, phase: "canceling", cancelRequested: true } : current.activeTransferTask }));
-    if (useOperationQueueStore.getState().activeOperationKind === "execute") void useOperationQueueStore.getState().cancelOperations().catch((value) => {
+    if (activeTask.executionId) void api.controlTransfer({previewId: activeTask.executionId, cancel: true}).catch((value) => {
+      if (useFileManagementStore.getState().activeTransferTask?.id !== activeTask.id) return;
+      cancelRequested.current = false;
       setError(describeError(value));
       useFileManagementStore.setState((current) => ({ activeTransferTask: current.activeTransferTask ? { ...current.activeTransferTask, phase: "execute", cancelRequested: false } : null }));
     });
   }
-  async function retryFailedOperation(log: OperationLog) {
-    if (!canRetryOperation(log)) return;
+  function dispatchQueued(queue: TransferTicket[], action: "copy" | "move", all: boolean) {
+    const store = useFileManagementStore.getState();
+    const target = currentSurface();
+    if (store.queuedTickets !== queue || !queue.length || !focused || (pane && store.activePaneId !== pane.id)
+      || !target?.browse || !target.routingHint?.trim() || transferDestinationContextKey(target) !== transferDestinationContextKey(surface)) {
+      setError(t("fmStale"));
+      return;
+    }
+    if (store.transferOpen || store.pendingTransfer || store.backgroundCount >= 4) {
+      setError(t("fmTransferBusy"));
+      return;
+    }
+    const claimed = all ? queue : queue.slice(0, 1);
+    const destinationDirectory = target.routingHint;
+    const destinationBrowse = target.browse;
+    const context = transferDestinationContextKey(target);
+    useFileManagementStore.setState({ queuedTickets: queue.slice(claimed.length), backgroundCount: store.backgroundCount + 1 });
+    // Queue submissions own their own callbacks and tickets. The foreground
+    // inspector is free to handle other operations while execution is pending.
+    void (async () => {
+      let handedOff = false;
+      try {
+        const outcome = await orchestrateTransfer({
+          tickets: claimed, action, destinationDirectory, destinationBrowse,
+          skip: [], keepBoth: [], overwrite: [],
+        }, {
+          preview: request => api.previewTransfer(request),
+          isCurrent: () => mounted.current && transferDestinationContextKey(currentSurface()) === context,
+          beforeExecute: async () => {
+            if (pane) await pane.beforeMutation();
+            else await previewController.closeForFileOperation();
+          },
+          execute: plan => {
+            const request = {previewId:plan.id, confirmed:true};
+            return store.transferPriority ? api.executeTransfer(request, undefined, true) : api.executeTransfer(request);
+          },
+        });
+        if (outcome.kind === "conflicts") {
+          const live = useFileManagementStore.getState();
+          if (!live.transferActive && !live.transferOpen && !useOperationQueueStore.getState().activeOperationKind) {
+            handedOff = true;
+            begin(claimed,action,"selection",{destinationBrowse});
+          } else {
+            // No mutation was submitted. Return the exact tickets for fresh review.
+            useFileManagementStore.setState({queuedTickets:[...claimed,...live.queuedTickets]});
+            handedOff = true;
+            setError(t("fmTaskAwaitingConflict"));
+          }
+          return;
+        }
+        if (outcome.kind !== "executed") throw Error(outcome.kind === "failed" ? outcome.errors[0] : "transfer_preview_stale");
+        const { logs } = outcome.result;
+        if (mounted.current) {
+          setNotice(logs.every(log => log.status === "success") ? t("fmFinished") : t("fmTaskNeedsReview"));
+          useFileManagementStore.setState({results:logs});
+        }
+        const directories = [outcome.preview.destinationDirectory, ...claimed.map(ticket => parentPath(ticket.path))];
+        if (pane) await pane.afterMutation(directories); else await currentSurface()?.refresh();
+      } catch (value) {
+        if (/stale|expired|source_changed|destination_changed|target_changed|reconfirmation_required|permission_denied/i.test(String(value))) {
+          // Display only. No ticket, preview or executable path is retained for replay.
+          const review = { name: claimed[0].name, count: claimed.length, destination: destinationDirectory };
+          useFileManagementStore.setState(s => ({transferReview: [review, ...s.transferReview].slice(0, 100)}));
+        }
+        if (mounted.current) setError(describeError(value));
+      } finally {
+        useFileManagementStore.setState(s => ({backgroundCount: Math.max(0,s.backgroundCount - 1)}));
+        if (!handedOff) await releaseUnused(claimed.map(ticket => ticket.id)).catch(() => undefined);
+        await useOperationQueueStore.getState().refreshOperationLogs().catch(() => undefined);
+      }
+    })();
+  }
+  async function retryFailedOperation(log: OperationLog, restart?: boolean) {
+    if (restart === undefined ? !canRetryOperation(log) : !copyCheckpoint(log)) return;
     await run(async () => {
-      const tickets = await api.captureTransfer({ externalPaths: [log.path_before] });
+      const destinationDirectory = parentPath(log.path_after);
+      const tickets = await api.captureTransfer(restart === undefined
+        ? { retryLogId: log.id, action: log.operation_type, destinationDirectory }
+        : { resumeLogId: log.id, restart, destinationDirectory });
       if (tickets.length !== 1) {
         await releaseUnused(tickets.map((ticket) => ticket.id));
         throw Error("transfer_retry_source_changed");
@@ -1257,18 +1359,35 @@ export function FileManagementToolbar({ docked = false }: { docked?: boolean } =
       const current = currentSurface();
       const browseSource = current?.browseSource;
       const contextKey = transferSourceContextKey(current);
-      if (!current || !browseSource || !isBrowseBatchRenameSelectionEligible(
-        browseSource.entries.filter((entry) => browseSource.selectedIds.has(entry.entryRef.entryId))
-          .map((entry) => ({ id: entry.entryRef.entryId, entryKind: entry.entryKind })),
+      if (!current || !range || !browseSource || current.signature !== surface?.signature ||
+          current.count !== selectedBrowseEntries.length) throw Error("transfer_selection_changed");
+      const selected = browseSource.entries.filter(entry => browseSource.selectedIds.has(entry.entryRef.entryId));
+      const batch = selected.slice(range.start, range.end);
+      if (selected.length !== selectedBrowseEntries.length || batch.some((entry, i) =>
+          entry.entryRef.entryId !== selectedBrowseEntries[range.start + i]?.entryRef.entryId) ||
+          !isBrowseBatchRenameSelectionEligible(
+        batch.map((entry) => ({ id: entry.entryRef.entryId, entryKind: entry.entryKind })),
         Boolean(current.directorySelection)
       )
         || !contextKey) throw Error("transfer_rename_selection_invalid");
-      const tickets = await capturedSelection();
-      if (tickets.length !== browseSource.selectedCount || transferSourceContextKey(currentSurface()) !== contextKey) {
+      const tickets = ranges.length > 1
+        ? await api.captureTransfer({ refs: batch.map(entry => entry.entryRef) })
+        : await capturedSelection();
+      if (tickets.length !== batch.length || transferSourceContextKey(currentSurface()) !== contextKey) {
         await releaseUnused(tickets.map((ticket) => ticket.id));
         throw Error("transfer_selection_changed");
       }
-      setBatchRenameTickets(tickets);
+      // Display metadata is advisory only. Ticket IDs still own preview and execution.
+      const metadata = new Map<string, (typeof browseSource.entries)[number] | undefined>();
+      for (const entry of browseSource.entries) {
+        if (!browseSource.selectedIds.has(entry.entryRef.entryId)) continue;
+        // Lossy display collisions cannot identify a ticket's timestamp.
+        metadata.set(entry.displayName, metadata.has(entry.displayName) ? undefined : entry);
+      }
+      setBatchRenameTickets(tickets.map(ticket => {
+        const entry = metadata.get(ticket.name);
+        return { ...ticket, modifiedAt: entry?.modifiedAt, createdAt: entry?.createdAt };
+      }));
       setBatchRenameSourceKey(contextKey);
       setBatchRenameOpen(true);
       closePanel(false);
@@ -1410,7 +1529,18 @@ export function FileManagementToolbar({ docked = false }: { docked?: boolean } =
   actionsRef.current = { collect, paste, moveSelection, renameSelection, createDirectory, trashSelection, undoLastOperation, showZipCreateDialog, showZipExtractDialog };
   useEffect(() => {
     const handle = (event: KeyboardEvent) => {
-      if (!focused || pane && useFileManagementStore.getState().activePaneId !== pane.id || event.defaultPrevented || event.isComposing || (event.altKey && !(event.metaKey && event.key.toLowerCase() === "v")) || isFileLibraryShortcutExcludedTarget(event.target) || busyRef.current || useFileManagementStore.getState().transferActive) return;
+      if (event.keyCode === 229 || document.querySelector('[aria-modal="true"]') || !focused || pane && useFileManagementStore.getState().activePaneId !== pane.id || event.defaultPrevented || event.isComposing || (event.altKey && !(event.metaKey && event.key.toLowerCase() === "v")) || isFileLibraryShortcutExcludedTarget(event.target) || busyRef.current || useFileManagementStore.getState().transferActive) return;
+      for (const action of ["copy", "cut", "paste", "rename", "basket"] as const) {
+        if (!matchesFileShortcut(event, `${action}Shortcut`, settings, platform)) continue;
+        const destination = currentSurface();
+        if (!destination || action !== "paste" && destination.count === 0) return;
+        if (action === "paste" && !isTauri() && !useFileManagementStore.getState().clipboard?.tickets.length) return;
+        event.preventDefault();
+        if (action === "paste") actionsRef.current.paste(false);
+        else if (action === "rename") actionsRef.current.renameSelection();
+        else actionsRef.current.collect(action);
+        return;
+      }
       const key = event.key.toLowerCase();
       if ((event.ctrlKey || event.metaKey) && !event.shiftKey && key === "z") { event.preventDefault(); void actionsRef.current.undoLastOperation(); return; }
       if (!event.ctrlKey && !event.metaKey && key === "f2") { event.preventDefault(); actionsRef.current.renameSelection(); return; }
@@ -1424,7 +1554,7 @@ export function FileManagementToolbar({ docked = false }: { docked?: boolean } =
       event.preventDefault(); if (key === "v") actionsRef.current.paste(event.metaKey && event.altKey); else actionsRef.current.collect(key === "x" ? "cut" : "copy");
     };
     window.addEventListener("keydown", handle); return () => window.removeEventListener("keydown", handle);
-  }, [focused, pane?.id]);
+  }, [focused, pane?.id, settings, platform]);
   useEffect(() => {
     const action = state.pendingAction; if (!action || !focused) return;
     useFileManagementStore.setState({ pendingAction: null });
@@ -1467,7 +1597,7 @@ export function FileManagementToolbar({ docked = false }: { docked?: boolean } =
       sourcePaneId: pending.sourcePaneId, sourceContextKey: pending.sourceContextKey,
       destinationPaneId: pending.paneId, destinationContextKey: pending.destinationContextKey,
       destinationBrowse: pending.destinationSavedPlace ? null : pending.destinationBrowse,
-      destinationDirectory: pending.destination, destinationEntry: pending.destinationEntry,
+      destinationDirectory: pending.destination, destinationEntry: pending.destinationEntry, newName: pending.newName,
     });
   }, [state.pendingTransfer, focused, pane?.id, places]);
   async function go(path: string) {
@@ -1726,7 +1856,7 @@ export function FileManagementToolbar({ docked = false }: { docked?: boolean } =
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [focused, selectedBrowseEntries.length]);
 
-  const taskBadgeCount = taskAttentionCount > 0 ? taskAttentionCount : operationTaskBatches.length;
+  const taskBadgeCount = state.transferReview.length + state.backgroundCount + state.queuedTickets.length + (taskAttentionCount > 0 ? taskAttentionCount : operationTaskBatches.length);
   const organizeCtaButton = (
     <button type="button" className="fm-organize-cta" data-fm-primary-organize onClick={() => openOrganizeFromWorkspace(true)}>
       {(!compactDock || platform === "darwin") && <Sparkles size={13} aria-hidden="true" />}
@@ -1781,7 +1911,14 @@ export function FileManagementToolbar({ docked = false }: { docked?: boolean } =
       <button className={buttonGhost} disabled={selectionActionDisabled} title={directorySelectionLimit ? t("fmDirectorySelectionBatchRequired") : undefined} onClick={moveSelection}><FolderInput size={14}/>{t("fmMove")}</button>
       <button className={buttonGhost} disabled={boundedSelectionActionDisabled} title={directorySelectionLimit ? t("fmDirectorySelectionBatchInfo") : undefined} onClick={duplicateSelection}><Copy size={14}/>{t("fmDuplicate")}</button>
       <button className={buttonGhost} disabled={boundedSelectionActionDisabled || surface?.count !== 1} title={t("fmShortcutRename")} onClick={renameSelection}><Pencil size={14}/>{t("fmRename")}</button>
-      {selectedBrowseEntries.length > 1 ? <button className={buttonGhost} disabled={busy || state.transferActive || !canBatchRenameBrowse} title={!canBatchRenameBrowse ? t("libraryBatchRenameSelectionUnavailable") : undefined} onClick={batchRenameSelection}><ListOrdered size={14}/>{t("libraryBatchRename")} · {selectedBrowseEntries.length}</button> : null}
+      {ranges.length > 1 && surface && !surface.directorySelection && <select
+        aria-label={language === "zh" ? "选择本次重命名范围" : "Choose rename batch"}
+        title={language === "zh" ? "仅审核并执行所选批次，后续批次需重新选择" : "Only this batch is reviewed and executed. Reselect after each operation."}
+        disabled={busy || state.transferActive} value={ranges.indexOf(range)}
+        onChange={event => setRenameRange({ signature: surface.signature, index: Number(event.target.value) })}>
+        {ranges.map(({ start, end }, index) => <option key={start} value={index}>{start + 1}–{end} / {selectedBrowseEntries.length}</option>)}
+      </select>}
+      {selectedBrowseEntries.length > 1 ? <button className={buttonGhost} disabled={busy || state.transferActive || !canBatchRenameBrowse} title={!canBatchRenameBrowse ? t("libraryBatchRenameSelectionUnavailable") : undefined} onClick={batchRenameSelection}><ListOrdered size={14}/>{t("libraryBatchRename")} · {range ? range.end - range.start : selectedBrowseEntries.length}</button> : null}
       <button className={buttonGhost} disabled={!zipSelectionEligible || busy || state.transferActive} title={directorySelectionLimit ? t("fmDirectorySelectionBatchInfo") : undefined} onClick={showZipCreateDialog}><Package size={14}/>{t("fmCompressSelection")}</button>
       {selectedZip ? <button className={buttonGhost} disabled={busy || state.transferActive} onClick={showZipExtractDialog}><FolderOpen size={14}/>{t("fmExtractZip")}</button> : null}
       <button className={buttonGhost} disabled={selectionActionDisabled} title={directorySelectionLimit ? t("fmDirectorySelectionBatchRequired") : t("fmShortcutTrash")} onClick={() => trashSelection()}><Trash2 size={14}/>{t(settings.deleteDestination === "system_trash" ? "fmSystemDelete" : "fmSafeDelete")}</button>
@@ -1821,7 +1958,10 @@ export function FileManagementToolbar({ docked = false }: { docked?: boolean } =
           {state.transferOpen && <p role="status">{t("fmTaskAwaitingConflict")}</p>}
           {state.transferRunning && <button className={buttonSecondary} disabled={state.activeTransferTask.cancelRequested} onClick={cancelRunningTransfer}>{state.activeTransferTask.cancelRequested ? t("fmCancelPending") : t("fmCancelRunning")}</button>}
         </section>}
-        {!operationTaskBatches.length && !state.activeTransferTask && <p className="fm-empty">{t("fmTaskNoHistory")}</p>}
+        <ScheduledTransfers foreground={state.activeTransferTask?.executionId} pending={state.backgroundCount}/>
+        <TransferQueue selectionCount={surface?.count ?? 0} destination={surface?.browse ? surface.routingHint : undefined}
+          busy={busy || state.transferOpen || state.backgroundCount >= 4} capture={capturedSelection} run={run} dispatch={dispatchQueued} />
+        {!operationTaskBatches.length && !state.activeTransferTask && !state.backgroundCount && !state.transferReview.length && !state.queuedTickets.length && <p className="fm-empty">{t("fmTaskNoHistory")}</p>}
         <ul className="fm-task-list">{operationTaskBatches.map((batch) => {
           const live = activeOperationKind === "execute" && operationProgress?.batchId === batch.id;
           const firstOperation = batch.logs[0];
@@ -1846,6 +1986,13 @@ export function FileManagementToolbar({ docked = false }: { docked?: boolean } =
                 <p className="fm-path" title={log.path_after}>{t("fmDestination")}: {log.path_after}</p>
                 <p className="fm-muted">{taskPhaseLabel(log.operation_phase)}</p>
                 {log.error_message && <p role="alert" className="fm-item-error">{localizedStableError(log.error_message, t)}</p>}
+                {copyCheckpoint(log) > 0 && <>
+                  <p className="fm-muted">{language === "zh"
+                    ? `已持久化 ${Math.floor(copyCheckpoint(log) / 1048576)} MiB。继续前会核验来源、目录和暂存内容。重新开始会保留旧暂存文件。`
+                    : `${Math.floor(copyCheckpoint(log) / 1048576)} MiB saved. Resume verifies the source, folder and staged bytes. Restart preserves the old staging file.`}</p>
+                  <button className={buttonSecondary} disabled={busy || state.transferActive} onClick={() => void retryFailedOperation(log, false)}>{language === "zh" ? "核验并继续复制" : "Verify and resume copy"}</button>
+                  <button className={buttonSecondary} disabled={busy || state.transferActive} onClick={() => void retryFailedOperation(log, true)}>{language === "zh" ? "从头重新复制" : "Restart copy"}</button>
+                </>}
                 {canRetryOperation(log) && <button className={buttonSecondary} disabled={busy || state.transferActive} onClick={() => void retryFailedOperation(log)}>{t("fmRetrySafe")}</button>}
               </li>)}</ul>
             </details>
@@ -1934,7 +2081,7 @@ export function FileManagementToolbar({ docked = false }: { docked?: boolean } =
     </section></div></ModalPortal>}
     {focused && batchRenameOpen && batchRenameTickets.length > 1 && batchRenameSourceKey ? <BatchRenameDialog
       key={`browse-batch-rename-${batchRenameTickets.map((ticket) => ticket.id).join("|")}`}
-      files={batchRenameTickets.map(({ id, name, isDirectory }) => ({ id, name, isDirectory }))}
+      files={batchRenameTickets}
       t={t}
       onClose={closeBatchRename}
       restoreFocus={() => restoreRef.current?.isConnected ? restoreRef.current : panelTriggerRef.current}

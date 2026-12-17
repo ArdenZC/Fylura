@@ -87,6 +87,16 @@ export function ZenQuickPreviewSurface({
           ? source.previewSource.browseSessionId + ":" + source.previewSource.entryId
           : "none"}
       ref={surfaceRef}
+      onKeyDown={(event) => {
+        if (event.defaultPrevented || event.nativeEvent.isComposing || event.altKey || event.shiftKey
+          || !(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== "f") return;
+        const find = event.currentTarget.querySelector<HTMLInputElement>(".zc-preview-reader-tools input");
+        if (!find) return;
+        event.preventDefault();
+        event.stopPropagation();
+        find.focus();
+        find.select();
+      }}
       tabIndex={-1}
     >
       <QuickPreviewHeader

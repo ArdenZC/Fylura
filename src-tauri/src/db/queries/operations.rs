@@ -4,6 +4,25 @@ use rusqlite::{params, OptionalExtension, Row};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 impl Database {
+    /// Transfer the sealed range in one transaction. The prior History row
+    /// becomes non-resumable before the new attempt opens a writable handle.
+    #[cfg(windows)]
+    pub(crate) fn claim_copy_range(
+        &self,
+        previous: &OperationLogDto,
+        next: &OperationLogDto,
+        restart: bool,
+    ) -> Result<bool, DbError> {
+        let mut conn = self.conn()?;
+        let tx = conn.transaction()?;
+        if tx.execute("UPDATE operation_logs SET target_full_hash=NULL,error_message='copy_checkpoint_transferred' WHERE id=?1 AND status='manual_review' AND operation_type='copy' AND target_full_hash=?2",
+            params![previous.id,previous.target_full_hash])?!=1 {return Ok(false);}
+        if tx.execute("UPDATE operation_logs SET target_full_hash=?1, operation_phase='copying' WHERE id=?2 AND status='pending' AND operation_phase='prepared' AND operation_type='copy'",
+            params![if restart {None} else {previous.target_full_hash.as_deref()},next.id])?!=1 {return Ok(false);}
+        tx.commit()?;
+        Ok(true)
+    }
+
     pub fn get_operation_batch(
         &self,
         batch_id: &str,
@@ -247,6 +266,10 @@ impl Database {
     }
 
     pub fn prepare_operation_restores(&self, logs: &[OperationLogDto]) -> Result<(), DbError> {
+        #[cfg(test)]
+        let _probe_journal =
+            crate::file_ops::rename_probe::span(crate::file_ops::rename_probe::Phase::Journal);
+
         if logs.is_empty() {
             return Ok(());
         }
@@ -327,6 +350,10 @@ impl Database {
         batch_id: &str,
         logs: &[OperationLogDto],
     ) -> Result<(), DbError> {
+        #[cfg(test)]
+        let _probe_journal =
+            crate::file_ops::rename_probe::span(crate::file_ops::rename_probe::Phase::Journal);
+
         let mut conn = self.conn()?;
         let tx = conn.transaction()?;
         let created_at = logs
@@ -501,6 +528,10 @@ impl Database {
     }
 
     pub fn update_operation_phase(&self, log: &OperationLogDto) -> Result<(), DbError> {
+        #[cfg(test)]
+        let _probe_journal =
+            crate::file_ops::rename_probe::span(crate::file_ops::rename_probe::Phase::Journal);
+
         let conn = self.conn()?;
         conn.execute(
             r#"
@@ -541,6 +572,10 @@ impl Database {
     /// separate from phase updates: the actual URL callback runs before the
     /// first claim, while phase changes may happen later in the transaction.
     pub fn update_operation_actual_paths(&self, log: &OperationLogDto) -> Result<(), DbError> {
+        #[cfg(test)]
+        let _probe_journal =
+            crate::file_ops::rename_probe::span(crate::file_ops::rename_probe::Phase::Journal);
+
         let conn = self.conn()?;
         conn.execute(
             r#"
@@ -573,6 +608,10 @@ impl Database {
     }
 
     pub fn update_operation_restore_phase(&self, log: &OperationLogDto) -> Result<(), DbError> {
+        #[cfg(test)]
+        let _probe_journal =
+            crate::file_ops::rename_probe::span(crate::file_ops::rename_probe::Phase::Journal);
+
         let conn = self.conn()?;
         conn.execute(
             r#"
@@ -666,6 +705,10 @@ impl Database {
         &self,
         logs: &[OperationLogDto],
     ) -> Result<(), DbError> {
+        #[cfg(test)]
+        let _probe_journal =
+            crate::file_ops::rename_probe::span(crate::file_ops::rename_probe::Phase::Journal);
+
         self.update_operation_restore_logs(logs)
     }
 

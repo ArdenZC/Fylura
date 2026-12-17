@@ -321,3 +321,16 @@
 .wb-pane-actions { max-width: 100%; flex-wrap: wrap; }
 .wb-pane-actions select { min-width: 60px; max-width: 200px; background: var(--zc-surface); color: var(--zc-text-primary); }
 .wb-tabs-row select:focus-visible { outline: 2px solid var(--zc-primary); }
+
+.wb-link-warning {
+  position: absolute;
+  z-index: 20;
+  top: 100%;
+  right: 0;
+  max-width: min(360px, 90vw);
+  white-space: normal;
+  padding: 10px;
+  border-radius: var(--zc-radius-control);
+  background: var(--zc-surface-selected);
+  color: var(--zc-text-primary);
+}

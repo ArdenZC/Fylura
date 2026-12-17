@@ -63,6 +63,7 @@ export function useAppChrome({ theme, setTheme, setLanguage, searchHotkey }: Use
 
   useEffect(() => {
     const handler = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
       if (matchesAcceleratorEvent(event, searchHotkey, platform)) {
         event.preventDefault();
         setIsCommandOpen(true);

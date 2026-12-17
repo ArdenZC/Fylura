@@ -668,6 +668,7 @@ pub(crate) fn copy_commit_source_stable(
         ClaimedEntryKind::File => {
             let handle = source_handle.as_ref().ok_or(AtomicMoveError::UnsafePath)?;
             if matches!(verification_policy, CopyVerificationPolicy::PhysicalClone)
+                && !crate::file_ops::transfer_control::streaming_required(cancel)
                 && clone_file_if_possible(handle, target_parent.raw_fd(), &staging_name).is_ok()
             {
                 let destination = open_file_at(target_parent.raw_fd(), &staging_name)?;
@@ -748,6 +749,7 @@ pub(crate) fn copy_commit_source_stable(
                         && source_root_device == destination_root_device
                         && local_apfs_descriptor(handle.as_raw_fd())
                         && local_apfs_descriptor(target_parent.raw_fd())
+                        && !crate::file_ops::transfer_control::streaming_required(cancel)
                         && directory_clone_strategy_eligible(source, target_parent.path());
                 let mut state = DirectoryCopyState::new(
                     source_root_device,
@@ -1069,6 +1071,7 @@ fn copy_object(
                 .open_read()
                 .map_err(|error| AtomicMoveError::Io(io::Error::other(error.to_string())))?;
             if matches!(verification_policy, CopyVerificationPolicy::PhysicalClone)
+                && !crate::file_ops::transfer_control::streaming_required(cancel)
                 && clone_file_if_possible(&source, target_parent_fd, staging_name).is_ok()
             {
                 let destination = open_file_at(target_parent_fd, staging_name)?;
@@ -1149,6 +1152,7 @@ fn copy_object(
                         && source_root_device == destination_root_device
                         && local_apfs_descriptor(source.as_raw_fd())
                         && local_apfs_descriptor(destination.as_raw_fd())
+                        && !crate::file_ops::transfer_control::streaming_required(cancel)
                         && clone_strategy_eligible;
                 let mut state = DirectoryCopyState::new(
                     source_root_device,
@@ -1568,7 +1572,8 @@ fn copy_file_contents_and_metadata(
         .seek(SeekFrom::Start(0))
         .map_err(AtomicMoveError::Io)?;
     destination.set_len(0).map_err(AtomicMoveError::Io)?;
-    let mut buffer = [0_u8; 1024 * 1024];
+    // The no-progress caller may already reserve its streaming frame in debug builds.
+    let mut buffer = vec![0_u8; HASH_BUFFER_SIZE];
     loop {
         if is_cancelled(cancel) {
             return Err(AtomicMoveError::Cancelled);
@@ -1797,6 +1802,60 @@ fn copy_tree_from_fd(
     Ok(())
 }
 
+// FL23 only. Exercise the real syscall failure path without changing the
+// production same-device eligibility check.
+#[cfg(test)]
+pub(crate) fn verify_cross_volume_clone_fallback(source: &Path, parent: &Path) {
+    let input = File::open(source).unwrap();
+    let directory = File::open(parent).unwrap();
+    let size = input.metadata().unwrap().len();
+    let name = OsStr::new("fl23-fallback");
+    let mut observer = None;
+    // Progress selects counted streaming. Without it fcopyfile can succeed
+    // without any Rust reads, so exercise that branch independently below.
+    let mut progress = crate::fs_safety::DirectoryTransferProgress::new("copying");
+    let mut context = DirectoryCopyProgress {
+        progress: Some(&mut progress),
+        observer: &mut observer,
+        root_path: parent,
+    };
+    reset_copy_io_metrics();
+    reset_directory_tree_clone_metrics();
+    copy_tree_regular_file(
+        &input,
+        size,
+        directory.as_raw_fd(),
+        name,
+        true,
+        None,
+        &parent.join(name),
+        &mut context,
+    )
+    .unwrap();
+    assert_eq!(directory_tree_clone_metrics(), (0, 1));
+    assert_eq!(copy_io_metrics().1, size);
+    assert_eq!(
+        fs::read(parent.join(name)).unwrap(),
+        fs::read(source).unwrap()
+    );
+
+    let output =
+        create_staging_file(directory.as_raw_fd(), OsStr::new("fl23-no-progress")).unwrap();
+    copy_tree_file_contents_and_metadata(
+        &File::open(source).unwrap(),
+        &output,
+        None,
+        source,
+        None,
+        &mut None,
+    )
+    .unwrap();
+    assert_eq!(
+        fs::read(parent.join("fl23-no-progress")).unwrap(),
+        fs::read(source).unwrap()
+    );
+}
+
 #[allow(clippy::too_many_arguments)] // Keep source, destination binding, policy, cancellation, and progress explicit.
 fn copy_tree_regular_file(
     source: &File,
@@ -1918,7 +1977,7 @@ fn copy_tree_file_contents_and_metadata(
         .seek(SeekFrom::Start(0))
         .map_err(AtomicMoveError::Io)?;
     destination.set_len(0).map_err(AtomicMoveError::Io)?;
-    let mut buffer = [0_u8; HASH_BUFFER_SIZE];
+    let mut buffer = vec![0_u8; HASH_BUFFER_SIZE];
     loop {
         if is_cancelled(cancel) {
             return Err(AtomicMoveError::Cancelled);

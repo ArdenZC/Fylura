@@ -171,7 +171,7 @@ async function exerciseViewport(viewport) {
       selected = await chooseBrowseFile(page, "w3-07-mixed-folder");
       await openFloatingWhileStarting(page, selected.list, "Progressive Browse Folder");
       await resolveDeferredPreview(page, "Progressive Browse Folder settle");
-      await assertFolderPreview(page, "Progressive Browse Folder", "zen-floating");
+      await assertFolderPreview(page, "Progressive Browse Folder", "zen-floating", "complete");
       await closeFloating(page, "Progressive Browse Folder close");
 
       await page.reload({ waitUntil: "commit" });

@@ -31,3 +31,10 @@ export function runPreparedTestBinary(options: {
   spawnImpl?: PreparedTestSpawn;
   stdio?: "inherit" | "pipe";
 }): PreparedTestSpawnResult;
+
+export type PreparedTestInvocation = Parameters<typeof runPreparedTestBinary>[0];
+
+export function runResourceDiagnostics(
+  options: PreparedTestInvocation,
+  run?: (options: PreparedTestInvocation) => void
+): void;

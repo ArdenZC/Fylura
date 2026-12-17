@@ -3,6 +3,8 @@
 use super::FileWorkspaceRuntime;
 use crate::file_ops::manual_transfer::{CaptureRequest, TransferAction, TransferTicket};
 use serde::{Deserialize, Serialize};
+#[cfg(target_os = "macos")]
+use std::path::PathBuf;
 
 const MAX_PATHS: usize = crate::file_ops::manual_transfer::LIMIT;
 const MAX_PATH_LENGTH: usize = 4096;
@@ -38,6 +40,14 @@ pub struct SystemClipboardTransfer {
 struct ClipboardFiles {
     paths: Vec<String>,
     move_files: bool,
+}
+
+#[cfg(target_os = "macos")]
+fn file_url_to_path(value: &str) -> Result<PathBuf, &'static str> {
+    url::Url::parse(value)
+        .map_err(|_| "workspace_clipboard_invalid_files")?
+        .to_file_path()
+        .map_err(|_| "workspace_clipboard_invalid_files")
 }
 
 impl ClipboardFiles {
@@ -180,5 +190,62 @@ mod tests {
         }
         .validate()
         .is_ok());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn file_url_conversion_preserves_nested_space_and_percent_names() {
+        let root = std::env::temp_dir().join(format!(
+            "fylura-finder-paste-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        ));
+        let nested = root.join("nested folder");
+        std::fs::create_dir_all(&nested).expect("create nested URL fixture");
+        let ordinary = root.join("ordinary.txt");
+        std::fs::write(&ordinary, b"ordinary file URL fixture").expect("write ordinary fixture");
+        let ordinary_url = url::Url::from_file_path(&ordinary).expect("build ordinary file URL");
+        assert_eq!(
+            file_url_to_path(ordinary_url.as_str()),
+            Ok(ordinary.clone())
+        );
+        assert!(crate::file_ops::file_namespace_fingerprint(&ordinary).is_ok());
+
+        let file = nested.join("ordinary % value.txt");
+        std::fs::write(&file, b"finder url fixture").expect("write URL fixture");
+        let finder_style_url = url::Url::from_file_path(&file).expect("build Finder file URL");
+        assert!(finder_style_url.as_str().contains("%20"));
+        assert!(finder_style_url.as_str().contains("%25"));
+
+        assert_eq!(
+            file_url_to_path(finder_style_url.as_str()),
+            Ok(file.clone())
+        );
+        let converted = file_url_to_path(finder_style_url.as_str()).expect("convert Finder URL");
+        assert!(crate::file_ops::file_namespace_fingerprint(&converted).is_ok());
+        assert!(file_url_to_path("https://example.test/file.txt").is_err());
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn physical_identity_rejects_a_file_in_a_parent_component() {
+        let root = std::env::temp_dir().join(format!(
+            "fylura-finder-paste-parent-type-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&root).expect("create parent type fixture");
+        let file_parent = root.join("parent-is-a-file");
+        std::fs::write(&file_parent, b"not a directory").expect("write parent file");
+        let candidate = file_parent.join("child.txt");
+        let result = crate::fs_safety::capture_source_object_identity(&candidate);
+        assert!(matches!(
+            result,
+            Err(crate::fs_safety::PhysicalIdentityError::Io(error))
+                if error.raw_os_error() == Some(libc::ENOTDIR)
+        ));
+        let _ = std::fs::remove_dir_all(root);
     }
 }

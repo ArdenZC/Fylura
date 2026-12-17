@@ -354,6 +354,19 @@ export async function pressPreviewNavigationSpace(page, direction, label) {
 export async function assertFolderPreview(page, label, host = "zen-floating", state = null) {
   const representation = page.locator(`[data-preview-host="${host}"] [data-preview-representation="folder_summary"]`);
   await representation.waitFor({ state: "visible" });
+  if (state !== null) {
+    // The mock can publish progress after settlePreview's last resolveAll.
+    // Release that deferred start, then wait for this card's terminal snapshot.
+    const card = page.locator(`[data-preview-host="${host}"] [data-preview-card="true"]`);
+    const epoch = await card.getAttribute("data-preview-epoch");
+    assert(epoch !== null, `${label}: missing FolderSummary epoch`);
+    await page.evaluate(() => window.__zcW302?.resolveAll());
+    const terminal = state === "partial"
+      ? '[data-preview-folder-state="partial"]:is([data-preview-limit-reason="entry_limit"],[data-preview-limit-reason="deadline"])'
+      : '[data-preview-folder-state="complete"]';
+    await card.locator(terminal).waitFor({ state: "visible" });
+    assert(await card.getAttribute("data-preview-epoch") === epoch, `${label}: FolderSummary changed preview epoch`);
+  }
   const actualState = await representation.getAttribute("data-preview-folder-state");
   assert(["complete", "partial"].includes(actualState ?? ""), `${label}: invalid FolderSummary state ${actualState}`);
   if (state !== null) assert(actualState === state, `${label}: FolderSummary state mismatch ${actualState}`);

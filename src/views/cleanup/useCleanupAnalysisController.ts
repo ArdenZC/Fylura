@@ -10,6 +10,7 @@ import type {
 import {
   FINDING_PAGE_SIZE,
   isCleanupRun,
+  mergeFindingPage,
   isRunInProgress,
   scopeKey,
   scopePaths,
@@ -95,8 +96,11 @@ export function useCleanupAnalysisController({
         limit: FINDING_PAGE_SIZE
       });
       if (!ownsRequest() || page.findings.some((finding) => finding.runId !== runId)) return;
+      if (page.runRevision != null && expectedRunRevision != null && page.runRevision !== expectedRunRevision) {
+        throw new Error("cleanup_group_changed");
+      }
       if (page.groups) setGroups(page.groups);
-      setFindings((current) => append ? [...current, ...page.findings] : page.findings);
+      setFindings((current) => mergeFindingPage(append ? current : [], page.findings));
       setNextCursor(page.nextCursor);
       reconcileUpdatedFindings(page.findings);
     } catch (loadError) {

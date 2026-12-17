@@ -15,7 +15,8 @@ import {
   Presentation,
   Star
 } from "lucide-react";
-import { getAllBrowseTags, getBrowseMark, useBrowsePersonalMarksSnapshot } from "../context/browsePersonalMarksStore";
+import { useMarkTargets } from "../context/useMarkTargets";
+import { getAllBrowseTags, type BrowsePersonalMark, useBrowsePersonalMarksSnapshot } from "../context/browsePersonalMarksStore";
 import { memo, useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent, type PointerEvent as ReactPointerEvent } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import type { BrowseSortSpec } from "../../../types/fileWorkspace";
@@ -200,7 +201,7 @@ export function SharedFileList({
   onSort?: (field: BrowseSortSpec["field"]) => void;
 }) {
   const pane = usePane();
-  useBrowsePersonalMarksSnapshot();
+  const marks = useBrowsePersonalMarksSnapshot();
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const resizeRef = useRef<{ index: number; startX: number; initialWidth: number; invertDelta?: boolean } | null>(null);
   const [columnWidths, setColumnWidths] = useState(readListColumnWidths);
@@ -255,6 +256,12 @@ export function SharedFileList({
     return () => observer.disconnect();
   }, []);
   const virtualItems = rowVirtualizer.getVirtualItems();
+  const candidates = Object.keys(marks).length ? virtualItems.flatMap(({ index }) => {
+    const entry = interaction.entryAt(index);
+    return entry?.source === "browse" && entry.entryKind === "file" ? [entry] : [];
+  }).slice(0, 128) : [];
+  const targets = useMarkTargets(candidates);
+  const rowMarks = new Map(candidates.map((entry, i) => [entry.renderKey, marks[targets?.[i]?.key ?? ""]]));
   const lastVisibleIndex = virtualItems.at(-1)?.index ?? -1;
   const focusedIsMounted = interaction.focusedIndex >= 0
     && virtualItems.some((item) => item.index === interaction.focusedIndex);
@@ -539,6 +546,7 @@ export function SharedFileList({
               return (
                 <SharedFileRow
                   key={entry.renderKey}
+                  mark={rowMarks.get(entry.renderKey)}
                   entry={entry}
                   showType={showType}
                   showModified={showModified}
@@ -593,6 +601,7 @@ export function SharedFileList({
 }
 
 const SharedFileRow = memo(function SharedFileRow({
+  mark,
   entry,
   showType,
   showModified,
@@ -608,6 +617,7 @@ const SharedFileRow = memo(function SharedFileRow({
   onContextMenu,
   onActivate
 }: {
+  mark?: BrowsePersonalMark;
   entry: PresentationEntry;
   showType: boolean;
   showModified: boolean;
@@ -682,7 +692,6 @@ const SharedFileRow = memo(function SharedFileRow({
           <span className="zc-list-name-inline">
             <strong title={entry.displayName}>{entry.displayName}</strong>
             {(() => {
-              const mark = entry.source === "browse" ? getBrowseMark(entry.displayPath || entry.displayName) : null;
               if (!mark) return null;
               const tags = mark.tagIds.length > 0 ? getAllBrowseTags().filter((tg) => mark.tagIds.includes(tg.id)) : [];
               return (

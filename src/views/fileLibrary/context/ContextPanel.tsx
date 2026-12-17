@@ -158,13 +158,14 @@ function BrowseContextContent({
     return (
       <section className="file-library-context-content-inner" aria-labelledby="file-library-context-entry-title">
         {/* 预览块是检查器的视觉主体（原型 150px 高、r14） */}
-        <div className="file-library-context-preview" data-kind={selected.entryKind} aria-hidden="true">
+        <div className="file-library-context-preview" data-kind={selected.entryKind}>
           <InspectorArtwork
+            t={t}
             entry={selected}
             available={!hasLocationWarning}
             fallback={<Icon size={46} strokeWidth={1.25} />}
           />
-          {extensionTag ? <span className="file-library-context-preview-tag">{extensionTag}</span> : null}
+          {extensionTag ? <span aria-hidden="true" className="file-library-context-preview-tag">{extensionTag}</span> : null}
         </div>
         <div className="file-library-context-entry-heading">
           <div className="min-w-0">
@@ -290,7 +291,7 @@ function contextTitle(projection: ContextPanelProjection) {
 function contextDescription(projection: ContextPanelProjection) {
   return projection.source === "library"
     ? projection.inspector.t("fileLibraryContextDescription")
-    : projection.t("fileLibraryContextDescription");
+    : projection.t("browseInspectorDescription");
 }
 
 function contextCloseLabel(projection: ContextPanelProjection) {

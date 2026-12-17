@@ -122,3 +122,20 @@
   background: var(--zc-primary) !important;
   color: var(--zc-primary-contrast) !important;
 }
+
+.ap-image-toggle {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  align-content: center;
+  justify-items: center;
+  gap: 8px;
+  border-radius: inherit;
+  cursor: pointer;
+  color: var(--zc-primary-text);
+  font-size: 12px;
+  font-weight: 600;
+}
+.ap-image-toggle:hover { background-color: color-mix(in srgb, var(--zc-primary) 8%, transparent); }
+.ap-image-toggle:focus-visible { outline: 2px solid var(--zc-focus); outline-offset: 2px; }
+.ap-image-toggle + .file-library-context-preview-tag { pointer-events: none; }

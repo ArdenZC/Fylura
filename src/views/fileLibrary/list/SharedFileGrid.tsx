@@ -505,7 +505,9 @@ export function useEntryThumbnail(controller: FileWorkspaceController, entry: Pr
       ...(entry.source === "browse" ? { sessionId: entry.entryRef.browseSessionId } : {})
     };
     void controller.requestThumbnail(request).then((artifact) => {
-      if (!alive || artifact === null || typeof URL === "undefined" || typeof URL.createObjectURL !== "function") {
+      if (!alive) return;
+      if (artifact === null || typeof URL === "undefined" || typeof URL.createObjectURL !== "function") {
+        setThumbnail({ kind: "unavailable" });
         return;
       }
       const bytes = new ArrayBuffer(artifact.bytes.byteLength);
@@ -542,7 +544,7 @@ type ThumbnailState =
   | { kind: "ready"; url: string }
   | { kind: "unavailable" };
 
-function canRequestThumbnail(entry: PresentationEntry) {
+export function canRequestThumbnail(entry: PresentationEntry) {
   if (entry.entryKind === "directory") return false;
   if (entry.source === "library" && entry.availability !== "available") return false;
   return entry.materialization === undefined

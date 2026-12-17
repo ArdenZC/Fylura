@@ -1,4 +1,5 @@
 @import "./controls.css";
+@import "./workbenchGlass.css";
 
 [data-wallpaper="aurora_bay"] { background-image: url("./wallpapers/aurora_bay.svg?no-inline"); }
 [data-wallpaper="deep_ocean"] { background-image: url("./wallpapers/deep_ocean.svg?no-inline"); }
@@ -96,7 +97,7 @@
   --panel-tree: rgb(var(--glass-rgb) / clamp(.42,calc(var(--glass-tree) + var(--glass-bias)),.98));
   --panel-inspect: rgb(var(--glass-rgb) / clamp(.48,calc(var(--glass-inspect) + var(--glass-bias)),.98));
 }
-:root[data-appearance="liquid"] .wb-workbench :where(.wb-tabs-row,.wb-multi-toolbar,.wb-multi-status-slot:not(:empty),.file-library-status-host:not(:empty),
+:root[data-appearance="liquid"] .wb-workbench :where(.wb-multi-toolbar,.wb-multi-status-slot:not(:empty),.file-library-status-host:not(:empty),
   .file-library-navigation-slot:not([aria-hidden="true"]),.wb-shared-multi-tree,
 
   .wb-tab-panel:not([data-multiple="true"]) .file-library-content-slot,
@@ -109,7 +110,7 @@
   -webkit-backdrop-filter: blur(25px) saturate(140%);
   backdrop-filter: blur(25px) saturate(140%);
 }
-:root[data-appearance="liquid"] .wb-workbench :is(.wb-tabs-row,.wb-multi-toolbar,.file-library-status-host:not(:empty),.wb-multi-status-slot:not(:empty)) {
+:root[data-appearance="liquid"] .wb-workbench :is(.wb-multi-toolbar,.file-library-status-host:not(:empty),.wb-multi-status-slot:not(:empty)) {
   background: rgb(var(--glass-rgb) / clamp(.46,calc(.53 + var(--glass-bias)),.96));
   border-radius: 16px;
   margin-block: 3px;
@@ -130,8 +131,6 @@
 :root[data-appearance="liquid"] .wb-workbench > .wb-tabs-row {
   position: relative;
   z-index: 26;
-  margin-block: 0 8px;
-  padding-inline: 10px;
 }
 :root[data-appearance="liquid"] .wb-workbench .file-library-navigation-slot:not([aria-hidden="true"]) {
   box-shadow: var(--glass-panel);
@@ -176,11 +175,6 @@
   border-radius: 13px;
   background: color-mix(in srgb, var(--zc-primary) 18%, transparent);
   box-shadow: inset 0 1px 1px var(--glass-rim);
-}
-:root[data-appearance="liquid"] .wb-workbench .file-library-location-row {
-  background: rgb(var(--glass-rgb) / .55);
-  border-radius: 16px;
-  margin: 6px;
 }
 :root[data-appearance="liquid"] .wb-workbench .file-library-navigation-slot:has(.file-library-tree-resizer:focus-visible) {
   outline: 2px solid var(--zc-focus);

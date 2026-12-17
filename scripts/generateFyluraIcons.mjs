@@ -2,8 +2,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
-// Fylura source of truth: orb at upper left, glass pane at lower right.
-// Native small-size frames are optically redrawn, never 1024px downscales.
+// Fylura source of truth (aligned 1:1 with build/icon.png):
+// blue orb at upper right (cx=644, cy=380, r=220), frosted glass pane at lower left (x=160, y=344, 520x520, r=96).
+// Native small-size frames (16–64px) are optically redrawn with 4x4 supersampling so taskbar/titlebar icons stay razor-sharp.
 const repo=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
 const argv=process.argv.slice(2), idx=argv.indexOf('--output');
 if(idx!==-1&&!argv[idx+1])throw Error('--output requires a path');
@@ -12,6 +13,7 @@ const icoSizes=[16,24,32,48,64,128,256];
 const icnsSlots=[['icp4',16],['icp5',32],['icp6',64],['ic07',128],['ic08',256],['ic09',512],['ic10',1024],['ic11',32],['ic12',64],['ic13',256],['ic14',512]];
 const sizes=[...new Set([...icoSizes,...icnsSlots.map(([,s])=>s),1024])];
 const clamp=(x,a=0,b=1)=>Math.min(b,Math.max(a,x));
+const smooth=t=>{const c=clamp(t);return c*c*(3-2*c);};
 const mix=(a,b,t)=>a+(b-a)*clamp(t);
 const between=(a,b,t)=>[0,1,2].map(i=>mix(a[i],b[i],t));
 function over(dst,src,alpha){
@@ -20,37 +22,59 @@ function over(dst,src,alpha){
  const k=sa/outA,j=da*(1-sa)/outA;
  return [src[0]*k+dst[0]*j,src[1]*k+dst[1]*j,src[2]*k+dst[2]*j,255*outA];
 }
+function roundedBoxSdf(u,v,x,y,w,h,r){
+ const qx=Math.abs(u-(x+w/2))-(w/2-r),qy=Math.abs(v-(y+h/2))-(h/2-r);
+ return Math.hypot(Math.max(qx,0),Math.max(qy,0))+Math.min(Math.max(qx,qy),0)-r;
+}
 function pixel(u,v,size){
- const small=size<=64,edge=1024/size,aa=Math.max(1,edge),cover=d=>clamp(.5-d/aa);
+ const small=size<=64,edge=1024/size,aa=Math.max(1,edge*.62),cover=d=>clamp(.5-d/aa);
  let p=[0,0,0,0];
- const r=224,w=956,h=956,qx=Math.abs(u-512)-(w/2-r),qy=Math.abs(v-512)-(h/2-r);
- const d=Math.hypot(Math.max(qx,0),Math.max(qy,0))+Math.min(Math.max(qx,qy),0)-r;
+ // Full-bleed 1024x1024 rounded squircle matching build/icon.png bounds (0..1023, r=224)
+ const d=roundedBoxSdf(u,v,0,0,1024,1024,224);
  const tile=cover(d);
  if(!tile)return p;
- p=over(p,between([255,255,255],[224,236,254],clamp((u*.45+v*.85)/1024)),tile);
- const dx=u-440.5,dy=v-454.5,dist=Math.hypot(dx,dy),sphere=cover(dist-272.5)*tile;
+ const bgT=clamp((u+v)/2048);
+ p=over(p,between([248,250,253],[226,233,242],bgT),tile);
+ // Subtle crisp outer tile definition so light taskbar backgrounds keep a clean boundary
+ const tileRim=clamp((d+edge*.85)/aa+.5)-clamp(d/aa+.5);
+ p=over(p,[24,48,80],tileRim*.085*tile);
+
+ // Upper-right blue orb: top=160, right=160, size=440 -> center (644, 380), radius 220
+ const cx=644,cy=380,orbR=220;
+ const dx=u-cx,dy=v-cy,dist=Math.hypot(dx,dy);
+ const halo=smooth(1-Math.max(dist-orbR,0)/115);
+ if(halo>0&&dist>orbR)p=over(p,[12,126,255],halo*.14*tile);
+ const sphere=cover(dist-orbR)*tile;
  if(sphere){
-  const g=clamp((.40*dx-.88*dy+270)/520);
-  let c=g<.52?between([10,85,247],[20,139,249],g/.52):between([20,139,249],[69,222,224],(g-.52)/.48);
-  if(!small)c=c.map(x=>mix(x,255,clamp((300-Math.hypot(dx+135,dy+195))/300)*.07));
+  const g=clamp(((u-(cx-orbR))+(v-(cy-orbR)))/(4*orbR));
+  const c=between([0,122,255],[79,172,254],g);
   p=over(p,c,sphere);
  }
- const pw=508,ph=508,px=392,py=386,pr=116;
- const qrx=Math.abs(u-(px+pw/2))-(pw/2-pr),qry=Math.abs(v-(py+ph/2))-(ph/2-pr);
- const pd=Math.hypot(Math.max(qrx,0),Math.max(qry,0))+Math.min(Math.max(qrx,qry),0)-pr;
+
+ // Lower-left frosted glass pane: left=160, bottom=160, size=520 -> x=160, y=344, r=96
+ const pw=520,ph=520,px=160,py=344,pr=96;
+ // Soft drop shadow beneath the glass pane onto the tile
+ const sd=roundedBoxSdf(u,v,px,py+18,pw,ph,pr);
+ if(sd>-12&&sd<72){
+  const sh=smooth(1-Math.max(sd,0)/68);
+  p=over(p,[14,34,64],sh*.095*tile);
+ }
+ const pd=roundedBoxSdf(u,v,px,py,pw,ph,pr);
  const pane=cover(pd)*tile;
  if(pane){
-  const slant=clamp(((u-px)+(v-py)*.52)/(pw*1.6));
-  p=over(p,between([229,248,255],[217,234,255],slant),pane*(small?(size<=24?.93:.86):.78));
-  const border=small?(size<=24?1.25:1.0)*edge:Math.max(3.8,edge*.7);
+  // Frosted refraction of the upper-right blue orb through the lower-left white glass
+  const orbFrost=smooth(1-Math.max(dist-(orbR-54),0)/195);
+  const baseFrost=between([250,252,255],[242,246,252],clamp(((u-px)+(v-py))/(pw+ph)));
+  const frostColor=between(baseFrost,[132,206,255],orbFrost*.92);
+  p=over(p,frostColor,pane*(small?(size<=24?.96:.93):.88));
+  const border=small?(size<=24?1.2:1.05)*edge:Math.max(4,edge*.75);
   const borderCov=clamp((pd+border)/aa+.5)-clamp(pd/aa+.5);
-  p=over(p,[255,255,255],borderCov*(small?.97:.86)*tile);
-  if(!small)p=over(p,[255,255,255],pane*(1-clamp((u-px)/pw)*clamp((v-py)/ph))*.075);
+  p=over(p,[255,255,255],borderCov*(small?.96:.9)*tile);
  }
  return p;
 }
 function render(size){
- const raw=Buffer.alloc((size*4+1)*size),scale=1024/size,n=size<=64?2:1;let k=0;
+ const raw=Buffer.alloc((size*4+1)*size),scale=1024/size,n=size<=64?4:1;let k=0;
  for(let y=0;y<size;y++){
   raw[k++]=0;
   for(let x=0;x<size;x++){

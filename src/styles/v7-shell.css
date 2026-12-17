@@ -5,7 +5,13 @@
    ========================================================================== */
 
 :root:not(.dark) .zc-app-frame {
-  background: #eff3f9;
+  background:
+    radial-gradient(46% 44% at 2% -10%, rgba(42, 149, 254, 0.62), transparent 58%),
+    radial-gradient(40% 42% at 104% 0%, rgba(122, 92, 255, 0.34), transparent 60%),
+    radial-gradient(54% 46% at 94% 108%, rgba(32, 196, 222, 0.3), transparent 62%),
+    radial-gradient(52% 42% at 42% 112%, rgba(166, 220, 255, 0.55), transparent 66%),
+    radial-gradient(26% 40% at 3% 78%, rgba(72, 132, 255, 0.34), transparent 62%),
+    linear-gradient(164deg, #eef5fd 0%, #dbe7f6 100%);
 }
 
 /* 标题栏：34% 白 + blur(24) saturate(1.8)，仍是 1px 环而不是描边 */
@@ -32,9 +38,11 @@
   backdrop-filter: blur(20px) saturate(1.25);
 }
 
-/* 侧栏比工作区略透，两块面才有前后关系 */
+/* 侧栏比工作区更通透（38% 白 + blur(34px) saturate(2)），透出五色环境光拉开前后景深 */
 :root:not(.dark) #zc-main-sidebar {
-  background: rgba(250, 252, 255, 0.86);
+  background: rgba(255, 255, 255, 0.38);
+  -webkit-backdrop-filter: blur(34px) saturate(2);
+  backdrop-filter: blur(34px) saturate(2);
 }
 
 /* 深色下同样保持玻璃关系，只是底色换成深色 */
@@ -48,15 +56,25 @@
   backdrop-filter: blur(24px) saturate(1.4);
 }
 
-:root.dark #zc-main-sidebar,
+:root.dark #zc-main-sidebar {
+  border-radius: 14px;
+  background: rgba(24, 32, 44, 0.58);
+  box-shadow:
+    0 0 0 1px rgba(255, 255, 255, 0.07),
+    inset 0 1px 0 rgba(255, 255, 255, 0.06),
+    0 10px 28px rgba(0, 0, 0, 0.28);
+  -webkit-backdrop-filter: blur(32px) saturate(1.7);
+  backdrop-filter: blur(32px) saturate(1.7);
+}
+
 :root.dark .zc-app-workspace {
   border-radius: 14px;
-  background: rgba(20, 27, 38, 0.9);
+  background: rgba(22, 29, 39, 0.92);
   box-shadow:
     0 0 0 1px rgba(255, 255, 255, 0.06),
     0 10px 28px rgba(0, 0, 0, 0.28);
-  -webkit-backdrop-filter: blur(20px) saturate(1.2);
-  backdrop-filter: blur(20px) saturate(1.2);
+  -webkit-backdrop-filter: blur(20px) saturate(1.25);
+  backdrop-filter: blur(20px) saturate(1.25);
 }
 
 /* 面板/卡的圆角与外壳同步到 14，避免「外壳 14、里面 10」的错位 */
@@ -67,8 +85,7 @@
   border-radius: 14px;
 }
 
-/* 表头是一条浅色带（原型 名称/类型/修改时间/大小 底下有极浅的蓝底），
-   不是和行一样的纯白 */
+/* 表头与文件列表同处于纯净工作区画布，仅保留 1px 底部分隔线（对齐原型） */
 :root:not(.dark) .shared-file-list-header {
-  background: rgba(237, 243, 251, 0.55);
+  background: transparent;
 }

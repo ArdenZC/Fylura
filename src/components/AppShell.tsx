@@ -194,14 +194,9 @@ export function AppShell() {
   const headingDescription = viewDescription(view, stats, scope, scopeText, view === "preview" && executionIntent?.source === "organize" ? executionIntent.allowedPreviewIds.size : previewActionCount, t);
   const storedSidebarMode = resolveSidebarMode(sidebarHidden, sidebarRail);
   const narrow = useNarrowRail();
-  const [userOverrodeRail, setUserOverrodeRail] = useState(() => {
-    try { return window.localStorage.getItem("zc-sidebar-rail") !== null; } catch { return false; }
-  });
-  /* 文件页与设置页均自带二级侧栏，默认自动收起外层全局主导航为紧凑图标轨，彻底消除双侧栏套娃 */
-  const autoRail = !userOverrodeRail && (view === "library" || view === "settings");
   const sidebarMode: SidebarMode = storedSidebarMode === "hidden"
     ? "hidden"
-    : (narrow || autoRail) ? "rail" : storedSidebarMode;
+    : narrow ? "rail" : storedSidebarMode;
 
   const cycleSidebar = useCallback(() => {
     // Narrow windows only swap between the rail and full hiding; the rail is
@@ -209,7 +204,6 @@ export function AppShell() {
     const next = narrow
       ? (sidebarMode === "hidden" ? "rail" : "hidden")
       : nextSidebarMode(sidebarMode);
-    setUserOverrodeRail(true);
     setSidebarHidden(next === "hidden");
     setSidebarRail(next === "rail");
   }, [narrow, setSidebarHidden, setSidebarRail, sidebarMode]);
@@ -238,7 +232,7 @@ export function AppShell() {
                 groups={groups}
                 mode={sidebarMode}
                 canExpand={!narrow}
-                onExpand={() => { setUserOverrodeRail(true); setSidebarHidden(false); setSidebarRail(false); }}
+                onExpand={() => { setSidebarHidden(false); setSidebarRail(false); }}
               />
               <div className="zc-app-workspace">
                 <main data-workspace-view={view} data-flush={view === "library" || view === "settings" ? "true" : undefined}>

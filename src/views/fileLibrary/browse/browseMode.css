@@ -63,7 +63,6 @@
 }
 
 .browse-action,
-.browse-breadcrumb,
 .browse-location-open {
   display: inline-flex;
   min-height: 32px;
@@ -77,6 +76,20 @@
   padding: 6px 10px;
   font-size: 12px;
   font-weight: 600;
+}
+
+.browse-breadcrumb {
+  display: block;
+  min-height: 26px;
+  line-height: 20px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--zc-text-secondary);
+  padding: 2px 5px;
+  font-size: 12.5px;
+  font-weight: 500;
+  text-align: left;
 }
 
 .browse-action:hover:not(:disabled),
@@ -112,14 +125,44 @@
 }
 
 .browse-breadcrumbs {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: 1px;
   min-width: 0;
-  overflow-x: auto;
-  scrollbar-width: thin;
+  overflow: hidden;
+}
+
+.browse-breadcrumbs > .wb-icon {
+  flex: 0 0 28px !important;
+  width: 28px;
+  height: 28px;
+  min-height: 28px;
+  padding: 0 !important;
+  display: inline-grid;
+  place-items: center;
+}
+
+.browse-breadcrumbs > span {
+  flex: 1 1 auto;
+  min-width: 24px;
+  gap: 0px !important;
+}
+
+.browse-breadcrumbs > span:nth-last-of-type(2) {
+  flex: 0 0.25 auto;
+  min-width: 58px;
+}
+
+.browse-breadcrumbs > span:first-of-type,
+.browse-breadcrumbs > span:last-of-type {
+  flex: 0 0 auto;
 }
 
 .browse-breadcrumb {
-  flex: 0 0 auto;
-  max-width: 220px;
+  max-width: 190px;
+  min-width: 0;
+  padding: 2px 4px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

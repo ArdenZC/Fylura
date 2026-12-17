@@ -1,6 +1,20 @@
 import { usePane } from "../workbench/PaneContext";
 import { useAppStore } from "../../../store/useAppStore";
-import { AlertTriangle, Check, FileText, Folder, FolderOpen, Star } from "lucide-react";
+import {
+  AlertTriangle,
+  Check,
+  FileCode,
+  FileSpreadsheet,
+  FileText,
+  Film,
+  Folder,
+  FolderOpen,
+  Image,
+  Music,
+  Package,
+  Presentation,
+  Star
+} from "lucide-react";
 import { useMarkTargets } from "../context/useMarkTargets";
 import { getAllBrowseTags, type BrowsePersonalMark, useBrowsePersonalMarksSnapshot } from "../context/browsePersonalMarksStore";
 import { memo, useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent, type PointerEvent as ReactPointerEvent } from "react";
@@ -627,7 +641,8 @@ const SharedFileRow = memo(function SharedFileRow({
     : undefined;
   /* v5：行内第二行给「所在目录」，和原型的 Documents / Workspace 一致；
      没有目录上下文（搜索、资料库）才退回类型与物化状态。 */
-  const locationHint = entry.source === "browse" ? pane?.routingHint : undefined;
+  const locationHint = entry.source === "browse" ? formatBrowseParentSubtitle(pane?.routingHint) : undefined;
+  const kindToken = fileKindToken(entry, isDirectory);
   const details = locationHint
     ? [locationHint, missingLabel].filter(Boolean).join(" · ")
     : [
@@ -669,8 +684,8 @@ const SharedFileRow = memo(function SharedFileRow({
         </span>
       </span>
       <span className="shared-file-list-name">
-        <span className="shared-file-list-icon" aria-hidden="true" data-file-kind={fileKindToken(entry, isDirectory)}>
-          {isDirectory ? <Folder size={16} /> : <FileText size={16} />}
+        <span className="shared-file-list-icon" aria-hidden="true" data-file-kind={kindToken}>
+          {renderFileKindIcon(kindToken, isDirectory)}
           {missingLabel ? <AlertTriangle className="shared-file-list-warning-icon" size={13} /> : null}
         </span>
         <span className="shared-file-list-name-copy">
@@ -841,6 +856,32 @@ function SelectAllCheckbox({
       onChange={(event) => onChange(event.currentTarget.checked)}
     />
   );
+}
+
+export function formatBrowseParentSubtitle(rawPath: string | undefined): string | undefined {
+  if (!rawPath) return undefined;
+  const normalized = rawPath.replace(/\\/g, "/").replace(/^[A-Za-z]:/, "").replace(/^\/+/, "");
+  let parts = normalized.split("/").filter(Boolean);
+  if (parts.length > 2 && /^(users|home)$/i.test(parts[0] ?? "")) {
+    parts = parts.slice(2);
+  } else if (parts.length > 2 && /^u3$/i.test(parts[0] ?? "") && /^finder$/i.test(parts[1] ?? "")) {
+    parts = parts.slice(2);
+  }
+  return parts.length > 0 ? parts.join(" / ") : rawPath;
+}
+
+function renderFileKindIcon(kindToken: string, isDirectory: boolean) {
+  if (isDirectory || kindToken === "folder") return <Folder size={16} />;
+  switch (kindToken) {
+    case "zip": return <Package size={16} />;
+    case "sheet": return <FileSpreadsheet size={16} />;
+    case "deck": return <Presentation size={16} />;
+    case "img": return <Image size={16} />;
+    case "video": return <Film size={16} />;
+    case "audio": return <Music size={16} />;
+    case "code": return <FileCode size={16} />;
+    default: return <FileText size={16} />;
+  }
 }
 
 function materializationLabel(

@@ -38,10 +38,26 @@
 :root {
   --zc-shell-padding: 10px;
   --zc-ambient-texture-opacity: 0.55;
+  --zc-glass-titlebar: rgba(255, 255, 255, 0.34);
+  --zc-glass-sidebar: rgba(255, 255, 255, 0.38);
+  --zc-glass-main: rgba(255, 255, 255, 0.93);
+  --zc-glass-titlebar-blur: blur(24px) saturate(1.8);
+  --zc-glass-sidebar-blur: blur(34px) saturate(2);
+  --zc-glass-main-blur: blur(20px) saturate(1.25);
+  --zc-panel-ring: #ffffff;
+  --zc-panel-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.72);
 }
 
 :root.dark {
   --zc-ambient-texture-opacity: 0.35;
+  --zc-glass-titlebar: rgba(24, 32, 44, 0.54);
+  --zc-glass-sidebar: rgba(22, 30, 42, 0.58);
+  --zc-glass-main: rgba(22, 29, 39, 0.92);
+  --zc-glass-titlebar-blur: blur(24px) saturate(1.65);
+  --zc-glass-sidebar-blur: blur(32px) saturate(1.75) brightness(0.95);
+  --zc-glass-main-blur: blur(20px) saturate(1.25);
+  --zc-panel-ring: rgba(255, 255, 255, 0.075);
+  --zc-panel-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.07);
 }
 
 .zc-app-frame::before {
@@ -49,18 +65,22 @@
 }
 
 :root:not(.dark) .zc-app-frame {
-  background-color: #eef2f8;
-  background-image:
-    radial-gradient(62% 48% at 10% 0%, rgba(52, 120, 204, 0.14), transparent 72%),
-    radial-gradient(50% 42% at 92% 4%, rgba(108, 128, 162, 0.10), transparent 70%),
-    radial-gradient(55% 48% at 50% 100%, rgba(72, 142, 172, 0.07), transparent 74%);
+  background:
+    radial-gradient(46% 44% at 2% -10%, rgba(42, 149, 254, 0.62), transparent 58%),
+    radial-gradient(40% 42% at 104% 0%, rgba(122, 92, 255, 0.34), transparent 60%),
+    radial-gradient(54% 46% at 94% 108%, rgba(32, 196, 222, 0.30), transparent 62%),
+    radial-gradient(52% 42% at 42% 112%, rgba(166, 220, 255, 0.55), transparent 66%),
+    radial-gradient(26% 40% at 3% 78%, rgba(72, 132, 255, 0.34), transparent 62%),
+    linear-gradient(164deg, #eef5fd 0%, #dbe7f6 100%);
 }
 
 :root.dark .zc-app-frame {
-  background-color: #0e141c;
-  background-image:
-    radial-gradient(60% 46% at 12% 0%, rgba(44, 108, 196, 0.13), transparent 72%),
-    radial-gradient(48% 40% at 90% 6%, rgba(84, 104, 144, 0.09), transparent 70%);
+  background:
+    radial-gradient(46% 44% at 2% -10%, rgba(42, 149, 254, 0.30), transparent 58%),
+    radial-gradient(40% 42% at 104% 0%, rgba(122, 92, 255, 0.22), transparent 60%),
+    radial-gradient(54% 46% at 94% 108%, rgba(32, 196, 222, 0.16), transparent 62%),
+    radial-gradient(26% 40% at 3% 78%, rgba(72, 132, 255, 0.16), transparent 62%),
+    linear-gradient(164deg, #101720 0%, #0a0e14 100%);
 }
 
 .zc-shell-body {
@@ -69,35 +89,60 @@
 
 :root:not(.dark) .zc-titlebar {
   border-radius: 12px;
-  background: rgba(255, 255, 255, 0.34);
-  box-shadow: 0 0 0 1px rgba(24, 48, 80, 0.07), inset 0 1px 0 rgba(255, 255, 255, 0.55);
+  background: var(--zc-glass-titlebar);
+  box-shadow: 0 0 0 1px rgba(24, 48, 80, 0.07), inset 0 1px 0 rgba(255, 255, 255, 0.65);
 }
 
 :root.dark .zc-titlebar {
   border-radius: 12px;
-  background: rgba(30, 38, 48, 0.55);
-  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.4), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  background: var(--zc-glass-titlebar);
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.075), inset 0 1px 0 rgba(255, 255, 255, 0.065);
 }
 
 .zc-titlebar {
-  -webkit-backdrop-filter: blur(22px) saturate(1.18);
-  backdrop-filter: blur(22px) saturate(1.18);
+  -webkit-backdrop-filter: var(--zc-glass-titlebar-blur);
+  backdrop-filter: var(--zc-glass-titlebar-blur);
 }
 
+:root:not(.dark) #zc-main-sidebar,
 :root:not(.dark) .zc-sidebar {
-  background: rgba(255, 255, 255, 0.38);
+  background: var(--zc-glass-sidebar);
+  -webkit-backdrop-filter: var(--zc-glass-sidebar-blur);
+  backdrop-filter: var(--zc-glass-sidebar-blur);
+  box-shadow:
+    0 0 0 1px rgba(24, 48, 80, 0.065),
+    inset 0 1px 0 rgba(255, 255, 255, 0.72),
+    0 10px 28px -14px rgba(24, 48, 80, 0.12);
 }
 
+:root.dark #zc-main-sidebar,
 :root.dark .zc-sidebar {
-  background: rgba(28, 36, 46, 0.62);
+  background: var(--zc-glass-sidebar);
+  -webkit-backdrop-filter: var(--zc-glass-sidebar-blur);
+  backdrop-filter: var(--zc-glass-sidebar-blur);
+  box-shadow:
+    0 0 0 1px rgba(255, 255, 255, 0.075),
+    inset 0 1px 0 rgba(255, 255, 255, 0.065),
+    0 12px 30px -12px rgba(0, 0, 0, 0.42);
 }
 
 :root:not(.dark) .zc-app-workspace {
-  background: rgba(255, 255, 255, 0.93);
+  background: var(--zc-glass-main);
+  -webkit-backdrop-filter: var(--zc-glass-main-blur);
+  backdrop-filter: var(--zc-glass-main-blur);
+  box-shadow:
+    0 0 0 1px rgba(24, 48, 80, 0.06),
+    inset 0 1px 0 rgba(255, 255, 255, 0.82),
+    0 12px 32px -14px rgba(24, 48, 80, 0.10);
 }
 
 :root.dark .zc-app-workspace {
-  background: rgba(26, 32, 40, 0.92);
+  background: var(--zc-glass-main);
+  -webkit-backdrop-filter: var(--zc-glass-main-blur);
+  backdrop-filter: var(--zc-glass-main-blur);
+  box-shadow:
+    0 0 0 1px rgba(255, 255, 255, 0.065),
+    0 12px 32px -12px rgba(0, 0, 0, 0.36);
 }
 
 /* 顶栏搜索入口：鼠标点击或浮层关闭还原焦点时不残留粗蓝框，仅键盘导航 (:focus-visible) 亮环 */
@@ -310,7 +355,8 @@
   flex: 0 1 auto;
 }
 
-.wb-pane:has(> [data-browse-location-row="inline"]) {
+.wb-pane:has([data-browse-location-row="inline"]),
+.wb-tab-panel:not([data-multiple="true"]) > .wb-pane {
   padding-top: 0;
 }
 
@@ -494,8 +540,12 @@
 .file-library-command-search {
   display: flex;
   align-items: center;
-  width: clamp(165px, 21vw, 240px);
-  min-width: 136px;
+  width: clamp(124px, 10.5vw, 148px);
+  min-width: 112px;
+  transition: width 160ms var(--zc-spring-smooth, cubic-bezier(0.32, 0.72, 0, 1));
+}
+.file-library-command-search:focus-within {
+  width: clamp(156px, 14.5vw, 198px);
 }
 .file-library-command-search [data-search-field="true"] {
   width: 100%;
@@ -775,28 +825,37 @@
   color: var(--zc-primary-text) !important;
 }
 
-/* ---- 6. Single-Folder Row Decluttering & Borderless Inspector ----------- */
-/* 单目录浏览时面包屑已展示当前路径，隐藏每行重复的父路径，让文件名单行清爽居中 */
-[data-shared-file-list-source="browse"] .shared-file-list-name-copy > span:not(.zc-list-name-inline) {
+/* ---- 6. Single-Folder Two-Line Prototype Rhythm & Hairline Inspector ---- */
+/* 标准 46px 行保留原型「主文件名 + 浅灰所在目录」双行饱满节奏；仅紧凑密度或多窗格窄列收为单行 */
+.shared-file-list-shell.is-compact[data-shared-file-list-source="browse"] .shared-file-list-name-copy > span:not(.zc-list-name-inline),
+.wb-tab-panel[data-multiple="true"] [data-shared-file-list-source="browse"] .shared-file-list-name-copy > span:not(.zc-list-name-inline) {
   display: none;
 }
+[data-shared-file-list-source="browse"] .shared-file-list-name-copy > span:not(.zc-list-name-inline) {
+  font-size: 11px;
+  color: var(--zc-text-tertiary);
+  line-height: 1.25;
+}
 
-/* 右侧检查器元数据去横线降噪与等宽数值右对齐 */
+/* 右侧检查器元数据保留原型 1px 极细行间分隔线与等宽数值右对齐 */
 .file-library-context-facts {
   margin-top: 14px !important;
-  padding-top: 10px !important;
+  padding-top: 6px !important;
   border-top: 1px solid var(--zc-divider) !important;
   display: grid !important;
-  gap: 6px !important;
+  gap: 0 !important;
 }
 .file-library-context-facts > div {
   display: flex !important;
   align-items: baseline !important;
   justify-content: space-between !important;
   gap: 12px !important;
-  padding: 2.5px 0 !important;
+  padding: 6.5px 0 !important;
   border: 0 !important;
   border-top: 0 !important;
+  border-bottom: 1px solid var(--zc-divider) !important;
+}
+.file-library-context-facts > div:last-child {
   border-bottom: 0 !important;
 }
 .file-library-context-facts dt {
@@ -1441,19 +1500,54 @@
 }
 
 /* ---- 8.5 Finder Row Checkboxes, Semantic Icons, Grid, Popover & Preview -- */
-/* 单选/日常浏览保留轻盈柔和复选框轮廓（对齐原型 01/02），悬停或选中时提亮 */
+/* 对齐原型 DESIGN-SPEC §5.4：未选中行静息态完全隐藏复选框（消除左侧整列空方框噪音），仅悬停、选中或多选模式显现 */
+.file-library-workspace .shared-file-list-select-all {
+  appearance: none !important;
+  -webkit-appearance: none !important;
+  display: inline-grid !important;
+  place-items: center;
+  width: 14px !important;
+  height: 14px !important;
+  border: 1.35px solid var(--zc-border) !important;
+  border-radius: 3.5px !important;
+  background: var(--zc-surface) !important;
+  transition: opacity 120ms var(--zc-ease-standard), border-color 120ms var(--zc-ease-standard), background-color 120ms var(--zc-ease-standard);
+}
+.file-library-workspace .shared-file-list-select-all:checked {
+  border-color: var(--zc-primary) !important;
+  background: var(--zc-primary) !important;
+}
+.file-library-workspace .shared-file-list-select-all:checked::after {
+  content: "";
+  width: 7px;
+  height: 4px;
+  border-left: 1.8px solid var(--zc-primary-contrast);
+  border-bottom: 1.8px solid var(--zc-primary-contrast);
+  transform: translateY(-0.5px) rotate(-45deg);
+}
+.file-library-workspace .shared-file-list-shell[data-multi-select="true"] .shared-file-list-select-all:indeterminate {
+  border-color: var(--zc-primary) !important;
+  background: var(--zc-primary) !important;
+}
+.file-library-workspace .shared-file-list-shell[data-multi-select="true"] .shared-file-list-select-all:indeterminate::after {
+  content: "";
+  width: 7px;
+  height: 1.8px;
+  border-radius: 1px;
+  background: var(--zc-primary-contrast);
+}
 .file-library-workspace .shared-file-list-shell[data-multi-select="false"] .shared-file-list-select-all {
-  opacity: 0.65;
-  transition: opacity 120ms var(--zc-ease-standard);
+  opacity: 0.55;
 }
 .file-library-workspace .shared-file-list-shell[data-multi-select="false"] .shared-file-list-row .shared-file-list-checkbox {
-  opacity: 0.48;
+  opacity: 0;
   transition: opacity 120ms var(--zc-ease-standard), transform 120ms var(--zc-ease-standard);
 }
 .file-library-workspace .shared-file-list-shell[data-multi-select="false"] .shared-file-list-row.is-selected .shared-file-list-checkbox,
 .file-library-workspace .shared-file-list-shell[data-multi-select="false"] .shared-file-list-header:hover .shared-file-list-select-all,
-.file-library-workspace .shared-file-list-shell[data-multi-select="false"] .shared-file-list-row:hover .shared-file-list-checkbox {
-  opacity: 0.95;
+.file-library-workspace .shared-file-list-shell[data-multi-select="false"] .shared-file-list-row:hover .shared-file-list-checkbox,
+.file-library-workspace .shared-file-list-shell[data-multi-select="false"] .shared-file-list-row.is-focused .shared-file-list-checkbox {
+  opacity: 1;
 }
 .file-library-workspace .shared-file-list-shell[data-multi-select="true"] .shared-file-list-row .shared-file-list-checkbox,
 .file-library-workspace .shared-file-list-shell[data-multi-select="true"] .shared-file-list-select-all {
@@ -2602,26 +2696,27 @@
 }
 
 /* ---- 11.3 Left Sidebar Section Order & Compact Volume Cards -------------- */
+/* 对齐原型左树主干顺序：起始页 → 收藏 → 最近位置 → 快速访问 → 此电脑 → 外部设备 → 文件夹树 → 智能视图/彩色标签（默认收起） */
 .file-library-workspace:not([data-platform="darwin"]) .file-library-navigation-panel > [data-nav-sec="start"] { order: 0; }
 .file-library-workspace:not([data-platform="darwin"]) .file-library-navigation-panel > [data-nav-sec="favorites"] { order: 1; }
 .file-library-workspace:not([data-platform="darwin"]) .file-library-navigation-panel > [data-nav-sec="recent"] { order: 2; }
 .file-library-workspace:not([data-platform="darwin"]) .file-library-navigation-panel > [data-nav-sec="quick"] { order: 3; }
-.file-library-workspace:not([data-platform="darwin"]) .file-library-navigation-panel > [data-nav-sec="smart"] { order: 4; }
-.file-library-workspace:not([data-platform="darwin"]) .file-library-navigation-panel > [data-nav-sec="tags"] { order: 5; }
-.file-library-workspace:not([data-platform="darwin"]) .file-library-navigation-panel > [data-nav-sec="volumes"] { order: 6; }
-.file-library-workspace:not([data-platform="darwin"]) .file-library-navigation-panel > [data-nav-sec="external"] { order: 7; }
-.file-library-workspace:not([data-platform="darwin"]) .file-library-navigation-panel > section[data-file-library-directory-tree] { order: 9; }
+.file-library-workspace:not([data-platform="darwin"]) .file-library-navigation-panel > [data-nav-sec="volumes"] { order: 4; }
+.file-library-workspace:not([data-platform="darwin"]) .file-library-navigation-panel > [data-nav-sec="external"] { order: 5; }
+.file-library-workspace:not([data-platform="darwin"]) .file-library-navigation-panel > section[data-file-library-directory-tree] { order: 6; }
+.file-library-workspace:not([data-platform="darwin"]) .file-library-navigation-panel > [data-nav-sec="smart"] { order: 7; }
+.file-library-workspace:not([data-platform="darwin"]) .file-library-navigation-panel > [data-nav-sec="tags"] { order: 8; }
 .file-library-workspace:not([data-platform="darwin"]) .file-library-navigation-panel > [data-nav-sec="managed-locations"] { order: 12; }
 
 .wb-shared-multi-tree .file-library-navigation-panel > [data-nav-sec="start"] { order: 0; }
 .wb-shared-multi-tree .file-library-navigation-panel > [data-nav-sec="favorites"] { order: 1; }
 .wb-shared-multi-tree .file-library-navigation-panel > [data-nav-sec="recent"] { order: 2; }
 .wb-shared-multi-tree .file-library-navigation-panel > [data-nav-sec="quick"] { order: 3; }
-.wb-shared-multi-tree .file-library-navigation-panel > [data-nav-sec="smart"] { order: 4; }
-.wb-shared-multi-tree .file-library-navigation-panel > [data-nav-sec="tags"] { order: 5; }
-.wb-shared-multi-tree .file-library-navigation-panel > [data-nav-sec="volumes"] { order: 6; }
-.wb-shared-multi-tree .file-library-navigation-panel > [data-nav-sec="external"] { order: 7; }
-.wb-shared-multi-tree .file-library-navigation-panel > section[data-file-library-directory-tree] { order: 9; }
+.wb-shared-multi-tree .file-library-navigation-panel > [data-nav-sec="volumes"] { order: 4; }
+.wb-shared-multi-tree .file-library-navigation-panel > [data-nav-sec="external"] { order: 5; }
+.wb-shared-multi-tree .file-library-navigation-panel > section[data-file-library-directory-tree] { order: 6; }
+.wb-shared-multi-tree .file-library-navigation-panel > [data-nav-sec="smart"] { order: 7; }
+.wb-shared-multi-tree .file-library-navigation-panel > [data-nav-sec="tags"] { order: 8; }
 .wb-shared-multi-tree .file-library-navigation-panel > [data-nav-sec="managed-locations"] { order: 12; }
 
 .file-library-workspace:not([data-platform="darwin"]) .file-library-device-card,
@@ -3040,22 +3135,13 @@
   color: var(--zc-text-secondary);
 }
 
-/* 「快速访问」在原型里是普通树行，不是分组标题 */
-.file-library-navigation-panel [data-nav-sec="quick"] > .zc-nav-collapse-head {
-  height: 30px;
-  padding: 0 8px;
-  border-radius: 8px;
-}
-.file-library-navigation-panel [data-nav-sec="quick"] .file-library-navigation-section-title {
-  color: var(--zc-text-secondary);
-  font-size: 13px;
-  font-weight: 400;
-  letter-spacing: 0;
-}
-/* 原型的树分组是静态标签，不显示折叠箭头；点击仍可折叠 */
+/* 树分组保留原型的轻量折叠箭头（⌄ / ›），统一全部二级分组标题层级 */
 .file-library-navigation-panel .zc-nav-collapse-head > .lucide-chevron-down,
 .file-library-navigation-panel .zc-nav-collapse-head > .lucide-chevron-right {
-  display: none;
+  display: inline-block;
+  flex: none;
+  color: var(--zc-text-tertiary);
+  opacity: 0.78;
 }
 
 /* Finder 单行工具栏：搜索框固定在右端约 210px，不能吃掉中间标题的位置 */
@@ -3179,9 +3265,13 @@
   display: none !important;
 }
 
-/* 命令组内部节奏：搜索→计数 15px、计数→排序 20px，右侧留 20px 与原型 1099 对齐 */
+/* 命令组内部紧凑节奏：为面包屑释放充足横向空间 */
+.browse-mode .file-library-location-row {
+  padding-inline: 10px !important;
+  gap: 6px !important;
+}
 .browse-mode .file-library-location-row .file-library-command-bar {
-  padding-right: 20px !important;
+  padding-right: 2px !important;
 }
 
 /* 磁盘行按原型压缩到 38px（含名称/可用空间/占用条） */
@@ -3408,28 +3498,31 @@ article[data-analysis-finding-id]:focus-within [data-cleanup-row-actions] button
   padding-inline: 10px;
 }
 
-/* 色彩层级对齐原型：浅色为侧栏浅蓝灰 / 内容区近白 / 面板纯白；深色为深海侧栏 / 暗石板画布 / 抬升深卡片 */
-:root:not(.dark) .zc-sidebar,
-:root:not(.dark) .file-library-navigation-slot {
-  background-color: #f4f7fb !important;
+/* 色彩层级对齐 v3.40 原型：主侧栏保持 38% 半透明毛玻璃透出五色环境光；工作区内侧目录树保持纯净面板白底，消除双灰侧栏撞色 */
+:root:not(.dark) .file-library-navigation-slot,
+:root:not(.dark) .wb-shared-multi-tree {
+  background-color: rgba(255, 255, 255, 0.56);
 }
 :root:not(.dark) .zc-app-workspace main {
-  background-color: #fcfdff !important;
+  background-color: transparent;
 }
 
-:root.dark .zc-sidebar,
 :root.dark .file-library-navigation-slot,
 :root.dark .wb-shared-multi-tree {
-  background-color: #141b24 !important;
+  background-color: rgba(255, 255, 255, 0.018);
 }
-:root.dark .zc-app-workspace,
 :root.dark .zc-app-workspace main {
-  background-color: #171f2a !important;
+  background-color: transparent;
 }
 
-/* 激活态对齐原型：浅色底 #e2edfb / 字 #0854a8；深色高对比度冰蓝胶囊 */
-:root:not(.dark) :is(.zc-nav-item[aria-current="page"], .zc-nav-item.is-active, .file-library-navigation-item.is-active) {
-  background-color: #e2edfb !important;
+/* 激活态对齐原型：毛玻璃主侧栏采用半透明亮白磨砂胶囊，工作区内目录树采用清透冰蓝胶囊 */
+:root:not(.dark) :is(.zc-nav-item[aria-current="page"], .zc-nav-item.is-active) {
+  background-color: rgba(255, 255, 255, 0.66) !important;
+  box-shadow: 0 1px 2px rgba(24, 48, 80, 0.05), inset 0 1px 0 rgba(255, 255, 255, 0.85);
+  color: #0854a8 !important;
+}
+:root:not(.dark) .file-library-navigation-item.is-active {
+  background-color: #e6f0fd !important;
   color: #0854a8 !important;
 }
 :root.dark :is(.zc-nav-item[aria-current="page"], .zc-nav-item.is-active, .file-library-navigation-item.is-active) {
@@ -3441,16 +3534,13 @@ article[data-analysis-finding-id]:focus-within [data-cleanup-row-actions] button
   opacity: 1 !important;
 }
 
-/* 文件表补卡片边界：14px 圆角 + 发丝环，深浅色同步 */
+/* 文件表按 v3.40 原型与主工作区面板浑然一体，仅用 1px 分隔线切分，不再额外套圆角矩形框 */
 .browse-results-panel {
-  background: var(--zc-surface);
-  border-radius: 14px;
-  box-shadow: 0 0 0 1px rgba(24, 48, 80, 0.07), 0 1px 2px rgba(24, 48, 80, 0.035);
+  background: transparent;
+  border-radius: 0;
+  box-shadow: none;
   overflow: hidden;
-  margin: 10px 12px !important;
-}
-:root.dark .browse-results-panel {
-  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.07), 0 1px 3px rgba(0, 0, 0, 0.28);
+  margin: 0 !important;
 }
 
 /* 历史行状态之间补分隔点，避免“部分成功 1 可恢复 需要处理 2”连读 */
@@ -3458,19 +3548,6 @@ article[data-analysis-finding-id]:focus-within [data-cleanup-row-actions] button
   content: "·";
   margin-right: 6px;
   color: var(--zc-text-tertiary);
-}
-
-/* 设置内导航按原型做成独立卡片，与内容区分层（深浅色一致） */
-[data-settings-v340] [data-settings-section-nav-shell] {
-  margin: 10px 0 10px 12px;
-  padding: 10px 8px;
-  background: var(--zc-surface);
-  border-right: 0;
-  border-radius: 14px;
-  box-shadow: 0 0 0 1px rgba(24, 48, 80, 0.07), 0 1px 2px rgba(24, 48, 80, 0.035);
-}
-:root.dark [data-settings-v340] [data-settings-section-nav-shell] {
-  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.07), 0 1px 3px rgba(0, 0, 0, 0.28);
 }
 
 /* 统一全站导航/工具栏/列表的线性图标描边粗细（1.75px）与胶囊圆角字重规范 */
@@ -3508,4 +3585,19 @@ details.zc-popover-details[open] > [role="menu"] {
   details.zc-popover-details[open] > [role="menu"] {
     animation: none !important;
   }
+}
+
+/* 磨平工作区内全部次级按钮、搜索框与文本输入框的深灰粗边框（#7f8fa3），还原原型轻量 1px 发丝边与主按钮立体微高光 */
+:root:not(.dark) .zc-app-workspace {
+  --zc-control-border: rgba(24, 48, 80, 0.13);
+  --zc-control-border-hover: rgba(24, 48, 80, 0.24);
+}
+:root.dark .zc-app-workspace {
+  --zc-control-border: rgba(255, 255, 255, 0.12);
+  --zc-control-border-hover: rgba(255, 255, 255, 0.22);
+}
+:root:not(.dark) :is(.fm-organize-cta:not([disabled]), .zc-app-workspace button.bg-\[var\(--zc-primary\)\]:not(:disabled)) {
+  background-image: linear-gradient(180deg, #2790fb 0%, #1071dc 100%);
+  border-color: #0d65c6;
+  box-shadow: 0 1px 2px rgba(16, 113, 220, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.26);
 }

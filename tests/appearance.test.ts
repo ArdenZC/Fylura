@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { defaults, readAppearance } from "../src/appearance/preferences";
 import { readabilityBoost } from "../src/appearance/wallpaper";
-import { wallpaperName } from "../src/appearance/AppearanceLayer";
+import { surfaceFloor, wallpaperName } from "../src/appearance/AppearanceLayer";
 
 describe("appearance compatibility", () => {
   it("reserves Liquid Glass for empty profiles and keeps established profiles classic", () => {
@@ -23,6 +23,15 @@ describe("appearance compatibility", () => {
     expect(readabilityBoost("#ffffff", true)).toBeGreaterThan(readabilityBoost("#000000", true));
     expect(readabilityBoost("#000000", false)).toBeGreaterThan(readabilityBoost("#ffffff", false));
     expect(readabilityBoost("", false)).toBeGreaterThan(0);
+  });
+
+  it("protects opposite backgrounds and local photo regions without flattening matching defaults", () => {
+    for (const dark of [true, false]) {
+      expect(surfaceFloor(wallpaperName(defaults, dark), dark, defaults.color)).toBe(0);
+      expect(surfaceFloor(wallpaperName(defaults, !dark), dark, defaults.color)).toBe(.8);
+      expect(surfaceFloor("photo", dark, defaults.color)).toBe(.8);
+      expect(surfaceFloor("solid", dark, dark ? "#ffffff" : "#000000")).toBe(.8);
+    }
   });
 
   it("switches the automatic wallpaper only, preserving explicit choices in both modes", () => {

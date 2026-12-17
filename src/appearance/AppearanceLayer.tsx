@@ -7,6 +7,15 @@ export function wallpaperName(p: Appearance, dark: boolean): Preset | "photo" | 
   return p.background === "default" ? (dark ? "deep_ocean" : "glacier_dawn") : p.background;
 }
 
+// A photo's average color cannot predict the pixels under a particular label.
+export function surfaceFloor(name: ReturnType<typeof wallpaperName>, dark: boolean, color: string) {
+  if (name === "photo") return .8;
+  if (name === "solid") return Math.min(.8, .26 + 1.9 * readabilityBoost(color, dark));
+  if (name === "glacier_dawn" || name === "silver_mist") return dark ? .8 : 0;
+  if (name === "deep_ocean" || name === "midnight_aurora" || name === "graphite_studio") return dark ? 0 : .8;
+  return .68;
+}
+
 export function AppearanceLayer({ dark }: { dark: boolean }) {
   const p = useAppearance(s => s.value);
   const photo = usePhoto(s => s.url);
@@ -39,6 +48,9 @@ export function AppearanceLayer({ dark }: { dark: boolean }) {
     const boost = name === "photo" || name === "solid"
       ? readabilityBoost(name === "photo" ? tint : p.color, dark) : 0;
     root.style.setProperty("--glass-protection", String(boost));
+    // Keep the clarity slider responsive even when contrast protection is active.
+    const floor = surfaceFloor(name, dark, p.color);
+    root.style.setProperty("--glass-floor", String(floor * (1 + (100 - p.clarity) * .002)));
     root.style.setProperty("--ambient-photo", name === "photo" && p.tint === "auto" && tint ? tint : "transparent");
   }, [p, name, tint, dark]);
 

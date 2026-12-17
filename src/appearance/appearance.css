@@ -70,9 +70,10 @@
   --glass-panel: inset 0 1px 1px var(--glass-rim), inset 0 0 0 1px color-mix(in srgb,var(--glass-rim) 54%,transparent), 0 9px 28px -12px var(--glass-shadow);
 }
 :root[data-appearance="liquid"] .zc-app-frame::before { display: none; }
-:root[data-appearance="liquid"] .zc-app-frame :is(.zc-titlebar,.zc-sidebar,.zc-app-workspace) {
+:root[data-appearance="liquid"] .zc-app-frame #zc-main-sidebar,
+:root[data-appearance="liquid"] .zc-app-frame :is(.zc-titlebar,.zc-app-workspace) {
   --alpha: var(--glass-read);
-  background: linear-gradient(132deg,#ffffff12,transparent 50%), rgb(var(--glass-rgb) / clamp(.3,calc(var(--alpha) + var(--glass-bias)),.98));
+  background: linear-gradient(132deg,#ffffff12,transparent 50%), rgb(var(--glass-rgb) / clamp(max(.3,var(--glass-floor,0)),calc(var(--alpha) + var(--glass-bias)),.98));
   box-shadow: var(--glass-panel);
   border-radius: 20px;
   -webkit-backdrop-filter: blur(28px) saturate(155%);
@@ -96,9 +97,9 @@
   border-radius: 0;
 }
 :root[data-appearance="liquid"] .wb-workbench {
-  --panel-read: rgb(var(--glass-rgb) / clamp(.62,calc(var(--glass-read) + var(--glass-bias)),.98));
-  --panel-tree: rgb(var(--glass-rgb) / clamp(.42,calc(var(--glass-tree) + var(--glass-bias)),.98));
-  --panel-inspect: rgb(var(--glass-rgb) / clamp(.48,calc(var(--glass-inspect) + var(--glass-bias)),.98));
+  --panel-read: rgb(var(--glass-rgb) / clamp(max(.62,var(--glass-floor,0)),calc(var(--glass-read) + var(--glass-bias)),.98));
+  --panel-tree: rgb(var(--glass-rgb) / clamp(max(.42,var(--glass-floor,0)),calc(var(--glass-tree) + var(--glass-bias)),.98));
+  --panel-inspect: rgb(var(--glass-rgb) / clamp(max(.48,var(--glass-floor,0)),calc(var(--glass-inspect) + var(--glass-bias)),.98));
 }
 :root[data-appearance="liquid"] .wb-workbench :where(.wb-multi-toolbar,.wb-multi-status-slot:not(:empty),.file-library-status-host:not(:empty),
   .file-library-navigation-slot:not([aria-hidden="true"]),.wb-shared-multi-tree,
@@ -114,7 +115,7 @@
   backdrop-filter: blur(25px) saturate(140%);
 }
 :root[data-appearance="liquid"] .wb-workbench :is(.wb-multi-toolbar,.file-library-status-host:not(:empty),.wb-multi-status-slot:not(:empty)) {
-  background: rgb(var(--glass-rgb) / clamp(.46,calc(.53 + var(--glass-bias)),.96));
+  background: rgb(var(--glass-rgb) / clamp(max(.46,var(--glass-floor,0)),calc(.53 + var(--glass-bias)),.96));
   border-radius: 16px;
   margin-block: 3px;
 }
@@ -195,9 +196,9 @@
 :root[data-appearance="classic"]:is([data-custom-glass],[data-solid-glass]) {
   --classic-rgb: 255 255 255;
   --classic-adjust: calc(var(--glass-adjust) + var(--glass-protection));
-  --zc-glass-titlebar: rgb(var(--classic-rgb) / clamp(.34,calc(.46 + var(--classic-adjust)),.98));
-  --zc-glass-sidebar: rgb(var(--classic-rgb) / clamp(.38,calc(.52 + var(--classic-adjust)),.98));
-  --zc-glass-main: rgb(var(--classic-rgb) / clamp(.78,calc(.90 + var(--classic-adjust)),.98));
+  --zc-glass-titlebar: rgb(var(--classic-rgb) / clamp(max(.34,var(--glass-floor,0)),calc(.46 + var(--classic-adjust)),.98));
+  --zc-glass-sidebar: rgb(var(--classic-rgb) / clamp(max(.38,var(--glass-floor,0)),calc(.52 + var(--classic-adjust)),.98));
+  --zc-glass-main: rgb(var(--classic-rgb) / clamp(max(.78,var(--glass-floor,0)),calc(.90 + var(--classic-adjust)),.98));
 }
 :root.dark[data-appearance="classic"] { --classic-rgb: 22 29 39; }
 :root[data-appearance="classic"][data-solid-glass] { --classic-adjust: .6; }

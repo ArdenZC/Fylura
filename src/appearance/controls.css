@@ -174,7 +174,7 @@
 .ap-mini svg:last-child { margin-left: auto; }
 .ap-mini > div:nth-child(2) { background: var(--zc-glass-sidebar); }
 [data-appearance="liquid"] .ap-mini > div {
-  background: rgb(var(--glass-rgb) / clamp(.3,calc(var(--alpha) + var(--glass-bias)),.98));
+  background: rgb(var(--glass-rgb) / clamp(max(.3,var(--glass-floor,0)),calc(var(--alpha) + var(--glass-bias)),.98));
   -webkit-backdrop-filter: blur(5px);
   backdrop-filter: blur(5px);
   --alpha: var(--glass-read);

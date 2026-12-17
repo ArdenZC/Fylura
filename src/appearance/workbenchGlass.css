@@ -1,7 +1,7 @@
 /* Keep tab, navigation and command surfaces separate. The row itself must
    not create a backdrop containing block for portalled menus. */
 :root[data-appearance="liquid"] .wb-workbench > header.wb-tabs-row {
-  --bar-fill: rgb(var(--glass-rgb) / clamp(.52, calc(.64 + var(--glass-bias)), .98));
+  --bar-fill: rgb(var(--glass-rgb) / clamp(max(.52,var(--glass-floor,0)), calc(.64 + var(--glass-bias)), .98));
   --bar-sheen: linear-gradient(145deg, color-mix(in srgb, var(--glass-rim) 24%, transparent), transparent 62%);
   border: 0;
   padding: 0;
@@ -81,7 +81,7 @@
 
 :root[data-appearance="liquid"] .wb-workbench .file-library-location-row {
   box-shadow: var(--glass-panel);
-  background: rgb(var(--glass-rgb) / clamp(.55,calc(.68 + var(--glass-bias)),.98));
+  background: rgb(var(--glass-rgb) / clamp(max(.55,var(--glass-floor,0)),calc(.68 + var(--glass-bias)),.98));
   border-radius: 16px;
   margin: 6px;
 }

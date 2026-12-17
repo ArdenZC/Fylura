@@ -1,5 +1,7 @@
 // @vitest-environment happy-dom
 
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -13,6 +15,7 @@ import {
   libraryTransferMenuItems
 } from "../src/views/fileLibrary/library/LibraryContextMenu";
 import { FileLibraryExperienceController } from "../src/views/fileLibrary/fileLibraryExperience";
+import { formatBrowseParentSubtitle } from "../src/views/fileLibrary/list/SharedFileList";
 import { WorkbenchLayout } from "../src/views/fileLibrary/workbench/WorkbenchLayout";
 import { FileWorkbenchModel, type WorkbenchPane } from "../src/views/fileLibrary/workbench/workbenchModel";
 import { isAuthoritativeSafeTrashDirectory } from "../src/views/restore/RestoreView";
@@ -264,5 +267,42 @@ describe("v3.42 UI/UX convergence & cross-platform polish regressions", () => {
     expect(html).toContain(zh("settingsFilesWorkspaceDesc"));
     expect(html).not.toContain(zh("settingsScanRootsDesc"));
     expect(html).toContain(zh("changeHotkey"));
+  });
+
+  it("preserves v3.40 ambient glass shell, flush Files/Settings panels, and resting hidden checkboxes", () => {
+    const flagshipCss = readFileSync(resolve("src/styles/v342-flagship.css"), "utf8");
+    const browseCss = readFileSync(resolve("src/views/fileLibrary/browse/browseMode.css"), "utf8");
+    const appShell = readFileSync(resolve("src/components/AppShell.tsx"), "utf8");
+
+    // 5-layer ambient stage & 38% translucent sidebar glass must not be painted opaque
+    expect(flagshipCss).toContain("rgba(42, 149, 254, 0.62)");
+    expect(flagshipCss).toContain("rgba(122, 92, 255, 0.34)");
+    expect(flagshipCss).toContain("rgba(32, 196, 222, 0.30)");
+    expect(flagshipCss).toContain("--zc-glass-sidebar: rgba(255, 255, 255, 0.38)");
+    expect(flagshipCss).not.toContain("background-color: #f4f7fb !important");
+    expect(flagshipCss).not.toContain("background-color: #fcfdff !important");
+
+    // Wide desktop windows keep main sidebar expanded by default (narrow windows still auto-rail)
+    expect(appShell).not.toContain("const autoRail =");
+
+    // Files table & Settings nav must stay flush inside workspace without nested card frames
+    expect(flagshipCss).toContain("margin: 0 !important;");
+    expect(flagshipCss).not.toContain("margin: 10px 12px !important;");
+    expect(flagshipCss).not.toContain("[data-settings-v340] [data-settings-section-nav-shell]");
+
+    // Breadcrumbs must left-align block text so ellipsis never center-clips both ends
+    expect(browseCss).toMatch(/\.browse-breadcrumb\s*\{[\s\S]*?display:\s*block;[\s\S]*?text-align:\s*left;/);
+
+    // Unselected row checkboxes stay hidden at rest (opacity: 0)
+    expect(flagshipCss).toMatch(
+      /\.shared-file-list-shell\[data-multi-select="false"\]\s+\.shared-file-list-row\s+\.shared-file-list-checkbox\s*\{\s*opacity:\s*0;/
+    );
+  });
+
+  it("formats browse row parent subtitles into clean relative folder breadcrumbs", () => {
+    expect(formatBrowseParentSubtitle("C:/U3/Finder/Documents/Workspace")).toBe("Documents / Workspace");
+    expect(formatBrowseParentSubtitle("C:\\Users\\Zen\\Documents\\Workspace")).toBe("Documents / Workspace");
+    expect(formatBrowseParentSubtitle("/Users/zen/Documents/Brand")).toBe("Documents / Brand");
+    expect(formatBrowseParentSubtitle(undefined)).toBeUndefined();
   });
 });

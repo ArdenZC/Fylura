@@ -113,6 +113,8 @@ export function FileLibraryNavigation({
   const mounted = useMountedLocations(state.mode === "browse" && (pane?.visible ?? true));
   const [collapsedSections, setCollapsedSections] = useState<Record<string, boolean>>(() => ({
     recent: true,
+    smart: true,
+    tags: true,
     external: platform !== "darwin",
     managedLocations: true
   }));
@@ -347,6 +349,7 @@ export function FileLibraryNavigation({
 
       {windowsQuickAccess.length > 0 ? <section className="file-library-navigation-section" data-nav-sec="quick" aria-label={t("navQuickAccess")}>
         <button type="button" className="zc-nav-collapse-head" aria-expanded={isSectionOpen("quick")} onClick={() => toggleSection("quick")}>
+          {isSectionOpen("quick") ? <ChevronDown size={11} aria-hidden="true" /> : <ChevronRight size={11} aria-hidden="true" />}
           <span className="file-library-navigation-section-title">{t("navQuickAccess")}</span>
         </button>
         {isSectionOpen("quick") ? <div className="file-library-navigation-list">

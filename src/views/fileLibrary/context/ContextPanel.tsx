@@ -2,7 +2,7 @@ import { SELECTED_PREVIEW_LIMIT } from "../preview/useSelectedPreview";
 import { useEffect, useState } from "react";
 import { buttonSecondary } from "../../../utils/tw";
 import type { Translator } from "../../../types/ui";
-import { File, Folder, Info, Package, X } from "lucide-react";
+import { File, Folder, Info, X } from "lucide-react";
 import { SideSheet } from "../../shared/ui";
 import { libraryRevealLabel } from "../presentation/fileLibraryPresentation";
 import { entryTypeLabel } from "../presentation/entryTypeLabel";
@@ -16,6 +16,7 @@ import {
   type BrowseContextProjection,
   type ContextPanelProjection
 } from "./contextPanelProjection";
+import { InspectorArtwork } from "./InspectorArtwork";
 import { BatchTags } from "./BatchTags";
 import { BrowsePersonalMarksSection } from "./BrowsePersonalMarksSection";
 
@@ -158,7 +159,11 @@ function BrowseContextContent({
       <section className="file-library-context-content-inner" aria-labelledby="file-library-context-entry-title">
         {/* 预览块是检查器的视觉主体（原型 150px 高、r14） */}
         <div className="file-library-context-preview" data-kind={selected.entryKind} aria-hidden="true">
-          <Icon size={46} strokeWidth={1.25} />
+          <InspectorArtwork
+            entry={selected}
+            available={!hasLocationWarning}
+            fallback={<Icon size={46} strokeWidth={1.25} />}
+          />
           {extensionTag ? <span className="file-library-context-preview-tag">{extensionTag}</span> : null}
         </div>
         <div className="file-library-context-entry-heading">

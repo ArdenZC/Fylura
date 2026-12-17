@@ -409,61 +409,9 @@ const SharedFileGridCell = memo(function SharedFileGridCell({
   onActivate: () => void;
 }) {
   const pane = usePane();
-  const [thumbnail, setThumbnail] = useState<ThumbnailState>({ kind: "idle" });
-  const settledImageUrlRef = useRef<string | null>(null);
   const devicePixelRatio = typeof window === "undefined" ? 1 : window.devicePixelRatio || 1;
   const variant = thumbnailVariantForCell(cellWidth, devicePixelRatio);
-  const sourceKey = presentationSourceKey(entry);
-  const canRequest = (pane?.visible ?? true) && canRequestThumbnail(entry);
-
-  useEffect(() => {
-    let alive = true;
-    let objectUrl: string | undefined;
-    const requestId = `grid-thumbnail-${++nextThumbnailRequest}`;
-
-    setThumbnail({ kind: canRequest ? "loading" : "unavailable" });
-    const requestSource = thumbnailSourceFor(entry);
-    if (!canRequest || requestSource === undefined) {
-      return () => {
-        alive = false;
-      };
-    }
-
-    const request: ThumbnailRequest = {
-      requestId,
-      source: requestSource,
-      variant,
-      workClass: "interactive",
-      ...(entry.source === "browse" ? { sessionId: entry.entryRef.browseSessionId } : {})
-    };
-    void controller.requestThumbnail(request).then((artifact) => {
-      if (!alive || artifact === null || typeof URL === "undefined" || typeof URL.createObjectURL !== "function") {
-        return;
-      }
-      const bytes = new ArrayBuffer(artifact.bytes.byteLength);
-      new Uint8Array(bytes).set(artifact.bytes);
-      const nextUrl = URL.createObjectURL(new Blob([bytes], { type: "image/png" }));
-      if (!alive) {
-        URL.revokeObjectURL(nextUrl);
-        return;
-      }
-      objectUrl = nextUrl;
-      setThumbnail({ kind: "ready", url: nextUrl });
-    }).catch(() => {
-      if (alive) setThumbnail({ kind: "unavailable" });
-    });
-
-    return () => {
-      alive = false;
-      if (objectUrl !== undefined) {
-        // A fast Grid/List or pagination switch can unmount <img> during its
-        // blob fetch. Retain the URL until a detached image settles instead of
-        // revoking the resource while Chromium may still be reading it.
-        releaseThumbnailBlobUrl(objectUrl, settledImageUrlRef.current === objectUrl);
-      }
-      void controller.cancelThumbnail(requestId).catch(() => undefined);
-    };
-  }, [canRequest, controller, entry.entryKind, entry.materialization, entry.source, entry.source === "library" ? entry.availability : entry.entryRef.browseSessionId, sourceKey, variant]);
+  const { thumbnail, setThumbnail, settledImageUrlRef } = useEntryThumbnail(controller, entry, variant);
 
   const isDirectory = entry.entryKind === "directory";
   const kindLabel = isDirectory ? t("browseFolder") : t("browseFile");
@@ -527,6 +475,66 @@ const SharedFileGridCell = memo(function SharedFileGridCell({
     </div>
   );
 });
+
+/** Use the same admission, cancellation and blob lifetime for grid and inspector. */
+export function useEntryThumbnail(controller: FileWorkspaceController, entry: PresentationEntry, variant: ThumbnailVariant) {
+  const pane = usePane();
+  const [thumbnail, setThumbnail] = useState<ThumbnailState>({ kind: "idle" });
+  const settledImageUrlRef = useRef<string | null>(null);
+  const sourceKey = presentationSourceKey(entry);
+  const canRequest = (pane?.visible ?? true) && canRequestThumbnail(entry);
+
+  useEffect(() => {
+    let alive = true;
+    let objectUrl: string | undefined;
+    const requestId = `grid-thumbnail-${++nextThumbnailRequest}`;
+
+    setThumbnail({ kind: canRequest ? "loading" : "unavailable" });
+    const requestSource = thumbnailSourceFor(entry);
+    if (!canRequest || requestSource === undefined) {
+      return () => {
+        alive = false;
+      };
+    }
+
+    const request: ThumbnailRequest = {
+      requestId,
+      source: requestSource,
+      variant,
+      workClass: "interactive",
+      ...(entry.source === "browse" ? { sessionId: entry.entryRef.browseSessionId } : {})
+    };
+    void controller.requestThumbnail(request).then((artifact) => {
+      if (!alive || artifact === null || typeof URL === "undefined" || typeof URL.createObjectURL !== "function") {
+        return;
+      }
+      const bytes = new ArrayBuffer(artifact.bytes.byteLength);
+      new Uint8Array(bytes).set(artifact.bytes);
+      const nextUrl = URL.createObjectURL(new Blob([bytes], { type: "image/png" }));
+      if (!alive) {
+        URL.revokeObjectURL(nextUrl);
+        return;
+      }
+      objectUrl = nextUrl;
+      setThumbnail({ kind: "ready", url: nextUrl });
+    }).catch(() => {
+      if (alive) setThumbnail({ kind: "unavailable" });
+    });
+
+    return () => {
+      alive = false;
+      if (objectUrl !== undefined) {
+        // A fast Grid/List or pagination switch can unmount <img> during its
+        // blob fetch. Retain the URL until a detached image settles instead of
+        // revoking the resource while Chromium may still be reading it.
+        releaseThumbnailBlobUrl(objectUrl, settledImageUrlRef.current === objectUrl);
+      }
+      void controller.cancelThumbnail(requestId).catch(() => undefined);
+    };
+  }, [canRequest, controller, entry.entryKind, entry.materialization, entry.source, entry.source === "library" ? entry.availability : entry.entryRef.browseSessionId, sourceKey, variant]);
+
+  return { thumbnail, setThumbnail, settledImageUrlRef };
+}
 
 type ThumbnailState =
   | { kind: "idle" }

@@ -22,8 +22,12 @@
   & :is(button, input[type="checkbox"], [role="listbox"]):focus-visible,
   & [data-history-search-field]:focus-within {
     outline: 2px solid var(--zc-focus);
+    outline-offset: -2px;
+  }
+  & input[type="checkbox"]:focus-visible {
     outline-offset: 2px;
   }
+
   & :is(.v340-panel:has(> .zc-trash-table-head), .v340-timeline, [role="listitem"]) {
     background: var(--history-fill);
     border: 1px solid var(--glass-rim);

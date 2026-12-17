@@ -1,5 +1,6 @@
 import { HardDrive, ListChecks, FolderOpen, RotateCw } from "lucide-react";
 import { useEffect, useState } from "react";
+import { useAppearance } from "../../appearance/preferences";
 import { tauriApi, type ManagedScanEvent, type ScanRootDto } from "../../api/tauriApi";
 import { requestSettingsSection } from "../../components/spotlight/commandRegistry";
 import { useCommandContext, useI18nContext, useNavigationContext } from "../../contexts/AppContexts";
@@ -56,6 +57,7 @@ const terminalAnalysisStatuses = new Set([
 const OVERVIEW_HEALTH_SAFETY_REFRESH_MS = 60_000;
 
 export function ScannerView() {
+  const liquid = useAppearance(state => state.value.style === "liquid");
   const { t, language } = useI18nContext();
   const { setView } = useNavigationContext();
   const { platform } = useCommandContext();
@@ -423,6 +425,17 @@ export function ScannerView() {
     }
   }
 
+  const actions = <OverviewQuickActions actions={quickActions} t={t} />;
+  const recent = (
+    <OverviewRecentFilesList
+      files={recentFiles}
+      t={t}
+      language={language}
+      onOpenFile={openRecentFile}
+      onViewAll={() => setView("library")}
+    />
+  );
+
   const hour = new Date().getHours();
   const greeting = t(hour < 11 ? "overviewGreetingMorning" : hour < 18 ? "overviewGreetingAfternoon" : "overviewGreetingEvening");
   return (
@@ -449,15 +462,7 @@ export function ScannerView() {
         }}
       />
 
-      <OverviewQuickActions actions={quickActions} t={t} />
-
-      <OverviewRecentFilesList
-        files={recentFiles}
-        t={t}
-        language={language}
-        onOpenFile={openRecentFile}
-        onViewAll={() => setView("library")}
-      />
+      {liquid ? <div className="overview-columns">{recent}{actions}</div> : <>{actions}{recent}</>}
 
       <ScanTaskPanel
         state={scanVisualState}

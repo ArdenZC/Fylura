@@ -155,6 +155,7 @@ export function OverviewRecentFilesList({
             <button
               key={file.id}
               type="button"
+              title={file.name}
               onClick={() => onOpenFile(file)}
               className={cn(
                 "flex w-full min-w-0 items-center gap-3 px-4 py-2.5 text-left transition-colors hover:bg-[var(--zc-surface-hover)]",
@@ -168,14 +169,14 @@ export function OverviewRecentFilesList({
               >
                 <FileTypeIcon file={file} size={16} />
               </span>
-              <span className="min-w-0 flex-1">
+              <span className="overview-file-name min-w-0 flex-1">
                 <strong className="block truncate text-[13px] font-medium text-[var(--zc-text-primary)]">{file.name}</strong>
                 <span className="block truncate text-xs text-[var(--zc-text-tertiary)] [overflow-wrap:anywhere]">{recentParentDir(file.path)}</span>
               </span>
               <time className="shrink-0 text-xs tabular-nums text-[var(--zc-text-tertiary)]" dateTime={file.modified_at}>
                 {formatRelativeDate(file.modified_at, language).replace(/^(今天|Today)\s+/, "")}
               </time>
-              <span className="w-16 shrink-0 text-right text-xs tabular-nums text-[var(--zc-text-secondary)]">
+              <span className="overview-file-size w-16 shrink-0 text-right text-xs tabular-nums text-[var(--zc-text-secondary)]">
                 {formatBytesCompact(file.size)}
               </span>
             </button>

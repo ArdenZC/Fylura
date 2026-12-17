@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
-import { ChevronRight, RotateCcw, ShieldCheck, SlidersHorizontal, Trash2 } from "lucide-react";
+import { ChevronRight, Folder, RotateCcw, ShieldCheck, SlidersHorizontal, Trash2 } from "lucide-react";
 import { FileTypeIcon } from "../../components/FileTypeIcon";
 import { fileKindToken } from "../fileLibrary/presentation/fileKind";
 import type { PresentationEntry } from "../fileLibrary/presentation/contracts";
@@ -24,14 +24,15 @@ import {
   groupCleanupBatches,
   groupOperationLogs,
   historyTime,
-  isRestorableLog,
-  isActiveSafeTrashLog,
   isActiveCleanupTrashItem,
+  isActiveSafeTrashLog,
   isRestorableCleanupTrashItem,
+  isRestorableLog,
   resolveCleanupRestoreSelection,
   resolveHistorySummary,
   resolveOperationRestoreSelection,
   reconcileRestorableOperationSelection,
+  restoreEligibility,
   selectionForOperationBatch,
   type HistoryFilter,
   type CleanupPreviewAuthority,
@@ -260,6 +261,7 @@ export function RestoreView({ safeTrashOnly = false }: { safeTrashOnly?: boolean
       setSelectedCleanupIds(new Set());
       void loadOperationHistory();
       void refreshCleanup();
+      window.dispatchEvent(new CustomEvent("zc:safe-trash-updated"));
     };
     window.addEventListener("zc:trash-refresh", refresh);
     return () => window.removeEventListener("zc:trash-refresh", refresh);
@@ -418,6 +420,7 @@ export function RestoreView({ safeTrashOnly = false }: { safeTrashOnly?: boolean
       setSelectedCleanupIds(new Set());
       await refreshCleanup();
     }
+    window.dispatchEvent(new CustomEvent("zc:safe-trash-updated"));
   }
 
   function cancelConfirmation() {
@@ -665,6 +668,17 @@ function formatTrashRetention(isoTime: string, t: Translator) {
   return t("safeTrashDaysLeft").replace("{ago}", ago).replace("{left}", String(leftDays));
 }
 
+export function isAuthoritativeSafeTrashDirectory(
+  row:
+    | { kind: "op"; log: Pick<OperationLog, "operation_type"> }
+    | { kind: "cleanup"; item: Pick<CleanupTrashItem, "isDir">; preview?: Pick<CleanupRestorePreviewItem, "isDir"> }
+): boolean {
+  if (row.kind === "op") {
+    return row.log.operation_type === "create_directory";
+  }
+  return (row.preview?.isDir ?? row.item.isDir) === true;
+}
+
 function extensionFromName(name: string) {
   const dot = name.lastIndexOf(".");
   return dot > 0 ? name.slice(dot + 1).toLowerCase() : "";
@@ -768,9 +782,21 @@ function UnifiedSafeTrashTable({
           const isChecked = row.kind === "op" ? selectedOperationIds.has(row.log.id) : selectedCleanupIds.has(row.item.id);
           const ext = extensionFromName(row.name);
           const auth = row.kind === "cleanup" ? cleanupAuthorities.get(row.item.id) : undefined;
-          const blockedReason = row.kind === "cleanup" && !row.restorable
-            ? cleanupStatusLabel(row.item, auth?.preview, auth?.state ?? "unavailable", t)
-            : undefined;
+          const isDirectory = isAuthoritativeSafeTrashDirectory(
+            row.kind === "op"
+              ? { kind: "op", log: row.log }
+              : { kind: "cleanup", item: row.item, preview: auth?.preview }
+          );
+          let blockedReason: string | undefined;
+          if (!row.restorable) {
+            if (row.kind === "cleanup") {
+              blockedReason = cleanupStatusLabel(row.item, auth?.preview, auth?.state ?? "unavailable", t);
+            } else {
+              const reason = restoreEligibility(row.log).reason;
+              const key = `historyEligibility${reason.charAt(0).toUpperCase()}${reason.slice(1)}` as Parameters<Translator>[0];
+              blockedReason = t(key);
+            }
+          }
           return (
             <li key={row.key} className={cn("zc-trash-table-row", isChecked && selectedSurface)}>
               <input
@@ -779,6 +805,7 @@ function UnifiedSafeTrashTable({
                 aria-label={`${t("historySelectItem")}: ${row.name}`}
                 checked={isChecked}
                 disabled={!row.restorable}
+                title={blockedReason}
                 aria-description={blockedReason}
                 onChange={(event) => {
                   const checked = event.currentTarget.checked;
@@ -789,15 +816,19 @@ function UnifiedSafeTrashTable({
               <div className="flex min-w-0 items-center gap-2.5">
                 <span
                   className="zc-spot-ext-icon grid h-8 w-8 shrink-0 place-items-center rounded-[7px]"
-                  data-file-kind={fileKindToken({ extension: ext } as PresentationEntry, false)}
+                  data-file-kind={fileKindToken({ extension: ext } as PresentationEntry, isDirectory)}
                   aria-hidden="true"
                 >
-                  <FileTypeIcon file={{ file_type: "Other", extension: ext }} size={16} />
+                  {isDirectory ? <Folder size={16} aria-hidden="true" /> : <FileTypeIcon file={{ file_type: "Other", extension: ext }} size={16} />}
                 </span>
                 <div className="min-w-0">
                   <strong className="block truncate text-[13px] font-medium text-[var(--zc-text-primary)]" title={row.name}>{row.name}</strong>
                   <span className="block truncate text-xs text-[var(--zc-text-tertiary)]" title={row.originalPath}>{row.originalPath}</span>
-                  {blockedReason && <span className="block text-xs text-[var(--zc-warning-text)]">{blockedReason}</span>}
+                  {blockedReason ? (
+                    <span className="mt-0.5 block truncate text-[11px] font-medium text-[var(--zc-warning-text)]" title={blockedReason}>
+                      {blockedReason}
+                    </span>
+                  ) : null}
                 </div>
               </div>
               <span>
@@ -816,6 +847,7 @@ function UnifiedSafeTrashTable({
                   type="button"
                   className="zc-trash-restore-btn"
                   disabled={!row.restorable || busy}
+                  title={blockedReason}
                   aria-description={blockedReason}
                   onClick={() => {
                     if (row.kind === "op") onRestoreSingleOp(row.log);

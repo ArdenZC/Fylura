@@ -816,7 +816,7 @@ function WorkbenchSession({
                 }}
               >
                 <span className="wb-tab-label">{tabLabel(tab, t)}</span>
-                {tab.paneCount > 1 && <span>{tab.paneCount}</span>}
+                {tab.paneCount > 1 && <span className="wb-tab-pane-count">{tab.paneCount}</span>}
               </button>
               <button
                 className="wb-tab-close"

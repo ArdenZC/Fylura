@@ -1,0 +1,348 @@
+{
+  "captureLabel": "after-pr624-candidate",
+  "head": "62c30c8ba69240d14fdc1bd4f51162c20dd5c676",
+  "tree": "dd06d515efc050724041b6d0d11437865ffa7d78",
+  "dirtyWorkingTreeFiles": 76,
+  "evidence": "Real Playwright Chromium / deterministic browser mock (Win32 + MacIntel platform emulation); does NOT claim native Windows WebView2 or macOS WKWebView installed-app acceptance (tracked under #487).",
+  "snapshots": [
+    {
+      "state": "01-files-context-menu-win32-dark",
+      "platform": "Win32",
+      "dark": true,
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "sidebar": {
+        "backgroundColor": "rgb(20, 27, 36)",
+        "color": "rgb(238, 243, 249)",
+        "rect": {
+          "x": 10,
+          "y": 62,
+          "width": 58,
+          "height": 828
+        }
+      },
+      "main": {
+        "backgroundColor": "rgb(23, 31, 42)",
+        "color": "rgb(238, 243, 249)",
+        "rect": {
+          "x": 78,
+          "y": 62,
+          "width": 1352,
+          "height": 828
+        }
+      },
+      "activeNavigation": {
+        "backgroundColor": "rgba(102, 176, 255, 0.16)",
+        "color": "rgb(140, 195, 255)",
+        "rect": {
+          "x": 19,
+          "y": 122,
+          "width": 40,
+          "height": 38
+        }
+      },
+      "menuItemSample": [
+        {
+          "ariaLabel": "复制",
+          "ariaKeyShortcuts": "Control+C",
+          "dataShortcut": "Ctrl+C",
+          "kbd": "Ctrl+C",
+          "text": "复制Ctrl+C"
+        },
+        {
+          "ariaLabel": "剪切",
+          "ariaKeyShortcuts": "Control+X",
+          "dataShortcut": "Ctrl+X",
+          "kbd": "Ctrl+X",
+          "text": "剪切Ctrl+X"
+        },
+        {
+          "ariaLabel": "粘贴",
+          "ariaKeyShortcuts": "Control+V",
+          "dataShortcut": "Ctrl+V",
+          "kbd": "Ctrl+V",
+          "text": "粘贴Ctrl+V"
+        },
+        {
+          "ariaLabel": "重命名",
+          "ariaKeyShortcuts": "F2",
+          "dataShortcut": "F2",
+          "kbd": "F2",
+          "text": "重命名F2"
+        },
+        {
+          "ariaLabel": "移至 Fylura 安全回收区",
+          "ariaKeyShortcuts": "Delete",
+          "dataShortcut": "Del",
+          "kbd": "Del",
+          "text": "移至 Fylura 安全回收区Del"
+        }
+      ]
+    },
+    {
+      "state": "02-files-context-menu-darwin-dark",
+      "platform": "MacIntel",
+      "dark": true,
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "sidebar": {
+        "backgroundColor": "rgb(20, 27, 36)",
+        "color": "rgb(238, 243, 249)",
+        "rect": {
+          "x": 10,
+          "y": 62,
+          "width": 58,
+          "height": 828
+        }
+      },
+      "main": {
+        "backgroundColor": "rgb(23, 31, 42)",
+        "color": "rgb(238, 243, 249)",
+        "rect": {
+          "x": 78,
+          "y": 62,
+          "width": 1352,
+          "height": 828
+        }
+      },
+      "activeNavigation": {
+        "backgroundColor": "rgba(102, 176, 255, 0.16)",
+        "color": "rgb(140, 195, 255)",
+        "rect": {
+          "x": 19,
+          "y": 122,
+          "width": 40,
+          "height": 38
+        }
+      },
+      "menuItemSample": [
+        {
+          "ariaLabel": "复制",
+          "ariaKeyShortcuts": "Meta+C",
+          "dataShortcut": "⌘C",
+          "kbd": "⌘C",
+          "text": "复制⌘C"
+        },
+        {
+          "ariaLabel": "剪切",
+          "ariaKeyShortcuts": "Meta+X",
+          "dataShortcut": "⌘X",
+          "kbd": "⌘X",
+          "text": "剪切⌘X"
+        },
+        {
+          "ariaLabel": "粘贴",
+          "ariaKeyShortcuts": "Meta+V",
+          "dataShortcut": "⌘V",
+          "kbd": "⌘V",
+          "text": "粘贴⌘V"
+        },
+        {
+          "ariaLabel": "重命名",
+          "ariaKeyShortcuts": "F2",
+          "dataShortcut": "F2",
+          "kbd": "F2",
+          "text": "重命名F2"
+        },
+        {
+          "ariaLabel": "移至 Fylura 安全回收区",
+          "ariaKeyShortcuts": "Meta+Backspace",
+          "dataShortcut": "⌘⌫",
+          "kbd": "⌘⌫",
+          "text": "移至 Fylura 安全回收区⌘⌫"
+        }
+      ]
+    },
+    {
+      "state": "03-files-multipane-narrow-1000x700",
+      "platform": "Win32",
+      "dark": true,
+      "viewport": {
+        "width": 1000,
+        "height": 700
+      },
+      "sidebar": {
+        "backgroundColor": "rgb(20, 27, 36)",
+        "color": "rgb(238, 243, 249)",
+        "rect": {
+          "x": 10,
+          "y": 62,
+          "width": 58,
+          "height": 628
+        }
+      },
+      "main": {
+        "backgroundColor": "rgb(23, 31, 42)",
+        "color": "rgb(238, 243, 249)",
+        "rect": {
+          "x": 78,
+          "y": 62,
+          "width": 912,
+          "height": 628
+        }
+      },
+      "activeNavigation": {
+        "backgroundColor": "rgba(102, 176, 255, 0.16)",
+        "color": "rgb(140, 195, 255)",
+        "rect": {
+          "x": 19,
+          "y": 122,
+          "width": 40,
+          "height": 38
+        }
+      },
+      "menuItemSample": [],
+      "narrowPaneSwitcherVisible": true
+    },
+    {
+      "state": "04-cleanup-dark-1000x700",
+      "platform": "Win32",
+      "dark": true,
+      "viewport": {
+        "width": 1000,
+        "height": 700
+      },
+      "sidebar": {
+        "backgroundColor": "rgb(20, 27, 36)",
+        "color": "rgb(238, 243, 249)",
+        "rect": {
+          "x": 10,
+          "y": 62,
+          "width": 58,
+          "height": 628
+        }
+      },
+      "main": {
+        "backgroundColor": "rgb(23, 31, 42)",
+        "color": "rgb(238, 243, 249)",
+        "rect": {
+          "x": 78,
+          "y": 62,
+          "width": 912,
+          "height": 628
+        }
+      },
+      "activeNavigation": {
+        "backgroundColor": "rgba(102, 176, 255, 0.16)",
+        "color": "rgb(140, 195, 255)",
+        "rect": {
+          "x": 19,
+          "y": 202,
+          "width": 40,
+          "height": 38
+        }
+      },
+      "menuItemSample": [],
+      "cleanupMetrics": {
+        "findingsListHeight": 356,
+        "rescanButtonCount": 1
+      }
+    },
+    {
+      "state": "05-safe-trash-dark-1440",
+      "platform": "Win32",
+      "dark": true,
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "sidebar": {
+        "backgroundColor": "rgb(20, 27, 36)",
+        "color": "rgb(238, 243, 249)",
+        "rect": {
+          "x": 10,
+          "y": 62,
+          "width": 208,
+          "height": 828
+        }
+      },
+      "main": {
+        "backgroundColor": "rgb(23, 31, 42)",
+        "color": "rgb(238, 243, 249)",
+        "rect": {
+          "x": 228,
+          "y": 62,
+          "width": 1202,
+          "height": 828
+        }
+      },
+      "activeNavigation": {
+        "backgroundColor": "rgba(102, 176, 255, 0.16)",
+        "color": "rgb(140, 195, 255)",
+        "rect": {
+          "x": 20,
+          "y": 224,
+          "width": 188,
+          "height": 34
+        }
+      },
+      "menuItemSample": [],
+      "safeTrash": {
+        "sidebarBadge": "4",
+        "rowCount": 4,
+        "rows": [
+          {
+            "name": "node_modules",
+            "kindAttr": "folder"
+          },
+          {
+            "name": "dist",
+            "kindAttr": "folder"
+          },
+          {
+            "name": "cache",
+            "kindAttr": "folder"
+          },
+          {
+            "name": "temp",
+            "kindAttr": "folder"
+          }
+        ]
+      }
+    },
+    {
+      "state": "06-settings-general-light-1440",
+      "platform": "Win32",
+      "dark": false,
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "sidebar": {
+        "backgroundColor": "rgb(244, 247, 251)",
+        "color": "rgb(22, 32, 44)",
+        "rect": {
+          "x": 10,
+          "y": 62,
+          "width": 58,
+          "height": 828
+        }
+      },
+      "main": {
+        "backgroundColor": "rgb(252, 253, 255)",
+        "color": "rgb(22, 32, 44)",
+        "rect": {
+          "x": 78,
+          "y": 62,
+          "width": 1352,
+          "height": 828
+        }
+      },
+      "activeNavigation": {
+        "backgroundColor": "rgb(226, 237, 251)",
+        "color": "rgb(8, 84, 168)",
+        "rect": {
+          "x": 19,
+          "y": 432,
+          "width": 40,
+          "height": 38
+        }
+      },
+      "menuItemSample": []
+    }
+  ]
+}

@@ -1,0 +1,276 @@
+{
+  "captureLabel": "before-master-1faaf56c",
+  "head": "1faaf56c03983c307d070a8626df245603f6b9bc",
+  "tree": "f760dff69c28e5980d7f19c283d7e33a4fe90ccb",
+  "dirtyWorkingTreeFiles": 0,
+  "evidence": "Real Playwright Chromium / deterministic browser mock (Win32 + MacIntel platform emulation); does NOT claim native Windows WebView2 or macOS WKWebView installed-app acceptance (tracked under #487).",
+  "snapshots": [
+    {
+      "state": "01-files-context-menu-win32-dark",
+      "platform": "Win32",
+      "dark": true,
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "sidebar": {
+        "backgroundColor": "rgba(20, 27, 38, 0.9)",
+        "color": "rgb(238, 243, 249)",
+        "rect": {
+          "x": 10,
+          "y": 62,
+          "width": 58,
+          "height": 828
+        }
+      },
+      "main": {
+        "backgroundColor": "rgba(0, 0, 0, 0)",
+        "color": "rgb(238, 243, 249)",
+        "rect": {
+          "x": 78,
+          "y": 62,
+          "width": 1352,
+          "height": 828
+        }
+      },
+      "activeNavigation": {
+        "backgroundColor": "rgb(30, 50, 71)",
+        "color": "rgb(140, 195, 255)",
+        "rect": {
+          "x": 20,
+          "y": 133,
+          "width": 40,
+          "height": 40
+        }
+      },
+      "menuItemSample": []
+    },
+    {
+      "state": "02-files-context-menu-darwin-dark",
+      "platform": "MacIntel",
+      "dark": true,
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "sidebar": {
+        "backgroundColor": "rgba(20, 27, 38, 0.9)",
+        "color": "rgb(238, 243, 249)",
+        "rect": {
+          "x": 10,
+          "y": 62,
+          "width": 58,
+          "height": 828
+        }
+      },
+      "main": {
+        "backgroundColor": "rgba(0, 0, 0, 0)",
+        "color": "rgb(238, 243, 249)",
+        "rect": {
+          "x": 78,
+          "y": 62,
+          "width": 1352,
+          "height": 828
+        }
+      },
+      "activeNavigation": {
+        "backgroundColor": "rgb(30, 50, 71)",
+        "color": "rgb(140, 195, 255)",
+        "rect": {
+          "x": 20,
+          "y": 133,
+          "width": 40,
+          "height": 40
+        }
+      },
+      "menuItemSample": []
+    },
+    {
+      "state": "03-files-multipane-narrow-1000x700",
+      "platform": "Win32",
+      "dark": true,
+      "viewport": {
+        "width": 1000,
+        "height": 700
+      },
+      "sidebar": {
+        "backgroundColor": "rgba(20, 27, 38, 0.9)",
+        "color": "rgb(238, 243, 249)",
+        "rect": {
+          "x": 10,
+          "y": 62,
+          "width": 58,
+          "height": 628
+        }
+      },
+      "main": {
+        "backgroundColor": "rgba(0, 0, 0, 0)",
+        "color": "rgb(238, 243, 249)",
+        "rect": {
+          "x": 78,
+          "y": 62,
+          "width": 912,
+          "height": 628
+        }
+      },
+      "activeNavigation": {
+        "backgroundColor": "rgb(30, 50, 71)",
+        "color": "rgb(140, 195, 255)",
+        "rect": {
+          "x": 20,
+          "y": 133,
+          "width": 40,
+          "height": 40
+        }
+      },
+      "menuItemSample": [],
+      "narrowPaneSwitcherVisible": true
+    },
+    {
+      "state": "04-cleanup-dark-1000x700",
+      "platform": "Win32",
+      "dark": true,
+      "viewport": {
+        "width": 1000,
+        "height": 700
+      },
+      "sidebar": {
+        "backgroundColor": "rgba(20, 27, 38, 0.9)",
+        "color": "rgb(238, 243, 249)",
+        "rect": {
+          "x": 10,
+          "y": 62,
+          "width": 58,
+          "height": 628
+        }
+      },
+      "main": {
+        "backgroundColor": "rgba(0, 0, 0, 0)",
+        "color": "rgb(238, 243, 249)",
+        "rect": {
+          "x": 78,
+          "y": 62,
+          "width": 912,
+          "height": 628
+        }
+      },
+      "activeNavigation": {
+        "backgroundColor": "rgb(30, 50, 71)",
+        "color": "rgb(140, 195, 255)",
+        "rect": {
+          "x": 20,
+          "y": 213,
+          "width": 40,
+          "height": 40
+        }
+      },
+      "menuItemSample": [],
+      "cleanupMetrics": {
+        "findingsListHeight": 300,
+        "rescanButtonCount": 2
+      }
+    },
+    {
+      "state": "05-safe-trash-dark-1440",
+      "platform": "Win32",
+      "dark": true,
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "sidebar": {
+        "backgroundColor": "rgba(20, 27, 38, 0.9)",
+        "color": "rgb(238, 243, 249)",
+        "rect": {
+          "x": 10,
+          "y": 62,
+          "width": 208,
+          "height": 828
+        }
+      },
+      "main": {
+        "backgroundColor": "rgba(0, 0, 0, 0)",
+        "color": "rgb(238, 243, 249)",
+        "rect": {
+          "x": 228,
+          "y": 62,
+          "width": 1202,
+          "height": 828
+        }
+      },
+      "activeNavigation": {
+        "backgroundColor": "rgb(30, 50, 71)",
+        "color": "rgb(140, 195, 255)",
+        "rect": {
+          "x": 20,
+          "y": 224,
+          "width": 188,
+          "height": 34
+        }
+      },
+      "menuItemSample": [],
+      "safeTrash": {
+        "sidebarBadge": "5",
+        "rowCount": 4,
+        "rows": [
+          {
+            "name": "node_modules",
+            "kindAttr": "file"
+          },
+          {
+            "name": "dist",
+            "kindAttr": "file"
+          },
+          {
+            "name": "cache",
+            "kindAttr": "file"
+          },
+          {
+            "name": "temp",
+            "kindAttr": "file"
+          }
+        ]
+      }
+    },
+    {
+      "state": "06-settings-general-light-1440",
+      "platform": "Win32",
+      "dark": false,
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "sidebar": {
+        "backgroundColor": "rgb(244, 247, 251)",
+        "color": "rgb(22, 32, 44)",
+        "rect": {
+          "x": 10,
+          "y": 62,
+          "width": 58,
+          "height": 828
+        }
+      },
+      "main": {
+        "backgroundColor": "rgb(252, 253, 255)",
+        "color": "rgb(22, 32, 44)",
+        "rect": {
+          "x": 78,
+          "y": 62,
+          "width": 1352,
+          "height": 828
+        }
+      },
+      "activeNavigation": {
+        "backgroundColor": "rgb(226, 237, 251)",
+        "color": "rgb(8, 84, 168)",
+        "rect": {
+          "x": 20,
+          "y": 466,
+          "width": 40,
+          "height": 40
+        }
+      },
+      "menuItemSample": []
+    }
+  ]
+}

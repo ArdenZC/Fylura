@@ -174,7 +174,6 @@ function MarkEditor({ target, t, onOpenPreview }: {
           <label className="zc-personal-label" htmlFor="browse-inspector-personal-note">
             {t("inspectorPersonalNoteLabel")}
           </label>
-          <span className="zc-personal-link-btn is-passive">{t("navSmartStarredNotes")}</span>
         </div>
         <textarea
           id="browse-inspector-personal-note"

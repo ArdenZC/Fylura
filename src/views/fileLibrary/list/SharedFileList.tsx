@@ -39,6 +39,8 @@ const MODIFIED_COLUMN_MIN_CONTAINER = 620;
 /** Below this width only the name survives. */
 const SIZE_COLUMN_MIN_CONTAINER = 360;
 
+const DEFAULT_LIST_COLUMN_WIDTHS = [290, 96, 118, 78] as const;
+
 function readListColumnWidths() {
   try {
     const parsed = JSON.parse(window.localStorage.getItem("fylura.files.listColumnWidths") ?? "null");
@@ -53,7 +55,7 @@ function readListColumnWidths() {
       }
     }
   } catch { /* Use the default list geometry when storage is unavailable. */ }
-  return [290, 96, 118, 78];
+  return [...DEFAULT_LIST_COLUMN_WIDTHS];
 }
 
 /**
@@ -187,7 +189,7 @@ export function SharedFileList({
   const pane = usePane();
   const marks = useBrowsePersonalMarksSnapshot();
   const scrollRef = useRef<HTMLDivElement | null>(null);
-  const resizeRef = useRef<{ index: number; startX: number; initialWidth: number } | null>(null);
+  const resizeRef = useRef<{ index: number; startX: number; initialWidth: number; invertDelta?: boolean } | null>(null);
   const [columnWidths, setColumnWidths] = useState(readListColumnWidths);
   const columnWidthsRef = useRef(columnWidths);
   columnWidthsRef.current = columnWidths;
@@ -400,23 +402,31 @@ export function SharedFileList({
   const selectAllLabel = interaction.capabilities.selectAll === "all_matching"
     ? t("statusSelectAllMatching").replace("{count}", interaction.rowCount.toLocaleString(language))
     : t("statusSelectAllLoaded").replace("{count}", interaction.loadedRowCount.toLocaleString(language));
-  function resizePointerDown(event: ReactPointerEvent<HTMLSpanElement>, widthIndex: number) {
+  function resizePointerDown(event: ReactPointerEvent<HTMLSpanElement>, widthIndex: number, invertDelta = false) {
     if (event.button !== 0) return;
     event.preventDefault();
     event.stopPropagation();
-    resizeRef.current = { index: widthIndex, startX: event.clientX, initialWidth: columnWidths[widthIndex]! };
+    resizeRef.current = { index: widthIndex, startX: event.clientX, initialWidth: columnWidths[widthIndex]!, invertDelta };
     event.currentTarget.setPointerCapture(event.pointerId);
   }
   function resizePointerMove(event: ReactPointerEvent<HTMLSpanElement>) {
     const resize = resizeRef.current;
     if (!resize) return;
-    const width = Math.min(1200, Math.max(columnMinWidth(resize.index), resize.initialWidth + event.clientX - resize.startX));
+    const rawDelta = event.clientX - resize.startX;
+    const delta = resize.invertDelta ? -rawDelta : rawDelta;
+    const width = Math.min(1200, Math.max(columnMinWidth(resize.index), resize.initialWidth + delta));
     setColumnWidths((current) => current.map((value, index) => index === resize.index ? width : value));
   }
   function resizePointerUp() {
     if (!resizeRef.current) return;
     resizeRef.current = null;
     try { window.localStorage.setItem("fylura.files.listColumnWidths", JSON.stringify(columnWidthsRef.current)); } catch { /* Width changes remain active for this session. */ }
+  }
+  function resetColumnWidths() {
+    const defaults = [...DEFAULT_LIST_COLUMN_WIDTHS];
+    columnWidthsRef.current = defaults;
+    setColumnWidths(defaults);
+    try { window.localStorage.setItem("fylura.files.listColumnWidths", JSON.stringify(defaults)); } catch { /* Ignore storage unavailability. */ }
   }
   function resizeByKeyboard(event: KeyboardEvent<HTMLSpanElement>, widthIndex: number) {
     if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
@@ -458,6 +468,10 @@ export function SharedFileList({
             onClick={() => onSort("name")}>
             {t("fileName")}{sort?.field === "name" ? <span aria-hidden="true">{sort.direction === "asc" ? " ↑" : " ↓"}</span> : null}
           </button> : <span>{t("fileName")}</span>}
+          {columns.length > 0 ? <span role="separator" aria-orientation="vertical" aria-label={`${t("fileName")} column width`} aria-valuemin={LIST_COLUMN_MIN_WIDTHS[columns[0]!.widthIndex!]} aria-valuemax={1200} aria-valuenow={columnWidths[columns[0]!.widthIndex!]} tabIndex={0} className="shared-file-list-column-resize"
+            onDoubleClick={resetColumnWidths}
+            onPointerDown={(event) => resizePointerDown(event, columns[0]!.widthIndex!, true)} onPointerMove={resizePointerMove} onPointerUp={resizePointerUp}
+            onPointerCancel={resizePointerUp} onKeyDown={(event) => resizeByKeyboard(event, columns[0]!.widthIndex!)} /> : null}
         </div>
         {columns.map(({ field, label, widthIndex }, index) => (
           <div key={field} className="shared-file-list-header-cell">
@@ -469,6 +483,7 @@ export function SharedFileList({
               {label}{sort?.field === field ? <span aria-hidden="true">{sort.direction === "asc" ? " ↑" : " ↓"}</span> : null}
             </button> : <span className={field === "size" ? "shared-file-list-size-heading" : undefined}>{label}</span>}
             {index < columns.length - 1 ? <span role="separator" aria-orientation="vertical" aria-label={`${label} column width`} aria-valuemin={LIST_COLUMN_MIN_WIDTHS[widthIndex!]} aria-valuemax={1200} aria-valuenow={columnWidths[widthIndex!]} tabIndex={0} className="shared-file-list-column-resize"
+              onDoubleClick={resetColumnWidths}
               onPointerDown={(event) => resizePointerDown(event, widthIndex!)} onPointerMove={resizePointerMove} onPointerUp={resizePointerUp}
               onPointerCancel={resizePointerUp} onKeyDown={(event) => resizeByKeyboard(event, widthIndex!)} /> : null}
           </div>

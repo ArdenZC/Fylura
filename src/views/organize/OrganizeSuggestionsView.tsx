@@ -158,6 +158,7 @@ export function OrganizeSuggestionsView() {
   const [aiReadinessError, setAiReadinessError] = useState(false);
   const mutationUnavailable = useFileMutationUnavailableCode();
   const groupListRef = useRef<HTMLDivElement | null>(null);
+  const planActionsDetailsRef = useRef<HTMLDetailsElement | null>(null);
   const groupRequestEpoch = useRef(0);
   const activeGroupIdRef = useRef<string | null>(null);
   const activeItemIdRef = useRef<string | null>(null);
@@ -582,6 +583,30 @@ export function OrganizeSuggestionsView() {
     }
   }
 
+  useEffect(() => {
+    const onPointerDown = (event: PointerEvent) => {
+      const details = planActionsDetailsRef.current;
+      if (details?.open && event.target instanceof Node && !details.contains(event.target)) {
+        details.open = false;
+      }
+    };
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      const details = planActionsDetailsRef.current;
+      if (event.key === "Escape" && details?.open) {
+        event.preventDefault();
+        event.stopPropagation();
+        details.open = false;
+        details.querySelector("summary")?.focus();
+      }
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, []);
+
   async function handleRefreshPlan() {
     try {
       await refreshPlan();
@@ -589,6 +614,19 @@ export function OrganizeSuggestionsView() {
       if (useOrganizationPlanStore.getState().activePlan?.id === plan?.id) setReviewActionError(organizeActionError(error, t));
     }
   }
+
+  useEffect(() => {
+    const onRegenerate = () => {
+      if (isMutating) return;
+      if (plan && ["stale", "ready", "partially_completed"].includes(plan.status)) {
+        void handleRefreshPlan().catch(() => undefined);
+        return;
+      }
+      void loadPlans().catch(() => undefined);
+    };
+    window.addEventListener("zc:organize-regenerate", onRegenerate);
+    return () => window.removeEventListener("zc:organize-regenerate", onRegenerate);
+  });
 
   async function handleAnalyzeMissing() {
     if (plan?.sourceKind === "one_off") {
@@ -765,12 +803,12 @@ export function OrganizeSuggestionsView() {
               </div>
               <div className="flex flex-wrap items-center gap-2">
                 <span className="text-xs text-[var(--zc-text-tertiary)]">{t("organizePlanGroupBy")}</span>
-                <details className="relative">
+                <details ref={planActionsDetailsRef} className="relative zc-popover-details">
                   <summary className={cn(buttonGhost, "cursor-pointer list-none")}>{t("organizePlanActions")} <MoreHorizontal size={14} aria-hidden="true" /></summary>
                   <div className="absolute right-0 z-20 mt-1 grid min-w-52 gap-1 rounded-[var(--zc-radius-field)] border border-[var(--zc-border-strong)] bg-[var(--zc-surface-overlay)] p-1 shadow-[var(--zc-shadow-menu)]" role="menu">
-                    <Button variant="ghost" size="compact" className="justify-start" disabled={isMutating || !["stale", "ready", "partially_completed"].includes(plan.status)} onClick={() => void handleRefreshPlan().catch(() => undefined)}><RefreshCw size={14} aria-hidden="true" />{t("organizePlanRefresh")}</Button>
-                    <Button variant="ghost" size="compact" className="justify-start" disabled={isMutating || !needsAnalysisCount || !canGenerateSemanticProposals || (plan?.sourceKind === "one_off" && !oneOff.consent)} title={needsAnalysisCount && !canGenerateSemanticProposals ? t(plan?.sourceKind === "one_off" ? "organizeOneOffProviderError" : "organizeReadinessAnalyzeBlocked") : undefined} onClick={() => void handleAnalyzeMissing().catch(() => undefined)}><Sparkles size={14} aria-hidden="true" />{t("organizePlanAnalyze")}</Button>
-                    <Button variant="ghost" size="compact" className="justify-start" disabled={isMutating || !canCancel} onClick={() => void handleCancelPlan().catch(() => undefined)}><X size={14} aria-hidden="true" />{t("organizePlanCancel")}</Button>
+                    <Button variant="ghost" size="compact" className="justify-start" disabled={isMutating || !["stale", "ready", "partially_completed"].includes(plan.status)} onClick={() => { if (planActionsDetailsRef.current) planActionsDetailsRef.current.open = false; void handleRefreshPlan().catch(() => undefined); }}><RefreshCw size={14} aria-hidden="true" />{t("organizePlanRefresh")}</Button>
+                    <Button variant="ghost" size="compact" className="justify-start" disabled={isMutating || !needsAnalysisCount || !canGenerateSemanticProposals || (plan?.sourceKind === "one_off" && !oneOff.consent)} title={needsAnalysisCount && !canGenerateSemanticProposals ? t(plan?.sourceKind === "one_off" ? "organizeOneOffProviderError" : "organizeReadinessAnalyzeBlocked") : undefined} onClick={() => { if (planActionsDetailsRef.current) planActionsDetailsRef.current.open = false; void handleAnalyzeMissing().catch(() => undefined); }}><Sparkles size={14} aria-hidden="true" />{t("organizePlanAnalyze")}</Button>
+                    <Button variant="ghost" size="compact" className="justify-start" disabled={isMutating || !canCancel} onClick={() => { if (planActionsDetailsRef.current) planActionsDetailsRef.current.open = false; void handleCancelPlan().catch(() => undefined); }}><X size={14} aria-hidden="true" />{t("organizePlanCancel")}</Button>
                   </div>
                 </details>
                 <Button variant="secondary" size="compact" onClick={openHistory}><History size={14} aria-hidden="true" />{t("organizeViewHistory")}</Button>
@@ -921,6 +959,16 @@ export function OrganizeSuggestionsView() {
                                   <div className="flex min-w-0 items-center gap-1.5">
                                     <Folder size={14} className="shrink-0 text-[#3898ff]" aria-hidden="true" />
                                     <strong className="truncate text-[13.5px] font-semibold text-[var(--zc-text-primary)]" title={group.targetDirectory ?? undefined}>{group.targetDirectory ? (group.targetDirectory.replace(/\\/g, "/").split("/").filter(Boolean).at(-1) ?? friendlyDir(group.targetDirectory)) : t("organizeGroupNoDestination")}</strong>
+                                    <span
+                                      aria-hidden="true"
+                                      className={cn(
+                                        "zc-org-conf-pill shrink-0",
+                                        group.readiness === "requires-decision" && "is-warn",
+                                        group.readiness === "blocked" && "is-danger"
+                                      )}
+                                    >
+                                      {readinessLabel(group.readiness, t)}
+                                    </span>
                                   </div>
                                   <p className="mt-0.5 truncate text-xs text-[var(--zc-text-secondary)]">
                                     {cleanGroupReason(group, t)}{groupStatus.length ? ` · ${groupStatus.join(" · ")}` : ""}
@@ -939,7 +987,7 @@ export function OrganizeSuggestionsView() {
                                     openGroup(group);
                                   }}
                                 >
-                                  {t("organizeGroupChangeTarget")}
+                                  {plan.sourceKind === "one_off" ? t("organizeGroupChangeTarget") : t("organizeGroupInspectAction")}
                                 </button>
                               </div>
                             </div>
@@ -969,7 +1017,13 @@ export function OrganizeSuggestionsView() {
           </div>
 
           <footer className="v340-action-bar shrink-0" data-organize-review-action>
-            <span className="v340-action-bar-note">{t(planMetrics?.executableCountSource === "dry-run" ? "organizeFooterDryRunSummary" : "organizeFooterPlanSummary").replace("{count}", planMetrics?.executableItemCount.toLocaleString() ?? "—")}</span>
+            <span className="v340-action-bar-note">
+              {planMetrics?.executableCountSource === "dry-run"
+                ? t("organizeFooterDryRunSummary").replace("{count}", planMetrics.executableItemCount.toLocaleString())
+                : (planMetrics?.executableItemCount ?? 0) > 0
+                  ? t("organizeFooterPlanSummary").replace("{count}", planMetrics!.executableItemCount.toLocaleString())
+                  : t("organizeFooterZeroIncluded").replace("{total}", plan.materializedCount.toLocaleString())}
+            </span>
             <div className="flex items-center gap-2">
               <Button variant="ghost" disabled={isMutating || !canCancel} onClick={() => void handleCancelPlan().catch(() => undefined)}>{t("organizePlanCancel")}</Button>
               <Button variant="primary" disabled={isMutating || !canDryRun || (Boolean(dryRun) && Boolean(mutationUnavailable))} title={mutationUnavailable ? t("errorMacosFileMutationSourceBindingUnsupported") : undefined} onClick={() => void reviewExecution().catch(() => undefined)}><Play size={15} aria-hidden="true" />{t("organizeReviewPreviewExecute")}</Button>

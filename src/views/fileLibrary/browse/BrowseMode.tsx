@@ -30,7 +30,11 @@ import { usePreviewExperience } from "../preview/PreviewExperienceProvider";
 import { SELECTED_PREVIEW_LIMIT, useSelectedPreview } from "../preview/useSelectedPreview";
 import { previewSourceFromEntry } from "../preview/previewSource";
 import { createPreviewSiblingNavigation } from "../preview/previewSiblingNavigation";
-import { FileLibraryContextMenu } from "../library/LibraryContextMenu";
+import {
+  FileLibraryContextMenu,
+  fileLibraryMenuAriaKeyShortcuts,
+  fileLibraryMenuShortcut
+} from "../library/LibraryContextMenu";
 import { fileLibraryPathCrumbs, fileLibraryPathPlatform, mostSpecificFileLibraryRoot } from "../pathSemantics";
 import { folderDirectFileSize } from "./folderSizeSemantics";
 import { currentWorkbenchBrowsePath } from "../workbench/workbenchModel";
@@ -512,14 +516,17 @@ export function BrowseMode({ locationRow }: { locationRow?: ReactNode } = {}) {
       setRevealError(null);
       void revealBrowseEntry(contextMenu.entry.entryRef).catch(() => setRevealError(t("u4RevealUnavailable")));
     } },
-    ...(contextMenu.entry.displayPath ? [{ label: t("fmCopyPath"), action: () => { const path = contextMenu.entry.displayPath; closeContextMenu("action"); if (path) void copyTextToClipboard(path); } }] : []),
-    { label: t("fmCopyName"), action: () => { const name = contextMenu.entry.displayName; closeContextMenu("action"); void copyTextToClipboard(name); } },
+    ...(contextMenu.entry.displayPath ? [{ label: t("fmCopyPath"), dividerBefore: true, action: () => { const path = contextMenu.entry.displayPath; closeContextMenu("action"); if (path) void copyTextToClipboard(path); } }] : []),
+    { label: t("fmCopyName"), dividerBefore: !contextMenu.entry.displayPath, action: () => { const name = contextMenu.entry.displayName; closeContextMenu("action"); void copyTextToClipboard(name); } },
     { label: t("fmProperties"), action: () => { closeContextMenu("action"); controller.setContextOpen(true); } },
-    ...(["copy", "cut", "paste", "move", "basket"] as const).map((action) => ({
+    ...(["copy", "cut", "paste", "move", "basket"] as const).map((action, index) => ({
       label: t(action === "basket" ? "fmAddBasket" : action === "copy" ? "fmCopy" : action === "cut" ? "fmCut" : action === "paste" ? "fmPaste" : "fmMove"),
+      dividerBefore: index === 0,
+      shortcut: action === "copy" || action === "cut" || action === "paste" ? fileLibraryMenuShortcut(action, platform) : undefined,
+      ariaKeyShortcuts: action === "copy" || action === "cut" || action === "paste" ? fileLibraryMenuAriaKeyShortcuts(action, platform) : undefined,
       action: () => { closeContextMenu(action === "paste" || action === "move" ? "dialog-handoff" : "action"); useFileManagementStore.getState().requestAction(action); }
     })),
-    { label: t("fmCompressSelection"), action: () => {
+    { label: t("fmCompressSelection"), dividerBefore: true, action: () => {
       source.selectEntry(contextMenu.entry.entryRef.entryId, "replace");
       closeContextMenu("dialog-handoff");
       requestAnimationFrame(() => useFileManagementStore.getState().requestAction("zip_create"));
@@ -531,7 +538,8 @@ export function BrowseMode({ locationRow }: { locationRow?: ReactNode } = {}) {
     } }] : []),
     {
       label: t("fmRename"),
-      shortcut: "F2",
+      shortcut: fileLibraryMenuShortcut("rename", platform),
+      ariaKeyShortcuts: fileLibraryMenuAriaKeyShortcuts("rename", platform),
       action: () => {
         source.selectEntry(contextMenu.entry.entryRef.entryId, "replace");
         closeContextMenu("dialog-handoff");
@@ -540,6 +548,9 @@ export function BrowseMode({ locationRow }: { locationRow?: ReactNode } = {}) {
     },
     {
       label: t("fmSafeDelete"),
+      dividerBefore: true,
+      shortcut: fileLibraryMenuShortcut("safe_delete", platform),
+      ariaKeyShortcuts: fileLibraryMenuAriaKeyShortcuts("safe_delete", platform),
       action: () => {
         closeContextMenu("dialog-handoff");
         requestAnimationFrame(() => useFileManagementStore.getState().requestAction("trash"));
@@ -547,6 +558,7 @@ export function BrowseMode({ locationRow }: { locationRow?: ReactNode } = {}) {
     },
     {
       label: t("fmSystemDelete"),
+      danger: true,
       action: () => {
         closeContextMenu("dialog-handoff");
         requestAnimationFrame(() => useFileManagementStore.getState().requestAction("system_trash"));
@@ -554,6 +566,7 @@ export function BrowseMode({ locationRow }: { locationRow?: ReactNode } = {}) {
     },
     {
       label: t("fileLibraryContextOpen"),
+      dividerBefore: true,
       action: () => {
         closeContextMenu("action");
         controller.setContextOpen(true);
@@ -568,18 +581,18 @@ export function BrowseMode({ locationRow }: { locationRow?: ReactNode } = {}) {
     }
   ];
   const backgroundContextItems = backgroundMenu === null ? [] : [
-    { label: t("fmPaste"), action: () => { setBackgroundMenu(null); useFileManagementStore.getState().requestAction("paste"); } },
+    { label: t("fmPaste"), shortcut: fileLibraryMenuShortcut("paste", platform), ariaKeyShortcuts: fileLibraryMenuAriaKeyShortcuts("paste", platform), action: () => { setBackgroundMenu(null); useFileManagementStore.getState().requestAction("paste"); } },
     { label: t("fmNewFile"), action: () => { setBackgroundMenu(null); useFileManagementStore.getState().requestAction("create_file"); } },
-    { label: t("fmNewFolder"), action: () => {
+    { label: t("fmNewFolder"), shortcut: fileLibraryMenuShortcut("new_folder", platform), ariaKeyShortcuts: fileLibraryMenuAriaKeyShortcuts("new_folder", platform), action: () => {
       setBackgroundMenu(null);
       useFileManagementStore.getState().requestAction("create_directory");
     } },
-    { label: t("fmSelectPageCount").replace("{count}", source.currentPageCount.toLocaleString()), action: () => { source.selectCurrentPage(); setBackgroundMenu(null); } },
+    { label: t("fmSelectPageCount").replace("{count}", source.currentPageCount.toLocaleString()), dividerBefore: true, action: () => { source.selectCurrentPage(); setBackgroundMenu(null); } },
     { label: t("fmSelectDirectory"), action: () => { source.selectAllDirectory(); setBackgroundMenu(null); } },
     { label: t("fmInvertSelection"), action: () => { source.invertSelection(); setBackgroundMenu(null); } },
     { label: t("fmClearSelection"), action: () => { source.clearSelection(); setBackgroundMenu(null); } },
-    ...(currentPath ? [{ label: t("fmCopyPath"), action: () => { const path = currentPath; setBackgroundMenu(null); void copyTextToClipboard(path); } }] : []),
-    { label: t("browseRefresh"), action: () => { setBackgroundMenu(null); void source.refreshEnumeration(); } }
+    ...(currentPath ? [{ label: t("fmCopyPath"), dividerBefore: true, action: () => { const path = currentPath; setBackgroundMenu(null); void copyTextToClipboard(path); } }] : []),
+    { label: t("browseRefresh"), shortcut: fileLibraryMenuShortcut("refresh", platform), ariaKeyShortcuts: fileLibraryMenuAriaKeyShortcuts("refresh", platform), action: () => { setBackgroundMenu(null); void source.refreshEnumeration(); } }
   ];
   const navigateUp = () => {
     const displayParent = syntheticCrumbs?.at(-2);

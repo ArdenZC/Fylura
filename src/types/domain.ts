@@ -2208,6 +2208,7 @@ export interface CleanupTrashItem {
   status: "pending" | "moved" | "restored" | "missing" | "failed" | "manual_review" | "canceled";
   message: string | null;
   sourceClaimPath?: string | null;
+  isDir?: boolean | null;
 }
 
 export interface CleanupTrashBatch {

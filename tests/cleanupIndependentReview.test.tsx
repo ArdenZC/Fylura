@@ -1987,6 +1987,10 @@ describe("Cleanup independent review behavior", () => {
 
     expect(container.querySelector(`[data-analysis-run-id="${runA.id}"]`)).toBeNull();
     expect(container.querySelector("[data-cleanup-selection-summary]")).toBeNull();
+    const guidance = container.querySelector("[data-cleanup-empty]");
+    expect(guidance?.textContent).toContain(t("storageCleanupScopeReady"));
+    expect(guidance?.textContent).toContain(t("storageCleanupScopeSafetyDesc"));
+    expect(guidance?.textContent).not.toContain(t("storageCleanupChooseScopeEmptyTitle"));
     expect(container.textContent).toContain("C:/Downloads");
     expect(startAnalysisRun).not.toHaveBeenCalled();
   });

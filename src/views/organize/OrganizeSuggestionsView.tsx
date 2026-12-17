@@ -751,10 +751,10 @@ export function OrganizeSuggestionsView() {
       ) : null}
 
       {showCreatePlanState ? (
-        <section className="grid min-h-0 flex-1 content-start">
+        <section data-organize-start className="grid min-h-0 flex-1 content-start">
           <div className="v340-panel grid w-full max-w-2xl gap-4 p-6">
             <div>
-              <h2 className="text-lg font-semibold text-[var(--zc-text-primary)]">{hasOnlyHistoricalPlans ? historicalPlanTitle : emptyPlanTitle}</h2>
+              <h2 className="text-lg font-semibold text-[var(--zc-text-primary)]"><Folder className="task-symbol" size={20} aria-hidden="true" />{hasOnlyHistoricalPlans ? historicalPlanTitle : emptyPlanTitle}</h2>
               <p className="mt-1 text-sm leading-6 text-[var(--zc-text-secondary)]">{hasOnlyHistoricalPlans ? historicalPlanDescription : emptyPlanDescription}</p>
             </div>
             <div className="grid gap-2">

@@ -1,3 +1,4 @@
+import { useScrollActivity } from "../useScrollActivity";
 import { usePreviewShortcut } from "../preview/usePreviewShortcut";
 import { createPortal } from "react-dom";
 import { usePaneQuerySelector, usePane } from "../workbench/PaneContext";
@@ -922,6 +923,7 @@ export function BrowseLocationPicker({
   source: ReturnType<typeof useBrowseSourceOwner>;
   t: ReturnType<typeof useI18nContext>["t"];
 }) {
+  const onScroll = useScrollActivity();
   const unavailable = usePane()?.restoreError;
   const showLoading = source.locationState === "loading" && source.locations.length === 0;
   const showFailed = source.locationState === "failed" && source.locations.length === 0;
@@ -933,7 +935,7 @@ export function BrowseLocationPicker({
   });
 
   return (
-    <div className="browse-mode" data-browse-source-owner="browse" data-browse-state="locations">
+    <div className="browse-mode" data-browse-source-owner="browse" data-browse-state="locations" onScroll={onScroll}>
       <header className="browse-start-heading">
         <div className="min-w-0">
           <h2>{detached ? t("fileLibraryBrowseDetachedTitle") : t("browseLocationsTitle")}</h2>

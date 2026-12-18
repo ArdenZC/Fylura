@@ -25,6 +25,7 @@ import {
   X,
   Zap
 } from "lucide-react";
+import { useAppearance } from "../appearance/preferences";
 import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { tauriApi } from "../api/tauriApi";
 import { CommandModal, type SpotlightRecentFileItem } from "./CommandModal";
@@ -561,6 +562,39 @@ export const Sidebar = memo(function Sidebar({
   const aiModeError = useAIProcessingModeStore((state) => state.error);
   const loadAIProcessingMode = useAIProcessingModeStore((state) => state.load);
   const rail = mode === "rail";
+  const liquid = useAppearance(state => state.value.style === "liquid");
+  const floating = rail && liquid;
+  const [hint, setHint] = useState<{ label: string; top: number } | null>(null);
+  const clearHint = () => setHint(null);
+  useEffect(() => {
+    if (!floating) return;
+    window.addEventListener("resize", clearHint);
+    return () => {
+      window.removeEventListener("resize", clearHint);
+      clearHint();
+    };
+  }, [floating]);
+
+  function railLabel(label: string) {
+    if (!rail) return {};
+    if (!floating) return { title: label, "aria-label": label };
+    const show = (button: HTMLButtonElement) => {
+      const rect = button.getBoundingClientRect();
+      const sidebar = button.closest("aside");
+      if (sidebar) setHint({ label, top: rect.top + rect.height / 2 - sidebar.getBoundingClientRect().top });
+    };
+    return {
+      "aria-label": label,
+      onMouseEnter: (event: React.MouseEvent<HTMLButtonElement>) => show(event.currentTarget),
+      onMouseLeave: clearHint,
+      onFocus: (event: React.FocusEvent<HTMLButtonElement>) => {
+        if (event.currentTarget.matches(":focus-visible")) show(event.currentTarget);
+      },
+      onBlur: clearHint,
+      onClickCapture: clearHint,
+      onKeyDown: (event: React.KeyboardEvent) => { if (event.key === "Escape") clearHint(); }
+    };
+  }
 
   const [wsMenuOpen, setWsMenuOpen] = useState(false);
   const wsMenuRef = useRef<HTMLDivElement | null>(null);
@@ -633,6 +667,7 @@ export const Sidebar = memo(function Sidebar({
       inert={mode === "hidden" ? true : undefined}
       data-sidebar-mode={mode}
     >
+      {floating && hint && !wsMenuOpen && <span aria-hidden="true" className="ap-rail-hint" style={{ top: hint.top }}>{hint.label}</span>}
       <div className="zc-sidebar-brand">
         <BrandMark size="sidebar" decorative />
         <div className="zc-sidebar-brand-text">
@@ -644,14 +679,13 @@ export const Sidebar = memo(function Sidebar({
         <button
           type="button"
           className="zc-sidebar-expand"
-          aria-label={t("shellShowSidebar")}
-          title={t("shellShowSidebar")}
+          {...railLabel(t("shellShowSidebar"))}
           onClick={onExpand}
         >
-          <ChevronRight size={13} aria-hidden="true" />
+          {floating ? <><BrandMark size="sidebar" decorative /><PanelLeftOpen size={19} aria-hidden="true" /></> : <ChevronRight size={13} aria-hidden="true" />}
         </button>
       ) : null}
-      <nav className="zc-sidebar-nav" aria-label={t("mainNavigationLabel")}>
+      <nav onScroll={clearHint} className="zc-sidebar-nav" aria-label={t("mainNavigationLabel")}>
         {groups.map((group) => (
           <section className="zc-nav-group" data-nav-group={group.id} key={group.id}>
             {group.label ? <span className="zc-nav-group-label">{group.label}</span> : null}
@@ -659,7 +693,7 @@ export const Sidebar = memo(function Sidebar({
               <button
                 key={item.id}
                 className="zc-nav-item"
-                title={rail ? item.label : undefined}
+                {...railLabel(item.label)}
                 onClick={() => { if (item.action !== "open_search") setView(item.id as View); }}
                 aria-current={view === item.id ? "page" : undefined}
                 data-nav-action={item.action ?? undefined}
@@ -714,7 +748,7 @@ export const Sidebar = memo(function Sidebar({
           className={cn("zc-sidebar-account zc-sidebar-account-btn", focusVisibleState)}
           aria-haspopup="menu"
           aria-expanded={wsMenuOpen}
-          title={rail ? t("localWorkspace") : undefined}
+          {...railLabel(t("localWorkspace"))}
           onClick={() => setWsMenuOpen((open) => !open)}
         >
           <span className="zc-sidebar-avatar" aria-hidden="true">

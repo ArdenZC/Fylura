@@ -973,3 +973,35 @@
   outline: 2px solid var(--zc-focus);
   outline-offset: 1px;
 }
+
+/* Keep the scroll thumb clear of the rounded corners and the tree resize handle. */
+.file-library-workspace[data-tree-inline="true"] .file-library-navigation-slot > .file-library-navigation-panel {
+  border: 0;
+  width: calc(100% - 5px);
+  height: calc(100% - 16px);
+  margin-block: 8px;
+  padding: 2px 2px 4px 6px !important;
+  overflow-x: hidden;
+}
+.file-library-navigation-panel .file-library-device-row:not(:has(.file-library-device-eject)) .file-library-device-open {
+  padding-right: 0;
+}
+@media (forced-colors: none) {
+  :root :is(.file-library-navigation-panel, .browse-mode[data-browse-state="locations"]) {
+    --scroll-thumb: transparent;
+    scrollbar-gutter: stable;
+    &[data-scrolling] {
+      --scroll-thumb: color-mix(in srgb, var(--zc-text-secondary) 38%, transparent);
+    }
+    &::-webkit-scrollbar { width: 9px; }
+    &::-webkit-scrollbar-track { margin-block: 10px; }
+    &::-webkit-scrollbar-thumb {
+      border: 2px solid transparent;
+      border-radius: 99px;
+      background: var(--scroll-thumb) content-box;
+    }
+    &::-webkit-scrollbar-thumb:hover, &::-webkit-scrollbar-thumb:active {
+      background-color: color-mix(in srgb, var(--zc-text-secondary) 58%, transparent);
+    }
+  }
+}

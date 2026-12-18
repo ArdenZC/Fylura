@@ -1,27 +1,10 @@
-:root[data-appearance="liquid"] .wb-tab-panel:not([data-multiple="true"]) .file-library-workspace:has([data-browse-state="location-picker"]) {
+:root[data-appearance="liquid"] .wb-workbench .wb-tab-panel:not([data-multiple="true"]) .file-library-content-slot:has([data-browse-state="location-picker"]) {
   background: var(--panel-read);
   border-radius: 18px;
   box-shadow: var(--glass-panel);
-  -webkit-backdrop-filter: blur(25px) saturate(125%);
   backdrop-filter: blur(25px) saturate(125%);
 }
 
-:root[data-appearance="liquid"] .wb-workbench .file-library-workspace:has([data-browse-state="location-picker"]) {
-  gap: 0;
-}
-:root[data-appearance="liquid"] .wb-workbench .file-library-workspace:has([data-browse-state="location-picker"]) .file-library-content-slot {
-  background: transparent;
-  box-shadow: none;
-  -webkit-backdrop-filter: none;
-  backdrop-filter: none;
-}
-:root[data-appearance="liquid"] .wb-workbench .file-library-workspace:has([data-browse-state="location-picker"]) .file-library-location-row {
-  background: transparent;
-  margin: 0;
-  padding-inline: 14px;
-  border-radius: 0;
-  border-bottom: 1px solid var(--zc-divider);
-}
 :root[data-appearance="liquid"] .wb-workbench .file-library-workspace:has([data-browse-state="location-picker"]) .file-library-status-host:empty { display: none; }
 
 .browse-mode[data-browse-state="locations"] {

@@ -1,3 +1,4 @@
+import { useScrollActivity } from "../useScrollActivity";
 import { MarkCollection } from "../context/MarkCollection";
 import { networkAvailabilityFromBrowseError, useMountedLocations } from "./mountedLocations";
 import { MountedVolumeList } from "./MountedVolumeList";
@@ -183,7 +184,7 @@ export function FileLibraryNavigation({
     && browse.location.ref.kind === "ephemeral"
     && browse.location.ref.browseSessionId === browse.sessionId
     && browseTarget.location.locationId === browse.location.ref.locationId;
-  const treeLocation = state.mode === "browse" && treeAdmissionMatchesTarget
+  const treeLocation = state.mode === "browse" && !state.detachedBrowse && treeAdmissionMatchesTarget
     ? browse?.location ?? null
     : null;
   const treeCurrentPath = pane && browseTarget !== null
@@ -242,7 +243,7 @@ export function FileLibraryNavigation({
   const recentPlaces = places.entries.filter((entry) => entry.kind === "recent");
   const comparisonPlatform = fileLibraryPathPlatform(platform);
   const isPlaceActive = (targetPath?: string) => {
-    if (!targetPath || !pane?.routingHint) return false;
+    if (state.detachedBrowse || !targetPath || !pane?.routingHint) return false;
     return sameFileLibraryPath(targetPath, pane.routingHint, comparisonPlatform);
   };
 
@@ -268,10 +269,12 @@ export function FileLibraryNavigation({
   const locationsLabel = platform === "darwin"
     ? t("fileLibraryNavigationLocationsMac")
     : state.mode === "library" ? t("fileLibraryNavigationLibraryLocations") : t("fileLibraryNavigationLocations");
+  const onScroll = useScrollActivity();
   const navigation = (
     <nav
       className="file-library-navigation-panel"
       aria-label={t("fileLibraryNavigationLabel")}
+      onScroll={onScroll}
       data-file-library-navigation-panel="true"
       data-file-library-navigation-mode={layout}
     >
@@ -290,7 +293,7 @@ export function FileLibraryNavigation({
             className={cn("file-library-navigation-item", (state.detachedBrowse || state.workspace.session.currentTarget === null) && "is-active")}
             aria-current={state.detachedBrowse || state.workspace.session.currentTarget === null ? "page" : undefined}
             data-file-library-start="true"
-            onClick={() => controller.returnToStartPage()}
+            onClick={() => { controller.returnToStartPage(); if (layout === "drawer") onClose(); }}
           >
             <Home size={16} aria-hidden="true" /><span>{t("navStart")}</span>
           </button>

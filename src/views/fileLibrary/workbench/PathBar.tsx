@@ -194,7 +194,7 @@ export function PathBar() {
         </button>
         {pane && <div id={`wb-crumbs-${pane.id}`} className="wb-crumbs" hidden={editing || state.mode !== "browse" || state.detachedBrowse} />}
         {!editing && !activePath && (
-          <span className="wb-crumbs-empty">{t("fileLibraryNoFolderOpen")}</span>
+          <span className="wb-crumbs-empty">{t(state.detachedBrowse ? "navStart" : "fileLibraryNoFolderOpen")}</span>
         )}
         {editing ? (
           <form

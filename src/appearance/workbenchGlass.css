@@ -85,9 +85,6 @@
   border-radius: 16px;
   margin: 6px;
 }
-:root[data-appearance="liquid"] .wb-workbench .file-library-workspace:has([data-browse-state="location-picker"]) .file-library-location-row {
-  box-shadow: none;
-}
 :root[data-appearance="liquid"] .wb-workbench .file-library-view-switch {
   padding: 2px;
   border-radius: 18px;

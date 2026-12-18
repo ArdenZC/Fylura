@@ -165,7 +165,7 @@ function FileLibraryPane() {
     ?? (state.mode === "browse" && platform === "darwin" ? "columns" : "list");
   const targetLabel = state.mode === "library"
     ? t("fileLibraryModeLibrary")
-    : state.workspace.browse?.location.displayName ?? t("fileLibraryNoFolderOpen");
+    : state.detachedBrowse ? t("navStart") : state.workspace.browse?.location.displayName ?? t("fileLibraryNoFolderOpen");
 
   // Finder-style columns are a browsing mode, not a per-folder preference:
   // after navigating into a folder the new history entry starts empty, so the
@@ -260,20 +260,21 @@ function FileLibraryPane() {
   }, [commandBarSurface, pane?.focused, pane?.visible, folderFilterShortcut, platform, settings, controller, history, state.detachedBrowse]);
 
   const paneBadgeLetter = ["A", "B", "C", "D"][pane?.paneIndex ?? 0] ?? "A";
-  const rawSubpanePath = pane?.routingHint || targetLabel;
-  const subpaneDisplayPath = pane?.routingHint ? formatFriendlySubpanePath(pane.routingHint) : targetLabel;
+  const visiblePath = state.detachedBrowse ? "" : pane?.routingHint;
+  const rawSubpanePath = visiblePath || targetLabel;
+  const subpaneDisplayPath = visiblePath ? formatFriendlySubpanePath(visiblePath) : targetLabel;
   const [editingSubpanePath, setEditingSubpanePath] = useState(false);
   const [subpanePathDraft, setSubpanePathDraft] = useState("");
   const subpanePathInputRef = useRef<HTMLInputElement | null>(null);
 
   const openSubpanePathEditor = useCallback(() => {
-    setSubpanePathDraft(pane?.routingHint || "");
+    setSubpanePathDraft(visiblePath || "");
     setEditingSubpanePath(true);
     requestAnimationFrame(() => {
       subpanePathInputRef.current?.focus();
       subpanePathInputRef.current?.select();
     });
-  }, [pane?.routingHint]);
+  }, [visiblePath]);
 
   const submitSubpanePath = useCallback(async (nextPath: string) => {
     const trimmed = nextPath.trim();

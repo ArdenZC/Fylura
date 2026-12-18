@@ -107,6 +107,7 @@ function PaneLayoutIcon({ count, layout }: { count: number; layout: "columns" | 
 }
 function tabLabel(tab: WorkbenchTab, t: Translator) {
   const pane = tab.panes.find((pane) => pane.id === tab.activePaneId)!;
+  if (pane.controller.getState().detachedBrowse && pane.controller.getState().workspace.session.currentTarget) return t("navStart");
   return (
     pane.path.split(/[/\\]/).filter(Boolean).at(-1) ||
     t(
@@ -168,6 +169,13 @@ function WorkbenchSession({
   workspaceReadyRef.current = workspaceReady;
   const pendingDispose = useRef<ReturnType<typeof setTimeout> | null>(null);
   const active = state.tabs.find((tab) => tab.id === state.activeTabId)!;
+  // Start keeps the last location for Back, so a path change alone cannot update the title.
+  const titleOwner = active.panes.find(pane => pane.id === active.activePaneId)!.controller;
+  const activeLabel = useSyncExternalStore(
+    useCallback((notify: () => void) => titleOwner.subscribe(notify), [titleOwner]),
+    () => tabLabel(active, t),
+    () => tabLabel(active, t),
+  );
   const grid = active.paneCount === 4 && active.layout === "grid";
   const wide = bounds.width >= (grid ? 1000 : active.paneCount * 500) && (!grid || bounds.height >= 640);
   const visiblePanes = active.panes.slice(0, active.paneCount);
@@ -784,7 +792,7 @@ function WorkbenchSession({
             >
               <button
                 role="tab"
-                aria-label={`${t("wbTabPrefix")}: ${tabLabel(tab, t)}`}
+                aria-label={`${t("wbTabPrefix")}: ${tab === active ? activeLabel : tabLabel(tab, t)}`}
                 id={`wb-tab-${tab.id}`}
                 aria-controls={`wb-panel-${tab.id}`}
                 aria-selected={tab.id === state.activeTabId}
@@ -819,7 +827,7 @@ function WorkbenchSession({
                     ?.focus();
                 }}
               >
-                <span className="wb-tab-label">{tabLabel(tab, t)}</span>
+                <span className="wb-tab-label">{tab === active ? activeLabel : tabLabel(tab, t)}</span>
                 {tab.paneCount > 1 && <span className="wb-tab-pane-count">{tab.paneCount}</span>}
               </button>
               <button

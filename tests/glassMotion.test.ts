@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { railGlide } from "../src/components/motion/useRailMotion";
 import { playBadgePop, playMotion, playPageEnter } from "../src/utils/motion";
 
 function surface() {
@@ -41,5 +42,27 @@ describe("glass motion profiles", () => {
     vi.spyOn(window, "matchMedia").mockReturnValue({ matches: true } as MediaQueryList);
     playPageEnter(element);
     expect(animate).not.toHaveBeenCalled();
+  });
+});
+
+describe("vertical selection glide", () => {
+  it.each([54, -54, 378, -378])("slides %i pixels without going past the target", distance => {
+    const { frames } = railGlide(distance);
+    expect(frames[0].position).toBe(distance);
+    expect(frames[16].position / distance).toBeCloseTo(.3125);
+    expect(Math.abs(frames[32].position)).toBe(0);
+    frames.slice(1).forEach((frame, i) => {
+      expect(Math.abs(frame.position)).toBeLessThanOrEqual(Math.abs(frames[i].position));
+      expect(frame.stretch).toBeLessThanOrEqual(.14);
+    });
+  });
+
+  it("carries motion into a new selection and reverses without overshooting", () => {
+    const middle = railGlide(-216).frames[11];
+    const forward = railGlide(middle.position - 108, middle.speed, middle.stretch);
+    const reverse = railGlide(middle.position + 216, middle.speed, middle.stretch);
+    expect(forward.frames[0].speed).toBeCloseTo(middle.speed);
+    expect(reverse.frames[0].stretch).toBeCloseTo(middle.stretch);
+    expect(reverse.frames[1].position).toBeLessThan(reverse.frames[0].position);
   });
 });

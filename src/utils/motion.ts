@@ -83,12 +83,14 @@ export function playMotion(
 
 export function playPageEnter(element: Element | null | undefined, direction: "in" | "out" = "in") {
   if (!element) return null;
+  // Keep the large glass surface stationary so its backdrop can be reused.
+  const enter = liquid()
+    ? [{ opacity: .74 }, { opacity: 1 }]
+    : [{ opacity: 0, transform: "translateY(4px)" }, { opacity: 1, transform: "translateY(0)" }];
   return playMotion(
     element,
     "zc-page-in",
-    direction === "in"
-      ? [{ opacity: liquid() ? .62 : 0, transform: liquid() ? "translateY(3px)" : "translateY(4px)" }, { opacity: 1, transform: "translateY(0)" }]
-      : [{ opacity: 1 }, { opacity: 0 }],
+    direction === "in" ? enter : [{ opacity: 1 }, { opacity: 0 }],
     { duration: cssDuration("--zc-dur-page", motionDuration.page), easing: cssToken("--zc-spring-smooth", motionEasing.smooth) }
   );
 }

@@ -1971,7 +1971,9 @@
   color: var(--zc-text-secondary);
   font-size: 11.5px;
   font-weight: 500;
-  transition: all 120ms ease;
+  transition-property: color, background-color, border-color, box-shadow, transform;
+  transition-duration: 120ms;
+  transition-timing-function: ease;
 }
 .zc-personal-star-btn:hover {
   border-color: var(--zc-border-strong);
@@ -2320,7 +2322,9 @@
   background: var(--zc-surface);
   color: #ffffff;
   flex: none;
-  transition: all 120ms ease;
+  transition-property: color, background-color, border-color, box-shadow, transform;
+  transition-duration: 120ms;
+  transition-timing-function: ease;
 }
 .zc-org-check-indicator.is-checked {
   border-color: var(--zc-primary);
@@ -2383,7 +2387,9 @@
   color: var(--zc-text-secondary);
   font-size: 12.5px;
   font-weight: 520;
-  transition: all 120ms var(--zc-ease-standard);
+  transition-property: color, background-color, border-color, box-shadow, transform;
+  transition-duration: 120ms;
+  transition-timing-function: var(--zc-ease-standard);
 }
 .zc-cleanup-tier-pill:hover:not(:disabled) {
   border-color: var(--zc-border-strong);
@@ -2497,7 +2503,9 @@
   color: var(--zc-text-primary);
   font-size: 11.5px;
   font-weight: 540;
-  transition: all 120ms ease;
+  transition-property: color, background-color, border-color, box-shadow, transform;
+  transition-duration: 120ms;
+  transition-timing-function: ease;
 }
 .zc-trash-restore-btn:hover:not(:disabled) {
   border-color: var(--zc-primary-border);

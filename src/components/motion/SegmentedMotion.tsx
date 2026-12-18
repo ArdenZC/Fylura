@@ -34,9 +34,10 @@ export function syncSegmentGroupPosition(group: HTMLElement, allowAnimate: boole
   const nextKey = `${x}:${y}:${width}:${height}`;
   const wasReady = group.getAttribute("data-zc-seg-ready") === "true";
 
+  if (wasReady && prevKey === nextKey) return;
   if (wasReady && allowAnimate && prevKey && prevKey !== nextKey && !prefersReducedMotion()) {
     group.setAttribute("data-zc-seg-animate", "true");
-  } else if (!wasReady) {
+  } else {
     group.removeAttribute("data-zc-seg-animate");
   }
 
@@ -72,47 +73,38 @@ export function SegmentedMotion() {
         })
       : null;
 
-    const scanAll = (allowAnimate: boolean) => {
-      document.querySelectorAll<HTMLElement>(SEGMENT_GROUP_SELECTOR).forEach((group) => {
-        if (!observed.has(group)) {
-          observed.add(group);
-          resizeObserver?.observe(group);
-        }
-        syncSegmentGroupPosition(group, allowAnimate);
-      });
-    };
+    function register(group: HTMLElement) {
+      if (!observed.has(group)) {
+        observed.add(group);
+        resizeObserver?.observe(group);
+      }
+      syncSegmentGroupPosition(group, false);
+    }
 
-    scanAll(false);
+    document.querySelectorAll<HTMLElement>(SEGMENT_GROUP_SELECTOR).forEach(register);
 
-    let rafId = 0;
-    const scheduleScan = (allowAnimate: boolean) => {
-      if (rafId) cancelAnimationFrame(rafId);
-      rafId = requestAnimationFrame(() => {
-        rafId = 0;
-        scanAll(allowAnimate);
-      });
-    };
-
-    const mutationObserver = new MutationObserver((records) => {
-      let hasStateChange = false;
-      let hasSubtreeChange = false;
+    // Virtualized file rows change constantly. Inspect only new subtrees and
+    // coalesce the old and new selection mutations into one geometry read.
+    const mutationObserver = new MutationObserver(records => {
+      const changed = new Set<HTMLElement>();
+      const added = new Set<HTMLElement>();
       for (const record of records) {
-        if (record.type === "attributes") {
-          const target = record.target;
-          if (target instanceof HTMLElement) {
-            const group = target.closest<HTMLElement>(SEGMENT_GROUP_SELECTOR);
-            if (group) {
-              syncSegmentGroupPosition(group, true);
-              hasStateChange = true;
-            }
+        if (record.target instanceof HTMLElement) {
+          const group = record.target.closest<HTMLElement>(SEGMENT_GROUP_SELECTOR);
+          if (group) changed.add(group);
+        }
+        for (const node of record.addedNodes) {
+          if (!(node instanceof HTMLElement)) continue;
+          if (node.matches(SEGMENT_GROUP_SELECTOR)) added.add(node);
+          if (node.childElementCount) {
+            node.querySelectorAll<HTMLElement>(SEGMENT_GROUP_SELECTOR).forEach(group => added.add(group));
           }
-        } else if (record.type === "childList") {
-          hasSubtreeChange = true;
         }
       }
-      if (hasSubtreeChange && !hasStateChange) {
-        scheduleScan(false);
-      }
+      added.forEach(group => { if (group.isConnected) register(group); });
+      changed.forEach(group => {
+        if (group.isConnected && !added.has(group)) syncSegmentGroupPosition(group, true);
+      });
     });
 
     mutationObserver.observe(document.body, {
@@ -122,7 +114,14 @@ export function SegmentedMotion() {
       attributeFilter: ["aria-pressed", "aria-selected", "aria-checked"]
     });
 
-    const onWindowResize = () => scheduleScan(false);
+    let rafId = 0;
+    const onWindowResize = () => {
+      if (rafId) return;
+      rafId = requestAnimationFrame(() => {
+        rafId = 0;
+        document.querySelectorAll<HTMLElement>(SEGMENT_GROUP_SELECTOR).forEach(register);
+      });
+    };
     window.addEventListener("resize", onWindowResize);
 
     return () => {

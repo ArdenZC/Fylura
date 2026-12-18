@@ -3,12 +3,16 @@ import { create } from "zustand";
 // Keep a bounded, re-encoded local copy. No path, metadata, or executable SVG input.
 export const photoKey = "zc-wallpaper-jpeg-v1";
 const maxLength = 1_200_000;
+export const maxPhotoBytes = 100 * 1024 * 1024;
+export const maxPhotoPixels = 64_000_000;
 type Photo = { url: string; tint: string; busy: boolean; failed: boolean };
 export const usePhoto = create<Photo>(() => ({ url: "", tint: "", busy: false, failed: false }));
 
 function install(data: string) {
   if (data.length > maxLength || !/^[a-zA-Z0-9+/]+=*$/.test(data)) throw Error("Invalid image");
-  const bytes = Uint8Array.from(atob(data), c => c.charCodeAt(0));
+  const binary = atob(data);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
   if (bytes[0] !== 255 || bytes[1] !== 216) throw Error("Invalid JPEG");
   return URL.createObjectURL(new Blob([bytes], { type: "image/jpeg" }));
 }
@@ -66,40 +70,77 @@ export function sampleTint(image: CanvasImageSource) {
   }).join("");
 }
 
+function encode(canvas: HTMLCanvasElement, quality: number) {
+  return new Promise<Blob | null>(resolve => canvas.toBlob(resolve, "image/jpeg", quality));
+}
+
+function readCopy(blob: Blob) {
+  return new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = reader.onabort = () => reject(reader.error);
+    reader.onload = () => resolve(String(reader.result).split(",")[1]);
+    reader.readAsDataURL(blob);
+  });
+}
+
+export function validPhotoSize(width: number, height: number) {
+  return width > 0 && height > 0 && width * height <= maxPhotoPixels;
+}
+
 export async function importPhoto(file: File) {
-  if (usePhoto.getState().busy) return false;
+  if (usePhoto.getState().busy || !file.size || file.size > maxPhotoBytes ||
+      !/^image\/(png|jpeg|webp|avif)$/.test(file.type)) return false;
   usePhoto.setState({ busy: true, failed: false });
+  const image = new Image();
+  const canvas = document.createElement("canvas");
   let source = "";
+  let bitmap: ImageBitmap | undefined;
   try {
-    if (!/^image\/(png|jpeg|webp|avif)$/.test(file.type) || file.size > 24 * 1024 * 1024) return false;
     source = URL.createObjectURL(file);
-    const image = new Image();
-    image.src = source;
-    await image.decode();
+    image.decoding = "async";
+    // Request dimensions before explicitly decoding or allocating a pixel buffer.
+    await new Promise<void>((resolve, reject) => {
+      image.onload = () => resolve();
+      image.onerror = () => reject(new Error("Invalid wallpaper"));
+      image.src = source;
+    });
     const width = image.naturalWidth, height = image.naturalHeight;
-    if (!width || !height || width * height > 48_000_000) return false;
-    const canvas = document.createElement("canvas");
-    const ctx = canvas.getContext("2d");
+    if (!validPhotoSize(width, height)) return false;
+    const ctx = canvas.getContext("2d", { alpha: false });
     if (!ctx) return false;
-    for (const edge of [2560, 1920, 1280]) {
-      const scale = Math.min(1, edge / Math.max(width, height));
-      canvas.width = Math.max(1, Math.round(width * scale));
-      canvas.height = Math.max(1, Math.round(height * scale));
+    const scale = Math.min(1, 3840 / Math.max(width, height));
+    if (scale < 1 && typeof createImageBitmap === "function") {
+      bitmap = await createImageBitmap(file, {
+        resizeWidth: Math.max(1, Math.round(width * scale)),
+        resizeHeight: Math.max(1, Math.round(height * scale)),
+        resizeQuality: "high"
+      }).catch(() => undefined);
+    }
+    if (!bitmap) await image.decode();
+    // Only the final bounded JPEG crosses the synchronous storage boundary.
+    for (const [edge, quality] of [[3840, .87], [2560, .84], [1920, .8], [1280, .76], [1024, .68]]) {
+      const ratio = Math.min(1, edge / Math.max(width, height));
+      canvas.width = Math.max(1, Math.round(width * ratio));
+      canvas.height = Math.max(1, Math.round(height * ratio));
       ctx.fillStyle = "#dde8fa";
       ctx.fillRect(0, 0, canvas.width, canvas.height);
-      ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
-      const data = canvas.toDataURL("image/jpeg", 0.85).split(",")[1];
-      if (data.length > maxLength) continue;
+      ctx.drawImage(bitmap ?? image, 0, 0, canvas.width, canvas.height);
+      const blob = await encode(canvas, quality);
+      if (!blob || blob.type !== "image/jpeg" || blob.size > maxLength * .75) continue;
+      const data = await readCopy(blob);
       const tint = sampleTint(canvas);
-      const url = install(data);
+      if (!tint || !data || data.length > maxLength) return false;
+      const url = URL.createObjectURL(blob);
       try { localStorage.setItem(photoKey, JSON.stringify({ data, tint })); }
-      catch { URL.revokeObjectURL(url); return false; }
+      catch { URL.revokeObjectURL(url); continue; }
       replace(url, tint);
       return true;
     }
     return false;
   } catch { return false; }
   finally {
+    bitmap?.close();
+    canvas.width = canvas.height = 0;
     if (source) URL.revokeObjectURL(source);
     usePhoto.setState({ busy: false });
   }

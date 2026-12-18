@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { defaults, readAppearance } from "../src/appearance/preferences";
-import { readabilityBoost } from "../src/appearance/wallpaper";
+import { importPhoto, maxPhotoBytes, readabilityBoost, validPhotoSize } from "../src/appearance/wallpaper";
 import { surfaceFloor, wallpaperName } from "../src/appearance/AppearanceLayer";
 
 describe("appearance compatibility", () => {
@@ -40,5 +40,19 @@ describe("appearance compatibility", () => {
     for (const background of ["photo", "solid", "silver_mist"] as const) {
       for (const dark of [true, false]) expect(wallpaperName({ ...defaults, background }, dark)).toBe(background);
     }
+  });
+});
+
+describe("local wallpaper bounds", () => {
+  it("accepts high-resolution dimensions within the pixel budget", () => {
+    expect(maxPhotoBytes).toBe(100 * 1024 * 1024);
+    expect(validPhotoSize(8000, 8000)).toBe(true);
+    expect(validPhotoSize(8000, 8001)).toBe(false);
+    expect(validPhotoSize(0, 1000)).toBe(false);
+  });
+
+  it("rejects oversized files and unsupported formats before loading", async () => {
+    expect(await importPhoto({ type: "image/png", size: maxPhotoBytes + 1 } as File)).toBe(false);
+    expect(await importPhoto({ type: "image/svg+xml", size: 1024 } as File)).toBe(false);
   });
 });

@@ -68,17 +68,30 @@ export function AppearanceLayer({ dark }: { dark: boolean }) {
   }, [p.motion]);
 
   useLayoutEffect(() => {
-    if (p.style !== "liquid" || p.motion !== "full" || window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
-    const move = (e: PointerEvent) => {
-      if (!(e.target instanceof Element)) return;
-      const node = e.target.closest<HTMLElement>(".zc-titlebar-search, .ap-trigger, .zc-nav-item");
-      if (!node) return;
+    if (p.style !== "liquid" || p.motion !== "full") return;
+    const media = window.matchMedia?.("(prefers-reduced-motion: reduce)");
+    let pending = 0;
+    let latest: PointerEvent;
+    const paint = () => {
+      pending = 0;
+      const { target, clientX, clientY } = latest;
+      if (!(target instanceof Element)) return;
+      const node = target.closest<HTMLElement>(".zc-titlebar-search, .ap-trigger, .zc-nav-item");
+      if (!node?.isConnected) return;
       const rect = node.getBoundingClientRect();
-      node.style.setProperty("--glint-x", (e.clientX - rect.left) + "px");
-      node.style.setProperty("--glint-y", (e.clientY - rect.top) + "px");
+      node.style.setProperty("--glint-x", Math.round(clientX - rect.left) + "px");
+      node.style.setProperty("--glint-y", Math.round(clientY - rect.top) + "px");
+    };
+    const move = (event: PointerEvent) => {
+      if (media?.matches) return;
+      latest = event;
+      if (!pending) pending = requestAnimationFrame(paint);
     };
     document.addEventListener("pointermove", move, { passive: true });
-    return () => document.removeEventListener("pointermove", move);
+    return () => {
+      document.removeEventListener("pointermove", move);
+      cancelAnimationFrame(pending);
+    };
   }, [p.style, p.motion]);
 
   if (!visible) return null;

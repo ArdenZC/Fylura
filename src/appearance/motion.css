@@ -12,6 +12,15 @@
     & :is(.ap-dialog[open], [data-confirm-card], .zc-ws-popover) {
       animation: ap-surface-enter 240ms var(--zc-spring-smooth);
     }
+    /* Fade a fixed blur, avoiding a full-window filter change every frame. */
+    & [data-confirm-backdrop], & [data-sheet-backdrop], & [data-command-overlay="main"] {
+      animation: ap-fade-in 155ms ease-out;
+    }
+    & .zc-quick-preview-card { animation: ap-surface-enter 225ms var(--zc-spring-smooth); }
+    & :is([data-side-sheet], .file-library-context-panel-inline, .file-library-context-panel-pane-overlay, .wb-shared-multi-tree) {
+      animation-duration: 245ms;
+      animation-timing-function: cubic-bezier(.22,.72,.18,1);
+    }
     & .ap-dialog[open]::backdrop { animation: ap-fade-in 160ms ease-out; }
     & .ap-rail-hint { animation: ap-fade-in 120ms ease-out; }
   }
@@ -25,6 +34,7 @@
   }
   & [data-zc-press] { --zc-press-scale: 1; }
   & :is(.ap-dialog[open], .zc-ws-popover, [data-confirm-card], [data-side-sheet],
+        [data-confirm-backdrop], [data-sheet-backdrop], [data-command-overlay="main"], .zc-quick-preview-card,
         .file-library-context-panel-inline, .file-library-context-panel-pane-overlay,
         .wb-shared-multi-tree) {
     animation: ap-fade-in 105ms ease-out;

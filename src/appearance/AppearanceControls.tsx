@@ -124,16 +124,17 @@ export function AppearanceControls({ t, quick = false }: { t: Translator; quick?
       <div className="ap-line">
         <strong>{t("glassBackground")}</strong>
         <button type="button" className="ap-link" disabled={photo.busy} onClick={() => upload.current?.click()}>
-          <ImagePlus size={15} />{t("glassImport")}
+          <ImagePlus size={15} /><span role="status">{photo.busy ? t("glassImporting") : t("glassImport")}</span>
         </button>
         <input hidden type="file" ref={upload} accept="image/jpeg,image/png,image/webp,image/avif"
           onChange={async e => {
             const file = e.target.files?.[0];
             e.target.value = "";
             if (!file) return;
+            setFailed(false);
             const ok = await importPhoto(file);
             setFailed(!ok);
-            if (ok) background("photo");
+            if (ok && useAppearance.getState().value.background === p.background) background("photo");
           }} />
       </div>
       <div className="ap-walls">

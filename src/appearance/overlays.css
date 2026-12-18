@@ -8,9 +8,17 @@
     --zc-surface: var(--glass-control-fill);
     --zc-surface-hover: rgb(var(--glass-rgb) / .76);
   }
-  & .zc-app-workspace input[type="checkbox"] { --zc-surface: var(--glass-control-fill); }
+  & .zc-app-workspace :is(input[type="checkbox"], .shared-file-list-checkbox, .fm-slash-kbd) {
+    --zc-surface: var(--glass-control-fill);
+  }
+  & .zc-app-workspace select {
+    --zc-surface: var(--glass-control-fill);
+    --zc-surface-hover: rgb(var(--glass-rgb) / .72);
+    & option { color: var(--glass-ink); background: rgb(var(--glass-rgb)); }
+  }
   & :is(.zc-quiet-pill, .zc-spot-loc-pill) { border-radius: 18px; }
-  & :is([data-command-overlay="main"] [data-command-modal], .wb-workbench .fm-panel) {
+  & :is([data-command-overlay="main"] [data-command-modal], .wb-workbench .fm-panel,
+        .file-library-query-menu > .file-library-command-actions, .zc-context-menu) {
     background: var(--glass-popover) !important;
     backdrop-filter: blur(26px) saturate(135%);
     border: 1px solid var(--glass-rim) !important;

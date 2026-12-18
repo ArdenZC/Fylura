@@ -1,3 +1,4 @@
+import { useLibrarySortMenu } from "./components/useLibrarySortMenu";
 import { Bookmark, ChevronDown, FolderSearch, Layers, SlidersHorizontal, Tag } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
 import { tauriApi } from "../../api/tauriApi";
@@ -85,13 +86,12 @@ export function VaultView({ presentation = "standalone" }: { presentation?: Vaul
   const loadSavedViews = useFileLibrarySavedViewStore((state) => state.load);
   const setActiveViewId = useFileLibrarySavedViewStore((state) => state.setActiveViewId);
   const [isFilterOpen, setIsFilterOpen] = useState(false);
-  const [isSortOpen, setIsSortOpen] = useState(false);
+  const { isSortOpen, setIsSortOpen, sortOptions, sortButtonRef, closeSortPopover, onSortKeyDown } = useLibrarySortMenu(t);
   const [metadataManager, setMetadataManager] = useState<"tags" | "saved_views" | null>(null);
   const [previewFile, setPreviewFile] = useState<FileLibraryDetail | null>(null);
   const [contentDetail, setContentDetail] = useState<FileLibraryDetail | null>(null);
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
   const filterButtonRef = useRef<HTMLButtonElement | null>(null);
-  const sortButtonRef = useRef<HTMLButtonElement | null>(null);
   const previewTriggerRef = useRef<HTMLElement | null>(null);
   const previewOpenEpoch = useRef(0);
   const contentTriggerRef = useRef<HTMLElement | null>(null);
@@ -138,14 +138,6 @@ export function VaultView({ presentation = "standalone" }: { presentation?: Vaul
   const scopeText = libraryScopeLabel(legacyScope, t("allIndexedFiles"), t("noFolderSelected"));
   const isNoIndexState = !stats.lastScannedAt && legacyScope.kind === "all" && totalCount === 0 && !isLoading && !resultError;
   const showLibraryControls = !isNoIndexState;
-  const sortOptions = useMemo(() => [
-    { key: "modified" as const, label: t("librarySortModified") },
-    { key: "created" as const, label: t("librarySortCreated") },
-    { key: "name" as const, label: t("librarySortName") },
-    { key: "size" as const, label: t("librarySortSize") },
-    { key: "confidence" as const, label: t("librarySortConfidence") },
-    { key: "relevance" as const, label: t("librarySortRelevance") }
-  ], [t]);
   const currentSortLabel = sortOptions.find((option) => option.key === querySpec.sort.kind)?.label ?? t("librarySortModified");
 
   const closeContentUnderstanding = useCallback(() => {
@@ -205,11 +197,6 @@ export function VaultView({ presentation = "standalone" }: { presentation?: Vaul
   function closeFilterPopover() {
     setIsFilterOpen(false);
     requestAnimationFrame(() => filterButtonRef.current?.focus());
-  }
-
-  function closeSortPopover() {
-    setIsSortOpen(false);
-    requestAnimationFrame(() => sortButtonRef.current?.focus());
   }
 
   function chooseSort(kind: typeof querySpec.sort.kind) {
@@ -538,14 +525,7 @@ export function VaultView({ presentation = "standalone" }: { presentation?: Vaul
         {showLibraryControls ? <div className="flex min-w-0 flex-wrap items-center gap-2">
           <div data-section="search bar" className="min-w-[min(100%,320px)] flex-1"><SearchField value={librarySearch} onChange={(event) => handleLibrarySearchChange(event.currentTarget.value)} onClear={() => handleLibrarySearchChange("")} label={t("librarySearchLabel")} clearLabel={t("librarySearchClear")} placeholder={legacyScope.kind === "all" ? t("librarySearchPlaceholder") : t("librarySearchPlaceholderScoped")} className="min-w-0" /></div>
           <div className="relative" data-section="filter toolbar"><button ref={filterButtonRef} className={cn(buttonSubtle, "min-h-9 px-3 py-1.5 text-xs")} aria-expanded={isFilterOpen} aria-controls="library-filter-popover" aria-haspopup="dialog" onClick={() => { setIsFilterOpen((value) => !value); setIsSortOpen(false); }}><SlidersHorizontal size={15} />{t("libraryFilterButton")}{activeFilterCount ? <span className="tabular-nums text-[var(--zc-primary)]">{activeFilterCount}</span> : null}</button>{isFilterOpen ? <div id="library-filter-popover"><FileLibraryFilterPopover filters={querySpec.filters} tags={tags} t={t} onFiltersChange={updateFilters} onClear={clearFilters} onClose={closeFilterPopover} /></div> : null}</div>
-          <div className="relative" onKeyDown={(event) => {
-            if (!isSortOpen || event.key !== "Escape" || event.nativeEvent.isComposing) return;
-            event.preventDefault();
-            event.stopPropagation();
-            setIsSortOpen(false);
-            requestAnimationFrame(() => sortButtonRef.current?.focus());
-          }}>
-            <button ref={sortButtonRef} className={cn(buttonSubtle, "min-h-9 px-3 py-1.5 text-xs")} aria-expanded={isSortOpen} aria-haspopup="menu" onClick={() => { setIsSortOpen((value) => !value); setIsFilterOpen(false); }}><span>{currentSortLabel}</span><ChevronDown size={14} /></button>{isSortOpen ? <div className="absolute right-0 top-[calc(100%+8px)] z-30 grid min-w-48 rounded-[var(--zc-radius-floating)] border border-[var(--zc-border-strong)] bg-[var(--zc-surface-overlay)] p-2 shadow-[var(--zc-shadow-menu)]" role="menu" aria-label={t("librarySortMenuLabel")}><div className="grid gap-1">{sortOptions.map((option) => <button key={option.key} role="menuitemradio" aria-checked={querySpec.sort.kind === option.key} className={cn("flex min-h-9 items-center justify-between rounded-[var(--zc-radius-control)] px-3 text-left text-sm", querySpec.sort.kind === option.key ? "bg-[var(--zc-surface-selected)] text-[var(--zc-text-primary)]" : "text-[var(--zc-text-secondary)] hover:bg-[var(--zc-surface-hover)]")} onClick={() => chooseSort(option.key)}>{option.label}<span className="text-xs">{querySpec.sort.kind === option.key ? querySpec.sort.direction === "desc" ? "↓" : "↑" : ""}</span></button>)}</div></div> : null}</div>
+          <div className="relative" onKeyDown={onSortKeyDown}><button ref={sortButtonRef} className={cn(buttonSubtle, "min-h-9 px-3 py-1.5 text-xs")} aria-expanded={isSortOpen} aria-haspopup="menu" onClick={() => { setIsSortOpen((value) => !value); setIsFilterOpen(false); }}><span>{currentSortLabel}</span><ChevronDown size={14} /></button>{isSortOpen ? <div className="absolute right-0 top-[calc(100%+8px)] z-30 grid min-w-48 rounded-[var(--zc-radius-floating)] border border-[var(--zc-border-strong)] bg-[var(--zc-surface-overlay)] p-2 shadow-[var(--zc-shadow-menu)]" role="menu" aria-label={t("librarySortMenuLabel")}><div className="grid gap-1">{sortOptions.map((option) => <button key={option.key} role="menuitemradio" aria-checked={querySpec.sort.kind === option.key} className={cn("flex min-h-9 items-center justify-between rounded-[var(--zc-radius-control)] px-3 text-left text-sm", querySpec.sort.kind === option.key ? "bg-[var(--zc-surface-selected)] text-[var(--zc-text-primary)]" : "text-[var(--zc-text-secondary)] hover:bg-[var(--zc-surface-hover)]")} onClick={() => chooseSort(option.key)}>{option.label}<span className="text-xs">{querySpec.sort.kind === option.key ? querySpec.sort.direction === "desc" ? "↓" : "↑" : ""}</span></button>)}</div></div> : null}</div>
           <select className={cn(buttonSubtle, "min-h-9 max-w-48 px-2 text-xs")} value={activeViewId ?? ""} onChange={(event) => applySavedView(savedViews.find((view) => view.id === event.target.value) ?? null)} aria-label={t("librarySavedViewsLabel")}><option value="">{t("librarySavedViewsPlaceholder")}</option>{savedViews.map((view) => <option key={view.id} value={view.id}>{view.displayName}{view.invalidReferences.length ? ` · ${t("librarySavedViewInvalid")}` : ""}</option>)}</select>
         </div> : null}
         {showLibraryControls ? <div className="flex flex-wrap items-center gap-2" data-section="saved views and tags"><button data-library-manager="saved_views" className={cn(buttonSubtle, "min-h-8 px-2 text-xs")} onClick={() => setMetadataManager("saved_views")}><Bookmark size={14} />{t("libraryManageSavedViews")}</button><button data-library-manager="tags" className={cn(buttonSubtle, "min-h-8 px-2 text-xs")} onClick={() => setMetadataManager("tags")}><Tag size={14} />{t("libraryManageTags")}{tags.length ? ` · ${tags.length}` : ""}</button></div> : null}

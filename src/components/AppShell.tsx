@@ -147,6 +147,8 @@ export function AppShell() {
   const { isCloseChoiceOpen, onCancelCloseChoice, requestClose, resolveCloseChoice } = useWindowContext();
   const { view, setView } = useNavigationContext();
   const [hasOpenedLibrary, setHasOpenedLibrary] = useState(view === "library");
+  // Defer only the first mount. The workbench stays mounted across later switches.
+  const libraryReady = useDeferredValue(hasOpenedLibrary, false);
   useEffect(() => { if (view === "library") setHasOpenedLibrary(true); }, [view]);
   // The spotlight is not a ModalPortal, so it participates in the same main
   // depth counter explicitly.
@@ -307,7 +309,11 @@ export function AppShell() {
                   <ToastContainer />
                   <div className={viewStageClass} ref={viewStageRef}>
                     {(hasOpenedLibrary || view === "library") && <div hidden={view !== "library"} className="h-full min-h-0 min-w-0">
-                      <ViewErrorBoundary><Suspense fallback={<div className="flex h-full min-h-32 items-center justify-center p-6 text-xs text-[var(--zc-text-tertiary)]">{t("loading")}</div>}><FileLibraryWorkspace active={view === "library"}/></Suspense></ViewErrorBoundary>
+                      <ViewErrorBoundary>
+                        <Suspense fallback={<ViewLoading />}>
+                          {libraryReady ? <FileLibraryWorkspace active={view === "library"}/> : <ViewLoading />}
+                        </Suspense>
+                      </ViewErrorBoundary>
                     </div>}
                     {view !== "library" && <ViewErrorBoundary key={view}>
                       <AppViewContent />
@@ -899,12 +905,16 @@ export const ToastContainer = memo(function ToastContainer() {
   );
 });
 
+function ViewLoading() {
+  const { t } = useI18nContext();
+  return <div role="status" className="zc-delayed-loading flex h-full min-h-32 items-center justify-center p-6 text-xs text-[var(--zc-text-tertiary)]">{t("loading")}</div>;
+}
+
 // Only remember which lazy modules have rendered. No page state or DOM is retained.
 const renderedViews = new Set<View>();
 
 const AppViewContent = memo(function AppViewContent() {
   const { view } = useNavigationContext();
-  const { t } = useI18nContext();
 
   // The parent is keyed by view. Let a cold module resolve in a deferred
   // render without committing a Suspense fallback for each navigation.
@@ -912,7 +922,7 @@ const AppViewContent = memo(function AppViewContent() {
   useEffect(() => {
     if (ready) renderedViews.add(view);
   }, [ready, view]);
-  const loading = <div role="status" className="zc-delayed-loading flex h-full min-h-32 items-center justify-center p-6 text-xs text-[var(--zc-text-tertiary)]">{t("loading")}</div>;
+  const loading = <ViewLoading />;
   let content;
   if (view === "scanner") content = <ScannerView />;
   else if (view === "cleanup") content = <StorageCleanupView />;

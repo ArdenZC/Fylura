@@ -173,7 +173,6 @@
 
 @media (prefers-reduced-motion: no-preference) {
   :root[data-appearance="liquid"][data-glass-motion="full"] #zc-main-sidebar[data-sidebar-mode="rail"] {
-    & .ap-rail-hint { animation-delay: 330ms; animation-fill-mode: backwards; }
     & .ap-rail-symbol { transition: color 120ms ease; }
     & .ap-rail-lens { transition: scale 200ms var(--zc-spring-smooth); }
     & .ap-rail-reflection { transition: opacity 180ms ease-out; }

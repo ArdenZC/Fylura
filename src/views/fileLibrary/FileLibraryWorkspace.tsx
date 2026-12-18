@@ -48,6 +48,12 @@ const TREE_WIDTH_MIN = 156;
 const TREE_WIDTH_MAX = 340;
 const LIST_AND_GAP_MIN = 544;
 
+export function treeLayout(workspaceWidth: number, treeWidth: number, wideMultiPane = false) {
+  const maxTreeWidth = Math.min(TREE_WIDTH_MAX, workspaceWidth - LIST_AND_GAP_MIN);
+  const dockTree = !wideMultiPane && maxTreeWidth >= TREE_WIDTH_MIN;
+  return { dockTree, maxTreeWidth, visibleTreeWidth: dockTree ? Math.min(treeWidth, maxTreeWidth) : 0 };
+}
+
 export function clampTreeWidth(width: number) {
   if (!Number.isFinite(width)) return TREE_WIDTH_DEFAULT;
   return Math.min(TREE_WIDTH_MAX, Math.max(TREE_WIDTH_MIN, Math.round(width)));
@@ -184,9 +190,7 @@ function FileLibraryPane() {
 
   const closeNavigation = useCallback(() => setNavigationOpen(false), []);
   // The inspector needs a wide layout. The tree only needs room for the file list.
-  const maxTreeWidth = Math.min(TREE_WIDTH_MAX, workspaceWidth - LIST_AND_GAP_MIN);
-  const dockTree = !pane?.wideMultiPane && maxTreeWidth >= TREE_WIDTH_MIN;
-  const visibleTreeWidth = Math.min(treeWidth, maxTreeWidth);
+  const { dockTree, maxTreeWidth, visibleTreeWidth } = treeLayout(workspaceWidth, treeWidth, pane?.wideMultiPane);
   const treeInline = dockTree && treeOpen;
   const navigationVisible = dockTree ? treeOpen : navigationOpen;
   useLayoutEffect(() => {

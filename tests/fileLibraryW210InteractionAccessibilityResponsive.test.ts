@@ -8,7 +8,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import { WorkspaceSession } from "../src/fileWorkspace/workspaceSession";
 import { makeTranslator } from "../src/i18n";
-import { WorkspaceCommandBar } from "../src/views/fileLibrary/FileLibraryWorkspace";
+import { treeLayout, WorkspaceCommandBar } from "../src/views/fileLibrary/FileLibraryWorkspace";
 import { FileLibraryContextMenu } from "../src/views/fileLibrary/library/LibraryContextMenu";
 import {
   isFileLibraryFocusTarget,
@@ -128,10 +128,18 @@ describe("W2-10 interaction/accessibility/responsive integration contracts", () 
     expect(workspace).toContain('if (nextOpen && layout !== "large") setNavigationOpen(false)');
     // The inline tree and the drawer keep separate state so a resize never
     // silently opens an overlay.
-    expect(workspace).toContain('const treeInline = layout === "large" && treeOpen');
-    expect(workspace).toContain('const navigationVisible = layout === "large" ? treeOpen : navigationOpen');
+    expect(workspace).toContain('const treeInline = dockTree && treeOpen');
+    expect(workspace).toContain('const navigationVisible = dockTree ? treeOpen : navigationOpen');
     expect(workspaceCss).toContain("@media (prefers-reduced-motion: reduce)");
     expect(browseCss).toContain("@media (prefers-reduced-motion: reduce)");
+  });
+
+  it("reserves space for files without hiding navigation behind the wide inspector breakpoint", () => {
+    expect(treeLayout(1038, 340)).toMatchObject({ dockTree: true, visibleTreeWidth: 340 });
+    expect(treeLayout(820, 340)).toMatchObject({ dockTree: true, visibleTreeWidth: 276 });
+    expect(treeLayout(700, 340)).toMatchObject({ dockTree: true, visibleTreeWidth: 156 });
+    expect(treeLayout(699, 156).dockTree).toBe(false);
+    expect(treeLayout(1200, 156, true).dockTree).toBe(false);
   });
 
   it("keeps the locations column independently resizable, collapsible and re-openable", () => {

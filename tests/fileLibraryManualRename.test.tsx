@@ -173,7 +173,7 @@ it("requires an explicit folder choice and keeps a move conflict editable until 
   expect(request).not.toHaveBeenCalled();
   expect(button(t("libraryMovePreview")).disabled).toBe(true);
   await act(async () => button(t("libraryMoveChooseDestination")).click());
-  expect(picker.open).toHaveBeenLastCalledWith({ directory: true, multiple: false });
+  expect(picker.open).toHaveBeenLastCalledWith({ directory: true, multiple: false, title: t("libraryMoveChooseDestination") });
   await submit();
   expect(request).toHaveBeenLastCalledWith(file.id, "F:/owned/destination", "original.txt");
   expect(document.querySelector('[role="alert"]')?.textContent).toContain(t("libraryManualConflict"));

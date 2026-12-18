@@ -443,6 +443,22 @@ describe("settings view behavior", () => {
     expect(container.querySelectorAll("[data-settings-scroll-container]")).toHaveLength(1);
   });
 
+  it("keeps the expanded wallpaper search result in view after navigation settles", async () => {
+    const owner = container.querySelector<HTMLElement>("[data-settings-scroll-container]")!;
+    const wallpaper = container.querySelector<HTMLDetailsElement>("#settings-wallpaper")!;
+    vi.spyOn(owner, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 640, 400));
+    vi.spyOn(wallpaper, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 460, 600, 700));
+    await changeInput(container.querySelector<HTMLInputElement>("[data-settings-search-input]")!, "wallpaper");
+    const frames: FrameRequestCallback[] = [];
+    vi.mocked(window.requestAnimationFrame).mockImplementation(callback => frames.push(callback));
+    await act(async () => container.querySelector<HTMLButtonElement>("[data-settings-search-result]")!.click());
+    for (let i = 0; i < 3; i++) {
+      await act(async () => frames.splice(0).forEach(callback => callback(i)));
+    }
+    expect(wallpaper.open).toBe(true);
+    expect(owner.scrollTop).toBeGreaterThan(0);
+  });
+
   it("keeps direct and pending Spotlight section requests active and focuses the requested heading", async () => {
     await act(async () => requestSettingsSection("settings-ai"));
     expect(container.querySelector('[data-settings-section="settings-ai"]')?.getAttribute("aria-current")).toBe("location");

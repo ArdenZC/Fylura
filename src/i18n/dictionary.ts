@@ -46,7 +46,7 @@ const zh = {
   automationRulesHint: "{enabled} 条启用",
   automationIntents: "自动化意图",
   automationAdvancedPolicies: "高级策略",
-  automationAdvancedPoliciesDescription: "查看确定性的 Rule Repository V2 策略与兼容性分类。这些策略不是当前 Managed AI 整理语义，也不会从此页面执行文件更改。",
+  automationAdvancedPoliciesDescription: "在这里查看和管理分类规则。规则只影响旧版分类，不会改变 AI 整理建议，也不会直接修改文件。",
   automationWorkspaceNavigationLabel: "自动化工作区分区",
   automationIntentDescription: "保存可重复使用的文件范围，按需、按日程或在托管文件变化后准备待审核计划。",
   automationFixedPolicy: "必须审核：自动文件更改一律不执行",

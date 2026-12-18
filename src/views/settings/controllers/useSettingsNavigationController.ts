@@ -26,6 +26,8 @@ export function useSettingsNavigationController() {
     const sectionOwnerId = settingsNavigationSectionId(targetId);
     const navigationId = settingsNavigationGroupId(sectionOwnerId);
     setActiveSettingsSection(navigationId);
+    // SettingsLayout owns scroll positioning for search results and keyboard navigation.
+    if (options.focusContent === false) return;
     /* 分组是异步渲染的：等一帧让组内分区真正可见，再滚到目标锚点。
        单帧会在 React 提交前执行，导致 scrollIntoView 落在 display:none 上。 */
     window.requestAnimationFrame(() => {

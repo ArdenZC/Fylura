@@ -1,0 +1,125 @@
+.settings-section-icon { display: none; }
+
+:root[data-appearance="liquid"] .zc-app-workspace {
+  & :is([data-settings-v340], [data-workspace-view="automation"]) {
+    --pref-panel: rgb(var(--glass-rgb) / .42);
+    --pref-active: rgb(var(--glass-rgb) / .78);
+    & :is(.settings-v340-segmented, .zc-seg, .settings-v340-search) {
+      border: 1px solid var(--glass-rim);
+      border-radius: 24px;
+      background: var(--pref-panel);
+    }
+    & :is(.settings-v340-segment, .zc-seg button) { border-radius: 18px; }
+    & :is(.settings-v340-segment.is-selected, .zc-seg button[aria-pressed="true"]) {
+      background: var(--pref-active);
+      color: var(--zc-primary-text);
+      box-shadow: 0 1px 4px var(--glass-shadow);
+    }
+    & :is(button, summary):focus-visible, & .settings-v340-search:focus-within {
+      outline: 2px solid var(--zc-focus);
+      outline-offset: -2px;
+    }
+  }
+
+  & [data-settings-v340] {
+    & .settings-v340-nav-item {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      min-height: 36px;
+      height: auto;
+      line-height: 1.4;
+      border-radius: 13px;
+    }
+    & .settings-v340-nav-item.is-active {
+      background: var(--pref-active);
+      box-shadow: inset 0 0 0 1px var(--glass-rim);
+    }
+    & .settings-v340-search-input { background: transparent; }
+    & .settings-v340-group-rows {
+      background: var(--pref-panel);
+      border: 1px solid var(--glass-rim);
+      border-radius: 18px;
+      padding-inline: 16px;
+      min-width: 0;
+    }
+    & .ap-settings {
+      margin: 6px 0;
+      background: var(--pref-panel);
+      border: 1px solid var(--glass-rim);
+      border-radius: 14px;
+      padding: 0;
+    }
+    & .ap-settings > summary {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      padding: 12px;
+      border-radius: inherit;
+      cursor: pointer;
+      &::before {
+        content: "";
+        width: 16px;
+        height: 16px;
+        border-radius: 50%;
+        background: linear-gradient(135deg,#fb5287,#965afa,#17ceef);
+      }
+      &::after {
+        content: "";
+        width: 7px;
+        height: 7px;
+        border: solid currentColor;
+        border-width: 0 1.5px 1.5px 0;
+        margin-inline: auto 4px;
+        transform: rotate(45deg);
+      }
+    }
+    & .ap-settings[open] > summary::after { transform: rotate(225deg); }
+    & .ap-settings .ap-walls { grid-template-columns: repeat(4,minmax(0,1fr)); }
+    & .ap-settings > .ap-controls { container: wallpaper / inline-size; margin: 0; padding: 4px 12px 14px; }
+  }
+
+  & [data-workspace-view="automation"] {
+    & button:not([role="switch"]) { border-radius: 18px; }
+    & :is(#automation-workspace-panel .v340-panel, section:has(> div > [data-automation-rule-table])) {
+      background: var(--pref-panel);
+      border: 1px solid var(--glass-rim);
+      border-radius: 20px;
+      box-shadow: none;
+    }
+    & [data-automation-empty] {
+      text-align: center;
+      & > span {
+        margin-inline: auto;
+        color: white;
+        background: linear-gradient(145deg,#509fff,#2369c9);
+        border-radius: 12px;
+        width: 44px;
+        height: 44px;
+      }
+      & h2 { font-size: 18px; }
+    }
+    & [data-automation-rule-table] {
+      & li:has([data-rule-row-content][aria-current="true"]) {
+        background: var(--pref-active);
+        border-color: var(--zc-primary-border);
+        border-radius: 14px;
+      }
+      & [data-rule-row-content] :is(strong,span) { white-space: normal; overflow-wrap: anywhere; }
+    }
+  }
+}
+
+@media (min-width: 841px) {
+  :root[data-appearance="liquid"] [data-settings-v340] {
+    & .settings-section-icon { display: block; flex: none; }
+    & .settings-v340-nav-item { white-space: normal; padding-block: 8px; }
+    & .settings-v340-nav { gap: 4px; }
+  }
+}
+
+@container wallpaper (max-width: 380px) {
+  :root[data-appearance="liquid"] .zc-app-workspace [data-settings-v340] .ap-settings .ap-walls {
+    grid-template-columns: repeat(2,minmax(0,1fr));
+  }
+}

@@ -13,11 +13,19 @@ import {
   type WheelEvent
 } from "react";
 import { createPortal } from "react-dom";
-import { Check, ChevronDown, ChevronRight, Search, X } from "lucide-react";
+import { Check, ChevronDown, ChevronRight, FolderSearch, HardDrive, Info, Search, SlidersHorizontal, Sparkles, X, type LucideIcon } from "lucide-react";
 import { cn, focusSurface, focusVisibleState, selectedFocusSurface, selectedFocusVisibleState, selectedSurface } from "../../../utils/tw";
 import { playOverlayEnter, playOverlayExit, prefersReducedMotion } from "../../../utils/motion";
 import { switchThumb, switchTrack } from "../../../components/ui/Switch";
 import "../settingsV340.css";
+
+const sectionIcons: Partial<Record<string, LucideIcon>> = {
+  "settings-general": SlidersHorizontal,
+  "settings-files": FolderSearch,
+  "settings-ai": Sparkles,
+  "settings-storage": HardDrive,
+  "settings-advanced": Info
+};
 
 export type SettingsSectionOption = {
   id: string;
@@ -509,6 +517,7 @@ export function SettingsLayout({
         >
           {sections.map((section, index) => {
             const active = activeSectionId === section.id;
+            const Icon = sectionIcons[section.id];
             return (
               <button
                 key={section.id}
@@ -521,6 +530,7 @@ export function SettingsLayout({
                 onClick={() => changeSection(section.id)}
                 onKeyDown={(event) => moveNavFocus(event, index)}
               >
+                {Icon && <Icon className="settings-section-icon" size={16} aria-hidden="true" />}
                 {section.label}
               </button>
             );

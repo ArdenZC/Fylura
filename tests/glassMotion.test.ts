@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { railGlide } from "../src/components/motion/useRailMotion";
+import { railGlide, railInkClip, sameRailSlot } from "../src/components/motion/useRailMotion";
 import { playBadgePop, playMotion, playPageEnter } from "../src/utils/motion";
 
 function surface() {
@@ -46,6 +46,20 @@ describe("glass motion profiles", () => {
 });
 
 describe("vertical selection glide", () => {
+  it("ignores the first observer callback even with fractional CSS coordinates", () => {
+    const style = { top: "57.4727px", height: "51.0545px" };
+    expect(sameRailSlot(style, 57.472747802734375, 51.05450439453125)).toBe(true);
+    expect(sameRailSlot(style, 57, 52)).toBe(false);
+    expect(sameRailSlot({ top: "", height: "" }, 0, 52)).toBe(false);
+  });
+
+  it("reveals the ink from the leading edge instead of a timer", () => {
+    expect(railInkClip(-54, 52, 23)).toBe("inset(0px 0px 23px 0px)");
+    expect(railInkClip(-26, 52, 23)).toBe("inset(0px 0px 11.5px 0px)");
+    expect(railInkClip(0, 52, 23)).toBe("inset(0px 0px 0px 0px)");
+    expect(railInkClip(26, 52, 23)).toBe("inset(11.5px 0px 0px 0px)");
+  });
+
   it.each([54, -54, 378, -378])("slides %i pixels without going past the target", distance => {
     const { frames } = railGlide(distance);
     expect(frames[0].position).toBe(distance);

@@ -695,7 +695,7 @@ export const Sidebar = memo(function Sidebar({
         </button>
       ) : null}
       <nav onScroll={clearHint} className="zc-sidebar-nav" aria-label={t("mainNavigationLabel")}>
-        {floating && <span ref={lens} className="ap-rail-lens" aria-hidden="true" />}
+        {floating && <span ref={lens} className="ap-rail-lens" aria-hidden="true"><span className="ap-rail-reflection" /></span>}
         {groups.map((group) => (
           <section className="zc-nav-group" data-nav-group={group.id} key={group.id}>
             {group.label ? <span className="zc-nav-group-label">{group.label}</span> : null}
@@ -716,7 +716,12 @@ export const Sidebar = memo(function Sidebar({
                       : undefined
                 }
               >
-                <item.icon size={16} strokeWidth={1.7} aria-hidden="true" />
+                {floating ? (
+                  <span className="ap-rail-symbol" aria-hidden="true">
+                    <item.icon size={23} strokeWidth={1.8} />
+                    <item.icon className="ap-rail-ink" size={23} strokeWidth={2.25} />
+                  </span>
+                ) : <item.icon size={16} strokeWidth={1.7} aria-hidden="true" />}
                 <span className="zc-nav-text">{item.label}</span>
                 {item.id === "organize" && previewActionCount > 0 && (
                   <CountBadge

@@ -77,7 +77,7 @@ export function AppearanceLayer({ dark }: { dark: boolean }) {
       const { target, clientX, clientY } = latest;
       if (!(target instanceof Element)) return;
       const node = target.closest<HTMLElement>(".zc-titlebar-search, .ap-trigger, .zc-nav-item");
-      if (!node?.isConnected) return;
+      if (!node?.isConnected || node.closest('[data-sidebar-mode="rail"]')) return;
       const rect = node.getBoundingClientRect();
       node.style.setProperty("--glint-x", Math.round(clientX - rect.left) + "px");
       node.style.setProperty("--glint-y", Math.round(clientY - rect.top) + "px");

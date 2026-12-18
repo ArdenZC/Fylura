@@ -19,10 +19,58 @@ export function railGlide(distance: number, velocity = 0, initialStretch = 0) {
   return { duration, frames };
 }
 
+export function sameRailSlot(style: Pick<CSSStyleDeclaration, "top" | "height">, top: number, height: number) {
+  return Math.abs(parseFloat(style.top) - top) < .02 && Math.abs(parseFloat(style.height) - height) < .02;
+}
+
+// Reveal the selected ink only where the moving lens covers a symbol.
+// Both SVG layers stay in the same grid cell, so badges and hit targets never move.
+export function railInkClip(offset: number, height: number, iconSize: number) {
+  const gap = (height - iconSize) / 2;
+  const inset = (value: number) => Math.min(iconSize, Math.max(0, value - gap));
+  return `inset(${inset(offset)}px 0px ${inset(-offset)}px 0px)`;
+}
+
+function animateSelection(nav: HTMLElement, lens: HTMLElement, target: DOMRect, glide: ReturnType<typeof railGlide>) {
+  const options = { duration: glide.duration, easing: "linear" };
+  const center = target.top + target.height / 2;
+  const distance = glide.frames[0].position;
+  const travel = Math.min(1, Math.abs(distance) / (target.height * 3));
+  // Adjacent taps round out. Longer flights develop a longer leading edge.
+  const poses = glide.frames.map(({ position, stretch }, i) => {
+    const t = i / (glide.frames.length - 1);
+    const lift = Math.sin(Math.PI * t) ** 2;
+    const length = 1 + stretch * (1 + travel) + lift * (.04 + .09 * travel);
+    const width = 1 + lift * .075 - stretch * travel * .77;
+    return { position, width, length };
+  });
+  const icons = Array.from(nav.querySelectorAll<SVGElement>(".ap-rail-ink"), icon => {
+    const rect = icon.getBoundingClientRect();
+    return { icon, offset: rect.top + rect.height / 2 - center, size: rect.height };
+  });
+  const animation = playMotion(lens, "zc-rail-slide", poses.map(({ position, width, length }) => ({
+    transform: `translate3d(0,${position}px,0) scale(${width},${length})`
+  })), options);
+  if (!animation) return null;
+  const effects: Animation[] = [animation];
+  const highlight = playMotion(lens.firstElementChild, "zc-rail-light", [
+    { opacity: .66 }, { opacity: 1, offset: .25 }, { opacity: .86, offset: .52 }, { opacity: 0 }
+  ], options);
+  if (highlight) effects.push(highlight);
+  for (const { icon, offset, size } of icons) {
+    if (!size || offset < Math.min(distance, 0) - target.height || offset > Math.max(distance, 0) + target.height) continue;
+    const ink = playMotion(icon, "zc-rail-ink", poses.map(({ position, length }) => ({
+      clipPath: railInkClip(position - offset, length * target.height, size)
+    })), options);
+    if (ink) effects.push(ink);
+  }
+  return { animation, glide, effects };
+}
+
 /** One non-interactive selection surface in the nav's scroll coordinates. */
 export function useRailMotion(enabled: boolean, view: string) {
   const ref = useRef<HTMLSpanElement>(null);
-  const flight = useRef<{ animation: Animation; glide: ReturnType<typeof railGlide> } | null>(null);
+  const flight = useRef<ReturnType<typeof animateSelection>>(null);
   useLayoutEffect(() => {
     if (!enabled) flight.current = null;
     const lens = ref.current;
@@ -39,7 +87,9 @@ export function useRailMotion(enabled: boolean, view: string) {
       const target = item.getBoundingClientRect();
       const top = target.top - nav.getBoundingClientRect().top - nav.clientTop + nav.scrollTop;
       if (!target.height) return;
-      if (!lens.hidden && lens.style.top === top + "px" && lens.style.height === target.height + "px") return;
+      // CSS serializes subpixel positions at lower precision than DOMRect.
+      // ResizeObserver also runs on initial observation, during the slide.
+      if (!lens.hidden && sameRailSlot(lens.style, top, target.height)) return;
       const previous = flight.current;
       const progress = previous?.animation.effect?.getComputedTiming().progress ?? 1;
       const frames = previous?.glide.frames;
@@ -50,18 +100,14 @@ export function useRailMotion(enabled: boolean, view: string) {
       const offset = sample && next ? sample.position + (next.position - sample.position) * fraction : 0;
       const delta = slide && !lens.hidden && lens.style.top
         ? parseFloat(lens.style.top) + offset - top : 0;
-      previous?.animation.cancel();
+      previous?.effects.forEach(effect => effect.cancel());
       flight.current = null;
       lens.hidden = false;
       lens.style.top = top + "px";
       lens.style.height = target.height + "px";
       if (Math.abs(delta) < .5 || prefersReducedMotion() || document.documentElement.dataset.glassMotion === "light") return;
       const glide = railGlide(delta, sample?.speed, sample?.stretch);
-      item.style.setProperty("--rail-arrival", Math.round(glide.duration * .43) + "ms");
-      const animation = playMotion(lens, "zc-rail-slide", glide.frames.map(({ position, stretch }) => ({
-        transform: `translate3d(0,${position}px,0) scale(${1 - stretch * .31},${1 + stretch})`
-      })), { duration: glide.duration, easing: "linear" });
-      if (animation) flight.current = { animation, glide };
+      flight.current = animateSelection(nav, lens, target, glide);
     }
 
     align(true);

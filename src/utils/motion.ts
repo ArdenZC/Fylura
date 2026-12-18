@@ -51,7 +51,7 @@ function liquid() {
   return typeof document !== "undefined" && document.documentElement.dataset.appearance === "liquid";
 }
 
-type ZcAnimationId = "zc-rail-slide" | "zc-page-in" | "zc-pane-in" | "zc-view-swap" | "zc-tree-in";
+type ZcAnimationId = "zc-rail-ink" | "zc-rail-light" | "zc-rail-slide" | "zc-page-in" | "zc-pane-in" | "zc-view-swap" | "zc-tree-in";
 
 /**
  * Plays a named animation without stacking duplicates. `fill: "none"` keeps

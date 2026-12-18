@@ -76,11 +76,34 @@
     inset-inline: 2px;
     pointer-events: none;
     border-radius: 999px;
-    background: var(--rail-selection, rgb(25 59 98 / .16));
-    box-shadow: inset 0 1px 1px rgb(255 255 255 / .32), inset 0 -1px 1px rgb(35 70 110 / .07);
-    background-image: linear-gradient(150deg, rgb(255 255 255 / .12), transparent 46%, rgb(255 255 255 / .06));
+    background: var(--rail-selection, rgb(27 57 92 / .115));
   }
+  & .ap-rail-reflection {
+    position: absolute;
+    inset: 0;
+    opacity: 0;
+    border-radius: inherit;
+    background: linear-gradient(145deg, #ffffff66, #ffffff0a 44%, #ffffff29 82%, #ffffff55);
+    box-shadow: inset 0 1px 1px #ffffffc2, inset 0 -1px 1px #ffffff75,
+      inset 1px 0 3px #ffffff42, inset -1px 0 2px #477fa229, 0 2px 7px #15294026;
+  }
+  & .ap-rail-symbol {
+    display: grid;
+    place-items: center;
+    pointer-events: none;
+    color: var(--glass-ink);
+    & > svg { grid-area: 1 / 1; }
+  }
+  & .ap-rail-ink {
+    color: var(--zc-primary-text);
+    fill: color-mix(in srgb, currentColor 32%, transparent);
+    clip-path: inset(100% 0 0);
+  }
+  & [aria-current="page"] .ap-rail-ink { clip-path: inset(0); }
   & .zc-nav-item {
+    /* A pressed slot must stay fixed. Only the glass responds to pressure. */
+    transform: none;
+    transition: none;
     position: relative;
     z-index: 1;
     width: 44px !important;
@@ -89,7 +112,6 @@
     min-height: 36px !important;
     border-radius: 24px !important;
     color: var(--glass-ink);
-    & > svg { width: 23px !important; height: 23px !important; color: inherit; opacity: 1; stroke-width: 1.8; }
     & .zc-nav-badge {
       display: grid !important;
       place-items: center;
@@ -107,16 +129,14 @@
       line-height: 1;
     }
   }
-  & :is(.zc-nav-item, .zc-sidebar-expand, .zc-sidebar-account):hover { background: rgb(var(--glass-rgb) / .75); }
-  & .zc-nav-item[aria-current="page"] {
+  & :is(.zc-sidebar-expand, .zc-sidebar-account):hover { background: rgb(var(--glass-rgb) / .75); }
+  & .zc-nav-item:is(:hover, [aria-current="page"]) {
     background: transparent !important;
     box-shadow: none !important;
-    color: var(--zc-primary-text) !important;
-    & > svg {
-      color: inherit !important;
-      stroke-width: 2.25;
-      fill: color-mix(in srgb, currentColor 26%, transparent);
-    }
+  }
+  & .zc-nav-item[aria-current="page"] { color: var(--zc-primary-text) !important; }
+  & .zc-nav-item:not([aria-current]):hover .ap-rail-symbol {
+    color: color-mix(in srgb, var(--glass-ink) 60%, var(--zc-primary-text));
   }
   & :is(.zc-nav-item, .zc-sidebar-expand, .zc-sidebar-account):focus-visible { outline: 2px solid var(--zc-focus); outline-offset: -2px; }
   & .ap-rail-hint {
@@ -146,16 +166,21 @@
 :root.dark[data-appearance="liquid"]:not([data-solid-glass]) .zc-app-frame #zc-main-sidebar[data-sidebar-mode="rail"] {
   --rail-fill: rgb(54 55 60 / clamp(max(.66, var(--glass-floor, 0)), calc(.78 + var(--glass-bias)), .98));
   --glass-rim: rgb(255 255 255 / .13);
-  --rail-selection: rgb(255 255 255 / .16);
+  --rail-selection: rgb(7 11 19 / .46);
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  :root[data-appearance="liquid"][data-glass-motion="full"] #zc-main-sidebar[data-sidebar-mode="rail"] .zc-nav-item {
-    transition: color 135ms ease, background-color 120ms ease;
-    &[aria-current="page"] { transition-delay: var(--rail-arrival, 0ms), 0ms; }
-    & > svg { transition: transform 170ms var(--zc-spring-smooth), fill 150ms ease, stroke-width 150ms ease; }
-    &[aria-current="page"] > svg { transform: scale(1.055); transition-delay: var(--rail-arrival, 0ms); }
-    &:hover > svg { transform: scale(1.075); }
-    &:active > svg { transform: scale(.94); }
+  :root[data-appearance="liquid"][data-glass-motion="full"] #zc-main-sidebar[data-sidebar-mode="rail"] {
+    & .ap-rail-hint { animation-delay: 330ms; animation-fill-mode: backwards; }
+    & .ap-rail-symbol { transition: color 120ms ease; }
+    & .ap-rail-lens { transition: scale 200ms var(--zc-spring-smooth); }
+    & .ap-rail-reflection { transition: opacity 180ms ease-out; }
+    & .zc-sidebar-nav:has(.zc-nav-item:active) {
+      & .ap-rail-lens { scale: 1.075 1.06; transition-duration: 85ms; }
+      & .ap-rail-reflection { opacity: 1; transition-duration: 80ms; }
+    }
   }
+}
+@media (forced-colors: active) {
+  #zc-main-sidebar .zc-nav-item[aria-current="page"] .ap-rail-symbol { outline: 2px solid Highlight; border-radius: 50%; }
 }

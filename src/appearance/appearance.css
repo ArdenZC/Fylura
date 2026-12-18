@@ -18,6 +18,7 @@
 [data-wallpaper="silver_mist"] { background-image: url("./wallpapers/silver_mist.svg?no-inline"); }
 [data-wallpaper="sunset_ridge"] { background-image: url("./wallpapers/sunset_ridge.svg?no-inline"); }
 
+[data-bootstrap-glass] > .appearance-layer,
 .zc-app-frame > .appearance-layer {
   position: absolute;
   inset: 0;
@@ -39,6 +40,7 @@
   opacity: .18;
 }
 .dark .appearance-layer::after { background: linear-gradient(#020e29c9,#020e29c9), var(--ambient-photo); opacity: .32; }
+[data-bootstrap-glass],
 :root[data-appearance="liquid"] {
   --glass-rgb: 248 252 255;
   --glass-clear: .34;
@@ -55,6 +57,7 @@
   --zc-shell-padding: 12px;
   --zc-titlebar-height: 46px;
 }
+:root.dark [data-bootstrap-glass],
 :root.dark[data-appearance="liquid"] {
   --glass-rgb: 16 22 34;
   --glass-clear: .33;
@@ -68,6 +71,7 @@
   --glass-ink: #f6faff;
   --glass-muted: #c7d5eb;
 }
+[data-bootstrap-glass],
 :root[data-appearance="liquid"] .zc-app-frame {
   --zc-text-primary: var(--glass-ink);
   --zc-text-secondary: var(--glass-muted);

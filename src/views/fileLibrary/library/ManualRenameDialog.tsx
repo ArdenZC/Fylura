@@ -41,7 +41,7 @@ export function ManualRenameDialog({ file, t, onClose, onPreview, restoreFocus, 
     if (busy) return;
     setBusy(true);
     try {
-      const selected = await openFolderDialog({ directory: true, multiple: false });
+      const selected = await openFolderDialog({ directory: true, multiple: false, title: t("libraryMoveChooseDestination") });
       if (active.current && typeof selected === "string") { setDirectory(selected); setBlocked(null); setError(""); }
     } catch (failure) {
       if (active.current) setError(localizedStableError(failure, t));

@@ -327,6 +327,7 @@
   gap: 0;
 }
 
+.file-library-workspace:not([data-layout="large"])[data-tree-inline="true"] .file-library-workspace-body,
 .file-library-workspace[data-layout="large"][data-tree-inline="true"] .file-library-workspace-body {
   grid-template-columns: var(--file-tree-width, var(--zc-tree-width)) minmax(0, 1fr);
 }

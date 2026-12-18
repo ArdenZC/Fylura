@@ -50,6 +50,9 @@
 
 .shared-file-list-header {
   z-index: 2;
+  overflow: hidden;
+  scrollbar-gutter: stable;
+  scrollbar-width: thin;
   min-height: 36px;
   flex: none;
   padding: 0 12px 0 10px;
@@ -101,7 +104,7 @@
   position: absolute;
   z-index: 3;
   top: -8px;
-  right: -6px;
+  right: -11px;
   bottom: -8px;
   width: 12px;
   cursor: col-resize;
@@ -124,16 +127,21 @@
   background: var(--zc-divider);
 }
 
-.shared-file-list-column-resize:hover::after,
-.shared-file-list-column-resize:focus-visible::after,
-.shared-file-list-column-resize:active::after {
-  background: var(--zc-primary) !important;
+.shared-file-list-header-cell:has(.shared-file-list-column-resize:is(:hover, :active, :focus-visible)) {
+  background: var(--zc-surface-hover);
+  border-radius: 6px;
 }
-
-.shared-file-list-column-resize:focus-visible {
+.shared-file-list-header-cell:has(.shared-file-list-column-resize:focus-visible) {
   outline: 2px solid var(--zc-focus);
-  outline-offset: -4px;
+  outline-offset: -1px;
 }
+/* Focus the whole heading instead of drawing a narrow ring over its text. */
+.shared-file-list-shell .shared-file-list-header .shared-file-list-column-resize:focus-visible {
+  outline: none;
+  box-shadow: none;
+}
+.shared-file-list-header-cell > button[data-browse-sort-column="type"] { padding-inline-start: 0; }
+.shared-file-list-header-cell > button[data-browse-sort-column="modified"] { padding-inline-end: 0; }
 
 /* ------------------------------------------------------------ selection */
 

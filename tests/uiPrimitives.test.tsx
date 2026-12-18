@@ -113,6 +113,7 @@ describe("shared UI primitives", () => {
     for (const type of ["success", "error", "info"] as const) {
       expect(toastTone(type)).toContain("var(--zc-");
       expect(toastTone(type)).not.toMatch(fixedTailwindPalette);
+      expect(toastTone(type)).not.toContain("border-l-");
     }
     expect(statusToast).toContain("var(--zc-surface-overlay)");
     expect(statusToast).toContain("var(--zc-text-secondary)");

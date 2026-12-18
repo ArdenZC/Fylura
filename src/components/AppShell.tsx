@@ -824,7 +824,7 @@ export const ToastContainer = memo(function ToastContainer() {
   }
 
   return (
-    <div ref={toastRef} data-toast="error" data-closing={toastClosing ? "true" : undefined} className={cn(statusToast, toastTone(renderedToast.type))} role={renderedToast.type === "error" ? "alert" : "status"}>
+    <div ref={toastRef} data-toast={renderedToast.type} data-closing={toastClosing ? "true" : undefined} className={cn(statusToast, toastTone(renderedToast.type))} role={renderedToast.type === "error" ? "alert" : "status"}>
       {renderedToast.message}
     </div>
   );

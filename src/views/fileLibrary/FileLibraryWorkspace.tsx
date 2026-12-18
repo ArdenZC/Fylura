@@ -46,6 +46,7 @@ const LIBRARY_TREE_WIDTH_KEY = "fylura:file-tree-width";
 const TREE_WIDTH_DEFAULT = 156;
 const TREE_WIDTH_MIN = 156;
 const TREE_WIDTH_MAX = 340;
+const LIST_AND_GAP_MIN = 544;
 
 export function clampTreeWidth(width: number) {
   if (!Number.isFinite(width)) return TREE_WIDTH_DEFAULT;
@@ -98,7 +99,8 @@ function FileLibraryPane() {
   const { folderFilterShortcut } = settings;
   const workspaceRef = useRef<HTMLDivElement | null>(null);
   const navigationToggleRef = useRef<HTMLButtonElement | null>(null);
-  const [layout, setLayout] = useState<FileLibraryLayout>("compact");
+  const [workspaceWidth, setWorkspaceWidth] = useState(0);
+  const layout = layoutForWidth(workspaceWidth);
   const [navigationOpen, setNavigationOpen] = useState(false);
   const [treeOpen, setTreeOpen] = useState(readTreeOpenPreference);
   const [treeWidth, setTreeWidth] = useState(readTreeWidthPreference);
@@ -125,7 +127,7 @@ function FileLibraryPane() {
     const element = workspaceRef.current;
     if (!element) return;
 
-    const updateLayout = () => setLayout(layoutForWidth(element.clientWidth));
+    const updateLayout = () => setWorkspaceWidth(element.clientWidth);
     updateLayout();
     if (typeof ResizeObserver === "undefined") return;
 
@@ -181,15 +183,17 @@ function FileLibraryPane() {
   }, [controller, history.presentation.viewMode, viewMode]);
 
   const closeNavigation = useCallback(() => setNavigationOpen(false), []);
-  /**
-   * The directory tree has two presentations: an inline 156px column on wide
-   * layouts and a drawer below that. They keep separate state so resizing does
-   * not silently open a drawer, and the inline column's choice is remembered.
-   */
-  const treeInline = layout === "large" && treeOpen;
-  const navigationVisible = layout === "large" ? treeOpen : navigationOpen;
+  // The inspector needs a wide layout. The tree only needs room for the file list.
+  const maxTreeWidth = Math.min(TREE_WIDTH_MAX, workspaceWidth - LIST_AND_GAP_MIN);
+  const dockTree = !pane?.wideMultiPane && maxTreeWidth >= TREE_WIDTH_MIN;
+  const visibleTreeWidth = Math.min(treeWidth, maxTreeWidth);
+  const treeInline = dockTree && treeOpen;
+  const navigationVisible = dockTree ? treeOpen : navigationOpen;
+  useLayoutEffect(() => {
+    if (dockTree) setNavigationOpen(false);
+  }, [dockTree]);
   const toggleNavigation = useCallback(() => {
-    if (layout === "large") {
+    if (dockTree) {
       setTreeOpen((open) => {
         const next = !open;
         try { window.localStorage.setItem(LIBRARY_TREE_PREFERENCE_KEY, String(next)); } catch { /* optional preference */ }
@@ -202,7 +206,7 @@ function FileLibraryPane() {
     // inspector back to the layout rather than stacking two overlays.
     if (nextOpen && contextOpen) controller.setContextOpen(false);
     setNavigationOpen(nextOpen);
-  }, [contextOpen, controller, layout, navigationOpen]);
+  }, [contextOpen, controller, dockTree, navigationOpen]);
   /** Live width during a drag: state only, so pointer moves stay cheap. */
   const previewTreeWidth = useCallback((width: number) => {
     setTreeWidth(clampTreeWidth(width));
@@ -228,8 +232,8 @@ function FileLibraryPane() {
   useEffect(() => {
     // A resize can move both inline surfaces into modal presentation without
     // a new click. Keep one File Library overlay owner in that transition.
-    if (layout !== "large" && navigationOpen && contextOpen) controller.setContextOpen(false);
-  }, [contextOpen, controller, layout, navigationOpen]);
+    if (!dockTree && navigationOpen && contextOpen) controller.setContextOpen(false);
+  }, [contextOpen, controller, dockTree, navigationOpen]);
 
   useEffect(() => {
     const handleLocalSearchShortcut = (event: globalThis.KeyboardEvent) => {
@@ -358,7 +362,7 @@ function FileLibraryPane() {
             data-context-open={contextOpen ? "true" : "false"}
             data-file-library-navigation-open={navigationVisible ? "true" : "false"}
             data-tree-inline={treeInline ? "true" : "false"}
-            style={layout === "large" ? { "--file-tree-width": `${treeWidth}px` } as React.CSSProperties : undefined}
+            style={dockTree ? { "--file-tree-width": `${visibleTreeWidth}px` } as React.CSSProperties : undefined}
           >
             {pane?.wideMultiPane ? (
               <>
@@ -439,11 +443,11 @@ function FileLibraryPane() {
                   aria-hidden={!navigationVisible}
                   inert={!navigationVisible ? true : undefined}
                 >
-                  {(layout === "large" || navigationVisible) && (pane?.visible ?? true) ? (
+                  {(dockTree || navigationVisible) && (pane?.visible ?? true) ? (
                     <FileLibraryNavigation
                       controller={controller}
                       state={state}
-                      layout={layout === "large" ? "large" : "drawer"}
+                      layout={dockTree ? "large" : "drawer"}
                       platform={platform}
                       t={t}
                       onClose={closeNavigation}
@@ -451,14 +455,15 @@ function FileLibraryPane() {
                   ) : null}
                   {treeInline ? (
                     <TreeResizeHandle
-                      width={treeWidth}
+                      width={visibleTreeWidth}
+                      maxWidth={maxTreeWidth}
                       onPreview={previewTreeWidth}
                       onCommit={commitTreeWidth}
                       label={t("fileLibraryTreeResize")}
                     />
                   ) : null}
                 </aside>
-                {layout === "large" && !treeOpen ? (
+                {dockTree && !treeOpen ? (
                   <button
                     type="button"
                     className="file-library-tree-handle"
@@ -563,11 +568,13 @@ function useFinderSingleSlot(active: boolean) {
  * same reach without a pointer.
  */
 function TreeResizeHandle({
+  maxWidth,
   width,
   onPreview,
   onCommit,
   label
 }: {
+  maxWidth: number;
   width: number;
   onPreview: (width: number) => void;
   onCommit: (width: number) => void;
@@ -591,7 +598,7 @@ function TreeResizeHandle({
       aria-label={label}
       aria-valuenow={width}
       aria-valuemin={TREE_WIDTH_MIN}
-      aria-valuemax={TREE_WIDTH_MAX}
+      aria-valuemax={maxWidth}
       tabIndex={0}
       className="file-library-tree-resizer"
       onPointerDown={(event) => {
@@ -601,7 +608,7 @@ function TreeResizeHandle({
       }}
       onPointerMove={(event) => {
         if (!drag.current) return;
-        const next = drag.current.width + (event.clientX - drag.current.x);
+        const next = Math.min(maxWidth, drag.current.width + (event.clientX - drag.current.x));
         latest.current = next;
         onPreview(next);
       }}
@@ -629,7 +636,7 @@ function TreeResizeHandle({
       onKeyDown={(event) => {
         const step = event.shiftKey ? 24 : 8;
         if (event.key === "ArrowLeft") { event.preventDefault(); onCommit(width - step); }
-        else if (event.key === "ArrowRight") { event.preventDefault(); onCommit(width + step); }
+        else if (event.key === "ArrowRight") { event.preventDefault(); onCommit(Math.min(maxWidth, width + step)); }
         else if (event.key === "Home") { event.preventDefault(); onCommit(TREE_WIDTH_DEFAULT); }
       }}
     />

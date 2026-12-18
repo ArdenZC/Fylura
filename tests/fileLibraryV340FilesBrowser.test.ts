@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { listColumnSet, listNameMinWidth, listRowHeight, loadedSelectionState } from "../src/views/fileLibrary/list/SharedFileList";
+import { fitListWidths, listColumnSet, listNameMinWidth, listRowHeight, loadedSelectionState } from "../src/views/fileLibrary/list/SharedFileList";
 import { folderDirectFilesSummary, statusCountText, statusSelectionText } from "../src/views/fileLibrary/status/FileLibraryStatusBar";
 import { librarySelectionCount, librarySelectionSize } from "../src/views/fileLibrary/status/libraryStatus";
 import { folderDirectFileSize } from "../src/views/fileLibrary/browse/folderSizeSemantics";
@@ -177,4 +177,13 @@ describe("v3.40 Files browser surfaces", () => {
     const experience = readFileSync(resolve("src/views/fileLibrary/fileLibraryExperience.ts"), "utf8");
     expect(experience).toContain('viewMode !== "columns"');
   });
+});
+
+it("fits visible metadata without overwriting wide-window preferences", () => {
+  const preferred = [290, 310, 150, 104];
+  const narrow = fitListWidths(preferred, [1, 2, 3], 530, 180);
+  expect(narrow[0]).toBeGreaterThanOrEqual(180);
+  expect(narrow.reduce((a, b) => a + b, 0)).toBe(530);
+  expect(fitListWidths(preferred, [3], 320, 150)).toEqual([216, 310, 150, 104]);
+  expect(fitListWidths(preferred, [1, 2, 3], 900, 180)).toEqual([336, 310, 150, 104]);
 });

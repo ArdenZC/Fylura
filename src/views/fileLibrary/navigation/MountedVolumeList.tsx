@@ -5,7 +5,9 @@ import { formatBytes } from "../../../utils/format";
 import { useFileManagementStore } from "../management/fileManagementStore";
 import type { useMountedLocations } from "./mountedLocations";
 
-export function MountedVolumeList({ mounted, onOpen, t }: {
+export function MountedVolumeList({ mounted, onOpen, t, startPage = false, busy = false }: {
+  startPage?: boolean;
+  busy?: boolean;
   mounted: ReturnType<typeof useMountedLocations>;
   onOpen: (location: KnownLocation) => void;
   t: Translator;
@@ -14,7 +16,7 @@ export function MountedVolumeList({ mounted, onOpen, t }: {
   const errorKey = mounted.ejectError?.includes("storage_eject_busy") ? "filesEjectBusy"
     : /storage_device_(changed|disconnected)/.test(mounted.ejectError ?? "") ? "filesEjectChanged" : "filesEjectUnsupported";
   return <>
-    {mounted.ejectError ? <p role="status" className="file-library-navigation-muted">{t(errorKey)}</p> : null}
+    {!startPage && mounted.ejectError ? <p role="status" className="file-library-navigation-muted">{t(errorKey)}</p> : null}
     {mounted.locations.map((location) => {
       const Icon = location.kind === "cloud_provider" ? Cloud : location.volume?.kind === "network" ? Network : HardDrive;
       const networkLocation = location.volume?.kind === "network";
@@ -43,18 +45,20 @@ export function MountedVolumeList({ mounted, onOpen, t }: {
           : available !== null
             ? `${t("filesSpaceAvailable")} ${compactVolumeSpace(available, total)}`
             : t("filesSpaceUnknown");
+      const drive = location.kind === "volume" && location.path.match(/^[a-z]:(?=[\\/]*$)/i)?.[0];
+      const name = location.displayName || location.path;
       return <div key={location.id} className="file-library-device-row" data-device-row data-device-id={location.id} data-device-offline={offline ? "true" : undefined}>
         <Icon size={16} aria-hidden="true" className="file-library-device-icon" />
         <button type="button" className="file-library-device-open"
-          disabled={(!location.available && !networkLocation) || mounted.ejectingId === location.id} title={location.path} onClick={() => onOpen(location)}>
+          disabled={busy || (!location.available && !networkLocation) || mounted.ejectingId === location.id} title={location.path} onClick={() => onOpen(location)}>
           <span className="file-library-device-name">
-            <b>{location.displayName || location.path}</b>
-            {chip ? <span className={`file-library-device-chip ${chip.variant}`}>{t(chip.key)}</span> : null}
+            <b>{drive && !name.toLowerCase().includes(drive.toLowerCase()) ? `${name} (${drive})` : name}</b>
+            {chip && !(startPage && chip.variant === "is-cloud") ? <span className={`file-library-device-chip ${chip.variant}`}>{t(chip.key)}</span> : null}
           </span>
           <small className="file-library-device-detail" title={detail}>{detail}</small>
           {usedPercent !== null ? <span className="file-library-device-bar" aria-hidden="true"><i style={{ width: `${usedPercent}%` }} /></span> : null}
         </button>
-        {location.volume?.canEject && location.available ? <button type="button" className="file-library-device-eject"
+        {!startPage && location.volume?.canEject && location.available ? <button type="button" className="file-library-device-eject"
           disabled={transferring || mounted.ejectingId !== null} aria-label={`${t("filesEjectVolume")} ${location.displayName}`} title={t("filesEjectVolume")}
           onClick={() => void mounted.eject(location)}><Unplug size={14} aria-hidden="true" /></button> : null}
       </div>;

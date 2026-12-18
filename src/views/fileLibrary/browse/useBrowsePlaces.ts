@@ -16,7 +16,7 @@ export interface BrowsePlaceEntry {
   readonly network: boolean;
   readonly availability?: VolumeAvailability;
   readonly locationId?: string;
-  /** 已知位置里的磁盘卷（起始页的卡片只放文件夹，卷归「位置」） */
+  /** 磁盘卷及已挂载的云盘在起始页单独分组。 */
   readonly volume?: boolean;
 }
 
@@ -115,6 +115,7 @@ export function useBrowsePlaces({ enabled, openPath, t }: {
   );
 
   return {
+    mounted,
     entries: projectedEntries,
     state,
     openingKey,
@@ -151,7 +152,7 @@ export function projectKnownLocations(locations: readonly KnownLocation[], t: Tr
       network,
       availability: network ? location.volume?.availability ?? "unknown" : undefined,
       locationId: network ? location.id : undefined,
-      volume: location.kind === "volume"
+      volume: location.kind === "volume" || location.kind === "cloud_provider"
     };
   });
 }

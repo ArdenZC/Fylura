@@ -17,7 +17,8 @@ import {
   locationAvailabilityLabel,
   useBrowseSourceOwner
 } from "./browseSourceOwner";
-import { browsePlaceStatusLabel, useBrowsePlaces, type BrowsePlaceEntry } from "./useBrowsePlaces";
+import { MountedVolumeList } from "../navigation/MountedVolumeList";
+import { projectKnownLocations, browsePlaceStatusLabel, useBrowsePlaces, type BrowsePlaceEntry } from "./useBrowsePlaces";
 import { createBrowseInteractionProjection } from "../list/interactionAdapters";
 import { SharedFileGrid } from "../list/SharedFileGrid";
 import { SharedFileList } from "../list/SharedFileList";
@@ -974,6 +975,8 @@ export function BrowseLocationPicker({
 
       <BrowsePlacesSection places={places} t={t} />
 
+      <StartDevices places={places} busy={source.admissionLoading} t={t} />
+
       <div className="browse-location-panel">
         <div className="browse-start-library-heading">
           <h3 className="browse-location-section-title">{t("browseLocationsLibraryTitle")}</h3>
@@ -1014,6 +1017,33 @@ export function BrowseLocationPicker({
       </div>
     </div>
   );
+}
+
+function StartDevices({ places, busy, t }: {
+  places: ReturnType<typeof useBrowsePlaces>;
+  busy: boolean;
+  t: ReturnType<typeof useI18nContext>["t"];
+}) {
+  const { mounted } = places;
+  if (!mounted.locations.length && !mounted.failed && !mounted.loading) return null;
+  const groups = [
+    { title: t("navThisComputer"), locations: mounted.locations.filter(item => item.kind !== "cloud_provider" && !["removable", "network"].includes(item.volume?.kind ?? "")) },
+    { title: t("navExternalDevices"), locations: mounted.locations.filter(item => item.kind !== "cloud_provider" && ["removable", "network"].includes(item.volume?.kind ?? "")) },
+    { title: t("filesCloudProvider"), locations: mounted.locations.filter(item => item.kind === "cloud_provider") }
+  ];
+  return <div className="browse-start-devices">
+    {mounted.loading && !mounted.locations.length && <p role="status">{t("browseLocationsLoading")}</p>}
+    {mounted.failed && <p role="status">{t("filesVolumesUnavailable")}</p>}
+    {groups.map(({ title, locations }) => locations.length > 0 && (
+      <section key={title} aria-label={title}>
+        <h3 className="browse-location-section-title">{title}</h3>
+        <div className="browse-device-grid">
+          <MountedVolumeList mounted={{ ...mounted, locations }} t={t} startPage busy={busy || places.openingKey !== null}
+            onOpen={item => void places.openPlace(projectKnownLocations([item], t)[0]!)} />
+        </div>
+      </section>
+    ))}
+  </div>;
 }
 
 function BrowsePlacesSection({

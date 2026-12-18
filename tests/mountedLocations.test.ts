@@ -360,3 +360,10 @@ it("renders real capacity, read-only chip and eject affordance for a mounted vol
   expect(html).toContain('style="width:60%"');
   expect(html).toContain("file-library-device-eject");
 });
+
+it("keeps mounted cloud roots out of folder shortcuts and preserves explicit open paths", () => {
+  const cloud: KnownLocation = { ...usb, kind: "cloud_provider", id: "cloud", displayName: "Cloud", path: "C:/Users/Test/Cloud" };
+  const entries = projectKnownLocations([usb, cloud, { ...usb, kind: "folder", id: "home" }], makeTranslator("en"));
+  expect(entries.filter(entry => !entry.volume).map(entry => entry.key)).toEqual(["system:home"]);
+  expect(entries[1]).toMatchObject({ path: cloud.path, openable: true });
+});

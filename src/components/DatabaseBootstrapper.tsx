@@ -1,11 +1,13 @@
 import { LoaderCircle } from "lucide-react";
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { WallpaperImage } from "../appearance/AppearanceLayer";
+import { useAppearance } from "../appearance/preferences";
+import { useLayoutEffect, useEffect, useMemo, useState, type ReactNode } from "react";
 import { tauriApi } from "../api/tauriApi";
 import { makeTranslator } from "../i18n";
 import { maturityCopy } from "../i18n/maturityCopy";
 import { useAppStore } from "../store/useAppStore";
-import { buttonSecondary, cn, overlaySurface, buttonPrimary } from "../utils/tw";
-import { readableError } from "../utils/viewHelpers";
+import { cn, overlaySurface, buttonPrimary } from "../utils/tw";
+import { prefersDarkScheme, readableError } from "../utils/viewHelpers";
 import { BrandMark } from "./ui/BrandMark";
 
 export const DATABASE_BOOTSTRAP_LOADING_DELAY_MS = 350;
@@ -88,9 +90,21 @@ export function DatabaseBootstrapper({ children }: { children: ReactNode }) {
 }
 
 function BootstrapFrame({ children }: { children: ReactNode }) {
+  // Before initialization only read preferences. Photo restoration belongs to AppShell.
+  const appearance = useAppearance(state => state.value);
+  const theme = useAppStore(state => state.theme);
+  const dark = theme === "dark" || (theme === "system" && prefersDarkScheme());
+  const glass = appearance.style === "liquid" && !appearance.reduceTransparency;
+  useLayoutEffect(() => {
+    const root = document.documentElement;
+    const previous = root.classList.contains("dark");
+    root.classList.toggle("dark", dark);
+    return () => { root.classList.toggle("dark", previous); };
+  }, [dark]);
   return (
-    <main className="grid h-screen min-h-[520px] place-items-center bg-[var(--zc-canvas)] px-6 text-[var(--zc-text-primary)]">
-      <section className={cn(overlaySurface, "grid w-full max-w-lg gap-5 p-6 text-center")}>
+    <main data-bootstrap-glass={glass || undefined} className="relative grid h-screen place-items-center overflow-auto bg-[var(--zc-canvas)] p-6 text-[var(--zc-text-primary)]">
+      {glass && <div className="appearance-layer" aria-hidden="true"><WallpaperImage p={appearance} dark={dark} photo="" /></div>}
+      <section className={cn(overlaySurface, "relative grid min-w-0 w-full max-w-lg gap-5 p-6 text-center")}>
         {children}
       </section>
     </main>
@@ -134,8 +148,8 @@ function DatabaseUnavailableState({
 }) {
   return (
     <BootstrapFrame>
-      <BrandMark size="app" decorative />
-      <div>
+      <BrandMark size="app" decorative className="justify-self-center" />
+      <div role="alert">
         <h1 className="text-xl font-semibold">{title}</h1>
         <p className="mt-2 text-sm leading-6 text-[var(--zc-text-secondary)]">{description}</p>
       </div>
@@ -148,7 +162,7 @@ function DatabaseUnavailableState({
           <p className="mt-2 text-sm leading-6 text-[var(--zc-text-secondary)]">{troubleshootingDescription}</p>
         </details>
         <details className="rounded-[var(--zc-radius-control)] border border-[var(--zc-divider)] px-3 py-2" data-database-technical-details>
-          <summary className={cn(buttonSecondary, "min-h-0 cursor-pointer justify-start border-0 bg-transparent p-0 shadow-none")}>{technicalDetailsLabel}</summary>
+          <summary className="cursor-pointer text-sm font-medium">{technicalDetailsLabel}</summary>
           <code className="mt-2 block break-all text-xs leading-5 text-[var(--zc-text-tertiary)]">{technicalError}</code>
         </details>
       </div>

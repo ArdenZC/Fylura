@@ -45,6 +45,7 @@ export type SettingsSearchResult = {
 type SectionChangeOptions = {
   focusContent?: boolean;
   revealContent?: boolean;
+  alignSection?: boolean;
 };
 
 export function scrollSettingsSectionIntoView(
@@ -62,7 +63,8 @@ export function scrollSettingsSectionIntoView(
   if (disclosure && (options.revealContent || !disclosure.open)) disclosure.open = true;
   const heading = section.querySelector<HTMLElement>("[data-settings-section-heading]");
   const sectionTarget = target === section;
-  const visibleTarget = sectionTarget ? section : target;
+  const alignSection = sectionTarget || options.alignSection;
+  const visibleTarget = alignSection ? section : target;
   if (options.focusContent !== false) {
     const focusableTarget = !sectionTarget && target.getAttribute("role") === "radiogroup"
       ? (target.querySelector<HTMLElement>('[role="radio"][aria-checked="true"]') ?? target)
@@ -71,8 +73,8 @@ export function scrollSettingsSectionIntoView(
   }
   const containerRect = container.getBoundingClientRect();
   const targetRect = visibleTarget.getBoundingClientRect();
-  const topOffset = sectionTarget ? 20 : 80;
-  if (targetRect.top < containerRect.top + 32 || targetRect.bottom > containerRect.bottom - 24 || (sectionTarget && targetRect.top > containerRect.top + 96)) {
+  const topOffset = alignSection ? 20 : 80;
+  if (targetRect.top < containerRect.top + 32 || targetRect.bottom > containerRect.bottom - 24 || (alignSection && targetRect.top > containerRect.top + 96)) {
     container.scrollTop += targetRect.top - containerRect.top - topOffset;
   }
   return { section, heading };
@@ -245,7 +247,6 @@ export function SettingsSearchField({
         value={value}
         aria-label={label}
         aria-controls={hasQuery ? "settings-search-results-page" : undefined}
-        aria-expanded={hasQuery}
         placeholder={placeholder}
         data-settings-search-input
         className="settings-v340-search-input"

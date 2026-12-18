@@ -404,7 +404,7 @@ export function SettingsView() {
   const translatorRef = useRef(t);
   translatorRef.current = t;
 
-  const { activeSettingsSection, focusSettingsSection, settingsScrollRef } = useSettingsNavigationController();
+  const { activeSettingsSection, focusSettingsSection, settingsScrollRef } = useSettingsNavigationController(Boolean(aiSettings) && !isLoadingAISettings);
   const {
     globalIndexStatus,
     globalIndexSources,

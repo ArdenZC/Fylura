@@ -106,7 +106,9 @@ try {
   await left.getByRole("navigation", { name: "Browse path", exact: true }).getByRole("button", { name: "Level one", exact: true }).click();
   await left.locator('[data-file-entry-name="Level two"]').waitFor();
   assert.equal(await copyBackgroundPath(page, left), "F:/AuditRoot/Level one");
-  await left.getByRole("navigation", { name: "Browse path", exact: true }).getByRole("button", { name: "F:/AuditRoot", exact: true }).click();
+  const browsePath = left.getByRole("navigation", { name: "Browse path", exact: true });
+  await browsePath.getByRole("button", { name: "F:", exact: true }).waitFor({ state: "visible" });
+  await browsePath.getByRole("button", { name: "AuditRoot", exact: true }).click();
   await left.locator('[data-file-entry-name="Level one"]').waitFor();
   assert.equal(await copyBackgroundPath(page, left), "F:/AuditRoot");
   checks.push("Current path identity through root, two nested folders, Back/Forward, Up and breadcrumb navigation; background Copy path follows each location");

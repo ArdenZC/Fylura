@@ -858,6 +858,7 @@ function WorkbenchSession({
             <button
               type="button"
               className="wb-quick-compare-btn"
+              aria-label={t("wbCompareQuick")}
               disabled={locked}
               onClick={() => changePaneCount(active.id, 2)}
             >

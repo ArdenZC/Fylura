@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 
-import { act } from "react";
+import { act, StrictMode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { GlobalSearchSettingsSection, type GlobalSearchSettingsSectionProps } from "../src/views/settings/sections/GlobalSearchSettingsSection";
 import { makeTranslator } from "../src/i18n";
@@ -317,6 +317,18 @@ function aiModeValue() {
 }
 
 describe("settings view behavior", () => {
+  it("focuses the AI mode when a pending provider link opens with AI off", async () => {
+    await act(async () => root.render(null));
+    mocks.getAISettings.mockResolvedValue({ ...initialAISettings(), enabled: false });
+    requestSettingsSection("settings-ai-provider");
+    await act(async () => root.render(<StrictMode><SettingsView /></StrictMode>));
+    await flushEffects();
+
+    expect(container.querySelector("#settings-ai-provider:disabled")).toBeTruthy();
+    expect(document.activeElement).toBe(container.querySelector('#settings-ai-mode [aria-checked="true"]'));
+    expect(container.querySelector("[data-settings-search-input]")?.hasAttribute("aria-expanded")).toBe(false);
+  });
+
   it.each([
     ["local", "Using a local model"],
     ["cloud", "Using cloud AI"]
@@ -466,7 +478,7 @@ describe("settings view behavior", () => {
 
     await act(async () => root.render(null));
     requestSettingsSection("settings-privacy");
-    await act(async () => root.render(<SettingsView />));
+    await act(async () => root.render(<StrictMode><SettingsView /></StrictMode>));
     await flushEffects();
     expect(container.querySelector('[data-settings-section="settings-ai"]')?.getAttribute("aria-current")).toBe("location");
     expect(document.activeElement).toBe(container.querySelector("#settings-privacy-heading"));

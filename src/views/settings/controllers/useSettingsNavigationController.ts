@@ -17,7 +17,8 @@ type SettingsFocusOptions = { focusContent?: boolean };
  * state instead of a scroll-spy, but deep links, focus placement, disclosure
  * reveal and the single scroll owner stay unchanged.
  */
-export function useSettingsNavigationController() {
+export function useSettingsNavigationController(aiReady: boolean) {
+  const [pendingTarget, setPendingTarget] = useState<string | null>(null);
   const [activeSettingsSection, setActiveSettingsSection] = useState("settings-general");
   const settingsScrollRef = useRef<HTMLDivElement | null>(null);
 
@@ -26,22 +27,25 @@ export function useSettingsNavigationController() {
     const sectionOwnerId = settingsNavigationSectionId(targetId);
     const navigationId = settingsNavigationGroupId(sectionOwnerId);
     setActiveSettingsSection(navigationId);
-    // SettingsLayout owns scroll positioning for search results and keyboard navigation.
-    if (options.focusContent === false) return;
-    /* 分组是异步渲染的：等一帧让组内分区真正可见，再滚到目标锚点。
-       单帧会在 React 提交前执行，导致 scrollIntoView 落在 display:none 上。 */
-    window.requestAnimationFrame(() => {
-      window.requestAnimationFrame(() => {
-        const container = settingsScrollRef.current;
-        if (!container) return;
-        container.scrollTop = 0;
-        scrollSettingsSectionIntoView(container, targetId, {
-          ...options,
-          revealContent: isProgressiveSettingsSectionId(sectionOwnerId) || targetId !== navigationId
-        });
-      });
-    });
+    setPendingTarget(options.focusContent === false ? null : targetId);
   }, []);
+
+  // Wait for the section commit and asynchronous AI controls, not a fixed frame count.
+  useEffect(() => {
+    const container = settingsScrollRef.current;
+    if (!pendingTarget || !container) return;
+    const provider = pendingTarget === "settings-ai-provider";
+    if (provider && !aiReady) return;
+    const targetId = provider && container.querySelector("#settings-ai-provider:disabled")
+      ? "settings-ai-mode"
+      : pendingTarget;
+    const sectionOwnerId = settingsNavigationSectionId(targetId);
+    scrollSettingsSectionIntoView(container, targetId, {
+      alignSection: targetId === "settings-ai-mode",
+      revealContent: isProgressiveSettingsSectionId(sectionOwnerId) || targetId !== activeSettingsSection
+    });
+    setPendingTarget(null);
+  }, [pendingTarget, activeSettingsSection, aiReady]);
 
   useEffect(() => {
     function handleSectionRequest(event: Event) {
@@ -50,21 +54,15 @@ export function useSettingsNavigationController() {
     }
 
     window.addEventListener(SETTINGS_SECTION_EVENT, handleSectionRequest);
-    let hasPendingSection = false;
+    // The initial state owns the default. Replaying this effect must preserve a consumed deep link.
     try {
       const pendingSection = window.sessionStorage.getItem(SETTINGS_SECTION_EVENT);
       if (pendingSection) {
-        hasPendingSection = true;
         window.sessionStorage.removeItem(SETTINGS_SECTION_EVENT);
         focusSettingsSection(pendingSection);
       }
     } catch {
       // In-memory events still work when storage is unavailable.
-    }
-    if (!hasPendingSection) {
-      const container = settingsScrollRef.current;
-      if (container) container.scrollTop = 0;
-      setActiveSettingsSection("settings-general");
     }
     return () => window.removeEventListener(SETTINGS_SECTION_EVENT, handleSectionRequest);
   }, [focusSettingsSection]);

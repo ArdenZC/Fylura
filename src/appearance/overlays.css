@@ -26,9 +26,19 @@
     box-shadow: var(--glass-panel), 0 16px 48px -14px var(--glass-shadow) !important;
     color: var(--glass-ink);
   }
+  & [data-settings-v340] [data-ai-save-bar] {
+    background: var(--glass-popover);
+    backdrop-filter: blur(20px) saturate(130%);
+    border: 1px solid var(--glass-rim);
+    border-radius: 16px;
+    padding-inline: 14px;
+  }
   & [data-command-overlay="main"] {
     & .zc-spot-foot { background: var(--glass-control-fill); }
-    & [data-command-modal] { max-width: 680px; }
+    & [data-command-modal] {
+      max-width: 680px;
+      --glass-popover: color-mix(in srgb, rgb(var(--glass-rgb) / clamp(max(.88,var(--glass-floor,0)),calc(.91 + var(--glass-bias)),.98)) 96%, var(--zc-primary));
+    }
     & div:has(> .command-input) { min-height: 58px; padding-inline: 18px; }
     & .command-input { font-size: 16px; }
     & [data-spotlight-idle-action], & [data-result-kind] { border-radius: 13px; }

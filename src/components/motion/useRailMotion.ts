@@ -33,9 +33,17 @@ export function railInkClip(offset: number, height: number, iconSize: number) {
   return `inset(${inset(offset)}px 0px ${inset(-offset)}px 0px)`;
 }
 
-function animateSelection(nav: HTMLElement, lens: HTMLElement, target: DOMRect, glide: ReturnType<typeof railGlide>) {
-  const options = { duration: glide.duration, easing: "linear" };
+// Read icon geometry before moving the lens to avoid a second layout on pointerdown.
+function measureInks(nav: HTMLElement, target: DOMRect) {
   const center = target.top + target.height / 2;
+  return Array.from(nav.querySelectorAll<SVGElement>(".ap-rail-ink"), icon => {
+    const rect = icon.getBoundingClientRect();
+    return { icon, offset: rect.top + rect.height / 2 - center, size: rect.height };
+  });
+}
+
+function animateSelection(icons: ReturnType<typeof measureInks>, lens: HTMLElement, target: DOMRect, glide: ReturnType<typeof railGlide>) {
+  const options = { duration: glide.duration, easing: "linear" };
   const distance = glide.frames[0].position;
   const travel = Math.min(1, Math.abs(distance) / (target.height * 3));
   // Adjacent taps round out. Longer flights develop a longer leading edge.
@@ -45,10 +53,6 @@ function animateSelection(nav: HTMLElement, lens: HTMLElement, target: DOMRect, 
     const length = 1 + stretch * (1 + travel) + lift * (.04 + .09 * travel);
     const width = 1 + lift * .075 - stretch * travel * .77;
     return { position, width, length };
-  });
-  const icons = Array.from(nav.querySelectorAll<SVGElement>(".ap-rail-ink"), icon => {
-    const rect = icon.getBoundingClientRect();
-    return { icon, offset: rect.top + rect.height / 2 - center, size: rect.height };
   });
   const animation = playMotion(lens, "zc-rail-slide", poses.map(({ position, width, length }) => ({
     transform: `translate3d(0,${position}px,0) scale(${width},${length})`
@@ -102,14 +106,16 @@ export function useRailMotion(enabled: boolean, view: string) {
       const offset = sample && next ? sample.position + (next.position - sample.position) * fraction : 0;
       const delta = slide && !lens.hidden && lens.style.top
         ? parseFloat(lens.style.top) + offset - top : 0;
+      const icons = Math.abs(delta) >= .5 && !prefersReducedMotion() && document.documentElement.dataset.glassMotion !== "light"
+        ? measureInks(nav, target) : null;
       previous?.effects.forEach(effect => effect.cancel());
       flight.current = null;
       lens.hidden = false;
       lens.style.top = top + "px";
       lens.style.height = target.height + "px";
-      if (Math.abs(delta) < .5 || prefersReducedMotion() || document.documentElement.dataset.glassMotion === "light") return;
+      if (!icons) return;
       const glide = railGlide(delta, sample?.speed, sample?.stretch);
-      flight.current = animateSelection(nav, lens, target, glide);
+      flight.current = animateSelection(icons, lens, target, glide);
     }
 
     align(true);

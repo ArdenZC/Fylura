@@ -80,6 +80,13 @@
   }
 
   & [data-workspace-view="automation"] {
+    @media (max-width: 760px) {
+      & header:has(> div > h1) {
+        flex-wrap: wrap;
+        gap: 10px;
+        & > div:first-child { flex-basis: 100%; }
+      }
+    }
     & button:not([role="switch"]) { border-radius: 18px; }
     & :is(#automation-workspace-panel .v340-panel, section:has(> div > [data-automation-rule-table])) {
       background: var(--pref-panel);

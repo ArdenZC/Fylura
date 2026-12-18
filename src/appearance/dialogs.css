@@ -1,0 +1,81 @@
+:root[data-appearance="liquid"]:not([data-solid-glass]) {
+  /* Portals mount outside the workspace. Keep the search window and document canvas independent. */
+  & :is([role="dialog"]:not([data-command-modal]), [role="alertdialog"], [role="menu"]:not(.zc-context-menu),
+        [data-settings-select-menu], .wb-pane-menu-panel, .u3-comparison-panel, .fm-task-progress) {
+    background: var(--glass-popover);
+    backdrop-filter: blur(26px) saturate(135%);
+    color: var(--glass-ink);
+    border: 1px solid var(--glass-rim);
+    border-radius: 18px;
+    box-shadow: var(--glass-panel), 0 16px 48px -14px var(--glass-shadow);
+  }
+
+  & :is([role="dialog"]:not([data-command-modal]), [role="alertdialog"], [role="menu"],
+        [data-settings-select-menu], .wb-pane-menu-panel, .u3-comparison-panel, .fm-task-progress,
+        [data-command-overlay="main"] [data-command-modal]) {
+    --floating-control: rgb(var(--glass-rgb) / .47);
+    --zc-surface: var(--floating-control);
+    --zc-surface-base: var(--floating-control);
+    --zc-surface-raised: rgb(var(--glass-rgb) / .36);
+    --zc-surface-subtle: rgb(var(--glass-rgb) / .29);
+    --zc-surface-hover: rgb(var(--glass-rgb) / .72);
+    --zc-control-border: color-mix(in srgb, var(--glass-muted) 24%, transparent);
+    & :is(input, textarea, select):not(.command-input, [type="radio"], [type="checkbox"], [type="range"], [type="color"], [type="file"]) {
+      color: var(--glass-ink);
+      background-color: var(--floating-control);
+    }
+    & select option { background-color: rgb(var(--glass-rgb)); color: var(--glass-ink); }
+    & :is(button, summary, [role="menuitem"]):focus-visible {
+      outline: 2px solid var(--zc-focus);
+      outline-offset: -2px;
+    }
+    & :is(.fm-dialog-footer, .zc-quick-preview-header) {
+      background: rgb(var(--glass-rgb) / .28);
+      border-color: var(--zc-divider);
+    }
+    & .zc-quick-preview-content[data-preview-content-mode="state"] { background: transparent; }
+    & .zc-radio-seg-item:has(input:checked) { background: var(--zc-surface-hover); color: var(--zc-primary-text); }
+    & .zc-radio-seg-item:has(input:focus-visible) { outline: 2px solid var(--zc-focus); outline-offset: -2px; }
+  }
+  & :is([role="dialog"][aria-modal="true"], [role="alertdialog"]):not([data-command-modal]) {
+    background: color-mix(in srgb, var(--glass-popover) 75%, rgb(var(--glass-rgb)));
+    border-radius: 22px;
+    & :is(input[type="text"], input:not([type]), textarea) { border-radius: 12px; }
+    & :is(.fm-dialog-actions, footer) > button, &[data-confirm-card] > div:last-child > button { border-radius: 18px; }
+  }
+  & [data-side-sheet][role="dialog"][aria-modal="true"][data-side="right"] { border-radius: 22px 0 0 22px; }
+  & [data-side-sheet][role="dialog"][aria-modal="true"][data-side="left"] { border-radius: 0 22px 22px 0; }
+  /* The workbench can establish the fixed positioning block below the title bar. */
+  & .u3-comparison-panel {
+    width: min(660px,calc(100% - 24px));
+    max-height: calc(100% - 128px);
+  }
+  & :is([data-filter-popover-placement] > .sticky, .u3-compare-table > .u3-compare-row:first-child, .u3-compare-pagination) {
+    background: var(--glass-popover);
+    backdrop-filter: blur(18px);
+  }
+
+  & .fm-dialog:not(.fm-conflict-dialog) {
+    width: min(500px,100%);
+    & > form { min-height: 0; overflow: auto; }
+    & .fm-dialog-body { padding-block: 16px; }
+    & > form:has(.fm-dialog-actions) { padding: 16px 20px; grid-template-columns: minmax(0,1fr); }
+    & .fm-dialog-actions, & .fm-dialog-footer {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      justify-content: flex-end;
+    }
+    & .fm-path { white-space: normal; overflow-wrap: anywhere; }
+  }
+
+  & [data-intent-editor] {
+    display: grid;
+    grid-template-rows: auto minmax(0,1fr) auto;
+    overflow: hidden;
+    gap: 14px;
+    & > * { margin-block: 0; }
+    & > .intent-fields { overflow: auto; padding: 4px; }
+    & > footer { padding-top: 12px; }
+  }
+}

@@ -228,7 +228,7 @@ export function AutomationRuleDialog({ open, rule, t, saveErrorMessage, restoreF
   return <>
     <ModalPortal initialFocusRef={nameRef} restoreFocus={restoreFocus} onEscape={requestClose}>
       <div className="fixed inset-0 grid place-items-center overflow-y-auto bg-[var(--zc-overlay)] p-3 sm:p-6">
-        <section className={cn(panelSurface, "my-auto grid max-h-[min(760px,calc(100vh-24px))] w-full max-w-3xl grid-rows-[auto_minmax(0,1fr)_auto] gap-0 overflow-hidden p-0")} role="dialog" aria-modal="true" aria-labelledby={titleId}>
+        <section className={cn(panelSurface, "my-auto grid max-h-[min(760px,calc(100vh-24px))] sm:max-h-[min(760px,calc(100vh-48px))] w-full max-w-3xl grid-rows-[auto_minmax(0,1fr)_auto] gap-0 overflow-hidden p-0")} role="dialog" aria-modal="true" aria-labelledby={titleId}>
           <header className="flex items-start justify-between gap-4 border-b border-[var(--zc-divider)] p-5">
             <div><h2 id={titleId} className="text-lg font-semibold">{rule ? t("automationEditRule") : t("automationCreateRule")}</h2><p className={cn(mutedText, "mt-1")}>{t("automationEditorDesc")}</p></div>
             <button ref={closeRef} type="button" className={buttonGhost} aria-label={t("close")} onClick={requestClose}><X size={17} /></button>

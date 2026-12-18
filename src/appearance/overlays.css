@@ -3,7 +3,7 @@
   --glass-control-fill: rgb(var(--glass-rgb) / .40);
   --glass-popover: color-mix(in srgb, rgb(var(--glass-rgb) / clamp(max(.68,var(--glass-floor,0)),calc(.76 + var(--glass-bias)),.98)) 92%, var(--zc-primary));
 
-  & :is(.zc-app-workspace, [data-command-overlay="main"], .ap-dialog) button {
+  & :is(.zc-app-workspace, [data-command-overlay="main"], .ap-dialog, [data-modal-content], [role="menu"]) button {
     --zc-surface-base: var(--glass-control-fill);
     --zc-surface: var(--glass-control-fill);
     --zc-surface-hover: rgb(var(--glass-rgb) / .76);

@@ -602,11 +602,11 @@ export function RestoreView({ safeTrashOnly = false }: { safeTrashOnly?: boolean
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex max-w-full flex-wrap items-center gap-1.5" role="group" aria-label={t("historyBatches")}>
                     {primaryFilterButtons.map(({ value, key }) => <button key={value} type="button" aria-pressed={filter === value} className={cn("zc-filter-chip shrink-0", focusVisibleState, filter === value && "is-on")} onClick={() => changeFilter(value)}>{t(key)}</button>)}
-                    <div ref={moreFiltersRef} className="relative">
+                    <div ref={moreFiltersRef} className="relative ml-auto">
                       <button ref={moreFiltersTriggerRef} type="button" className={cn("zc-filter-chip shrink-0", focusVisibleState, !primaryFilterButtons.some((item) => item.value === filter) && "is-on")} aria-haspopup="dialog" aria-expanded={moreFiltersOpen} aria-controls="history-more-filters" onClick={() => setMoreFiltersOpen((current) => !current)}>
                         <SlidersHorizontal size={13} aria-hidden="true" />{t("historyMoreFilters")}
                       </button>
-                      {moreFiltersOpen ? <div id="history-more-filters" role="dialog" aria-label={t("historyMoreFilters")} className="absolute left-0 top-full z-20 mt-2 grid min-w-52 gap-1 rounded-[var(--zc-radius-panel)] border border-[var(--zc-border)] bg-[var(--zc-surface-overlay)] p-2 shadow-[var(--zc-shadow-menu)]">
+                      {moreFiltersOpen ? <div id="history-more-filters" role="dialog" aria-label={t("historyMoreFilters")} className="absolute right-0 top-full z-20 mt-2 grid max-h-[50vh] min-w-52 gap-1 overflow-y-auto overscroll-contain rounded-[var(--zc-radius-panel)] border border-[var(--zc-border)] bg-[var(--zc-surface-overlay)] p-2 shadow-[var(--zc-shadow-menu)]">
                         {moreFilterButtons.map(({ value, key }) => <button key={value} type="button" aria-pressed={filter === value} className={cn(buttonGhost, "justify-start", filter === value && selectedFocusVisibleState, filter === value && selectedSurface)} onClick={() => changeMoreFilter(value)}>{t(key)}</button>)}
                       </div> : null}
                     </div>

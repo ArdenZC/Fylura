@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { fitListWidths, listColumnSet, listNameMinWidth, listRowHeight, loadedSelectionState } from "../src/views/fileLibrary/list/SharedFileList";
+import { listDivider, fitListWidths, listColumnSet, listNameMinWidth, listRowHeight, loadedSelectionState } from "../src/views/fileLibrary/list/SharedFileList";
 import { folderDirectFilesSummary, statusCountText, statusSelectionText } from "../src/views/fileLibrary/status/FileLibraryStatusBar";
 import { librarySelectionCount, librarySelectionSize } from "../src/views/fileLibrary/status/libraryStatus";
 import { folderDirectFileSize } from "../src/views/fileLibrary/browse/folderSizeSemantics";
@@ -186,4 +186,18 @@ it("fits visible metadata without overwriting wide-window preferences", () => {
   expect(narrow.reduce((a, b) => a + b, 0)).toBe(530);
   expect(fitListWidths(preferred, [3], 320, 150)).toEqual([216, 310, 150, 104]);
   expect(fitListWidths(preferred, [1, 2, 3], 900, 180)).toEqual([336, 310, 150, 104]);
+});
+
+describe("column divider motion", () => {
+  const widths = [400, 110, 150, 104];
+  it("continues through the adjacent minimum and clamps only at the combined limit", () => {
+    const divider = listDivider(widths, [0, 1, 2, 3], 0, 180);
+    expect(divider.move(72)).toEqual([472, 68, 120, 104]);
+    expect(divider.move(400)).toEqual([532, 68, 100, 64]);
+    expect(divider.move(0)).toBe(widths);
+  });
+  it("moves only visible tracks and preserves the row width", () => {
+    expect(listDivider(widths, [0, 2, 3], 2, 150).move(-90)).toEqual([360, 110, 100, 194]);
+    expect(listDivider(widths, [0, 1, 2, 3], 1, 180).move(16)).toEqual([400, 126, 134, 104]);
+  });
 });

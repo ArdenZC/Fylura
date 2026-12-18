@@ -73,6 +73,35 @@ export function fitListWidths(preferred: number[], visible: number[], budget: nu
   return widths;
 }
 
+// Use the nearest track first, then pass excess motion to the next visible
+// neighbour. A narrow type or date column must not pin the name divider.
+export function listDivider(widths: number[], tracks: number[], left: number, nameFloor: number) {
+  const split = tracks.indexOf(left) + 1;
+  const before = tracks.slice(0, split).reverse();
+  const after = tracks.slice(split);
+  const room = (i: number) => Math.max(0, widths[i]! - (i === 0 ? nameFloor : LIST_COLUMN_MIN_WIDTHS[i]!));
+  const spare = (side: number[]) => side.reduce((sum, i) => sum + room(i), 0);
+  const position = before.reduce((sum, i) => sum + widths[i]!, 0);
+  const lower = position - Math.min(spare(before), 1200 - widths[after[0]!]!);
+  const upper = position + Math.min(spare(after), left ? 1200 - widths[left]! : Infinity);
+  const move = (delta: number) => {
+    const change = Math.max(lower, Math.min(upper, position + Math.round(delta))) - position;
+    if (!change) return widths;
+    const next = [...widths];
+    const receiver = change > 0 ? left : after[0]!;
+    let remaining = Math.abs(change);
+    next[receiver] = widths[receiver]! + remaining;
+    for (const i of change > 0 ? after : before) {
+      const used = Math.min(remaining, room(i));
+      next[i] = widths[i]! - used;
+      remaining -= used;
+      if (!remaining) break;
+    }
+    return next;
+  };
+  return { lower, upper, position, move };
+}
+
 function readListColumnWidths() {
   try {
     const parsed = JSON.parse(window.localStorage.getItem("fylura.files.listColumnWidths") ?? "null");
@@ -222,7 +251,7 @@ export function SharedFileList({
   const pane = usePane();
   const marks = useBrowsePersonalMarksSnapshot();
   const scrollRef = useRef<HTMLDivElement | null>(null);
-  const resizeRef = useRef<{ startX: number; original: number[]; next: number[]; move: (delta: number) => number[] } | null>(null);
+  const resizeRef = useRef<{ startX: number; original: number[]; move: (delta: number) => number[] } | null>(null);
   const [columnWidths, setColumnWidths] = useState(readListColumnWidths);
 
   const marquee = useBrowseMarqueeSelection(scrollRef, interaction);
@@ -432,20 +461,14 @@ export function SharedFileList({
     try { window.localStorage.setItem("fylura.files.listColumnWidths", JSON.stringify(next)); } catch { /* Session only. */ }
   }
 
-  function separator(label: string, left: number, right: number) {
-    const current = widths[left]!;
-    const min = left === 0 ? Math.min(nameMinWidth, current) : LIST_COLUMN_MIN_WIDTHS[left]!;
-    const lower = Math.max(min, current + widths[right]! - 1200);
-    const upper = Math.min(left ? 1200 : Infinity, current + widths[right]! - LIST_COLUMN_MIN_WIDTHS[right]!);
-    // The name column absorbs the remainder. All other dividers exchange
-    // space between the two visible neighbours, even with hidden columns.
+  function separator(label: string, left: number) {
+    const tracks = [0, ...columns.map(column => column.widthIndex)];
+    const limits = listDivider(widths, tracks, left, nameMinWidth);
+    const { lower, upper } = limits;
     const move = (delta: number) => {
-      const change = Math.round(Math.max(lower, Math.min(upper, current + delta))) - current;
-      if (!change) return columnWidths;
-      const next = [...widths];
+      const next = limits.move(delta);
+      if (next === widths) return columnWidths;
       next[0] = columnWidths[0]!;
-      if (left) next[left] = current + change;
-      next[right] = widths[right]! - change;
       return next;
     };
     const cancel = () => {
@@ -453,26 +476,27 @@ export function SharedFileList({
       resizeRef.current = null;
     };
     return <span role="separator" aria-orientation="vertical" aria-label={t("fileListColumnWidth").replace("{name}", label)}
-      aria-valuemin={lower} aria-valuemax={upper} aria-valuenow={current} tabIndex={0} className="shared-file-list-column-resize"
+      aria-valuemin={lower} aria-valuemax={upper} aria-valuenow={limits.position} tabIndex={0} className="shared-file-list-column-resize"
       onDoubleClick={() => saveWidths([...DEFAULT_LIST_COLUMN_WIDTHS])}
       onPointerDown={(event: ReactPointerEvent<HTMLSpanElement>) => {
         if (event.button !== 0 || !event.isPrimary) return;
         event.preventDefault();
         event.stopPropagation();
         event.currentTarget.setPointerCapture(event.pointerId);
-        resizeRef.current = { startX: event.clientX, original: columnWidths, next: columnWidths, move };
+        resizeRef.current = { startX: event.clientX, original: columnWidths, move };
       }}
       onPointerMove={event => {
         const drag = resizeRef.current;
         if (!drag || !event.currentTarget.hasPointerCapture(event.pointerId)) return;
-        drag.next = drag.move(event.clientX - drag.startX);
-        setColumnWidths(drag.next);
+        setColumnWidths(drag.move(event.clientX - drag.startX));
       }}
       onPointerUp={event => {
         const drag = resizeRef.current;
         if (!drag || !event.currentTarget.hasPointerCapture(event.pointerId)) return;
         resizeRef.current = null;
-        if (drag.next !== drag.original) saveWidths(drag.next);
+        const final = drag.move(event.clientX - drag.startX);
+        if (final !== drag.original) saveWidths(final);
+        else setColumnWidths(drag.original);
       }}
       onPointerCancel={cancel} onLostPointerCapture={cancel}
       onKeyDown={event => {
@@ -513,7 +537,7 @@ export function SharedFileList({
             onClick={() => onSort("name")}>
             {t("fileName")}{sort?.field === "name" ? <span aria-hidden="true">{sort.direction === "asc" ? " ↑" : " ↓"}</span> : null}
           </button> : <span>{t("fileName")}</span>}
-          {columns.length > 0 ? separator(t("fileName"), 0, columns[0]!.widthIndex) : null}
+          {columns.length > 0 ? separator(t("fileName"), 0) : null}
         </div>
         {columns.map(({ field, label, widthIndex }, index) => (
           <div key={field} className="shared-file-list-header-cell">
@@ -524,7 +548,7 @@ export function SharedFileList({
               onClick={() => onSort(field)}>
               {label}{sort?.field === field ? <span aria-hidden="true">{sort.direction === "asc" ? " ↑" : " ↓"}</span> : null}
             </button> : <span className={field === "size" ? "shared-file-list-size-heading" : undefined}>{label}</span>}
-            {index < columns.length - 1 ? separator(label, widthIndex, columns[index + 1]!.widthIndex) : null}
+            {index < columns.length - 1 ? separator(label, widthIndex) : null}
           </div>
         ))}
       </div>

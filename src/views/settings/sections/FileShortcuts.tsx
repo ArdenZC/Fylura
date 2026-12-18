@@ -1,18 +1,18 @@
 import { useState } from "react";
 import { useCommandContext, useI18nContext, useSettingsContext } from "../../../contexts/AppContexts";
-import { acceleratorFromKeyboardEvent, FILE_SHORTCUTS, formatHotkeyLabel, shortcutConflict, type FileShortcut } from "../../../utils/hotkeys";
+import { acceleratorFromKeyboardEvent, builtInFileKeys, FILE_SHORTCUTS, formatHotkeyLabel, shortcutConflict, type FileShortcut } from "../../../utils/hotkeys";
 import { buttonDefault, buttonSecondary } from "../../../utils/tw";
 import { quietText } from "../../shared/ui";
 import { SettingsRow } from "../components/SettingsPrimitives";
 
 export const shortcutMessages = {
   en: {
-    title: "Files shortcuts", hint: "Choose Change, then press Ctrl or ⌘ and a letter. Shift is optional. Esc cancels.",
+    title: "Files shortcuts", hint: "Built-in shortcuts remain available. Choose Change, then press Ctrl or ⌘ and a letter. Shift is optional. Esc cancels.",
     reserved: "This combination is reserved or unsupported.", conflict: "Already assigned to", reset: "Reset",
     failed: "Could not save the shortcut."
   },
   zh: {
-    title: "文件快捷键", hint: "选择更改后按 Ctrl 或 ⌘ 和字母，可加 Shift。按 Esc 取消。",
+    title: "文件快捷键", hint: "内置快捷键始终可用。选择更改后按 Ctrl 或 ⌘ 和字母，可加 Shift。按 Esc 取消。",
     reserved: "该组合键已保留或不支持。", conflict: "已分配给", reset: "重置",
     failed: "无法保存快捷键。"
   }
@@ -44,6 +44,7 @@ export function FileShortcuts() {
   };
 
   async function apply(action: FileShortcut, next: string) {
+    if (next === builtInFileKeys[action]) next = "";
     const conflict = shortcutConflict(action, next, settings, platform);
     if (conflict) {
       announce(conflict === "reserved" ? copy.reserved : [copy.conflict, labels[conflict]].join(" "));
@@ -67,9 +68,11 @@ export function FileShortcuts() {
     {(Object.keys(FILE_SHORTCUTS) as FileShortcut[]).map(action => {
       const value = settings[action] ?? FILE_SHORTCUTS[action];
       const active = recording === action;
+      const fixed = builtInFileKeys[action];
       return <SettingsRow key={action} label={labels[action]}>
         <div className="flex flex-wrap items-center gap-2">
-          <kbd>{value ? formatHotkeyLabel(value, platform) : language === "zh" ? "未设置" : "Unassigned"}</kbd>
+          {fixed && <kbd>{formatHotkeyLabel(fixed, platform)}</kbd>}
+          {(!fixed || value) && <kbd>{value ? formatHotkeyLabel(value, platform) : language === "zh" ? "未设置" : "Unassigned"}</kbd>}
           <button type="button" className={buttonSecondary} aria-pressed={active}
             aria-label={[active ? t("cancel") : t("changeHotkey"), labels[action]].join(" ")}
             aria-disabled={saving || isLoadingSettings}

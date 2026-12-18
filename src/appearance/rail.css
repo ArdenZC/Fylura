@@ -1,31 +1,31 @@
-/* Independent floating controls leave the wallpaper visible around the rail. */
+/* Keep the icon capsule centered between the brand and workspace controls. */
 :root[data-appearance="liquid"] .zc-app-frame #zc-main-sidebar[data-sidebar-mode="rail"] {
-  --rail-fill: rgb(var(--glass-rgb) / clamp(max(.52, var(--glass-floor, 0)), calc(.6 + var(--glass-bias)), .98));
-  --rail-step: clamp(36px, 6.4vh, 44px);
+  --rail-fill: rgb(var(--glass-rgb) / clamp(max(.46, var(--glass-floor, 0)), calc(.58 + var(--glass-bias)), .98));
+  --rail-size: 48px;
   position: relative;
   z-index: 4;
-  padding: 0 !important;
-  gap: 10px !important;
+  padding: 4px 0 !important;
+  gap: 8px !important;
   overflow: visible;
   background: none;
   box-shadow: none;
   backdrop-filter: none;
   border: 0;
-  & .zc-sidebar-brand { display: none; }
+  & .zc-sidebar-brand, & .zc-nav-group-label, & .zc-nav-item[data-has-badge]::after { display: none !important; }
   & :is(.zc-sidebar-expand, .zc-sidebar-account, .zc-sidebar-nav) {
     background: var(--rail-fill);
     border: 1px solid var(--glass-rim);
-    box-shadow: var(--glass-panel);
-    backdrop-filter: blur(26px) saturate(155%);
+    box-shadow: inset 0 1px 2px var(--glass-rim), 0 3px 12px -4px var(--glass-shadow);
+    backdrop-filter: blur(26px) saturate(145%);
     color: var(--glass-ink);
-    border-radius: 30px;
+    border-radius: 28px;
   }
   & .zc-sidebar-expand, & .zc-sidebar-account {
     display: grid !important;
     place-items: center;
-    width: 44px !important;
-    height: 44px;
-    min-height: 44px;
+    width: var(--rail-size) !important;
+    height: var(--rail-size);
+    min-height: var(--rail-size);
     flex: none;
   }
   & .zc-sidebar-expand { position: absolute; top: 4px; }
@@ -34,52 +34,74 @@
     & > [data-brand-mark-size] { display: none; }
     & > svg { display: block; }
   }
-  &:not(:has(.zc-sidebar-expand)) { padding-bottom: 56px !important; }
+  &:not(:has(.zc-sidebar-expand)) { padding-bottom: 60px !important; }
   &:not(:has(.zc-sidebar-expand)) .zc-sidebar-nav { max-height: 100%; }
+  & .zc-sidebar-footer {
+    display: grid;
+    place-items: center;
+    border: 0;
+    padding: 0;
+    margin: 0;
+    position: absolute;
+    bottom: 4px;
+  }
+  & .zc-sidebar-avatar { background: transparent; color: inherit; box-shadow: none; }
+  & .zc-sidebar-avatar svg { width: 22px; height: 22px; }
+  & .zc-ws-popover {
+    left: calc(100% + 6px);
+    bottom: 0;
+    right: auto;
+    width: max-content;
+    max-height: calc(100vh - 170px);
+    overflow-y: auto;
+    & .zc-ws-menu-item { display: flex; align-items: center; gap: 9px; }
+    & [aria-current] { color: var(--zc-primary-text); background: var(--zc-surface-selected); }
+  }
   & .zc-sidebar-nav {
+    max-height: calc(100% - 112px);
+    width: 50px;
     flex: 0 1 auto;
     align-items: center;
     margin-block: auto;
-    padding: 6px 0;
-    gap: 0 !important;
-    max-height: calc(100% - 108px);
+    padding: 3px 0;
+    gap: 2px !important;
     overflow: hidden auto;
     scrollbar-width: none;
-    scroll-padding-block: 8px;
   }
-  & .zc-nav-group { flex: none; justify-items: center; gap: 3px !important; }
-  & .zc-nav-group-label { width: 24px; margin-block: 6px !important; background: var(--zc-divider); }
+  & .zc-nav-group { flex: none; justify-items: center; gap: 2px !important; }
   & .zc-nav-item {
-    width: var(--rail-step) !important;
+    width: 44px !important;
     max-width: none !important;
-    height: var(--rail-step) !important;
-    min-height: var(--rail-step) !important;
-    border-radius: 50% !important;
+    height: clamp(36px, calc(12.5vh - 29px), 52px) !important;
+    min-height: 36px !important;
+    border-radius: 24px !important;
     color: var(--glass-ink);
-    & > svg { width: 21px !important; height: 21px !important; color: inherit; opacity: 1; }
-    &[data-has-badge]::after { top: 4px; right: 4px; }
-    &[aria-current="page"] {
-      color: var(--zc-primary-text) !important;
-      background: rgb(var(--glass-rgb) / .82) !important;
-      box-shadow: inset 0 1px 1px var(--glass-rim), 0 3px 9px var(--glass-shadow) !important;
-      & > svg { stroke-width: 2.2; fill: color-mix(in srgb, currentColor 14%, transparent); }
+    & > svg { width: 23px !important; height: 23px !important; color: inherit; opacity: 1; stroke-width: 1.8; }
+    & .zc-nav-badge {
+      display: grid !important;
+      place-items: center;
+      top: 1px;
+      right: 0;
+      width: auto;
+      min-width: 17px !important;
+      max-width: 32px;
+      height: 17px;
+      padding-inline: 4px !important;
+      background: #d4283e !important;
+      color: white !important;
+      font-size: 10px;
+      font-weight: 650;
+      line-height: 1;
     }
   }
   & :is(.zc-nav-item, .zc-sidebar-expand, .zc-sidebar-account):hover { background: rgb(var(--glass-rgb) / .75); }
-  & .zc-nav-item:not([aria-current]):hover { background: color-mix(in srgb, var(--glass-ink) 9%, transparent); }
-  & .zc-nav-item > svg { pointer-events: none; }
-  & :is(.zc-nav-item, .zc-sidebar-expand, .zc-sidebar-account):focus-visible { outline: 2px solid var(--zc-focus); outline-offset: -2px; }
-  & .zc-sidebar-footer {
-    position: absolute;
-    bottom: 4px;
-    display: grid;
-    justify-items: center;
-    border: 0;
-    padding: 0;
+  & .zc-nav-item[aria-current="page"] {
+    background: rgb(var(--glass-rgb) / .86) !important;
+    color: var(--zc-primary-text) !important;
+    box-shadow: inset 0 1px 1px var(--glass-rim), 0 2px 7px var(--glass-shadow) !important;
+    & svg { stroke-width: 2; fill: color-mix(in srgb, currentColor 20%, transparent); }
   }
-  & .zc-sidebar-avatar { background: transparent; color: inherit; box-shadow: none; }
-  & .zc-sidebar-avatar svg { width: 19px; height: 19px; }
-  & .zc-ws-popover { left: calc(100% + 8px); bottom: 0; right: auto; width: max-content; }
+  & :is(.zc-nav-item, .zc-sidebar-expand, .zc-sidebar-account):focus-visible { outline: 2px solid var(--zc-focus); outline-offset: -2px; }
   & .ap-rail-hint {
     position: absolute;
     left: calc(100% + 8px);
@@ -104,12 +126,16 @@
   & .zc-nav-item[aria-current="page"] { background: var(--zc-surface-selected) !important; }
 }
 
-:root.dark[data-appearance="liquid"]:not([data-solid-glass]) #zc-main-sidebar[data-sidebar-mode="rail"] .zc-nav-item[aria-current="page"] {
-  background: color-mix(in srgb, var(--zc-primary) 25%, rgb(var(--glass-rgb) / .65)) !important;
+:root.dark[data-appearance="liquid"]:not([data-solid-glass]) .zc-app-frame #zc-main-sidebar[data-sidebar-mode="rail"] {
+  --rail-fill: rgb(54 55 60 / clamp(max(.66, var(--glass-floor, 0)), calc(.78 + var(--glass-bias)), .98));
+  --glass-rim: rgb(255 255 255 / .13);
+  & .zc-nav-item[aria-current="page"] {
+    background: rgb(12 13 17 / .72) !important;
+    color: var(--glass-ink) !important;
+    & svg { color: inherit !important; }
+  }
 }
-@media (max-height: 550px) {
-  :root[data-appearance="liquid"] #zc-main-sidebar[data-sidebar-mode="rail"] .zc-nav-group-label { margin-block: 3px !important; }
-}
+
 @media (prefers-reduced-motion: no-preference) {
   :root[data-appearance="liquid"][data-glass-motion="full"] #zc-main-sidebar[data-sidebar-mode="rail"] .zc-nav-item {
     & > svg { transition: transform 180ms var(--zc-spring-smooth); }

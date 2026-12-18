@@ -644,7 +644,10 @@ export const Sidebar = memo(function Sidebar({
       if (event.target instanceof Node && !wsMenuRef.current?.contains(event.target)) setWsMenuOpen(false);
     };
     const esc = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setWsMenuOpen(false);
+      if (event.key === "Escape") {
+        setWsMenuOpen(false);
+        wsMenuRef.current?.querySelector<HTMLButtonElement>(".zc-sidebar-account")?.focus();
+      }
     };
     document.addEventListener("pointerdown", close);
     document.addEventListener("keydown", esc);
@@ -653,6 +656,10 @@ export const Sidebar = memo(function Sidebar({
       document.removeEventListener("keydown", esc);
     };
   }, [wsMenuOpen]);
+
+  useEffect(() => {
+    if (floating && wsMenuOpen) wsMenuRef.current?.querySelector<HTMLButtonElement>('[role="menuitem"]')?.focus();
+  }, [floating, wsMenuOpen]);
 
   function openAISettings() {
     openAIProcessingModeSettings(setView, requestSettingsSection);
@@ -728,7 +735,17 @@ export const Sidebar = memo(function Sidebar({
       </nav>
       <div className="zc-sidebar-footer" ref={wsMenuRef}>
         {wsMenuOpen ? (
-          <div className="zc-ws-popover" role="menu" aria-label={t("localWorkspace")}>
+          <div className="zc-ws-popover" role="menu" aria-label={t("localWorkspace")}
+            onKeyDown={event => {
+              if (!floating || !["ArrowUp", "ArrowDown", "Home", "End"].includes(event.key)) return;
+              const entries = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'));
+              const index = entries.indexOf(event.target as HTMLButtonElement);
+              const next = event.key === "Home" ? 0 : event.key === "End" ? entries.length - 1
+                : (index + (event.key === "ArrowDown" ? 1 : -1) + entries.length) % entries.length;
+              event.preventDefault();
+              event.stopPropagation();
+              entries[next]?.focus();
+            }}>
             <button type="button" role="menuitem" className={cn("zc-ws-menu-item", focusVisibleState)} onClick={() => { setWsMenuOpen(false); requestOnboardingReopen(); }}>
               {t("onboardingReopenIntro")}
             </button>

@@ -104,9 +104,9 @@
   position: absolute;
   z-index: 3;
   top: -8px;
-  right: -11px;
+  right: -12px;
   bottom: -8px;
-  width: 12px;
+  width: 14px;
   cursor: col-resize;
   touch-action: none;
 }
@@ -115,7 +115,7 @@
   position: absolute;
   top: 9px;
   bottom: 9px;
-  left: 5px;
+  left: 6px;
   width: 1.5px;
   border-radius: 999px;
   background: transparent;
@@ -459,3 +459,10 @@
 .shared-file-list-row .shared-file-list-modified {
   text-align: right;
 }
+
+
+.shared-file-list-shell:has(.shared-file-list-column-resize:active) {
+  cursor: col-resize;
+  user-select: none;
+}
+.shared-file-list-shell:has(.shared-file-list-column-resize:active) * { cursor: inherit; }

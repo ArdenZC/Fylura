@@ -107,3 +107,14 @@ describe("Files action registry", () => {
     expect(matchesFileShortcut(event, action, { ...settings, [action]: FILE_SHORTCUTS[action] }, "win32")).toBe(false);
   });
 });
+
+describe("built-in clipboard keys", () => {
+  it.each([["copyShortcut", "c"], ["cutShortcut", "x"], ["pasteShortcut", "v"]] as const)(
+    "keeps %s available with an empty or extra binding", (action, key) => {
+      const settings = { ...DEFAULT_APP_SETTINGS, [action]: "" };
+      expect(matchesFileShortcut(keyEvent({ key, ctrlKey: true }), action, settings, "win32")).toBe(true);
+      expect(matchesFileShortcut(keyEvent({ key, metaKey: true }), action, { ...settings, [action]: "CmdOrCtrl+Shift+U" }, "darwin")).toBe(true);
+      expect(matchesFileShortcut(keyEvent({ key, ctrlKey: true, isComposing: true }), action, settings, "win32")).toBe(false);
+    }
+  );
+});

@@ -75,10 +75,21 @@ export function BrowseMode({ locationRow }: { locationRow?: ReactNode } = {}) {
     : currentWorkbenchBrowsePath(routingHint, pane?.pathTargetKey, state.workspace.session.currentTarget) ?? "",
   [pane?.pathTargetKey, routingHint, state.detachedBrowse, state.workspace.session.currentTarget]);
   const pathSegments = useMemo(
-    () => currentPath ? fileLibraryPathCrumbs(currentPath, pathPlatform) : [],
+    () => currentPath ? fileLibraryPathCrumbs(currentPath, currentPath.startsWith("/") && !currentPath.startsWith("//") ? "posix" : pathPlatform) : [],
     [currentPath, pathPlatform]
   );
-  const syntheticCrumbs = source.breadcrumbs.length <= 1 && pathSegments.length > 0 ? pathSegments : null;
+  const syntheticCrumbs = pathSegments.length && pathSegments.length >= source.breadcrumbs.length ? pathSegments : null;
+  const crumbStrip = useRef<HTMLElement>(null);
+  useLayoutEffect(() => {
+    const strip = crumbStrip.current;
+    if (!strip) return;
+    const reveal = () => { strip.scrollTop = strip.scrollHeight; strip.scrollLeft = strip.scrollWidth; };
+    reveal();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(reveal);
+    observer.observe(strip);
+    return () => observer.disconnect();
+  }, [currentPath, breadcrumbHost, source.breadcrumbs.length]);
   const showingLocationPicker = state.detachedBrowse || source.showLocationPicker || source.target === null || source.browse === null;
   const locationUnavailable = source.browse !== null && (source.browse.location.availability !== "available"
     || !source.browse.location.capabilities.canBrowse);
@@ -598,21 +609,21 @@ export function BrowseMode({ locationRow }: { locationRow?: ReactNode } = {}) {
     { label: t("browseRefresh"), shortcut: fileLibraryMenuShortcut("refresh", platform), ariaKeyShortcuts: fileLibraryMenuAriaKeyShortcuts("refresh", platform), action: () => { setBackgroundMenu(null); void source.refreshEnumeration(); } }
   ];
   const navigateUp = () => {
+    const parent = source.breadcrumbs.at(-2);
+    if (parent) { source.navigateToBreadcrumb(parent); return; }
     const displayParent = syntheticCrumbs?.at(-2);
     if (displayParent) {
       void source.openKnownLocation(displayParent.path, displayParent.label);
       return;
     }
-    const parent = source.breadcrumbs.at(-2);
-    if (parent) source.navigateToBreadcrumb(parent);
-    else source.openLocationPicker();
+    source.openLocationPicker();
   };
   const typeToSelect = (text: string) => {
   const match = visibleEntries.find((entry) => entry.displayName.toLocaleLowerCase(language).startsWith(text.toLocaleLowerCase(language)));
     if (match) source.selectEntry(match.entryRef.entryId, "replace");
   };
 
-  const breadcrumbNavigation = (<nav className="browse-breadcrumbs" data-browse-breadcrumbs="true" aria-label={t("browseBreadcrumbLabel")}>
+  const breadcrumbNavigation = (<nav ref={crumbStrip} title={currentPath || undefined} className="browse-breadcrumbs" data-browse-breadcrumbs="true" aria-label={t("browseBreadcrumbLabel")}>
           {platform === "win32" && (
             <button className="wb-icon" type="button" aria-label={t("browseNavigateUp")} title={t("browseNavigateUp")}
               disabled={source.breadcrumbs.length < 2 && (syntheticCrumbs?.length ?? 0) < 2} onClick={navigateUp}>
@@ -622,19 +633,20 @@ export function BrowseMode({ locationRow }: { locationRow?: ReactNode } = {}) {
           {syntheticCrumbs
             ? syntheticCrumbs.map((crumb, index) => {
               const current = index === syntheticCrumbs.length - 1;
-              const label = index === 0 && /^[A-Za-z]:$/.test(crumb.label)
-                ? (language === "en" ? "This PC" : "本机")
-                : crumb.label;
+              const label = crumb.label;
+              // Reuse session references for the admitted suffix. Ancestors above
+              // the session root go through normal folder admission.
+              const admitted = source.breadcrumbs.at(index - syntheticCrumbs.length);
               return (
                 <span className="inline-flex min-w-0 items-center gap-1" key={`syn:${crumb.path}`}>
                   {index > 0 ? <ChevronRight className="browse-breadcrumb-separator" size={14} aria-hidden="true" /> : null}
                   <button
                     className="browse-breadcrumb"
                     type="button"
-                    disabled={current}
+                    disabled={current && !breadcrumbHost}
                     aria-current={current ? "page" : undefined}
                     title={crumb.path}
-                    onClick={() => void source.openKnownLocation(crumb.path, crumb.label)}
+                    onClick={current ? undefined : () => admitted ? source.navigateToBreadcrumb(admitted) : void source.openKnownLocation(crumb.path, crumb.label)}
                   >
                     {label}
                   </button>
@@ -654,9 +666,9 @@ export function BrowseMode({ locationRow }: { locationRow?: ReactNode } = {}) {
                   <button
                     className="browse-breadcrumb"
                     type="button"
-                    disabled={current}
+                    disabled={current && !breadcrumbHost}
                     aria-current={current ? "page" : undefined}
-                    onClick={() => source.navigateToBreadcrumb(breadcrumb)}
+                    onClick={current ? undefined : () => source.navigateToBreadcrumb(breadcrumb)}
                   >
                     {displayCrumbLabel}
                   </button>

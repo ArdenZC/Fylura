@@ -33,6 +33,20 @@ export function PathBar() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const input = useRef<HTMLInputElement | null>(null);
+  const editor = useRef<HTMLFormElement>(null);
+  useEffect(() => {
+    if (!editing) return;
+    const outside = (event: Event) => {
+      if (event.target instanceof Node && !editor.current?.contains(event.target)) setEditing(false);
+    };
+    document.addEventListener("pointerdown", outside, true);
+    document.addEventListener("focusin", outside, true);
+    return () => {
+      document.removeEventListener("pointerdown", outside, true);
+      document.removeEventListener("focusin", outside, true);
+    };
+  }, [editing]);
+  useEffect(() => { setEditing(false); }, [pane?.id, pane?.focused, state.detachedBrowse]);
   const visibleRef = useRef(pane?.visible ?? true);
   visibleRef.current = pane?.visible ?? true;
   useEffect(() => {
@@ -153,6 +167,20 @@ export function PathBar() {
       setBusy(false);
     }
   }
+  // Breadcrumbs arrive through a React portal. Listen on their DOM host so
+  // current-folder clicks and blank-space clicks use the same editor.
+  const bar = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const node = bar.current;
+    if (!node || editing || busy || state.mode !== "browse") return;
+    const begin = (event: MouseEvent) => {
+      if (!(event.target instanceof Element) || event.target.closest("button:not([aria-current]), input, form, a")) return;
+      setValue(activePath);
+      setEditing(true);
+    };
+    node.addEventListener("click", begin);
+    return () => node.removeEventListener("click", begin);
+  }, [activePath, editing, busy, state.mode]);
   const edit = () => {
     setValue(activePath);
     setEditing(true);
@@ -162,11 +190,8 @@ export function PathBar() {
       <div
         className="wb-pathbar"
         aria-label={t("wbPathNavigation")}
-        onClick={(event) => {
-          if (editing || busy || state.mode !== "browse") return;
-          if (event.target instanceof Element && event.target.closest("button:not(:disabled), input, form, a")) return;
-          edit();
-        }}
+        title={!editing && activePath ? activePath : undefined}
+        ref={bar}
       >
         <button
           type="button"
@@ -198,6 +223,7 @@ export function PathBar() {
         )}
         {editing ? (
           <form
+            ref={editor}
             className="wb-path-edit"
             onSubmit={(event) => {
               event.preventDefault();
@@ -212,7 +238,7 @@ export function PathBar() {
               placeholder={t("fmPathHint")}
               onChange={(event) => setValue(event.target.value)}
               onKeyDown={(event) => {
-                if (event.key === "Escape") {
+                if (event.key === "Escape" && !event.nativeEvent.isComposing) {
                   event.preventDefault();
                   setEditing(false);
                 }

@@ -55,6 +55,19 @@ export function AppearanceLayer({ dark }: { dark: boolean }) {
   }, [p, name, tint, dark]);
 
   useLayoutEffect(() => {
+    const media = window.matchMedia?.("(prefers-reduced-motion: reduce)");
+    const settle = () => {
+      if (p.motion === "full" && !media?.matches) return;
+      document.getAnimations?.().forEach(animation => {
+        if (animation.id.startsWith("zc-")) animation.cancel();
+      });
+    };
+    settle();
+    media?.addEventListener?.("change", settle);
+    return () => media?.removeEventListener?.("change", settle);
+  }, [p.motion]);
+
+  useLayoutEffect(() => {
     if (p.style !== "liquid" || p.motion !== "full" || window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
     const move = (e: PointerEvent) => {
       if (!(e.target instanceof Element)) return;

@@ -1,0 +1,56 @@
+@keyframes ap-surface-enter {
+  from { opacity: 0; translate: 0 5px; scale: .982; }
+  to { opacity: 1; translate: 0 0; scale: 1; }
+}
+@keyframes ap-fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  :root[data-appearance="liquid"][data-glass-motion="full"] {
+    & :is(.ap-dialog[open], [data-confirm-card], .zc-ws-popover) {
+      animation: ap-surface-enter 240ms var(--zc-spring-smooth);
+    }
+    & .ap-dialog[open]::backdrop { animation: ap-fade-in 160ms ease-out; }
+    & .ap-rail-hint { animation: ap-fade-in 120ms ease-out; }
+  }
+}
+
+:root[data-glass-motion="light"] {
+  & :is(button, [role="tab"], [role="radio"], .zc-sidebar, .zc-app-workspace), & [data-zc-seg-ready]::before {
+    transition-property: color, background-color, border-color, opacity, box-shadow !important;
+    transition-duration: 100ms !important;
+    transition-delay: 0s !important;
+  }
+  & [data-zc-press] { --zc-press-scale: 1; }
+  & :is(.ap-dialog[open], .zc-ws-popover, [data-confirm-card], [data-side-sheet],
+        .file-library-context-panel-inline, .file-library-context-panel-pane-overlay,
+        .wb-shared-multi-tree) {
+    animation: ap-fade-in 105ms ease-out;
+  }
+}
+
+/* Finish even delayed reveals in their final state. */
+:root[data-glass-motion="off"] {
+  & [data-zc-press] { --zc-press-scale: 1; }
+  & *, & *::before, & *::after, & *::backdrop {
+    transition: none !important;
+    animation-duration: 0s !important;
+    animation-delay: 0s !important;
+    animation-iteration-count: 1 !important;
+    scroll-behavior: auto !important;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  :root[data-glass-motion] {
+    & [data-zc-press] { --zc-press-scale: 1; }
+    & *, & *::before, & *::after, & *::backdrop {
+      transition: none !important;
+      animation-duration: 0s !important;
+      animation-delay: 0s !important;
+      animation-iteration-count: 1 !important;
+      scroll-behavior: auto !important;
+    }
+  }
+}

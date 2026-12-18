@@ -58,6 +58,8 @@
     & [aria-current] { color: var(--zc-primary-text); background: var(--zc-surface-selected); }
   }
   & .zc-sidebar-nav {
+    position: relative;
+    isolation: isolate;
     max-height: calc(100% - 112px);
     width: 50px;
     flex: 0 1 auto;
@@ -69,7 +71,17 @@
     scrollbar-width: none;
   }
   & .zc-nav-group { flex: none; justify-items: center; gap: 2px !important; }
+  & .ap-rail-lens {
+    position: absolute;
+    inset-inline: 2px;
+    pointer-events: none;
+    border-radius: 999px;
+    background: var(--rail-selection, rgb(25 59 98 / .105));
+    box-shadow: inset 0 1px 1px rgb(255 255 255 / .18);
+  }
   & .zc-nav-item {
+    position: relative;
+    z-index: 1;
     width: 44px !important;
     max-width: none !important;
     height: clamp(36px, calc(12.5vh - 29px), 52px) !important;
@@ -96,10 +108,14 @@
   }
   & :is(.zc-nav-item, .zc-sidebar-expand, .zc-sidebar-account):hover { background: rgb(var(--glass-rgb) / .75); }
   & .zc-nav-item[aria-current="page"] {
-    background: rgb(var(--glass-rgb) / .86) !important;
+    background: transparent !important;
+    box-shadow: none !important;
     color: var(--zc-primary-text) !important;
-    box-shadow: inset 0 1px 1px var(--glass-rim), 0 2px 7px var(--glass-shadow) !important;
-    & svg { stroke-width: 2; fill: color-mix(in srgb, currentColor 20%, transparent); }
+    & > svg {
+      color: inherit !important;
+      stroke-width: 2.25;
+      fill: color-mix(in srgb, currentColor 26%, transparent);
+    }
   }
   & :is(.zc-nav-item, .zc-sidebar-expand, .zc-sidebar-account):focus-visible { outline: 2px solid var(--zc-focus); outline-offset: -2px; }
   & .ap-rail-hint {
@@ -123,23 +139,21 @@
     background: var(--zc-surface);
     backdrop-filter: none;
   }
-  & .zc-nav-item[aria-current="page"] { background: var(--zc-surface-selected) !important; }
+  --rail-selection: var(--zc-surface-selected);
 }
 
 :root.dark[data-appearance="liquid"]:not([data-solid-glass]) .zc-app-frame #zc-main-sidebar[data-sidebar-mode="rail"] {
   --rail-fill: rgb(54 55 60 / clamp(max(.66, var(--glass-floor, 0)), calc(.78 + var(--glass-bias)), .98));
   --glass-rim: rgb(255 255 255 / .13);
-  & .zc-nav-item[aria-current="page"] {
-    background: rgb(12 13 17 / .72) !important;
-    color: var(--glass-ink) !important;
-    & svg { color: inherit !important; }
-  }
+  --rail-selection: rgb(255 255 255 / .135);
 }
 
 @media (prefers-reduced-motion: no-preference) {
   :root[data-appearance="liquid"][data-glass-motion="full"] #zc-main-sidebar[data-sidebar-mode="rail"] .zc-nav-item {
-    & > svg { transition: transform 180ms var(--zc-spring-smooth); }
-    &:hover > svg { transform: scale(1.09); }
+    transition: color 140ms ease, background-color 120ms ease;
+    & > svg { transition: transform 210ms var(--zc-spring-pop), fill 150ms ease, stroke-width 150ms ease; }
+    &[aria-current="page"] > svg { transform: scale(1.065); }
+    &:hover > svg { transform: scale(1.075); }
     &:active > svg { transform: scale(.94); }
   }
 }

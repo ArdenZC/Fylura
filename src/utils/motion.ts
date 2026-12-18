@@ -43,7 +43,15 @@ export function prefersReducedMotion() {
   }
 }
 
-type ZcAnimationId = "zc-page-in" | "zc-pane-in" | "zc-view-swap" | "zc-tree-in";
+function lightMotion() {
+  return typeof document !== "undefined" && document.documentElement.dataset.glassMotion === "light";
+}
+
+function liquid() {
+  return typeof document !== "undefined" && document.documentElement.dataset.appearance === "liquid";
+}
+
+type ZcAnimationId = "zc-rail-slide" | "zc-page-in" | "zc-pane-in" | "zc-view-swap" | "zc-tree-in";
 
 /**
  * Plays a named animation without stacking duplicates. `fill: "none"` keeps
@@ -57,10 +65,16 @@ export function playMotion(
   options: KeyframeAnimationOptions
 ) {
   if (!element || prefersReducedMotion()) return null;
+  if (typeof element.animate !== "function") return null;
   for (const animation of element.getAnimations()) {
     if (animation.id === id) animation.cancel();
   }
   try {
+    if (lightMotion()) {
+      const fade = keyframes.filter(frame => frame.opacity != null).map(({ opacity }) => ({ opacity }));
+      if (fade.length < 2) return null;
+      return element.animate(fade, { duration: 105, easing: "ease-out", id, fill: "none" });
+    }
     return element.animate(keyframes, { ...options, id, fill: "none" });
   } catch {
     return null;
@@ -73,7 +87,7 @@ export function playPageEnter(element: Element | null | undefined, direction: "i
     element,
     "zc-page-in",
     direction === "in"
-      ? [{ opacity: 0, transform: "translateY(4px)" }, { opacity: 1, transform: "translateY(0)" }]
+      ? [{ opacity: liquid() ? .62 : 0, transform: liquid() ? "translateY(3px)" : "translateY(4px)" }, { opacity: 1, transform: "translateY(0)" }]
       : [{ opacity: 1 }, { opacity: 0 }],
     { duration: cssDuration("--zc-dur-page", motionDuration.page), easing: cssToken("--zc-spring-smooth", motionEasing.smooth) }
   );
@@ -83,7 +97,7 @@ export function playPaneEnter(element: Element | null | undefined) {
   return playMotion(
     element,
     "zc-pane-in",
-    [{ opacity: 0, transform: "scale(0.982)" }, { opacity: 1, transform: "scale(1)" }],
+    [{ opacity: liquid() ? .52 : 0, transform: liquid() ? "scale(.993)" : "scale(0.982)" }, { opacity: 1, transform: "scale(1)" }],
     { duration: cssDuration("--zc-dur-release", motionDuration.release), easing: cssToken("--zc-spring-smooth", motionEasing.smooth) }
   );
 }
@@ -92,7 +106,7 @@ export function playViewSwap(element: Element | null | undefined) {
   return playMotion(
     element,
     "zc-view-swap",
-    [{ opacity: 0.45, transform: "translateY(5px)" }, { opacity: 1, transform: "translateY(0)" }],
+    [{ opacity: liquid() ? .65 : .45, transform: liquid() ? "translateY(2px)" : "translateY(5px)" }, { opacity: 1, transform: "translateY(0)" }],
     { duration: cssDuration("--zc-dur-pop", motionDuration.pop), easing: cssToken("--zc-spring-smooth", motionEasing.smooth) }
   );
 }
@@ -116,12 +130,12 @@ export function playOverlayEnter(
     element,
     id,
     [
-      { opacity: 0, transform: `translateY(${y}px) scale(${scale})` },
+      { opacity: 0, transform: `translateY(${liquid() ? y * .65 : y}px) scale(${liquid() ? (1 + scale) / 2 : scale})` },
       { opacity: 1, transform: "translateY(0) scale(1)" }
     ],
     {
       duration: kind === "toast" ? cssDuration("--zc-dur-toast", motionDuration.toast) : kind === "bar" ? 140 : kind === "select" ? cssDuration("--zc-dur-panel", motionDuration.panel) : cssDuration("--zc-dur-pop", motionDuration.pop),
-      easing: cssToken(kind === "toast" ? "--zc-spring-bounce" : "--zc-spring-pop", kind === "toast" ? motionEasing.bounce : motionEasing.pop)
+      easing: liquid() ? motionEasing.smooth : cssToken(kind === "toast" ? "--zc-spring-bounce" : "--zc-spring-pop", kind === "toast" ? motionEasing.bounce : motionEasing.pop)
     }
   );
 }
@@ -148,7 +162,7 @@ export function playBadgePop(element: Element | null | undefined) {
   return playMotion(
     element,
     "zc-badge-pop",
-    [{ transform: "scale(1)" }, { transform: "scale(1.22)" }, { transform: "scale(1)" }],
+    [{ transform: "scale(1)" }, { transform: liquid() ? "scale(1.12)" : "scale(1.22)" }, { transform: "scale(1)" }],
     { duration: 320, easing: cssToken("--zc-spring-bounce", motionEasing.bounce) }
   );
 }
@@ -162,7 +176,7 @@ export function playBadgePop(element: Element | null | undefined) {
  */
 export function playExitGhost(element: Element | null | undefined): HTMLElement | null {
   if (!(element instanceof HTMLElement) || typeof document === "undefined") return null;
-  if (prefersReducedMotion()) return null;
+  if (prefersReducedMotion() || lightMotion()) return null;
   const rect = element.getBoundingClientRect();
   if (rect.width < 1 || rect.height < 1) return null;
   const ghost = element.cloneNode(true) as HTMLElement;
@@ -202,7 +216,7 @@ export function playExitGhost(element: Element | null | undefined): HTMLElement 
   const duration = sheetSide ? 165 : cssDuration("--zc-dur-pop-out", motionDuration.popOut);
   const animation = ghost.animate(
     [{ opacity: 1 }, { opacity: 0 }],
-    { duration, easing: cssToken("--zc-spring-out", motionEasing.out), fill: "forwards" }
+    { id: "zc-exit-ghost", duration, easing: cssToken("--zc-spring-out", motionEasing.out), fill: "forwards" }
   );
   if (card) {
     card.animate(
@@ -212,7 +226,7 @@ export function playExitGhost(element: Element | null | undefined): HTMLElement 
             { opacity: 0, transform: sheetSide === "left" ? "translateX(-22px)" : "translateX(22px)" }
           ]
         : [{ transform: "none" }, { transform: "translateY(4px) scale(.985)" }],
-      { duration, easing: cssToken("--zc-spring-out", motionEasing.out), fill: "forwards" }
+      { id: "zc-exit-ghost", duration, easing: cssToken("--zc-spring-out", motionEasing.out), fill: "forwards" }
     );
   }
   animation.finished.catch(() => undefined).then(() => ghost.remove());

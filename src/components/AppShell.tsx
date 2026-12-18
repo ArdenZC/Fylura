@@ -25,6 +25,7 @@ import {
   X,
   Zap
 } from "lucide-react";
+import { useRailMotion } from "./motion/useRailMotion";
 import { useAppearance } from "../appearance/preferences";
 import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { tauriApi } from "../api/tauriApi";
@@ -564,6 +565,7 @@ export const Sidebar = memo(function Sidebar({
   const rail = mode === "rail";
   const liquid = useAppearance(state => state.value.style === "liquid");
   const floating = rail && liquid;
+  const lens = useRailMotion(floating, view);
   const [hint, setHint] = useState<{ label: string; top: number } | null>(null);
   const clearHint = () => setHint(null);
   useEffect(() => {
@@ -693,6 +695,7 @@ export const Sidebar = memo(function Sidebar({
         </button>
       ) : null}
       <nav onScroll={clearHint} className="zc-sidebar-nav" aria-label={t("mainNavigationLabel")}>
+        {floating && <span ref={lens} className="ap-rail-lens" aria-hidden="true" />}
         {groups.map((group) => (
           <section className="zc-nav-group" data-nav-group={group.id} key={group.id}>
             {group.label ? <span className="zc-nav-group-label">{group.label}</span> : null}
@@ -700,6 +703,7 @@ export const Sidebar = memo(function Sidebar({
               <button
                 key={item.id}
                 className="zc-nav-item"
+                data-no-press={floating || undefined}
                 {...railLabel(item.label)}
                 onClick={() => { if (item.action !== "open_search") setView(item.id as View); }}
                 aria-current={view === item.id ? "page" : undefined}

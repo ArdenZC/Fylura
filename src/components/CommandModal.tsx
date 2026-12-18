@@ -1,6 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import type * as React from "react";
 import { Activity, Brush, ChevronRight, Clock3, CornerDownLeft, Edit3, File as FileIcon, Folder, FolderSearch, House, Radar, Search, Settings, SlidersHorizontal, Sparkles, Trash2, X, Zap } from "lucide-react";
+import { useAppearance } from "../appearance/preferences";
 import { motion, useReducedMotion } from "motion/react";
 import { searchRuntimeApi } from "../api/searchRuntimeApi";
 import type { SearchWindowSnapshot } from "../api/types";
@@ -254,7 +255,8 @@ export function CommandModal({
   const settingsCommandSectionRef = useRef<string | null>(null);
   const queryControllerRef = useRef(new SpotlightQueryController());
   const searchWindowSnapshotRef = useRef<SearchWindowSnapshot | null>(null);
-  const prefersReducedMotion = useReducedMotion();
+  const motionMode = useAppearance(state => state.value.motion);
+  const prefersReducedMotion = useReducedMotion() || motionMode !== "full";
   const trimmedSearch = search.trim();
   const hasQuery = Boolean(trimmedSearch) || hasCriteria;
   const searchableQuery = isComposing ? "" : trimmedSearch;

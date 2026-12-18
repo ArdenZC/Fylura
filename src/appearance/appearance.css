@@ -251,3 +251,12 @@
     background-image: radial-gradient(100px 44px at var(--glint-x,50%) var(--glint-y,50%),#ffffff38,transparent) !important;
   }
 }
+
+/* Large sheets share the wallpaper blur. Keep live refraction on small
+   controls, floating menus and dialogs, where the underlying content moves. */
+:root[data-appearance="liquid"] .zc-app-frame :is(.zc-app-workspace,
+  .file-library-navigation-slot, .file-library-content-slot, .browse-folder-with-location-row,
+  .wb-shared-multi-tree, .file-library-context-panel-inline) {
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}

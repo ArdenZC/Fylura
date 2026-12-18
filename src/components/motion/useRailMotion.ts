@@ -4,10 +4,12 @@ import { playMotion, prefersReducedMotion } from "../../utils/motion";
 // A continuous glide, with no overshoot. Sample once per selection so the
 // compositor can run the entire trip even while the destination mounts.
 export function railGlide(distance: number, velocity = 0, initialStretch = 0) {
-  const duration = 325 + Math.min(135, Math.abs(distance) * .42);
+  const duration = 275 + Math.min(118, Math.abs(distance) * .45);
   // Carry forward velocity on a second click. Reverse immediately on a U-turn.
-  const momentum = Math.sign(velocity) === Math.sign(distance) ? 0
-    : Math.sign(velocity) * Math.min(Math.abs(distance) * 2.5, Math.abs(velocity) * duration);
+  const carry = Math.sign(velocity) === Math.sign(distance) ? 0 : Math.abs(velocity) * duration;
+  // A nonzero starting slope avoids spending the first frames at rest.
+  const momentum = -Math.sign(distance) * Math.min(Math.abs(distance) * 2.5,
+    Math.max(carry, Math.min(105, Math.abs(distance) * 1.4)));
   const frames = Array.from({ length: 33 }, (_, index) => {
     const t = index / 32;
     const rest = 1 - t;
@@ -82,9 +84,9 @@ export function useRailMotion(enabled: boolean, view: string) {
       return;
     }
 
-    function align(slide: boolean) {
-      if (!item || !nav || !lens) return;
-      const target = item.getBoundingClientRect();
+    function align(slide: boolean, destination = item) {
+      if (!destination || !nav || !lens) return;
+      const target = destination.getBoundingClientRect();
       const top = target.top - nav.getBoundingClientRect().top - nav.clientTop + nav.scrollTop;
       if (!target.height) return;
       // CSS serializes subpixel positions at lower precision than DOMRect.
@@ -111,11 +113,82 @@ export function useRailMotion(enabled: boolean, view: string) {
     }
 
     align(true);
-    if (typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(() => align(false));
-    observer.observe(nav);
-    observer.observe(item);
-    return () => observer.disconnect();
+    // Start the compositor before React mounts a different page. The preview
+    // never changes aria-current or navigates until the pointer is released.
+    let held: { id: number; origin: HTMLElement; preview: HTMLElement } | undefined;
+    const buttonAt = (event: PointerEvent) => {
+      const button = event.target instanceof Element ? event.target.closest<HTMLElement>(".zc-nav-item") : null;
+      return button && nav.contains(button) && !button.matches(":disabled,[data-nav-action]") ? button : null;
+    };
+    function preview(button: HTMLElement) {
+      if (!held) return;
+      held.preview.removeAttribute("data-rail-preview");
+      held.preview = button;
+      button.setAttribute("data-rail-preview", "");
+      align(true, button);
+    }
+    let cancelled = false;
+    const down = (event: PointerEvent) => {
+      cancelled = false;
+      const button = buttonAt(event);
+      if (!button || held || !event.isPrimary || event.button !== 0 || event.pointerType === "touch"
+          || prefersReducedMotion() || document.documentElement.dataset.glassMotion === "light") return;
+      held = { id: event.pointerId, origin: button, preview: button };
+      preview(button);
+      window.addEventListener("pointermove", move);
+      window.addEventListener("pointerup", release, true);
+      window.addEventListener("pointercancel", cancel);
+      window.addEventListener("blur", cancel);
+      window.addEventListener("keydown", escape);
+    };
+    const move = (event: PointerEvent) => {
+      if (cancelled || held?.id !== event.pointerId) return;
+      const button = buttonAt(event);
+      if (button && button !== held.preview) preview(button);
+    };
+    const clear = () => {
+      held?.preview.removeAttribute("data-rail-preview");
+      held = undefined;
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", release, true);
+      window.removeEventListener("pointercancel", cancel);
+      window.removeEventListener("blur", cancel);
+      window.removeEventListener("keydown", escape);
+    };
+    const cancel = () => { clear(); align(true); };
+    const escape = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || !held || !item) return;
+      cancelled = true;
+      preview(item);
+    };
+    const suppressCancelledClick = (event: MouseEvent) => {
+      if (cancelled && event.detail > 0) event.stopPropagation();
+      cancelled = false;
+    };
+    const release = (event: PointerEvent) => {
+      if (!held || held.id !== event.pointerId) return;
+      const button = buttonAt(event);
+      if (!button || cancelled) return cancel();
+      const drag = button !== held.origin;
+      clear();
+      align(true, button);
+      if (drag) {
+        button.focus({ preventScroll: true });
+        button.click();
+      }
+    };
+    nav.addEventListener("pointerdown", down);
+    nav.addEventListener("click", suppressCancelledClick, true);
+    const observer = typeof ResizeObserver === "undefined" ? null
+      : new ResizeObserver(() => align(false, held?.preview ?? item));
+    observer?.observe(nav);
+    observer?.observe(item);
+    return () => {
+      clear();
+      nav.removeEventListener("pointerdown", down);
+      nav.removeEventListener("click", suppressCancelledClick, true);
+      observer?.disconnect();
+    };
   }, [enabled, view]);
   return ref;
 }

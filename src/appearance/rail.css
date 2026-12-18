@@ -99,7 +99,9 @@
     fill: color-mix(in srgb, currentColor 32%, transparent);
     clip-path: inset(100% 0 0);
   }
-  & [aria-current="page"] .ap-rail-ink { clip-path: inset(0); }
+  & .zc-sidebar-nav:not(:has([data-rail-preview])) [aria-current="page"] .ap-rail-ink,
+  & [data-rail-preview] .ap-rail-ink { clip-path: inset(0); }
+  & .zc-sidebar-nav { user-select: none; }
   & .zc-nav-item {
     /* A pressed slot must stay fixed. Only the glass responds to pressure. */
     transform: none;

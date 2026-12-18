@@ -1,6 +1,9 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { railGlide, railInkClip, sameRailSlot } from "../src/components/motion/useRailMotion";
+import { createElement } from "react";
+import { createRoot } from "react-dom/client";
+import { flushSync } from "react-dom";
+import { useRailMotion, railGlide, railInkClip, sameRailSlot } from "../src/components/motion/useRailMotion";
 import { playBadgePop, playMotion, playPageEnter } from "../src/utils/motion";
 
 function surface() {
@@ -63,7 +66,10 @@ describe("vertical selection glide", () => {
   it.each([54, -54, 378, -378])("slides %i pixels without going past the target", distance => {
     const { frames } = railGlide(distance);
     expect(frames[0].position).toBe(distance);
-    expect(frames[16].position / distance).toBeCloseTo(.3125);
+    // Motion is already visible on the first display refresh at 60 Hz.
+    expect(Math.abs(distance - frames[1].position)).toBeGreaterThan(2);
+    expect(frames[16].position / distance).toBeGreaterThan(.2);
+    expect(frames[16].position / distance).toBeLessThan(.31);
     expect(Math.abs(frames[32].position)).toBe(0);
     frames.slice(1).forEach((frame, i) => {
       expect(Math.abs(frame.position)).toBeLessThanOrEqual(Math.abs(frames[i].position));
@@ -79,4 +85,39 @@ describe("vertical selection glide", () => {
     expect(reverse.frames[0].stretch).toBeCloseTo(middle.stretch);
     expect(reverse.frames[1].position).toBeLessThan(reverse.frames[0].position);
   });
+});
+
+it("previews on press and commits only the released rail item", () => {
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  const select = vi.fn();
+  function Rail() {
+    const ref = useRailMotion(true, "library");
+    return createElement("nav", null, createElement("span", { ref }),
+      ...[0, 1, 2].map(i => createElement("button", {
+        key: i, className: "zc-nav-item", "aria-current": i === 0 ? "page" : undefined,
+        onClick: () => select(i)
+      })));
+  }
+  try {
+    flushSync(() => root.render(createElement(Rail)));
+    const buttons = host.querySelectorAll("button");
+    const pointer = (type: string, index: number) => buttons[index].dispatchEvent(
+      new PointerEvent(type, { bubbles: true, pointerId: 1, isPrimary: true, pointerType: "mouse", button: 0 })
+    );
+    pointer("pointerdown", 1);
+    expect(buttons[1].hasAttribute("data-rail-preview")).toBe(true);
+    pointer("pointermove", 2);
+    expect(buttons[2].hasAttribute("data-rail-preview")).toBe(true);
+    expect(select).not.toHaveBeenCalled();
+    pointer("pointerup", 2);
+    expect(select).toHaveBeenCalledWith(2);
+    pointer("pointerdown", 0);
+    pointer("pointercancel", 0);
+    expect(host.querySelector("[data-rail-preview]")).toBeNull();
+    expect(select).toHaveBeenCalledOnce();
+  } finally {
+    root.unmount();
+    host.remove();
+  }
 });

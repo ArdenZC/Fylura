@@ -86,7 +86,7 @@
   width: 36px;
   height: 36px;
   border-radius: 12px;
-  background: linear-gradient(155deg, var(--tile, #309cfb), color-mix(in srgb, var(--tile, #309cfb) 76%, #002776));
+  background: linear-gradient(155deg in srgb, var(--tile, #309cfb), color-mix(in srgb, var(--tile, #309cfb) 76%, #002776));
   color: white;
 }
 .browse-mode[data-browse-state="locations"] [data-shortcut="system:home"] { --tile: #fb9541; }

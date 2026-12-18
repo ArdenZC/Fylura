@@ -2,7 +2,7 @@
    not create a backdrop containing block for portalled menus. */
 :root[data-appearance="liquid"] .wb-workbench > header.wb-tabs-row {
   --bar-fill: rgb(var(--glass-rgb) / clamp(max(.52,var(--glass-floor,0)), calc(.64 + var(--glass-bias)), .98));
-  --bar-sheen: linear-gradient(145deg, color-mix(in srgb, var(--glass-rim) 24%, transparent), transparent 62%);
+  --bar-sheen: linear-gradient(145deg in srgb, color-mix(in srgb, var(--glass-rim) 24%, transparent), transparent 62%);
   border: 0;
   padding: 0;
   margin: 0 0 8px;

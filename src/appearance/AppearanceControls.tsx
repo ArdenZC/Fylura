@@ -77,14 +77,14 @@ export function AppearanceControls({ t, quick = false }: { t: Translator; quick?
   const setTheme = useAppStore(s => s.setTheme);
   const setDensity = useAppStore(s => s.setDensity);
 
-  function range(key: "clarity" | "blur" | "zoom" | "x" | "y", label: string, min = 0, max = 100) {
+  function range(key: "clarity" | "blur" | "photoBlur" | "zoom" | "x" | "y", label: string, min = 0, max = 100) {
     return <label className="ap-range">
       {label}
       <input type="range" min={min} max={max} value={p[key]} aria-label={label}
-        aria-valuetext={`${p[key]}${key === "blur" ? " px" : "%"}`}
+        aria-valuetext={`${p[key]}${key === "blur" || key === "photoBlur" ? " px" : "%"}`}
         style={{ backgroundSize: `${(p[key] - min) / (max - min) * 100}% 4px` }}
         onChange={e => update({ [key]: e.target.valueAsNumber })} />
-      <span>{p[key]}{key === "blur" ? " px" : "%"}</span>
+      <span>{p[key]}{key === "blur" || key === "photoBlur" ? " px" : "%"}</span>
     </label>;
   }
 
@@ -149,16 +149,16 @@ export function AppearanceControls({ t, quick = false }: { t: Translator; quick?
         <button type="button" aria-pressed={p.background === "default"} onClick={() => background("default")}>{t("glassDefault")}</button>
         <button type="button" aria-pressed={p.background === "solid"} onClick={() => background("solid")}>{t("glassSolid")}</button>
         <input type="color" aria-label={t("glassSolid")} value={p.color} onChange={e => update({ color: e.target.value, background: "solid" })} />
-        {photo.url && <button type="button" aria-pressed={p.background === "photo"} onClick={() => background("photo")}>{t("glassPhoto")}</button>}
-        {(photo.url || photo.failed) && <button type="button" disabled={photo.busy} onClick={() => {
-          if (removePhoto() && p.background === "photo") background("default");
+        {photo.url && <button type="button" aria-pressed={p.background === "photo"} onClick={() => background("photo")}>{t("glassPhoto")}{photo.resolution && " · " + photo.resolution}</button>}
+        {(photo.url || photo.failed) && <button type="button" disabled={photo.busy} onClick={async () => {
+          if (await removePhoto() && useAppearance.getState().value.background === "photo") background("default");
         }}>{t("glassRemove")}</button>}
       </div>
       <small>{t("glassNote")}</small>
       {(failed || photo.failed) && <span role="alert">{t("glassError")}</span>}
       {unsaved && <span role="alert">{t("glassUnsaved")}</span>}
       {range("clarity", t("glassClarity"))}
-      {range("blur", t("glassBlur"), 0, 32)}
+      {range(p.background === "photo" ? "photoBlur" : "blur", t("glassBlur"), 0, 32)}
       {quick && adjustments}
     </div>
     {quick ? <div className="ap-controls ap-layout">

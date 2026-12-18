@@ -1,12 +1,13 @@
 import { create } from "zustand";
+import { cacheWallpaper, cachedWallpaper, discardWallpaper } from "./wallpaperCache";
 
 // Keep a bounded, re-encoded local copy. No path, metadata, or executable SVG input.
 export const photoKey = "zc-wallpaper-jpeg-v1";
 const maxLength = 1_200_000;
 export const maxPhotoBytes = 100 * 1024 * 1024;
 export const maxPhotoPixels = 64_000_000;
-type Photo = { url: string; tint: string; busy: boolean; failed: boolean };
-export const usePhoto = create<Photo>(() => ({ url: "", tint: "", busy: false, failed: false }));
+type Photo = { resolution: string; url: string; tint: string; busy: boolean; failed: boolean };
+export const usePhoto = create<Photo>(() => ({ resolution: "", url: "", tint: "", busy: false, failed: false }));
 
 function install(data: string) {
   if (data.length > maxLength || !/^[a-zA-Z0-9+/]+=*$/.test(data)) throw Error("Invalid image");
@@ -17,28 +18,47 @@ function install(data: string) {
   return URL.createObjectURL(new Blob([bytes], { type: "image/jpeg" }));
 }
 
-function replace(url: string, tint: string) {
+function replace(url: string, tint: string, resolution = "") {
   const old = usePhoto.getState().url;
-  usePhoto.setState({ url, tint, failed: false });
+  usePhoto.setState({ url, tint, resolution, failed: false });
   if (old) URL.revokeObjectURL(old);
 }
 
-export function restorePhoto(refresh = false) {
+function currentKey(): string | undefined {
+  try {
+    const key = JSON.parse(localStorage.getItem(photoKey) ?? "null")?.key;
+    return typeof key === "string" ? key : undefined;
+  } catch { return undefined; }
+}
+
+export async function restorePhoto(refresh = false) {
   if (!refresh && usePhoto.getState().url) return;
   try {
     const raw = localStorage.getItem(photoKey);
     if (!raw) return replace("", "");
-    const { data, tint } = JSON.parse(raw);
+    const { data, tint, key, resolution } = JSON.parse(raw);
     if (!/^#[0-9a-f]{6}$/i.test(tint)) throw Error("Invalid tint");
-    replace(install(data), tint);
+    const size = /^\d+ × \d+$/.test(resolution) ? resolution : "";
+    replace(install(data), tint, key ? "" : size);
+    if (typeof key === "string") {
+      try {
+        const blob = await cachedWallpaper(key);
+        if (currentKey() === key) replace(URL.createObjectURL(blob), tint, size);
+      } catch {
+        if (currentKey() === key) usePhoto.setState({ failed: true });
+      }
+    }
   } catch {
     replace("", "");
     usePhoto.setState({ failed: true });
   }
 }
 
-export function removePhoto() {
+export async function removePhoto() {
+  const key = currentKey();
   try {
+    if (key) await discardWallpaper(key);
+    if (key !== currentKey()) return false;
     localStorage.removeItem(photoKey);
     replace("", "");
     return true;
@@ -87,6 +107,11 @@ export function validPhotoSize(width: number, height: number) {
   return width > 0 && height > 0 && width * height <= maxPhotoPixels;
 }
 
+export function displaySize(width: number, height: number) {
+  const scale = Math.min(1, 8192 / Math.max(width, height), Math.sqrt(36_000_000 / (width * height)));
+  return { width: Math.max(1, Math.floor(width * scale)), height: Math.max(1, Math.floor(height * scale)) };
+}
+
 export async function importPhoto(file: File) {
   if (usePhoto.getState().busy || !file.size || file.size > maxPhotoBytes ||
       !/^image\/(png|jpeg|webp|avif)$/.test(file.type)) return false;
@@ -108,35 +133,53 @@ export async function importPhoto(file: File) {
     if (!validPhotoSize(width, height)) return false;
     const ctx = canvas.getContext("2d", { alpha: false });
     if (!ctx) return false;
-    const scale = Math.min(1, 3840 / Math.max(width, height));
-    if (scale < 1 && typeof createImageBitmap === "function") {
+    const size = displaySize(width, height);
+    if ((size.width < width || size.height < height) && typeof createImageBitmap === "function") {
       bitmap = await createImageBitmap(file, {
-        resizeWidth: Math.max(1, Math.round(width * scale)),
-        resizeHeight: Math.max(1, Math.round(height * scale)),
-        resizeQuality: "high"
+        resizeWidth: size.width, resizeHeight: size.height, resizeQuality: "high"
       }).catch(() => undefined);
     }
     if (!bitmap) await image.decode();
-    // Only the final bounded JPEG crosses the synchronous storage boundary.
-    for (const [edge, quality] of [[3840, .87], [2560, .84], [1920, .8], [1280, .76], [1024, .68]]) {
-      const ratio = Math.min(1, edge / Math.max(width, height));
-      canvas.width = Math.max(1, Math.round(width * ratio));
-      canvas.height = Math.max(1, Math.round(height * ratio));
-      ctx.fillStyle = "#dde8fa";
-      ctx.fillRect(0, 0, canvas.width, canvas.height);
-      ctx.drawImage(bitmap ?? image, 0, 0, canvas.width, canvas.height);
-      const blob = await encode(canvas, quality);
-      if (!blob || blob.type !== "image/jpeg" || blob.size > maxLength * .75) continue;
-      const data = await readCopy(blob);
-      const tint = sampleTint(canvas);
-      if (!tint || !data || data.length > maxLength) return false;
-      const url = URL.createObjectURL(blob);
-      try { localStorage.setItem(photoKey, JSON.stringify({ data, tint })); }
-      catch { URL.revokeObjectURL(url); continue; }
-      replace(url, tint);
-      return true;
+    canvas.width = size.width;
+    canvas.height = size.height;
+    ctx.fillStyle = "#dde8fa";
+    ctx.fillRect(0, 0, size.width, size.height);
+    ctx.drawImage(bitmap ?? image, 0, 0, size.width, size.height);
+    bitmap?.close();
+    bitmap = undefined;
+    image.removeAttribute("src");
+    const tint = sampleTint(canvas);
+    const blob = await encode(canvas, .92);
+    if (!tint || !blob || blob.type !== "image/jpeg") return false;
+    const resolution = size.width + " × " + size.height;
+    let copy = blob;
+    if (blob.size > maxLength * .75) {
+      // A small inline preview keeps startup and older clients functional.
+      const preview = document.createElement("canvas");
+      const ratio = Math.min(1, 800 / Math.max(size.width, size.height));
+      preview.width = Math.max(1, Math.round(size.width * ratio));
+      preview.height = Math.max(1, Math.round(size.height * ratio));
+      const small = preview.getContext("2d");
+      if (!small) return false;
+      small.drawImage(canvas, 0, 0, preview.width, preview.height);
+      const jpeg = await encode(preview, .78);
+      if (!jpeg) return false;
+      copy = jpeg;
     }
-    return false;
+    canvas.width = canvas.height = 0;
+    const data = await readCopy(copy);
+    if (!data || data.length > maxLength) return false;
+    const key = copy === blob ? undefined : await cacheWallpaper(blob);
+    const oldKey = currentKey();
+    try {
+      localStorage.setItem(photoKey, JSON.stringify({ data, tint, key, resolution }));
+    } catch {
+      if (key) await discardWallpaper(key);
+      return false;
+    }
+    replace(URL.createObjectURL(blob), tint, resolution);
+    if (oldKey) await discardWallpaper(oldKey).catch(() => usePhoto.setState({ failed: true }));
+    return true;
   } catch { return false; }
   finally {
     bitmap?.close();

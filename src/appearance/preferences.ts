@@ -15,6 +15,7 @@ export type Appearance = {
   y: number;
   clarity: number;
   blur: number;
+  photoBlur: number;
   tint: "auto" | "fixed";
   motion: "full" | "light" | "off";
   reduceTransparency: boolean;
@@ -23,7 +24,7 @@ export type Appearance = {
 export const preferenceKey = "zc-appearance-v1";
 export const defaults: Appearance = {
   style: "liquid", background: "default", color: "#85b7dd", fit: "cover",
-  zoom: 100, x: 50, y: 50, clarity: 55, blur: 8,
+  zoom: 100, x: 50, y: 50, clarity: 55, blur: 8, photoBlur: 0,
   tint: "auto", motion: "full", reduceTransparency: false
 };
 
@@ -46,6 +47,7 @@ export function readAppearance(storage: Pick<Storage, "getItem" | "length">): Ap
       zoom: limit(p.zoom, 100, 100, 180),
       x: limit(p.x, 50), y: limit(p.y, 50),
       clarity: limit(p.clarity, 55), blur: limit(p.blur, 8, 0, 32),
+      photoBlur: limit(p.photoBlur, p.background === "photo" ? limit(p.blur, 0, 0, 32) : 0, 0, 32),
       tint: p.tint === "fixed" ? "fixed" : "auto",
       motion: ["off", "light"].includes(p.motion) ? p.motion : "full",
       reduceTransparency: p.reduceTransparency === true

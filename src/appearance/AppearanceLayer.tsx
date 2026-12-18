@@ -102,6 +102,7 @@ export function AppearanceLayer({ dark }: { dark: boolean }) {
 
 export function WallpaperImage({ p, dark, photo }: { p: Appearance; dark: boolean; photo: string }) {
   const name = wallpaperName(p, dark);
+  const blur = name === "photo" ? p.photoBlur : p.blur;
   const background = name === "photo" && !photo ? (dark ? "deep_ocean" : "glacier_dawn") : name;
   return (
     <div data-wallpaper={background} style={{
@@ -111,7 +112,7 @@ export function WallpaperImage({ p, dark, photo }: { p: Appearance; dark: boolea
       backgroundPosition: `${p.x}% ${p.y}%`,
       transformOrigin: `${p.x}% ${p.y}%`,
       transform: `scale(${p.zoom / 100})`,
-      filter: p.blur ? `blur(${p.blur}px)` : undefined
+      filter: blur ? `blur(${blur}px)` : undefined
     }} />
   );
 }

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { defaults, readAppearance } from "../src/appearance/preferences";
-import { importPhoto, maxPhotoBytes, readabilityBoost, validPhotoSize } from "../src/appearance/wallpaper";
+import { displaySize, importPhoto, maxPhotoBytes, readabilityBoost, validPhotoSize } from "../src/appearance/wallpaper";
 import { surfaceFloor, wallpaperName } from "../src/appearance/AppearanceLayer";
 
 describe("appearance compatibility", () => {
@@ -9,6 +9,13 @@ describe("appearance compatibility", () => {
     expect(readAppearance({ length: 1, getItem: () => null }).style).toBe("classic");
     expect(readAppearance({ length: 1, getItem: () => "broken" }).style).toBe("classic");
     expect(readAppearance({ length: 1, getItem() { throw Error("unavailable"); } }).style).toBe("classic");
+  });
+
+  it("keeps photo blur independent and respects older active photo settings", () => {
+    const read = (value: object) => readAppearance({ length: 1, getItem: () => JSON.stringify(value) });
+    expect(read({ background: "default", blur: 8 }).photoBlur).toBe(0);
+    expect(read({ background: "photo", blur: 5 }).photoBlur).toBe(5);
+    expect(read({ background: "photo", blur: 8, photoBlur: 0 }).photoBlur).toBe(0);
   });
 
   it("accepts known options and rejects invalid URLs, colors and unbounded sizes", () => {
@@ -49,6 +56,15 @@ describe("local wallpaper bounds", () => {
     expect(validPhotoSize(8000, 8000)).toBe(true);
     expect(validPhotoSize(8000, 8001)).toBe(false);
     expect(validPhotoSize(0, 1000)).toBe(false);
+  });
+
+  it.each([[3840, 2160], [7680, 4320], [4320, 7680], [8192, 4320], [640, 480]])("preserves %i × %i pixels", (width, height) => {
+    expect(displaySize(width, height)).toEqual({ width, height });
+  });
+
+  it("bounds the decode surface for oversized panoramas and square photos", () => {
+    expect(displaySize(16000, 4000)).toEqual({ width: 8192, height: 2048 });
+    expect(displaySize(8000, 8000)).toEqual({ width: 6000, height: 6000 });
   });
 
   it("rejects oversized files and unsupported formats before loading", async () => {

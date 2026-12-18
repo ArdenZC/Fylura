@@ -97,18 +97,41 @@ it("previews on press and commits only the released rail item", () => {
       ...[0, 1, 2].map(i => createElement("button", {
         key: i, className: "zc-nav-item", "aria-current": i === 0 ? "page" : undefined,
         onClick: () => select(i)
-      })));
+      }, createElement("span", { className: "ap-rail-ink" }))));
   }
   try {
     flushSync(() => root.render(createElement(Rail)));
     const buttons = host.querySelectorAll("button");
+    const lens = host.querySelector("span")!;
+    const rect = (top: number) => new DOMRect(0, top, 48, 48);
+    lens.style.top = "0px";
+    lens.style.height = "48px";
+    const animate = () => ({ cancel: vi.fn() });
+    Object.assign(lens, { animate, getAnimations: () => [] });
+    const inkAnimations = Array.from(buttons, (button, index) => {
+      button.getBoundingClientRect = () => rect(index * 54);
+      const ink = button.querySelector("span")!;
+      const play = vi.fn(animate);
+      Object.assign(ink, { animate: play, getAnimations: () => [], getBoundingClientRect: button.getBoundingClientRect });
+      return play;
+    });
     const pointer = (type: string, index: number) => buttons[index].dispatchEvent(
       new PointerEvent(type, { bubbles: true, pointerId: 1, isPrimary: true, pointerType: "mouse", button: 0 })
     );
+    pointer("pointerdown", 2);
+    expect(inkAnimations[0]).toHaveBeenCalledOnce();
+    expect(inkAnimations[1]).not.toHaveBeenCalled();
+    expect(inkAnimations[2]).toHaveBeenCalledOnce();
+    pointer("pointercancel", 2);
+    pointer("pointerdown", 0);
+    pointer("pointermove", 1);
+    expect(inkAnimations[1]).not.toHaveBeenCalled();
+    pointer("pointercancel", 1);
     pointer("pointerdown", 1);
-    expect(buttons[1].hasAttribute("data-rail-preview")).toBe(true);
+    expect(buttons[1].dataset.railPreview).toBe("press");
     pointer("pointermove", 2);
-    expect(buttons[2].hasAttribute("data-rail-preview")).toBe(true);
+    expect(buttons[2].dataset.railPreview).toBe("drag");
+    expect(buttons[1].hasAttribute("data-rail-preview")).toBe(false);
     expect(select).not.toHaveBeenCalled();
     pointer("pointerup", 2);
     expect(select).toHaveBeenCalledWith(2);

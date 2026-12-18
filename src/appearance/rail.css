@@ -100,7 +100,7 @@
     clip-path: inset(100% 0 0);
   }
   & .zc-sidebar-nav:not(:has([data-rail-preview])) [aria-current="page"] .ap-rail-ink,
-  & [data-rail-preview] .ap-rail-ink { clip-path: inset(0); }
+  & [data-rail-preview="press"] .ap-rail-ink { clip-path: inset(0); }
   & .zc-sidebar-nav { user-select: none; }
   & .zc-nav-item {
     /* A pressed slot must stay fixed. Only the glass responds to pressure. */
@@ -137,7 +137,7 @@
     box-shadow: none !important;
   }
   & .zc-nav-item[aria-current="page"] { color: var(--zc-primary-text) !important; }
-  & .zc-nav-item:not([aria-current]):hover .ap-rail-symbol {
+  & .zc-sidebar-nav:not(:has([data-rail-preview])) .zc-nav-item:not([aria-current]):hover .ap-rail-symbol {
     color: color-mix(in srgb, var(--glass-ink) 60%, var(--zc-primary-text));
   }
   & :is(.zc-nav-item, .zc-sidebar-expand, .zc-sidebar-account):focus-visible { outline: 2px solid var(--zc-focus); outline-offset: -2px; }

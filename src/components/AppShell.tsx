@@ -567,7 +567,11 @@ export const Sidebar = memo(function Sidebar({
   const floating = rail && liquid;
   const lens = useRailMotion(floating, view);
   const [hint, setHint] = useState<{ label: string; top: number } | null>(null);
-  const clearHint = () => setHint(null);
+  const hintTimer = useRef<number | undefined>(undefined);
+  const clearHint = () => {
+    window.clearTimeout(hintTimer.current);
+    setHint(null);
+  };
   useEffect(() => {
     if (!floating) return;
     window.addEventListener("resize", clearHint);
@@ -587,7 +591,12 @@ export const Sidebar = memo(function Sidebar({
     };
     return {
       "aria-label": label,
-      onMouseEnter: (event: React.MouseEvent<HTMLButtonElement>) => show(event.currentTarget),
+      onMouseEnter: (event: React.MouseEvent<HTMLButtonElement>) => {
+        if (event.buttons) return;
+        const button = event.currentTarget;
+        hintTimer.current = window.setTimeout(() => show(button), 240);
+      },
+      onPointerDown: clearHint,
       onMouseLeave: clearHint,
       onFocus: (event: React.FocusEvent<HTMLButtonElement>) => {
         if (event.currentTarget.matches(":focus-visible")) show(event.currentTarget);

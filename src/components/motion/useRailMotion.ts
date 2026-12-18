@@ -36,7 +36,12 @@ export function railInkClip(offset: number, height: number, iconSize: number) {
 // Read icon geometry before moving the lens to avoid a second layout on pointerdown.
 function measureInks(nav: HTMLElement, target: DOMRect) {
   const center = target.top + target.height / 2;
-  return Array.from(nav.querySelectorAll<SVGElement>(".ap-rail-ink"), icon => {
+  // Only the current page and a direct press may show selected ink.
+  // A drag moves the glass alone until release commits its destination.
+  const inks = nav.querySelectorAll<SVGElement>(
+    '.zc-nav-item:is([aria-current="page"], [data-rail-preview="press"]) .ap-rail-ink'
+  );
+  return Array.from(inks, icon => {
     const rect = icon.getBoundingClientRect();
     return { icon, offset: rect.top + rect.height / 2 - center, size: rect.height };
   });
@@ -130,7 +135,7 @@ export function useRailMotion(enabled: boolean, view: string) {
       if (!held) return;
       held.preview.removeAttribute("data-rail-preview");
       held.preview = button;
-      button.setAttribute("data-rail-preview", "");
+      button.setAttribute("data-rail-preview", button === held.origin ? "press" : "drag");
       align(true, button);
     }
     let cancelled = false;

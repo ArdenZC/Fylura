@@ -16,6 +16,14 @@ export function surfaceFloor(name: ReturnType<typeof wallpaperName>, dark: boole
   return .68;
 }
 
+// Sharp local photos can put fine edges directly behind labels. Protect the
+// reading panes without blurring the photo or adding live backdrop filters.
+export function readingFloor(p: Appearance, floor: number) {
+  if (p.style !== "liquid" || p.background !== "photo") return floor;
+  const sharpness = Math.max(0, 1 - p.photoBlur / 8);
+  return floor + (.98 - floor) * .6 * sharpness;
+}
+
 export function AppearanceLayer({ dark }: { dark: boolean }) {
   const p = useAppearance(s => s.value);
   const photo = usePhoto(s => s.url);
@@ -49,8 +57,9 @@ export function AppearanceLayer({ dark }: { dark: boolean }) {
       ? readabilityBoost(name === "photo" ? tint : p.color, dark) : 0;
     root.style.setProperty("--glass-protection", String(boost));
     // Keep the clarity slider responsive even when contrast protection is active.
-    const floor = surfaceFloor(name, dark, p.color);
-    root.style.setProperty("--glass-floor", String(floor * (1 + (100 - p.clarity) * .002)));
+    const floor = surfaceFloor(name, dark, p.color) * (1 + (100 - p.clarity) * .002);
+    root.style.setProperty("--glass-floor", String(floor));
+    root.style.setProperty("--reading-floor", String(readingFloor(p, floor)));
     root.style.setProperty("--ambient-photo", name === "photo" && p.tint === "auto" && tint ? tint : "transparent");
   }, [p, name, tint, dark]);
 

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { defaults, readAppearance } from "../src/appearance/preferences";
 import { displaySize, importPhoto, maxPhotoBytes, readabilityBoost, validPhotoSize } from "../src/appearance/wallpaper";
-import { surfaceFloor, wallpaperName } from "../src/appearance/AppearanceLayer";
+import { readingFloor, surfaceFloor, wallpaperName } from "../src/appearance/AppearanceLayer";
 
 describe("appearance compatibility", () => {
   it("reserves Liquid Glass for empty profiles and keeps established profiles classic", () => {
@@ -39,6 +39,17 @@ describe("appearance compatibility", () => {
       expect(surfaceFloor("photo", dark, defaults.color)).toBe(.8);
       expect(surfaceFloor("solid", dark, dark ? "#ffffff" : "#000000")).toBe(.8);
     }
+  });
+
+  it("protects sharp photo text while keeping the clarity slider and independent blur responsive", () => {
+    const photo = { ...defaults, background: "photo" as const };
+    const sharp = readingFloor(photo, .8);
+    expect(sharp).toBeGreaterThan(.9);
+    expect(readingFloor(photo, .96)).toBeGreaterThan(sharp);
+    expect(readingFloor({ ...photo, photoBlur: 4 }, .8)).toBeLessThan(sharp);
+    expect(readingFloor({ ...photo, photoBlur: 8 }, .8)).toBe(.8);
+    expect(readingFloor({ ...photo, style: "classic" }, .8)).toBe(.8);
+    expect(readingFloor(defaults, 0)).toBe(0);
   });
 
   it("switches the automatic wallpaper only, preserving explicit choices in both modes", () => {

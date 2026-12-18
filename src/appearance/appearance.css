@@ -95,6 +95,9 @@
   border-radius: 18px;
 }
 :root[data-appearance="liquid"] .zc-app-frame #zc-main-sidebar { --alpha: var(--glass-nav); }
+:root[data-appearance="liquid"] .zc-app-frame :is(#zc-main-sidebar, .zc-app-workspace) {
+  --glass-floor: var(--reading-floor, 0);
+}
 :root[data-appearance="liquid"] :is(.zc-titlebar-search,.zc-nav-item[aria-current="page"],.ap-trigger) {
   background: rgb(var(--glass-rgb) / calc(.75 + var(--glass-bias))) !important;
   border-radius: 999px;

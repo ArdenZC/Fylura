@@ -27,7 +27,7 @@ import {
 } from "lucide-react";
 import { useRailMotion } from "./motion/useRailMotion";
 import { useAppearance } from "../appearance/preferences";
-import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { lazy, memo, Suspense, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { tauriApi } from "../api/tauriApi";
 import { CommandModal, type SpotlightRecentFileItem } from "./CommandModal";
 import { OnboardingDialog } from "./OnboardingDialog";
@@ -899,10 +899,20 @@ export const ToastContainer = memo(function ToastContainer() {
   );
 });
 
+// Only remember which lazy modules have rendered. No page state or DOM is retained.
+const renderedViews = new Set<View>();
+
 const AppViewContent = memo(function AppViewContent() {
   const { view } = useNavigationContext();
   const { t } = useI18nContext();
 
+  // The parent is keyed by view. Let a cold module resolve in a deferred
+  // render without committing a Suspense fallback for each navigation.
+  const ready = useDeferredValue(true, renderedViews.has(view));
+  useEffect(() => {
+    if (ready) renderedViews.add(view);
+  }, [ready, view]);
+  const loading = <div role="status" className="zc-delayed-loading flex h-full min-h-32 items-center justify-center p-6 text-xs text-[var(--zc-text-tertiary)]">{t("loading")}</div>;
   let content;
   if (view === "scanner") content = <ScannerView />;
   else if (view === "cleanup") content = <StorageCleanupView />;
@@ -912,7 +922,7 @@ const AppViewContent = memo(function AppViewContent() {
   else if (view === "restore") content = <RestoreView />;
   else if (view === "safe_trash") content = <RestoreView safeTrashOnly />;
   else content = <SettingsView />;
-  return <Suspense fallback={<div className="flex h-full min-h-32 items-center justify-center p-6 text-xs text-[var(--zc-text-tertiary)]">{t("loading")}</div>}>{content}</Suspense>;
+  return <Suspense fallback={loading}>{ready ? content : loading}</Suspense>;
 });
 
 export function shouldShowAIProcessingModeStatus(state: AIProcessingModeState) {

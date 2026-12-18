@@ -883,7 +883,7 @@ export function CommandModal({
           <div className="px-4 py-2 text-sm text-[var(--zc-text-primary)]" role="alert">{commandError}</div>
         )}
         {showGlobalIndexMeta && (
-          <div className="flex items-center justify-between gap-3 border-b border-[var(--zc-divider)] px-4 py-2 text-[11px] leading-tight text-[var(--zc-text-secondary)]">
+          <div data-search-coverage className="flex items-center justify-between gap-3 border-b border-[var(--zc-divider)] px-4 py-2 text-[11px] leading-tight text-[var(--zc-text-secondary)]">
             <span className="min-w-0 truncate" title={globalSearchIndexMeta}>{globalSearchIndexMeta}</span>
             {hasQuery && !isContinuation && page?.nextOffset == null && page?.exactTotal != null && (
               <span className="shrink-0" role="status">{t("globalSearchTotal")} {page.exactTotal}</span>

@@ -594,6 +594,10 @@ describe("File Library manual management workflow", () => {
     await render();
     await click(t("fmTasks"));
     expect(document.body.textContent).toContain(t("fmTaskNeedsReview"));
+    const entry = document.querySelector(".fm-task-list .fm-task-entry")!;
+    expect(entry.getAttribute("data-task-status")).toBe("fmTaskNeedsReview");
+    expect(entry.querySelector(".fm-path")?.textContent).toContain(interrupted.name_after);
+    expect(entry.querySelector("summary")?.textContent).toBe(`${t("fmTaskCompleted")} 0/1`);
     expect(document.body.textContent).toContain(t("fmTaskPhaseCleanupPending"));
     expect([...document.querySelectorAll("button")].some((item) => item.textContent?.trim() === t("fmRetrySafe"))).toBe(false);
 

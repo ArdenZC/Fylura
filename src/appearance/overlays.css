@@ -1,0 +1,76 @@
+/* Keep neutral controls translucent without changing primary actions or file previews. */
+:root[data-appearance="liquid"]:not([data-solid-glass]) {
+  --glass-control-fill: rgb(var(--glass-rgb) / .40);
+  --glass-popover: color-mix(in srgb, rgb(var(--glass-rgb) / clamp(max(.68,var(--glass-floor,0)),calc(.76 + var(--glass-bias)),.98)) 92%, var(--zc-primary));
+
+  & :is(.zc-app-workspace, [data-command-overlay="main"], .ap-dialog) button {
+    --zc-surface-base: var(--glass-control-fill);
+    --zc-surface: var(--glass-control-fill);
+    --zc-surface-hover: rgb(var(--glass-rgb) / .76);
+  }
+  & .zc-app-workspace input[type="checkbox"] { --zc-surface: var(--glass-control-fill); }
+  & :is(.zc-quiet-pill, .zc-spot-loc-pill) { border-radius: 18px; }
+  & :is([data-command-overlay="main"] [data-command-modal], .wb-workbench .fm-panel) {
+    background: var(--glass-popover) !important;
+    backdrop-filter: blur(26px) saturate(135%);
+    border: 1px solid var(--glass-rim) !important;
+    border-radius: 22px !important;
+    box-shadow: var(--glass-panel), 0 16px 48px -14px var(--glass-shadow) !important;
+    color: var(--glass-ink);
+  }
+  & [data-command-overlay="main"] {
+    & .zc-spot-foot { background: var(--glass-control-fill); }
+    & [data-command-modal] { max-width: 680px; }
+    & div:has(> .command-input) { min-height: 58px; padding-inline: 18px; }
+    & .command-input { font-size: 16px; }
+    & [data-spotlight-idle-action], & [data-result-kind] { border-radius: 13px; }
+    & [data-result-kind][aria-selected="true"] {
+      background: color-mix(in srgb,var(--zc-primary) 14%,var(--glass-control-fill));
+      box-shadow: inset 0 0 0 1px var(--zc-primary-border);
+    }
+  }
+  & .wb-workbench .fm-panel[data-panel-kind="tasks"] {
+    overflow: clip;
+    width: min(430px,calc(100vw - 36px));
+    max-height: min(620px,calc(100dvh - 150px));
+    & .fm-panel-heading { padding: 10px 16px; }
+    & .fm-panel-heading h2 { font-size: 16px; }
+    & button { border-radius: 18px; }
+    & .fm-panel-body { padding: 0 12px; }
+    & .fm-panel-body > * { margin-block: 10px; }
+    & .fm-task-entry {
+      background: rgb(var(--glass-rgb) / .37);
+      border-color: var(--glass-rim);
+      border-radius: 15px;
+      padding: 12px;
+      font-size: 13px;
+    }
+    & .fm-task-heading > span { color: var(--glass-muted); font-size: 12px; }
+    & :is(.fm-path, .fm-muted) { font-size: 12px; line-height: 1.55; }
+    & :is([data-task-status="fmTaskNeedsReview"], [data-task-status="fmTaskPartial"]) > .fm-task-heading strong {
+      color: var(--zc-warning-text);
+    }
+    & [data-task-status="fmTaskFailed"] > .fm-task-heading strong { color: var(--zc-danger-text); }
+    & summary { padding-block: 3px; }
+    & .fm-task-actions {
+      padding: 10px 14px;
+      background: rgb(var(--glass-rgb) / .22);
+      border-top: 1px solid var(--zc-divider);
+      justify-content: space-between;
+    }
+  }
+}
+
+.fm-panel .fm-task-actions { flex: none; padding: 8px 12px; }
+
+/* Neither toolbar's single-line layout should clip safety or coverage text. */
+.fm-panel[data-panel-kind="tasks"] .fm-panel-body,
+.fm-panel[data-panel-kind="tasks"] .fm-path {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+[data-command-overlay="main"] [data-search-coverage] {
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  & > span[title] { white-space: normal; flex: 1 1 280px; line-height: 1.5; }
+}

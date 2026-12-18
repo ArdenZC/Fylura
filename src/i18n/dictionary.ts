@@ -1036,7 +1036,7 @@ const zh = {
   fmMoveBasket: "移动文件篮…",
   fmClearBasket: "清空文件篮",
   fmResults: "操作结果",
-  fmHistory: "History / 恢复",
+  fmHistory: "历史与恢复",
   fmOpenDestination: "查看目标目录",
   fmRestoreHelp: "成功的移动可在 History 中按身份验证恢复。复制不会提供未经核验的删除式撤销。",
   fmCopyPreview: "复制预览",

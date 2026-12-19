@@ -168,7 +168,10 @@ it("previews on press and commits only the released rail item", () => {
     expect(buttons[2].dataset.railPreview).toBe("drag");
     expect(buttons[1].hasAttribute("data-rail-preview")).toBe(false);
     expect(select).not.toHaveBeenCalled();
+    const measure = vi.spyOn(buttons[2], "getBoundingClientRect");
     pointer("pointerup", 2);
+    expect(measure).not.toHaveBeenCalled();
+    measure.mockRestore();
     expect(select).toHaveBeenCalledWith(2);
     pointer("pointerdown", 0);
     pointer("pointercancel", 0);

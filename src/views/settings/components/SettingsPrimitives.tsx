@@ -189,10 +189,10 @@ type SettingsPageContextValue = {
 
 const SettingsPageContext = createContext<SettingsPageContextValue | null>(null);
 
-function settingsSectionCount(container: HTMLElement | null, sectionId: string) {
-  const section = container?.querySelector<HTMLElement>(`[id="${sectionId}"]`);
-  if (!section) return 0;
-  return section.querySelectorAll<HTMLElement>("[data-settings-row], [data-settings-item]").length;
+const settingsItemSelector = "[data-settings-row], [data-settings-item]";
+
+function containsSettingsItem(node: Node) {
+  return node instanceof Element && (node.matches(settingsItemSelector) || !!node.querySelector(settingsItemSelector));
 }
 
 function sameCounts(left: Record<string, number>, right: Record<string, number>) {
@@ -404,12 +404,25 @@ export function SettingsLayout({
       const next: Record<string, number> = {};
       for (const section of sections) {
         const members = section.memberIds ?? [section.id];
-        next[section.id] = members.reduce((total, id) => total + settingsSectionCount(container, id), 0);
+        next[section.id] = members.reduce((total, id) => {
+          const member = container.ownerDocument.getElementById(id);
+          return member && container.contains(member)
+            ? total + member.querySelectorAll(settingsItemSelector).length : total;
+        }, 0);
       }
       setCounts((current) => sameCounts(current, next) ? current : next);
     };
     measure();
-    const observer = new MutationObserver(measure);
+    // Badge text, search results and select options do not change row counts.
+    const observer = new MutationObserver(records => {
+      for (const record of records) {
+        if (Array.from(record.addedNodes).some(containsSettingsItem)
+          || Array.from(record.removedNodes).some(containsSettingsItem)) {
+          measure();
+          break;
+        }
+      }
+    });
     observer.observe(container, { childList: true, subtree: true });
     return () => observer.disconnect();
     // eslint-disable-next-line react-hooks/exhaustive-deps

@@ -82,6 +82,7 @@ function animateSelection(icons: ReturnType<typeof measureInks>, lens: HTMLEleme
 export function useRailMotion(enabled: boolean, view: string) {
   const ref = useRef<HTMLSpanElement>(null);
   const flight = useRef<ReturnType<typeof animateSelection>>(null);
+  const alignedItem = useRef<HTMLElement | null>(null);
   useLayoutEffect(() => {
     const nav = ref.current?.parentElement;
     if (!enabled || !nav || typeof ResizeObserver === "undefined") return;
@@ -103,12 +104,16 @@ export function useRailMotion(enabled: boolean, view: string) {
   }, [enabled]);
 
   useLayoutEffect(() => {
-    if (!enabled) flight.current = null;
+    if (!enabled) {
+      alignedItem.current = null;
+      flight.current = null;
+    }
     const lens = ref.current;
     const nav = lens?.parentElement;
     if (!enabled || !lens || !nav) return;
     const item = nav.querySelector<HTMLElement>('.zc-nav-item[aria-current="page"]');
     if (!item) {
+      alignedItem.current = null;
       lens.hidden = true;
       return;
     }
@@ -118,6 +123,7 @@ export function useRailMotion(enabled: boolean, view: string) {
       const target = destination.getBoundingClientRect();
       const top = target.top - nav.getBoundingClientRect().top - nav.clientTop + nav.scrollTop;
       if (!target.height) return;
+      alignedItem.current = destination;
       // CSS serializes subpixel positions at lower precision than DOMRect.
       // ResizeObserver also runs on initial observation, during the slide.
       if (!lens.hidden && sameRailSlot(lens.style, top, target.height)) return;
@@ -143,7 +149,10 @@ export function useRailMotion(enabled: boolean, view: string) {
       flight.current = animateSelection(icons, lens, target, glide);
     }
 
-    align(true);
+    // A pointer preview already measured the destination. Reading it again
+    // during the view commit would force layout of the incoming workspace.
+    // The initial ResizeObserver delivery still corrects changes before paint.
+    if (alignedItem.current !== item || typeof ResizeObserver === "undefined") align(true);
     // Start the compositor before React mounts a different page. The preview
     // never changes aria-current or navigates until the pointer is released.
     let held: { id: number; origin: HTMLElement; preview: HTMLElement } | undefined;
@@ -202,7 +211,7 @@ export function useRailMotion(enabled: boolean, view: string) {
       if (!button || cancelled) return cancel();
       const drag = button !== held.origin;
       clear();
-      align(true, button);
+      if (alignedItem.current !== button) align(true, button);
       if (drag) {
         button.focus({ preventScroll: true });
         button.click();

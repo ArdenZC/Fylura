@@ -4,7 +4,7 @@ import { prefersReducedMotion } from "../../utils/motion";
 const SEGMENT_GROUP_SELECTOR = [
   ".zc-seg",
   "[data-segmented-control='true']",
-  ".settings-v340-segment",
+  ".settings-v340-segment:not(button)",
   ".file-library-view-switch"
 ].join(",");
 

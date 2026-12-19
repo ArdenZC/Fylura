@@ -69,7 +69,6 @@ export function BrowseMode({ locationRow }: { locationRow?: ReactNode } = {}) {
   });
   const { platform } = useCommandContext();
   const pathPlatform = fileLibraryPathPlatform(platform);
-  const mounted = useMountedLocations(!pane?.wideMultiPane && (pane?.visible ?? true));
   const source = useBrowseSourceOwner({ controller, state, t, platform, showHidden });
   const currentPath = useMemo(() => state.detachedBrowse ? ""
     : currentWorkbenchBrowsePath(routingHint, pane?.pathTargetKey, state.workspace.session.currentTarget) ?? "",
@@ -91,6 +90,9 @@ export function BrowseMode({ locationRow }: { locationRow?: ReactNode } = {}) {
     return () => observer.disconnect();
   }, [currentPath, breadcrumbHost, source.breadcrumbs.length]);
   const showingLocationPicker = state.detachedBrowse || source.showLocationPicker || source.target === null || source.browse === null;
+  // The picker already observes volumes. Only the folder status bar needs
+  // capacity updates here, not the whole browse surface while picking.
+  const mounted = useMountedLocations(!showingLocationPicker && !pane?.wideMultiPane && (pane?.visible ?? true));
   const locationUnavailable = source.browse !== null && (source.browse.location.availability !== "available"
     || !source.browse.location.capabilities.canBrowse);
   const paneId = pane?.id;

@@ -392,8 +392,6 @@ export function SettingsLayout({
   const [pendingFocus, setPendingFocus] = useState<{ targetId: string; nonce: number } | null>(null);
   const focusNonceRef = useRef(0);
   const [counts, setCounts] = useState<Record<string, number>>({});
-  const [scrolled, setScrolled] = useState(false);
-  const [moreBelow, setMoreBelow] = useState(false);
   const navButtonRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const sectionKey = sections.map((section) => section.id).join("|");
   const searching = Boolean(query.trim());
@@ -431,8 +429,19 @@ export function SettingsLayout({
     const container = ownerRef.current;
     if (!container) return undefined;
     const update = () => {
-      setScrolled(container.scrollTop > 1);
-      setMoreBelow(container.scrollTop + container.clientHeight < container.scrollHeight - 2);
+      // These flags only paint the scrollport. Read geometry before writing
+      // either attribute, without re-rendering the settings form on scroll.
+      const { scrollTop, clientHeight, scrollHeight } = container;
+      const scrolled = scrollTop > 1;
+      const moreBelow = scrollTop + clientHeight < scrollHeight - 2;
+      if (scrolled !== container.hasAttribute("data-scrolled")) {
+        if (scrolled) container.dataset.scrolled = "true";
+        else delete container.dataset.scrolled;
+      }
+      if (moreBelow !== container.hasAttribute("data-more-below")) {
+        if (moreBelow) container.dataset.moreBelow = "true";
+        else delete container.dataset.moreBelow;
+      }
     };
     // ResizeObserver reports the first size after layout.
     container.addEventListener("scroll", update, { passive: true });
@@ -572,8 +581,6 @@ export function SettingsLayout({
         <div
           ref={ownerRef}
           data-settings-scroll-container
-          data-scrolled={scrolled ? "true" : undefined}
-          data-more-below={moreBelow ? "true" : undefined}
           className="settings-v340-scroll"
         >
           <div data-settings-sections hidden={searching || undefined} className="settings-v340-sections">

@@ -121,7 +121,7 @@ export function GlobalIndexSettingsSection({
   };
   return (
     <SettingsSection id="settings-global-index" title={t("globalIndexTitle")} description={t("globalIndexDesc")}>
-      <IndexCoverageSettings t={t} sources={sources} statusText={statusText} disabled={isUpdating || loadState !== "loaded"} />
+      <IndexCoverageSettings t={t} sources={sources} loadingSources={loadState === "loading"} statusText={statusText} disabled={isUpdating || loadState !== "loaded"} />
       {loadState === "error" ? (
         <SettingsInlineMessage tone="warning" role="alert" status="load_failed">
           <div className="flex flex-wrap items-center justify-between gap-2">

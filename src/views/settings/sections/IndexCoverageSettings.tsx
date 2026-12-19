@@ -8,7 +8,7 @@ import { focusVisibleState, buttonSecondary } from "../../../utils/tw";
 import { quietText } from "../../shared/ui";
 import { SettingsSegmentedControl } from "../components/SettingsPrimitives";
 
-export function IndexCoverageSettings({ t, sources, disabled, statusText }: { t: Translator; sources: GlobalIndexSource[]; disabled: boolean; statusText?: (status: string) => string }) {
+export function IndexCoverageSettings({ t, sources, disabled, statusText, loadingSources = false }: { t: Translator; sources: GlobalIndexSource[]; disabled: boolean; loadingSources?: boolean; statusText?: (status: string) => string }) {
   const [snapshot, setSnapshot] = useState<IndexCoverageSnapshot | null>(null);
   const [mode, setMode] = useState<IndexCoverageMode>("smart_lean");
   const [rules, setRules] = useState<IndexCoverageRule[]>([]);
@@ -24,6 +24,9 @@ export function IndexCoverageSettings({ t, sources, disabled, statusText }: { t:
   const pending = snapshot?.sources.some((s) => s.enabled && s.pending) ?? false;
   const sourceSignature = sources.map((s) => `${s.volume.id}:${s.volume.enabled}:${s.volume.indexStatus}`).join("|");
   useEffect(() => {
+    // Wait for the initial source list to settle. Its signature would otherwise
+    // discard the first response and immediately request the same policy again.
+    if (loadingSources) return;
     let disposed = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     async function read() {
@@ -51,7 +54,7 @@ export function IndexCoverageSettings({ t, sources, disabled, statusText }: { t:
     }
     void read();
     return () => { disposed = true; if (timer) clearTimeout(timer); };
-  }, [reload, sourceSignature]);
+  }, [loadingSources, reload, sourceSignature]);
   const authorized = sources.filter((s) => s.volume.enabled && (s.volume.platform !== "windows" || s.volume.scopeAuthorizationState === "authorized"));
   const totals = snapshot?.sources.filter((s) => s.enabled).reduce((a, s) => ({ included: a.included + s.included, excluded: a.excluded + s.excluded, undetermined: a.undetermined + s.undetermined }), { included: 0, excluded: 0, undetermined: 0 });
   const editable = !disabled && !busy && snapshot !== null && !policyChanged;

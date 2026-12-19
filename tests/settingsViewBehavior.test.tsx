@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 
 import { act, StrictMode } from "react";
+import { tauriApi } from "../src/api/tauriApi";
 import { renderToStaticMarkup } from "react-dom/server";
 import { GlobalSearchSettingsSection, type GlobalSearchSettingsSectionProps } from "../src/views/settings/sections/GlobalSearchSettingsSection";
 import { makeTranslator } from "../src/i18n";
@@ -574,18 +575,22 @@ describe("settings view behavior", () => {
       canRebuild: true,
       technicalDetail: null
     }]);
+    vi.mocked(tauriApi.globalIndexCoverage).mockClear();
     await act(async () => root.render(<SettingsView />));
     await flushEffects();
 
+    expect(tauriApi.globalIndexCoverage).toHaveBeenCalledExactlyOnceWith({ action: "read" });
     expect(container.textContent).toContain(label);
   });
 
   it("localizes a typed SQLite busy load failure instead of presenting it as an empty index", async () => {
     await act(async () => root.render(null));
+    vi.mocked(tauriApi.globalIndexCoverage).mockClear();
     mocks.getGlobalIndexStatus.mockRejectedValue(new Error("global_index_database_busy"));
     await act(async () => root.render(<SettingsView />));
     await flushEffects();
 
+    expect(tauriApi.globalIndexCoverage).toHaveBeenCalledExactlyOnceWith({ action: "read" });
     expect(container.textContent).toContain("index database is busy");
     expect(container.textContent).not.toContain("global_index_database_busy");
     expect(container.textContent).not.toContain("No index sources are available yet");

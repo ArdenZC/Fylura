@@ -1,4 +1,6 @@
 :root[data-appearance="liquid"] .wb-workbench .wb-tab-panel:not([data-multiple="true"]) .file-library-content-slot:has([data-browse-state="location-picker"]) {
+  /* The picker clips its own content and scrolls its locations list. */
+  overflow: visible;
   background: var(--panel-read);
   border-radius: 18px;
   box-shadow: var(--glass-panel);

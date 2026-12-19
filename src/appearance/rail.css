@@ -102,6 +102,7 @@
   & .zc-sidebar-nav:not(:has([data-rail-preview])) [aria-current="page"] .ap-rail-ink,
   & [data-rail-preview="press"] .ap-rail-ink { clip-path: inset(0); }
   & .zc-sidebar-nav { user-select: none; }
+  & .zc-sidebar-nav[data-rail-fits] { overflow: visible; }
   & .zc-nav-item {
     /* A pressed slot must stay fixed. Only the glass responds to pressure. */
     transform: none;

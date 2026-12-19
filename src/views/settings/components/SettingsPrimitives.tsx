@@ -417,7 +417,7 @@ export function SettingsLayout({
   useLayoutEffect(() => {
     const container = ownerRef.current;
     if (!container || !searching) {
-      setResults([]);
+      setResults(current => current.length ? [] : current);
       return;
     }
     setResults(collectSettingsSearchResults(container, sections, query));
@@ -431,19 +431,27 @@ export function SettingsLayout({
       setScrolled(container.scrollTop > 1);
       setMoreBelow(container.scrollTop + container.clientHeight < container.scrollHeight - 2);
     };
-    update();
+    // ResizeObserver reports the first size after layout.
     container.addEventListener("scroll", update, { passive: true });
     const observer = new ResizeObserver(update);
     observer.observe(container);
+    // The scrollport may stay the same size when a section expands or changes.
+    for (const child of container.children) observer.observe(child);
     return () => {
       container.removeEventListener("scroll", update);
       observer.disconnect();
     };
   }, [ownerRef, searching]);
 
+  const previousPage = useRef({ activeSectionId, searching });
   useLayoutEffect(() => {
+    const previous = previousPage.current;
+    previousPage.current = { activeSectionId, searching };
+    if (previous.activeSectionId === activeSectionId && previous.searching === searching) return;
     const container = ownerRef.current;
     if (!container) return;
+    // The shell animates the initial page. Only animate subsequent section changes.
+    if (previous.activeSectionId !== activeSectionId) container.dataset.sectionSwitched = "true";
     container.scrollTop = 0;
   }, [activeSectionId, searching, ownerRef]);
 

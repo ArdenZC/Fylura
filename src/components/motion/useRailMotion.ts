@@ -83,6 +83,26 @@ export function useRailMotion(enabled: boolean, view: string) {
   const ref = useRef<HTMLSpanElement>(null);
   const flight = useRef<ReturnType<typeof animateSelection>>(null);
   useLayoutEffect(() => {
+    const nav = ref.current?.parentElement;
+    if (!enabled || !nav || typeof ResizeObserver === "undefined") return;
+    // A rounded scroll clip is costly when the moving lens reaches either
+    // end. Measure only the stationary groups, never the stretched lens.
+    const groups = nav.querySelectorAll<HTMLElement>(".zc-nav-group");
+    if (!groups.length) return;
+    const last = groups[groups.length - 1];
+    const observer = new ResizeObserver(() => {
+      const required = last.offsetTop + last.offsetHeight + groups[0].offsetTop;
+      nav.toggleAttribute("data-rail-fits", required > 0 && required <= nav.clientHeight);
+    });
+    observer.observe(nav);
+    groups.forEach(group => observer.observe(group));
+    return () => {
+      observer.disconnect();
+      nav.removeAttribute("data-rail-fits");
+    };
+  }, [enabled]);
+
+  useLayoutEffect(() => {
     if (!enabled) flight.current = null;
     const lens = ref.current;
     const nav = lens?.parentElement;

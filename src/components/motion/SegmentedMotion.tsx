@@ -76,7 +76,12 @@ export function SegmentedMotion() {
     function register(group: HTMLElement) {
       if (!observed.has(group)) {
         observed.add(group);
-        resizeObserver?.observe(group);
+        // Its first observer delivery already runs before paint. Avoid a
+        // synchronous layout in the mutation callback while the pane mounts.
+        if (resizeObserver) {
+          resizeObserver.observe(group);
+          return;
+        }
       }
       syncSegmentGroupPosition(group, false);
     }

@@ -87,6 +87,41 @@ describe("vertical selection glide", () => {
   });
 });
 
+it("clips the rail only when its stationary groups need scrolling", () => {
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  const callbacks: Array<() => void> = [];
+  vi.stubGlobal("ResizeObserver", class {
+    constructor(callback: () => void) { callbacks.push(callback); }
+    observe() {}
+    disconnect() {}
+  });
+  function Rail() {
+    const ref = useRailMotion(true, "library");
+    return createElement("nav", null, createElement("span", { ref }),
+      createElement("section", { className: "zc-nav-group" }),
+      createElement("section", { className: "zc-nav-group" }));
+  }
+  try {
+    flushSync(() => root.render(createElement(Rail)));
+    const nav = host.querySelector("nav")!;
+    const [first, last] = host.querySelectorAll("section");
+    Object.defineProperty(first, "offsetTop", { value: 3 });
+    Object.defineProperties(last, { offsetTop: { value: 303 }, offsetHeight: { value: 130 } });
+    // A stretched lens can temporarily enlarge scrollHeight.
+    Object.defineProperty(nav, "scrollHeight", { value: 460 });
+    for (const height of [436, 300, 500]) {
+      Object.defineProperty(nav, "clientHeight", { value: height, configurable: true });
+      callbacks.forEach(callback => callback());
+      expect(nav.hasAttribute("data-rail-fits")).toBe(height >= 436);
+    }
+  } finally {
+    root.unmount();
+    host.remove();
+    vi.unstubAllGlobals();
+  }
+});
+
 it("previews on press and commits only the released rail item", () => {
   const host = document.body.appendChild(document.createElement("div"));
   const root = createRoot(host);

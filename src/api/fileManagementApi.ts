@@ -32,6 +32,10 @@ export interface TransferTask extends TransferControlStatus {
   total: number;
   priority: boolean;
 }
+// The start page, folder tree and capacity indicator mount together. Only
+// share an outstanding read. A later refresh must always query the OS again.
+let pendingLocations: Promise<KnownLocation[]> | undefined;
+
 export const fileManagementApi = {
   transferTasks(): Promise<TransferTask[]> {
     return invokeCommand("file_workspace_transfer_tasks", {});
@@ -104,6 +108,7 @@ export const fileManagementApi = {
    * existing user-intent Browse admission.
    */
   fileLibraryKnownLocations(): Promise<KnownLocation[]> {
-    return invokeCommand("file_workspace_known_locations");
+    return pendingLocations ??= invokeCommand<KnownLocation[]>("file_workspace_known_locations")
+      .finally(() => { pendingLocations = undefined; });
   }
 };

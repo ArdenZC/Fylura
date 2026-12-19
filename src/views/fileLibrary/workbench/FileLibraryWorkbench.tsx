@@ -427,9 +427,11 @@ function WorkbenchSession({
   useEffect(() => {
     const el = root.current;
     if (!el) return;
-    const measure = () => setBounds({ width: el.clientWidth, height: el.clientHeight });
-    measure();
-    const observer = new ResizeObserver(measure);
+    // ResizeObserver also delivers the initial size after layout.
+    const observer = new ResizeObserver(() => {
+      const width = el.clientWidth, height = el.clientHeight;
+      setBounds(previous => previous.width === width && previous.height === height ? previous : { width, height });
+    });
     observer.observe(el);
     return () => observer.disconnect();
   }, []);
@@ -623,8 +625,9 @@ function WorkbenchSession({
   const revealCount = paneReveal.tabId === active.id ? Math.min(paneReveal.count, active.paneCount) : active.paneCount;
   const paneMotionRef = useRef<{ count: number; ids: string[] } | null>(null);
   useLayoutEffect(() => {
-    const panes = [...(root.current?.querySelectorAll<HTMLElement>(".wb-pane") ?? [])]
-      .filter((pane) => pane.offsetParent !== null);
+    // PaneHost already marks inactive tabs and unrevealed panes as hidden.
+    // Reading offsetParent here would force layout on every workbench commit.
+    const panes = [...(root.current?.querySelectorAll<HTMLElement>(".wb-pane:not([hidden])") ?? [])];
     const ids = panes.map((pane) => pane.getAttribute("data-pane-id") ?? "");
     const previous = paneMotionRef.current;
     paneMotionRef.current = { count: revealCount, ids };
@@ -636,20 +639,7 @@ function WorkbenchSession({
       const newlyRevealed = index >= previous.count || !previousIds.has(ids[index]);
       if (newlyRevealed) playPaneEnter(pane);
     });
-  }, [revealCount, active.layout]);
-
-  // Keep the known pane ids current for renders that do not change the count
-  // (initial hydration, async pane admission). Without this a first layout
-  // change saw an empty previous set and replayed every pane.
-  useLayoutEffect(() => {
-    if (!paneMotionRef.current || paneMotionRef.current.count !== active.paneCount) return;
-    const ids = [...(root.current?.querySelectorAll<HTMLElement>(".wb-pane") ?? [])]
-      .filter((pane) => pane.offsetParent !== null)
-      .map((pane) => pane.getAttribute("data-pane-id") ?? "");
-    if (ids.length !== paneMotionRef.current.ids.length || ids.some((id, index) => id !== paneMotionRef.current?.ids[index])) {
-      paneMotionRef.current = { count: active.paneCount, ids };
-    }
-  });
+  }, [revealCount, active.layout, active.id, active.activePaneId, workspaceReady, workspaceActive, wide]);
 
   const [paneMenuOpen, setPaneMenuOpen] = useState(false);
   const [paneMenuClosing, setPaneMenuClosing] = useState(false);

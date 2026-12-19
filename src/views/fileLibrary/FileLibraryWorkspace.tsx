@@ -434,7 +434,7 @@ function FileLibraryPane() {
               </>
             ) : finderSingleSlot ? createPortal(locationRowNode, finderSingleSlot) : browseOwnsLocationRow ? null : locationRowNode}
 
-            {tabActionsSlot ? null : <FileManagementToolbar />}
+            {tabActionsSlot === null ? <FileManagementToolbar /> : null}
             {ownsTabActions && tabActionsSlot ? createPortal(<FileManagementToolbar docked />, tabActionsSlot) : null}
             <ContextPanelPresentationProvider
               layout={layout}
@@ -506,7 +506,8 @@ function FileLibraryPane() {
  * 同时往同一个节点里塞出两三行重复按钮。
  */
 function useWorkbenchSlot(selector: string) {
-  const [slot, setSlot] = useState<HTMLElement | null>(null);
+  // Undefined while resolving. Only mount an inline toolbar for a confirmed missing slot.
+  const [slot, setSlot] = useState<HTMLElement | null>();
   useLayoutEffect(() => {
     setSlot(document.querySelector<HTMLElement>(selector));
   }, [selector]);

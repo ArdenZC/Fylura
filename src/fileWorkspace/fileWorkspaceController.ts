@@ -115,6 +115,7 @@ export class FileWorkspaceController {
   // live command-addressable disposable work.
   private ownedBrowseSessions = new Map<string, OwnedBrowseSession>();
   private ownedMonitors = new Map<string, string>();
+  private pendingLocations?: { token: WorkspaceRequestToken; result: Promise<LocationDescriptor[] | null> };
   private pendingEnumerations = new Map<string, PendingEnumeration>();
   private activeThumbnailRequests = new Set<string>();
   private ownedPreviewIds = new Set<string>();
@@ -505,12 +506,22 @@ export class FileWorkspaceController {
 
   async loadLocations(): Promise<LocationDescriptor[] | null> {
     if (this.suspendedValue || this.session.disposed) return null;
+    // Navigation and Browse can request the same list during the same mount.
+    const pending = this.pendingLocations;
+    if (pending && this.session.canPublish(pending.token)) return pending.result;
     const token = this.session.beginRequest();
-    const locations = await this.api.locationList();
-    if (!this.session.canPublish(token)) return null;
-    this.locationsValue = locations;
-    this.emit();
-    return locations;
+    const result = this.api.locationList().then((locations) => {
+      if (!this.session.canPublish(token)) return null;
+      this.locationsValue = locations;
+      this.emit();
+      return locations;
+    });
+    this.pendingLocations = { token, result };
+    try {
+      return await result;
+    } finally {
+      if (this.pendingLocations?.token === token) this.pendingLocations = undefined;
+    }
   }
 
   async readEligibility(source: ReadEligibilityResponse["source"]): Promise<ReadEligibilityResponse | null> {

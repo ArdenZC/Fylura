@@ -87,7 +87,7 @@ export function StateBlock({
     {
       className: cn(
         "grid place-items-center rounded-[var(--zc-radius-row)] border text-center",
-        isCompact ? "min-h-0 px-4 py-4" : "min-h-28 border-dashed px-5 py-6",
+        isCompact ? "min-h-0 px-4 py-4" : "min-h-28 border-solid px-5 py-6",
         toneClass
       ),
       role: tone === "error" ? "alert" : "status",

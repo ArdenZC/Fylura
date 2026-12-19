@@ -38,6 +38,7 @@ import { BrandMark } from "./ui/BrandMark";
 import { PressMotion } from "./motion/PressMotion";
 import { SegmentedMotion } from "./motion/SegmentedMotion";
 import { CountBadge } from "./motion/CountBadge";
+import { prepareWorkspaceText } from "../utils/prepareWorkspaceText";
 import { playOverlayEnter, playOverlayExit, playPageEnter, prefersReducedMotion } from "../utils/motion";
 import { AppearanceLayer } from "../appearance/AppearanceLayer";
 import { requestBatchRename, requestSettingsSection } from "./spotlight/commandRegistry";
@@ -157,7 +158,7 @@ export function useNarrowRail() {
 }
 
 export function AppShell() {
-  const { isSearchMode, setIsCommandOpen, hotkeyLabel, isCommandOpen } = useCommandContext();
+  const { isSearchMode, setIsCommandOpen, hotkeyLabel, isCommandOpen, platform } = useCommandContext();
   const { isCloseChoiceOpen, onCancelCloseChoice, requestClose, resolveCloseChoice } = useWindowContext();
   const { view, setView } = useNavigationContext();
   const [hasOpenedLibrary, setHasOpenedLibrary] = useState(view === "library");
@@ -177,6 +178,9 @@ export function AppShell() {
     playPageEnter(viewStageRef.current);
   }, [view]);
   const { language, t } = useI18nContext();
+  useEffect(() => {
+    if (!isSearchMode && platform === "win32" && language === "zh") return prepareWorkspaceText(t);
+  }, [isSearchMode, platform, language, t]);
   const stats = useFileLibraryStore((state) => state.stats);
   const scope = useFileLibraryStore((state) => state.scope);
   const sidebarHidden = useAppStore((state) => state.sidebarHidden);

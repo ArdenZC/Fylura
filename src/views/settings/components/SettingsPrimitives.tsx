@@ -104,7 +104,8 @@ function normalizedSearchText(value: string | null | undefined) {
 function settingsSearchElementText(element: HTMLElement) {
   const label = element.getAttribute("data-settings-search-label") ?? "";
   const description = element.getAttribute("data-settings-search-description") ?? "";
-  return normalizedSearchText(`${label} ${description}`);
+  const keywords = element.getAttribute("data-settings-search-keywords") ?? "";
+  return normalizedSearchText(`${label} ${description} ${keywords}`);
 }
 
 function settingsSearchTargetId(element: HTMLElement) {
@@ -124,39 +125,41 @@ export function collectSettingsSearchResults(
 
   const results: SettingsSearchResult[] = [];
   for (const sectionOption of sections) {
-    const section = container.querySelector<HTMLElement>(`#${sectionOption.id}`);
-    if (!section) continue;
-    const sectionTitle = section.getAttribute("data-settings-search-label") ?? sectionOption.label;
-    const sectionDescription = section.getAttribute("data-settings-search-description") ?? undefined;
-    const sectionMatches = normalizedSearchText(`${sectionTitle} ${sectionDescription ?? ""}`).includes(term);
-    const candidates = [...section.querySelectorAll<HTMLElement>("[data-settings-search-label]")]
-      .filter((element) => element !== section)
-      .filter((element) => settingsSearchElementText(element).includes(term))
-      .sort((left, right) => {
-        const leftLabelMatch = normalizedSearchText(left.getAttribute("data-settings-search-label")).includes(term);
-        const rightLabelMatch = normalizedSearchText(right.getAttribute("data-settings-search-label")).includes(term);
-        return Number(rightLabelMatch) - Number(leftLabelMatch);
-      });
+    for (const memberId of sectionOption.memberIds ?? [sectionOption.id]) {
+      const section = container.querySelector<HTMLElement>(`#${memberId}`);
+      if (!section) continue;
+      const sectionTitle = section.getAttribute("data-settings-search-label") ?? sectionOption.label;
+      const sectionDescription = section.getAttribute("data-settings-search-description") ?? undefined;
+      const sectionMatches = normalizedSearchText(`${sectionTitle} ${sectionDescription ?? ""}`).includes(term);
+      const candidates = [...section.querySelectorAll<HTMLElement>("[data-settings-search-label]")]
+        .filter((element) => element !== section)
+        .filter((element) => settingsSearchElementText(element).includes(term))
+        .sort((left, right) => {
+          const leftLabelMatch = normalizedSearchText(left.getAttribute("data-settings-search-label")).includes(term);
+          const rightLabelMatch = normalizedSearchText(right.getAttribute("data-settings-search-label")).includes(term);
+          return Number(rightLabelMatch) - Number(leftLabelMatch);
+        });
 
-    if (sectionMatches) {
-      results.push({
-        sectionId: sectionOption.id,
-        sectionLabel: sectionOption.label,
-        title: sectionTitle,
-        description: sectionDescription,
-        targetId: `${sectionOption.id}-heading`
-      });
-    }
-    for (const candidate of candidates) {
-      const title = candidate.getAttribute("data-settings-search-label") ?? sectionTitle;
-      const description = candidate.getAttribute("data-settings-search-description") ?? undefined;
-      results.push({
-        sectionId: sectionOption.id,
-        sectionLabel: sectionOption.label,
-        title,
-        description,
-        targetId: settingsSearchTargetId(candidate) ?? `${sectionOption.id}-heading`
-      });
+      if (sectionMatches) {
+        results.push({
+          sectionId: sectionOption.id,
+          sectionLabel: sectionOption.label,
+          title: sectionTitle,
+          description: sectionDescription,
+          targetId: `${memberId}-heading`
+        });
+      }
+      for (const candidate of candidates) {
+        const title = candidate.getAttribute("data-settings-search-label") ?? sectionTitle;
+        const description = candidate.getAttribute("data-settings-search-description") ?? undefined;
+        results.push({
+          sectionId: sectionOption.id,
+          sectionLabel: sectionOption.label,
+          title,
+          description,
+          targetId: settingsSearchTargetId(candidate) ?? `${memberId}-heading`
+        });
+      }
     }
   }
   return results;
@@ -785,6 +788,7 @@ export function SettingsControlGroup({
 
 export function SettingsRow({
   id,
+  searchKeywords,
   label,
   description,
   hint,
@@ -796,6 +800,7 @@ export function SettingsRow({
   label: string;
   description?: string;
   hint?: string;
+  searchKeywords?: string;
   children: ReactNode;
   className?: string;
   controlWidth?: "default" | "wide";
@@ -804,6 +809,7 @@ export function SettingsRow({
     <div
       data-settings-row
       data-control-width={controlWidth}
+      data-settings-search-keywords={searchKeywords}
       data-settings-search-label={label}
       data-settings-search-description={[description, hint].filter(Boolean).join(" ") || undefined}
       className={cn("settings-v340-row", className)}

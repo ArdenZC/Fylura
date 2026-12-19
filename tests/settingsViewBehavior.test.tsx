@@ -455,6 +455,23 @@ describe("settings view behavior", () => {
     expect(container.querySelectorAll("[data-settings-scroll-container]")).toHaveLength(1);
   });
 
+  it("finds Copy in the grouped shortcuts and focuses its edit button without recording", async () => {
+    const input = container.querySelector<HTMLInputElement>("[data-settings-search-input]")!;
+    for (const query of ["Copy shortcut", "Ctrl+C", "Copy"]) {
+      await changeInput(input, query);
+      expect(container.querySelector('[data-settings-search-target="settings-search-copyShortcut"]')).toBeTruthy();
+    }
+    const result = container.querySelector<HTMLButtonElement>('[data-settings-search-target="settings-search-copyShortcut"]');
+    expect(result?.dataset.settingsSearchResult).toBe("settings-general");
+    const frames: FrameRequestCallback[] = [];
+    vi.mocked(window.requestAnimationFrame).mockImplementation(callback => frames.push(callback));
+    await act(async () => result!.click());
+    await act(async () => frames.splice(0).forEach(callback => callback(0)));
+    expect(input.value).toBe("");
+    expect(document.activeElement?.id).toBe("settings-search-copyShortcut");
+    expect(document.activeElement?.getAttribute("aria-pressed")).toBe("false");
+  });
+
   it("keeps the expanded wallpaper search result in view after navigation settles", async () => {
     const owner = container.querySelector<HTMLElement>("[data-settings-scroll-container]")!;
     const wallpaper = container.querySelector<HTMLDetailsElement>("#settings-wallpaper")!;

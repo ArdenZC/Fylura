@@ -66,11 +66,25 @@ import { APP_SHELL_CONTENT_ID, ModalHost, acquireMainDepth } from "./modal/Modal
 const ScannerView = lazy(() => import("../views/scanner/ScannerView").then((module) => ({ default: module.ScannerView })));
 const StorageCleanupView = lazy(() => import("../views/cleanup/StorageCleanupView").then((module) => ({ default: module.StorageCleanupView })));
 const OrganizeSuggestionsView = lazy(() => import("../views/organize/OrganizeSuggestionsView").then((module) => ({ default: module.OrganizeSuggestionsView })));
-const FileLibraryWorkspace = lazy(() => import("../views/fileLibrary/FileLibraryWorkspace").then((module) => ({ default: module.FileLibraryWorkspace })));
+const loadFileLibraryWorkspace = () => import("../views/fileLibrary/FileLibraryWorkspace");
+const FileLibraryWorkspace = lazy(() => loadFileLibraryWorkspace().then((module) => ({ default: module.FileLibraryWorkspace })));
 const TimelineView = lazy(() => import("../views/timeline/TimelineView").then((module) => ({ default: module.TimelineView })));
 const AutomationWorkspace = lazy(() => import("../views/automation/AutomationWorkspace").then((module) => ({ default: module.AutomationWorkspace })));
 const RestoreView = lazy(() => import("../views/restore/RestoreView").then((module) => ({ default: module.RestoreView })));
-const SettingsView = lazy(() => import("../views/settings/SettingsView").then((module) => ({ default: module.SettingsView })));
+const loadSettingsView = () => import("../views/settings/SettingsView");
+const SettingsView = lazy(() => loadSettingsView().then((module) => ({ default: module.SettingsView })));
+
+// Import only code for the pressed destination. Click still owns mounting,
+// including data requests. React.lazy handles any failure on actual navigation.
+function warmNavigationTarget(id: NavItemId) {
+  if (id === "settings") void loadSettingsView().catch(() => undefined);
+  if (id === "library") {
+    void Promise.allSettled([
+      loadFileLibraryWorkspace(),
+      import("../views/fileLibrary/browse/BrowseMode")
+    ]);
+  }
+}
 
 const appRoot = cn(pageFrame, "zc-app-frame");
 const searchWindowRoot =
@@ -720,6 +734,9 @@ export const Sidebar = memo(function Sidebar({
                 className="zc-nav-item"
                 data-no-press={floating || undefined}
                 {...railLabel(item.label)}
+                onPointerDownCapture={(event) => {
+                  if (event.isPrimary && event.button === 0 && item.id !== view) warmNavigationTarget(item.id);
+                }}
                 onClick={() => { if (item.action !== "open_search") setView(item.id as View); }}
                 aria-current={view === item.id ? "page" : undefined}
                 data-nav-action={item.action ?? undefined}

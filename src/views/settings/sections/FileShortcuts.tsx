@@ -69,11 +69,17 @@ export function FileShortcuts() {
       const value = settings[action] ?? FILE_SHORTCUTS[action];
       const active = recording === action;
       const fixed = builtInFileKeys[action];
-      return <SettingsRow key={action} label={labels[action]}>
+      const fixedLabel = fixed && formatHotkeyLabel(fixed, platform);
+      const customLabel = value && formatHotkeyLabel(value, platform);
+      const keywords = [labels[action] + (language === "zh" ? "快捷键" : " shortcut")];
+      for (const key of [fixedLabel, customLabel]) {
+        if (key) keywords.push(key, key.replaceAll(" ", "+"));
+      }
+      return <SettingsRow key={action} label={labels[action]} searchKeywords={keywords.join(" ")}>
         <div className="flex flex-wrap items-center gap-2">
-          {fixed && <kbd>{formatHotkeyLabel(fixed, platform)}</kbd>}
-          {(!fixed || value) && <kbd>{value ? formatHotkeyLabel(value, platform) : language === "zh" ? "未设置" : "Unassigned"}</kbd>}
-          <button type="button" className={buttonSecondary} aria-pressed={active}
+          {fixedLabel && <kbd>{fixedLabel}</kbd>}
+          {(!fixed || value) && <kbd>{customLabel || (language === "zh" ? "未设置" : "Unassigned")}</kbd>}
+          <button id={`settings-search-${action}`} type="button" className={buttonSecondary} aria-pressed={active}
             aria-label={[active ? t("cancel") : t("changeHotkey"), labels[action]].join(" ")}
             aria-disabled={saving || isLoadingSettings}
             onBlur={() => record(null)}

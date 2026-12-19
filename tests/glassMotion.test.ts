@@ -28,6 +28,22 @@ describe("glass motion profiles", () => {
     expect(animate).toHaveBeenCalledWith(expect.any(Array), expect.objectContaining({ id: "zc-rail-slide", fill: "none" }));
   });
 
+  it("replaces the page animation without asking the incoming layout for styles or animations", () => {
+    const { element, animate } = surface();
+    const cancel = vi.fn();
+    animate.mockReturnValue({ cancel });
+    const styles = vi.spyOn(window, "getComputedStyle");
+    const animations = vi.spyOn(element, "getAnimations");
+    playPageEnter(element);
+    playPageEnter(element);
+    expect(styles).not.toHaveBeenCalled();
+    expect(animations).not.toHaveBeenCalled();
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(animate).toHaveBeenLastCalledWith(expect.any(Array), expect.objectContaining({
+      duration: 220, easing: "cubic-bezier(0.32, 0.72, 0, 1)"
+    }));
+  });
+
   it("limits light mode to short fades", () => {
     document.documentElement.dataset.glassMotion = "light";
     const { element, animate } = surface();

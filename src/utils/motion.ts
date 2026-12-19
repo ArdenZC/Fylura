@@ -53,6 +53,10 @@ function liquid() {
 
 type ZcAnimationId = "zc-rail-ink" | "zc-rail-light" | "zc-rail-slide" | "zc-page-in" | "zc-pane-in" | "zc-view-swap" | "zc-tree-in";
 
+// The page stage is reused. Keep its handle so switching views does not
+// flush the entire incoming layout through Element.getAnimations().
+const pageAnimations = new WeakMap<Element, Animation>();
+
 /**
  * Plays a named animation without stacking duplicates. `fill: "none"` keeps
  * the settled state owned by CSS, so a cancelled/aborted run cannot leave the
@@ -66,16 +70,23 @@ export function playMotion(
 ) {
   if (!element || prefersReducedMotion()) return null;
   if (typeof element.animate !== "function") return null;
-  for (const animation of element.getAnimations()) {
-    if (animation.id === id) animation.cancel();
+  if (id === "zc-page-in") {
+    pageAnimations.get(element)?.cancel();
+  } else {
+    for (const animation of element.getAnimations()) {
+      if (animation.id === id) animation.cancel();
+    }
   }
   try {
     if (lightMotion()) {
       const fade = keyframes.filter(frame => frame.opacity != null).map(({ opacity }) => ({ opacity }));
       if (fade.length < 2) return null;
-      return element.animate(fade, { duration: 105, easing: "ease-out", id, fill: "none" });
+      keyframes = fade;
+      options = { duration: 105, easing: "ease-out" };
     }
-    return element.animate(keyframes, { ...options, id, fill: "none" });
+    const animation = element.animate(keyframes, { ...options, id, fill: "none" });
+    if (id === "zc-page-in") pageAnimations.set(element, animation);
+    return animation;
   } catch {
     return null;
   }
@@ -91,7 +102,8 @@ export function playPageEnter(element: Element | null | undefined, direction: "i
     element,
     "zc-page-in",
     direction === "in" ? enter : [{ opacity: 1 }, { opacity: 0 }],
-    { duration: cssDuration("--zc-dur-page", motionDuration.page), easing: cssToken("--zc-spring-smooth", motionEasing.smooth) }
+    // Both themes share these fixed tokens. Avoid a computed-style read at commit.
+    { duration: motionDuration.page, easing: motionEasing.smooth }
   );
 }
 

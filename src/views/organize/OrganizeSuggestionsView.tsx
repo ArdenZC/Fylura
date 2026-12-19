@@ -768,7 +768,7 @@ export function OrganizeSuggestionsView() {
             </div>
             {createPlanError ? <NoticeBanner tone="error" title={t("organizeCreatePlanFailedTitle")}>{t("organizeCreatePlanFailedDesc")}</NoticeBanner> : null}
             <div className="flex flex-wrap gap-2">
-              <Button variant="primary" disabled={isPlanListLoading || isLoading || isMutating || planListState !== "loaded" || (!oneOff.folderPath.trim() && !planSource())} onClick={() => void handleCreatePlan().catch(() => undefined)}><Plus size={15} aria-hidden="true" />{oneOff.folderPath.trim() ? t("organizeOneOffRead") : t("organizeCreatePlanAction")}</Button>
+              <Button variant="primary" className="enabled:bg-clip-padding" disabled={isPlanListLoading || isLoading || isMutating || planListState !== "loaded" || (!oneOff.folderPath.trim() && !planSource())} onClick={() => void handleCreatePlan().catch(() => undefined)}><Plus size={15} aria-hidden="true" />{oneOff.folderPath.trim() ? t("organizeOneOffRead") : t("organizeCreatePlanAction")}</Button>
               <Button variant="secondary" onClick={() => setView("library")}>{t("fileLibrary")}</Button>
             </div>
           </div>

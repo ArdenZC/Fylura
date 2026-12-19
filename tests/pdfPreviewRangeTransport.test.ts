@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
+import { pdfPageNumbers } from "../src/views/fileLibrary/preview/renderers/PdfPreviewRenderer";
 import {
-  pdfPageNumbers,
   PreviewPdfRangeTransport,
   PDF_RANGE_CHUNK_BYTES
-} from "../src/views/fileLibrary/preview/renderers/PdfPreviewRenderer";
+} from "../src/views/fileLibrary/preview/renderers/pdfRangeTransport";
 import type { PreviewAssetRequest } from "../src/types/fileWorkspace";
 
 const request: Omit<PreviewAssetRequest, "offsetBytes" | "maxBytes"> = {

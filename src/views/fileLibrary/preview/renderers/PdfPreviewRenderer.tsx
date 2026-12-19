@@ -8,7 +8,7 @@ import {
   type CSSProperties,
   type RefObject
 } from "react";
-import { PDFDataRangeTransport } from "pdfjs-dist";
+import type { PreviewAssetRequestHandler, PreviewPdfRangeTransport } from "./pdfRangeTransport";
 import pdfWorkerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 import type {
   PDFDocumentLoadingTask,
@@ -18,7 +18,6 @@ import type {
 } from "pdfjs-dist";
 import { useI18nContext } from "../../../../contexts/AppContexts";
 import type {
-  PreviewAssetArtifact,
   PreviewAssetRequest,
   PreviewRepresentation,
   PreviewRepresentationEnvelope,
@@ -30,7 +29,6 @@ import type {
   PreviewImagePresentationState
 } from "../previewExperienceController";
 
-type PreviewAssetRequestHandler = (request: PreviewAssetRequest) => Promise<PreviewAssetArtifact>;
 type PdfRepresentation = Extract<PreviewRepresentation, { family: "pdf" }>;
 
 export type PdfPreviewPresentationHandler = (
@@ -38,8 +36,6 @@ export type PdfPreviewPresentationHandler = (
   state: PreviewImagePresentationState
 ) => void;
 
-export const PDF_RANGE_CHUNK_BYTES = 1024 * 1024;
-const PDF_MEDIA_TYPE = "application/pdf";
 const PDF_NEARBY_ROOT_MARGIN = "800px 0px";
 const PDF_ESTIMATED_PAGE_HEIGHT = 760;
 
@@ -50,94 +46,6 @@ export function pdfPageNumbers(totalPages: number): number[] {
 
 type PdfStatus = "loading" | "ready" | "failed" | "corrupt" | "encrypted" | "cancelled" | "stale";
 type PdfScaleMode = "fit-width" | "fit-page" | "manual";
-
-/**
- * PDF.js asks for arbitrary [begin, end) ranges. This adapter splits every
- * request at the existing Preview Read Gate ceiling and keeps the browser
- * free of paths, URLs, and a full-document Uint8Array.
- */
-export class PreviewPdfRangeTransport extends PDFDataRangeTransport {
-  private aborted = false;
-  private readonly requests = new Set<Promise<void>>();
-  private errorHandler: ((error: unknown) => void) | null = null;
-
-  constructor(
-    length: number,
-    private readonly request: Omit<PreviewAssetRequest, "offsetBytes" | "maxBytes">,
-    private readonly requestPreviewAsset: PreviewAssetRequestHandler,
-    contentDispositionFilename?: string
-  ) {
-    super(length, null, false, contentDispositionFilename);
-  }
-
-  override requestDataRange(begin: number, end: number) {
-    if (
-      this.aborted
-      || !Number.isSafeInteger(begin)
-      || !Number.isSafeInteger(end)
-      || begin < 0
-      || end <= begin
-      || end > this.length
-    ) return;
-    const operation = this.fetchRange(begin, end);
-    this.requests.add(operation);
-    void operation
-      .catch((error: unknown) => {
-        if (!this.aborted) this.errorHandler?.(error);
-      })
-      .finally(() => this.requests.delete(operation))
-      .catch(() => undefined);
-  }
-
-  override abort() {
-    this.aborted = true;
-  }
-
-  setErrorHandler(handler: (error: unknown) => void) {
-    this.errorHandler = handler;
-  }
-
-  private async fetchRange(begin: number, end: number) {
-    let offset = begin;
-    const chunks: Uint8Array[] = [];
-    let byteLength = 0;
-    while (!this.aborted && offset < end) {
-      const maxBytes = Math.min(PDF_RANGE_CHUNK_BYTES, end - offset);
-      const artifact = await this.requestPreviewAsset({
-        ...this.request,
-        offsetBytes: offset,
-        maxBytes
-      });
-      if (this.aborted) return;
-      if (artifact.mediaType.toLowerCase() !== PDF_MEDIA_TYPE) {
-        throw new Error("preview_pdf_media_type_invalid");
-      }
-      const bytes = artifact.bytes instanceof Uint8Array
-        ? artifact.bytes
-        : new Uint8Array(artifact.bytes);
-      if (bytes.byteLength !== maxBytes) {
-        throw new Error("preview_pdf_range_invalid");
-      }
-      chunks.push(bytes);
-      byteLength += bytes.byteLength;
-      offset += bytes.byteLength;
-      if (bytes.byteLength < maxBytes && offset < end) {
-        throw new Error("preview_pdf_range_truncated");
-      }
-    }
-    if (this.aborted) return;
-    const merged = chunks.length === 1 ? chunks[0]! : new Uint8Array(byteLength);
-    if (chunks.length > 1) {
-      let cursor = 0;
-      for (const chunk of chunks) {
-        merged.set(chunk, cursor);
-        cursor += chunk.byteLength;
-      }
-    }
-    this.onDataRange(begin, merged);
-    this.onDataProgress(end, this.length);
-  }
-}
 
 export function previewPdfRequestKey(
   snapshot: PreviewSnapshot | null,
@@ -229,7 +137,10 @@ export function PdfPreviewRenderer({
 
     void (async () => {
       try {
-        const pdfjs = await import("pdfjs-dist");
+        // The range adapter extends PDFDataRangeTransport. Keep both behind
+        // the PDF request so browsing a directory never evaluates PDF.js.
+        const pdfjs = await import("./pdfRangeTransport");
+        const { PreviewPdfRangeTransport, PDF_RANGE_CHUNK_BYTES } = pdfjs;
         if (!active) return;
         pdfjs.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
         const transport = new PreviewPdfRangeTransport(

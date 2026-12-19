@@ -301,6 +301,19 @@ html.dark [data-settings-v340] .settings-v340-scroll::-webkit-scrollbar-thumb,
   margin-top: 0;
 }
 
+/* Keep all rows available to search, keyboard focus and accessibility.
+   Let the browser schedule below-fold layout and remember actual sizes. */
+#settings-general :is(.zc-settings-workspace-group, .zc-settings-ai-group),
+#settings-search .settings-file-shortcuts {
+  content-visibility: auto;
+  overflow-clip-margin: 16px;
+  contain-intrinsic-block-size: auto 12rem;
+}
+
+#settings-search .settings-file-shortcuts {
+  contain-intrinsic-block-size: auto 56rem;
+}
+
 [data-settings-v340] .settings-v340-group-title {
   margin: 0 0 8px;
   color: var(--zc-text-tertiary);

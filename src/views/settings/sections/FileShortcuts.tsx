@@ -62,7 +62,7 @@ export function FileShortcuts() {
     }
   }
 
-  return <fieldset className="min-w-0">
+  return <fieldset className="settings-file-shortcuts min-w-0">
     <legend className="font-medium">{copy.title}</legend>
     <p className={quietText}>{copy.hint}</p>
     {(Object.keys(FILE_SHORTCUTS) as FileShortcut[]).map(action => {

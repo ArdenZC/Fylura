@@ -22,6 +22,9 @@
   }
 
   & [data-settings-v340] {
+    & .settings-v340-section-title { font-size: var(--glass-section-size); }
+    & .settings-v340-row-desc, & .settings-v340-group-title { font-size: var(--glass-caption-size); }
+    & .settings-v340-group-title { color: var(--glass-ink); font-weight: 600; }
     & .settings-v340-nav-item {
       display: flex;
       align-items: center;
@@ -37,9 +40,9 @@
     }
     & .settings-v340-search-input { background: transparent; }
     & .settings-v340-group-rows {
-      background: var(--pref-panel);
-      border: 1px solid var(--glass-rim);
-      border-radius: 18px;
+      background: rgb(var(--glass-rgb) / .30);
+      border: 1px solid color-mix(in srgb, var(--glass-rim) 72%, transparent);
+      border-radius: var(--glass-surface-radius);
       padding-inline: 16px;
       min-width: 0;
     }
@@ -117,7 +120,20 @@
   }
 }
 
+/* Preserve the existing intrinsic height through the first paint. Direct
+   section requests release this before resolving their scroll position. */
+@media (max-height: 900px) {
+  :root[data-appearance="liquid"] [data-settings-first-frame]:not(:focus-within)
+    #settings-general[data-settings-section-current="true"] ~ #settings-search {
+    content-visibility: hidden;
+  }
+}
+
 @media (min-width: 841px) {
+  :root[data-appearance="liquid"] [data-settings-v340] .settings-file-shortcuts .settings-v340-row {
+    display: flex;
+    justify-content: space-between;
+  }
   :root[data-appearance="liquid"] [data-settings-v340] {
     & .settings-section-icon { display: block; flex: none; }
     & .settings-v340-nav-item { white-space: normal; padding-block: 8px; }

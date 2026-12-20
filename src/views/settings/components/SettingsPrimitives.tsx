@@ -54,6 +54,7 @@ export function scrollSettingsSectionIntoView(
   options: SectionChangeOptions = {}
 ) {
   if (!container) return null;
+  container.removeAttribute("data-settings-first-frame");
   const anchor = container.querySelector<HTMLElement>(`[id="${sectionId}"]`);
   if (!anchor) return null;
   const target = anchor.closest("[data-settings-select-control]")?.querySelector<HTMLElement>("[data-settings-select-trigger]") ?? anchor;

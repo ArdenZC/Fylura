@@ -5,7 +5,7 @@
   --bar-sheen: linear-gradient(145deg in srgb, color-mix(in srgb, var(--glass-rim) 24%, transparent), transparent 62%);
   border: 0;
   padding: 0;
-  margin: 0 0 8px;
+  margin: 0 0 var(--glass-surface-gap);
   background: transparent;
   box-shadow: none;
   -webkit-backdrop-filter: none;
@@ -84,6 +84,33 @@
   background: rgb(var(--glass-rgb) / clamp(max(.55,var(--glass-floor,0)),calc(.68 + var(--glass-bias)),.98));
   border-radius: 16px;
   margin: 6px;
+}
+/* The single-pane toolbar sits between two separate glass surfaces. Its
+   parent already contributes the tab gap and a 3px workspace gap. */
+:root[data-appearance="liquid"] .wb-workbench:not([data-finder-single="true"]) .wb-tab-panel:not([data-multiple="true"]) .wb-pane {
+  padding-top: 0;
+}
+:root[data-appearance="liquid"] .wb-workbench:not([data-finder-single="true"]) .wb-tab-panel:not([data-multiple="true"]) .file-library-location-row {
+  margin: 0 0 calc(var(--glass-surface-gap) - 3px);
+  padding-inline: 10px;
+  border-radius: var(--glass-surface-radius);
+}
+/* Share the same leading slot between the header, folders and file badges. */
+:root[data-appearance="liquid"] .wb-workbench .shared-file-list-shell {
+  --browse-name-gap: 10px;
+  & .shared-file-list-icon[data-file-kind="folder"] {
+    width: var(--browse-icon-width);
+    flex-basis: var(--browse-icon-width);
+  }
+  & .shared-file-list-name { gap: var(--browse-name-gap); }
+  & .shared-file-list-header-cell:nth-child(2) {
+    padding-left: calc(var(--browse-icon-width) + var(--browse-name-gap)) !important;
+  }
+  & .shared-file-list-size, & .shared-file-list-modified { font-variant-numeric: tabular-nums; }
+}
+:root[data-appearance="liquid"] [data-density="default"] .wb-tab-panel:not([data-multiple="true"]) .shared-file-list-shell:not(.is-compact) [data-shared-file-list-source="browse"] {
+  & .zc-list-name-inline > strong { font-size: var(--glass-body-size); }
+  & .shared-file-list-name-copy > span:not(.zc-list-name-inline) { font-size: var(--glass-caption-size); }
 }
 :root[data-appearance="liquid"] .wb-workbench .file-library-view-switch {
   padding: 2px;

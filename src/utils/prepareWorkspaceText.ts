@@ -25,21 +25,21 @@ const libraryRuns: TextRun[] = [
 ];
 const runs: TextRun[] = [
   ...libraryRuns,
-  [11.5, 520, "languageDesc"],
-  [11.5, 520, "folderNamingDesc"],
-  [11.5, 520, "appearanceDesc"],
-  [11.5, 520, "densityDesc"],
-  [11.5, 520, "closeBehaviorDesc"],
-  [11.5, 520, "searchHotkeyDesc"],
-  [11.5, 520, "settingsFolderFilterShortcutDesc"],
-  [11.5, 520, "quickPreviewSettingDesc"],
-  [11.5, 520, "launchAtLoginDesc"],
-  [11.5, 520, "settingsAIPrivacyProviderDesc"],
+  [12, 520, "languageDesc"],
+  [12, 520, "folderNamingDesc"],
+  [12, 520, "appearanceDesc"],
+  [12, 520, "densityDesc"],
+  [12, 520, "closeBehaviorDesc"],
+  [12, 520, "searchHotkeyDesc"],
+  [12, 520, "settingsFolderFilterShortcutDesc"],
+  [12, 520, "quickPreviewSettingDesc"],
+  [12, 520, "launchAtLoginDesc"],
+  [12, 520, "settingsAIPrivacyProviderDesc"],
   [11.5, 400, "settingsFilesWorkspaceDesc", "quickPreviewSettingStatus", "hotkeyActiveHint"],
   [11.5, 400, "settingsAIPrivacyCloudOffDesc"],
   [12, 540, "languageChinese", "englishFolderNames", "systemTheme", "askEveryTime", "densityDefault", "settingsAIPrivacyCloudOff"],
   [12, 500, "chineseFolderNames", "lightTheme", "darkTheme", "densityCompact", "minimizeToTray", "quitApp"],
-  [16.5, 600, "settingsNavGeneral", "contentSearchAction"],
+  [18, 600, "settingsNavGeneral", "contentSearchAction"],
   [12.5, 540, "settingsNavGeneral"],
   [13, 600, "glassStudio", "glassMore"],
   [12.5, 400, "settingsSearchDesc"],
@@ -49,7 +49,7 @@ const runs: TextRun[] = [
   [13, 540, "wbNewTab", "wbCloseTab", "fmCopy", "fmCut", "fmPaste", "fileLibraryBack", "fileLibraryForward"],
   [13, 540, "language", "folderNaming", "appearance", "density", "closeBehavior"],
   [13, 540, "searchHotkey", "settingsFolderFilterShortcut", "quickPreviewSetting", "launchAtLogin", "settingsAIPrivacyProvider"],
-  [11.5, 540, "settingsInterface", "settingsWorkspaceSearch", "settingsFilesWorkspace", "settingsAIPrivacy"]
+  [12, 600, "settingsInterface", "settingsWorkspaceSearch", "settingsFilesWorkspace", "settingsAIPrivacy"]
 ];
 
 export function prepareWorkspaceText(t: Translator, initialOverview = false) {
@@ -76,8 +76,8 @@ export function prepareWorkspaceText(t: Translator, initialOverview = false) {
       // Shape Settings at the tracking used by its section, group and row labels.
       if (run === headings) group.style.letterSpacing = ".02em";
       if (run === sections) group.style.letterSpacing = ".05em";
-      if (size === 16.5 && weight === 600) group.style.letterSpacing = "-.015em";
-      if (size === 11.5 && weight === 540) group.style.letterSpacing = ".02em";
+      if (size === 18 && weight === 600) group.style.letterSpacing = "-.015em";
+      if (size === 12 && weight === 600) group.style.letterSpacing = ".02em";
       if (size === 13 && weight === 540) group.style.letterSpacing = "-.003em";
       for (const key of keys) {
         const line = document.createElement("div");

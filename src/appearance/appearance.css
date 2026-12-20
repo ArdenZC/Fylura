@@ -46,9 +46,9 @@
 :root[data-appearance="liquid"] {
   --glass-rgb: 248 252 255;
   --glass-clear: .34;
-  --glass-nav: .45;
-  --glass-tree: .53;
-  --glass-read: .74;
+  --glass-nav: .48;
+  --glass-tree: .57;
+  --glass-read: .78;
   --glass-inspect: .56;
   --glass-focus: .90;
   --glass-rim: #ffffffbd;
@@ -56,6 +56,11 @@
   --glass-ink: #14273c;
   --glass-muted: #354f68;
   --glass-bias: calc(var(--glass-adjust) + var(--glass-protection));
+  --glass-caption-size: 12px;
+  --glass-body-size: 14px;
+  --glass-section-size: 18px;
+  --glass-surface-gap: 8px;
+  --glass-surface-radius: 18px;
   --zc-shell-padding: 12px;
   --zc-titlebar-height: 46px;
 }
@@ -63,9 +68,9 @@
 :root.dark[data-appearance="liquid"] {
   --glass-rgb: 16 22 34;
   --glass-clear: .33;
-  --glass-nav: .46;
-  --glass-tree: .54;
-  --glass-read: .72;
+  --glass-nav: .49;
+  --glass-tree: .58;
+  --glass-read: .76;
   --glass-inspect: .58;
   --glass-focus: .89;
   --glass-rim: #e5f4ff3b;
@@ -100,6 +105,9 @@
 :root[data-appearance="liquid"] .zc-app-frame :is(#zc-main-sidebar, .zc-app-workspace) {
   --glass-floor: var(--reading-floor, 0);
 }
+:root[data-appearance="liquid"] [data-density="default"] #zc-main-sidebar[data-sidebar-mode="expanded"] .zc-nav-item {
+  font-size: var(--glass-body-size);
+}
 /* Keep the pressed item above its siblings. Otherwise its animated transform
    promotes the following navigation buttons to overlapping raster layers. */
 :root[data-appearance="liquid"] #zc-main-sidebar[data-sidebar-mode="expanded"] .zc-nav-item[data-zc-press] {
@@ -125,6 +133,7 @@
   border-radius: 0;
 }
 :root[data-appearance="liquid"] .wb-workbench {
+  --browse-icon-width: 23px;
   --panel-read: rgb(var(--glass-rgb) / clamp(max(.62,var(--glass-floor,0)),calc(var(--glass-read) + var(--glass-bias)),.98));
   --panel-tree: rgb(var(--glass-rgb) / clamp(max(.42,var(--glass-floor,0)),calc(var(--glass-tree) + var(--glass-bias)),.98));
   --panel-inspect: rgb(var(--glass-rgb) / clamp(max(.48,var(--glass-floor,0)),calc(var(--glass-inspect) + var(--glass-bias)),.98));
@@ -234,9 +243,9 @@
 :root[data-appearance="liquid"] .wb-workbench .shared-file-list-icon[data-file-kind]:not([data-file-kind="folder"]) {
   background: linear-gradient(142deg,#ffffff26,transparent), color-mix(in srgb,currentColor 82%,#062454);
   box-shadow: inset 0 1px 1px #ffffff73, 0 2px 4px #132e511f;
-  width: 23px;
-  flex-basis: 23px;
-  height: 23px;
+  width: var(--browse-icon-width);
+  flex-basis: var(--browse-icon-width);
+  height: var(--browse-icon-width);
   display: inline-grid;
   place-items: center;
   border-radius: 7px;
@@ -247,8 +256,10 @@
   height: 14px;
 }
 :root[data-appearance="liquid"] .wb-workbench .shared-file-list-header {
-  background: rgb(var(--glass-rgb) / .32);
+  background: rgb(var(--glass-rgb) / .24);
   border-radius: 13px;
+  font-size: var(--glass-caption-size);
+  font-weight: 560;
 }
 :root[data-appearance="liquid"] .wb-workbench .file-library-tree-handle {
   width: 28px;

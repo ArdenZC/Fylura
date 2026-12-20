@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { stageSettingsLayout } from "./stageSettingsLayout";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { openFolderDialog } from "../../utils/openFolderDialog";
 import { tauriApi, type GlobalHotkeyStatus } from "../../api/tauriApi";
 import { useCommandContext, useI18nContext, useNavigationContext, useSettingsContext, useThemeContext, useWindowContext } from "../../contexts/AppContexts";
@@ -405,6 +406,10 @@ export function SettingsView() {
   translatorRef.current = t;
 
   const { activeSettingsSection, focusSettingsSection, settingsScrollRef } = useSettingsNavigationController(Boolean(aiSettings) && !isLoadingAISettings);
+  useLayoutEffect(() => {
+    if (platform === "win32") return stageSettingsLayout(settingsScrollRef.current);
+  }, [platform, settingsScrollRef]);
+
   const {
     globalIndexStatus,
     globalIndexSources,

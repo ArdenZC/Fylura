@@ -92,6 +92,9 @@
 }
 
 .file-library-view-switch {
+  /* Segment measurements must be relative to this group before the first
+     data-zc-seg-ready attribute is set, including after toolbar reflow. */
+  position: relative;
   margin-left: auto;
 }
 

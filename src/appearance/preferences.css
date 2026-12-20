@@ -1,5 +1,19 @@
 .settings-section-icon { display: none; }
 
+.settings-hotkey-state {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 20px;
+  margin-block: 12px;
+  color: var(--zc-text-secondary);
+  font-size: 12px;
+}
+
+.settings-hotkey-presets { margin-bottom: 20px; }
+.settings-file-shortcuts > legend { padding: 0; }
+.settings-file-shortcuts > p { margin-bottom: 10px; }
+
 :root[data-appearance="liquid"] .zc-app-workspace {
   & :is([data-settings-v340], [data-workspace-view="automation"]) {
     --pref-panel: rgb(var(--glass-rgb) / .42);
@@ -39,6 +53,47 @@
       box-shadow: inset 0 0 0 1px var(--glass-rim);
     }
     & .settings-v340-search-input { background: transparent; }
+    & .settings-v340-row:hover { background: var(--pref-panel); }
+    & .settings-v340-section-body > .settings-v340-row,
+    & #settings-ai .settings-v340-section-body > .grid > .settings-v340-row {
+      margin-inline: 0;
+      border-radius: 12px;
+    }
+    & .settings-file-shortcuts {
+      margin: 0 0 18px;
+      padding: 0 14px 8px;
+      border-radius: var(--glass-surface-radius);
+      border: 1px solid var(--glass-rim);
+      background: rgb(var(--glass-rgb) / .30);
+      & > legend { float: left; width: 100%; padding-block: 14px 4px; }
+      & > p { clear: both; }
+      & .settings-v340-row { margin-inline: -8px; padding-inline: 8px; }
+    }
+    & #settings-search :is(.settings-v340-row-control, .settings-hotkey-state, .settings-hotkey-presets) {
+      & kbd {
+        background: var(--pref-panel);
+        border: 1px solid var(--glass-rim);
+        border-radius: 8px;
+        padding: 4px 8px;
+        color: var(--glass-ink);
+        font-size: 12px;
+        white-space: nowrap;
+      }
+      & button {
+        border-radius: 18px;
+        padding: 5px 12px;
+        min-height: 32px;
+        background: var(--pref-panel);
+        border: 1px solid var(--glass-rim);
+        box-shadow: none;
+      }
+      & button:hover:not(:disabled) { background: var(--pref-active); }
+      & button[aria-pressed="true"] {
+        color: var(--zc-primary-text);
+        background: var(--zc-surface-selected);
+        border-color: var(--zc-primary-border);
+      }
+    }
     & .settings-v340-group-rows {
       background: rgb(var(--glass-rgb) / .30);
       border: 1px solid color-mix(in srgb, var(--glass-rim) 72%, transparent);

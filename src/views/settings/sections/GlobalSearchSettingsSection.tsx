@@ -20,6 +20,7 @@ export interface GlobalSearchSettingsSectionProps {
   isRecordingHotkey: boolean;
   recordingHotkeyPreview: string;
   hotkeyCaptureRef: React.RefObject<HTMLDivElement | null>;
+  hotkeyTriggerRef?: React.RefObject<HTMLButtonElement | null>;
   globalHotkeyError: string;
   globalHotkeyStatus: GlobalHotkeyStatus | null;
   searchScopeMode: SearchScopeMode;
@@ -49,6 +50,7 @@ export function GlobalSearchSettingsSection({
   isRecordingHotkey,
   recordingHotkeyPreview,
   hotkeyCaptureRef,
+  hotkeyTriggerRef,
   globalHotkeyError,
   globalHotkeyStatus,
   searchScopeMode,
@@ -67,12 +69,15 @@ export function GlobalSearchSettingsSection({
   onRequestDelete,
   backgroundRootState
 }: GlobalSearchSettingsSectionProps) {
+  // A failed change can leave the previous shortcut registered.
+  const effective = globalHotkeyStatus?.registered ? globalHotkeyStatus.effectiveAccelerator : null;
   return (
     <SettingsSection id="settings-search" title={t("settingsSearch")} description={t("settingsSearchDesc")}>
       <SettingsRow label={t("searchHotkey")} description={t("searchHotkeyDesc")}>
         <div className="flex flex-wrap items-center justify-start gap-2 min-[841px]:justify-end">
           <kbd className="rounded-[var(--zc-radius-control)] border border-[var(--zc-divider)] bg-[var(--zc-surface-subtle)] px-3 py-2 text-sm font-medium text-[var(--zc-text-primary)]">{hotkey}</kbd>
-          <button className={cn(buttonSecondary, isRecordingHotkey && selectedFocusVisibleState, isRecordingHotkey && selectedSurface)} onClick={onStartRecording}>
+          <button ref={hotkeyTriggerRef} aria-pressed={isRecordingHotkey}
+            className={cn(buttonSecondary, isRecordingHotkey && selectedFocusVisibleState, isRecordingHotkey && selectedSurface)} onClick={onStartRecording}>
             <Keyboard size={14} />
             <span>{t("changeHotkey")}</span>
           </button>
@@ -87,9 +92,17 @@ export function GlobalSearchSettingsSection({
           </div>
         </SettingsInlineMessage>
       ) : null}
-      {globalHotkeyError ? <SettingsInlineMessage tone="warning" role="alert">{t("hotkeyConflictHint")}</SettingsInlineMessage> : <span className={quietText}>{t("hotkeyActiveHint")}</span>}
-      {globalHotkeyStatus ? <span className={quietText}>{t("hotkeyCaptureCurrent")}: {formatHotkeyLabel(globalHotkeyStatus.requestedAccelerator, platform)} {" · "} {t("hotkeyActiveHint")}: {globalHotkeyStatus.effectiveAccelerator ? formatHotkeyLabel(globalHotkeyStatus.effectiveAccelerator, platform) : t("globalIndexStatusUnavailable")}</span> : null}
-      <div className="flex flex-wrap gap-2">
+      {globalHotkeyError || globalHotkeyStatus?.error ? (
+        <SettingsInlineMessage tone="warning" role="alert">{t("hotkeyConflictHint")}</SettingsInlineMessage>
+      ) : null}
+      <div className="settings-hotkey-state" role="status">
+        <span>{t("hotkeyRequested")} <kbd>{globalHotkeyStatus
+          ? formatHotkeyLabel(globalHotkeyStatus.requestedAccelerator, platform) : hotkey}</kbd></span>
+        <span>{t("hotkeyEffective")} {effective
+          ? <kbd>{formatHotkeyLabel(effective, platform)}</kbd>
+          : t(globalHotkeyStatus ? "hotkeyNotRegistered" : "hotkeyUnconfirmed")}</span>
+      </div>
+      <div className="settings-hotkey-presets flex flex-wrap gap-2">
         {["CmdOrCtrl+K", "CmdOrCtrl+Shift+K", "Alt+Space", "CmdOrCtrl+Alt+Space"].map((accelerator) => (
           <button className={cn(buttonDefault, searchHotkey === accelerator && selectedFocusVisibleState, searchHotkey === accelerator && selectedSurface)} key={accelerator} aria-pressed={searchHotkey === accelerator} onClick={() => onUpdateHotkey(accelerator)}>
             {formatHotkeyLabel(accelerator, platform)}

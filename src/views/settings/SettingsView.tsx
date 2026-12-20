@@ -401,6 +401,7 @@ export function SettingsView() {
   const [aiAdvancedOpen, setAiAdvancedOpen] = useState(false);
   const [secretRevealResetVersion, setSecretRevealResetVersion] = useState(0);
   const hotkeyCaptureRef = useRef<HTMLDivElement | null>(null);
+  const hotkeyTriggerRef = useRef<HTMLButtonElement | null>(null);
   const aiSaveRequestRef = useRef(0);
   const translatorRef = useRef(t);
   translatorRef.current = t;
@@ -704,6 +705,7 @@ export function SettingsView() {
     setGlobalHotkeyStatus(status);
     if (saved) {
       showStatus(t("hotkeySaved"));
+      if (hotkeyCaptureRef.current?.matches(":focus")) hotkeyTriggerRef.current?.focus({ preventScroll: true });
       setIsRecordingHotkey(false);
       setRecordingHotkeyPreview("");
     }
@@ -715,6 +717,7 @@ export function SettingsView() {
     event.stopPropagation();
     if (event.repeat || ["Meta", "Control", "Shift", "Alt"].includes(event.key)) return;
     if (event.key === "Escape") {
+      hotkeyTriggerRef.current?.focus({ preventScroll: true });
       setIsRecordingHotkey(false);
       setRecordingHotkeyPreview("");
       return;
@@ -1135,6 +1138,7 @@ export function SettingsView() {
           isRecordingHotkey={isRecordingHotkey}
           recordingHotkeyPreview={recordingHotkeyPreview}
           hotkeyCaptureRef={hotkeyCaptureRef}
+          hotkeyTriggerRef={hotkeyTriggerRef}
           globalHotkeyError={globalHotkeyError}
           globalHotkeyStatus={globalHotkeyStatus}
           searchScopeMode={searchScopeMode}

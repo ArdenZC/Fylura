@@ -2,6 +2,9 @@
 @import "./styles/tokens.css";
 @import "./styles/w6-07-shell-v26.css";
 
+/* Exclude the literal placeholder in design documentation from generated utilities. */
+@source not inline("text-[var(...)]");
+
 :root {
   color-scheme: light;
   font-family: "Segoe UI", system-ui, -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;

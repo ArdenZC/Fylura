@@ -850,10 +850,9 @@ describe("settings view behavior", () => {
 });
 
 
-it("does not offer Windows folder-index controls as Global Search coverage", () => {
-  const noop = vi.fn();
+function globalSearchProps(noop: () => void): GlobalSearchSettingsSectionProps {
   const t = makeTranslator("en");
-  const props: GlobalSearchSettingsSectionProps = {
+  return {
     t, platform: "win32", searchHotkey: "CmdOrCtrl+K", hotkey: "Ctrl K", isRecordingHotkey: false,
     recordingHotkeyPreview: "", hotkeyCaptureRef: { current: null }, globalHotkeyError: "", globalHotkeyStatus: null,
     searchScopeMode: "custom_roots", customSearchRoots: [{ id: "unindexed-f", path: "F:/owned-fixture", label: "F fixture", enabled: true, createdAt: "2026-10-24" }],
@@ -861,6 +860,28 @@ it("does not offer Windows folder-index controls as Global Search coverage", () 
     onStartRecording: noop, onUpdateHotkey: noop, onSearchScopeMode: noop, onAddSearchRoot: noop, onSetSearchRootEnabled: noop,
     onIndexSearchRootNow: noop, onRequestDelete: noop, backgroundRootState: () => "completed"
   };
+}
+
+it("reports only confirmed global shortcuts, including a restored previous binding", () => {
+  const props = globalSearchProps(vi.fn());
+  const { t } = props;
+  const render = (globalHotkeyStatus: GlobalSearchSettingsSectionProps["globalHotkeyStatus"]) =>
+    renderToStaticMarkup(<GlobalSearchSettingsSection {...props} globalHotkeyStatus={globalHotkeyStatus} />);
+  expect(render(null)).toContain(t("hotkeyUnconfirmed"));
+  const failure = { requestedAccelerator: "CmdOrCtrl+K", effectiveAccelerator: null,
+    registered: false, error: "unavailable", revision: 2 };
+  const unavailable = render(failure);
+  expect(unavailable).toContain(t("hotkeyNotRegistered"));
+  expect(unavailable).not.toContain(t("hotkeyActiveHint"));
+  const restored = render({ ...failure, registered: true, effectiveAccelerator: "Alt+Space" });
+  expect(restored).toContain(t("hotkeyConflictHint"));
+  expect(restored).toContain(t("hotkeyEffective") + " <kbd>Alt Space</kbd>");
+});
+
+it("does not offer Windows folder-index controls as Global Search coverage", () => {
+  const noop = vi.fn();
+  const props = globalSearchProps(noop);
+  const { t } = props;
   const markup = renderToStaticMarkup(<GlobalSearchSettingsSection {...props} />);
   expect(markup).toContain(t("globalSearchWindowsScopeDesc"));
   expect(markup).toContain(t("globalSearchManage"));

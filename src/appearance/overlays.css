@@ -98,6 +98,29 @@
 }
 
 .fm-panel .fm-task-actions { flex: none; padding: 8px 12px; }
+.fm-panel[data-panel-kind="tasks"] {
+  & .fm-panel-heading { flex: none; }
+  & .fm-panel-body { min-width: 0; }
+  & .fm-panel-body > * + * { margin-top: 10px; }
+  /* The tab bar's fixed toolbar height must not clip nested task actions. */
+  & .fm-toolbar {
+    height: auto;
+    flex-wrap: wrap;
+    gap: 6px;
+    & > button:not(.fm-organize-cta) { min-height: 30px; height: auto; }
+  }
+  & .fm-task-actions {
+    border-top: 1px solid var(--zc-divider);
+    padding: 8px 12px;
+    justify-content: space-between;
+  }
+  & .fm-task-entry details > summary { padding-block: 5px; }
+  & .fm-task-entry details > summary:focus-visible {
+    outline: 2px solid var(--zc-focus);
+    outline-offset: 2px;
+    border-radius: 6px;
+  }
+}
 
 /* Neither toolbar's single-line layout should clip safety or coverage text. */
 .fm-panel[data-panel-kind="tasks"] .fm-panel-body,

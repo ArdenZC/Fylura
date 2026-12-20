@@ -46,6 +46,7 @@ import { useCommandContext, useI18nContext, useNavigationContext, useThemeContex
 import { useAppStore } from "../store/useAppStore";
 import { useWatcherStatusStore } from "../store/useWatcherStatusStore";
 import { deriveWatcherPresentation, watcherPresentationNeedsAttention } from "../utils/watcherPresentation";
+import { mountedLocations } from "../views/fileLibrary/navigation/mountedLocations";
 import { useFileLibraryStore } from "../store/useFileLibraryStore";
 import { useFileLibraryInspectorStore, useFileLibrarySelectionStore } from "../store/useFileLibraryV2Store";
 import { organizationPlanPendingReview, useOrganizationPlanStore } from "../store/useOrganizationPlanStore";
@@ -927,6 +928,12 @@ export const ToastContainer = memo(function ToastContainer() {
 // Keep the first deferred render local to the library, including on direct entry.
 const LibraryStage = memo(function LibraryStage({ active }: { active: boolean }) {
   const ready = useDeferredValue(true, false);
+  useLayoutEffect(() => {
+    if (!active || ready) return;
+    // Start the read-only volume query on entry. The picker and navigation
+    // share the in-flight request. Never probe locations on pointer hover.
+    void mountedLocations.refresh();
+  }, [active, ready]);
   return ready ? <FileLibraryWorkspace active={active} /> : <ViewLoading />;
 });
 

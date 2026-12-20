@@ -7,6 +7,7 @@ import { FileLibraryNavigation } from "../navigation/FileLibraryNavigation";
 import { LibraryNavigationSurfaceProvider } from "../library/libraryNavigationSurface";
 import { ArrowLeft, Copy, FolderInput, List, PanelLeftClose, PanelLeftOpen, Plus, X } from "lucide-react";
 import {
+  startTransition,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -440,8 +441,9 @@ function WorkbenchSession({
       // render for every pixel of a continuous window resize.
       const columns = Math.min(4, Math.floor(width / 500));
       const twoRows = el.clientHeight >= 640;
-      setCapacity(previous => previous.columns === columns && previous.twoRows === twoRows
-        ? previous : { columns, twoRows });
+      startTransition(() => setCapacity(previous =>
+        previous.columns === columns && previous.twoRows === twoRows ? previous : { columns, twoRows }
+      ));
     });
     observer.observe(el);
     return () => observer.disconnect();

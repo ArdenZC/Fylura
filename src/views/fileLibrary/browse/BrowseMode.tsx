@@ -4,7 +4,7 @@ import { usePreviewShortcut } from "../preview/usePreviewShortcut";
 import { createPortal } from "react-dom";
 import { usePaneQuerySelector, usePane } from "../workbench/PaneContext";
 import { ArrowUp, ChevronRight, Download, FileText, House, Monitor, Folder, FolderOpen, LoaderCircle, MapPin, RefreshCw } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useLayoutEffect, useState, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useLayoutEffect, useState, type ReactNode } from "react";
 import { NoticeBanner, SearchField, StateBlock } from "../../shared/ui";
 import { useCommandContext, useI18nContext } from "../../../contexts/AppContexts";
 import type { BrowseSortSpec, LocationDescriptor } from "../../../types/fileWorkspace";
@@ -944,14 +944,38 @@ export function BrowseLocationPicker({
   source: ReturnType<typeof useBrowseSourceOwner>;
   t: ReturnType<typeof useI18nContext>["t"];
 }) {
-  const onScroll = useScrollActivity();
   const unavailable = usePane()?.restoreError;
+  const { locationState, locations, locationError, admissionLoading, admissionError,
+    chooseFolder, openKnownLocation, loadLocations, activateLocation } = source;
+  return <BrowseStartContent detached={detached} unavailable={unavailable} t={t}
+    locationState={locationState} locations={locations} locationError={locationError}
+    admissionLoading={admissionLoading} admissionError={admissionError}
+    chooseFolder={chooseFolder} openKnownLocation={openKnownLocation}
+    loadLocations={loadLocations} activateLocation={activateLocation} />;
+}
+
+type StartSource = Pick<ReturnType<typeof useBrowseSourceOwner>,
+  "locationState" | "locations" | "locationError" | "admissionLoading" | "admissionError" |
+  "chooseFolder" | "openKnownLocation" | "loadLocations" | "activateLocation">;
+
+// Pane focus and toolbar layout change on every return. The cards only
+// depend on location data and admission state.
+const BrowseStartContent = memo(function BrowseStartContent({
+  detached, unavailable, t, ...source
+}: StartSource & {
+  detached: boolean;
+  unavailable?: string;
+  t: ReturnType<typeof useI18nContext>["t"];
+}) {
+  const onScroll = useScrollActivity();
   const showLoading = source.locationState === "loading" && source.locations.length === 0;
   const showFailed = source.locationState === "failed" && source.locations.length === 0;
   const showEmpty = source.locationState === "ready" && source.locations.length === 0;
   const places = useBrowsePlaces({
     enabled: true,
-    openPath: (path, displayName) => source.openKnownLocation(path, displayName),
+    // Favorites and recent places belong to navigation, not the start cards.
+    includeSaved: false,
+    openPath: source.openKnownLocation,
     t
   });
 
@@ -1040,7 +1064,7 @@ export function BrowseLocationPicker({
       </div>
     </div>
   );
-}
+});
 
 function StartDevices({ places, busy, t }: {
   places: ReturnType<typeof useBrowsePlaces>;
@@ -1155,7 +1179,7 @@ function BrowseLocationCard({
   t
 }: {
   location: LocationDescriptor;
-  source: ReturnType<typeof useBrowseSourceOwner>;
+  source: StartSource;
   t: ReturnType<typeof useI18nContext>["t"];
 }) {
   const activatable = isActivatableLocation(location);

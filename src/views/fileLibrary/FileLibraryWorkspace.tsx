@@ -4,7 +4,7 @@ import { PathBar } from "./workbench/PathBar";
 import { usePane, usePaneQuerySelector } from "./workbench/PaneContext";
 import { usePreviewExperience } from "./preview/PreviewExperienceProvider";
 import { ArrowDownWideNarrow, ArrowLeft, ArrowRight, ChevronDown, ChevronRight, Columns3, Filter, Grid2X2, List, PanelLeftClose, PanelLeftOpen, PanelRightClose, PanelRightOpen } from "lucide-react";
-import { lazy, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
+import { lazy, startTransition, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { createPortal, flushSync } from "react-dom";
 import { FILE_SHORTCUTS, matchesAcceleratorEvent } from "../../utils/hotkeys";
 import { useSettingsContext, useChromeContext, useI18nContext } from "../../contexts/AppContexts";
@@ -137,8 +137,8 @@ function FileLibraryPane() {
     setCommandBarSurface((current) => current?.owner === owner ? null : current);
   }, []);
 
-  // Measure the visible shell before paint, outside the mount commit and
-  // outside ResizeObserver delivery. Revealing an unchanged pane needs no update.
+  // Read the empty shell on mount and let React schedule the first layout.
+  // On return only a changed width needs a synchronous update before paint.
   const lastLayoutWidth = useRef<number | null>(null);
   useLayoutEffect(() => {
     const element = workspaceRef.current;
@@ -153,11 +153,18 @@ function FileLibraryPane() {
       if (!width) return;
       const next = workspaceLayoutWidth(width);
       if (lastLayoutWidth.current === next) return;
+      const first = lastLayoutWidth.current === null;
       lastLayoutWidth.current = next;
-      if (revealing) flushSync(() => setWorkspaceWidth(next));
+      if (first) startTransition(() => setWorkspaceWidth(next));
+      else if (revealing) flushSync(() => setWorkspaceWidth(next));
       else setWorkspaceWidth(next);
     };
     const observer = new ResizeObserver(() => measure(false));
+    if (lastLayoutWidth.current === null) {
+      measure(false);
+      observer.observe(element);
+      return () => observer.disconnect();
+    }
     const frame = requestAnimationFrame(() => {
       measure(true);
       observer.observe(element);
@@ -464,7 +471,7 @@ function FileLibraryPane() {
                   ) : null}
                 </header>
               </>
-            ) : finderSingleSlot ? createPortal(locationRowNode, finderSingleSlot) : browseOwnsLocationRow ? null : locationRowNode}
+            ) : finderSingleSlot ? createPortal(locationRowNode, finderSingleSlot) : browseOwnsLocationRow || measuredWidth === null ? null : locationRowNode}
 
             {tabActionsSlot === null ? <FileManagementToolbar /> : null}
             {ownsTabActions && tabActionsSlot ? createPortal(<FileManagementToolbar docked />, tabActionsSlot) : null}

@@ -49,7 +49,8 @@ type SystemLocationId = keyof typeof SYSTEM_LABEL_KEYS;
  * the Browse source owner, which re-admits the path through the same
  * user-intent admission as the OS folder picker.
  */
-export function useBrowsePlaces({ enabled, openPath, t }: {
+export function useBrowsePlaces({ enabled, includeSaved = true, openPath, t }: {
+  includeSaved?: boolean;
   enabled: boolean;
   openPath: (path: string, displayName: string) => Promise<boolean | BrowsePlaceOpenResult>;
   t: Translator;
@@ -64,27 +65,21 @@ export function useBrowsePlaces({ enabled, openPath, t }: {
   const load = useCallback(async () => {
     const epoch = ++requestEpoch.current;
     setState("loading");
-    const [known, saved] = await Promise.all([
-      fileManagementApi.fileLibraryKnownLocations().catch(() => null),
-      fileManagementApi.fileLibraryPlaces().catch(() => null)
-    ]);
+    const saved = await fileManagementApi.fileLibraryPlaces().catch(() => null);
     if (epoch !== requestEpoch.current) return;
-    setEntries([
-      ...projectKnownLocations(known ?? [], t),
-      ...projectSavedPlaces(saved ?? [], t)
-    ]);
-    setState(known === null && saved === null ? "failed" : "ready");
+    setEntries(projectSavedPlaces(saved ?? [], t));
+    setState(saved === null ? "failed" : "ready");
   }, [t]);
 
   useEffect(() => {
-    if (!enabled) return undefined;
+    if (!enabled || !includeSaved) return undefined;
     void load();
     return () => { requestEpoch.current += 1; };
-  }, [enabled, load]);
+  }, [enabled, includeSaved, load]);
 
   const reload = useCallback(async () => {
-    await Promise.all([load(), mounted.refresh(true)]);
-  }, [load, mounted.refresh]);
+    await Promise.all([includeSaved ? load() : undefined, mounted.refresh(true)]);
+  }, [includeSaved, load, mounted.refresh]);
 
   const openPlace = useCallback(async (entry: BrowsePlaceEntry) => {
     if (openingKey !== null || !entry.openable) return false;
@@ -99,7 +94,6 @@ export function useBrowsePlaces({ enabled, openPath, t }: {
           : networkAvailabilityFromBrowseError(typeof result === "boolean" ? "" : result.error);
         if (availability !== null) {
           mountedLocations.recordNetworkBrowse(entry.locationId, entry.path, availability, typeof result === "boolean" ? undefined : result.sessionId);
-          setEntries((current) => current.map((item) => item.key === entry.key ? { ...item, openable: true, availability } : item));
         }
       }
       if (!opened) setOpenFailed(true);
@@ -109,15 +103,21 @@ export function useBrowsePlaces({ enabled, openPath, t }: {
     }
   }, [openPath, openingKey]);
 
-  const projectedEntries = useMemo(
-    () => projectMountedNetworkStatuses(entries, mounted.locations),
-    [entries, mounted.locations]
-  );
+  const projectedEntries = useMemo(() => !enabled ? [] : [
+    ...projectKnownLocations(mounted.folders ?? [], t),
+    ...(includeSaved ? entries : [])
+  ], [enabled, entries, includeSaved, mounted.folders, t]);
+  const pending = mounted.folders === null && !mounted.failed;
+  const failed = mounted.failed && (!includeSaved || state === "failed");
+
+  const status: BrowsePlacesState = !enabled ? "idle"
+    : pending || (includeSaved && state === "loading") ? "loading"
+    : failed ? "failed" : "ready";
 
   return {
     mounted,
     entries: projectedEntries,
-    state,
+    state: status,
     openingKey,
     openFailed,
     reload,

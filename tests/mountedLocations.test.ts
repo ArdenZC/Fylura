@@ -21,6 +21,7 @@ it("shares one foreground discovery request across panes and stops polling after
   await projection.refresh();
   expect(load).toHaveBeenCalledTimes(1);
   expect(projection.getSnapshot().locations).toEqual([usb]);
+  expect(projection.getSnapshot().folders).toEqual([{ ...usb, id: "home", kind: "folder" }]);
   await vi.advanceTimersByTimeAsync(5000);
   expect(load).toHaveBeenCalledTimes(2);
   stopA(); stopB();
@@ -212,6 +213,31 @@ it("starts active place lists in the loading state without a separate idle rende
   expect(renderToString(createElement(Places, { enabled: false }))).toBe("idle");
 });
 
+it("shows system folders without waiting on saved places and clears them on discovery failure", async () => {
+  const folder: KnownLocation = { id: "home", displayName: "Home", kind: "folder", path: "C:/home", available: true };
+  const locations = vi.spyOn(fileManagementApi, "fileLibraryKnownLocations").mockResolvedValue([folder, usb]);
+  const saved = vi.spyOn(fileManagementApi, "fileLibraryPlaces").mockResolvedValue([]);
+  const t = makeTranslator("en");
+  const element = document.createElement("div");
+  const root = createRoot(element);
+  function Picker() {
+    const places = useBrowsePlaces({ enabled: true, includeSaved: false, openPath: async () => false, t });
+    return [places.state, ...places.entries.map(item => item.key)].join(" ");
+  }
+  try {
+    await act(async () => { root.render(createElement(Picker)); });
+    expect(element.textContent).toBe("ready system:home");
+    expect(saved).not.toHaveBeenCalled();
+    locations.mockRejectedValueOnce(new Error("offline"));
+    await act(async () => { await mountedLocations.refresh(); });
+    expect(element.textContent).toBe("failed");
+    await act(async () => { await mountedLocations.refresh(); });
+    expect(element.textContent).toBe("ready system:home");
+  } finally {
+    await act(async () => { root.unmount(); });
+  }
+});
+
 it("resets mounted SMB observations when the Browse Places refresh action is used", async () => {
   vi.spyOn(fileManagementApi, "fileLibraryKnownLocations").mockResolvedValue([]);
   vi.spyOn(fileManagementApi, "fileLibraryPlaces").mockResolvedValue([]);
@@ -301,7 +327,7 @@ it("renders a connected unlettered SMB share as an openable network location", (
   const onOpen = vi.fn();
   const html = renderToString(createElement(MountedVolumeList, {
     mounted: {
-      locations: [smb], loading: false, failed: false, ejectingId: null, ejectError: null,
+      folders: [], locations: [smb], loading: false, failed: false, ejectingId: null, ejectError: null,
       refresh: async () => undefined, recordNetworkBrowse: () => undefined, eject: async () => undefined
     },
     onOpen,
@@ -355,7 +381,7 @@ it("renders real capacity, read-only chip and eject affordance for a mounted vol
   };
   const html = renderToString(createElement(MountedVolumeList, {
     mounted: {
-      locations: [volume], loading: false, failed: false, ejectingId: null, ejectError: null,
+      folders: [], locations: [volume], loading: false, failed: false, ejectingId: null, ejectError: null,
       refresh: async () => undefined, recordNetworkBrowse: () => undefined, eject: async () => undefined
     },
     onOpen: () => undefined,

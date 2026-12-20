@@ -88,6 +88,9 @@ function browseErrorMessage(error: unknown): string {
 }
 
 interface MountedLocationsSnapshot {
+  // Folders and volumes come from the same discovery response. Null means
+  // no usable folder result yet, while an empty list is a successful result.
+  folders: readonly KnownLocation[] | null;
   locations: KnownLocation[];
   loading: boolean;
   failed: boolean;
@@ -97,7 +100,7 @@ interface MountedLocationsSnapshot {
 
 /** One foreground, read-only discovery projection shared by all visible panes. */
 export class MountedLocationProjection {
-  private snapshot: MountedLocationsSnapshot = { locations: [], loading: false, failed: false, ejectingId: null, ejectError: null };
+  private snapshot: MountedLocationsSnapshot = { folders: null, locations: [], loading: false, failed: false, ejectingId: null, ejectError: null };
   private listeners = new Set<() => void>();
   private timer: ReturnType<typeof setInterval> | null = null;
   private inFlight: Promise<void> | null = null;
@@ -143,9 +146,10 @@ export class MountedLocationProjection {
         }
         return unavailableLocation(location, "offline");
       });
-      this.publish({ ...this.snapshot, locations: [...live, ...missing].slice(0, 48), loading: false, failed: false });
+      const folders = locations.filter(location => location.kind === "folder");
+      this.publish({ ...this.snapshot, folders, locations: [...live, ...missing].slice(0, 48), loading: false, failed: false });
     }).catch(() => {
-      this.publish({ ...this.snapshot, locations: this.snapshot.locations.map((location) => {
+      this.publish({ ...this.snapshot, folders: null, locations: this.snapshot.locations.map((location) => {
         const observed = this.networkObservations.get(location.id);
         if (location.volume?.kind === "network"
           && observed?.path === location.path

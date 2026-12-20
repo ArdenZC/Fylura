@@ -7,7 +7,8 @@ export function prepareGlassRaster(wallpaper: HTMLElement) {
   if (prepared.has(wallpaper) || !window.requestIdleCallback) return;
   let idle: number | undefined;
   let surface: HTMLDivElement | undefined;
-  let retries = 3;
+  let releaseLens: (() => void) | undefined;
+  let retries = 6;
   let timer = window.setTimeout(schedule, 450);
 
   function schedule() {
@@ -39,7 +40,10 @@ export function prepareGlassRaster(wallpaper: HTMLElement) {
       surface.append(panel);
       wallpaper.before(surface);
       prepared.add(wallpaper);
+      releaseLens = prepareRailLens(wallpaper);
       timer = window.setTimeout(() => {
+        releaseLens?.();
+        releaseLens = undefined;
         surface?.remove();
         surface = undefined;
       }, 180);
@@ -47,8 +51,33 @@ export function prepareGlassRaster(wallpaper: HTMLElement) {
   }
 
   return () => {
+    releaseLens?.();
     window.clearTimeout(timer);
     if (idle !== undefined) window.cancelIdleCallback(idle);
     surface?.remove();
   };
+}
+
+// WebView2 chooses the raster scale from the largest keyframe. Hold the
+// identity pose during preparation and discard the effect before playback.
+function prepareRailLens(wallpaper: HTMLElement) {
+  const lens = wallpaper.parentElement?.querySelector<HTMLElement>(".ap-rail-lens");
+  const light = lens?.firstElementChild;
+  if (!lens?.animate || !light || lens.hidden || document.documentElement.dataset.glassMotion === "light"
+    || window.matchMedia("(prefers-reduced-motion: reduce)").matches
+    || lens.getAnimations({ subtree: true }).length) return;
+
+  const scale = lens.animate([{ transform: "scale(1)" }, { transform: "scale(1.1,1.3)" },
+    { transform: "scale(1)" }], { duration: 1, delay: 60000, fill: "backwards" });
+  // Zero opacity skips raster entirely. Stay below one 8-bit alpha step.
+  const reflection = light.animate([{ opacity: .0001 }, { opacity: .0001 }], 170);
+  function release() {
+    scale.cancel();
+    reflection.cancel();
+    document.removeEventListener("pointerdown", release, true);
+    document.removeEventListener("keydown", release, true);
+  }
+  document.addEventListener("pointerdown", release, true);
+  document.addEventListener("keydown", release, true);
+  return release;
 }

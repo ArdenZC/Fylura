@@ -51,6 +51,7 @@ function experienceState(locations: LocationDescriptor[], mode: FileLibraryExper
       change: null,
       pendingChange: null,
       locations,
+      locationsLoaded: true,
       lastEligibility: null,
       previews: {}
     }

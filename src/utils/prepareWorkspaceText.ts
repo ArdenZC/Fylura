@@ -5,7 +5,11 @@ type Label = Parameters<Translator>[0];
 // WebView2 reuses shaped runs for identical text at the same size and weight.
 // Keep this list limited to static, localized first-screen text. It must never
 // depend on a mounted page, filesystem paths or user preferences.
-const runs: [number, number, ...Label[]][] = [
+type TextRun = [number, number, ...Label[]];
+const sections: TextRun = [11, 500, "navQuickAccess", "navSmartViews", "navColorTags",
+  "navThisComputer", "navExternalDevices", "fileLibraryNavigationLocations"];
+const headings: TextRun = [14, 600, "browsePlacesTitle", "navThisComputer", "filesCloudProvider", "browseLocationsLibraryTitle"];
+const runs: TextRun[] = [
   [13, 400, "fileLibraryBrowseDetachedDesc"],
   [13, 400, "browseLocationsEmptyDesc"],
   [23, 650, "fileLibraryBrowseDetachedTitle"],
@@ -32,9 +36,14 @@ const runs: [number, number, ...Label[]][] = [
   [13, 540, "language", "folderNaming", "appearance", "density", "closeBehavior"],
   [13, 540, "searchHotkey", "settingsFolderFilterShortcut", "quickPreviewSetting", "launchAtLogin"],
   [11.5, 540, "settingsInterface", "settingsWorkspaceSearch", "settingsFilesWorkspace", "settingsAIPrivacy"],
-  [11, 500, "navQuickAccess", "navSmartViews", "navColorTags", "navThisComputer", "navExternalDevices"],
-  [12, 500, "navStart", "browseChooseFolder", "browseLocationsRetry", "wbPaneLayoutSingle"],
-  [14, 600, "browsePlacesTitle", "navThisComputer", "filesCloudProvider", "fileLibraryNavigationLibraryLocations"],
+  [12.5, 500, "wbNewFolderTab"],
+  [12.5, 400, "navStart"],
+  [10.5, 400, "browsePlaceAvailable", "fileLibraryNavigationLocationsEmpty"],
+  [16, 700, "browseLocationsEmptyTitle"],
+  [11, 500, "navSmartViewsSave", "navManageTags"],
+  sections,
+  [12, 500, "navStart", "browseChooseFolder", "browseLocationsRetry", "wbPaneLayoutSingle", "browsePlaceDesktop", "browsePlaceDownloads", "browsePlaceDocuments"],
+  headings,
   [14, 560, "browsePlaceHome", "browsePlaceDesktop", "browsePlaceDownloads", "browsePlaceDocuments"]
 ];
 
@@ -60,9 +69,12 @@ export function prepareWorkspaceText(t: Translator) {
     // One short batch per idle frame. Never force style or layout to populate
     // the cache, and let a busy renderer skip this optional work.
     if (deadline.timeRemaining() >= 3) {
-      const [size, weight, ...keys] = runs[index++];
+      const run = runs[index++];
+      const [size, weight, ...keys] = run;
       host.style.fontSize = size + "px";
       host.style.fontWeight = String(weight);
+      // Match the tracked sidebar and start page headings without affecting normal labels.
+      host.style.letterSpacing = run === headings ? ".02em" : run === sections ? ".05em" : "normal";
       host.replaceChildren(...keys.map(key => {
         const line = document.createElement("div");
         line.textContent = t(key);

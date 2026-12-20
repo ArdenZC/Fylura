@@ -137,7 +137,7 @@ export function FileLibraryNavigation({
   const [locationsLoading, setLocationsLoading] = useState(false);
   const [locationsFailed, setLocationsFailed] = useState(false);
   const [treeNavigationError, setTreeNavigationError] = useState<unknown | null>(null);
-  const locationLoadStartedRef = useRef(false);
+  const locationLoadStartedRef = useRef(!!state.workspace.locationsLoaded);
   const locations = state.workspace.locations;
   const librarySurface = useLibraryNavigationSurface();
   const managedLocationEntries = librarySurface?.managedLocations ?? [];

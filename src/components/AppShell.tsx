@@ -232,7 +232,7 @@ export function AppShell() {
   }, [narrow, setSidebarHidden, setSidebarRail, sidebarMode]);
 
   return (
-    <FileLibraryExperienceProvider active={!isSearchMode && (view === "library" || hasOpenedLibrary)}>
+    <FileLibraryExperienceProvider active={!isSearchMode && (view === "library" || hasOpenedLibrary)} prepareLocations>
       {!isSearchMode && <SearchLibraryHandoff />}
       {isSearchMode ? <SearchWindow /> : (
         <div className={appRoot} data-density={density}>

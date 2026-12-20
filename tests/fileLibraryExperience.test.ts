@@ -149,12 +149,19 @@ describe("W2-01 File Library Experience Controller", () => {
     const second = workspace.loadLocations();
     stale.resolve([]);
     await expect(first).resolves.toBeNull();
+    expect(workspace.getState().locationsLoaded).toBe(false);
     const shared = workspace.loadLocations();
     expect(locationList).toHaveBeenCalledTimes(2);
     current.resolve([]);
     await expect(Promise.all([second, shared])).resolves.toEqual([[], []]);
+    expect(workspace.getState()).toMatchObject({ locationsLoaded: true, locations: [] });
+    session.invalidateRequests();
+    expect(workspace.getState().locationsLoaded).toBe(false);
     await workspace.loadLocations();
     expect(locationList).toHaveBeenCalledTimes(3);
+    locationList.mockRejectedValueOnce(new Error("offline"));
+    await expect(workspace.loadLocations()).rejects.toThrow("offline");
+    expect(workspace.getState().locationsLoaded).toBe(false);
     await experience.dispose();
   });
 

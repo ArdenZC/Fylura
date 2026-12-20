@@ -219,7 +219,7 @@ export function useBrowseSourceOwner({
     ? null
     : `${sessionId ?? "managed"}:${target.pathRef.id}`;
   const canWatch = browse?.location.capabilities.canWatch === true;
-  const [locationState, setLocationState] = useState<BrowseLocationState>("idle");
+  const [locationState, setLocationState] = useState<BrowseLocationState>(state.workspace.locationsLoaded ? "ready" : "idle");
   const [locationError, setLocationError] = useState(false);
   const [admissionError, setAdmissionError] = useState(false);
   const [admissionLoading, setAdmissionLoading] = useState(false);

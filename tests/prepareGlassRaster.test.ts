@@ -49,3 +49,21 @@ it("skips busy frames and forced colors", () => {
   vi.runAllTimers();
   expect(wallpaper.previousElementSibling).toBeNull();
 });
+
+it.each(["pointerdown", "keydown"])("releases the idle lens before %s reaches navigation", type => {
+  const wallpaper = setup();
+  const lens = document.createElement("span");
+  lens.className = "ap-rail-lens";
+  const light = document.createElement("span");
+  lens.append(light);
+  wallpaper.after(lens);
+  const cancel = vi.fn();
+  Object.assign(lens, { getAnimations: () => [], animate: () => ({ cancel }) });
+  Object.assign(light, { animate: () => ({ cancel }) });
+  prepareGlassRaster(wallpaper);
+  vi.advanceTimersByTime(460);
+  expect(cancel).not.toHaveBeenCalled();
+  lens.dispatchEvent(new Event(type, { bubbles: true }));
+  expect(cancel).toHaveBeenCalledTimes(2);
+  vi.runAllTimers();
+});

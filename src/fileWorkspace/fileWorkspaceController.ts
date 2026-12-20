@@ -42,6 +42,7 @@ export interface FileWorkspaceControllerState {
   change: ChangeStartResponse | null;
   pendingChange: ChangePendingResponse | null;
   locations: LocationDescriptor[];
+  locationsLoaded: boolean;
   lastEligibility: ReadEligibilityResponse | null;
   previews: Record<string, PreviewSnapshot>;
 }
@@ -115,6 +116,7 @@ export class FileWorkspaceController {
   // live command-addressable disposable work.
   private ownedBrowseSessions = new Map<string, OwnedBrowseSession>();
   private ownedMonitors = new Map<string, string>();
+  private locationsToken?: WorkspaceRequestToken;
   private pendingLocations?: { token: WorkspaceRequestToken; result: Promise<LocationDescriptor[] | null> };
   private pendingEnumerations = new Map<string, PendingEnumeration>();
   private activeThumbnailRequests = new Set<string>();
@@ -158,6 +160,8 @@ export class FileWorkspaceController {
       change: this.changeResponse,
       pendingChange: this.pendingChangeValue,
       locations: [...this.locationsValue],
+      // An empty response is still a result, but only for its live request epoch.
+      locationsLoaded: !!this.locationsToken && this.session.canPublish(this.locationsToken),
       lastEligibility: this.eligibilityValue,
       previews: Object.fromEntries(this.previewsValue.entries())
     };
@@ -510,8 +514,10 @@ export class FileWorkspaceController {
     const pending = this.pendingLocations;
     if (pending && this.session.canPublish(pending.token)) return pending.result;
     const token = this.session.beginRequest();
+    this.locationsToken = undefined;
     const result = this.api.locationList().then((locations) => {
       if (!this.session.canPublish(token)) return null;
+      this.locationsToken = token;
       this.locationsValue = locations;
       this.emit();
       return locations;

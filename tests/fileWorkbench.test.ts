@@ -17,6 +17,7 @@ import type {
 } from "../src/types/domain";
 import { pathCrumbs } from "../src/views/fileLibrary/workbench/PathBar";
 import {
+  hasWorkbenchToRestore,
   parsePersistedWorkbench,
   readPersistedWorkbench,
   readNamedWorkspaces,
@@ -34,6 +35,47 @@ const defer = <T>() => {
 };
 
 describe("U2 independent workspace instances", () => {
+  it("does not republish unchanged pane geometry during restoration", async () => {
+    const root = new FileLibraryExperienceController();
+    const model = new FileWorkbenchModel(root);
+    const tab = model.getSnapshot().tabs[0];
+    const changed = vi.fn();
+    model.subscribe(changed);
+    model.setPaneCount(tab.id, 1);
+    model.setLayout(tab.id, "columns");
+    model.setSizes(tab.id, "columnSizes", [...tab.columnSizes]);
+    model.setSizes(tab.id, "rowSizes", [...tab.rowSizes]);
+    model.activate(tab.id, tab.activePaneId);
+    expect(changed).not.toHaveBeenCalled();
+    model.setPaneCount(tab.id, 4);
+    model.setLayout(tab.id, "columns");
+    model.setPaneCount(tab.id, 4);
+    expect(tab.layout).toBe("grid");
+    model.setSizes(tab.id, "rowSizes", [1, 2]);
+    model.activate(tab.id, tab.panes[1].id);
+    expect(changed).toHaveBeenCalledTimes(5);
+    await model.dispose();
+    await root.dispose();
+  });
+
+  it("distinguishes an empty workbench from a pending restore without migrating in render", () => {
+    const values = new Map<string, string>();
+    const storage = {
+      getItem: (key: string) => values.get(key) ?? null,
+      setItem: vi.fn(),
+      removeItem: vi.fn()
+    } as unknown as Storage;
+    expect(hasWorkbenchToRestore(storage)).toBe(false);
+    for (const key of ["zen-canvas:file-library-workbench:v1", "fylura:file-library-workbench:v1"]) {
+      values.set(key, "invalid");
+      expect(hasWorkbenchToRestore(storage)).toBe(true);
+      values.clear();
+    }
+    expect(storage.setItem).not.toHaveBeenCalled();
+    expect(storage.removeItem).not.toHaveBeenCalled();
+    expect(hasWorkbenchToRestore({ getItem: () => { throw new Error("blocked"); } } as unknown as Storage)).toBe(true);
+  });
+
   it("does not expose a stale pane route as the current Browse path", () => {
     const currentTarget = {
       kind: "browse" as const,

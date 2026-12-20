@@ -48,6 +48,7 @@ import {
 import {
   clearExpandedTreePaths,
   readExpandedTreePaths,
+  hasWorkbenchToRestore,
   readPersistedWorkbench,
   serializeWorkbenchSnapshot,
   writeExpandedTreePaths,
@@ -163,8 +164,10 @@ function WorkbenchSession({
   );
   const [showWorkspaces, setShowWorkspaces] = useState(false);
   const [restoreErrors, setRestoreErrors] = useState<Record<string, PersistedWorkbenchPane>>({});
-  const [workspaceReady, setWorkspaceReady] = useState(false);
-  const restoreStarted = useRef(false);
+  // A fresh pane can mount visibly and measure its real width on the first
+  // commit. Hidden panes report zero and otherwise need a second layout.
+  const [workspaceReady, setWorkspaceReady] = useState(() => !initial && !hasWorkbenchToRestore());
+  const restoreStarted = useRef(workspaceReady);
   const workspaceReadyRef = useRef(false);
   workspaceReadyRef.current = workspaceReady;
   const pendingDispose = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -390,7 +393,9 @@ function WorkbenchSession({
   const locked = useFileManagementStore((s) => s.transferOpen);
   const transferActive = useFileManagementStore((s) => s.transferActive);
   const transferLocked = locked || transferActive;
-  const management = useFileManagementStore();
+  // Basket reads and background pane refreshes do not affect the layout.
+  const presetLocked = useFileManagementStore(s => s.transferRunning || !!s.pendingAction || !!s.pendingTransfer);
+  const transferSource = useFileManagementStore(s => destinationPane?.path ? s.surfaces : null);
   const focus = useCallback(
     (tabId: string, paneId: string) => {
       if (useFileManagementStore.getState().transferOpen) return;
@@ -576,7 +581,7 @@ function WorkbenchSession({
     }
     if (affected.size > 0) void afterMutation([...affected]);
   }), [afterMutation]);
-  const focusedSurface = management.surfaces[active.activePaneId]?.read();
+  const focusedSurface = transferSource?.[active.activePaneId]?.read();
   const canTransfer = !!destinationPane?.path && !!focusedSurface && focusedSurface.count !== 0 && !transferLocked;
   const {
     feedback: internalDrop,
@@ -1014,7 +1019,7 @@ function WorkbenchSession({
         </div>
       </header>
       {showWorkspaces && <NamedWorkspaces capture={capture}
-        locked={!switchTo || transferLocked || management.transferRunning || !!management.pendingAction || !!management.pendingTransfer}
+        locked={!switchTo || transferLocked || presetLocked}
         open={snapshot => switchTo?.(snapshot)} close={() => setShowWorkspaces(false)}
         restoreFocus={() => paneMenuTriggerRef.current} />}
       {active.paneCount > 1 ? (

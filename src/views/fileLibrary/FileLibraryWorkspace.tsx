@@ -114,7 +114,9 @@ function FileLibraryPane() {
   const { folderFilterShortcut } = settings;
   const workspaceRef = useRef<HTMLDivElement | null>(null);
   const navigationToggleRef = useRef<HTMLButtonElement | null>(null);
-  const [workspaceWidth, setWorkspaceWidth] = useState(0);
+  const paneVisible = pane?.visible ?? true;
+  const [measuredWidth, setWorkspaceWidth] = useState<number | null>(null);
+  const workspaceWidth = measuredWidth ?? 0;
   const layout = layoutForWidth(workspaceWidth);
   const [navigationOpen, setNavigationOpen] = useState(false);
   const [treeOpen, setTreeOpen] = useState(readTreeOpenPreference);
@@ -140,13 +142,21 @@ function FileLibraryPane() {
   // wrong state and can be clicked into the wrong branch.
   useLayoutEffect(() => {
     const element = workspaceRef.current;
-    if (!element) return;
+    // A restoring or background tab has no usable width. Keep its last layout
+    // until the pane is visible instead of rebuilding it as a compact drawer.
+    if (!element || !paneVisible) return;
+    if (measuredWidth === null || typeof ResizeObserver === "undefined") {
+      setWorkspaceWidth(workspaceLayoutWidth(element.clientWidth));
+    }
+  }, [paneVisible, measuredWidth]);
 
-    const updateLayout = () => setWorkspaceWidth(workspaceLayoutWidth(element.clientWidth));
-    updateLayout();
-    if (typeof ResizeObserver === "undefined") return;
-
-    const observer = new ResizeObserver(updateLayout);
+  useLayoutEffect(() => {
+    const element = workspaceRef.current;
+    if (!element || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => {
+      const width = element.clientWidth;
+      if (width > 0) setWorkspaceWidth(workspaceLayoutWidth(width));
+    });
     observer.observe(element);
     return () => observer.disconnect();
   }, []);
@@ -317,6 +327,12 @@ function FileLibraryPane() {
   const dockedNavigationSlot = browseOwnsLocationRow && ownsTabActions && tabNavigationSlot && !finderSingleSlot ? tabNavigationSlot : undefined;
   const dockedInspectorSlot = (browseOwnsLocationRow || Boolean(pane?.wideMultiPane)) && ownsTabActions && tabActionsSlot ? tabActionsSlot : undefined;
 
+  // The flex shell has its own size. Skip layout of its descendants only
+  // during the synchronous first measurement, before the first paint.
+  const workspaceStyle: React.CSSProperties | undefined = measuredWidth === null
+    ? { contentVisibility: "hidden" }
+    : dockTree ? { "--file-tree-width": `${visibleTreeWidth}px` } as React.CSSProperties : undefined;
+
   const locationRowNode = (
     <div className={`file-library-location-row${pane?.wideMultiPane ? " is-shared-multi" : ""}${finderSingleSlot ? " is-finder-inline" : ""}`} data-toolbar-pane={pane?.id}>
       <PathBar />
@@ -376,7 +392,7 @@ function FileLibraryPane() {
             data-context-open={contextOpen ? "true" : "false"}
             data-file-library-navigation-open={navigationVisible ? "true" : "false"}
             data-tree-inline={treeInline ? "true" : "false"}
-            style={dockTree ? { "--file-tree-width": `${visibleTreeWidth}px` } as React.CSSProperties : undefined}
+            style={workspaceStyle}
           >
             {pane?.wideMultiPane ? (
               <>

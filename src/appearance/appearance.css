@@ -80,6 +80,8 @@
   --zc-text-tertiary: var(--glass-muted);
   --glass-panel: inset 0 1px 1px var(--glass-rim), inset 0 0 0 1px color-mix(in srgb,var(--glass-rim) 54%,transparent), 0 9px 28px -12px var(--glass-shadow);
 }
+/* The opaque wallpaper base already covers the classic canvas gradients. */
+:root[data-appearance="liquid"] .zc-app-frame:has(> .appearance-layer) { background: var(--zc-canvas); }
 :root[data-appearance="liquid"] .zc-app-frame::before { display: none; }
 :root[data-appearance="liquid"] .zc-app-frame #zc-main-sidebar,
 :root[data-appearance="liquid"] .zc-app-frame :is(.zc-titlebar,.zc-app-workspace) {

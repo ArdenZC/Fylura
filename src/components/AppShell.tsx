@@ -62,10 +62,10 @@ import { libraryScopeLabel, readableError } from "../utils/viewHelpers";
 import { projectAcceptedFileLibraryActivation } from "../utils/fileLibraryActivation";
 import { useSearchNavigationHandoff } from "../hooks/useSearchNavigationHandoff";
 import { FileLibraryExperienceProvider, useFileLibraryExperience } from "../views/fileLibrary/FileLibraryExperienceProvider";
+import { ScannerView } from "../views/scanner/ScannerView";
 import { PageHeader, pageFrame, softPanel, viewStage } from "../views/shared/ui";
 import { APP_SHELL_CONTENT_ID, ModalHost, acquireMainDepth } from "./modal/ModalPortal";
 
-const ScannerView = lazy(() => import("../views/scanner/ScannerView").then((module) => ({ default: module.ScannerView })));
 const StorageCleanupView = lazy(() => import("../views/cleanup/StorageCleanupView").then((module) => ({ default: module.StorageCleanupView })));
 const OrganizeSuggestionsView = lazy(() => import("../views/organize/OrganizeSuggestionsView").then((module) => ({ default: module.OrganizeSuggestionsView })));
 const loadFileLibraryWorkspace = () => import("../views/fileLibrary/FileLibraryWorkspace");
@@ -177,8 +177,11 @@ export function AppShell() {
     playPageEnter(viewStageRef.current);
   }, [view]);
   const { language, t } = useI18nContext();
-  useEffect(() => {
-    if (!isSearchMode && platform === "win32" && language === "zh") return prepareWorkspaceText(t);
+  const firstOverview = useRef(view === "scanner");
+  useLayoutEffect(() => {
+    const initial = firstOverview.current;
+    firstOverview.current = false;
+    if (!isSearchMode && platform === "win32" && language === "zh") return prepareWorkspaceText(t, initial);
   }, [isSearchMode, platform, language, t]);
   const stats = useFileLibraryStore((state) => state.stats);
   const scope = useFileLibraryStore((state) => state.scope);
@@ -953,7 +956,8 @@ const AppViewContent = memo(function AppViewContent() {
 
   // The parent is keyed by view. Let a cold module resolve in a deferred
   // render without committing a Suspense fallback for each navigation.
-  const ready = useDeferredValue(true, renderedViews.has(view));
+  // The native window opens on Overview. Include it in the shell commit to avoid a second layout.
+  const ready = useDeferredValue(true, view === "scanner" || renderedViews.has(view));
   useEffect(() => {
     if (ready) renderedViews.add(view);
   }, [ready, view]);

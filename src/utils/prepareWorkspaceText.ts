@@ -9,7 +9,7 @@ type TextRun = [number, number, ...Label[]];
 const sections: TextRun = [11, 500, "navQuickAccess", "navSmartViews", "navColorTags",
   "navThisComputer", "navExternalDevices", "fileLibraryNavigationLocations"];
 const headings: TextRun = [14, 600, "browsePlacesTitle", "navThisComputer", "filesCloudProvider", "browseLocationsLibraryTitle"];
-const runs: TextRun[] = [
+const libraryRuns: TextRun[] = [
   [13, 400, "fileLibraryBrowseDetachedDesc"],
   [13, 400, "browseLocationsEmptyDesc"],
   [23, 650, "fileLibraryBrowseDetachedTitle"],
@@ -22,6 +22,9 @@ const runs: TextRun[] = [
   [12, 500, "navStart", "browseChooseFolder", "browseLocationsRetry", "wbPaneLayoutSingle", "browsePlaceDesktop", "browsePlaceDownloads", "browsePlaceDocuments"],
   headings,
   [14, 560, "browsePlaceHome", "browsePlaceDesktop", "browsePlaceDownloads", "browsePlaceDocuments"],
+];
+const runs: TextRun[] = [
+  ...libraryRuns,
   [11.5, 520, "languageDesc"],
   [11.5, 520, "folderNamingDesc"],
   [11.5, 520, "appearanceDesc"],
@@ -47,7 +50,7 @@ const runs: TextRun[] = [
   [11.5, 540, "settingsInterface", "settingsWorkspaceSearch", "settingsFilesWorkspace", "settingsAIPrivacy"]
 ];
 
-export function prepareWorkspaceText(t: Translator) {
+export function prepareWorkspaceText(t: Translator, initialOverview = false) {
   if (!window.requestIdleCallback) return;
   const host = document.createElement("div");
   host.inert = true;
@@ -59,6 +62,24 @@ export function prepareWorkspaceText(t: Translator) {
   let index = 0;
   let frame = 0;
   let idle = 0;
+  function stage(count: number) {
+    const batch = runs.slice(index, index + count);
+    index += batch.length;
+    host.replaceChildren(...batch.map(run => {
+      const [size, weight, ...keys] = run;
+      const group = document.createElement("div");
+      group.style.fontSize = size + "px";
+      group.style.fontWeight = String(weight);
+      group.style.letterSpacing = run === headings ? ".02em" : run === sections ? ".05em" : "normal";
+      for (const key of keys) {
+        const line = document.createElement("div");
+        line.textContent = t(key);
+        group.append(line);
+      }
+      return group;
+    }));
+    if (!host.isConnected) document.body.append(host);
+  }
   function schedule() {
     idle = window.requestIdleCallback(prepare);
   }
@@ -77,27 +98,13 @@ export function prepareWorkspaceText(t: Translator) {
       // Bound the amount of layout scheduled for the next frame even when
       // Chromium grants a long idle period. Never force a geometry read.
       const count = budget >= 8 ? 3 : budget >= 6 ? 2 : 1;
-      const batch = runs.slice(index, index + count);
-      index += batch.length;
-      host.replaceChildren(...batch.map(run => {
-        const [size, weight, ...keys] = run;
-        const group = document.createElement("div");
-        group.style.fontSize = size + "px";
-        group.style.fontWeight = String(weight);
-        group.style.letterSpacing = run === headings ? ".02em" : run === sections ? ".05em" : "normal";
-        for (const key of keys) {
-          const line = document.createElement("div");
-          line.textContent = t(key);
-          group.append(line);
-        }
-        return group;
-      }));
-      if (!host.isConnected) document.body.append(host);
+      stage(count);
     } else {
       misses++;
     }
     frame = window.requestAnimationFrame(schedule);
   }
+  if (initialOverview && !document.hidden) stage(libraryRuns.length);
   schedule();
   return () => {
     document.removeEventListener("visibilitychange", schedule);

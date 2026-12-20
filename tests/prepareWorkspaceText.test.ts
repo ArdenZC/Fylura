@@ -83,3 +83,14 @@ it("cancels pending visibility work on unmount", () => {
   document.dispatchEvent(new Event("visibilitychange"));
   expect(window.requestIdleCallback).toHaveBeenCalledTimes(1);
 });
+
+it("stages only library text with the initial overview and defers settings", () => {
+  const { run } = scheduler();
+  const dispose = prepareWorkspaceText(key => key, true);
+  expect(document.body.textContent).toContain("browsePlaceDownloads");
+  expect(document.body.textContent).not.toContain("languageDesc");
+  run(4);
+  expect(document.body.textContent).toBe("languageDesc");
+  dispose?.();
+  expect(document.body.childElementCount).toBe(0);
+});

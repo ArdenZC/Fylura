@@ -2,6 +2,7 @@
 :root[data-appearance="liquid"] .zc-app-frame #zc-main-sidebar[data-sidebar-mode="rail"] {
   --rail-fill: rgb(var(--glass-rgb) / clamp(max(.46, var(--glass-floor, 0)), calc(.58 + var(--glass-bias)), .98));
   --rail-size: 48px;
+  --rail-item-height: clamp(36px, calc(12.5vh - 29px), 52px);
   position: relative;
   z-index: 4;
   padding: 4px 0 !important;
@@ -111,7 +112,7 @@
     z-index: 1;
     width: 44px !important;
     max-width: none !important;
-    height: clamp(36px, calc(12.5vh - 29px), 52px) !important;
+    height: var(--rail-item-height) !important;
     min-height: 36px !important;
     border-radius: 24px !important;
     color: var(--glass-ink);

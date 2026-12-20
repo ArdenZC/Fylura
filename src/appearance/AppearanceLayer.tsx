@@ -1,5 +1,5 @@
 import { prepareGlassRaster } from "./prepareGlassRaster";
-import { useEffect, useLayoutEffect, useRef } from "react";
+import { useLayoutEffect, useRef } from "react";
 import { defaults, preferenceKey, syncAppearance, useAppearance, type Appearance } from "./preferences";
 import { photoKey, readabilityBoost, restorePhoto, usePhoto } from "./wallpaper";
 import type { Preset } from "./preferences";
@@ -27,6 +27,7 @@ export function readingFloor(p: Appearance, floor: number) {
 
 export function AppearanceLayer({ dark, prepareRaster }: { dark: boolean; prepareRaster?: boolean }) {
   const wallpaper = useRef<HTMLDivElement>(null);
+  const firstShellPaint = useRef(true);
   const p = useAppearance(s => s.value);
   const photo = usePhoto(s => s.url);
   const tint = usePhoto(s => s.tint);
@@ -105,9 +106,11 @@ export function AppearanceLayer({ dark, prepareRaster }: { dark: boolean; prepar
     };
   }, [p.style, p.motion]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
+    const initial = firstShellPaint.current;
+    firstShellPaint.current = false;
     if (prepareRaster && p.style === "liquid" && !p.reduceTransparency && wallpaper.current) {
-      return prepareGlassRaster(wallpaper.current);
+      return prepareGlassRaster(wallpaper.current, initial);
     }
   }, [prepareRaster, p.style, p.reduceTransparency]);
 

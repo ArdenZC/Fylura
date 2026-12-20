@@ -100,3 +100,15 @@ it("does not start raster preparation after a user gesture", () => {
   expect(vi.getTimerCount()).toBe(0);
   expect(wallpaper.previousElementSibling).toBeNull();
 });
+
+it("prepares the initial paint immediately and permits remount before the first frame", () => {
+  const wallpaper = setup();
+  const dispose = prepareGlassRaster(wallpaper, true);
+  expect(wallpaper.previousElementSibling).not.toBeNull();
+  dispose?.();
+  expect(wallpaper.previousElementSibling).toBeNull();
+  const cancel = prepareGlassRaster(wallpaper, true);
+  expect(wallpaper.previousElementSibling).not.toBeNull();
+  cancel?.();
+  expect(vi.getTimerCount()).toBe(0);
+});

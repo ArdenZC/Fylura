@@ -548,7 +548,10 @@ function useWorkbenchSlot(selector: string) {
   // Undefined while resolving. Only mount an inline toolbar for a confirmed missing slot.
   const [slot, setSlot] = useState<HTMLElement | null>();
   useLayoutEffect(() => {
-    setSlot(document.querySelector<HTMLElement>(selector));
+    const host = document.querySelector<HTMLElement>(selector);
+    // Let the initial toolbar and pane measurements commit together. A sync
+    // update here mounts the full toolbar while the pane is still hidden.
+    startTransition(() => setSlot(host));
   }, [selector]);
   return slot;
 }

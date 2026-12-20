@@ -10,7 +10,7 @@ afterEach(() => {
 function scheduler() {
   let idle: IdleRequestCallback;
   let frame: FrameRequestCallback;
-  vi.stubGlobal("requestIdleCallback", (callback: IdleRequestCallback) => { idle = callback; return 12; });
+  vi.stubGlobal("requestIdleCallback", vi.fn((callback: IdleRequestCallback) => { idle = callback; return 12; }));
   vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => { frame = callback; return 13; });
   vi.stubGlobal("cancelIdleCallback", vi.fn());
   vi.stubGlobal("cancelAnimationFrame", vi.fn());
@@ -45,24 +45,41 @@ it("prepares one inert text batch at a time and cleans up on unmount", () => {
   expect(cancelIdleCallback).toHaveBeenCalledWith(12);
 });
 
-it("abandons outstanding text work when the startup budget expires", () => {
-  const { run, next } = scheduler();
-  const now = vi.spyOn(performance, "now").mockReturnValue(0);
-  const t = vi.fn(() => "测试");
-  const stop = prepareWorkspaceText(t);
-  try {
-    run(5);
-    next();
-    now.mockReturnValue(2000);
-    run(5);
-    expect(t).toHaveBeenCalledOnce();
-    expect(document.body.textContent).toBe("");
-  } finally {
-    stop?.();
-  }
-});
-
 it("does nothing when the webview has no idle scheduler", () => {
   vi.stubGlobal("requestIdleCallback", undefined);
   expect(prepareWorkspaceText(vi.fn())).toBeUndefined();
+});
+
+it("preserves progress across long frame gaps and limits each batch", () => {
+  const clock = vi.spyOn(performance, "now").mockReturnValue(0);
+  const { run: tick, next } = scheduler();
+  const dispose = prepareWorkspaceText(key => key);
+  tick(4);
+  expect(document.body.textContent).toBe("fileLibraryBrowseDetachedDesc");
+  clock.mockReturnValue(3000);
+  next();
+  tick(12);
+  expect(document.body.firstElementChild?.childElementCount).toBe(3);
+  expect(document.body.textContent).toContain("browseLocationsEmptyDesc");
+  dispose?.();
+  expect(document.body.childElementCount).toBe(0);
+});
+
+it("stops scheduling on busy frames and never forces layout", () => {
+  const { run: tick, next } = scheduler();
+  const dispose = prepareWorkspaceText(key => key);
+  for (let i = 0; i < 12; i++) { tick(1); next(); }
+  tick(20);
+  expect(document.body.childElementCount).toBe(0);
+  dispose?.();
+});
+
+it("cancels pending visibility work on unmount", () => {
+  vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+  const { run: tick } = scheduler();
+  const dispose = prepareWorkspaceText(key => key);
+  tick(10);
+  dispose?.();
+  document.dispatchEvent(new Event("visibilitychange"));
+  expect(window.requestIdleCallback).toHaveBeenCalledTimes(1);
 });

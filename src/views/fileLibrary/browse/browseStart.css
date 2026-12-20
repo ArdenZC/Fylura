@@ -57,6 +57,13 @@
   font-weight: 600;
 }
 .browse-mode[data-browse-state="locations"] .browse-places, .browse-mode[data-browse-state="locations"] .browse-location-panel { gap: 9px; }
+/* Keep the four rounded card shadows in one raster layer. Painting them
+   into the scrolling glass panel can stall the first WebView2 frame. */
+@media (min-resolution: 1.5dppx) {
+  :root[data-appearance="liquid"] .browse-mode[data-browse-state="locations"] .browse-location-grid[data-browse-places="true"] {
+    transform: translateZ(0);
+  }
+}
 .browse-mode[data-browse-state="locations"] .browse-location-grid[data-browse-places="true"] {
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 12px;

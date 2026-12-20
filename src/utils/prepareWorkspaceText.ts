@@ -13,6 +13,15 @@ const runs: TextRun[] = [
   [13, 400, "fileLibraryBrowseDetachedDesc"],
   [13, 400, "browseLocationsEmptyDesc"],
   [23, 650, "fileLibraryBrowseDetachedTitle"],
+  [12.5, 500, "wbNewFolderTab"],
+  [12.5, 400, "navStart"],
+  [10.5, 400, "browsePlaceAvailable", "fileLibraryNavigationLocationsEmpty"],
+  [16, 700, "browseLocationsEmptyTitle"],
+  [11, 500, "navSmartViewsSave", "navManageTags"],
+  sections,
+  [12, 500, "navStart", "browseChooseFolder", "browseLocationsRetry", "wbPaneLayoutSingle", "browsePlaceDesktop", "browsePlaceDownloads", "browsePlaceDocuments"],
+  headings,
+  [14, 560, "browsePlaceHome", "browsePlaceDesktop", "browsePlaceDownloads", "browsePlaceDocuments"],
   [11.5, 520, "languageDesc"],
   [11.5, 520, "folderNamingDesc"],
   [11.5, 520, "appearanceDesc"],
@@ -35,16 +44,7 @@ const runs: TextRun[] = [
   [12.5, 400, "settingsGeneralDesc"],
   [13, 540, "language", "folderNaming", "appearance", "density", "closeBehavior"],
   [13, 540, "searchHotkey", "settingsFolderFilterShortcut", "quickPreviewSetting", "launchAtLogin"],
-  [11.5, 540, "settingsInterface", "settingsWorkspaceSearch", "settingsFilesWorkspace", "settingsAIPrivacy"],
-  [12.5, 500, "wbNewFolderTab"],
-  [12.5, 400, "navStart"],
-  [10.5, 400, "browsePlaceAvailable", "fileLibraryNavigationLocationsEmpty"],
-  [16, 700, "browseLocationsEmptyTitle"],
-  [11, 500, "navSmartViewsSave", "navManageTags"],
-  sections,
-  [12, 500, "navStart", "browseChooseFolder", "browseLocationsRetry", "wbPaneLayoutSingle", "browsePlaceDesktop", "browsePlaceDownloads", "browsePlaceDocuments"],
-  headings,
-  [14, 560, "browsePlaceHome", "browsePlaceDesktop", "browsePlaceDownloads", "browsePlaceDocuments"]
+  [11.5, 540, "settingsInterface", "settingsWorkspaceSearch", "settingsFilesWorkspace", "settingsAIPrivacy"]
 ];
 
 export function prepareWorkspaceText(t: Translator) {
@@ -53,8 +53,9 @@ export function prepareWorkspaceText(t: Translator) {
   host.inert = true;
   host.setAttribute("aria-hidden", "true");
   host.style.cssText = "position:fixed;inset:0 auto auto 0;contain:strict;opacity:0;pointer-events:none;white-space:nowrap";
-  // Do not keep requesting frames on a saturated renderer.
-  const expires = performance.now() + 1500;
+  // WebView2 can pause frame callbacks during startup. Count missed idle
+  // opportunities rather than expiring while the window is not rendering.
+  let misses = 0;
   let index = 0;
   let frame = 0;
   let idle = 0;
@@ -62,30 +63,44 @@ export function prepareWorkspaceText(t: Translator) {
     idle = window.requestIdleCallback(prepare);
   }
   function prepare(deadline: IdleDeadline) {
-    if (index === runs.length || document.hidden || performance.now() >= expires) {
+    if (index === runs.length || misses >= 12) {
       host.remove();
       return;
     }
-    // One short batch per idle frame. Never force style or layout to populate
-    // the cache, and let a busy renderer skip this optional work.
-    if (deadline.timeRemaining() >= 3) {
-      const run = runs[index++];
-      const [size, weight, ...keys] = run;
-      host.style.fontSize = size + "px";
-      host.style.fontWeight = String(weight);
-      // Match the tracked sidebar and start page headings without affecting normal labels.
-      host.style.letterSpacing = run === headings ? ".02em" : run === sections ? ".05em" : "normal";
-      host.replaceChildren(...keys.map(key => {
-        const line = document.createElement("div");
-        line.textContent = t(key);
-        return line;
+    if (document.hidden) {
+      host.remove();
+      document.addEventListener("visibilitychange", schedule, { once: true });
+      return;
+    }
+    const budget = deadline.timeRemaining();
+    if (budget >= 3) {
+      // Bound the amount of layout scheduled for the next frame even when
+      // Chromium grants a long idle period. Never force a geometry read.
+      const count = budget >= 8 ? 3 : budget >= 6 ? 2 : 1;
+      const batch = runs.slice(index, index + count);
+      index += batch.length;
+      host.replaceChildren(...batch.map(run => {
+        const [size, weight, ...keys] = run;
+        const group = document.createElement("div");
+        group.style.fontSize = size + "px";
+        group.style.fontWeight = String(weight);
+        group.style.letterSpacing = run === headings ? ".02em" : run === sections ? ".05em" : "normal";
+        for (const key of keys) {
+          const line = document.createElement("div");
+          line.textContent = t(key);
+          group.append(line);
+        }
+        return group;
       }));
       if (!host.isConnected) document.body.append(host);
+    } else {
+      misses++;
     }
     frame = window.requestAnimationFrame(schedule);
   }
   schedule();
   return () => {
+    document.removeEventListener("visibilitychange", schedule);
     window.cancelIdleCallback(idle);
     window.cancelAnimationFrame(frame);
     host.remove();

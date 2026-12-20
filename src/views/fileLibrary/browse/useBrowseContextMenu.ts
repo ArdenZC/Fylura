@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type MouseEvent } from "react";
 import { prefersReducedMotion } from "../../../utils/motion";
+import { usePane } from "../workbench/PaneContext";
 import type { BrowsePresentationEntry } from "../presentation/contracts";
 import { resolveBrowseContextMenuTarget } from "../list/contextMenuTarget";
 import type { BrowseSourceOwner } from "./browseSourceOwner";
@@ -27,6 +28,7 @@ export function useBrowseContextMenu({
 }) {
   const [contextMenu, setContextMenu] = useState<BrowseContextMenuState | null>(null);
   const [contextClosing, setContextClosing] = useState(false);
+  const paneRoot = usePane()?.rootRef;
   const closeTimerRef = useRef<number | null>(null);
 
   const cancelPendingClose = useCallback(() => {
@@ -49,9 +51,11 @@ export function useBrowseContextMenu({
   ) => {
     const entryId = entry.entryRef.entryId;
     if (selectTarget && !source.selectedIds.has(entryId)) source.selectEntry(entryId, "replace");
-    const row = Array.from(document.querySelectorAll<HTMLElement>("[data-browse-entry-id], [data-browse-grid-entry-id]"))
+    // Multiple panes may show the same folder and entry IDs.
+    const root = paneRoot?.current ?? document;
+    const row = Array.from(root.querySelectorAll<HTMLElement>("[data-browse-entry-id], [data-browse-grid-entry-id]"))
       .find((candidate) => candidate.dataset.browseEntryId === entryId || candidate.dataset.browseGridEntryId === entryId);
-    const listOrGrid = document.querySelector<HTMLElement>(
+    const listOrGrid = root.querySelector<HTMLElement>(
       "[data-shared-file-list-source=\"browse\"], [data-shared-file-grid-source=\"browse\"]"
     );
     const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -76,7 +80,7 @@ export function useBrowseContextMenu({
       x: clamp(anchorX ?? rect?.left ?? 8, width, window.innerWidth),
       y: clamp(anchorY ?? rect?.bottom ?? 8, height, window.innerHeight)
     });
-  }, [cancelPendingClose, source.selectEntry, source.selectedIds]);
+  }, [cancelPendingClose, paneRoot, source.selectEntry, source.selectedIds]);
 
   const closeContextMenu = useCallback((
     reason: CloseReason = "action",
@@ -87,7 +91,7 @@ export function useBrowseContextMenu({
     const finish = () => {
       setContextMenu(null);
       setContextClosing(false);
-      if (reason === "source-change" || reason === "dialog-handoff") return;
+      if (reason === "source-change" || reason === "dialog-handoff" || reason === "escape") return;
       requestAnimationFrame(() => {
         if (reason === "outside-pointer") {
           const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -101,6 +105,7 @@ export function useBrowseContextMenu({
         restoreFocus(restoreTarget);
       });
     };
+    if (reason === "escape") restoreFocus(restoreTarget);
     if (reason === "action" || reason === "source-change" || reason === "dialog-handoff" || prefersReducedMotion()) {
       cancelPendingClose();
       finish();
@@ -109,7 +114,6 @@ export function useBrowseContextMenu({
     if (contextClosing) return;
     // Escape returns focus before the menu goes inert; outside clicks leave
     // focus to the pointer target and are reconciled after the exit.
-    if (reason === "escape") restoreFocus(restoreTarget);
     setContextClosing(true);
     closeTimerRef.current = window.setTimeout(() => {
       closeTimerRef.current = null;

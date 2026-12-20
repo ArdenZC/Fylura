@@ -114,7 +114,21 @@ export function BrowseMode({ locationRow, contextOpen }: { locationRow?: ReactNo
     }
   }, [paneId, pane?.wideMultiPane, focused, hasLocalLocationRow, hasFolder]);
   // Keep row geometry stable between the two clicks of a double-click.
-  useEffect(() => setRevealError(null), [source.sessionId, source.currentPathRef?.id]);
+  useEffect(() => {
+    setRevealError(null);
+    setBackgroundMenu(null);
+  }, [source.sessionId, source.currentPathRef?.id]);
+  useEffect(() => {
+    if (!backgroundMenu) return;
+    const dismiss = () => setBackgroundMenu(null);
+    // The menu stops pointerdown propagation for its own items.
+    document.addEventListener("pointerdown", dismiss);
+    window.addEventListener("blur", dismiss);
+    return () => {
+      document.removeEventListener("pointerdown", dismiss);
+      window.removeEventListener("blur", dismiss);
+    };
+  }, [backgroundMenu]);
   const { controller: previewController, state: previewState } = usePreviewExperience();
   useBrowseManagementSurface(source, !state.detachedBrowse && !source.showLocationPicker, (entry, trigger) => {
     source.setFocusedId(entry.entryRef.entryId);
@@ -249,7 +263,7 @@ export function BrowseMode({ locationRow, contextOpen }: { locationRow?: ReactNo
     query(
       '[data-shared-file-list-source="browse"], [data-shared-file-grid-source="browse"]'
     )?.focus();
-  }, []);
+  }, [query]);
   const {
     contextMenu,
     contextClosing,
@@ -413,9 +427,24 @@ export function BrowseMode({ locationRow, contextOpen }: { locationRow?: ReactNo
   const emptyPartialQuery = source.isQueryActive
     && source.enumerationState === "partial"
     && visibleEntries.length === 0;
-  const emptyLabel = emptyPartialQuery
+  // Sorting changes the order only. It cannot cause a filtered empty state.
+  const filtered = Boolean(source.queryText.trim()) || source.queryEntryKind !== "all";
+  const hiddenOnly = !showHidden && source.entries.length > 0 && visibleEntries.length === 0;
+  const emptyLabel = emptyPartialQuery || source.enumerationState === "loading_more"
     ? t("browseEnumerationSearching")
-    : t("browseEnumerationEmptyTitle");
+    : hiddenOnly ? t("browseOnlyHidden")
+      : filtered ? t("browseNoMatches") : t("browseEnumerationEmptyTitle");
+  const emptyAction = hiddenOnly ? (
+    <button type="button" className="browse-action" onClick={() => changeHiddenVisibility(true)}>
+      {t("fmShowHidden")}
+    </button>
+  ) : filtered ? (
+    <button type="button" className="browse-action" onClick={() => {
+      source.setQueryText("");
+      source.setQueryEntryKind("all");
+      browseSearchInputRef.current?.focus();
+    }}>{t("browseClearFilters")}</button>
+  ) : null;
   const statusText = source.enumerationState === "loading"
     ? t("browseEnumerationLoading")
     : source.enumerationState === "loading_more"
@@ -465,10 +494,10 @@ export function BrowseMode({ locationRow, contextOpen }: { locationRow?: ReactNo
     void launchBrowseEntry(entry.entryRef).catch(() => setRevealError(t("browseLaunchUnavailable")));
   }
 
-  async function copyTextToClipboard(value: string) {
+  async function copyTextToClipboard(value: string, message: "fmPathCopied" | "fmNameCopied") {
     try {
       await navigator.clipboard.writeText(value);
-      useAppStore.getState().showSuccess(t("fmTextCopied"));
+      useAppStore.getState().showSuccess(t(message));
     } catch {
       useAppStore.getState().showError(t("fmCopyTextUnavailable"));
     }
@@ -538,8 +567,8 @@ export function BrowseMode({ locationRow, contextOpen }: { locationRow?: ReactNo
       setRevealError(null);
       void revealBrowseEntry(contextMenu.entry.entryRef).catch(() => setRevealError(t("u4RevealUnavailable")));
     } },
-    ...(contextMenu.entry.displayPath ? [{ label: t("fmCopyPath"), dividerBefore: true, action: () => { const path = contextMenu.entry.displayPath; closeContextMenu("action"); if (path) void copyTextToClipboard(path); } }] : []),
-    { label: t("fmCopyName"), dividerBefore: !contextMenu.entry.displayPath, action: () => { const name = contextMenu.entry.displayName; closeContextMenu("action"); void copyTextToClipboard(name); } },
+    ...(contextMenu.entry.displayPath ? [{ label: t("fmCopyPath"), dividerBefore: true, action: () => { const path = contextMenu.entry.displayPath; closeContextMenu("action"); if (path) void copyTextToClipboard(path, "fmPathCopied"); } }] : []),
+    { label: t("fmCopyName"), dividerBefore: !contextMenu.entry.displayPath, action: () => { const name = contextMenu.entry.displayName; closeContextMenu("action"); void copyTextToClipboard(name, "fmNameCopied"); } },
     { label: t("fmProperties"), action: () => { closeContextMenu("action"); controller.setContextOpen(true); } },
     ...(["copy", "cut", "paste", "move", "basket"] as const).map((action, index) => ({
       label: t(action === "basket" ? "fmAddBasket" : action === "copy" ? "fmCopy" : action === "cut" ? "fmCut" : action === "paste" ? "fmPaste" : "fmMove"),
@@ -611,11 +640,13 @@ export function BrowseMode({ locationRow, contextOpen }: { locationRow?: ReactNo
       setBackgroundMenu(null);
       useFileManagementStore.getState().requestAction("create_directory");
     } },
-    { label: t("fmSelectPageCount").replace("{count}", source.currentPageCount.toLocaleString()), dividerBefore: true, action: () => { source.selectCurrentPage(); setBackgroundMenu(null); } },
-    { label: t("fmSelectDirectory"), action: () => { source.selectAllDirectory(); setBackgroundMenu(null); } },
-    { label: t("fmInvertSelection"), action: () => { source.invertSelection(); setBackgroundMenu(null); } },
-    { label: t("fmClearSelection"), action: () => { source.clearSelection(); setBackgroundMenu(null); } },
-    ...(currentPath ? [{ label: t("fmCopyPath"), dividerBefore: true, action: () => { const path = currentPath; setBackgroundMenu(null); void copyTextToClipboard(path); } }] : []),
+    ...(visibleEntries.length ? [
+      { label: t("fmSelectPageCount").replace("{count}", source.currentPageCount.toLocaleString()), dividerBefore: true, action: () => { source.selectCurrentPage(); setBackgroundMenu(null); } },
+      { label: t("fmSelectDirectory"), action: () => { source.selectAllDirectory(); setBackgroundMenu(null); } },
+      { label: t("fmInvertSelection"), action: () => { source.invertSelection(); setBackgroundMenu(null); } },
+      { label: t("fmClearSelection"), action: () => { source.clearSelection(); setBackgroundMenu(null); } },
+    ] : []),
+    ...(currentPath ? [{ label: t("fmCopyPath"), dividerBefore: true, action: () => { const path = currentPath; setBackgroundMenu(null); void copyTextToClipboard(path, "fmPathCopied"); } }] : []),
     { label: t("browseRefresh"), shortcut: fileLibraryMenuShortcut("refresh", platform), ariaKeyShortcuts: fileLibraryMenuAriaKeyShortcuts("refresh", platform), action: () => { setBackgroundMenu(null); void source.refreshEnumeration(); } }
   ];
   const navigateUp = () => {
@@ -691,17 +722,24 @@ export function BrowseMode({ locationRow, contextOpen }: { locationRow?: ReactNo
     <>
           {source.skippedEntries > 0 ? <NoticeBanner tone="warning" title={t("u3Incomplete")}>{t("u3Skipped").replace("{count}", String(source.skippedEntries))}</NoticeBanner> : null}
           {source.enumerationError ? (
-            <StateBlock
-              tone="error"
-              title={t("browseEnumerationFailedTitle")}
-              description={source.query.sort ? t("u3SortFailure") : t("browseEnumerationFailedDesc")}
-              primaryAction={(
-                <button className="browse-action" type="button" onClick={() => void source.refreshEnumeration()}>
-                  <RefreshCw size={15} aria-hidden="true" />
-                  {t("browseRefresh")}
-                </button>
-              )}
-            />
+            <div className="browse-empty">
+              <StateBlock
+                tone="error"
+                title={t(source.query.sort ? "browseSortFailedTitle" : "browseEnumerationFailedTitle")}
+                description={source.query.sort ? t("u3SortFailure") : t("browseEnumerationFailedDesc")}
+                secondaryAction={source.query.sort ? (
+                  <button type="button" className="browse-action" onClick={() => source.setSort(undefined)}>
+                    {t("u3NativeOrder")}
+                  </button>
+                ) : null}
+                primaryAction={(
+                  <button className="browse-action" type="button" onClick={() => void source.refreshEnumeration()}>
+                    <RefreshCw size={15} aria-hidden="true" />
+                    {t("browseRefresh")}
+                  </button>
+                )}
+              />
+            </div>
           ) : source.enumerationState === "loading" && visibleEntries.length === 0 ? (
             <StateBlock
               tone="info"
@@ -710,10 +748,22 @@ export function BrowseMode({ locationRow, contextOpen }: { locationRow?: ReactNo
               primaryAction={<LoaderCircle className="animate-spin" size={18} aria-label={t("browseEnumerationLoading")} />}
             />
           ) : viewMode !== "columns" && source.enumerationState === "complete" && visibleEntries.length === 0 ? (
-            <StateBlock
-              title={t("browseEnumerationEmptyTitle")}
-              description={t("browseEnumerationEmptyDesc")}
-            />
+            <div className="browse-empty" data-browse-empty="true"
+              onContextMenu={(event) => {
+                event.preventDefault();
+                setBackgroundMenu({ x: event.clientX, y: event.clientY });
+              }}>
+              <StateBlock
+                title={emptyLabel}
+                description={emptyAction ? undefined : t("browseEnumerationEmptyDesc")}
+                primaryAction={emptyAction ?? (
+                  <button type="button" className="browse-action" onClick={() => useFileManagementStore.getState().requestAction("create_directory")}>
+                    <Folder size={15} aria-hidden="true" />
+                    {t("fmNewFolder")}
+                  </button>
+                )}
+              />
+            </div>
           ) : (
             <section className="browse-results-panel" aria-label={t("browseCurrentFolder")}>
               {source.locationError && visibleEntries.length === 0 ? (
@@ -724,6 +774,7 @@ export function BrowseMode({ locationRow, contextOpen }: { locationRow?: ReactNo
               {revealError ? <NoticeBanner tone="warning" title={revealError} /> : null}
               {shellMenuPending && shellMenuSlow ? <NoticeBanner tone="info" title={t("browseShellMenuStillWorking")} /> : null}
               {viewMode === "columns" ? <BrowseColumnView
+                currentEmpty={source.enumerationState === "complete" ? <>{emptyLabel}{emptyAction}</> : t("browseEnumerationSearching")}
                 source={source}
                 interaction={interaction}
                 t={t}
@@ -870,7 +921,10 @@ export function BrowseMode({ locationRow, contextOpen }: { locationRow?: ReactNo
             title={source.browse.location.displayName}
             ariaLabel={t("browseContextMenu")}
             items={backgroundContextItems}
-            onClose={() => setBackgroundMenu(null)}
+            onClose={(reason) => {
+              setBackgroundMenu(null);
+              if (reason === "escape") restoreBrowseFocus(query("[data-browse-empty] button"));
+            }}
           /> : null}
         </div>
       </div>
@@ -897,7 +951,7 @@ export function BrowseMode({ locationRow, contextOpen }: { locationRow?: ReactNo
             availableBytes={freeBytes}
             language={language}
             statusText={[changeStatusText ?? statusText].filter(Boolean).join(" · ")}
-            sourceText={`● ${locName} · ${completion === "complete" ? t("browseEnumerationCompleteShort") : t("browseEnumerationPartialShort")}${freeSuffix}`}
+            sourceText={`● ${locName} · ${source.enumerationError ? t("browseReadFailed") : source.enumerationState === "loading" ? t("browseEnumerationLoading") : completion === "complete" ? t("browseEnumerationCompleteShort") : t("browseEnumerationPartialShort")}${freeSuffix}`}
             live
             t={t}
           />

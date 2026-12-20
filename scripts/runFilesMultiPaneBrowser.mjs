@@ -143,6 +143,20 @@ try {
     await navigatePane(page, panes.nth(0), 'C:/U3/Left');
     assert.equal(await readPaneCount(page), '1');
     await assertPortalOwnership(page);
+    const filter = page.getByLabel('Filter folder', { exact: true });
+    await filter.fill('no-such-file-331');
+    const empty = panes.first().locator('[data-browse-empty]');
+    const clear = empty.getByRole('button', { name: 'Clear filters' });
+    await clear.waitFor();
+    assert.match(await empty.innerText(), /No items match your filters/);
+    await empty.click({ button: 'right', position: { x: 8, y: 8 } });
+    const background = page.getByRole('menu');
+    await background.waitFor();
+    await background.press('Escape');
+    await empty.locator('button:focus').waitFor();
+    await page.keyboard.press('Enter');
+    await panes.first().locator('[data-file-entry-name="Document-000.md"]').waitFor();
+    assert.equal(await filter.inputValue(), '');
     await assertMarquee(page, panes.first());
     await page.keyboard.press('Control+l');
     const pathInput = page.getByRole('textbox', { name: 'Folder path', exact: true });
@@ -206,6 +220,7 @@ try {
         contextMenu = await openContextMenuForPane(page, panes.nth(index), 'Document-000.md');
         await contextMenu.press('Escape');
         await contextMenu.waitFor({ state: 'detached' });
+        await panes.nth(index).locator('.shared-file-list:focus').waitFor();
     }
     // Context actions must follow the pane that opened the menu, even when a
     // different pane held focus immediately before the right-click.

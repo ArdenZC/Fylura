@@ -203,6 +203,55 @@
   overflow: hidden;
 }
 
+.browse-empty {
+  display: grid;
+  flex: 1;
+  min-height: 0;
+  padding: 12px;
+  overflow: auto;
+  align-items: safe center;
+  justify-items: center;
+}
+
+.browse-empty > [data-state] {
+  width: min(100%, 26rem);
+  padding: 24px 14px;
+  border-radius: 20px;
+}
+
+:root[data-appearance="liquid"] .browse-empty > [data-state] {
+  background: rgb(var(--glass-rgb) / .32);
+  border-color: var(--glass-rim);
+}
+
+:root[data-appearance="liquid"] .browse-empty > [data-state] > div > span[aria-hidden] {
+  color: var(--zc-primary);
+  background: var(--zc-surface-selected);
+  border: none;
+  border-radius: 12px;
+  width: 40px;
+  height: 40px;
+}
+
+:root[data-appearance="liquid"] .browse-empty > [data-state="error"] > div > span[aria-hidden] {
+  color: var(--zc-danger-text);
+  background: var(--zc-danger-soft);
+}
+
+.browse-mode .browse-empty .browse-action {
+  min-height: 32px;
+  padding-inline: 16px;
+  border-radius: 999px;
+  background: var(--zc-surface-selected);
+  color: var(--zc-primary);
+  font-weight: 600;
+}
+
+.browse-mode .browse-empty .browse-action:hover {
+  background: var(--zc-primary);
+  color: var(--zc-primary-contrast);
+}
+
 .file-library-browse-context-layout {
   display: grid;
   min-height: 0;

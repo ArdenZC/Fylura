@@ -121,27 +121,30 @@ export function FileLibraryContextMenu({
   closing?: boolean;
   onClose: (reason?: "escape") => void;
 }) {
-  const itemRefs = useRef<HTMLButtonElement[]>([]);
+  const itemRefs = useRef<(HTMLButtonElement | null)[]>([]);
   const menuRef = useRef<HTMLDivElement | null>(null);
 
   useLayoutEffect(() => {
     const menu = menuRef.current;
-    if (menu && typeof window !== "undefined") {
-      const vw = Math.max(window.innerWidth || 0, 320);
-      const vh = Math.max(window.innerHeight || 0, 240);
-      menu.style.maxHeight = `${Math.max(160, vh - 16)}px`;
-      const rect = menu.getBoundingClientRect();
-      const menuWidth = Math.max(menu.offsetWidth, rect.width);
-      const menuHeight = Math.max(menu.offsetHeight, rect.height);
-      const clampedLeft = Math.max(8, Math.min(x, vw - menuWidth - 10));
-      const clampedTop = Math.max(8, Math.min(y, vh - menuHeight - 10));
-      menu.style.left = `${clampedLeft}px`;
-      menu.style.top = `${clampedTop}px`;
-    }
+    if (!menu) return;
+    const position = () => {
+      // Measure the untransformed box, including during the entrance animation.
+      const left = Math.max(8, Math.min(x, window.innerWidth - menu.offsetWidth - 8));
+      const top = Math.max(8, Math.min(y, window.innerHeight - menu.offsetHeight - 8));
+      menu.style.left = `${left}px`;
+      menu.style.top = `${top}px`;
+      const active = document.activeElement;
+      if (active instanceof HTMLElement && menu.contains(active)) {
+        active.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+      }
+    };
+    position();
+    window.addEventListener("resize", position);
     itemRefs.current.find((item) => item && !item.disabled)?.focus();
     const above = y > window.innerHeight / 2;
     const originX = x > window.innerWidth / 2 ? "right" : "left";
     playOverlayEnter(menu, "menu", { above, origin: `${originX} ${above ? "bottom" : "top"}` });
+    return () => window.removeEventListener("resize", position);
   }, [x, y]);
 
   useEffect(() => {
@@ -194,7 +197,7 @@ export function FileLibraryContextMenu({
       aria-hidden={closing ? true : undefined}
       inert={closing ? true : undefined}
       className="zc-context-menu fixed z-50 grid max-h-screen min-w-48 gap-0.5 overflow-y-auto overscroll-contain rounded-[11px] border border-[var(--zc-border-strong)] bg-[color-mix(in_srgb,var(--zc-surface-overlay)_90%,transparent)] p-1.5 shadow-[0_18px_42px_rgba(15,23,42,0.18),0_2px_8px_rgba(15,23,42,0.06)] backdrop-blur-xl"
-      style={{ left: x, top: y, maxHeight: "calc(100vh - 16px)" }}
+      style={{ left: x, top: y, width: "max-content", minWidth: "min(240px, 100vw - 16px)", maxHeight: "calc(100vh - 16px)", maxWidth: "min(340px, 100vw - 16px)" }}
       role="menu"
       aria-label={ariaLabel}
       tabIndex={-1}
@@ -211,7 +214,7 @@ export function FileLibraryContextMenu({
           ) : null}
           <button
             ref={(element) => {
-              if (element) itemRefs.current[index] = element;
+              itemRefs.current[index] = element;
             }}
             type="button"
             role="menuitem"
@@ -224,10 +227,15 @@ export function FileLibraryContextMenu({
             className={cn(
               "zc-context-menuitem group flex h-[27px] min-h-[27px] items-center justify-between gap-4 rounded-[6px] px-2.5 text-left text-[12.5px] font-normal",
               item.danger ? "text-[var(--zc-danger-text)]" : "text-[var(--zc-text-primary)]",
-              "hover:bg-[var(--zc-primary)] hover:text-white",
+              "min-w-0",
               "focus:bg-[var(--zc-primary)] focus:text-white focus:outline-none",
               "disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent disabled:hover:text-[var(--zc-text-secondary)]"
             )}
+            onPointerMove={(event) => {
+              if (event.pointerType !== "touch" && !item.disabled && document.activeElement !== event.currentTarget) {
+                event.currentTarget.focus({ preventScroll: true });
+              }
+            }}
             onClick={(event) => { if (!item.disabled) item.action(event.currentTarget); }}
           >
             <span className="truncate">{item.label}</span>

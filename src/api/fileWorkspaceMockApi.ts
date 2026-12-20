@@ -1949,7 +1949,8 @@ function mockMetadata(source: PreviewSnapshot["source"]): PreviewMetadata {
     displayName: source.kind === "managed" ? "Managed mock entry" : "Browse mock entry",
     mediaType: null,
     extension: null,
-    sizeBytes: 0,
+    // A generic snapshot has no size measurement. Preserve the source entry’s size.
+    sizeBytes: null,
     modifiedAtEpochMs: null,
     materialization: "metadata_only" as const,
     readEligibility: source.kind === "host_provided" ? "source_not_supported" as const : "eligible" as const

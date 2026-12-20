@@ -138,8 +138,34 @@ try {
     assert.equal(await widths(), saved);
 
     let contextMenu = await openContextMenuForPane(page, panes.nth(0), 'Document-000.md');
-    await contextMenu.press('Escape');
+    const menuItems = contextMenu.getByRole('menuitem', { disabled: false });
+    await menuItems.nth(1).hover();
+    assert.ok(await menuItems.nth(1).evaluate(item => document.activeElement === item));
+    await page.setViewportSize({ width: 760, height: 470 });
+    await page.keyboard.press('End');
+    await page.waitForFunction(() => {
+        const menu = document.querySelector('[data-context-menu]');
+        const rect = menu?.getBoundingClientRect();
+        return rect && rect.left >= 7 && rect.top >= 7 && rect.right <= innerWidth - 7 &&
+            rect.bottom <= innerHeight - 7 && menu.contains(document.activeElement) &&
+            !document.querySelector('[aria-modal="true"]');
+    });
+    assert.ok(await menuItems.last().evaluate(item => document.activeElement === item && item.getBoundingClientRect().bottom <= innerHeight));
+    await page.keyboard.press('Escape');
     await contextMenu.waitFor({ state: 'detached' });
+    await page.setViewportSize({ width: 1800, height: 1100 });
+    const previewRow = panes.first().locator('[data-file-entry-name="Document-000.md"]');
+    await previewRow.click();
+    const listedSize = await previewRow.locator('.shared-file-list-size').innerText();
+    await page.keyboard.press('Space');
+    const preview = page.locator('[data-preview-host="zen-floating"]');
+    await preview.locator('[data-preview-details-toggle]').click();
+    const facts = preview.locator('[data-preview-details-facts]');
+    await facts.getByText('Basic information only', { exact: true }).waitFor();
+    assert.equal(await facts.locator('div').filter({ hasText: 'Size' }).locator('dd').innerText(), listedSize);
+    await page.keyboard.press('Escape');
+    await preview.waitFor({ state: 'detached' });
+    await panes.first().locator('.shared-file-list:focus').waitFor();
     for (const count of [2, 3, 4]) {
         await setPaneCount(page, count);
         assert.equal(await readPaneCount(page), String(count));
@@ -167,6 +193,7 @@ try {
     assert.equal(await page.getByRole('menu').count(), 0);
     await renameDialog.getByRole('button', { name: 'Cancel', exact: true }).click();
     await renameDialog.waitFor({ state: 'detached' });
+    await rightPane.locator('.shared-file-list:focus').waitFor();
 
     contextMenu = await openContextMenuForPane(page, rightPane, 'Document-002.md');
     await contextMenu.getByRole('menuitem', { name: 'Copy', exact: true }).click();

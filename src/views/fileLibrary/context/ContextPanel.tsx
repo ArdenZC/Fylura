@@ -4,7 +4,7 @@ import { buttonSecondary } from "../../../utils/tw";
 import type { Translator } from "../../../types/ui";
 import { File, Folder, Info, X } from "lucide-react";
 import { SideSheet } from "../../shared/ui";
-import { libraryRevealLabel } from "../presentation/fileLibraryPresentation";
+import { libraryRevealLabel, materializationLabel } from "../presentation/fileLibraryPresentation";
 import { entryTypeLabel } from "../presentation/entryTypeLabel";
 import { FileLibraryInspector } from "../../vault/components/FileLibraryInspector";
 import { formatBytes, formatBytesCompact, formatDateOnly, formatRelativeDate } from "../../../utils/format";
@@ -273,14 +273,6 @@ function browseSizeLabel(projection: BrowseContextProjection) {
     : formatted;
 }
 
-function materializationLabel(value: string | undefined, t: BrowseContextProjection["t"]) {
-  if (value === "metadata_only") return t("browseMaterializationMetadata");
-  if (value === "remote_placeholder") return t("browseMaterializationRemote");
-  if (value === "hydrating") return t("browseMaterializationHydrating");
-  if (value === "unavailable") return t("browseMaterializationUnavailable");
-  if (value === undefined || value === "unknown") return t("browseMaterializationUnknown");
-  return t("fileLibraryContextLocal");
-}
 
 function contextTitle(projection: ContextPanelProjection) {
   return projection.source === "library"

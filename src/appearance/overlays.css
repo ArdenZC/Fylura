@@ -26,6 +26,24 @@
     box-shadow: var(--glass-panel), 0 16px 48px -14px var(--glass-shadow) !important;
     color: var(--glass-ink);
   }
+  & .zc-context-menu {
+    padding: 7px;
+    border-radius: 17px !important;
+    scrollbar-width: thin;
+    scrollbar-color: var(--zc-border-strong) transparent;
+  }
+  & .zc-context-menuitem {
+    border-radius: 10px;
+    font-size: 13px;
+    &:focus {
+      background: color-mix(in srgb, var(--zc-primary) 17%, transparent);
+      color: var(--zc-primary-text);
+    }
+    &[data-danger="true"]:focus {
+      background: var(--zc-danger-soft);
+      color: var(--zc-danger-text);
+    }
+  }
   & [data-settings-v340] [data-ai-save-bar] {
     background: var(--glass-popover);
     backdrop-filter: blur(20px) saturate(130%);

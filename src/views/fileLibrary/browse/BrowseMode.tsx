@@ -51,7 +51,7 @@ import "./browseStart.css";
 /* v4：组件样式之后再压一层，避免被 browseMode.css 覆盖 */
 import "../../../styles/v4-files-ui.css";
 
-export function BrowseMode({ locationRow }: { locationRow?: ReactNode } = {}) {
+export function BrowseMode({ locationRow, contextOpen }: { locationRow?: ReactNode; contextOpen: boolean }) {
   const query = usePaneQuerySelector();
   const pane = usePane();
   const routingHint = pane?.routingHint ?? "";
@@ -349,7 +349,6 @@ export function BrowseMode({ locationRow }: { locationRow?: ReactNode } = {}) {
   }));
   usePreviewShortcut(previewSelected);
 
-  const contextOpen = state.workspace.session.presentation.contextOpen === true;
   const contextProjection = createBrowseContextProjection({
     entries: visibleEntries,
     selectedIds: source.selectedIds,
@@ -566,6 +565,8 @@ export function BrowseMode({ locationRow }: { locationRow?: ReactNode } = {}) {
       action: () => {
         source.selectEntry(contextMenu.entry.entryRef.entryId, "replace");
         closeContextMenu("dialog-handoff");
+        // The menu unmounts before the name dialog captures its return target.
+        restoreBrowseFocus(null);
         requestAnimationFrame(() => useFileManagementStore.getState().requestAction("rename"));
       }
     },

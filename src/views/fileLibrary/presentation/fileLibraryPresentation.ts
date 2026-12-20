@@ -1,5 +1,16 @@
 import type { FileRecord } from "../../../types/domain";
 import type { Translator } from "../../../types/ui";
+import type { MaterializationState } from "../../../types/fileWorkspace";
+
+export function materializationLabel(value: MaterializationState | undefined, t: Translator) {
+  if (value === "metadata_only") return t("browseMaterializationMetadata");
+  if (value === "remote_placeholder") return t("browseMaterializationRemote");
+  if (value === "hydrating") return t("browseMaterializationHydrating");
+  if (value === "unavailable") return t("browseMaterializationUnavailable");
+  if (value === "local") return t("fileLibraryContextLocal");
+  if (value === "boundary_readable") return t("browseMaterializationReadable");
+  return t("browseMaterializationUnknown");
+}
 
 /**
  * Presentation-only classification used by shared File Library surfaces.

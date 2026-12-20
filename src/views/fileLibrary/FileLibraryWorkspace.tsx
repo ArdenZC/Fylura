@@ -176,7 +176,10 @@ function FileLibraryPane() {
   }, [paneVisible]);
 
   const history = state.workspace.session;
-  const contextOpen = history.presentation.contextOpen === true;
+  // The default inspector belongs to the wide layout. Persist only explicit
+  // choices so shrinking a window cannot turn that default into a modal sheet.
+  const contextOpen = history.presentation.contextOpen ??
+    (platform !== "darwin" && state.mode === "browse" && layout === "large" && !pane?.wideMultiPane);
 
   /* 检查器是文件页单栏宽屏的常驻右栏（DESIGN-SPEC 5.6）。多窗格并排时自动收起浮动检查器避免遮挡窗格列表，用户仍可点击工具栏按需唤出。 */
   const prevWideMultiRef = useRef(Boolean(pane?.wideMultiPane));
@@ -188,12 +191,6 @@ function FileLibraryPane() {
     prevWideMultiRef.current = nowMulti;
   }, [pane?.wideMultiPane, history.presentation.contextOpen, controller]);
 
-  useEffect(() => {
-    if (platform === "darwin") return;
-    if (state.mode !== "browse" || layout !== "large" || pane?.wideMultiPane) return;
-    if (history.presentation.contextOpen !== undefined) return;
-    controller.setContextOpen(true);
-  }, [platform, state.mode, layout, pane?.wideMultiPane, history.presentation.contextOpen, controller]);
   const viewMode = history.presentation.viewMode
     ?? (state.mode === "browse" && platform === "darwin" ? "columns" : "list");
   const targetLabel = state.mode === "library"
@@ -523,7 +520,7 @@ function FileLibraryPane() {
                   <div className="file-library-content-body">
                     {state.mode === "library"
                       ? <LibrarySourceSlot />
-                      : <BrowseMode locationRow={browseOwnsLocationRow && !finderSingleSlot ? locationRowNode : undefined} />}
+                      : <BrowseMode contextOpen={contextOpen} locationRow={browseOwnsLocationRow && !finderSingleSlot ? locationRowNode : undefined} />}
                   </div>
                 </main>
 

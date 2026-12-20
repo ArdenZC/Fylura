@@ -14,7 +14,8 @@ import {
 } from "./PreviewContent";
 import { PreviewNavigation } from "./PreviewNavigation";
 import { previewPresentationState } from "./previewExperienceController";
-import type { PreviewAssetRequest, PreviewNativePresentation, PreviewSnapshot } from "../../../types/fileWorkspace";
+import type { MaterializationState, PreviewAssetRequest, PreviewNativePresentation, PreviewSnapshot } from "../../../types/fileWorkspace";
+import { materializationLabel } from "../presentation/fileLibraryPresentation";
 import { formatBytes, formatDate } from "../../../utils/format";
 
 export function ZenQuickPreviewSurface({
@@ -259,7 +260,7 @@ function QuickPreviewViewport({
   fileType: string | undefined;
   fileSize: number | undefined;
   modifiedAt: number | undefined;
-  materialization: string | undefined;
+  materialization: MaterializationState | undefined;
   canReveal: boolean;
   onReveal: () => void;
 }) {
@@ -295,7 +296,7 @@ function QuickPreviewViewport({
             {fileType ? <PreviewFact label={t("previewFileType")} value={fileType} /> : null}
             {fileSize === undefined ? null : <PreviewFact label={t("previewFileSize")} value={formatBytes(fileSize)} />}
             {modifiedAt === undefined ? null : <PreviewFact label={t("previewFileModified")} value={formatDate(String(modifiedAt), language)} />}
-            {materialization ? <PreviewFact label={t("previewMaterializationLabel")} value={materialization} /> : null}
+            {materialization ? <PreviewFact label={t("previewMaterializationLabel")} value={materializationLabel(materialization, t)} /> : null}
           </dl>
           {canReveal ? (
             <div className="zc-quick-preview-details-actions">

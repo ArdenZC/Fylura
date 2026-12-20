@@ -946,8 +946,11 @@
   box-shadow: 0 0 0 2px var(--zc-focus-ring);
 }
 
-:is(.zc-seg, [data-segmented-control="true"], .settings-v340-segment, .file-library-view-switch)[data-zc-seg-ready="true"] {
+/* SegmentedMotion reads offsetLeft/Top before it marks the group ready. */
+:is(.zc-seg, [data-segmented-control="true"], .settings-v340-segment, .file-library-view-switch) {
   position: relative;
+}
+:is(.zc-seg, [data-segmented-control="true"], .settings-v340-segment, .file-library-view-switch)[data-zc-seg-ready="true"] {
   isolation: isolate;
 }
 

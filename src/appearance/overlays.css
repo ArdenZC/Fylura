@@ -53,6 +53,14 @@
   }
   & [data-command-overlay="main"] {
     & .zc-spot-foot { background: var(--glass-control-fill); }
+    @media (max-height: 680px) {
+      padding-top: 4dvh;
+      & [data-command-modal] { max-height: 92dvh; }
+    }
+    & #spotlight-filters {
+      & :is(input, select) { min-width: 0; min-height: 36px !important; height: 36px !important; border-radius: 12px; }
+      & button { border-radius: 18px; }
+    }
     & [data-command-modal] {
       max-width: 680px;
       --glass-popover: color-mix(in srgb, rgb(var(--glass-rgb) / clamp(max(.88,var(--glass-floor,0)),calc(.91 + var(--glass-bias)),.98)) 96%, var(--zc-primary));
@@ -87,6 +95,19 @@
       color: var(--zc-warning-text);
     }
     & [data-task-status="fmTaskFailed"] > .fm-task-heading strong { color: var(--zc-danger-text); }
+    & [data-task-status="fmTaskCompleted"] > .fm-task-heading strong { color: var(--zc-success-text); }
+    & .fm-task-items {
+      display: grid;
+      gap: 6px;
+      & > li {
+        min-width: 0;
+        overflow-wrap: anywhere;
+        background: var(--glass-control-fill);
+        border: none;
+        border-radius: 11px;
+      }
+      & .fm-task-heading > strong { min-width: 0; flex: 1 1 160px; }
+    }
     & summary { padding-block: 3px; }
     & .fm-task-actions {
       padding: 10px 14px;

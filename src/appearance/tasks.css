@@ -32,7 +32,7 @@
     & button:focus-visible { outline: 2px solid var(--zc-focus); outline-offset: 2px; }
   }
   & [data-history-selection-bar] { backdrop-filter: blur(18px) saturate(125%); }
-  & :is([data-history-surface] .zc-seg, [data-organize-plan-shell] [data-segmented-control]) {
+  & :is(:is([data-history-surface], [data-workspace-view="automation"]) .zc-seg, [data-organize-plan-shell] [data-segmented-control]) {
     background: var(--glass-control-fill);
     border-radius: 20px;
     & > button { border-radius: 16px; }

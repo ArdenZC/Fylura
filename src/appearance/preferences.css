@@ -130,3 +130,19 @@
     grid-template-columns: repeat(2,minmax(0,1fr));
   }
 }
+
+/* Clip the flush settings content to the same 20px arcs as the glass sheet.
+   A rounded overflow clip around a fading scroll layer creates an expensive
+   intermediate render pass in WebView2. Keep the shell shadow outside. */
+@supports (clip-path: shape(from 0 0, arc by 20px 20px of 20px cw, close)) {
+  :root[data-appearance="liquid"] .zc-app-workspace:has(> main[data-workspace-view="settings"]) {
+    overflow: visible;
+    & > main {
+      clip-path: shape(from 20px 0,
+        hline to calc(100% - 20px), arc by 20px 20px of 20px cw,
+        vline to calc(100% - 20px), arc by -20px 20px of 20px cw,
+        hline to 20px, arc by -20px -20px of 20px cw,
+        vline to 20px, arc by 20px -20px of 20px cw, close);
+    }
+  }
+}

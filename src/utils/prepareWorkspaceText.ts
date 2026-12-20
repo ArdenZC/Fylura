@@ -81,21 +81,33 @@ export function prepareWorkspaceText(t: Translator, initialOverview = false) {
     }));
     if (!host.isConnected) document.body.append(host);
   }
-  // An idle callback can still add text shaping to the following layout.
-  // Only pause background Settings batches when entering the library.
-  function yieldToLibrary(event: Event) {
-    if (index < libraryRuns.length || !(event.target instanceof Element)
-      || !event.target.closest('[data-nav-target="library"]')) return;
+  // During a Settings press, shape the remaining labels before the click.
+  // Keep each batch small and leave all actual navigation to the shell.
+  function prepareSettings() {
+    if (document.hidden || index === runs.length) {
+      schedule();
+      return;
+    }
+    stage(3);
+    frame = window.requestAnimationFrame(prepareSettings);
+  }
+  function onNavigationInput(event: Event) {
+    if (index < libraryRuns.length || !(event.target instanceof Element)) return;
+    const target = event.target.closest<HTMLElement>("[data-nav-target]")?.dataset.navTarget;
+    if (target !== "library" && target !== "settings") return;
     if (event instanceof KeyboardEvent && event.key !== "Enter" && event.key !== " ") return;
+    if (event instanceof PointerEvent && (!event.isPrimary || event.button !== 0)) return;
     window.cancelIdleCallback(idle);
     window.cancelAnimationFrame(frame);
     window.clearTimeout(resumeTimer);
-    resumeTimer = window.setTimeout(schedule, 200);
+    if (target === "settings") frame = window.requestAnimationFrame(prepareSettings);
+    // Idle callbacks still add layout work to the first library frame.
+    else resumeTimer = window.setTimeout(schedule, 200);
   }
   function releaseInput() {
     window.clearTimeout(resumeTimer);
-    document.removeEventListener("pointerdown", yieldToLibrary, true);
-    document.removeEventListener("keydown", yieldToLibrary, true);
+    document.removeEventListener("pointerdown", onNavigationInput, true);
+    document.removeEventListener("keydown", onNavigationInput, true);
   }
   function schedule() {
     idle = window.requestIdleCallback(prepare);
@@ -124,8 +136,8 @@ export function prepareWorkspaceText(t: Translator, initialOverview = false) {
     frame = window.requestAnimationFrame(schedule);
   }
   function start() {
-    document.addEventListener("pointerdown", yieldToLibrary, true);
-    document.addEventListener("keydown", yieldToLibrary, true);
+    document.addEventListener("pointerdown", onNavigationInput, true);
+    document.addEventListener("keydown", onNavigationInput, true);
     schedule();
   }
   if (initialOverview && !document.hidden) stage(libraryRuns.length);

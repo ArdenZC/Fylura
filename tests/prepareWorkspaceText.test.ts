@@ -104,7 +104,7 @@ it("pauses Settings text only for library activation and cancels pending work on
   button.append(icon);
   document.body.append(button);
   try {
-    button.dataset.navTarget = "settings";
+    button.dataset.navTarget = "scanner";
     icon.dispatchEvent(new Event("pointerdown", { bubbles: true }));
     button.dataset.navTarget = "library";
     button.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab" }));
@@ -128,6 +128,30 @@ it("pauses Settings text only for library activation and cancels pending work on
     button.remove();
     stop?.();
     vi.useRealTimers();
+  }
+  expect(document.body.childElementCount).toBe(0);
+});
+
+it("uses bounded frames for Settings and releases the batch when navigation changes", () => {
+  const { next } = scheduler();
+  const stop = prepareWorkspaceText(key => key, true);
+  const button = document.createElement("button");
+  button.dataset.navTarget = "settings";
+  document.body.append(button);
+  try {
+    button.dispatchEvent(new PointerEvent("pointerdown", { button: 2, isPrimary: true }));
+    expect(cancelIdleCallback).not.toHaveBeenCalled();
+    button.dispatchEvent(new PointerEvent("pointerdown", { button: 0, isPrimary: true }));
+    expect(cancelIdleCallback).toHaveBeenCalledWith(12);
+    next();
+    expect(document.body.firstElementChild?.childElementCount).toBe(3);
+    expect(document.body.textContent).toContain("languageDesc");
+    button.dataset.navTarget = "library";
+    button.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter" }));
+    expect(cancelAnimationFrame).toHaveBeenCalledWith(13);
+  } finally {
+    button.remove();
+    stop?.();
   }
   expect(document.body.childElementCount).toBe(0);
 });

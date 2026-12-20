@@ -100,6 +100,12 @@
 :root[data-appearance="liquid"] .zc-app-frame :is(#zc-main-sidebar, .zc-app-workspace) {
   --glass-floor: var(--reading-floor, 0);
 }
+/* Keep the pressed item above its siblings. Otherwise its animated transform
+   promotes the following navigation buttons to overlapping raster layers. */
+:root[data-appearance="liquid"] #zc-main-sidebar[data-sidebar-mode="expanded"] .zc-nav-item[data-zc-press] {
+  position: relative;
+  z-index: 2;
+}
 :root[data-appearance="liquid"] :is(.zc-titlebar-search,.zc-nav-item[aria-current="page"],.ap-trigger) {
   background: rgb(var(--glass-rgb) / calc(.75 + var(--glass-bias))) !important;
   border-radius: 999px;

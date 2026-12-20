@@ -553,12 +553,31 @@ describe("File Library manual management workflow", () => {
     expect(document.querySelector(".fm-task-progress progress")?.getAttribute("max")).toBe("10");
     expect(document.querySelector(".fm-task-progress progress")?.getAttribute("value")).toBe("4");
     expect(document.querySelector(".fm-task-progress")?.textContent).toContain("4 B / 10 B");
+    expect(document.querySelector(".fm-task-progress")?.textContent).toContain(`1/4 ${t("fmTaskFiles")}`);
+    expect(document.querySelector(".fm-progress-meter span")?.textContent).toBe("40%");
     await click(t("fmTasks"));
+    expect(document.querySelector(".fm-task-progress")).toBeNull();
     expect(document.querySelector(".fm-task-entry progress")?.getAttribute("max")).toBe("10");
     expect(document.querySelector(".fm-task-entry progress")?.getAttribute("value")).toBe("4");
     await click(t("fmCancelRunning"));
     await act(async () => { resolve({ batch_id: "batch", logs: result(["failed", "failed"]) }); });
     await settle();
+  });
+  it("keeps archive bytes out of item counts when opening task details", async () => {
+    useOperationQueueStore.setState({ activeOperationKind: "execute", operationProgress: {
+      kind: "execute", batchId: "archive", processed: 512, total: 1024,
+      phase: "compressing", currentPath: "C:/Source/one.txt",
+      processedItems: 1, totalItems: 3, processedBytes: 512, totalBytes: 1024,
+    } });
+    await render();
+    expect(document.querySelector(".fm-task-progress")?.textContent).not.toContain("512/1024");
+    await click(t("fmTaskDetails"));
+    expect(document.querySelector(".fm-task-progress")).toBeNull();
+    const entry = document.querySelector(".fm-task-entry");
+    expect(entry?.textContent).toContain(t("fmTaskPhaseCompressing"));
+    expect(entry?.textContent).toContain("50%");
+    expect(entry?.textContent).toContain(`1/3 ${t("fmTaskFiles")}`);
+    expect(document.body.textContent).not.toContain(t("fmTaskNoHistory"));
   });
   it("returns transfer ETA to calculating when byte progress stalls", async () => {
     useFileManagementStore.setState({ clipboard: { action: "copy", tickets } });
@@ -636,6 +655,7 @@ describe("File Library manual management workflow", () => {
   });
   it.each([
     ["failed", "fmTaskPartial"],
+    ["skipped", "fmTaskPartial"],
     ["manual_review", "fmTaskNeedsReview"],
   ] as const)("shows an honest batch outcome when a Move partly returns %s", async (remaining, label) => {
     const logs = result(["success", remaining]);

@@ -235,7 +235,14 @@ try {
     await contextMenu.getByRole('menuitem', { name: 'Rename', exact: true }).click();
     const renameDialog = page.locator('[data-fm-dialog="name"]');
     await renameDialog.waitFor();
-    assert.equal(await renameDialog.locator('input').inputValue(), 'Document-000.md');
+    const renameInput = renameDialog.locator('input');
+    assert.equal(await renameInput.inputValue(), 'Document-000.md');
+    assert.deepEqual(await renameInput.evaluate(el => [el.selectionStart, el.selectionEnd]), [0, 12]);
+    const submitRename = renameDialog.locator('button[type=submit]');
+    assert.ok(await submitRename.isDisabled());
+    await page.keyboard.type('New name');
+    assert.equal(await renameInput.inputValue(), 'New name.md');
+    assert.ok(await submitRename.isEnabled());
     assert.equal(await page.getByRole('menu').count(), 0);
     await renameDialog.getByRole('button', { name: 'Cancel', exact: true }).click();
     await renameDialog.waitFor({ state: 'detached' });

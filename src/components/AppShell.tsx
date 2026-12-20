@@ -39,7 +39,7 @@ import { PressMotion } from "./motion/PressMotion";
 import { SegmentedMotion } from "./motion/SegmentedMotion";
 import { CountBadge } from "./motion/CountBadge";
 import { prepareWorkspaceText } from "../utils/prepareWorkspaceText";
-import { playOverlayEnter, playOverlayExit, playPageEnter, prefersReducedMotion } from "../utils/motion";
+import { playOverlayEnter, playOverlayExit, playLibraryEnter, playPageEnter, prefersReducedMotion } from "../utils/motion";
 import { AppearanceLayer } from "../appearance/AppearanceLayer";
 import { requestBatchRename, requestSettingsSection } from "./spotlight/commandRegistry";
 import { useCommandContext, useI18nContext, useNavigationContext, useThemeContext, useWindowContext } from "../contexts/AppContexts";
@@ -173,6 +173,10 @@ export function AppShell() {
     if (!viewMotionReadyRef.current) {
       viewMotionReadyRef.current = true;
       return;
+    }
+    if (view === "library" && platform === "win32" && viewStageRef.current
+      && document.documentElement.dataset.appearance === "liquid") {
+      return playLibraryEnter(viewStageRef.current);
     }
     playPageEnter(viewStageRef.current);
   }, [view]);

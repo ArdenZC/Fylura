@@ -35,18 +35,20 @@ const runs: TextRun[] = [
   [11.5, 520, "quickPreviewSettingDesc"],
   [11.5, 520, "launchAtLoginDesc"],
   [11.5, 520, "settingsAIPrivacyProviderDesc"],
-  [11.5, 400, "settingsFilesWorkspaceDesc"],
+  [11.5, 400, "settingsFilesWorkspaceDesc", "quickPreviewSettingStatus", "hotkeyActiveHint"],
   [11.5, 400, "settingsAIPrivacyCloudOffDesc"],
-  [12, 540, "languageChinese", "englishFolderNames", "systemTheme", "askEveryTime"],
-  [12, 500, "chineseFolderNames", "lightTheme", "darkTheme", "minimizeToTray", "quitApp"],
+  [12, 540, "languageChinese", "englishFolderNames", "systemTheme", "askEveryTime", "densityDefault", "settingsAIPrivacyCloudOff"],
+  [12, 500, "chineseFolderNames", "lightTheme", "darkTheme", "densityCompact", "minimizeToTray", "quitApp"],
   [16.5, 600, "settingsNavGeneral", "contentSearchAction"],
   [12.5, 540, "settingsNavGeneral"],
-  [11, 400, "glassNote"],
+  [13, 600, "glassStudio", "glassMore"],
   [12.5, 400, "settingsSearchDesc"],
   [12.5, 400, "settingsNavFiles", "settingsNavAI", "settingsNavStorage", "settingsNavAdvanced"],
   [12.5, 400, "settingsGeneralDesc"],
+  [12, 400, "changeHotkey", "settingsConfigure"],
+  [13, 540, "wbNewTab", "wbCloseTab", "fmCopy", "fmCut", "fmPaste", "fileLibraryBack", "fileLibraryForward"],
   [13, 540, "language", "folderNaming", "appearance", "density", "closeBehavior"],
-  [13, 540, "searchHotkey", "settingsFolderFilterShortcut", "quickPreviewSetting", "launchAtLogin"],
+  [13, 540, "searchHotkey", "settingsFolderFilterShortcut", "quickPreviewSetting", "launchAtLogin", "settingsAIPrivacyProvider"],
   [11.5, 540, "settingsInterface", "settingsWorkspaceSearch", "settingsFilesWorkspace", "settingsAIPrivacy"]
 ];
 
@@ -71,7 +73,12 @@ export function prepareWorkspaceText(t: Translator, initialOverview = false) {
       const group = document.createElement("div");
       group.style.fontSize = size + "px";
       group.style.fontWeight = String(weight);
-      group.style.letterSpacing = run === headings ? ".02em" : run === sections ? ".05em" : "normal";
+      // Shape Settings at the tracking used by its section, group and row labels.
+      if (run === headings) group.style.letterSpacing = ".02em";
+      if (run === sections) group.style.letterSpacing = ".05em";
+      if (size === 16.5 && weight === 600) group.style.letterSpacing = "-.015em";
+      if (size === 11.5 && weight === 540) group.style.letterSpacing = ".02em";
+      if (size === 13 && weight === 540) group.style.letterSpacing = "-.003em";
       for (const key of keys) {
         const line = document.createElement("div");
         line.textContent = t(key);

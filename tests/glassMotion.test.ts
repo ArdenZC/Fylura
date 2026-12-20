@@ -4,7 +4,7 @@ import { createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { flushSync } from "react-dom";
 import { useRailMotion, railGlide, railInkClip, sameRailSlot } from "../src/components/motion/useRailMotion";
-import { playBadgePop, playMotion, playPageEnter } from "../src/utils/motion";
+import { playBadgePop, playLibraryEnter, playMotion, playPageEnter } from "../src/utils/motion";
 
 function surface() {
   const cancel = vi.fn();
@@ -197,4 +197,48 @@ it("previews on press and commits only the released rail item", () => {
     root.unmount();
     host.remove();
   }
+});
+
+describe("workbench entrance", () => {
+  afterEach(() => { delete document.documentElement.dataset.appearance; });
+
+  function workbench() {
+    const root = document.createElement("div");
+    root.dataset.workbench = "true";
+    const rows = [surface(), surface(), surface()];
+    rows[2].element.hidden = true;
+    for (const row of rows) {
+      row.animate.mockReturnValue({ cancel: row.cancel });
+      root.append(row.element);
+    }
+    return { root, rows };
+  }
+
+  it("shares one fade across visible rows without animating the scroll group", () => {
+    document.documentElement.dataset.appearance = "liquid";
+    const stage = surface();
+    const { root, rows } = workbench();
+    stage.element.append(root);
+    const stop = playLibraryEnter(stage.element);
+    expect(stage.animate).not.toHaveBeenCalled();
+    for (const row of rows.slice(0, 2)) {
+      expect(row.animate).toHaveBeenCalledWith([{ opacity: .74 }, { opacity: 1 }],
+        expect.objectContaining({ duration: 220, id: "zc-page-in" }));
+    }
+    expect(rows[2].animate).not.toHaveBeenCalled();
+    stop?.();
+    expect(rows[0].cancel).toHaveBeenCalledOnce();
+  });
+
+  it("cancels a pending lazy entry and honors disabled motion", async () => {
+    document.documentElement.dataset.appearance = "liquid";
+    const stage = surface();
+    const { root, rows } = workbench();
+    playLibraryEnter(stage.element)?.();
+    stage.element.append(root);
+    await new Promise(resolve => setTimeout(resolve, 0));
+    document.documentElement.dataset.glassMotion = "off";
+    playLibraryEnter(stage.element);
+    expect(rows[0].animate).not.toHaveBeenCalled();
+  });
 });

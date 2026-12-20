@@ -107,6 +107,43 @@ export function playPageEnter(element: Element | null | undefined, direction: "i
   );
 }
 
+// A single opacity group around scrolling glass panels forces WebView2 to
+// composite the whole workspace into an intermediate surface. Fade the
+// non-overlapping workbench rows together on the same timeline instead.
+export function playLibraryEnter(stage: HTMLElement) {
+  pageAnimations.get(stage)?.cancel();
+  if (!liquid() || prefersReducedMotion()) return;
+  const animations: Animation[] = [];
+  const start = document.timeline?.currentTime;
+  function enter() {
+    const workbench = stage.querySelector("[data-workbench]");
+    if (!workbench) return false;
+    for (const row of workbench.children) {
+      if (row.hasAttribute("hidden")) continue;
+      const animation = playPageEnter(row);
+      if (!animation) continue;
+      if (typeof start === "number") animation.startTime = start;
+      animations.push(animation);
+    }
+    return true;
+  }
+  const cancel = () => animations.forEach(animation => animation.cancel());
+  if (enter()) return cancel;
+
+  // First navigation can commit the lazy fallback before the workbench.
+  // Reuse the original start time and never replay the fade on a late load.
+  const observer = new MutationObserver(() => {
+    if (enter()) stop();
+  });
+  function stop() {
+    observer.disconnect();
+    window.clearTimeout(timer);
+  }
+  const timer = window.setTimeout(stop, lightMotion() ? 105 : motionDuration.page);
+  observer.observe(stage, { childList: true, subtree: true });
+  return () => { stop(); cancel(); };
+}
+
 export function playPaneEnter(element: Element | null | undefined) {
   return playMotion(
     element,

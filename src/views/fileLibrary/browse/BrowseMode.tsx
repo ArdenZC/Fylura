@@ -1,3 +1,4 @@
+import { useAppearance } from "../../../appearance/preferences";
 import { useScrollActivity } from "../useScrollActivity";
 import { usePreviewShortcut } from "../preview/usePreviewShortcut";
 import { createPortal } from "react-dom";
@@ -95,10 +96,12 @@ export function BrowseMode({ locationRow }: { locationRow?: ReactNode } = {}) {
   const mounted = useMountedLocations(!showingLocationPicker && !pane?.wideMultiPane && (pane?.visible ?? true));
   const locationUnavailable = source.browse !== null && (source.browse.location.availability !== "available"
     || !source.browse.location.capabilities.canBrowse);
+  // Neither the start page nor the unavailable state renders folder portals.
+  const hasFolder = !showingLocationPicker && !locationUnavailable;
   const paneId = pane?.id;
   const focused = pane?.focused;
   useLayoutEffect(() => {
-    if (!paneId) {
+    if (!hasFolder || !paneId) {
       setBreadcrumbHost(null);
       return;
     }
@@ -109,7 +112,7 @@ export function BrowseMode({ locationRow }: { locationRow?: ReactNode } = {}) {
       const raf = window.requestAnimationFrame(() => setBreadcrumbHost(document.getElementById(id)));
       return () => window.cancelAnimationFrame(raf);
     }
-  }, [paneId, pane?.wideMultiPane, focused, hasLocalLocationRow, showingLocationPicker, locationUnavailable]);
+  }, [paneId, pane?.wideMultiPane, focused, hasLocalLocationRow, hasFolder]);
   // Keep row geometry stable between the two clicks of a double-click.
   useEffect(() => setRevealError(null), [source.sessionId, source.currentPathRef?.id]);
   const { controller: previewController, state: previewState } = usePreviewExperience();
@@ -135,7 +138,7 @@ export function BrowseMode({ locationRow }: { locationRow?: ReactNode } = {}) {
   }, [currentPathRefId, source.entries]);
 
   useLayoutEffect(() => {
-    if (!pane?.wideMultiPane || !focused) {
+    if (!hasFolder || !pane?.wideMultiPane || !focused) {
       setMultiStatusSlot(null);
       return;
     }
@@ -146,11 +149,11 @@ export function BrowseMode({ locationRow }: { locationRow?: ReactNode } = {}) {
     sync();
     const raf = window.requestAnimationFrame(sync);
     return () => window.cancelAnimationFrame(raf);
-  }, [pane?.rootRef, pane?.wideMultiPane, focused]);
+  }, [hasFolder, pane?.rootRef, pane?.wideMultiPane, focused]);
 
   const [statusHost, setStatusHost] = useState<HTMLElement | null>(null);
   useLayoutEffect(() => {
-    if (pane?.wideMultiPane || !focused) {
+    if (!hasFolder || pane?.wideMultiPane || !focused) {
       setStatusHost(null);
       return;
     }
@@ -158,7 +161,7 @@ export function BrowseMode({ locationRow }: { locationRow?: ReactNode } = {}) {
     sync();
     const raf = window.requestAnimationFrame(sync);
     return () => window.cancelAnimationFrame(raf);
-  }, [pane?.wideMultiPane, focused, query]);
+  }, [hasFolder, pane?.wideMultiPane, focused, query]);
 
   const selectedSize = useMemo(() => {
     if (source.selectedCount === 0) return null;
@@ -333,7 +336,11 @@ export function BrowseMode({ locationRow }: { locationRow?: ReactNode } = {}) {
     </div>
   ), [source.queryEntryKind, source.setQueryEntryKind, source.query.sort, source.setSort, showHidden, t, changeHiddenVisibility]);
 
-  useRegisterFileLibraryCommandBarSurface("browse", browseSearch, browseSearchInputRef, true, browseActions, source.loadedCount, browseFilterBadges);
+  // Match the single-pane location picker in workbenchGlass.css. Registering
+  // hidden folder controls would trigger another workspace render on entry.
+  const liquid = useAppearance(s => s.value.style === "liquid");
+  const hideFolderTools = liquid && showingLocationPicker && pane && !pane.wideMultiPane;
+  useRegisterFileLibraryCommandBarSurface(hideFolderTools ? null : "browse", browseSearch, browseSearchInputRef, true, browseActions, source.loadedCount, browseFilterBadges);
 
   const selectedPreviewEntries = visibleEntries.filter((entry) => source.selectedIds.has(entry.entryRef.entryId)).slice(0, SELECTED_PREVIEW_LIMIT);
   const previewSelected = useSelectedPreview(previewController, selectedPreviewEntries.flatMap((entry) => {

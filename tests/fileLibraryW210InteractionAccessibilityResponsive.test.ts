@@ -8,7 +8,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import { WorkspaceSession } from "../src/fileWorkspace/workspaceSession";
 import { makeTranslator } from "../src/i18n";
-import { treeLayout, WorkspaceCommandBar } from "../src/views/fileLibrary/FileLibraryWorkspace";
+import { layoutForWidth, treeLayout, workspaceLayoutWidth, WorkspaceCommandBar } from "../src/views/fileLibrary/FileLibraryWorkspace";
 import { FileLibraryContextMenu } from "../src/views/fileLibrary/library/LibraryContextMenu";
 import {
   isFileLibraryFocusTarget,
@@ -132,6 +132,20 @@ describe("W2-10 interaction/accessibility/responsive integration contracts", () 
     expect(workspace).toContain('const navigationVisible = dockTree ? treeOpen : navigationOpen');
     expect(workspaceCss).toContain("@media (prefers-reduced-motion: reduce)");
     expect(browseCss).toContain("@media (prefers-reduced-motion: reduce)");
+  });
+
+  it("keeps the same layout and column limits when redundant width updates are skipped", () => {
+    for (const width of [0, 420, 699, 700, 730, 819, 820, 883, 884, 930, 1119, 1120, 1580, 3840]) {
+      const effective = workspaceLayoutWidth(width);
+      expect(layoutForWidth(effective)).toBe(layoutForWidth(width));
+      const actual = treeLayout(width, 340);
+      const result = treeLayout(effective, 340);
+      expect(result.dockTree).toBe(actual.dockTree);
+      expect(result.visibleTreeWidth).toBe(actual.visibleTreeWidth);
+      if (actual.dockTree) expect(result.maxTreeWidth).toBe(actual.maxTreeWidth);
+    }
+    expect(workspaceLayoutWidth(1600)).toBe(workspaceLayoutWidth(1120));
+    expect(workspaceLayoutWidth(900)).toBe(workspaceLayoutWidth(1100));
   });
 
   it("reserves space for files without hiding navigation behind the wide inspector breakpoint", () => {

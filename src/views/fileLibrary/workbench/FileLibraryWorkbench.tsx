@@ -155,7 +155,7 @@ function WorkbenchSession({
   const [model] = useState(() => new FileWorkbenchModel(rootController));
   const state = useSyncExternalStore(model.subscribe, model.getSnapshot);
   const root = useRef<HTMLDivElement | null>(null);
-  const [bounds, setBounds] = useState({ width: 0, height: 0 });
+  const [capacity, setCapacity] = useState({ columns: 0, twoRows: false });
   const [targets, setTargets] = useState<Record<string, string>>({});
   const previews = useRef(new Map<string, PreviewExperienceController>());
   const [mutationEpochs, setMutationEpochs] = useState<Record<string, number>>(
@@ -177,7 +177,7 @@ function WorkbenchSession({
     () => tabLabel(active, t),
   );
   const grid = active.paneCount === 4 && active.layout === "grid";
-  const wide = bounds.width >= (grid ? 1000 : active.paneCount * 500) && (!grid || bounds.height >= 640);
+  const wide = grid ? capacity.columns >= 2 && capacity.twoRows : capacity.columns >= active.paneCount;
   const visiblePanes = active.panes.slice(0, active.paneCount);
   const activeLetter = "ABCD"[visiblePanes.findIndex(pane => pane.id === active.activePaneId)];
   const destinationPane = visiblePanes.find((pane) => pane.id === targets[active.id] && pane.id !== active.activePaneId)
@@ -429,8 +429,12 @@ function WorkbenchSession({
     if (!el) return;
     // ResizeObserver also delivers the initial size after layout.
     const observer = new ResizeObserver(() => {
-      const width = el.clientWidth, height = el.clientHeight;
-      setBounds(previous => previous.width === width && previous.height === height ? previous : { width, height });
+      // Only crossing a pane breakpoint changes the layout. Avoid a workbench
+      // render for every pixel of a continuous window resize.
+      const columns = Math.min(4, Math.floor(el.clientWidth / 500));
+      const twoRows = el.clientHeight >= 640;
+      setCapacity(previous => previous.columns === columns && previous.twoRows === twoRows
+        ? previous : { columns, twoRows });
     });
     observer.observe(el);
     return () => observer.disconnect();

@@ -35,8 +35,9 @@ const BrowseMode = lazy(() => import("./browse/BrowseMode").then((module) => ({ 
 
 export type FileLibraryLayout = "large" | "medium" | "compact";
 
+const LARGE_LAYOUT_MIN = 1120;
 export const layoutForWidth = (width: number): FileLibraryLayout => {
-  if (width >= 1120) return "large";
+  if (width >= LARGE_LAYOUT_MIN) return "large";
   if (width >= 820) return "medium";
   return "compact";
 };
@@ -47,6 +48,14 @@ const TREE_WIDTH_DEFAULT = 156;
 const TREE_WIDTH_MIN = 156;
 const TREE_WIDTH_MAX = 340;
 const LIST_AND_GAP_MIN = 544;
+
+// The browser sizes the grid. React needs pixel precision only while the
+// navigation column is constrained by the remaining space for the file list.
+export function workspaceLayoutWidth(width: number) {
+  if (width >= LARGE_LAYOUT_MIN) return LARGE_LAYOUT_MIN;
+  if (width < LIST_AND_GAP_MIN + TREE_WIDTH_MIN) return 0;
+  return Math.min(width, LIST_AND_GAP_MIN + TREE_WIDTH_MAX);
+}
 
 export function treeLayout(workspaceWidth: number, treeWidth: number, wideMultiPane = false) {
   const maxTreeWidth = Math.min(TREE_WIDTH_MAX, workspaceWidth - LIST_AND_GAP_MIN);
@@ -133,7 +142,7 @@ function FileLibraryPane() {
     const element = workspaceRef.current;
     if (!element) return;
 
-    const updateLayout = () => setWorkspaceWidth(element.clientWidth);
+    const updateLayout = () => setWorkspaceWidth(workspaceLayoutWidth(element.clientWidth));
     updateLayout();
     if (typeof ResizeObserver === "undefined") return;
 

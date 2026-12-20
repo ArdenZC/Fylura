@@ -52,7 +52,7 @@ export function useFileLibraryCommandBarSurface() {
 }
 
 export function useRegisterFileLibraryCommandBarSurface(
-  owner: FileLibraryCommandBarSurfaceOwner,
+  owner: FileLibraryCommandBarSurfaceOwner | null,
   search: ReactNode,
   searchInputRef: RefObject<HTMLInputElement | null>,
   enabled: boolean,
@@ -62,6 +62,7 @@ export function useRegisterFileLibraryCommandBarSurface(
 ) {
   const { registerSurface, clearSurface } = useFileLibraryCommandBarSurface();
   useEffect(() => {
+    if (!owner) return;
     registerSurface({ owner, search, actions, searchInputRef, enabled, count, filterBadges });
     return () => clearSurface(owner);
   }, [actions, clearSurface, count, enabled, filterBadges, owner, registerSurface, search, searchInputRef]);

@@ -236,7 +236,10 @@ export function AppShell() {
       {!isSearchMode && <SearchLibraryHandoff />}
       {isSearchMode ? <SearchWindow /> : (
         <div className={appRoot} data-density={density}>
-          <AppearanceLayer dark={effectiveTheme === "dark"} />
+          <AppearanceLayer
+            dark={effectiveTheme === "dark"}
+            prepareRaster={platform === "win32" && !hasOpenedLibrary && view !== "library"}
+          />
           <PressMotion />
           <SegmentedMotion />
           <AmbientMesh />

@@ -1,4 +1,5 @@
-import { useLayoutEffect } from "react";
+import { prepareGlassRaster } from "./prepareGlassRaster";
+import { useEffect, useLayoutEffect, useRef } from "react";
 import { defaults, preferenceKey, syncAppearance, useAppearance, type Appearance } from "./preferences";
 import { photoKey, readabilityBoost, restorePhoto, usePhoto } from "./wallpaper";
 import type { Preset } from "./preferences";
@@ -24,7 +25,8 @@ export function readingFloor(p: Appearance, floor: number) {
   return floor + (.98 - floor) * .6 * sharpness;
 }
 
-export function AppearanceLayer({ dark }: { dark: boolean }) {
+export function AppearanceLayer({ dark, prepareRaster }: { dark: boolean; prepareRaster?: boolean }) {
+  const wallpaper = useRef<HTMLDivElement>(null);
   const p = useAppearance(s => s.value);
   const photo = usePhoto(s => s.url);
   const tint = usePhoto(s => s.tint);
@@ -103,8 +105,14 @@ export function AppearanceLayer({ dark }: { dark: boolean }) {
     };
   }, [p.style, p.motion]);
 
+  useEffect(() => {
+    if (prepareRaster && p.style === "liquid" && !p.reduceTransparency && wallpaper.current) {
+      return prepareGlassRaster(wallpaper.current);
+    }
+  }, [prepareRaster, p.style, p.reduceTransparency]);
+
   if (!visible) return null;
-  return <div aria-hidden="true" className="appearance-layer">
+  return <div ref={wallpaper} aria-hidden="true" className="appearance-layer">
     <WallpaperImage p={p} dark={dark} photo={photo} />
   </div>;
 }

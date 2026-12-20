@@ -113,6 +113,30 @@ try {
     await navigatePane(page, panes.nth(0), 'C:/U3/Left');
     assert.equal(await readPaneCount(page), '1');
     await assertPortalOwnership(page);
+    await page.keyboard.press('Control+l');
+    const pathInput = page.getByRole('textbox', { name: 'Folder path', exact: true });
+    await pathInput.fill('C:/not-submitted');
+    await pathInput.press('Escape');
+    await page.locator('.wb-pathbar button:focus').waitFor();
+    await page.keyboard.press('Control+l');
+    assert.equal(await pathInput.inputValue(), 'C:/U3/Left');
+    await pathInput.press('Escape');
+
+    const divider = panes.first().locator('.shared-file-list-column-resize').first();
+    const before = await divider.boundingBox();
+    const widths = () => page.evaluate(() => localStorage.getItem('fylura.files.listColumnWidths'));
+    const saved = await widths();
+    const x = before.x + before.width / 2;
+    const y = before.y + before.height / 2;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x - 28, y, { steps: 4 });
+    assert.ok((await divider.boundingBox()).x < before.x - 20);
+    await page.keyboard.press('Escape');
+    await page.mouse.up();
+    assert.equal((await divider.boundingBox()).x, before.x);
+    assert.equal(await widths(), saved);
+
     let contextMenu = await openContextMenuForPane(page, panes.nth(0), 'Document-000.md');
     await contextMenu.press('Escape');
     await contextMenu.waitFor({ state: 'detached' });
@@ -201,6 +225,12 @@ try {
     await setPaneCount(page, 1);
     await navigatePane(page, panes.nth(0), 'C:/U3/Right');
     const tabs = page.locator('.wb-tabs').getByRole('tab');
+    await tabs.nth(1).focus();
+    for (const [key, index] of [['Control+Shift+Tab', 0], ['Control+Tab', 1], ['Control+t', 2], ['Control+w', 1]]) {
+        await page.keyboard.press(key);
+        await tabs.nth(index).and(page.locator('[aria-selected="true"]:focus')).waitFor();
+    }
+    assert.equal(await tabs.count(), 2);
     await tabs.first().click();
     await setPaneCount(page, 1);
     await tabs.nth(1).click();

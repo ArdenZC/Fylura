@@ -298,15 +298,14 @@
   padding-left: 26px;
 }
 
-/* 最后两列与数值同侧右对齐，否则表头在左、数字在右，中间空一条 */
-.shared-file-list-header-cell:nth-last-child(-n + 2) {
+/* 窄窗下会隐藏部分列，只把时间和大小与对应数值右对齐。 */
+.shared-file-list-header-cell:is([data-column="modified"], [data-column="size"]) {
   display: flex;
   align-items: center;
   justify-content: flex-end;
 }
 
-.shared-file-list-header-cell:nth-last-child(-n + 2) > button,
-.shared-file-list-header-cell:nth-last-child(-n + 2) > span:not([role="separator"]) {
+.shared-file-list-header-cell:is([data-column="modified"], [data-column="size"]) > :is(button, span:not([role="separator"])) {
   justify-self: end;
   text-align: right;
 }

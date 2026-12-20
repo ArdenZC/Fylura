@@ -445,8 +445,7 @@
   margin-left: auto;
 }
 
-.shared-file-list-header-cell > button.shared-file-list-size-heading,
-.shared-file-list-header-cell:nth-last-child(-n + 2) > button {
+.shared-file-list-header-cell:is([data-column="modified"], [data-column="size"]) > button {
   padding-right: 0;
 }
 

@@ -482,6 +482,7 @@ export function SharedFileList({
         if (event.button !== 0 || !event.isPrimary) return;
         event.preventDefault();
         event.stopPropagation();
+        event.currentTarget.focus({ preventScroll: true });
         event.currentTarget.setPointerCapture(event.pointerId);
         resizeRef.current = { startX: event.clientX, original: columnWidths, move };
       }}
@@ -500,6 +501,14 @@ export function SharedFileList({
       }}
       onPointerCancel={cancel} onLostPointerCapture={cancel}
       onKeyDown={event => {
+        if (resizeRef.current) {
+          if (event.key === "Escape" && !event.nativeEvent.isComposing) {
+            event.preventDefault();
+            event.stopPropagation();
+            cancel();
+          }
+          return;
+        }
         if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
         event.preventDefault();
         event.stopPropagation();
@@ -540,7 +549,7 @@ export function SharedFileList({
           {columns.length > 0 ? separator(t("fileName"), 0) : null}
         </div>
         {columns.map(({ field, label, widthIndex }, index) => (
-          <div key={field} className="shared-file-list-header-cell">
+          <div key={field} className="shared-file-list-header-cell" data-column={field}>
             {onSort ? <button type="button" data-browse-sort-column={field}
               className={field === "size" ? "shared-file-list-size-heading" : undefined}
               aria-pressed={sort?.field === field}

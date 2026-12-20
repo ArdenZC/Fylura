@@ -34,6 +34,12 @@ export function PathBar() {
   const [error, setError] = useState("");
   const input = useRef<HTMLInputElement | null>(null);
   const editor = useRef<HTMLFormElement>(null);
+  const editButton = useRef<HTMLButtonElement>(null);
+  const restoreEditFocus = useRef(false);
+  const cancelEditing = () => {
+    restoreEditFocus.current = true;
+    setEditing(false);
+  };
   useEffect(() => {
     if (!editing) return;
     const outside = (event: Event) => {
@@ -87,6 +93,10 @@ export function PathBar() {
     };
   }, [sessionId, pathId, targetKey, updateLocation]);
   useEffect(() => {
+    if (!editing && restoreEditFocus.current) {
+      restoreEditFocus.current = false;
+      editButton.current?.focus({ preventScroll: true });
+    }
     if (editing && !busy) {
       input.current?.focus();
       input.current?.select();
@@ -240,7 +250,8 @@ export function PathBar() {
               onKeyDown={(event) => {
                 if (event.key === "Escape" && !event.nativeEvent.isComposing) {
                   event.preventDefault();
-                  setEditing(false);
+                  event.stopPropagation();
+                  cancelEditing();
                 }
               }}
             />
@@ -256,7 +267,7 @@ export function PathBar() {
               className="wb-icon"
               aria-label={t("fmCancel")}
               disabled={busy}
-              onClick={() => setEditing(false)}
+              onClick={cancelEditing}
             >
               <X size={15} />
             </button>
@@ -294,6 +305,7 @@ export function PathBar() {
             </nav>
             <button
               className="wb-icon"
+              ref={editButton}
               aria-label={t("wbEditPath")}
               title={`${t("wbEditPath")} (${platform === "darwin" ? "⌘L" : "Ctrl+L"})`}
               onClick={edit}

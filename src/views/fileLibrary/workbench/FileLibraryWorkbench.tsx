@@ -412,11 +412,42 @@ function WorkbenchSession({
     },
     [model],
   );
+  // Only explicit tab actions move focus. Session restoration and pane updates
+  // should leave the current editor or file selection alone.
+  const focusTabAfterChange = useRef(false);
+  useLayoutEffect(() => {
+    if (!focusTabAfterChange.current) return;
+    focusTabAfterChange.current = false;
+    const selected = root.current?.querySelector<HTMLElement>('.wb-tabs [role="tab"][aria-selected="true"]');
+    selected?.focus({ preventScroll: true });
+  }, [state.activeTabId, state.tabs]);
+  useEffect(() => {
+    if (!workspaceActive || state.tabs.length < 2) return;
+    const strip = root.current?.querySelector<HTMLElement>(".wb-tabs");
+    const tab = strip?.querySelector<HTMLElement>('.wb-tab[data-active="true"]');
+    if (!strip || !tab) return;
+    // The toolbar can take space after the pane mounts. Keep the close button
+    // visible too, without scrolling the surrounding workbench.
+    const reveal = () => {
+      if (strip.scrollWidth <= strip.clientWidth) return;
+      const bounds = strip.getBoundingClientRect();
+      const item = tab.getBoundingClientRect();
+      const delta = item.right > bounds.right ? item.right - bounds.right : Math.min(0, item.left - bounds.left);
+      if (delta) strip.scrollLeft += delta;
+    };
+    const observer = new ResizeObserver(reveal);
+    observer.observe(strip);
+    observer.observe(tab);
+    return () => observer.disconnect();
+  }, [workspaceActive, state.activeTabId, state.tabs.length]);
   const add = useCallback(() => {
     if (useFileManagementStore.getState().transferOpen) return;
+    focusTabAfterChange.current = true;
     const tab = model.newTab();
-    if (!tab) useAppStore.getState().showError(t("wbTabLimit"));
-    else focus(tab.id, tab.activePaneId);
+    if (!tab) {
+      focusTabAfterChange.current = false;
+      useAppStore.getState().showError(t("wbTabLimit"));
+    } else focus(tab.id, tab.activePaneId);
   }, [focus, model, t]);
   const closeTab = useCallback(
     (tabId: string) => {
@@ -426,6 +457,7 @@ function WorkbenchSession({
         .getSnapshot()
         .tabs.find((tab) => tab.id === tabId)
         ?.panes.forEach((pane) => clearExpandedTreePaths(pane.id));
+      focusTabAfterChange.current = true;
       void model.close(tabId);
     },
     [model],
@@ -533,7 +565,10 @@ function WorkbenchSession({
             (index + (event.shiftKey ? -1 : 1) + snapshot.tabs.length) %
               snapshot.tabs.length
           ];
-        focus(next.id, next.activePaneId);
+        if (next.id !== tab.id) {
+          focusTabAfterChange.current = true;
+          focus(next.id, next.activePaneId);
+        }
       }
     };
     window.addEventListener("keydown", key);

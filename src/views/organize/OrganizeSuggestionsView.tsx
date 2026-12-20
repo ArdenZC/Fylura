@@ -41,7 +41,9 @@ const GROUP_PAGE_SIZE = 100;
 function cleanGroupReason(group: OrganizationPlanGroupSummary, t: Translator): string {
   const reason = group.sampleItems[0]?.reason?.trim();
   if (reason && !/fixture|SemanticAssessment|backend authority|presentation only/i.test(reason)) return reason;
-  return `${proposalKindLabel(group.proposalKind, t)} · ${readinessLabel(group.readiness, t)}`;
+  const proposal = proposalKindLabel(group.proposalKind, t);
+  if (proposal !== readinessLabel(group.readiness, t)) return proposal;
+  return group.reviewReasonCounts.length ? groupReason(group, t) : t("organizeGroupActionUnavailable");
 }
 
 function friendlyDir(path: string | null): string {
@@ -916,11 +918,12 @@ export function OrganizeSuggestionsView() {
                         const active = group.groupId === activeGroupId;
                         const inclusionState = organizationGroupInclusionState(group);
                         const inclusionAction = organizationGroupInclusionAction(group);
-                        const groupStatus = [
-                          group.readiness === "ready" ? null : readinessLabel(group.readiness, t),
+                        const readiness = readinessLabel(group.readiness, t);
+                        const groupStatus = [...new Set([
+                          cleanGroupReason(group, t),
                           group.riskLevel === "Normal" ? null : riskLabel(group.riskLevel, t),
                           groupDecisionState(group, t)
-                        ].filter((value): value is string => Boolean(value));
+                        ].filter((value): value is string => Boolean(value) && value !== readiness))];
                         return (
                           <div
                             key={group.groupId}
@@ -967,11 +970,11 @@ export function OrganizeSuggestionsView() {
                                         group.readiness === "blocked" && "is-danger"
                                       )}
                                     >
-                                      {readinessLabel(group.readiness, t)}
+                                      {readiness}
                                     </span>
                                   </div>
                                   <p className="mt-0.5 truncate text-xs text-[var(--zc-text-secondary)]">
-                                    {cleanGroupReason(group, t)}{groupStatus.length ? ` · ${groupStatus.join(" · ")}` : ""}
+                                    {groupStatus.join(" · ")}
                                   </p>
                                 </div>
                               </div>

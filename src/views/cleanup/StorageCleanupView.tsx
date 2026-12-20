@@ -1263,6 +1263,7 @@ function StorageCleanupPanel({
               {findings.length ? <div className="flex items-center justify-between gap-3 border-b border-[var(--zc-divider)] px-4 py-2 text-[11.5px] font-medium tracking-[0.01em] text-[var(--zc-text-tertiary)]" data-cleanup-findings-header>
                 <span>{t("storageCleanupFindingsHeaderName")}</span>
                 <span>{t("storageCleanupFindingsHeaderSize")}</span>
+                <span className="cleanup-finding-tools">{t("safeTrashColAction")}</span>
               </div> : null}
               {findings.length ? (
                 <div

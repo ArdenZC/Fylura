@@ -137,7 +137,7 @@ function FileLibraryPane() {
     setCommandBarSurface((current) => current?.owner === owner ? null : current);
   }, []);
 
-  // Read the empty shell on mount and let React schedule the first layout.
+  // Let the initial ResizeObserver delivery measure the shell after browser layout.
   // On return only a changed width needs a synchronous update before paint.
   const lastLayoutWidth = useRef<number | null>(null);
   useLayoutEffect(() => {
@@ -161,7 +161,7 @@ function FileLibraryPane() {
     };
     const observer = new ResizeObserver(() => measure(false));
     if (lastLayoutWidth.current === null) {
-      measure(false);
+      // A synchronous clientWidth read here would force layout during the mount commit.
       observer.observe(element);
       return () => observer.disconnect();
     }

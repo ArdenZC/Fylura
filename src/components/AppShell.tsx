@@ -748,6 +748,7 @@ export const Sidebar = memo(function Sidebar({
                 }}
                 onClick={() => { if (item.action !== "open_search") setView(item.id as View); }}
                 aria-current={view === item.id ? "page" : undefined}
+                data-nav-target={item.id}
                 data-nav-action={item.action ?? undefined}
                 data-has-badge={
                   item.id === "organize" && previewActionCount > 0

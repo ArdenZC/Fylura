@@ -94,3 +94,40 @@ it("stages only library text with the initial overview and defers settings", () 
   dispose?.();
   expect(document.body.childElementCount).toBe(0);
 });
+
+it("pauses Settings text only for library activation and cancels pending work on unmount", () => {
+  vi.useFakeTimers();
+  const { run } = scheduler();
+  const stop = prepareWorkspaceText(key => key, true);
+  const button = document.createElement("button");
+  const icon = document.createElement("span");
+  button.append(icon);
+  document.body.append(button);
+  try {
+    button.dataset.navTarget = "settings";
+    icon.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    button.dataset.navTarget = "library";
+    button.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab" }));
+    expect(cancelIdleCallback).not.toHaveBeenCalled();
+    icon.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    expect(cancelIdleCallback).toHaveBeenCalledWith(12);
+    vi.advanceTimersByTime(150);
+    button.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter" }));
+    vi.advanceTimersByTime(100);
+    expect(requestIdleCallback).toHaveBeenCalledOnce();
+    vi.advanceTimersByTime(100);
+    expect(requestIdleCallback).toHaveBeenCalledTimes(2);
+    run(4);
+    expect(document.body.textContent).toBe("languageDesc");
+    icon.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    expect(cancelAnimationFrame).toHaveBeenCalledWith(13);
+    stop?.();
+    vi.advanceTimersByTime(250);
+    expect(requestIdleCallback).toHaveBeenCalledTimes(2);
+  } finally {
+    button.remove();
+    stop?.();
+    vi.useRealTimers();
+  }
+  expect(document.body.childElementCount).toBe(0);
+});

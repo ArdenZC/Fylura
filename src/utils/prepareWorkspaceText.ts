@@ -59,6 +59,7 @@ export function prepareWorkspaceText(t: Translator, initialOverview = false) {
   // WebView2 can pause frame callbacks during startup. Count missed idle
   // opportunities rather than expiring while the window is not rendering.
   let misses = 0;
+  let resumeTimer: number | undefined;
   let index = 0;
   let frame = 0;
   let idle = 0;
@@ -80,17 +81,35 @@ export function prepareWorkspaceText(t: Translator, initialOverview = false) {
     }));
     if (!host.isConnected) document.body.append(host);
   }
+  // An idle callback can still add text shaping to the following layout.
+  // Only pause background Settings batches when entering the library.
+  function yieldToLibrary(event: Event) {
+    if (index < libraryRuns.length || !(event.target instanceof Element)
+      || !event.target.closest('[data-nav-target="library"]')) return;
+    if (event instanceof KeyboardEvent && event.key !== "Enter" && event.key !== " ") return;
+    window.cancelIdleCallback(idle);
+    window.cancelAnimationFrame(frame);
+    window.clearTimeout(resumeTimer);
+    resumeTimer = window.setTimeout(schedule, 200);
+  }
+  function releaseInput() {
+    window.clearTimeout(resumeTimer);
+    document.removeEventListener("pointerdown", yieldToLibrary, true);
+    document.removeEventListener("keydown", yieldToLibrary, true);
+  }
   function schedule() {
     idle = window.requestIdleCallback(prepare);
   }
   function prepare(deadline: IdleDeadline) {
     if (index === runs.length || misses >= 12) {
+      releaseInput();
       host.remove();
       return;
     }
     if (document.hidden) {
       host.remove();
-      document.addEventListener("visibilitychange", schedule, { once: true });
+      releaseInput();
+      document.addEventListener("visibilitychange", start, { once: true });
       return;
     }
     const budget = deadline.timeRemaining();
@@ -104,10 +123,16 @@ export function prepareWorkspaceText(t: Translator, initialOverview = false) {
     }
     frame = window.requestAnimationFrame(schedule);
   }
+  function start() {
+    document.addEventListener("pointerdown", yieldToLibrary, true);
+    document.addEventListener("keydown", yieldToLibrary, true);
+    schedule();
+  }
   if (initialOverview && !document.hidden) stage(libraryRuns.length);
-  schedule();
+  start();
   return () => {
-    document.removeEventListener("visibilitychange", schedule);
+    releaseInput();
+    document.removeEventListener("visibilitychange", start);
     window.cancelIdleCallback(idle);
     window.cancelAnimationFrame(frame);
     host.remove();

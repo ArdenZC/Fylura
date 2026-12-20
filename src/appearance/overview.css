@@ -1,3 +1,11 @@
+/* Clip the gradient to the face of the button while keeping the solid
+   base beneath the antialiased border. In WebView2 a tiled gradient under
+   that border otherwise requires another cold GPU pipeline. */
+:root[data-appearance="liquid"]:not(.dark) .zc-app-workspace [data-workspace-view="scanner"] button.bg-\[var\(--zc-primary\)\]:not(:disabled) {
+  background-image: var(--zc-primary-face), none;
+  background-clip: padding-box, border-box;
+}
+
 /* The overview has one reading surface. Use its available width rather
    than the window width, which also includes the collapsible sidebar. */
 :root[data-appearance="liquid"] .zc-app-workspace > main[data-workspace-view="scanner"] .v340-page {

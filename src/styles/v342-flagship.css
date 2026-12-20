@@ -3605,7 +3605,8 @@ details.zc-popover-details[open] > [role="menu"] {
   --zc-control-border-hover: rgba(255, 255, 255, 0.22);
 }
 :root:not(.dark) :is(.fm-organize-cta:not([disabled]), .zc-app-workspace button.bg-\[var\(--zc-primary\)\]:not(:disabled)) {
-  background-image: linear-gradient(180deg, #2790fb 0%, #1071dc 100%);
+  --zc-primary-face: linear-gradient(180deg, #2790fb 0%, #1071dc 100%);
+  background-image: var(--zc-primary-face);
   border-color: #0d65c6;
   box-shadow: 0 1px 2px rgba(16, 113, 220, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.26);
 }

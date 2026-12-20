@@ -104,6 +104,7 @@ export class MountedLocationProjection {
   private listeners = new Set<() => void>();
   private timer: ReturnType<typeof setInterval> | null = null;
   private inFlight: Promise<void> | null = null;
+  private entryResultUntil = 0;
   private networkObservations = new Map<string, NetworkAccessObservation>();
   private networkBrowseSessions = new Map<string, NetworkBrowseSession>();
   private latestNetworkBrowseSessionByLocation = new Map<string, string>();
@@ -114,6 +115,15 @@ export class MountedLocationProjection {
     this.snapshot = next;
     this.listeners.forEach((listener) => listener());
   }
+  // The shell starts discovery on entry before the lazy pane subscribes.
+  // Share a completed result once, even if the IPC finished between commits.
+  // Do not reuse it for manual refresh, focus changes or a failed request.
+  prepareEntry = () => {
+    if (!this.listeners.size && !this.snapshot.ejectingId) {
+      this.entryResultUntil = performance.now() + 250;
+    }
+    return this.refresh();
+  };
   refresh = (resetNetworkStatus = false) => {
     if (resetNetworkStatus) {
       this.networkObservations.clear();
@@ -253,7 +263,10 @@ export class MountedLocationProjection {
   subscribe = (listener: () => void) => {
     this.listeners.add(listener);
     if (this.listeners.size === 1) {
-      this.foregroundRefresh();
+      const prepared = performance.now() < this.entryResultUntil && !this.snapshot.failed
+        && this.snapshot.folders !== null;
+      this.entryResultUntil = 0;
+      if (!prepared) this.foregroundRefresh();
       this.timer = setInterval(this.foregroundRefresh, 5000);
       window.addEventListener("focus", this.foregroundRefresh);
       document.addEventListener("visibilitychange", this.foregroundRefresh);

@@ -12,6 +12,52 @@ import { browsePlaceStatusLabel, projectKnownLocations, projectMountedNetworkSta
 import { mostSpecificFileLibraryRoot } from "../src/views/fileLibrary/pathSemantics";
 const usb: KnownLocation = { id: "usb", kind: "volume", path: "E:/", displayName: "USB", available: true };
 afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
+it("hands successful entry discovery to the first pane only and keeps refresh live", async () => {
+  vi.useFakeTimers();
+  const load = vi.fn().mockResolvedValueOnce([usb]).mockResolvedValue([]);
+  const projection = new MountedLocationProjection(load);
+  await projection.prepareEntry();
+  const stop = projection.subscribe(vi.fn());
+  expect(load).toHaveBeenCalledTimes(1);
+  expect(projection.getSnapshot().locations).toEqual([usb]);
+  window.dispatchEvent(new Event("focus"));
+  expect(load).toHaveBeenCalledTimes(2);
+  await vi.advanceTimersByTimeAsync(0);
+  await projection.refresh(true);
+  expect(load).toHaveBeenCalledTimes(3);
+  stop();
+  const close = projection.subscribe(vi.fn());
+  expect(load).toHaveBeenCalledTimes(4);
+  close();
+});
+
+it("consumes the entry handoff even when the pane subscribes before discovery finishes", async () => {
+  const load = vi.fn().mockResolvedValue([usb]);
+  const projection = new MountedLocationProjection(load);
+  const pending = projection.prepareEntry();
+  const stop = projection.subscribe(vi.fn());
+  await pending;
+  expect(load).toHaveBeenCalledTimes(1);
+  stop();
+  const close = projection.subscribe(vi.fn());
+  expect(load).toHaveBeenCalledTimes(2);
+  close();
+});
+
+it.each(["expired", "failed"])("refreshes on subscription after %s entry discovery", async reason => {
+  vi.useFakeTimers();
+  const load = vi.fn().mockResolvedValue([usb]);
+  if (reason === "failed") load.mockRejectedValueOnce(Error("offline"));
+  const projection = new MountedLocationProjection(load);
+  await projection.prepareEntry();
+  if (reason === "expired") await vi.advanceTimersByTimeAsync(300);
+  const stop = projection.subscribe(vi.fn());
+  expect(load).toHaveBeenCalledTimes(2);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(projection.getSnapshot().failed).toBe(false);
+  stop();
+});
+
 it("shares one foreground discovery request across panes and stops polling after the last pane closes", async () => {
   vi.useFakeTimers();
   const load = vi.fn().mockResolvedValue([usb, { ...usb, id: "home", kind: "folder" }]);

@@ -942,8 +942,8 @@ const LibraryStage = memo(function LibraryStage({ active }: { active: boolean })
   useLayoutEffect(() => {
     if (!active || ready) return;
     // Start the read-only volume query on entry. The picker and navigation
-    // share the in-flight request. Never probe locations on pointer hover.
-    void mountedLocations.refresh();
+    // share the request even when it has just completed. Never probe locations on pointer hover.
+    void mountedLocations.prepareEntry();
   }, [active, ready]);
   return ready ? <FileLibraryWorkspace active={active} /> : <ViewLoading />;
 });

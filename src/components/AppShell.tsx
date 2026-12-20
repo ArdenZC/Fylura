@@ -162,8 +162,6 @@ export function AppShell() {
   const { isCloseChoiceOpen, onCancelCloseChoice, requestClose, resolveCloseChoice } = useWindowContext();
   const { view, setView } = useNavigationContext();
   const [hasOpenedLibrary, setHasOpenedLibrary] = useState(view === "library");
-  // Defer only the first mount. The workbench stays mounted across later switches.
-  const libraryReady = useDeferredValue(hasOpenedLibrary, false);
   useEffect(() => { if (view === "library") setHasOpenedLibrary(true); }, [view]);
   // The spotlight is not a ModalPortal, so it participates in the same main
   // depth counter explicitly.
@@ -329,7 +327,7 @@ export function AppShell() {
                     {(hasOpenedLibrary || view === "library") && <div hidden={view !== "library"} className="h-full min-h-0 min-w-0">
                       <ViewErrorBoundary>
                         <Suspense fallback={<ViewLoading />}>
-                          {libraryReady ? <FileLibraryWorkspace active={view === "library"}/> : <ViewLoading />}
+                          <LibraryStage active={view === "library"} />
                         </Suspense>
                       </ViewErrorBoundary>
                     </div>}
@@ -924,6 +922,12 @@ export const ToastContainer = memo(function ToastContainer() {
       {renderedToast.message}
     </div>
   );
+});
+
+// Keep the first deferred render local to the library, including on direct entry.
+const LibraryStage = memo(function LibraryStage({ active }: { active: boolean }) {
+  const ready = useDeferredValue(true, false);
+  return ready ? <FileLibraryWorkspace active={active} /> : <ViewLoading />;
 });
 
 function ViewLoading() {

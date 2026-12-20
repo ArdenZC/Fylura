@@ -204,6 +204,14 @@ it("verifies SMB only after an explicit Browse enumeration and resets stale fail
   expect(projection.getSnapshot().locations[0]).toMatchObject({ available: true, volume: { availability: "available" } });
 });
 
+it("starts active place lists in the loading state without a separate idle render", () => {
+  function Places({ enabled }: { enabled: boolean }) {
+    return useBrowsePlaces({ enabled, openPath: async () => false, t: makeTranslator("en") }).state;
+  }
+  expect(renderToString(createElement(Places, { enabled: true }))).toBe("loading");
+  expect(renderToString(createElement(Places, { enabled: false }))).toBe("idle");
+});
+
 it("resets mounted SMB observations when the Browse Places refresh action is used", async () => {
   vi.spyOn(fileManagementApi, "fileLibraryKnownLocations").mockResolvedValue([]);
   vi.spyOn(fileManagementApi, "fileLibraryPlaces").mockResolvedValue([]);

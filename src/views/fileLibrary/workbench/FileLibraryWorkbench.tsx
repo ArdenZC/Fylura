@@ -432,11 +432,13 @@ function WorkbenchSession({
   useEffect(() => {
     const el = root.current;
     if (!el) return;
-    // ResizeObserver also delivers the initial size after layout.
     const observer = new ResizeObserver(() => {
+      // Hidden workbenches have no layout. Preserve the last usable capacity.
+      const width = el.clientWidth;
+      if (width === 0) return;
       // Only crossing a pane breakpoint changes the layout. Avoid a workbench
       // render for every pixel of a continuous window resize.
-      const columns = Math.min(4, Math.floor(el.clientWidth / 500));
+      const columns = Math.min(4, Math.floor(width / 500));
       const twoRows = el.clientHeight >= 640;
       setCapacity(previous => previous.columns === columns && previous.twoRows === twoRows
         ? previous : { columns, twoRows });

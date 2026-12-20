@@ -5,7 +5,7 @@ import { usePane, usePaneQuerySelector } from "./workbench/PaneContext";
 import { usePreviewExperience } from "./preview/PreviewExperienceProvider";
 import { ArrowDownWideNarrow, ArrowLeft, ArrowRight, ChevronDown, ChevronRight, Columns3, Filter, Grid2X2, List, PanelLeftClose, PanelLeftOpen, PanelRightClose, PanelRightOpen } from "lucide-react";
 import { lazy, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
-import { createPortal } from "react-dom";
+import { createPortal, flushSync } from "react-dom";
 import { FILE_SHORTCUTS, matchesAcceleratorEvent } from "../../utils/hotkeys";
 import { useSettingsContext, useChromeContext, useI18nContext } from "../../contexts/AppContexts";
 import type { WorkspaceViewMode } from "../../fileWorkspace";
@@ -137,29 +137,36 @@ function FileLibraryPane() {
     setCommandBarSurface((current) => current?.owner === owner ? null : current);
   }, []);
 
-  // Measured before paint: the first frame must already know whether the tree
-  // is an inline column or a drawer, otherwise the toggle briefly reports the
-  // wrong state and can be clicked into the wrong branch.
+  // Measure the visible shell before paint, outside the mount commit and
+  // outside ResizeObserver delivery. Revealing an unchanged pane needs no update.
+  const lastLayoutWidth = useRef<number | null>(null);
   useLayoutEffect(() => {
     const element = workspaceRef.current;
-    // A restoring or background tab has no usable width. Keep its last layout
-    // until the pane is visible instead of rebuilding it as a compact drawer.
     if (!element || !paneVisible) return;
-    if (measuredWidth === null || typeof ResizeObserver === "undefined") {
+    if (typeof ResizeObserver === "undefined") {
       setWorkspaceWidth(workspaceLayoutWidth(element.clientWidth));
+      return;
     }
-  }, [paneVisible, measuredWidth]);
 
-  useLayoutEffect(() => {
-    const element = workspaceRef.current;
-    if (!element || typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(() => {
+    const measure = (revealing: boolean) => {
       const width = element.clientWidth;
-      if (width > 0) setWorkspaceWidth(workspaceLayoutWidth(width));
+      if (!width) return;
+      const next = workspaceLayoutWidth(width);
+      if (lastLayoutWidth.current === next) return;
+      lastLayoutWidth.current = next;
+      if (revealing) flushSync(() => setWorkspaceWidth(next));
+      else setWorkspaceWidth(next);
+    };
+    const observer = new ResizeObserver(() => measure(false));
+    const frame = requestAnimationFrame(() => {
+      measure(true);
+      observer.observe(element);
     });
-    observer.observe(element);
-    return () => observer.disconnect();
-  }, []);
+    return () => {
+      cancelAnimationFrame(frame);
+      observer.disconnect();
+    };
+  }, [paneVisible]);
 
   const history = state.workspace.session;
   const contextOpen = history.presentation.contextOpen === true;
@@ -327,8 +334,8 @@ function FileLibraryPane() {
   const dockedNavigationSlot = browseOwnsLocationRow && ownsTabActions && tabNavigationSlot && !finderSingleSlot ? tabNavigationSlot : undefined;
   const dockedInspectorSlot = (browseOwnsLocationRow || Boolean(pane?.wideMultiPane)) && ownsTabActions && tabActionsSlot ? tabActionsSlot : undefined;
 
-  // The flex shell has its own size. Skip layout of its descendants only
-  // during the synchronous first measurement, before the first paint.
+  // The flex shell sizes independently. Skip descendant layout until the
+  // first nonzero observation so the compact fallback never flashes.
   const workspaceStyle: React.CSSProperties | undefined = measuredWidth === null
     ? { contentVisibility: "hidden" }
     : dockTree ? { "--file-tree-width": `${visibleTreeWidth}px` } as React.CSSProperties : undefined;

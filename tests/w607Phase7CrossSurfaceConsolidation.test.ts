@@ -60,7 +60,9 @@ describe("W6-07 Phase 7 cross-surface consolidation", () => {
   it("preserves the single Files destination and explicit route ownership", () => {
     const shell = read("src/components/AppShell.tsx");
     expect(shell).toContain('id: "library"');
-    expect(shell).toContain('<FileLibraryWorkspace active={view === "library"}/>');
+    expect(shell).toContain('<LibraryStage active={view === "library"} />');
+    expect(shell).toContain('<FileLibraryWorkspace active={active} />');
+    expect(shell.match(/<FileLibraryWorkspace\b/g)).toHaveLength(1);
     expect(shell).toContain('hidden={view !== "library"}');
     expect(shell).toContain('else if (view === "automation") content = <AutomationWorkspace />');
     expect(shell).toContain('else if (view === "restore") content = <RestoreView />');

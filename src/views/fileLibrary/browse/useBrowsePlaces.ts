@@ -56,7 +56,7 @@ export function useBrowsePlaces({ enabled, openPath, t }: {
 }) {
   const [entries, setEntries] = useState<BrowsePlaceEntry[]>([]);
   const mounted = useMountedLocations(enabled);
-  const [state, setState] = useState<BrowsePlacesState>("idle");
+  const [state, setState] = useState<BrowsePlacesState>(enabled ? "loading" : "idle");
   const [openingKey, setOpeningKey] = useState<string | null>(null);
   const [openFailed, setOpenFailed] = useState(false);
   const requestEpoch = useRef(0);

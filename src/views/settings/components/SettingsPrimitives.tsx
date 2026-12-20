@@ -1075,27 +1075,27 @@ export function SettingsSelect<T extends string>({
   const selectedOption = options.find((option) => option.value === value) ?? options[0];
   const menuId = `${id}-listbox`;
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!open) return undefined;
     setActiveIndex(selectedIndex);
 
-    function updateMenuPosition() {
+    function updateMenuPosition(event?: Event) {
+      if (event?.target === menuRef.current) return;
       const trigger = triggerRef.current;
       if (!trigger) return;
       const rect = trigger.getBoundingClientRect();
       const viewportWidth = Math.max(window.innerWidth || 0, 320);
       const viewportHeight = Math.max(window.innerHeight || 0, 240);
       const width = Math.min(Math.max(rect.width, 176), viewportWidth - 16);
-      const availableBelow = Math.max(96, viewportHeight - rect.bottom - 12);
-      const availableAbove = Math.max(96, rect.top - 12);
-      const maxHeight = Math.min(320, Math.max(availableBelow, availableAbove));
+      const availableBelow = viewportHeight - rect.bottom - 12;
+      const availableAbove = rect.top - 12;
       const openUp = availableBelow < 180 && availableAbove > availableBelow;
-      setMenuAbove(openUp);
-      const top = openUp
-        ? Math.max(8, rect.top - Math.min(maxHeight, availableAbove) - 4)
-        : Math.min(viewportHeight - 8 - Math.min(maxHeight, availableBelow), rect.bottom + 4);
+      const maxHeight = Math.min(320, Math.max(0, openUp ? availableAbove : availableBelow));
       const left = Math.max(8, Math.min(rect.left, viewportWidth - width - 8));
-      setMenuStyle({ left, top, width, maxHeight, position: "fixed" });
+      // Anchor the near edge even when there are only a few options.
+      const anchor = openUp ? { bottom: viewportHeight - rect.top + 4 } : { top: rect.bottom + 4 };
+      setMenuAbove(openUp);
+      setMenuStyle({ left, ...anchor, width, maxHeight, position: "fixed" });
     }
 
     function handleOutsidePointerDown(event: PointerEvent) {
@@ -1130,6 +1130,19 @@ export function SettingsSelect<T extends string>({
     setActiveIndex((current) => Math.min(current, Math.max(0, options.length - 1)));
   }, [open, options.length]);
 
+  useLayoutEffect(() => {
+    if (!open || closing) return;
+    // Focus remains on the combobox, so the browser cannot scroll the active option for us.
+    const menu = menuRef.current;
+    const option = menu?.children[activeIndex];
+    if (!menu || !(option instanceof HTMLElement)) return;
+    const inset = (menu.firstElementChild as HTMLElement).offsetTop;
+    const top = option.offsetTop - inset;
+    const bottom = option.offsetTop + option.offsetHeight + inset;
+    if (top < menu.scrollTop) menu.scrollTop = top;
+    else if (bottom > menu.scrollTop + menu.clientHeight) menu.scrollTop = bottom - menu.clientHeight;
+  }, [open, closing, activeIndex, menuStyle.maxHeight, options.length]);
+
   useEffect(() => {
     if (!open) return;
     playOverlayEnter(menuRef.current, "select", {
@@ -1161,16 +1174,16 @@ export function SettingsSelect<T extends string>({
     setOpen(true);
   }
 
-  function closeNow() {
+  function closeNow(restoreFocus = true) {
     cancelPendingClose();
     setOpen(false);
-    triggerRef.current?.focus({ preventScroll: true });
+    if (restoreFocus) triggerRef.current?.focus({ preventScroll: true });
   }
 
   function dismissMenu(restoreFocus = true) {
     if (!open || closing || closeTimerRef.current !== null) return;
     if (prefersReducedMotion()) {
-      closeNow();
+      closeNow(restoreFocus);
       return;
     }
     // Move the keyboard out before the panel becomes inert; keeping focus in a
@@ -1276,7 +1289,7 @@ export function SettingsSelect<T extends string>({
           onClick={handleTriggerClick}
           onKeyDown={handleTriggerKeyDown}
         >
-          <span data-settings-select-value className="min-w-0 truncate">{selectedOption?.label ?? "—"}</span>
+          <span data-settings-select-value title={selectedOption?.label} className="min-w-0 truncate">{selectedOption?.label ?? "—"}</span>
           <ChevronDown size={15} aria-hidden="true" className={cn("shrink-0 text-[var(--zc-text-tertiary)] transition-transform duration-[var(--zc-duration-fast)]", open && "rotate-180")} />
         </button>
         {open && typeof document !== "undefined" ? createPortal(
@@ -1313,10 +1326,10 @@ export function SettingsSelect<T extends string>({
                     selected && !active && selectedSurface,
                     selected && "font-semibold"
                   )}
-                  onMouseEnter={() => setActiveIndex(index)}
+                  onMouseMove={() => { if (!active) setActiveIndex(index); }}
                   onClick={() => chooseOption(index)}
                 >
-                  <span className="min-w-0 truncate">{option.label}</span>
+                  <span title={option.label} className="min-w-0 truncate">{option.label}</span>
                   {selected ? <Check size={14} aria-hidden="true" className="shrink-0 text-[var(--zc-primary-text)]" /> : <span aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />}
                 </button>
               );

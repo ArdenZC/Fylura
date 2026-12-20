@@ -288,6 +288,34 @@ describe("settings component system", () => {
     expect(document.activeElement).toBe(outside);
   });
 
+  it("anchors a short list above its trigger and keeps keyboard navigation visible with reduced motion", async () => {
+    const media = window.matchMedia("(prefers-reduced-motion: reduce)");
+    vi.spyOn(media, "matches", "get").mockReturnValue(true);
+    vi.spyOn(window, "matchMedia").mockReturnValue(media);
+    await act(async () => root.render(<>
+      <SettingsSelect id="compact" label="Mode" value="0" onChange={vi.fn()}
+        options={Array.from({ length: 12 }, (_, i) => ({ value: String(i), label: String(i) }))} />
+      <button id="next-setting">Next</button>
+    </>));
+    const trigger = container.querySelector<HTMLButtonElement>("#compact-trigger")!;
+    vi.spyOn(trigger, "getBoundingClientRect").mockReturnValue(new DOMRect(20, window.innerHeight - 60, 180, 30));
+    await act(async () => { trigger.focus(); trigger.click(); });
+    const menu = document.querySelector<HTMLElement>("#compact-listbox")!;
+    expect(menu.style.bottom).toBe("64px");
+    Object.defineProperty(menu, "clientHeight", { value: 90 });
+    Object.defineProperty(menu.firstElementChild!, "offsetTop", { value: 6 });
+    const last = menu.lastElementChild!;
+    Object.defineProperties(last, { offsetTop: { value: 330 }, offsetHeight: { value: 30 } });
+    await act(async () => trigger.dispatchEvent(new KeyboardEvent("keydown", { key: "End", bubbles: true })));
+    expect(menu.scrollTop).toBe(276);
+    await act(async () => trigger.dispatchEvent(new KeyboardEvent("keydown", { key: "Home", bubbles: true })));
+    expect(menu.scrollTop).toBe(0);
+    const next = container.querySelector<HTMLButtonElement>("#next-setting")!;
+    await act(async () => next.focus());
+    expect(document.activeElement).toBe(next);
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+  });
+
   it("keeps a no-source Global Index state explicit and non-actionable", async () => {
     await act(async () => root.render(
       <GlobalIndexSettingsSection

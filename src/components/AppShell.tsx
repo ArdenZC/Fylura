@@ -950,7 +950,7 @@ const LibraryStage = memo(function LibraryStage({ active }: { active: boolean })
 
 function ViewLoading() {
   const { t } = useI18nContext();
-  return <div role="status" className="zc-delayed-loading flex h-full min-h-32 items-center justify-center p-6 text-xs text-[var(--zc-text-tertiary)]">{t("loading")}</div>;
+  return <div role="status" className="zc-delayed-loading flex h-full min-h-32 items-center justify-center p-6 text-xs text-[var(--zc-text-tertiary)]"><span>{t("loading")}</span></div>;
 }
 
 // Only remember which lazy modules have rendered. No page state or DOM is retained.

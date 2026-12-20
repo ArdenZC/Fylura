@@ -39,7 +39,7 @@ class RecoverableViewErrorBoundary extends Component<BoundaryProps, State> {
     if (error) {
       const { copy } = this.props;
       return (
-        <section className="grid min-h-64 place-items-center px-4 py-8" role="alert" data-view-error-boundary>
+        <section className="grid h-full min-h-0 min-w-0 grid-cols-1 place-items-center overflow-auto overscroll-contain px-4 py-6" role="alert" data-view-error-boundary>
           <div className="grid w-full max-w-xl gap-4 rounded-[var(--zc-radius-panel)] border border-[var(--zc-border)] bg-[var(--zc-surface)] p-5 shadow-[var(--zc-shadow-raised)]">
             <div>
               <strong className="block text-base font-semibold text-[var(--zc-text-primary)]">
@@ -53,7 +53,7 @@ class RecoverableViewErrorBoundary extends Component<BoundaryProps, State> {
             </div>
             <details className="rounded-[var(--zc-radius-control)] border border-[var(--zc-divider)] px-3 py-2" data-view-error-technical-details>
               <summary className={cn("cursor-pointer text-xs font-medium text-[var(--zc-text-secondary)]", focusVisibleState)}>{copy.technicalDetails}</summary>
-              <code className="mt-2 block break-all text-xs leading-5 text-[var(--zc-text-tertiary)]">{error.message}</code>
+              <code tabIndex={0} className={cn("mt-2 block max-h-[30dvh] overflow-auto whitespace-pre-wrap break-all text-xs leading-5 text-[var(--zc-text-tertiary)]", focusVisibleState)}>{error.message}</code>
             </details>
           </div>
         </section>

@@ -137,7 +137,8 @@ export function renderPreviewBody(
   requestPreviewAsset?: PreviewAssetRequestHandler,
   updateNativePreviewGeometry?: NativePreviewGeometryHandler,
   onImagePresentationState?: PreviewImagePresentationHandler,
-  onPdfPresentationState?: PreviewPdfPresentationHandler
+  onPdfPresentationState?: PreviewPdfPresentationHandler,
+  fallback?: { icon: typeof File; action: ReactNode }
 ) {
   if (source === null || phase === "no_source") {
     return (
@@ -303,6 +304,7 @@ export function renderPreviewBody(
     />;
   }
 
+  const FallbackIcon = fallback?.icon ?? (source.entryKind === "directory" ? Folder : File);
   const fallbackState = previewFallbackState(snapshot);
   const fallbackTitle = fallbackState === "failed"
     ? t("previewContentFailed")
@@ -324,12 +326,13 @@ export function renderPreviewBody(
       <div className="zc-quick-preview-entry-icon" aria-hidden="true">
         {fallbackState === "failed"
           ? <TriangleAlert size={22} />
-          : source.entryKind === "directory" ? <Folder size={22} /> : <File size={22} />}
+          : <FallbackIcon size={22} />}
       </div>
       <div className="zc-quick-preview-fallback-note">
         <strong>{fallbackTitle}</strong>
         <span>{fallbackDescription}</span>
       </div>
+      {fallback?.action}
     </div>
   );
 }

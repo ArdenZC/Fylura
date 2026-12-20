@@ -1,7 +1,9 @@
-import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
+import { createElement, useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
+import { createPortal } from "react-dom";
 import type { PresentationInteractionProjection } from "./interactionContracts";
 import {
   idsIntersectingSelection,
+  intersectSelectionRects,
   selectionEntryRectToContent,
   selectionRectFromPoints,
   selectionRectToContent,
@@ -20,20 +22,29 @@ interface ActiveMarquee {
   y: number;
   additive: boolean;
   moved: boolean;
-  selectionRect: SelectionRect | null;
-  contentSelectionRect: SelectionRect | null;
+  anchorLeft: number;
+  anchorTop: number;
+  listeners: AbortController;
   entryRects: Map<string, SelectionRect>;
   frame: number | null;
 }
 
-function captureVisibleEntryRects(root: HTMLElement, entryRects: Map<string, SelectionRect>) {
-  const viewport = root.getBoundingClientRect();
+function measureDrag(root: HTMLElement, active: ActiveMarquee, viewport: DOMRect) {
+  const { scrollLeft, scrollTop } = root;
+  // Keep the starting point fixed in content coordinates, even after its row
+  // is virtualized away. Only the visible overlay is clipped to this pane.
+  const rect = selectionRectFromPoints(
+    viewport.left + active.anchorLeft - scrollLeft,
+    viewport.top + active.anchorTop - scrollTop,
+    active.x, active.y
+  );
   for (const element of root.querySelectorAll<HTMLElement>("[data-browse-entry-id], [data-browse-grid-entry-id]")) {
     const id = element.dataset.browseEntryId ?? element.dataset.browseGridEntryId;
-    if (id) entryRects.set(id, selectionEntryRectToContent(
-      element.getBoundingClientRect(), viewport, root.scrollLeft, root.scrollTop
+    if (id) active.entryRects.set(id, selectionEntryRectToContent(
+      element.getBoundingClientRect(), viewport, scrollLeft, scrollTop
     ));
   }
+  return rect;
 }
 
 /** Marquee selection is only an input method; BrowseSourceOwner remains the selection authority. */
@@ -53,18 +64,9 @@ export function useBrowseMarqueeSelection(
       active.x = finalX;
       active.y = finalY;
       active.moved ||= Math.hypot(active.x - active.startX, active.y - active.startY) >= MIN_DRAG_DISTANCE;
-      if (active.moved) {
-        active.selectionRect = selectionRectFromPoints(active.startX, active.startY, active.x, active.y);
-        const root = rootRef.current;
-        if (root) {
-          captureVisibleEntryRects(root, active.entryRects);
-          active.contentSelectionRect = selectionRectToContent(
-            active.selectionRect, root.getBoundingClientRect(), root.scrollLeft, root.scrollTop
-          );
-        }
-      }
     }
     activeRef.current = null;
+    active.listeners.abort();
     if (active.frame !== null) cancelAnimationFrame(active.frame);
     const root = rootRef.current;
     if (root) {
@@ -73,11 +75,11 @@ export function useBrowseMarqueeSelection(
       } catch {
         // A browser may release pointer capture before pointerup is delivered.
       }
-      if (commit && active.moved && active.selectionRect) {
-        interactionRef.current.actions.selectIds?.(
-          active.contentSelectionRect ? idsIntersectingSelection(active.entryRects, active.contentSelectionRect) : [],
-          active.additive
-        );
+      if (commit && active.moved) {
+        const bounds = root.getBoundingClientRect();
+        const rect = measureDrag(root, active, bounds);
+        const content = selectionRectToContent(rect, bounds, root.scrollLeft, root.scrollTop);
+        interactionRef.current.actions.selectIds?.(idsIntersectingSelection(active.entryRects, content), active.additive);
       }
     }
     setRectangle(null);
@@ -96,14 +98,13 @@ export function useBrowseMarqueeSelection(
         if (position > max - EDGE_ZONE) return Math.min(MAX_SCROLL_STEP, Math.max(1, position - (max - EDGE_ZONE)));
         return 0;
       };
-      root.scrollTop += scroll(active.y, bounds.top, bounds.bottom);
-      root.scrollLeft += scroll(active.x, bounds.left, bounds.right);
-      active.selectionRect = selectionRectFromPoints(active.startX, active.startY, active.x, active.y);
-      captureVisibleEntryRects(root, active.entryRects);
-      active.contentSelectionRect = selectionRectToContent(
-        active.selectionRect, root.getBoundingClientRect(), root.scrollLeft, root.scrollTop
-      );
-      setRectangle(active.selectionRect);
+      const dy = scroll(active.y, bounds.top, bounds.bottom);
+      const dx = scroll(active.x, bounds.left, bounds.right);
+      if (dy) root.scrollTop += dy;
+      if (dx) root.scrollLeft += dx;
+      const visible = intersectSelectionRects(measureDrag(root, active, bounds), bounds);
+      setRectangle(previous => previous?.left === visible?.left && previous?.top === visible?.top &&
+        previous?.right === visible?.right && previous?.bottom === visible?.bottom ? previous : visible);
     }
     active.frame = requestAnimationFrame(tick);
   }, [rootRef]);
@@ -115,7 +116,8 @@ export function useBrowseMarqueeSelection(
     if (!(target instanceof Element) || target.closest("[data-file-entry-kind],button,input,select,textarea,a,[role=button],[role=menuitem]")) return;
     if (!event.currentTarget.contains(target)) return;
     const root = rootRef.current;
-    if (!root) return;
+    if (!root || activeRef.current) return;
+    const viewport = root.getBoundingClientRect();
     const active: ActiveMarquee = {
       pointerId: event.pointerId,
       startX: event.clientX,
@@ -124,8 +126,9 @@ export function useBrowseMarqueeSelection(
       y: event.clientY,
       additive: event.ctrlKey || event.metaKey || event.shiftKey,
       moved: false,
-      selectionRect: null,
-      contentSelectionRect: null,
+      anchorLeft: event.clientX - viewport.left + root.scrollLeft,
+      anchorTop: event.clientY - viewport.top + root.scrollTop,
+      listeners: new AbortController(),
       entryRects: new Map(),
       frame: null
     };
@@ -136,8 +139,20 @@ export function useBrowseMarqueeSelection(
       activeRef.current = null;
       return;
     }
+    // Native text selection can start a browser drag on the next gesture,
+    // cancelling pointer capture midway through marquee selection.
+    event.preventDefault();
+    root.focus({ preventScroll: true });
+    const { signal } = active.listeners;
+    window.addEventListener("keydown", key => {
+      if (key.key !== "Escape" || key.isComposing || key.keyCode === 229) return;
+      key.preventDefault();
+      key.stopPropagation();
+      stop(false);
+    }, { capture: true, signal });
+    window.addEventListener("blur", () => stop(false), { signal });
     active.frame = requestAnimationFrame(tick);
-  }, [rootRef, tick]);
+  }, [rootRef, stop, tick]);
 
   const onPointerMove = useCallback((event: ReactPointerEvent<HTMLElement>) => {
     const active = activeRef.current;
@@ -150,10 +165,19 @@ export function useBrowseMarqueeSelection(
   const onPointerUp = useCallback((event: ReactPointerEvent<HTMLElement>) => stop(true, event.pointerId, event.clientX, event.clientY), [stop]);
   const onPointerCancel = useCallback((event: ReactPointerEvent<HTMLElement>) => stop(false, event.pointerId), [stop]);
 
-  useEffect(() => () => stop(false), [stop]);
+  const source = interaction.source === "browse" ? interaction.collection?.provenance : null;
+  useEffect(() => () => stop(false), [stop, source?.sessionId, source?.enumerationId]);
 
   return {
-    rectangle,
+    // Glass containers establish fixed-position containing blocks. Render the
+    // viewport coordinates outside them so the box tracks the pointer.
+    overlay: rectangle ? createPortal(createElement("div", {
+      className: "file-selection-marquee", "aria-hidden": true,
+      style: {
+        left: rectangle.left, top: rectangle.top,
+        width: rectangle.right - rectangle.left, height: rectangle.bottom - rectangle.top
+      }
+    }), document.body) : null,
     onPointerDown,
     onPointerMove,
     onPointerUp,

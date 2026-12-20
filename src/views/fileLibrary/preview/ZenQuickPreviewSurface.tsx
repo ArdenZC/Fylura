@@ -124,6 +124,7 @@ export function ZenQuickPreviewSurface({
         {previewStateAnnouncement(state.phase, t, state.snapshot, imagePresentation.state, pdfPresentation.state)}
       </div>
       <QuickPreviewViewport
+        onDetailsToggle={() => controller.setDetailsOpen(!detailsOpen)}
         detailsOpen={detailsOpen}
         source={source}
         metadata={metadata}
@@ -230,6 +231,7 @@ function QuickPreviewHeader({
 }
 
 function QuickPreviewViewport({
+  onDetailsToggle,
   detailsOpen,
   source,
   metadata,
@@ -248,6 +250,7 @@ function QuickPreviewViewport({
   onReveal
 }: {
   detailsOpen: boolean;
+  onDetailsToggle: () => void;
   source: ReturnType<typeof usePreviewExperience>["state"]["source"];
   metadata: ReturnType<typeof metadataFromSnapshot>;
   language: Parameters<typeof formatDate>[1];
@@ -286,7 +289,18 @@ function QuickPreviewViewport({
           requestPreviewAsset,
           updateNativePreviewGeometry,
           imagePresentation.publish,
-          pdfPresentation.publish
+          pdfPresentation.publish,
+          {
+            icon: previewTypeIcon(source?.extension, fileType, source?.entryKind),
+            action: (
+              <button type="button" className={buttonSecondary}
+                aria-expanded={detailsOpen} aria-controls={detailsOpen ? "quick-preview-details" : undefined}
+                onClick={onDetailsToggle} data-preview-fallback-details="true">
+                <Info size={15} aria-hidden="true" />
+                {detailsOpen ? t("previewHideDetails") : t("previewShowDetails")}
+              </button>
+            )
+          }
         )}
       </div>
       {detailsOpen ? (

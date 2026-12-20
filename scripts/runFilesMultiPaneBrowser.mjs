@@ -17,6 +17,36 @@ async function setPaneCount(page, count) {
 async function readPaneCount(page) {
   return page.locator('[data-pane-menu] .wb-pane-menu-trigger').getAttribute('data-pane-count');
 }
+async function assertMarquee(page, pane) {
+    const area = pane.locator('.shared-file-list');
+    const first = area.locator('[data-file-entry-name="Document-000.md"]');
+    await first.click();
+    const r = await area.boundingBox();
+    const x = r.x + 63, y = r.y + 2;
+    const overlay = page.locator('.file-selection-marquee');
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + 120, y + 115, { steps: 6 });
+    await overlay.waitFor();
+    const rect = await overlay.boundingBox();
+    assert.ok(Math.abs(rect.x - x) <= 1 && Math.abs(rect.y - y) <= 1);
+    await page.keyboard.press('Escape');
+    await overlay.waitFor({ state: 'detached' });
+    await page.mouse.up();
+    assert.equal(await area.locator('[aria-selected=true]').count(), 1);
+    assert.equal(await first.getAttribute('aria-selected'), 'true');
+
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + 145, r.y + r.height - 5, { steps: 6 });
+    await page.waitForFunction(el => el.scrollTop > 300, await area.elementHandle());
+    await page.mouse.up();
+    await overlay.waitFor({ state: 'detached' });
+    await area.evaluate(el => el.scrollTop = 0);
+    await area.locator('[data-file-entry-name="Document-000.md"][aria-selected=true]').waitFor();
+    await area.locator('[data-file-entry-name="Document-001.txt"][aria-selected=true]').waitFor();
+    await first.click();
+}
 async function assertPortalOwnership(page) {
   const activeMoreSlot = page.locator('[data-wb-more-slot="active"]');
   const docked = page.locator('[data-file-management][data-compact-dock="true"]');
@@ -113,6 +143,7 @@ try {
     await navigatePane(page, panes.nth(0), 'C:/U3/Left');
     assert.equal(await readPaneCount(page), '1');
     await assertPortalOwnership(page);
+    await assertMarquee(page, panes.first());
     await page.keyboard.press('Control+l');
     const pathInput = page.getByRole('textbox', { name: 'Folder path', exact: true });
     await pathInput.fill('C:/not-submitted');

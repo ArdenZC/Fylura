@@ -301,16 +301,12 @@ export function SharedFileGrid({
         onPointerMove={marquee.onPointerMove}
         onPointerUp={marquee.onPointerUp}
         onPointerCancel={marquee.onPointerCancel}
+        onLostPointerCapture={marquee.onPointerCancel}
         onContextMenu={(event) => {
           if (!(event.target instanceof Element) || !event.target.closest("[data-file-entry-kind]")) onBackgroundContextMenu?.(event);
         }}
       >
-        {marquee.rectangle ? <div className="file-selection-marquee" aria-hidden="true" style={{
-          left: marquee.rectangle.left,
-          top: marquee.rectangle.top,
-          width: marquee.rectangle.right - marquee.rectangle.left,
-          height: marquee.rectangle.bottom - marquee.rectangle.top
-        }} /> : null}
+        {marquee.overlay}
         {interaction.rowCount === 0 ? (
           <div className="shared-file-grid-empty">{emptyLabel ?? t("browseUnknownValue")}</div>
         ) : (

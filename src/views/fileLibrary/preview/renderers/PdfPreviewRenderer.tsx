@@ -2,6 +2,7 @@ import { LoaderCircle, Minus, Plus, RotateCcw } from "lucide-react";
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -92,6 +93,8 @@ export function PdfPreviewRenderer({
   const [currentPage, setCurrentPage] = useState(1);
   const [scaleMode, setScaleMode] = useState<PdfScaleMode>("fit-width");
   const [zoom, setZoom] = useState(1);
+  const [fitScale, setFitScale] = useState<number | null>(null);
+  const displayedScale = scaleMode === "manual" ? zoom : fitScale;
   const [totalPages, setTotalPages] = useState(0);
 
   useEffect(() => {
@@ -102,6 +105,9 @@ export function PdfPreviewRenderer({
     setStatus("loading");
     setDocumentProxy(null);
     setCurrentPage(1);
+    setScaleMode("fit-width");
+    setFitScale(null);
+    setZoom(1);
     setTotalPages(0);
 
     // PDFDocumentProxy.destroy delegates to this same task. Release it once,
@@ -244,8 +250,9 @@ export function PdfPreviewRenderer({
   }, [updateCurrentPage]);
 
   function zoomBy(delta: number) {
+    if (displayedScale === null) return;
+    setZoom(clampScale(Number((displayedScale + delta).toFixed(2))));
     setScaleMode("manual");
-    setZoom((current) => Math.min(3, Math.max(0.5, Number((current + delta).toFixed(2)))));
   }
 
   if (status !== "ready" || documentProxy === null) {
@@ -293,11 +300,11 @@ export function PdfPreviewRenderer({
           </button>
         </div>
         <div className="zc-preview-pdf-toolbar-group">
-          <button type="button" className="zc-preview-pdf-icon-tool" aria-label={t("previewPdfZoomOut")} onClick={() => zoomBy(-0.1)}>
+          <button type="button" className="zc-preview-pdf-icon-tool" aria-label={t("previewPdfZoomOut")} disabled={displayedScale === null || displayedScale <= 0.4} onClick={() => zoomBy(-0.1)}>
             <Minus size={14} aria-hidden="true" />
           </button>
-          <span data-preview-pdf-zoom>{Math.round((scaleMode === "manual" ? zoom : 1) * 100)}%</span>
-          <button type="button" className="zc-preview-pdf-icon-tool" aria-label={t("previewPdfZoomIn")} onClick={() => zoomBy(0.1)}>
+          <span data-preview-pdf-zoom>{displayedScale === null ? "—" : `${Math.round(displayedScale * 100)}%`}</span>
+          <button type="button" className="zc-preview-pdf-icon-tool" aria-label={t("previewPdfZoomIn")} disabled={displayedScale === null || displayedScale >= 3} onClick={() => zoomBy(0.1)}>
             <Plus size={14} aria-hidden="true" />
           </button>
           <button type="button" className="zc-preview-pdf-icon-tool" aria-label={t("previewPdfResetZoom")} onClick={() => { setScaleMode("fit-width"); setZoom(1); }}>
@@ -314,7 +321,6 @@ export function PdfPreviewRenderer({
         data-preview-pdf-scroll="true"
         tabIndex={0}
         aria-label={t("libraryPreviewPdf")}
-        onScroll={updateCurrentPage}
       >
         {pageNumbers.map((pageNumber) => (
           <PdfPageCanvas
@@ -323,6 +329,7 @@ export function PdfPreviewRenderer({
             pageNumber={pageNumber}
             scaleMode={scaleMode}
             zoom={zoom}
+            onFitScale={pageNumber === currentPage && scaleMode !== "manual" ? setFitScale : undefined}
             scrollContainerRef={scrollRef}
             pageErrorLabel={t("previewPdfPageFailed")}
           />
@@ -337,6 +344,7 @@ function PdfPageCanvas({
   pageNumber,
   scaleMode,
   zoom,
+  onFitScale,
   scrollContainerRef,
   pageErrorLabel
 }: {
@@ -344,6 +352,7 @@ function PdfPageCanvas({
   pageNumber: number;
   scaleMode: PdfScaleMode;
   zoom: number;
+  onFitScale?: (value: number | null) => void;
   scrollContainerRef: RefObject<HTMLDivElement | null>;
   pageErrorLabel: string;
 }) {
@@ -493,7 +502,12 @@ function PdfPageCanvas({
     () => baseViewport === null || page === null ? null : page.getViewport({ scale }),
     [baseViewport, page, scale]
   );
+  useLayoutEffect(() => {
+    onFitScale?.(baseViewport && containerWidth && containerHeight ? scale : null);
+  }, [baseViewport, containerWidth, containerHeight, onFitScale, scale]);
+
   const pageStyle: CSSProperties = {
+    minWidth: viewport?.width,
     minHeight: viewport?.height ?? PDF_ESTIMATED_PAGE_HEIGHT
   };
 

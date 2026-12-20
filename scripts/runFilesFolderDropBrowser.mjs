@@ -42,7 +42,7 @@ try {
   await row("Subfolder").waitFor();
   await drag("Case.txt");
   // Wait for the shared task center to report completion before changing source.
-  await pane.getByRole("button", { name: /Operation results.*1\/1/ }).waitFor();
+  await page.getByRole("button", { name: /Operation results.*1\/1/ }).waitFor();
   await navigate("C:/U3/Left/Subfolder");
   await row("Case.txt").waitFor();
   await page.screenshot({ path: path.join(output, "copy-result.png") });

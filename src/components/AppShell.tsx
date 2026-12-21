@@ -25,7 +25,9 @@ import {
   X,
   Zap
 } from "lucide-react";
-import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useRailMotion } from "./motion/useRailMotion";
+import { useAppearance } from "../appearance/preferences";
+import { lazy, memo, Suspense, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { tauriApi } from "../api/tauriApi";
 import { CommandModal, type SpotlightRecentFileItem } from "./CommandModal";
 import { OnboardingDialog } from "./OnboardingDialog";
@@ -36,12 +38,16 @@ import { BrandMark } from "./ui/BrandMark";
 import { PressMotion } from "./motion/PressMotion";
 import { SegmentedMotion } from "./motion/SegmentedMotion";
 import { CountBadge } from "./motion/CountBadge";
-import { playOverlayEnter, playOverlayExit, playPageEnter, prefersReducedMotion } from "../utils/motion";
+import { prepareWorkspaceText } from "../utils/prepareWorkspaceText";
+import { playOverlayEnter, playOverlayExit, playLibraryEnter, playPageEnter, prefersReducedMotion } from "../utils/motion";
+import { AppearanceLayer } from "../appearance/AppearanceLayer";
 import { requestBatchRename, requestSettingsSection } from "./spotlight/commandRegistry";
-import { useCommandContext, useI18nContext, useNavigationContext, useWindowContext } from "../contexts/AppContexts";
+import { useCommandContext, useI18nContext, useNavigationContext, useThemeContext, useWindowContext } from "../contexts/AppContexts";
 import { useAppStore } from "../store/useAppStore";
 import { useWatcherStatusStore } from "../store/useWatcherStatusStore";
 import { deriveWatcherPresentation, watcherPresentationNeedsAttention } from "../utils/watcherPresentation";
+import { mountedLocations } from "../views/fileLibrary/navigation/mountedLocations";
+import { useFileManagementStore } from "../views/fileLibrary/management/fileManagementStore";
 import { useFileLibraryStore } from "../store/useFileLibraryStore";
 import { useFileLibraryInspectorStore, useFileLibrarySelectionStore } from "../store/useFileLibraryV2Store";
 import { organizationPlanPendingReview, useOrganizationPlanStore } from "../store/useOrganizationPlanStore";
@@ -57,17 +63,31 @@ import { libraryScopeLabel, readableError } from "../utils/viewHelpers";
 import { projectAcceptedFileLibraryActivation } from "../utils/fileLibraryActivation";
 import { useSearchNavigationHandoff } from "../hooks/useSearchNavigationHandoff";
 import { FileLibraryExperienceProvider, useFileLibraryExperience } from "../views/fileLibrary/FileLibraryExperienceProvider";
+import { ScannerView } from "../views/scanner/ScannerView";
 import { PageHeader, pageFrame, softPanel, viewStage } from "../views/shared/ui";
 import { APP_SHELL_CONTENT_ID, ModalHost, acquireMainDepth } from "./modal/ModalPortal";
 
-const ScannerView = lazy(() => import("../views/scanner/ScannerView").then((module) => ({ default: module.ScannerView })));
 const StorageCleanupView = lazy(() => import("../views/cleanup/StorageCleanupView").then((module) => ({ default: module.StorageCleanupView })));
 const OrganizeSuggestionsView = lazy(() => import("../views/organize/OrganizeSuggestionsView").then((module) => ({ default: module.OrganizeSuggestionsView })));
-const FileLibraryWorkspace = lazy(() => import("../views/fileLibrary/FileLibraryWorkspace").then((module) => ({ default: module.FileLibraryWorkspace })));
+const loadFileLibraryWorkspace = () => import("../views/fileLibrary/FileLibraryWorkspace");
+const FileLibraryWorkspace = lazy(() => loadFileLibraryWorkspace().then((module) => ({ default: module.FileLibraryWorkspace })));
 const TimelineView = lazy(() => import("../views/timeline/TimelineView").then((module) => ({ default: module.TimelineView })));
 const AutomationWorkspace = lazy(() => import("../views/automation/AutomationWorkspace").then((module) => ({ default: module.AutomationWorkspace })));
 const RestoreView = lazy(() => import("../views/restore/RestoreView").then((module) => ({ default: module.RestoreView })));
-const SettingsView = lazy(() => import("../views/settings/SettingsView").then((module) => ({ default: module.SettingsView })));
+const loadSettingsView = () => import("../views/settings/SettingsView");
+const SettingsView = lazy(() => loadSettingsView().then((module) => ({ default: module.SettingsView })));
+
+// Import only code for the pressed destination. Click still owns mounting,
+// including data requests. React.lazy handles any failure on actual navigation.
+function warmNavigationTarget(id: NavItemId) {
+  if (id === "settings") void loadSettingsView().catch(() => undefined);
+  if (id === "library") {
+    void Promise.allSettled([
+      loadFileLibraryWorkspace(),
+      import("../views/fileLibrary/browse/BrowseMode")
+    ]);
+  }
+}
 
 const appRoot = cn(pageFrame, "zc-app-frame");
 const searchWindowRoot =
@@ -140,7 +160,7 @@ export function useNarrowRail() {
 }
 
 export function AppShell() {
-  const { isSearchMode, setIsCommandOpen, hotkeyLabel, isCommandOpen } = useCommandContext();
+  const { isSearchMode, setIsCommandOpen, hotkeyLabel, isCommandOpen, platform } = useCommandContext();
   const { isCloseChoiceOpen, onCancelCloseChoice, requestClose, resolveCloseChoice } = useWindowContext();
   const { view, setView } = useNavigationContext();
   const [hasOpenedLibrary, setHasOpenedLibrary] = useState(view === "library");
@@ -155,15 +175,26 @@ export function AppShell() {
       viewMotionReadyRef.current = true;
       return;
     }
+    if (view === "library" && platform === "win32" && viewStageRef.current
+      && document.documentElement.dataset.appearance === "liquid") {
+      return playLibraryEnter(viewStageRef.current);
+    }
     playPageEnter(viewStageRef.current);
   }, [view]);
   const { language, t } = useI18nContext();
+  const firstOverview = useRef(view === "scanner");
+  useLayoutEffect(() => {
+    const initial = firstOverview.current;
+    firstOverview.current = false;
+    if (!isSearchMode && platform === "win32" && language === "zh") return prepareWorkspaceText(t, initial);
+  }, [isSearchMode, platform, language, t]);
   const stats = useFileLibraryStore((state) => state.stats);
   const scope = useFileLibraryStore((state) => state.scope);
   const sidebarHidden = useAppStore((state) => state.sidebarHidden);
   const sidebarRail = useAppStore((state) => state.sidebarRail);
   const setSidebarHidden = useAppStore((state) => state.setSidebarHidden);
   const setSidebarRail = useAppStore((state) => state.setSidebarRail);
+  const { effectiveTheme } = useThemeContext();
   const density = useAppStore((state) => state.density);
   const previewActionCount = useOrganizationPlanStore((state) => organizationPlanPendingReview(state.plans, state.activePlan));
   const executionIntent = useOperationQueueStore((state) => state.executionIntent);
@@ -209,10 +240,14 @@ export function AppShell() {
   }, [narrow, setSidebarHidden, setSidebarRail, sidebarMode]);
 
   return (
-    <FileLibraryExperienceProvider active={!isSearchMode && (view === "library" || hasOpenedLibrary)}>
+    <FileLibraryExperienceProvider active={!isSearchMode && (view === "library" || hasOpenedLibrary)} prepareLocations>
       {!isSearchMode && <SearchLibraryHandoff />}
       {isSearchMode ? <SearchWindow /> : (
-        <div className={appRoot} data-density={density}>
+        <div className={appRoot} data-density={density} data-platform={platform === "darwin" ? "macos" : platform}>
+          <AppearanceLayer
+            dark={effectiveTheme === "dark"}
+            prepareRaster={platform === "win32" && !hasOpenedLibrary && view !== "library"}
+          />
           <PressMotion />
           <SegmentedMotion />
           <AmbientMesh />
@@ -302,7 +337,11 @@ export function AppShell() {
                   <ToastContainer />
                   <div className={viewStageClass} ref={viewStageRef}>
                     {(hasOpenedLibrary || view === "library") && <div hidden={view !== "library"} className="h-full min-h-0 min-w-0">
-                      <ViewErrorBoundary><Suspense fallback={<div className="flex h-full min-h-32 items-center justify-center p-6 text-xs text-[var(--zc-text-tertiary)]">{t("loading")}</div>}><FileLibraryWorkspace active={view === "library"}/></Suspense></ViewErrorBoundary>
+                      <ViewErrorBoundary>
+                        <Suspense fallback={<ViewLoading />}>
+                          <LibraryStage active={view === "library"} />
+                        </Suspense>
+                      </ViewErrorBoundary>
                     </div>}
                     {view !== "library" && <ViewErrorBoundary key={view}>
                       <AppViewContent />
@@ -405,9 +444,21 @@ function CommandLauncher({
   restoreFocusRef?: React.RefObject<HTMLElement | null>;
 }) {
   const { commandInputRef, setIsCommandOpen, platform } = useCommandContext();
-  const { setView, onError } = useNavigationContext();
+  const { view, setView, onError } = useNavigationContext();
   const { t } = useI18nContext();
   const { controller } = useFileLibraryExperience();
+  const activeSurface = useFileManagementStore(state => !standalone && view === "library" ? state.surface : null);
+  const folder = activeSurface?.();
+  const filterCurrentFolder = folder?.visible && folder.browse && folder.folderFilterRef?.current ? (text: string) => {
+    const current = useFileManagementStore.getState().surface?.();
+    const input = current?.folderFilterRef?.current;
+    if (!input?.isConnected || !current?.visible || !current.browseSource || !current.browse ||
+        current.browse.sessionId !== folder.browse?.sessionId ||
+        current.browse.pathRef.id !== folder.browse.pathRef.id ||
+        current.folderFilterRef !== folder.folderFilterRef) return null;
+    current.browseSource.setQueryText(text);
+    return input;
+  } : undefined;
   const isBackgroundIndexing = useBackgroundIndexerStore((state) => state.isBackgroundIndexing);
   const currentBackgroundRoot = useBackgroundIndexerStore((state) => state.currentRoot);
   const pendingBackgroundRoots = useBackgroundIndexerStore((state) => state.pendingRoots.length);
@@ -482,6 +533,7 @@ function CommandLauncher({
       setSelectedFileId={setSelectedFileId}
       openGlobalEntry={openGlobalEntry}
       activateFileLibraryFile={activateFileLibraryFile}
+      onFilterCurrentFolder={filterCurrentFolder}
       onClose={closeCommand}
       platform={platform}
       t={t}
@@ -510,10 +562,16 @@ function MacWindowControls() {
   const { t } = useI18nContext();
 
   return (
-    <div className={cn("zc-mac-controls", noDrag)} aria-label={t("windowControls")}>
-      <button type="button" data-action="close" onClick={() => handleWindowAction("close")} aria-label={t("close")} />
-      <button type="button" data-action="minimize" onClick={() => handleWindowAction("minimize")} aria-label={t("minimize")} />
-      <button type="button" data-action="maximize" onClick={() => handleWindowAction("maximize")} aria-label={t("maximize")} />
+    <div role="group" className={cn("zc-mac-controls", noDrag)} aria-label={t("windowControls")}>
+      <button type="button" data-action="close" onClick={() => handleWindowAction("close")} aria-label={t("close")}>
+        <X size={9} strokeWidth={3} aria-hidden="true" />
+      </button>
+      <button type="button" data-action="minimize" onClick={() => handleWindowAction("minimize")} aria-label={t("minimize")}>
+        <Minus size={10} strokeWidth={3} aria-hidden="true" />
+      </button>
+      <button type="button" data-action="maximize" onClick={() => handleWindowAction("maximize")} aria-label={t("maximize")}>
+        <svg width="8" height="8" viewBox="0 0 8 8" fill="currentColor" aria-hidden="true"><path d="M1 1h5L1 6zm6 6H2l5-5z" /></svg>
+      </button>
     </div>
   );
 }
@@ -558,6 +616,49 @@ export const Sidebar = memo(function Sidebar({
   const aiModeError = useAIProcessingModeStore((state) => state.error);
   const loadAIProcessingMode = useAIProcessingModeStore((state) => state.load);
   const rail = mode === "rail";
+  const liquid = useAppearance(state => state.value.style === "liquid");
+  const floating = rail && liquid;
+  const lens = useRailMotion(floating, view);
+  const [hint, setHint] = useState<{ label: string; top: number } | null>(null);
+  const hintTimer = useRef<number | undefined>(undefined);
+  const clearHint = () => {
+    window.clearTimeout(hintTimer.current);
+    setHint(null);
+  };
+  useEffect(() => {
+    if (!floating) return;
+    window.addEventListener("resize", clearHint);
+    return () => {
+      window.removeEventListener("resize", clearHint);
+      clearHint();
+    };
+  }, [floating]);
+
+  function railLabel(label: string) {
+    if (!rail) return {};
+    if (!floating) return { title: label, "aria-label": label };
+    const show = (button: HTMLButtonElement) => {
+      const rect = button.getBoundingClientRect();
+      const sidebar = button.closest("aside");
+      if (sidebar) setHint({ label, top: rect.top + rect.height / 2 - sidebar.getBoundingClientRect().top });
+    };
+    return {
+      "aria-label": label,
+      onMouseEnter: (event: React.MouseEvent<HTMLButtonElement>) => {
+        if (event.buttons) return;
+        const button = event.currentTarget;
+        hintTimer.current = window.setTimeout(() => show(button), 240);
+      },
+      onPointerDown: clearHint,
+      onMouseLeave: clearHint,
+      onFocus: (event: React.FocusEvent<HTMLButtonElement>) => {
+        if (event.currentTarget.matches(":focus-visible")) show(event.currentTarget);
+      },
+      onBlur: clearHint,
+      onClickCapture: clearHint,
+      onKeyDown: (event: React.KeyboardEvent) => { if (event.key === "Escape") clearHint(); }
+    };
+  }
 
   const [wsMenuOpen, setWsMenuOpen] = useState(false);
   const wsMenuRef = useRef<HTMLDivElement | null>(null);
@@ -607,7 +708,10 @@ export const Sidebar = memo(function Sidebar({
       if (event.target instanceof Node && !wsMenuRef.current?.contains(event.target)) setWsMenuOpen(false);
     };
     const esc = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setWsMenuOpen(false);
+      if (event.key === "Escape") {
+        setWsMenuOpen(false);
+        wsMenuRef.current?.querySelector<HTMLButtonElement>(".zc-sidebar-account")?.focus();
+      }
     };
     document.addEventListener("pointerdown", close);
     document.addEventListener("keydown", esc);
@@ -616,6 +720,10 @@ export const Sidebar = memo(function Sidebar({
       document.removeEventListener("keydown", esc);
     };
   }, [wsMenuOpen]);
+
+  useEffect(() => {
+    if (floating && wsMenuOpen) wsMenuRef.current?.querySelector<HTMLButtonElement>('[role="menuitem"]')?.focus();
+  }, [floating, wsMenuOpen]);
 
   function openAISettings() {
     openAIProcessingModeSettings(setView, requestSettingsSection);
@@ -630,6 +738,7 @@ export const Sidebar = memo(function Sidebar({
       inert={mode === "hidden" ? true : undefined}
       data-sidebar-mode={mode}
     >
+      {floating && hint && !wsMenuOpen && <span aria-hidden="true" className="ap-rail-hint" style={{ top: hint.top }}>{hint.label}</span>}
       <div className="zc-sidebar-brand">
         <BrandMark size="sidebar" decorative />
         <div className="zc-sidebar-brand-text">
@@ -641,14 +750,14 @@ export const Sidebar = memo(function Sidebar({
         <button
           type="button"
           className="zc-sidebar-expand"
-          aria-label={t("shellShowSidebar")}
-          title={t("shellShowSidebar")}
+          {...railLabel(t("shellShowSidebar"))}
           onClick={onExpand}
         >
-          <ChevronRight size={13} aria-hidden="true" />
+          {floating ? <><BrandMark size="sidebar" decorative /><PanelLeftOpen size={19} aria-hidden="true" /></> : <ChevronRight size={13} aria-hidden="true" />}
         </button>
       ) : null}
-      <nav className="zc-sidebar-nav" aria-label={t("mainNavigationLabel")}>
+      <nav onScroll={clearHint} className="zc-sidebar-nav" aria-label={t("mainNavigationLabel")}>
+        {floating && <span ref={lens} className="ap-rail-lens" aria-hidden="true"><span className="ap-rail-reflection" /></span>}
         {groups.map((group) => (
           <section className="zc-nav-group" data-nav-group={group.id} key={group.id}>
             {group.label ? <span className="zc-nav-group-label">{group.label}</span> : null}
@@ -656,9 +765,14 @@ export const Sidebar = memo(function Sidebar({
               <button
                 key={item.id}
                 className="zc-nav-item"
-                title={rail ? item.label : undefined}
+                data-no-press={floating || undefined}
+                {...railLabel(item.label)}
+                onPointerDownCapture={(event) => {
+                  if (event.isPrimary && event.button === 0 && item.id !== view) warmNavigationTarget(item.id);
+                }}
                 onClick={() => { if (item.action !== "open_search") setView(item.id as View); }}
                 aria-current={view === item.id ? "page" : undefined}
+                data-nav-target={item.id}
                 data-nav-action={item.action ?? undefined}
                 data-has-badge={
                   item.id === "organize" && previewActionCount > 0
@@ -668,7 +782,12 @@ export const Sidebar = memo(function Sidebar({
                       : undefined
                 }
               >
-                <item.icon size={16} strokeWidth={1.7} aria-hidden="true" />
+                {floating ? (
+                  <span className="ap-rail-symbol" aria-hidden="true">
+                    <item.icon size={23} strokeWidth={1.8} />
+                    <item.icon className="ap-rail-ink" size={23} strokeWidth={2.25} />
+                  </span>
+                ) : <item.icon size={16} strokeWidth={1.7} aria-hidden="true" />}
                 <span className="zc-nav-text">{item.label}</span>
                 {item.id === "organize" && previewActionCount > 0 && (
                   <CountBadge
@@ -691,7 +810,17 @@ export const Sidebar = memo(function Sidebar({
       </nav>
       <div className="zc-sidebar-footer" ref={wsMenuRef}>
         {wsMenuOpen ? (
-          <div className="zc-ws-popover" role="menu" aria-label={t("localWorkspace")}>
+          <div className="zc-ws-popover" role="menu" aria-label={t("localWorkspace")}
+            onKeyDown={event => {
+              if (!floating || !["ArrowUp", "ArrowDown", "Home", "End"].includes(event.key)) return;
+              const entries = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'));
+              const index = entries.indexOf(event.target as HTMLButtonElement);
+              const next = event.key === "Home" ? 0 : event.key === "End" ? entries.length - 1
+                : (index + (event.key === "ArrowDown" ? 1 : -1) + entries.length) % entries.length;
+              event.preventDefault();
+              event.stopPropagation();
+              entries[next]?.focus();
+            }}>
             <button type="button" role="menuitem" className={cn("zc-ws-menu-item", focusVisibleState)} onClick={() => { setWsMenuOpen(false); requestOnboardingReopen(); }}>
               {t("onboardingReopenIntro")}
             </button>
@@ -711,7 +840,7 @@ export const Sidebar = memo(function Sidebar({
           className={cn("zc-sidebar-account zc-sidebar-account-btn", focusVisibleState)}
           aria-haspopup="menu"
           aria-expanded={wsMenuOpen}
-          title={rail ? t("localWorkspace") : undefined}
+          {...railLabel(t("localWorkspace"))}
           onClick={() => setWsMenuOpen((open) => !open)}
         >
           <span className="zc-sidebar-avatar" aria-hidden="true">
@@ -821,16 +950,43 @@ export const ToastContainer = memo(function ToastContainer() {
   }
 
   return (
-    <div ref={toastRef} data-toast="error" data-closing={toastClosing ? "true" : undefined} className={cn(statusToast, toastTone(renderedToast.type))} role={renderedToast.type === "error" ? "alert" : "status"}>
+    <div ref={toastRef} data-toast={renderedToast.type} data-closing={toastClosing ? "true" : undefined} className={cn(statusToast, toastTone(renderedToast.type))} role={renderedToast.type === "error" ? "alert" : "status"}>
       {renderedToast.message}
     </div>
   );
 });
 
+// Keep the first deferred render local to the library, including on direct entry.
+const LibraryStage = memo(function LibraryStage({ active }: { active: boolean }) {
+  const ready = useDeferredValue(true, false);
+  useLayoutEffect(() => {
+    if (!active || ready) return;
+    // Start the read-only volume query on entry. The picker and navigation
+    // share the request even when it has just completed. Never probe locations on pointer hover.
+    void mountedLocations.prepareEntry();
+  }, [active, ready]);
+  return ready ? <FileLibraryWorkspace active={active} /> : <ViewLoading />;
+});
+
+function ViewLoading() {
+  const { t } = useI18nContext();
+  return <div role="status" className="zc-delayed-loading flex h-full min-h-32 items-center justify-center p-6 text-xs text-[var(--zc-text-tertiary)]"><span>{t("loading")}</span></div>;
+}
+
+// Only remember which lazy modules have rendered. No page state or DOM is retained.
+const renderedViews = new Set<View>();
+
 const AppViewContent = memo(function AppViewContent() {
   const { view } = useNavigationContext();
-  const { t } = useI18nContext();
 
+  // The parent is keyed by view. Let a cold module resolve in a deferred
+  // render without committing a Suspense fallback for each navigation.
+  // The native window opens on Overview. Include it in the shell commit to avoid a second layout.
+  const ready = useDeferredValue(true, view === "scanner" || renderedViews.has(view));
+  useEffect(() => {
+    if (ready) renderedViews.add(view);
+  }, [ready, view]);
+  const loading = <ViewLoading />;
   let content;
   if (view === "scanner") content = <ScannerView />;
   else if (view === "cleanup") content = <StorageCleanupView />;
@@ -840,7 +996,7 @@ const AppViewContent = memo(function AppViewContent() {
   else if (view === "restore") content = <RestoreView />;
   else if (view === "safe_trash") content = <RestoreView safeTrashOnly />;
   else content = <SettingsView />;
-  return <Suspense fallback={<div className="flex h-full min-h-32 items-center justify-center p-6 text-xs text-[var(--zc-text-tertiary)]">{t("loading")}</div>}>{content}</Suspense>;
+  return <Suspense fallback={loading}>{ready ? content : loading}</Suspense>;
 });
 
 export function shouldShowAIProcessingModeStatus(state: AIProcessingModeState) {

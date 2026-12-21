@@ -1,0 +1,156 @@
+/* Keep neutral controls translucent without changing primary actions or file previews. */
+:root[data-appearance="liquid"]:not([data-solid-glass]) {
+  --glass-control-fill: rgb(var(--glass-rgb) / .40);
+  --glass-popover: color-mix(in srgb, rgb(var(--glass-rgb) / clamp(max(.68,var(--glass-floor,0)),calc(.76 + var(--glass-bias)),.98)) 92%, var(--zc-primary));
+
+  & :is(.zc-app-workspace, [data-command-overlay="main"], .ap-dialog, [data-modal-content], [role="menu"]) button {
+    --zc-surface-base: var(--glass-control-fill);
+    --zc-surface: var(--glass-control-fill);
+    --zc-surface-hover: rgb(var(--glass-rgb) / .76);
+  }
+  & .zc-app-workspace :is(input[type="checkbox"], .shared-file-list-checkbox, .fm-slash-kbd) {
+    --zc-surface: var(--glass-control-fill);
+  }
+  & .zc-app-workspace select {
+    --zc-surface: var(--glass-control-fill);
+    --zc-surface-hover: rgb(var(--glass-rgb) / .72);
+    & option { color: var(--glass-ink); background: rgb(var(--glass-rgb)); }
+  }
+  & :is(.zc-quiet-pill, .zc-spot-loc-pill) { border-radius: 18px; }
+  & :is([data-command-overlay="main"] [data-command-modal], .wb-workbench .fm-panel,
+        .file-library-query-menu > .file-library-command-actions, .zc-context-menu) {
+    background: var(--glass-popover) !important;
+    backdrop-filter: blur(26px) saturate(135%);
+    border: 1px solid var(--glass-rim) !important;
+    border-radius: 22px !important;
+    box-shadow: var(--glass-panel), 0 16px 48px -14px var(--glass-shadow) !important;
+    color: var(--glass-ink);
+  }
+  & .zc-context-menu {
+    padding: 7px;
+    border-radius: 17px !important;
+    scrollbar-width: thin;
+    scrollbar-color: var(--zc-border-strong) transparent;
+  }
+  & .zc-context-menuitem {
+    border-radius: 10px;
+    font-size: 13px;
+    &:focus {
+      background: color-mix(in srgb, var(--zc-primary) 17%, transparent);
+      color: var(--zc-primary-text);
+    }
+    &[data-danger="true"]:focus {
+      background: var(--zc-danger-soft);
+      color: var(--zc-danger-text);
+    }
+  }
+  & [data-settings-v340] [data-ai-save-bar] {
+    background: var(--glass-popover);
+    backdrop-filter: blur(20px) saturate(130%);
+    border: 1px solid var(--glass-rim);
+    border-radius: 16px;
+    padding-inline: 14px;
+  }
+  & [data-command-overlay="main"] {
+    & .zc-spot-foot { background: var(--glass-control-fill); }
+    @media (max-height: 680px) {
+      padding-top: 4dvh;
+      & [data-command-modal] { max-height: 92dvh; }
+    }
+    & #spotlight-filters {
+      & :is(input, select) { min-width: 0; min-height: 36px !important; height: 36px !important; border-radius: 12px; }
+      & button { border-radius: 18px; }
+    }
+    & [data-command-modal] {
+      max-width: 680px;
+      --glass-popover: color-mix(in srgb, rgb(var(--glass-rgb) / clamp(max(.88,var(--glass-floor,0)),calc(.91 + var(--glass-bias)),.98)) 96%, var(--zc-primary));
+    }
+    & div:has(> .command-input) { min-height: 58px; padding-inline: 18px; }
+    & .command-input { font-size: 16px; }
+    & [data-spotlight-idle-action], & [data-result-kind] { border-radius: 13px; }
+    & [data-result-kind][aria-selected="true"] {
+      background: color-mix(in srgb,var(--zc-primary) 14%,var(--glass-control-fill));
+      box-shadow: inset 0 0 0 1px var(--zc-primary-border);
+    }
+  }
+  & .wb-workbench .fm-panel[data-panel-kind="tasks"] {
+    overflow: clip;
+    width: min(430px,calc(100vw - 36px));
+    max-height: min(620px,calc(100dvh - 150px));
+    & .fm-panel-heading { padding: 10px 16px; }
+    & .fm-panel-heading h2 { font-size: 16px; }
+    & button { border-radius: 18px; }
+    & .fm-panel-body { padding: 0 12px; }
+    & .fm-panel-body > * { margin-block: 10px; }
+    & .fm-task-entry {
+      background: rgb(var(--glass-rgb) / .37);
+      border-color: var(--glass-rim);
+      border-radius: 15px;
+      padding: 12px;
+      font-size: 13px;
+    }
+    & .fm-task-heading > span { color: var(--glass-muted); font-size: 12px; }
+    & :is(.fm-path, .fm-muted) { font-size: 12px; line-height: 1.55; }
+    & :is([data-task-status="fmTaskNeedsReview"], [data-task-status="fmTaskPartial"]) > .fm-task-heading strong {
+      color: var(--zc-warning-text);
+    }
+    & [data-task-status="fmTaskFailed"] > .fm-task-heading strong { color: var(--zc-danger-text); }
+    & [data-task-status="fmTaskCompleted"] > .fm-task-heading strong { color: var(--zc-success-text); }
+    & .fm-task-items {
+      display: grid;
+      gap: 6px;
+      & > li {
+        min-width: 0;
+        overflow-wrap: anywhere;
+        background: var(--glass-control-fill);
+        border: none;
+        border-radius: 11px;
+      }
+      & .fm-task-heading > strong { min-width: 0; flex: 1 1 160px; }
+    }
+    & summary { padding-block: 3px; }
+    & .fm-task-actions {
+      padding: 10px 14px;
+      background: rgb(var(--glass-rgb) / .22);
+      border-top: 1px solid var(--zc-divider);
+      justify-content: space-between;
+    }
+  }
+}
+
+.fm-panel .fm-task-actions { flex: none; padding: 8px 12px; }
+.fm-panel[data-panel-kind="tasks"] {
+  & .fm-panel-heading { flex: none; }
+  & .fm-panel-body { min-width: 0; }
+  & .fm-panel-body > * + * { margin-top: 10px; }
+  /* The tab bar's fixed toolbar height must not clip nested task actions. */
+  & .fm-toolbar {
+    height: auto;
+    flex-wrap: wrap;
+    gap: 6px;
+    & > button:not(.fm-organize-cta) { min-height: 30px; height: auto; }
+  }
+  & .fm-task-actions {
+    border-top: 1px solid var(--zc-divider);
+    padding: 8px 12px;
+    justify-content: space-between;
+  }
+  & .fm-task-entry details > summary { padding-block: 5px; }
+  & .fm-task-entry details > summary:focus-visible {
+    outline: 2px solid var(--zc-focus);
+    outline-offset: 2px;
+    border-radius: 6px;
+  }
+}
+
+/* Neither toolbar's single-line layout should clip safety or coverage text. */
+.fm-panel[data-panel-kind="tasks"] .fm-panel-body,
+.fm-panel[data-panel-kind="tasks"] .fm-path {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+[data-command-overlay="main"] [data-search-coverage] {
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  & > span[title] { white-space: normal; flex: 1 1 280px; line-height: 1.5; }
+}

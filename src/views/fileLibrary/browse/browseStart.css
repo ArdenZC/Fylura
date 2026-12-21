@@ -1,0 +1,194 @@
+:root[data-appearance="liquid"] .wb-workbench .wb-tab-panel:not([data-multiple="true"]) .file-library-content-slot:has([data-browse-state="location-picker"]) {
+  /* The picker clips its own content and scrolls its locations list. */
+  overflow: visible;
+  background: var(--panel-read);
+  border-radius: 18px;
+  box-shadow: var(--glass-panel);
+  backdrop-filter: blur(25px) saturate(125%);
+}
+
+:root[data-appearance="liquid"] .wb-workbench .file-library-workspace:has([data-browse-state="location-picker"]) .file-library-status-host:empty { display: none; }
+
+.browse-mode[data-browse-state="locations"] {
+  container: start / inline-size;
+  display: block;
+  padding: 0;
+  --start-card: var(--zc-surface);
+  --start-edge: var(--zc-divider);
+}
+:root[data-appearance="liquid"] .browse-mode[data-browse-state="locations"] {
+  --start-card: rgb(var(--glass-rgb) / .64);
+  --start-edge: var(--glass-rim);
+}
+
+.browse-mode[data-browse-state="locations"] > * {
+  width: min(936px, 92%);
+  margin: 20px auto;
+}
+.browse-mode[data-browse-state="locations"] .browse-start-heading, .browse-mode[data-browse-state="locations"] .browse-start-library-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.browse-mode[data-browse-state="locations"] .browse-start-heading { margin-block: 30px 26px; }
+.browse-mode[data-browse-state="locations"] h2 { font-size: 23px; font-weight: 650; line-height: 1.35; }
+.browse-mode[data-browse-state="locations"] .browse-start-heading p {
+  margin-top: 5px;
+  font-size: 13px;
+  color: var(--zc-text-secondary);
+  line-height: 1.55;
+}
+.browse-mode[data-browse-state="locations"] .browse-action.browse-start-choose {
+  flex: none;
+  background: var(--zc-primary);
+  color: var(--zc-primary-contrast);
+  padding: 0 17px;
+  min-height: 36px;
+  border-radius: 24px;
+  box-shadow: 0 3px 9px color-mix(in srgb, var(--zc-primary) 18%, transparent);
+}
+.browse-mode[data-browse-state="locations"] .browse-start-choose:enabled:hover { background: var(--zc-primary-hover); }
+.browse-mode[data-browse-state="locations"] .browse-start-library-heading .browse-action { font-size: 12px; }
+.browse-mode[data-browse-state="locations"] .browse-location-section-title {
+  font-size: 14px;
+  color: inherit;
+  line-height: 24px;
+  font-weight: 600;
+}
+.browse-mode[data-browse-state="locations"] .browse-places, .browse-mode[data-browse-state="locations"] .browse-location-panel { gap: 9px; }
+/* Keep the four rounded card shadows in one raster layer. Painting them
+   into the scrolling glass panel can stall the first WebView2 frame. */
+@media (min-resolution: 1.5dppx) {
+  :root[data-appearance="liquid"] .browse-mode[data-browse-state="locations"] .browse-location-grid[data-browse-places="true"] {
+    transform: translateZ(0);
+  }
+}
+.browse-mode[data-browse-state="locations"] .browse-location-grid[data-browse-places="true"] {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+}
+.browse-mode[data-browse-state="locations"] .browse-location-grid .browse-place-card, .browse-mode[data-browse-state="locations"] .browse-location-panel .browse-location-grid {
+  height: auto;
+  padding: 0;
+  border-radius: 16px;
+  background: var(--start-card);
+  border: 1px solid var(--start-edge);
+  box-shadow: 0 2px 8px #12345609;
+}
+.browse-mode[data-browse-state="locations"] .browse-place-button {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  column-gap: 12px;
+  row-gap: 1px;
+  height: auto;
+  padding: 15px;
+  border-radius: inherit;
+}
+.browse-mode[data-browse-state="locations"] .browse-place-button:enabled:hover, .browse-mode[data-browse-state="locations"] .browse-location-open:enabled:hover {
+  background: color-mix(in srgb, var(--zc-primary) 10%, transparent);
+}
+.browse-mode[data-browse-state="locations"] button:focus-visible { outline: 2px solid var(--zc-focus); outline-offset: -3px; }
+.browse-mode[data-browse-state="locations"] .browse-place-card .browse-place-icon {
+  grid-row: 1 / 3;
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 12px;
+  background: linear-gradient(155deg in srgb, var(--tile, #309cfb), color-mix(in srgb, var(--tile, #309cfb) 76%, #002776));
+  color: white;
+}
+.browse-mode[data-browse-state="locations"] [data-shortcut="system:home"] { --tile: #fb9541; }
+.browse-mode[data-browse-state="locations"] [data-shortcut="system:downloads"] { --tile: #27be99; }
+.browse-mode[data-browse-state="locations"] [data-shortcut="system:documents"] { --tile: #907bf4; }
+.browse-mode[data-browse-state="locations"] .browse-place-card .browse-place-icon svg { width: 19px; height: 19px; }
+.browse-mode[data-browse-state="locations"] .browse-place-name, .browse-mode[data-browse-state="locations"] .browse-place-meta { height: auto; line-height: 1.4; }
+.browse-mode[data-browse-state="locations"] .browse-place-name { font-size: 14px; }
+.browse-mode[data-browse-state="locations"] .browse-location-panel .browse-location-card {
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  padding: 12px 16px;
+  gap: 8px;
+  min-height: 60px;
+  height: auto;
+}
+.browse-mode[data-browse-state="locations"] .browse-location-card.is-unavailable .browse-location-card-icon {
+  background: var(--zc-divider);
+  color: var(--zc-text-secondary);
+}
+/* Browse and the workbench load in parallel. Keep the start page controls
+   independent of the order in which their shared stylesheets arrive. */
+.browse-mode[data-browse-state="locations"] .browse-location-panel .browse-location-card:not(:last-child) {
+  border-bottom: 1px solid var(--zc-divider);
+}
+.browse-mode[data-browse-state="locations"] .browse-location-panel .browse-location-card-icon {
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+}
+.browse-mode[data-browse-state="locations"] .browse-location-open {
+  border-radius: 18px;
+  min-height: 30px;
+  padding: 4px 8px;
+  font-size: 12px;
+  font-weight: 500;
+}
+.browse-mode[data-browse-state="locations"] .browse-location-open:not(:hover) {
+  border-color: transparent;
+  background: transparent;
+}
+.browse-mode[data-browse-state="locations"] .browse-location-open:enabled { color: var(--zc-primary-text); }
+
+@container start (width < 720px) {
+  .browse-mode[data-browse-state="locations"] .browse-location-grid[data-browse-places="true"] {
+    grid-template-columns: repeat(2,minmax(0,1fr));
+    gap: 8px;
+  }
+  .browse-mode[data-browse-state="locations"] .browse-start-heading { flex-direction: column; align-items: flex-start; }
+  .browse-mode[data-browse-state="locations"] .browse-place-button { padding: 10px; gap: 0 8px; }
+}
+@container start (width < 365px) {
+  .browse-mode[data-browse-state="locations"] .browse-location-grid[data-browse-places="true"] {
+    grid-template-columns: 1fr;
+  }
+  .browse-start-library-heading, .browse-location-panel .browse-location-card { flex-wrap: wrap; }
+}
+
+.browse-start-devices { display: grid; gap: 18px; }
+.browse-device-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 192px), 1fr));
+  gap: 10px;
+  margin-top: 9px;
+}
+.browse-device-grid .file-library-device-row {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  background: var(--start-card);
+  border: 1px solid var(--start-edge);
+  border-radius: 15px;
+}
+.browse-device-grid .file-library-device-icon {
+  position: absolute;
+  left: 14px;
+  width: 22px;
+  height: 22px;
+  color: var(--zc-primary);
+  pointer-events: none;
+}
+.browse-device-grid .file-library-device-open {
+  padding: 13px 12px 13px 45px;
+  gap: 3px;
+  border-radius: inherit;
+  grid-template-columns: minmax(0, 1fr);
+}
+.browse-device-grid .file-library-device-open:enabled:hover { background: var(--zc-surface-hover); }
+.browse-device-grid .file-library-device-open:focus-visible { outline: 2px solid var(--zc-focus); }
+.browse-device-grid .file-library-device-name b { font-size: 13px; font-weight: 600; }
+.browse-device-grid .file-library-device-detail { font-size: 12px; color: var(--zc-text-secondary); }
+.browse-device-grid .file-library-device-bar { height: 4px; }

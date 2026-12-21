@@ -51,7 +51,7 @@ async function assertPageIdentity(page, label) {
     bodyTextLength: document.body.textContent?.trim().length ?? 0,
     frameworkOverlay: Boolean(document.querySelector("vite-error-overlay, .vite-error-overlay"))
   }));
-  assert(identity.title.includes("Zen"), `${label}: unexpected page title ${identity.title}`);
+  assert(identity.title === "Fylura", `${label}: unexpected page title ${identity.title}`);
   assert(identity.bodyTextLength > 0, `${label}: blank application DOM`);
   assert(!identity.frameworkOverlay, `${label}: framework error overlay mounted`);
 }
@@ -68,6 +68,9 @@ async function assertNoHorizontalOverflow(page, label) {
 
 async function waitForLibrary(page) {
   await page.getByRole("button", { name: "Files", exact: true }).click();
+  const mode = page.locator('[data-file-library-mode="library"]:visible');
+  await mode.waitFor();
+  if (await mode.getAttribute("aria-selected") !== "true") await mode.click();
   await page.waitForSelector('.file-library-workspace[data-mode="library"]');
   const allIndexedFiles = page.getByRole("button", { name: "View all indexed files", exact: true });
   if (await allIndexedFiles.count() > 0 && await allIndexedFiles.first().isVisible()) await allIndexedFiles.first().click();
@@ -226,8 +229,10 @@ async function unpin(page, label) {
 }
 
 async function openBrowse(page) {
-  if (await page.getByRole("tab", { name: "Browse Folder", exact: true }).count() === 0) await waitForLibrary(page);
-  await page.getByRole("tab", { name: "Browse Folder", exact: true }).click();
+  await page.getByRole("button", { name: "Files", exact: true }).click();
+  const mode = page.getByRole("tab", { name: "Browse Folder", exact: true });
+  await mode.waitFor();
+  if (await mode.getAttribute("aria-selected") !== "true") await mode.click();
   await page.waitForSelector('.file-library-workspace[data-mode="browse"]');
   if (await page.locator('[data-browse-state="current-folder"]').count() === 0) {
     const openable = page.locator('[data-browse-location-openable="true"] [data-browse-location-action="open"]');
@@ -264,7 +269,7 @@ async function runScenario(context, viewport, label, scenario, evidence) {
     if (!url.startsWith(`${appOrigin}/`) && url !== appOrigin) networkViolations.push({ kind: "navigation", url });
   });
   try {
-    await page.goto(`${baseUrl}?browser-mock=1&${FIXTURE_QUERY}`, { waitUntil: "commit" });
+    await page.goto(`${baseUrl}?browser-mock=1&managed-library-test=1&${FIXTURE_QUERY}`, { waitUntil: "commit" });
     await assertPageIdentity(page, label);
     await scenario(page);
     const lifecycle = await page.evaluate(() => window.__zcW306Browser ? JSON.parse(JSON.stringify(window.__zcW306Browser)) : null);
@@ -368,6 +373,8 @@ async function exerciseViewport(viewport) {
       const search = page.locator('[data-file-library-local-search="true"]');
       await search.fill("");
       await page.waitForFunction(() => document.querySelector('[data-library-source-owner="query-v2"]')?.getAttribute("data-library-provenance") === "query-v2-snapshot");
+      await list.getByRole("option").filter({ hasText: "image-sample.jpg" }).first().waitFor();
+      await choose(page, list, "image-sample.png");
       await openFloating(page, list, "Image latest-wins A", false);
       await page.waitForFunction(() => document.querySelector('[data-preview-image-status="loading"]') !== null
         && (window.__zcW306?.pendingAssetCount ?? 0) > 0);

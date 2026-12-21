@@ -122,13 +122,14 @@
 /* macOS keeps its traffic lights in the native leading position; Windows
  * keeps the minimise/maximise/close cluster trailing. */
 .zc-app-frame[data-platform="macos"] .zc-titlebar {
-  padding-left: 12px;
+  padding-inline: 12px;
 }
 
 .zc-mac-controls {
   display: flex;
+  flex: none;
   align-items: center;
-  gap: 8px;
+  gap: 0;
   margin-right: 6px;
 }
 
@@ -156,6 +157,22 @@
 .zc-mac-controls button[data-action="close"]::before { background: var(--zc-window-mac-close); }
 .zc-mac-controls button[data-action="minimize"]::before { background: var(--zc-window-mac-minimize); }
 .zc-mac-controls button[data-action="maximize"]::before { background: var(--zc-window-mac-maximize); }
+
+.zc-mac-controls button::before,
+.zc-mac-controls button svg {
+  grid-area: 1 / 1;
+}
+
+.zc-mac-controls button svg {
+  position: relative;
+  pointer-events: none;
+  color: rgb(0 0 0 / 66%);
+  opacity: 0;
+}
+
+.zc-mac-controls:is(:hover, :focus-within) button svg {
+  opacity: 1;
+}
 
 .zc-mac-controls button:hover::before {
   filter: brightness(1.06);

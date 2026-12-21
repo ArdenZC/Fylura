@@ -96,6 +96,25 @@ beforeEach(() => {
 });
 afterEach(async () => { vi.useRealTimers(); await act(async () => root.unmount()); vi.restoreAllMocks(); document.body.innerHTML=""; });
 describe("File Library manual management workflow", () => {
+  it("exposes docked clipboard actions without offering single rename for a multi-selection", async () => {
+    const slot = document.createElement("div");
+    slot.dataset.wbTabCta = "";
+    document.body.appendChild(slot);
+    useFileManagementStore.setState({ surface: () => ({
+      signature: "multi", count: 2, browse: { sessionId: "source", pathRef: { id: "dir" } },
+      routingHint: "C:/Source", refresh, clear
+    }) });
+    await act(async () => root.render(<FileManagementToolbar docked />));
+    await settle();
+    const actions = [...slot.querySelectorAll<HTMLButtonElement>(".fm-quick-actions button")];
+    expect(actions.map(button => button.getAttribute("aria-label"))).toEqual([
+      t("fmCopy"), t("fmCut"), t("fmPaste"), t("fmRename")
+    ]);
+    expect(actions[0].disabled).toBe(false);
+    expect(actions[3].disabled).toBe(true);
+    expect(actions[0].getAttribute("aria-keyshortcuts")).toBe("Control+C");
+  });
+
   it("submits B and C independently while A executes and cancels only C", async () => {
     const finish: (()=>void)[] = [];
     const previews: string[] = [];
@@ -456,6 +475,8 @@ describe("File Library manual management workflow", () => {
     vi.mocked(api.executeTransfer).mockResolvedValueOnce({ batch_id: "batch", logs: result(["success", "success"]).map((log, index) => ({ ...log, operation_type: action, path_after: `${destination}${tickets[index]!.name}` })) });
     await render();
     await click(t(action === "move" ? "fmCut" : "fmCopy"));
+    expect(document.querySelector('.fm-notice[role="status"]')?.textContent)
+      .toContain(t(action === "move" ? "fmClipboardMoveReady" : "fmClipboardReady").replace("{count}", "2"));
     expect(api.captureTransfer).toHaveBeenCalledWith({ refs });
     useFileManagementStore.setState({ surface: () => ({ signature: "empty-destination", count: 0, browse: { sessionId: "target", pathRef: { id: "target" } }, routingHint: destination, refresh, clear }) });
     await render();
@@ -553,12 +574,31 @@ describe("File Library manual management workflow", () => {
     expect(document.querySelector(".fm-task-progress progress")?.getAttribute("max")).toBe("10");
     expect(document.querySelector(".fm-task-progress progress")?.getAttribute("value")).toBe("4");
     expect(document.querySelector(".fm-task-progress")?.textContent).toContain("4 B / 10 B");
+    expect(document.querySelector(".fm-task-progress")?.textContent).toContain(`1/4 ${t("fmTaskFiles")}`);
+    expect(document.querySelector(".fm-progress-meter span")?.textContent).toBe("40%");
     await click(t("fmTasks"));
+    expect(document.querySelector(".fm-task-progress")).toBeNull();
     expect(document.querySelector(".fm-task-entry progress")?.getAttribute("max")).toBe("10");
     expect(document.querySelector(".fm-task-entry progress")?.getAttribute("value")).toBe("4");
     await click(t("fmCancelRunning"));
     await act(async () => { resolve({ batch_id: "batch", logs: result(["failed", "failed"]) }); });
     await settle();
+  });
+  it("keeps archive bytes out of item counts when opening task details", async () => {
+    useOperationQueueStore.setState({ activeOperationKind: "execute", operationProgress: {
+      kind: "execute", batchId: "archive", processed: 512, total: 1024,
+      phase: "compressing", currentPath: "C:/Source/one.txt",
+      processedItems: 1, totalItems: 3, processedBytes: 512, totalBytes: 1024,
+    } });
+    await render();
+    expect(document.querySelector(".fm-task-progress")?.textContent).not.toContain("512/1024");
+    await click(t("fmTaskDetails"));
+    expect(document.querySelector(".fm-task-progress")).toBeNull();
+    const entry = document.querySelector(".fm-task-entry");
+    expect(entry?.textContent).toContain(t("fmTaskPhaseCompressing"));
+    expect(entry?.textContent).toContain("50%");
+    expect(entry?.textContent).toContain(`1/3 ${t("fmTaskFiles")}`);
+    expect(document.body.textContent).not.toContain(t("fmTaskNoHistory"));
   });
   it("returns transfer ETA to calculating when byte progress stalls", async () => {
     useFileManagementStore.setState({ clipboard: { action: "copy", tickets } });
@@ -594,6 +634,10 @@ describe("File Library manual management workflow", () => {
     await render();
     await click(t("fmTasks"));
     expect(document.body.textContent).toContain(t("fmTaskNeedsReview"));
+    const entry = document.querySelector(".fm-task-list .fm-task-entry")!;
+    expect(entry.getAttribute("data-task-status")).toBe("fmTaskNeedsReview");
+    expect(entry.querySelector(".fm-path")?.textContent).toContain(interrupted.name_after);
+    expect(entry.querySelector("summary")?.textContent).toBe(`${t("fmTaskCompleted")} 0/1`);
     expect(document.body.textContent).toContain(t("fmTaskPhaseCleanupPending"));
     expect([...document.querySelectorAll("button")].some((item) => item.textContent?.trim() === t("fmRetrySafe"))).toBe(false);
 
@@ -632,6 +676,7 @@ describe("File Library manual management workflow", () => {
   });
   it.each([
     ["failed", "fmTaskPartial"],
+    ["skipped", "fmTaskPartial"],
     ["manual_review", "fmTaskNeedsReview"],
   ] as const)("shows an honest batch outcome when a Move partly returns %s", async (remaining, label) => {
     const logs = result(["success", remaining]);

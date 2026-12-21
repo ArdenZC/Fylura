@@ -2,6 +2,9 @@
 @import "./styles/tokens.css";
 @import "./styles/w6-07-shell-v26.css";
 
+/* Exclude the literal placeholder in design documentation from generated utilities. */
+@source not inline("text-[var(...)]");
+
 :root {
   color-scheme: light;
   font-family: "Segoe UI", system-ui, -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
@@ -74,4 +77,10 @@ textarea:focus-visible {
     transition-duration: 0.001ms !important;
     scroll-behavior: auto !important;
   }
+}
+
+[data-appearance="liquid"] [data-command-modal="true"] {
+  border-radius: 22px;
+  background: color-mix(in srgb, var(--zc-surface) 95%, transparent);
+  backdrop-filter: blur(36px);
 }

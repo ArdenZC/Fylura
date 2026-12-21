@@ -1,3 +1,4 @@
+import { AppearanceControls } from "../../../appearance/AppearanceControls";
 import type { AISettings, CloseBehavior, FolderNamingLanguage, SearchScopeMode } from "../../../types/domain";
 import type { Language } from "../../../i18n";
 import type { Density, ThemeMode } from "../../../types/ui";
@@ -126,6 +127,12 @@ export function GeneralSettingsSection({
           ]}
           onChange={onDensity}
         />
+        <details className="ap-settings" id="settings-wallpaper" data-settings-item
+          data-settings-search-label={t("glassStudio")}
+          data-settings-search-description={[t("glassLiquid"), t("glassClassic"), t("glassClarity"), t("glassBlur")].join(" ")}>
+          <summary>{t("glassStudio")}</summary>
+          <AppearanceControls t={t} />
+        </details>
         <SettingsSegmentedRow
           id="settings-close-behavior"
           label={t("closeBehavior")}

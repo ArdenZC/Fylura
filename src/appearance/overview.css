@@ -1,0 +1,204 @@
+/* Clip the gradient to the face of the button while keeping the solid
+   base beneath the antialiased border. In WebView2 a tiled gradient under
+   that border otherwise requires another cold GPU pipeline. */
+:root[data-appearance="liquid"]:not(.dark) .zc-app-workspace :is([data-workspace-view="scanner"], [data-workspace-view="automation"]) button.bg-\[var\(--zc-primary\)\]:not(:disabled) {
+  background-image: var(--zc-primary-face), none;
+  background-clip: padding-box, border-box;
+}
+
+/* The overview has one reading surface. Use its available width rather
+   than the window width, which also includes the collapsible sidebar. */
+:root[data-appearance="liquid"] .zc-app-workspace > main[data-workspace-view="scanner"] .v340-page {
+  container: overview / inline-size;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 20px;
+  padding: 6px 6px 24px;
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--glass-ink) 28%, transparent) transparent;
+}
+:root[data-appearance="liquid"] [data-workspace-view="scanner"] .v340-page > header {
+  align-items: center;
+  flex-wrap: wrap;
+  margin: 0;
+  gap: 12px;
+}
+:root[data-appearance="liquid"] [data-workspace-view="scanner"] .v340-page > header > div:first-child {
+  flex: 1 1 360px;
+}
+:root[data-appearance="liquid"] [data-workspace-view="scanner"] .v340-page > header > div:last-child {
+  min-width: 0;
+  max-width: 100%;
+  flex-wrap: wrap;
+}
+:root[data-appearance="liquid"] [data-workspace-view="scanner"] header button {
+  border-radius: 20px;
+  min-height: 34px;
+}
+:root[data-appearance="liquid"] [data-workspace-view="scanner"] [data-overview-status-strip] {
+  grid-template-columns: minmax(0,2.25fr) repeat(3,minmax(0,1fr));
+  align-items: start;
+  gap: 18px;
+  padding-bottom: 16px;
+}
+:root[data-appearance="liquid"] [data-overview-status-strip] .v340-status-cell {
+  min-width: 0;
+  height: auto;
+  border: none;
+  padding: 0;
+  gap: 3px;
+}
+:root[data-appearance="liquid"] [data-overview-status-strip] .v340-status-strong {
+  width: fit-content;
+  max-width: 100%;
+  padding: 4px 10px;
+  border-radius: 16px;
+  background: var(--glass-control-fill);
+  &:has([data-tone="warning"]) { color: var(--zc-warning-text); background: var(--zc-warning-soft); }
+  &:has([data-tone="danger"]) { color: var(--zc-danger-text); background: var(--zc-danger-soft); }
+  &:has([data-tone="success"]) { color: var(--zc-success-text); background: var(--zc-success-soft); }
+  &:has([data-tone="info"]) { color: var(--zc-info-text); background: var(--zc-info-soft); }
+  & .v340-dot { background: currentColor; }
+}
+:root[data-appearance="liquid"] [data-overview-status-strip] .v340-status-meta {
+  display: block;
+  max-height: none;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  -webkit-line-clamp: unset;
+}
+:root[data-appearance="liquid"] [data-overview-status-strip] .v340-status-strong h2 {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+:root[data-appearance="liquid"] [data-overview-status-strip] .v340-status-value {
+  font-size: 21px;
+  line-height: 1.2;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.overview-columns {
+  display: grid;
+  grid-template-columns: minmax(0, 1.27fr) minmax(0, 1fr);
+  gap: clamp(24px, 4cqi, 58px);
+  align-items: start;
+}
+.overview-columns .v340-section > .v340-section-head {
+  min-height: 30px;
+  align-items: center !important;
+}
+.overview-columns .v340-section-title,
+:root[data-appearance="liquid"] [aria-labelledby="overview-system-coverage-title"] .v340-section-title {
+  color: var(--glass-ink);
+  font-size: 14px;
+  font-weight: 600;
+}
+.overview-columns :is(.zc-quiet-text-btn, .v340-task-chevron) { color: var(--zc-primary-text); }
+.overview-columns :is(.v340-task-row, [data-overview-recent-files] .v340-panel > button) {
+  min-height: 54px;
+  padding: 8px 6px;
+  gap: 10px;
+  border-radius: 10px;
+  border: none;
+  box-shadow: none;
+}
+.overview-columns .v340-panel > button:enabled:hover {
+  background: rgb(var(--glass-rgb) / .52);
+}
+.overview-columns .v340-panel > button:focus-visible {
+  outline: 2px solid var(--zc-focus);
+  outline-offset: -2px;
+}
+.overview-columns .v340-panel > button + button {
+  box-shadow: 0 -1px 0 color-mix(in srgb, var(--glass-muted) 12%, transparent);
+}
+.overview-columns .v340-task-icon {
+  color: var(--zc-primary-text);
+  background: rgb(var(--glass-rgb) / .56);
+  border-radius: 10px;
+}
+.overview-columns .v340-task-text > span {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  -webkit-line-clamp: unset;
+}
+.overview-columns .zc-spot-ext-icon[data-file-kind] {
+  background: linear-gradient(145deg,#ffffff30,transparent),var(--icon-color,#2377d8);
+  color: white;
+  box-shadow: inset 0 1px 1px #ffffff55,0 2px 5px #18295921;
+  border-radius: 9px;
+}
+.overview-columns .zc-spot-ext-icon[data-file-kind] svg { stroke: white; }
+.overview-columns [data-file-kind="pdf"] { --icon-color: #dc343d; }
+.overview-columns [data-file-kind="zip"] { --icon-color: #bf7514; }
+.overview-columns [data-file-kind="sheet"] { --icon-color: #098658; }
+.overview-columns [data-file-kind="audio"] { --icon-color: #c5368e; }
+.overview-columns [data-file-kind="img"] { --icon-color: #7753d8; }
+:root[data-appearance="liquid"] [aria-labelledby="overview-system-coverage-title"] .v340-fact-list {
+  display: grid;
+  grid-template-columns: repeat(3,minmax(0,1fr));
+  gap: 20px;
+  padding: 0;
+}
+:root[data-appearance="liquid"] [aria-labelledby="overview-system-coverage-title"] .v340-fact-row {
+  display: flex;
+  min-width: 0;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  border: none;
+  padding: 8px 0 12px;
+}
+@container overview (width > 1100px) {
+  .overview-columns .v340-panel > button { padding-block: 12px; }
+  .overview-columns .overview-file-name {
+    display: flex;
+    align-items: baseline;
+    gap: 10px;
+  }
+  .overview-columns .overview-file-name strong {
+    flex-shrink: 0;
+    max-width: 70%;
+  }
+}
+@container overview (width < 800px) {
+  .overview-columns { grid-template-columns: minmax(0,1fr); gap: 18px; }
+  :root[data-appearance="liquid"] [data-workspace-view="scanner"] [data-overview-status-strip] {
+    grid-template-columns: repeat(3,minmax(0,1fr));
+  }
+  [data-overview-status-strip] .v340-status-cell:first-child { grid-column: 1 / -1; }
+  :root[data-appearance="liquid"] [aria-labelledby="overview-system-coverage-title"] .v340-fact-list {
+    grid-template-columns: minmax(0,1fr);
+    gap: 0;
+  }
+}
+@container overview (width < 500px) {
+  :root[data-appearance="liquid"] [data-workspace-view="scanner"] .v340-page > header > div:last-child {
+    justify-content: flex-start;
+  }
+  .overview-columns [data-overview-recent-files] .v340-panel > button {
+    display: grid;
+    grid-template-columns: 32px minmax(0,1fr) auto;
+    gap: 3px 8px;
+  }
+  .overview-columns .zc-spot-ext-icon { grid-row: 1 / 3; }
+  .overview-columns [data-overview-recent-files] button > time {
+    grid-row: 2;
+    grid-column: 2;
+  }
+  .overview-columns .overview-file-size { grid-column: 3; width: auto; }
+}
+
+@container overview (width < 390px) {
+  :root[data-appearance="liquid"] [data-workspace-view="scanner"] [data-overview-status-strip] {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+  }
+  :root[data-appearance="liquid"] [data-overview-status-strip] .v340-status-cell:not(:first-child) {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    align-items: baseline;
+  }
+  [data-overview-status-strip] .v340-status-meta { grid-column: 1 / -1; }
+}

@@ -16,10 +16,10 @@ export function useLibraryManagementSurface(source: LibrarySourceOwner) {
   });
 }
 
-export function useBrowseManagementSurface(source: BrowseSourceOwner, enabled: boolean, previewEntry?: ManagementSurface["previewEntry"]) {
+export function useBrowseManagementSurface(source: BrowseSourceOwner, enabled: boolean, folderFilterRef: ManagementSurface["folderFilterRef"], previewEntry?: ManagementSurface["previewEntry"]) {
   useFileManagementSurface({
     signature: JSON.stringify(["browse", source.sessionId, source.currentPathRef?.id, source.query, source.selectedEntryRefs, source.directorySelection?.snapshotId, source.directorySelection?.revision, source.collection?.provenance.enumerationId, source.entries.length, source.enumerationState, source.pendingChange, source.changeState]),
-    browseSource: source, previewEntry,
+    browseSource: source, folderFilterRef, previewEntry,
     directorySelection: source.directorySelection,
     count: source.selectedCount,
     hasDirectorySelection: Math.max(0, (source.directorySelection?.directoryCount ?? 0) - source.entries.filter(

@@ -41,7 +41,9 @@ const GROUP_PAGE_SIZE = 100;
 function cleanGroupReason(group: OrganizationPlanGroupSummary, t: Translator): string {
   const reason = group.sampleItems[0]?.reason?.trim();
   if (reason && !/fixture|SemanticAssessment|backend authority|presentation only/i.test(reason)) return reason;
-  return `${proposalKindLabel(group.proposalKind, t)} · ${readinessLabel(group.readiness, t)}`;
+  const proposal = proposalKindLabel(group.proposalKind, t);
+  if (proposal !== readinessLabel(group.readiness, t)) return proposal;
+  return group.reviewReasonCounts.length ? groupReason(group, t) : t("organizeGroupActionUnavailable");
 }
 
 function friendlyDir(path: string | null): string {
@@ -261,6 +263,13 @@ export function OrganizeSuggestionsView() {
   const organizePlanReadinessState = organizationPlanReadiness(plan);
   const organizeBlockedCount = effectiveSummary?.blocked ?? 0;
   const organizeReviewCount = effectiveSummary?.pendingReview ?? 0;
+  const emptyPlanHint = organizeReviewCount > 0
+    ? t("organizeFooterPending")
+    : organizeBlockedCount > 0 && !effectiveSummary?.ready
+      ? t("organizeFooterBlocked")
+      : effectiveSummary?.ready
+        ? t("organizeFooterZeroIncluded").replace("{total}", String(plan?.materializedCount ?? 0))
+        : t("organizeFooterUnavailable");
   const organizeSafetyWarning = Boolean(plan && (!aiProviderReady || organizeBlockedCount > 0));
   const organizeSafetySummary = !plan
     ? ""
@@ -689,7 +698,7 @@ export function OrganizeSuggestionsView() {
   }
 
   return (
-    <div className={cn(pageFrame, "gap-3") }>
+    <div className={cn(pageFrame, "gap-3", plan && "overflow-y-auto") }>
       {!plan ? <AIReadinessNotice
         feature="organize"
         sourceMode="one_off"
@@ -751,10 +760,10 @@ export function OrganizeSuggestionsView() {
       ) : null}
 
       {showCreatePlanState ? (
-        <section className="grid min-h-0 flex-1 content-start">
+        <section data-organize-start className="grid min-h-0 flex-1 content-start">
           <div className="v340-panel grid w-full max-w-2xl gap-4 p-6">
             <div>
-              <h2 className="text-lg font-semibold text-[var(--zc-text-primary)]">{hasOnlyHistoricalPlans ? historicalPlanTitle : emptyPlanTitle}</h2>
+              <h2 className="text-lg font-semibold text-[var(--zc-text-primary)]"><Folder className="task-symbol" size={20} aria-hidden="true" />{hasOnlyHistoricalPlans ? historicalPlanTitle : emptyPlanTitle}</h2>
               <p className="mt-1 text-sm leading-6 text-[var(--zc-text-secondary)]">{hasOnlyHistoricalPlans ? historicalPlanDescription : emptyPlanDescription}</p>
             </div>
             <div className="grid gap-2">
@@ -768,7 +777,7 @@ export function OrganizeSuggestionsView() {
             </div>
             {createPlanError ? <NoticeBanner tone="error" title={t("organizeCreatePlanFailedTitle")}>{t("organizeCreatePlanFailedDesc")}</NoticeBanner> : null}
             <div className="flex flex-wrap gap-2">
-              <Button variant="primary" disabled={isPlanListLoading || isLoading || isMutating || planListState !== "loaded" || (!oneOff.folderPath.trim() && !planSource())} onClick={() => void handleCreatePlan().catch(() => undefined)}><Plus size={15} aria-hidden="true" />{oneOff.folderPath.trim() ? t("organizeOneOffRead") : t("organizeCreatePlanAction")}</Button>
+              <Button variant="primary" className="enabled:bg-clip-padding" disabled={isPlanListLoading || isLoading || isMutating || planListState !== "loaded" || (!oneOff.folderPath.trim() && !planSource())} onClick={() => void handleCreatePlan().catch(() => undefined)}><Plus size={15} aria-hidden="true" />{oneOff.folderPath.trim() ? t("organizeOneOffRead") : t("organizeCreatePlanAction")}</Button>
               <Button variant="secondary" onClick={() => setView("library")}>{t("fileLibrary")}</Button>
             </div>
           </div>
@@ -888,15 +897,16 @@ export function OrganizeSuggestionsView() {
           {error ? <NoticeBanner tone="error" title={t("organizeLoadFailedTitle")} action={<Button variant="secondary" size="compact" onClick={() => void openPlan(plan.id).catch(() => undefined)}>{t("organizePlanRefresh")}</Button>}>{t("organizeLoadFailedDesc")}</NoticeBanner> : null}
           {reviewActionError ? <NoticeBanner tone="warning" title={t("organizeGroupActionFailed")} action={reviewActionNeedsRefresh ? <Button variant="secondary" size="compact" onClick={() => { setReviewActionError(null); setReviewActionNeedsRefresh(false); void handleRefreshPlan().catch(() => undefined); }}>{t("organizePlanRefresh")}</Button> : <Button variant="ghost" size="compact" onClick={() => setReviewActionError(null)}>{t("close")}</Button>}>{reviewActionError}</NoticeBanner> : null}
 
-          <div className="grid min-h-0 flex-1 gap-3" data-organize-plan-shell>
-            <div className="grid min-h-0 gap-3">
+          <div className="grid min-h-[212px] flex-1 gap-3 max-[1100px]:min-h-[368px]" data-organize-plan-shell>
+            <div className="grid min-h-0 grid-rows-[auto_minmax(0,1fr)] gap-3">
               <SegmentedControl
                 value={activeTab}
                 ariaLabel={t("organizePlanTabsLabel")}
                 onChange={setActiveTab}
                 options={[
                   { value: "plan", label: `${t("organizeTabAllGroups")} (${groups.length})` },
-                  { value: "decision", label: `${t("organizeTabNeedsConfirm")} (${effectiveSummary?.pendingReview ?? 0})` }
+                  { value: "decision", label: `${t("organizeTabNeedsConfirm")} (${effectiveSummary?.pendingReview ?? 0})` },
+                  { value: "blocked", label: `${t("organizeCannotProcessTab")} (${organizeBlockedCount})` }
                 ]}
               />
 
@@ -916,11 +926,12 @@ export function OrganizeSuggestionsView() {
                         const active = group.groupId === activeGroupId;
                         const inclusionState = organizationGroupInclusionState(group);
                         const inclusionAction = organizationGroupInclusionAction(group);
-                        const groupStatus = [
-                          group.readiness === "ready" ? null : readinessLabel(group.readiness, t),
+                        const readiness = readinessLabel(group.readiness, t);
+                        const groupStatus = [...new Set([
+                          cleanGroupReason(group, t),
                           group.riskLevel === "Normal" ? null : riskLabel(group.riskLevel, t),
                           groupDecisionState(group, t)
-                        ].filter((value): value is string => Boolean(value));
+                        ].filter((value): value is string => Boolean(value) && value !== readiness))];
                         return (
                           <div
                             key={group.groupId}
@@ -967,11 +978,11 @@ export function OrganizeSuggestionsView() {
                                         group.readiness === "blocked" && "is-danger"
                                       )}
                                     >
-                                      {readinessLabel(group.readiness, t)}
+                                      {readiness}
                                     </span>
                                   </div>
                                   <p className="mt-0.5 truncate text-xs text-[var(--zc-text-secondary)]">
-                                    {cleanGroupReason(group, t)}{groupStatus.length ? ` · ${groupStatus.join(" · ")}` : ""}
+                                    {groupStatus.join(" · ")}
                                   </p>
                                 </div>
                               </div>
@@ -1022,7 +1033,7 @@ export function OrganizeSuggestionsView() {
                 ? t("organizeFooterDryRunSummary").replace("{count}", planMetrics.executableItemCount.toLocaleString())
                 : (planMetrics?.executableItemCount ?? 0) > 0
                   ? t("organizeFooterPlanSummary").replace("{count}", planMetrics!.executableItemCount.toLocaleString())
-                  : t("organizeFooterZeroIncluded").replace("{total}", plan.materializedCount.toLocaleString())}
+                  : emptyPlanHint}
             </span>
             <div className="flex items-center gap-2">
               <Button variant="ghost" disabled={isMutating || !canCancel} onClick={() => void handleCancelPlan().catch(() => undefined)}>{t("organizePlanCancel")}</Button>

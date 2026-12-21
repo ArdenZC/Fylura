@@ -1,14 +1,17 @@
+import { usePreviewPinch } from "../usePreviewPinch";
 import { LoaderCircle, Minus, Plus, RotateCcw } from "lucide-react";
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type CSSProperties,
   type RefObject
 } from "react";
-import { PDFDataRangeTransport } from "pdfjs-dist";
+import type { PreviewAssetRequestHandler, PreviewPdfRangeTransport } from "./pdfRangeTransport";
 import pdfWorkerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 import type {
   PDFDocumentLoadingTask,
@@ -18,7 +21,6 @@ import type {
 } from "pdfjs-dist";
 import { useI18nContext } from "../../../../contexts/AppContexts";
 import type {
-  PreviewAssetArtifact,
   PreviewAssetRequest,
   PreviewRepresentation,
   PreviewRepresentationEnvelope,
@@ -30,7 +32,6 @@ import type {
   PreviewImagePresentationState
 } from "../previewExperienceController";
 
-type PreviewAssetRequestHandler = (request: PreviewAssetRequest) => Promise<PreviewAssetArtifact>;
 type PdfRepresentation = Extract<PreviewRepresentation, { family: "pdf" }>;
 
 export type PdfPreviewPresentationHandler = (
@@ -38,8 +39,6 @@ export type PdfPreviewPresentationHandler = (
   state: PreviewImagePresentationState
 ) => void;
 
-export const PDF_RANGE_CHUNK_BYTES = 1024 * 1024;
-const PDF_MEDIA_TYPE = "application/pdf";
 const PDF_NEARBY_ROOT_MARGIN = "800px 0px";
 const PDF_ESTIMATED_PAGE_HEIGHT = 760;
 
@@ -50,94 +49,6 @@ export function pdfPageNumbers(totalPages: number): number[] {
 
 type PdfStatus = "loading" | "ready" | "failed" | "corrupt" | "encrypted" | "cancelled" | "stale";
 type PdfScaleMode = "fit-width" | "fit-page" | "manual";
-
-/**
- * PDF.js asks for arbitrary [begin, end) ranges. This adapter splits every
- * request at the existing Preview Read Gate ceiling and keeps the browser
- * free of paths, URLs, and a full-document Uint8Array.
- */
-export class PreviewPdfRangeTransport extends PDFDataRangeTransport {
-  private aborted = false;
-  private readonly requests = new Set<Promise<void>>();
-  private errorHandler: ((error: unknown) => void) | null = null;
-
-  constructor(
-    length: number,
-    private readonly request: Omit<PreviewAssetRequest, "offsetBytes" | "maxBytes">,
-    private readonly requestPreviewAsset: PreviewAssetRequestHandler,
-    contentDispositionFilename?: string
-  ) {
-    super(length, null, false, contentDispositionFilename);
-  }
-
-  override requestDataRange(begin: number, end: number) {
-    if (
-      this.aborted
-      || !Number.isSafeInteger(begin)
-      || !Number.isSafeInteger(end)
-      || begin < 0
-      || end <= begin
-      || end > this.length
-    ) return;
-    const operation = this.fetchRange(begin, end);
-    this.requests.add(operation);
-    void operation
-      .catch((error: unknown) => {
-        if (!this.aborted) this.errorHandler?.(error);
-      })
-      .finally(() => this.requests.delete(operation))
-      .catch(() => undefined);
-  }
-
-  override abort() {
-    this.aborted = true;
-  }
-
-  setErrorHandler(handler: (error: unknown) => void) {
-    this.errorHandler = handler;
-  }
-
-  private async fetchRange(begin: number, end: number) {
-    let offset = begin;
-    const chunks: Uint8Array[] = [];
-    let byteLength = 0;
-    while (!this.aborted && offset < end) {
-      const maxBytes = Math.min(PDF_RANGE_CHUNK_BYTES, end - offset);
-      const artifact = await this.requestPreviewAsset({
-        ...this.request,
-        offsetBytes: offset,
-        maxBytes
-      });
-      if (this.aborted) return;
-      if (artifact.mediaType.toLowerCase() !== PDF_MEDIA_TYPE) {
-        throw new Error("preview_pdf_media_type_invalid");
-      }
-      const bytes = artifact.bytes instanceof Uint8Array
-        ? artifact.bytes
-        : new Uint8Array(artifact.bytes);
-      if (bytes.byteLength !== maxBytes) {
-        throw new Error("preview_pdf_range_invalid");
-      }
-      chunks.push(bytes);
-      byteLength += bytes.byteLength;
-      offset += bytes.byteLength;
-      if (bytes.byteLength < maxBytes && offset < end) {
-        throw new Error("preview_pdf_range_truncated");
-      }
-    }
-    if (this.aborted) return;
-    const merged = chunks.length === 1 ? chunks[0]! : new Uint8Array(byteLength);
-    if (chunks.length > 1) {
-      let cursor = 0;
-      for (const chunk of chunks) {
-        merged.set(chunk, cursor);
-        cursor += chunk.byteLength;
-      }
-    }
-    this.onDataRange(begin, merged);
-    this.onDataProgress(end, this.length);
-  }
-}
 
 export function previewPdfRequestKey(
   snapshot: PreviewSnapshot | null,
@@ -158,6 +69,26 @@ export function previewPdfRequestKey(
     representation.lengthBytes
   ].join("\u001f");
 }
+
+// A window can cross displays without changing its CSS viewport. Subscribe
+// once for the whole preview, never once per page or animation frame.
+export function watchPdfResolution(notify: () => void) {
+  if (!window.matchMedia) return () => {};
+  let media: MediaQueryList;
+  const listen = () => {
+    media = window.matchMedia(`(resolution: ${window.devicePixelRatio || 1}dppx)`);
+    media.addEventListener("change", changed);
+  };
+  const changed = () => {
+    media.removeEventListener("change", changed);
+    listen();
+    notify();
+  };
+  listen();
+  return () => media.removeEventListener("change", changed);
+}
+
+const pdfPixelRatio = () => Math.min(2, Math.max(1, window.devicePixelRatio || 1));
 
 export function PdfPreviewRenderer({
   representation,
@@ -184,6 +115,8 @@ export function PdfPreviewRenderer({
   const [currentPage, setCurrentPage] = useState(1);
   const [scaleMode, setScaleMode] = useState<PdfScaleMode>("fit-width");
   const [zoom, setZoom] = useState(1);
+  const [fitScale, setFitScale] = useState<number | null>(null);
+  const displayedScale = scaleMode === "manual" ? zoom : fitScale;
   const [totalPages, setTotalPages] = useState(0);
 
   useEffect(() => {
@@ -194,6 +127,9 @@ export function PdfPreviewRenderer({
     setStatus("loading");
     setDocumentProxy(null);
     setCurrentPage(1);
+    setScaleMode("fit-width");
+    setFitScale(null);
+    setZoom(1);
     setTotalPages(0);
 
     // PDFDocumentProxy.destroy delegates to this same task. Release it once,
@@ -229,7 +165,10 @@ export function PdfPreviewRenderer({
 
     void (async () => {
       try {
-        const pdfjs = await import("pdfjs-dist");
+        // The range adapter extends PDFDataRangeTransport. Keep both behind
+        // the PDF request so browsing a directory never evaluates PDF.js.
+        const pdfjs = await import("./pdfRangeTransport");
+        const { PreviewPdfRangeTransport, PDF_RANGE_CHUNK_BYTES } = pdfjs;
         if (!active) return;
         pdfjs.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
         const transport = new PreviewPdfRangeTransport(
@@ -296,6 +235,7 @@ export function PdfPreviewRenderer({
     onPdfPresentationState(requestKey, state);
   }, [documentProxy, onPdfPresentationState, requestKey, status]);
 
+  const pixelRatio = useSyncExternalStore(watchPdfResolution, pdfPixelRatio, () => 1);
   const pageNumbers = useMemo(() => pdfPageNumbers(totalPages), [totalPages]);
 
   const updateCurrentPage = useCallback(() => {
@@ -332,9 +272,16 @@ export function PdfPreviewRenderer({
     };
   }, [updateCurrentPage]);
 
+  usePreviewPinch(scrollRef, status === "ready" && displayedScale !== null ? requestKey : null,
+    displayedScale ?? 1, 0.4, 3, value => {
+      setZoom(clampScale(value));
+      setScaleMode("manual");
+    }, true);
+
   function zoomBy(delta: number) {
+    if (displayedScale === null) return;
+    setZoom(clampScale(Number((displayedScale + delta).toFixed(2))));
     setScaleMode("manual");
-    setZoom((current) => Math.min(3, Math.max(0.5, Number((current + delta).toFixed(2)))));
   }
 
   if (status !== "ready" || documentProxy === null) {
@@ -382,11 +329,11 @@ export function PdfPreviewRenderer({
           </button>
         </div>
         <div className="zc-preview-pdf-toolbar-group">
-          <button type="button" className="zc-preview-pdf-icon-tool" aria-label={t("previewPdfZoomOut")} onClick={() => zoomBy(-0.1)}>
+          <button type="button" className="zc-preview-pdf-icon-tool" aria-label={t("previewPdfZoomOut")} disabled={displayedScale === null || displayedScale <= 0.4} onClick={() => zoomBy(-0.1)}>
             <Minus size={14} aria-hidden="true" />
           </button>
-          <span data-preview-pdf-zoom>{Math.round((scaleMode === "manual" ? zoom : 1) * 100)}%</span>
-          <button type="button" className="zc-preview-pdf-icon-tool" aria-label={t("previewPdfZoomIn")} onClick={() => zoomBy(0.1)}>
+          <span data-preview-pdf-zoom>{displayedScale === null ? "—" : `${Math.round(displayedScale * 100)}%`}</span>
+          <button type="button" className="zc-preview-pdf-icon-tool" aria-label={t("previewPdfZoomIn")} disabled={displayedScale === null || displayedScale >= 3} onClick={() => zoomBy(0.1)}>
             <Plus size={14} aria-hidden="true" />
           </button>
           <button type="button" className="zc-preview-pdf-icon-tool" aria-label={t("previewPdfResetZoom")} onClick={() => { setScaleMode("fit-width"); setZoom(1); }}>
@@ -403,15 +350,16 @@ export function PdfPreviewRenderer({
         data-preview-pdf-scroll="true"
         tabIndex={0}
         aria-label={t("libraryPreviewPdf")}
-        onScroll={updateCurrentPage}
       >
         {pageNumbers.map((pageNumber) => (
           <PdfPageCanvas
             key={requestKey + "-" + pageNumber}
             documentProxy={documentProxy}
             pageNumber={pageNumber}
+            pixelRatio={pixelRatio}
             scaleMode={scaleMode}
             zoom={zoom}
+            onFitScale={pageNumber === currentPage && scaleMode !== "manual" ? setFitScale : undefined}
             scrollContainerRef={scrollRef}
             pageErrorLabel={t("previewPdfPageFailed")}
           />
@@ -423,16 +371,20 @@ export function PdfPreviewRenderer({
 
 function PdfPageCanvas({
   documentProxy,
+  pixelRatio,
   pageNumber,
   scaleMode,
   zoom,
+  onFitScale,
   scrollContainerRef,
   pageErrorLabel
 }: {
   documentProxy: PDFDocumentProxy;
+  pixelRatio: number;
   pageNumber: number;
   scaleMode: PdfScaleMode;
   zoom: number;
+  onFitScale?: (value: number | null) => void;
   scrollContainerRef: RefObject<HTMLDivElement | null>;
   pageErrorLabel: string;
 }) {
@@ -582,7 +534,12 @@ function PdfPageCanvas({
     () => baseViewport === null || page === null ? null : page.getViewport({ scale }),
     [baseViewport, page, scale]
   );
+  useLayoutEffect(() => {
+    onFitScale?.(baseViewport && containerWidth && containerHeight ? scale : null);
+  }, [baseViewport, containerWidth, containerHeight, onFitScale, scale]);
+
   const pageStyle: CSSProperties = {
+    minWidth: viewport?.width,
     minHeight: viewport?.height ?? PDF_ESTIMATED_PAGE_HEIGHT
   };
 
@@ -597,13 +554,14 @@ function PdfPageCanvas({
     }
     setFailed(false);
     setRenderState("rendering");
-    const pixelRatio = Math.min(2, Math.max(1, window.devicePixelRatio || 1));
-    canvas.width = Math.max(1, Math.floor(viewport.width * pixelRatio));
-    canvas.height = Math.max(1, Math.floor(viewport.height * pixelRatio));
+    canvas.width = Math.max(1, Math.ceil(viewport.width * pixelRatio));
+    canvas.height = Math.max(1, Math.ceil(viewport.height * pixelRatio));
     canvas.style.width = viewport.width + "px";
     canvas.style.height = viewport.height + "px";
-    context.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
-    const renderTask = page.render({ canvasContext: context, viewport });
+    const renderTask = page.render({
+      canvasContext: context, viewport,
+      transform: [canvas.width / viewport.width, 0, 0, canvas.height / viewport.height, 0, 0]
+    });
     let active = true;
     void renderTask.promise.then(() => {
       if (active) setRenderState("rendered");
@@ -621,7 +579,7 @@ function PdfPageCanvas({
       canvas.style.width = "";
       canvas.style.height = "";
     };
-  }, [page, viewport]);
+  }, [page, viewport, pixelRatio]);
 
   const pageState = failed || renderState === "failed"
     ? "failed"

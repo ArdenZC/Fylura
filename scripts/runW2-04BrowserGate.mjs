@@ -46,12 +46,12 @@ async function runScene(viewport) {
   page.on("pageerror", (error) => pageErrors.push(String(error)));
 
   try {
-    await page.goto(`${baseUrl}?browser-mock=1&w2-04-browser-fixture=source-owner`, { waitUntil: "commit" });
+    await page.goto(`${baseUrl}?browser-mock=1&w2-04-browser-fixture=source-owner&managed-library-test=1`, { waitUntil: "commit" });
     await page.getByRole("button", { name: "Files", exact: true }).click();
     await page.waitForSelector('.file-library-workspace[data-mode="library"]');
     await page.getByRole("tab", { name: "Browse Folder", exact: true }).click();
     await page.waitForSelector('.file-library-workspace[data-mode="browse"][data-detached-browse="true"]');
-    await page.getByText("No folder is open. Nothing is being read, indexed, or added to your File Library.", { exact: true }).waitFor();
+    await page.locator('.browse-start-heading').getByText("Choose a location to browse. Opening a folder does not automatically index it or add files to your library.", { exact: true }).waitFor();
 
     const locations = page.locator('[data-browse-location="true"]');
     await locations.first().waitFor();
@@ -69,14 +69,23 @@ async function runScene(viewport) {
     await page.waitForSelector('[data-browse-enumeration-completion="complete"]');
     if (await page.locator('[data-browse-known-count="4"]').count() !== 1) throw new Error("exact Browse knownCount missing after completion");
 
-    await page.getByRole("button", { name: "Open folder: mock-folder", exact: true }).click();
-    await page.waitForFunction(() => document.querySelectorAll('[data-browse-breadcrumbs="true"] button').length >= 2);
-    await page.locator('[data-browse-breadcrumbs="true"] button').first().click();
-    await page.waitForFunction(() => document.querySelectorAll('[data-browse-breadcrumbs="true"] button').length === 1);
-    await page.getByRole("button", { name: "Open folder: mock-folder", exact: true }).click();
-    await page.waitForFunction(() => document.querySelectorAll('[data-browse-breadcrumbs="true"] button').length >= 2);
+    const crumbs = page.locator('[data-browse-breadcrumbs="true"] button.browse-breadcrumb');
+    const current = crumbs.and(page.locator('[aria-current="page"]'));
+    const root = await current.innerText();
+    const openChild = async () => {
+      await page.getByRole("button", { name: "Open folder: mock-folder", exact: true }).click();
+      await current.and(page.getByText("mock-folder", { exact: true })).waitFor();
+    };
+    const waitForRoot = async () => {
+      await current.and(page.getByText(root, { exact: true })).waitFor({ state: "attached" });
+      await page.getByRole("button", { name: "Open folder: mock-folder", exact: true }).waitFor({ state: "visible" });
+    };
+    await openChild();
+    await crumbs.and(page.getByText(root, { exact: true })).click();
+    await waitForRoot();
+    await openChild();
     await page.getByRole("button", { name: "Back", exact: true }).click();
-    await page.waitForFunction(() => document.querySelectorAll('[data-browse-breadcrumbs="true"] button').length === 1);
+    await waitForRoot();
 
     await page.getByRole("tab", { name: "Library", exact: true }).click();
     await page.waitForSelector('.file-library-workspace[data-mode="library"]');

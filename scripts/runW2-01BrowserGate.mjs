@@ -72,22 +72,11 @@ async function waitForApp(page) {
 
 async function openLibrary(page) {
   await page.getByRole("button", { name: "Files", exact: true }).click();
-  await page.waitForSelector(".file-library-workspace", { state: "visible" });
-  await page.waitForFunction(() => {
-    const listbox = document.querySelector('[role="listbox"][data-file-library-scroll-owner="tanstack-virtualizer"]');
-    const allIndexedFiles = [...document.querySelectorAll("button")].some((button) => {
-      const rect = button.getBoundingClientRect();
-      return button.textContent?.trim() === "View all indexed files"
-        && rect.width > 0
-        && rect.height > 0
-        && getComputedStyle(button).visibility !== "hidden";
-    });
-    return Boolean(listbox?.clientHeight > 0 || allIndexedFiles);
-  }, undefined, { timeout: 20_000 });
-  const allIndexedFiles = page.getByRole("button", { name: "View all indexed files", exact: true });
-  if (await allIndexedFiles.count() > 0 && await allIndexedFiles.first().isVisible()) {
-    await allIndexedFiles.first().click();
-  }
+  await page.waitForSelector('[data-workbench-ready="true"] .file-library-workspace', { state: "visible" });
+  // The fresh virtualized fixture has no current scan. Wait for scope
+  // hydration before switching to all files so it cannot undo the click.
+  await page.getByText("No current scan folder yet", { exact: true }).waitFor({ state: "visible" });
+  await page.getByRole("button", { name: "View all indexed files", exact: true }).click();
   await page.waitForFunction(() => {
     const listbox = document.querySelector('[role="listbox"][data-file-library-scroll-owner="tanstack-virtualizer"]');
     return Boolean(listbox && listbox.clientHeight > 0 && listbox.scrollHeight > listbox.clientHeight);
@@ -99,7 +88,7 @@ async function openDetachedBrowse(page) {
   await openLibrary(page);
   await page.getByRole("tab", { name: "Browse Folder", exact: true }).click();
   await page.waitForSelector('.file-library-workspace[data-mode="browse"][data-detached-browse="true"]', { state: "visible" });
-  await page.getByText("No folder is open. Nothing is being read, indexed, or added to your File Library.", { exact: true }).waitFor({ state: "visible" });
+  await page.locator('.browse-start-heading').getByText("Choose a location to browse. Opening a folder does not automatically index it or add files to your library.", { exact: true }).waitFor({ state: "visible" });
 }
 
 async function openOverview(page) {
@@ -219,7 +208,7 @@ async function runDetached(page, viewport, state) {
   const result = evaluateW201ProjectionGate(measurement, viewport, "detached-browse");
   state.results.projection = result;
   assertGate("detached-browse", viewport, measurement, result, {
-    currentStateCopy: "No folder is open. Nothing is being read, indexed, or added to your File Library."
+    currentStateCopy: "Choose a location to browse. Opening a folder does not automatically index it or add files to your library."
   });
   if (await page.locator('[data-vault-presentation="embedded"]').count() !== 0) {
     throw new GateFailure("detached-browse failed: embedded Vault content was mounted", measurementDiagnostic(

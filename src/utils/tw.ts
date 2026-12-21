@@ -160,19 +160,19 @@ export const sectionTitle =
   "mb-4 flex items-start justify-between gap-4 [&_h2]:m-0 [&_h2]:text-lg [&_h2]:font-semibold [&_p]:mt-1 [&_p]:text-sm [&_p]:text-[var(--zc-text-secondary)]";
 
 export const emptyState =
-  "flex min-h-28 items-center justify-center rounded-[var(--zc-radius-row)] border border-dashed border-[var(--zc-border)] bg-[var(--zc-surface-subtle)] px-4 py-6 text-center text-sm text-[var(--zc-text-secondary)]";
+  "flex min-h-28 items-center justify-center rounded-[var(--zc-radius-row)] border border-solid border-[var(--zc-border)] bg-[var(--zc-surface-subtle)] px-4 py-6 text-center text-sm text-[var(--zc-text-secondary)]";
 
 export const virtualList = "relative overflow-auto overscroll-contain";
 export const virtualSpacer = "relative w-full";
 export const virtualRow = "absolute left-0 top-0 w-full";
 
 export const statusToast =
-  "mb-3 rounded-[var(--zc-radius-field)] border border-[var(--zc-border-subtle)] bg-[var(--zc-surface-overlay)] px-4 py-3 text-sm text-[var(--zc-text-secondary)] shadow-[var(--zc-shadow-raised)]";
+  "mb-3 rounded-[var(--zc-radius-field)] border bg-[var(--zc-surface-overlay)] px-4 py-3 text-sm text-[var(--zc-text-secondary)] [overflow-wrap:anywhere] shadow-[var(--zc-shadow-raised)]";
 
 export function toastTone(type: "success" | "error" | "info"): string {
-  if (type === "success") return "border-l-4 border-l-[var(--zc-success)]";
-  if (type === "error") return "border-l-4 border-l-[var(--zc-danger)] bg-[var(--zc-danger-soft)] text-[var(--zc-danger-text)]";
-  return "border-l-4 border-l-[var(--zc-info)]";
+  if (type === "success") return "border-[var(--zc-success-border)]";
+  if (type === "error") return "border-[var(--zc-danger-border)]";
+  return "border-[var(--zc-info-border)]";
 }
 
 export function toneClasses(tone: string): string {

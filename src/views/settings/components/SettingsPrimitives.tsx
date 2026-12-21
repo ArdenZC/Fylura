@@ -9,15 +9,23 @@ import {
   type CSSProperties,
   type KeyboardEvent,
   type ReactNode,
-  type RefObject,
-  type WheelEvent
+  type RefObject
 } from "react";
 import { createPortal } from "react-dom";
-import { Check, ChevronDown, ChevronRight, Search, X } from "lucide-react";
+import { Check, ChevronDown, ChevronRight, FolderSearch, HardDrive, Info, Search, SlidersHorizontal, Sparkles, X, type LucideIcon } from "lucide-react";
 import { cn, focusSurface, focusVisibleState, selectedFocusSurface, selectedFocusVisibleState, selectedSurface } from "../../../utils/tw";
 import { playOverlayEnter, playOverlayExit, prefersReducedMotion } from "../../../utils/motion";
 import { switchThumb, switchTrack } from "../../../components/ui/Switch";
 import "../settingsV340.css";
+
+const sectionIcons: Partial<Record<string, LucideIcon>> = {
+  "settings-general": SlidersHorizontal,
+  "settings-search": Search,
+  "settings-files": FolderSearch,
+  "settings-ai": Sparkles,
+  "settings-storage": HardDrive,
+  "settings-advanced": Info
+};
 
 export type SettingsSectionOption = {
   id: string;
@@ -37,6 +45,7 @@ export type SettingsSearchResult = {
 type SectionChangeOptions = {
   focusContent?: boolean;
   revealContent?: boolean;
+  alignSection?: boolean;
 };
 
 export function scrollSettingsSectionIntoView(
@@ -45,6 +54,7 @@ export function scrollSettingsSectionIntoView(
   options: SectionChangeOptions = {}
 ) {
   if (!container) return null;
+  container.removeAttribute("data-settings-first-frame");
   const anchor = container.querySelector<HTMLElement>(`[id="${sectionId}"]`);
   if (!anchor) return null;
   const target = anchor.closest("[data-settings-select-control]")?.querySelector<HTMLElement>("[data-settings-select-trigger]") ?? anchor;
@@ -54,7 +64,8 @@ export function scrollSettingsSectionIntoView(
   if (disclosure && (options.revealContent || !disclosure.open)) disclosure.open = true;
   const heading = section.querySelector<HTMLElement>("[data-settings-section-heading]");
   const sectionTarget = target === section;
-  const visibleTarget = sectionTarget ? section : target;
+  const alignSection = sectionTarget || options.alignSection;
+  const visibleTarget = alignSection ? section : target;
   if (options.focusContent !== false) {
     const focusableTarget = !sectionTarget && target.getAttribute("role") === "radiogroup"
       ? (target.querySelector<HTMLElement>('[role="radio"][aria-checked="true"]') ?? target)
@@ -63,8 +74,8 @@ export function scrollSettingsSectionIntoView(
   }
   const containerRect = container.getBoundingClientRect();
   const targetRect = visibleTarget.getBoundingClientRect();
-  const topOffset = sectionTarget ? 20 : 80;
-  if (targetRect.top < containerRect.top + 32 || targetRect.bottom > containerRect.bottom - 24 || (sectionTarget && targetRect.top > containerRect.top + 96)) {
+  const topOffset = alignSection ? 20 : 80;
+  if (targetRect.top < containerRect.top + 32 || targetRect.bottom > containerRect.bottom - 24 || (alignSection && targetRect.top > containerRect.top + 96)) {
     container.scrollTop += targetRect.top - containerRect.top - topOffset;
   }
   return { section, heading };
@@ -94,7 +105,8 @@ function normalizedSearchText(value: string | null | undefined) {
 function settingsSearchElementText(element: HTMLElement) {
   const label = element.getAttribute("data-settings-search-label") ?? "";
   const description = element.getAttribute("data-settings-search-description") ?? "";
-  return normalizedSearchText(`${label} ${description}`);
+  const keywords = element.getAttribute("data-settings-search-keywords") ?? "";
+  return normalizedSearchText(`${label} ${description} ${keywords}`);
 }
 
 function settingsSearchTargetId(element: HTMLElement) {
@@ -114,39 +126,41 @@ export function collectSettingsSearchResults(
 
   const results: SettingsSearchResult[] = [];
   for (const sectionOption of sections) {
-    const section = container.querySelector<HTMLElement>(`#${sectionOption.id}`);
-    if (!section) continue;
-    const sectionTitle = section.getAttribute("data-settings-search-label") ?? sectionOption.label;
-    const sectionDescription = section.getAttribute("data-settings-search-description") ?? undefined;
-    const sectionMatches = normalizedSearchText(`${sectionTitle} ${sectionDescription ?? ""}`).includes(term);
-    const candidates = [...section.querySelectorAll<HTMLElement>("[data-settings-search-label]")]
-      .filter((element) => element !== section)
-      .filter((element) => settingsSearchElementText(element).includes(term))
-      .sort((left, right) => {
-        const leftLabelMatch = normalizedSearchText(left.getAttribute("data-settings-search-label")).includes(term);
-        const rightLabelMatch = normalizedSearchText(right.getAttribute("data-settings-search-label")).includes(term);
-        return Number(rightLabelMatch) - Number(leftLabelMatch);
-      });
+    for (const memberId of sectionOption.memberIds ?? [sectionOption.id]) {
+      const section = container.querySelector<HTMLElement>(`#${memberId}`);
+      if (!section) continue;
+      const sectionTitle = section.getAttribute("data-settings-search-label") ?? sectionOption.label;
+      const sectionDescription = section.getAttribute("data-settings-search-description") ?? undefined;
+      const sectionMatches = normalizedSearchText(`${sectionTitle} ${sectionDescription ?? ""}`).includes(term);
+      const candidates = [...section.querySelectorAll<HTMLElement>("[data-settings-search-label]")]
+        .filter((element) => element !== section)
+        .filter((element) => settingsSearchElementText(element).includes(term))
+        .sort((left, right) => {
+          const leftLabelMatch = normalizedSearchText(left.getAttribute("data-settings-search-label")).includes(term);
+          const rightLabelMatch = normalizedSearchText(right.getAttribute("data-settings-search-label")).includes(term);
+          return Number(rightLabelMatch) - Number(leftLabelMatch);
+        });
 
-    if (sectionMatches) {
-      results.push({
-        sectionId: sectionOption.id,
-        sectionLabel: sectionOption.label,
-        title: sectionTitle,
-        description: sectionDescription,
-        targetId: `${sectionOption.id}-heading`
-      });
-    }
-    for (const candidate of candidates) {
-      const title = candidate.getAttribute("data-settings-search-label") ?? sectionTitle;
-      const description = candidate.getAttribute("data-settings-search-description") ?? undefined;
-      results.push({
-        sectionId: sectionOption.id,
-        sectionLabel: sectionOption.label,
-        title,
-        description,
-        targetId: settingsSearchTargetId(candidate) ?? `${sectionOption.id}-heading`
-      });
+      if (sectionMatches) {
+        results.push({
+          sectionId: sectionOption.id,
+          sectionLabel: sectionOption.label,
+          title: sectionTitle,
+          description: sectionDescription,
+          targetId: `${memberId}-heading`
+        });
+      }
+      for (const candidate of candidates) {
+        const title = candidate.getAttribute("data-settings-search-label") ?? sectionTitle;
+        const description = candidate.getAttribute("data-settings-search-description") ?? undefined;
+        results.push({
+          sectionId: sectionOption.id,
+          sectionLabel: sectionOption.label,
+          title,
+          description,
+          targetId: settingsSearchTargetId(candidate) ?? `${memberId}-heading`
+        });
+      }
     }
   }
   return results;
@@ -176,10 +190,10 @@ type SettingsPageContextValue = {
 
 const SettingsPageContext = createContext<SettingsPageContextValue | null>(null);
 
-function settingsSectionCount(container: HTMLElement | null, sectionId: string) {
-  const section = container?.querySelector<HTMLElement>(`[id="${sectionId}"]`);
-  if (!section) return 0;
-  return section.querySelectorAll<HTMLElement>("[data-settings-row], [data-settings-item]").length;
+const settingsItemSelector = "[data-settings-row], [data-settings-item]";
+
+function containsSettingsItem(node: Node) {
+  return node instanceof Element && (node.matches(settingsItemSelector) || !!node.querySelector(settingsItemSelector));
 }
 
 function sameCounts(left: Record<string, number>, right: Record<string, number>) {
@@ -237,7 +251,6 @@ export function SettingsSearchField({
         value={value}
         aria-label={label}
         aria-controls={hasQuery ? "settings-search-results-page" : undefined}
-        aria-expanded={hasQuery}
         placeholder={placeholder}
         data-settings-search-input
         className="settings-v340-search-input"
@@ -354,6 +367,32 @@ function SettingsSearchResults({
   );
 }
 
+function useSettingsNavScroll() {
+  const navRef = useRef<HTMLElement | null>(null);
+  useEffect(() => {
+    const nav = navRef.current;
+    if (!nav) return;
+    const scrollStrip = (event: WheelEvent) => {
+      // Native horizontal scrolling owns trackpad momentum, including diagonal swipes.
+      if (event.deltaX || !event.deltaY || event.ctrlKey || event.metaKey || event.shiftKey ||
+          event.altKey || !event.cancelable || event.defaultPrevented) return;
+      const width = nav.clientWidth;
+      const limit = nav.scrollWidth - width;
+      if (limit <= 0 || nav.scrollHeight > nav.clientHeight) return;
+      const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? width : 1;
+      const left = nav.scrollLeft;
+      const next = Math.max(0, Math.min(limit, left + event.deltaY * unit));
+      if (next === left) return;
+      event.preventDefault();
+      nav.scrollLeft = next;
+    };
+    nav.addEventListener("wheel", scrollStrip, { passive: false });
+    return () => nav.removeEventListener("wheel", scrollStrip);
+  }, []);
+
+  return navRef;
+}
+
 export function SettingsLayout({
   sections,
   activeSectionId,
@@ -380,8 +419,7 @@ export function SettingsLayout({
   const [pendingFocus, setPendingFocus] = useState<{ targetId: string; nonce: number } | null>(null);
   const focusNonceRef = useRef(0);
   const [counts, setCounts] = useState<Record<string, number>>({});
-  const [scrolled, setScrolled] = useState(false);
-  const [moreBelow, setMoreBelow] = useState(false);
+  const navRef = useSettingsNavScroll();
   const navButtonRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const sectionKey = sections.map((section) => section.id).join("|");
   const searching = Boolean(query.trim());
@@ -394,12 +432,25 @@ export function SettingsLayout({
       const next: Record<string, number> = {};
       for (const section of sections) {
         const members = section.memberIds ?? [section.id];
-        next[section.id] = members.reduce((total, id) => total + settingsSectionCount(container, id), 0);
+        next[section.id] = members.reduce((total, id) => {
+          const member = container.ownerDocument.getElementById(id);
+          return member && container.contains(member)
+            ? total + member.querySelectorAll(settingsItemSelector).length : total;
+        }, 0);
       }
       setCounts((current) => sameCounts(current, next) ? current : next);
     };
     measure();
-    const observer = new MutationObserver(measure);
+    // Badge text, search results and select options do not change row counts.
+    const observer = new MutationObserver(records => {
+      for (const record of records) {
+        if (Array.from(record.addedNodes).some(containsSettingsItem)
+          || Array.from(record.removedNodes).some(containsSettingsItem)) {
+          measure();
+          break;
+        }
+      }
+    });
     observer.observe(container, { childList: true, subtree: true });
     return () => observer.disconnect();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -408,7 +459,7 @@ export function SettingsLayout({
   useLayoutEffect(() => {
     const container = ownerRef.current;
     if (!container || !searching) {
-      setResults([]);
+      setResults(current => current.length ? [] : current);
       return;
     }
     setResults(collectSettingsSearchResults(container, sections, query));
@@ -419,22 +470,41 @@ export function SettingsLayout({
     const container = ownerRef.current;
     if (!container) return undefined;
     const update = () => {
-      setScrolled(container.scrollTop > 1);
-      setMoreBelow(container.scrollTop + container.clientHeight < container.scrollHeight - 2);
+      // These flags only paint the scrollport. Read geometry before writing
+      // either attribute, without re-rendering the settings form on scroll.
+      const { scrollTop, clientHeight, scrollHeight } = container;
+      const scrolled = scrollTop > 1;
+      const moreBelow = scrollTop + clientHeight < scrollHeight - 2;
+      if (scrolled !== container.hasAttribute("data-scrolled")) {
+        if (scrolled) container.dataset.scrolled = "true";
+        else delete container.dataset.scrolled;
+      }
+      if (moreBelow !== container.hasAttribute("data-more-below")) {
+        if (moreBelow) container.dataset.moreBelow = "true";
+        else delete container.dataset.moreBelow;
+      }
     };
-    update();
+    // ResizeObserver reports the first size after layout.
     container.addEventListener("scroll", update, { passive: true });
     const observer = new ResizeObserver(update);
     observer.observe(container);
+    // The scrollport may stay the same size when a section expands or changes.
+    for (const child of container.children) observer.observe(child);
     return () => {
       container.removeEventListener("scroll", update);
       observer.disconnect();
     };
   }, [ownerRef, searching]);
 
+  const previousPage = useRef({ activeSectionId, searching });
   useLayoutEffect(() => {
+    const previous = previousPage.current;
+    previousPage.current = { activeSectionId, searching };
+    if (previous.activeSectionId === activeSectionId && previous.searching === searching) return;
     const container = ownerRef.current;
     if (!container) return;
+    // The shell animates the initial page. Only animate subsequent section changes.
+    if (previous.activeSectionId !== activeSectionId) container.dataset.sectionSwitched = "true";
     container.scrollTop = 0;
   }, [activeSectionId, searching, ownerRef]);
 
@@ -503,12 +573,14 @@ export function SettingsLayout({
     <div data-settings-v340 data-settings-layout>
       <aside data-settings-section-nav-shell>
         <nav
+          ref={navRef}
           aria-label={sectionLabel}
           data-settings-section-nav
           className="settings-v340-nav"
         >
           {sections.map((section, index) => {
             const active = activeSectionId === section.id;
+            const Icon = sectionIcons[section.id];
             return (
               <button
                 key={section.id}
@@ -521,6 +593,7 @@ export function SettingsLayout({
                 onClick={() => changeSection(section.id)}
                 onKeyDown={(event) => moveNavFocus(event, index)}
               >
+                {Icon && <Icon className="settings-section-icon" size={16} aria-hidden="true" />}
                 {section.label}
               </button>
             );
@@ -550,8 +623,6 @@ export function SettingsLayout({
         <div
           ref={ownerRef}
           data-settings-scroll-container
-          data-scrolled={scrolled ? "true" : undefined}
-          data-more-below={moreBelow ? "true" : undefined}
           className="settings-v340-scroll"
         >
           <div data-settings-sections hidden={searching || undefined} className="settings-v340-sections">
@@ -606,22 +677,13 @@ export function SettingsSectionNav({
   sectionLabel: string;
 }) {
   const buttonRefs = useRef<Array<HTMLButtonElement | null>>([]);
-  const navRef = useRef<HTMLElement | null>(null);
+  const navRef = useSettingsNavScroll();
   const activeIndex = sections.findIndex((section) => section.id === activeSectionId);
 
   useEffect(() => {
     if (activeIndex < 0) return;
     centerSettingsNavItem(navRef.current, buttonRefs.current[activeIndex]);
   }, [activeIndex]);
-
-  function handleWheel(event: WheelEvent<HTMLElement>) {
-    const nav = navRef.current;
-    if (!nav || nav.scrollWidth <= nav.clientWidth) return;
-    const delta = Math.abs(event.deltaX) >= Math.abs(event.deltaY) ? event.deltaX : event.deltaY;
-    if (!delta) return;
-    event.preventDefault();
-    nav.scrollLeft += delta;
-  }
 
   function moveFocus(event: KeyboardEvent<HTMLButtonElement>, index: number) {
     const isNext = event.key === "ArrowRight" || event.key === "ArrowDown";
@@ -644,7 +706,6 @@ export function SettingsSectionNav({
         aria-label={sectionLabel}
         data-settings-section-nav
         className="settings-v340-nav"
-        onWheel={handleWheel}
       >
         {sections.map((section, index) => {
           const active = activeSectionId === section.id;
@@ -766,6 +827,7 @@ export function SettingsControlGroup({
 
 export function SettingsRow({
   id,
+  searchKeywords,
   label,
   description,
   hint,
@@ -777,6 +839,7 @@ export function SettingsRow({
   label: string;
   description?: string;
   hint?: string;
+  searchKeywords?: string;
   children: ReactNode;
   className?: string;
   controlWidth?: "default" | "wide";
@@ -785,6 +848,7 @@ export function SettingsRow({
     <div
       data-settings-row
       data-control-width={controlWidth}
+      data-settings-search-keywords={searchKeywords}
       data-settings-search-label={label}
       data-settings-search-description={[description, hint].filter(Boolean).join(" ") || undefined}
       className={cn("settings-v340-row", className)}
@@ -1029,27 +1093,27 @@ export function SettingsSelect<T extends string>({
   const selectedOption = options.find((option) => option.value === value) ?? options[0];
   const menuId = `${id}-listbox`;
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!open) return undefined;
     setActiveIndex(selectedIndex);
 
-    function updateMenuPosition() {
+    function updateMenuPosition(event?: Event) {
+      if (event?.target === menuRef.current) return;
       const trigger = triggerRef.current;
       if (!trigger) return;
       const rect = trigger.getBoundingClientRect();
       const viewportWidth = Math.max(window.innerWidth || 0, 320);
       const viewportHeight = Math.max(window.innerHeight || 0, 240);
       const width = Math.min(Math.max(rect.width, 176), viewportWidth - 16);
-      const availableBelow = Math.max(96, viewportHeight - rect.bottom - 12);
-      const availableAbove = Math.max(96, rect.top - 12);
-      const maxHeight = Math.min(320, Math.max(availableBelow, availableAbove));
+      const availableBelow = viewportHeight - rect.bottom - 12;
+      const availableAbove = rect.top - 12;
       const openUp = availableBelow < 180 && availableAbove > availableBelow;
-      setMenuAbove(openUp);
-      const top = openUp
-        ? Math.max(8, rect.top - Math.min(maxHeight, availableAbove) - 4)
-        : Math.min(viewportHeight - 8 - Math.min(maxHeight, availableBelow), rect.bottom + 4);
+      const maxHeight = Math.min(320, Math.max(0, openUp ? availableAbove : availableBelow));
       const left = Math.max(8, Math.min(rect.left, viewportWidth - width - 8));
-      setMenuStyle({ left, top, width, maxHeight, position: "fixed" });
+      // Anchor the near edge even when there are only a few options.
+      const anchor = openUp ? { bottom: viewportHeight - rect.top + 4 } : { top: rect.bottom + 4 };
+      setMenuAbove(openUp);
+      setMenuStyle({ left, ...anchor, width, maxHeight, position: "fixed" });
     }
 
     function handleOutsidePointerDown(event: PointerEvent) {
@@ -1084,6 +1148,19 @@ export function SettingsSelect<T extends string>({
     setActiveIndex((current) => Math.min(current, Math.max(0, options.length - 1)));
   }, [open, options.length]);
 
+  useLayoutEffect(() => {
+    if (!open || closing) return;
+    // Focus remains on the combobox, so the browser cannot scroll the active option for us.
+    const menu = menuRef.current;
+    const option = menu?.children[activeIndex];
+    if (!menu || !(option instanceof HTMLElement)) return;
+    const inset = (menu.firstElementChild as HTMLElement).offsetTop;
+    const top = option.offsetTop - inset;
+    const bottom = option.offsetTop + option.offsetHeight + inset;
+    if (top < menu.scrollTop) menu.scrollTop = top;
+    else if (bottom > menu.scrollTop + menu.clientHeight) menu.scrollTop = bottom - menu.clientHeight;
+  }, [open, closing, activeIndex, menuStyle.maxHeight, options.length]);
+
   useEffect(() => {
     if (!open) return;
     playOverlayEnter(menuRef.current, "select", {
@@ -1115,16 +1192,16 @@ export function SettingsSelect<T extends string>({
     setOpen(true);
   }
 
-  function closeNow() {
+  function closeNow(restoreFocus = true) {
     cancelPendingClose();
     setOpen(false);
-    triggerRef.current?.focus({ preventScroll: true });
+    if (restoreFocus) triggerRef.current?.focus({ preventScroll: true });
   }
 
   function dismissMenu(restoreFocus = true) {
     if (!open || closing || closeTimerRef.current !== null) return;
     if (prefersReducedMotion()) {
-      closeNow();
+      closeNow(restoreFocus);
       return;
     }
     // Move the keyboard out before the panel becomes inert; keeping focus in a
@@ -1230,7 +1307,7 @@ export function SettingsSelect<T extends string>({
           onClick={handleTriggerClick}
           onKeyDown={handleTriggerKeyDown}
         >
-          <span data-settings-select-value className="min-w-0 truncate">{selectedOption?.label ?? "—"}</span>
+          <span data-settings-select-value title={selectedOption?.label} className="min-w-0 truncate">{selectedOption?.label ?? "—"}</span>
           <ChevronDown size={15} aria-hidden="true" className={cn("shrink-0 text-[var(--zc-text-tertiary)] transition-transform duration-[var(--zc-duration-fast)]", open && "rotate-180")} />
         </button>
         {open && typeof document !== "undefined" ? createPortal(
@@ -1267,10 +1344,10 @@ export function SettingsSelect<T extends string>({
                     selected && !active && selectedSurface,
                     selected && "font-semibold"
                   )}
-                  onMouseEnter={() => setActiveIndex(index)}
+                  onMouseMove={() => { if (!active) setActiveIndex(index); }}
                   onClick={() => chooseOption(index)}
                 >
-                  <span className="min-w-0 truncate">{option.label}</span>
+                  <span title={option.label} className="min-w-0 truncate">{option.label}</span>
                   {selected ? <Check size={14} aria-hidden="true" className="shrink-0 text-[var(--zc-primary-text)]" /> : <span aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />}
                 </button>
               );

@@ -139,6 +139,32 @@ describe("W2-01 File Library Experience Controller", () => {
     await experience.dispose();
   });
 
+  it("shares location reads only within a live workspace epoch", async () => {
+    const stale = deferred<never[]>();
+    const current = deferred<never[]>();
+    const locationList = vi.fn().mockReturnValueOnce(stale.promise).mockReturnValueOnce(current.promise).mockResolvedValue([]);
+    const { workspace, session, experience } = experienceWithApi({ locationList });
+    const first = workspace.loadLocations();
+    session.invalidateRequests();
+    const second = workspace.loadLocations();
+    stale.resolve([]);
+    await expect(first).resolves.toBeNull();
+    expect(workspace.getState().locationsLoaded).toBe(false);
+    const shared = workspace.loadLocations();
+    expect(locationList).toHaveBeenCalledTimes(2);
+    current.resolve([]);
+    await expect(Promise.all([second, shared])).resolves.toEqual([[], []]);
+    expect(workspace.getState()).toMatchObject({ locationsLoaded: true, locations: [] });
+    session.invalidateRequests();
+    expect(workspace.getState().locationsLoaded).toBe(false);
+    await workspace.loadLocations();
+    expect(locationList).toHaveBeenCalledTimes(3);
+    locationList.mockRejectedValueOnce(new Error("offline"));
+    await expect(workspace.loadLocations()).rejects.toThrow("offline");
+    expect(workspace.getState().locationsLoaded).toBe(false);
+    await experience.dispose();
+  });
+
   it("retains detached Browse projection across unrelated workspace emissions until admission", async () => {
     const browseOpen = vi.fn(async () => fakeResponse("admitted-browse-session"));
     const { experience, workspace, session } = experienceWithApi({ browseOpen });

@@ -1,0 +1,166 @@
+.task-symbol { display: none; }
+
+/* Reserve the same space for tools even when a row has fewer actions. */
+[data-cleanup-findings] {
+  --finding-tools: 104px;
+  &:has([data-cleanup-row-actions] .cleanup-finding-tools > :nth-child(4)) { --finding-tools: 140px; }
+  & .cleanup-finding-tools {
+    display: flex;
+    flex: 0 0 var(--finding-tools);
+    justify-content: flex-end;
+    align-items: center;
+    gap: 4px;
+  }
+  & [data-cleanup-findings-header] {
+    padding-inline: 52px 12px;
+    gap: 8px;
+    & > :first-child { flex: 1; }
+    & .cleanup-finding-tools { justify-content: center; }
+  }
+  & [data-cleanup-row-actions] { flex-wrap: nowrap; }
+  & [data-analysis-finding-id] p { overflow-wrap: anywhere; }
+}
+
+:root[data-appearance="liquid"]:not([data-solid-glass]) .zc-app-workspace {
+  & :is([data-cleanup-selection-summary], [data-history-selection-bar], [data-organize-review-action]) {
+    background: var(--glass-popover);
+    border: 1px solid var(--glass-rim);
+    border-radius: 17px;
+    box-shadow: var(--glass-panel);
+    gap: 10px 16px;
+    & button { border-radius: 20px; }
+    & button:focus-visible { outline: 2px solid var(--zc-focus); outline-offset: 2px; }
+  }
+  & [data-history-selection-bar] { backdrop-filter: blur(18px) saturate(125%); }
+  & :is(:is([data-history-surface], [data-workspace-view="automation"]) .zc-seg, [data-organize-plan-shell] [data-segmented-control]) {
+    background: var(--glass-control-fill);
+    border-radius: 20px;
+    & > button { border-radius: 16px; }
+    /* Keep the sliding indicator as the only fill once it has been measured. */
+    &[data-zc-seg-ready="true"]::before,
+    &:not([data-zc-seg-ready="true"]) > button:is([aria-pressed="true"], [aria-selected="true"], [aria-checked="true"]) {
+      border-radius: 16px;
+      background: rgb(var(--glass-rgb) / .76) !important;
+      box-shadow: inset 0 0 0 1px var(--zc-primary-border) !important;
+    }
+    & > button:is([aria-pressed="true"], [aria-selected="true"], [aria-checked="true"]) {
+      color: var(--zc-primary-text) !important;
+    }
+  }
+  & :is([data-workspace-view="organize"], [data-workspace-view="cleanup"]) {
+    & [data-notice-banner] {
+      --notice-tint: var(--zc-info-soft);
+      background: color-mix(in srgb, var(--notice-tint) 68%, var(--glass-control-fill));
+      border-radius: 15px;
+      align-items: center;
+      &[data-notice-tone="warning"] { --notice-tint: var(--zc-warning-soft); }
+      &[data-notice-tone="success"] { --notice-tint: var(--zc-success-soft); }
+      &:is([data-notice-tone="danger"], [data-notice-tone="error"]) { --notice-tint: var(--zc-danger-soft); }
+    }
+    & :is([data-notice-banner], [data-cleanup-scope], [data-organize-plan-header]) button {
+      border-radius: 18px;
+    }
+    & :is([data-cleanup-findings], [data-cleanup-scope][data-compact], [data-organize-groups]) {
+      background: rgb(var(--glass-rgb) / .30);
+      border: 1px solid var(--glass-rim);
+      border-radius: 17px;
+      min-width: 0;
+    }
+    & [data-cleanup-findings-header] { background: var(--glass-control-fill); border-radius: 16px 16px 0 0; }
+    & [data-analysis-finding-id]:hover { background-color: var(--glass-control-fill); }
+    & [data-analysis-finding-id]:has([aria-pressed="true"]) { background-color: var(--zc-primary-soft); }
+    & [data-cleanup-group-tier] {
+      border-radius: 18px;
+    }
+  }
+}
+
+:root[data-appearance="liquid"] {
+  & [data-organize-start] {
+    overflow: auto;
+    padding: 6px 4px 16px;
+    grid-template-columns: minmax(0, 1fr);
+    justify-items: center;
+  }
+
+  & .zc-app-workspace :is([data-organize-start] > .v340-panel, .v340-panel[data-cleanup-scope]:not([data-compact])) {
+    border: 1px solid var(--glass-rim);
+    border-radius: 22px;
+    background: rgb(var(--glass-rgb) / .45);
+    padding: clamp(16px, 2vw, 24px);
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  & [data-organize-start] > .v340-panel {
+    max-width: 760px;
+    gap: 14px;
+  }
+
+  & :is([data-organize-start], [data-cleanup-scope]:not([data-compact])) {
+    & h2 {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-size: 17px;
+      font-weight: 650;
+    }
+    & button { border-radius: 24px; min-height: 34px; }
+    & .task-symbol {
+      display: block;
+      flex: none;
+      box-sizing: content-box;
+      padding: 8px;
+      background: linear-gradient(145deg,#ffffff30,transparent), var(--task-color,#2377d8);
+      border-radius: 11px;
+      color: white;
+    }
+    & :is(button,input):focus-visible {
+      outline: 2px solid var(--zc-focus);
+      outline-offset: 2px;
+    }
+  }
+
+  & [data-organize-start] {
+    & label { font-size: 13px; font-weight: 600; color: var(--glass-ink); }
+    & input {
+      min-width: 0;
+      min-height: 38px;
+      border-radius: 12px;
+      background: rgb(var(--glass-rgb) / .75);
+      color: var(--glass-ink);
+    }
+    & div:has(> #organization-folder) { flex-wrap: wrap; }
+    & #organization-folder { flex-basis: 300px; }
+  }
+
+  & [data-cleanup-scope]:not([data-compact]) {
+    & > div { gap: 14px 8px; justify-content: flex-end; }
+    & > div > div:first-child { flex: 1 1 280px; }
+    & > div > div:has(> [data-quick-scopes]) { display: contents; }
+    & [aria-live] { white-space: normal; overflow-wrap: anywhere; }
+    & [data-quick-scopes] {
+      display: grid;
+      flex: 0 0 100%;
+      grid-template-columns: repeat(auto-fit,minmax(min(100%,125px),1fr));
+      @media (max-width: 760px) {
+        grid-template-columns: repeat(2,minmax(0,1fr));
+      }
+      gap: 8px;
+      & button {
+        height: auto;
+        padding: 9px;
+        gap: 9px;
+        border-radius: 15px;
+        background: rgb(var(--glass-rgb) / .57);
+        border-color: var(--glass-rim);
+        color: var(--glass-ink);
+        font-size: 13px;
+        font-weight: 550;
+      }
+      & button:hover:enabled { background: var(--zc-primary-soft); border-color: var(--zc-primary-border); }
+      & .lucide-monitor { --task-color: #117e84; }
+      & .lucide-file-text { --task-color: #7451c5; }
+      & .task-temp { --task-color: #b85b16; }
+    }
+  }
+}

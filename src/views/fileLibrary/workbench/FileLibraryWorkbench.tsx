@@ -1,3 +1,4 @@
+import { useAppearance } from "../../../appearance/preferences";
 import { LinkedNavigation } from "./LinkedNavigation";
 import { WorkbenchLayout } from "./WorkbenchLayout";
 import { isTauri } from "@tauri-apps/api/core";
@@ -6,6 +7,7 @@ import { FileLibraryNavigation } from "../navigation/FileLibraryNavigation";
 import { LibraryNavigationSurfaceProvider } from "../library/libraryNavigationSurface";
 import { ArrowLeft, Copy, FolderInput, List, PanelLeftClose, PanelLeftOpen, Plus, X } from "lucide-react";
 import {
+  startTransition,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -47,6 +49,7 @@ import {
 import {
   clearExpandedTreePaths,
   readExpandedTreePaths,
+  hasWorkbenchToRestore,
   readPersistedWorkbench,
   serializeWorkbenchSnapshot,
   writeExpandedTreePaths,
@@ -106,6 +109,7 @@ function PaneLayoutIcon({ count, layout }: { count: number; layout: "columns" | 
 }
 function tabLabel(tab: WorkbenchTab, t: Translator) {
   const pane = tab.panes.find((pane) => pane.id === tab.activePaneId)!;
+  if (pane.controller.getState().detachedBrowse && pane.controller.getState().workspace.session.currentTarget) return t("navStart");
   return (
     pane.path.split(/[/\\]/).filter(Boolean).at(-1) ||
     t(
@@ -153,7 +157,7 @@ function WorkbenchSession({
   const [model] = useState(() => new FileWorkbenchModel(rootController));
   const state = useSyncExternalStore(model.subscribe, model.getSnapshot);
   const root = useRef<HTMLDivElement | null>(null);
-  const [bounds, setBounds] = useState({ width: 0, height: 0 });
+  const [capacity, setCapacity] = useState({ columns: 0, twoRows: false });
   const [targets, setTargets] = useState<Record<string, string>>({});
   const previews = useRef(new Map<string, PreviewExperienceController>());
   const [mutationEpochs, setMutationEpochs] = useState<Record<string, number>>(
@@ -161,15 +165,25 @@ function WorkbenchSession({
   );
   const [showWorkspaces, setShowWorkspaces] = useState(false);
   const [restoreErrors, setRestoreErrors] = useState<Record<string, PersistedWorkbenchPane>>({});
-  const [workspaceReady, setWorkspaceReady] = useState(false);
-  const restoreStarted = useRef(false);
+  // A fresh pane can mount visibly and measure its real width on the first
+  // commit. Hidden panes report zero and otherwise need a second layout.
+  const [workspaceReady, setWorkspaceReady] = useState(() => !initial && !hasWorkbenchToRestore());
+  const restoreStarted = useRef(workspaceReady);
   const workspaceReadyRef = useRef(false);
   workspaceReadyRef.current = workspaceReady;
   const pendingDispose = useRef<ReturnType<typeof setTimeout> | null>(null);
   const active = state.tabs.find((tab) => tab.id === state.activeTabId)!;
+  // Start keeps the last location for Back, so a path change alone cannot update the title.
+  const titleOwner = active.panes.find(pane => pane.id === active.activePaneId)!.controller;
+  const activeLabel = useSyncExternalStore(
+    useCallback((notify: () => void) => titleOwner.subscribe(notify), [titleOwner]),
+    () => tabLabel(active, t),
+    () => tabLabel(active, t),
+  );
   const grid = active.paneCount === 4 && active.layout === "grid";
-  const wide = bounds.width >= (grid ? 1000 : active.paneCount * 500) && (!grid || bounds.height >= 640);
+  const wide = grid ? capacity.columns >= 2 && capacity.twoRows : capacity.columns >= active.paneCount;
   const visiblePanes = active.panes.slice(0, active.paneCount);
+  const activeLetter = "ABCD"[visiblePanes.findIndex(pane => pane.id === active.activePaneId)];
   const destinationPane = visiblePanes.find((pane) => pane.id === targets[active.id] && pane.id !== active.activePaneId)
     ?? visiblePanes.find((pane) => pane.id !== active.activePaneId);
 
@@ -380,7 +394,9 @@ function WorkbenchSession({
   const locked = useFileManagementStore((s) => s.transferOpen);
   const transferActive = useFileManagementStore((s) => s.transferActive);
   const transferLocked = locked || transferActive;
-  const management = useFileManagementStore();
+  // Basket reads and background pane refreshes do not affect the layout.
+  const presetLocked = useFileManagementStore(s => s.transferRunning || !!s.pendingAction || !!s.pendingTransfer);
+  const transferSource = useFileManagementStore(s => destinationPane?.path ? s.surfaces : null);
   const focus = useCallback(
     (tabId: string, paneId: string) => {
       if (useFileManagementStore.getState().transferOpen) return;
@@ -396,11 +412,42 @@ function WorkbenchSession({
     },
     [model],
   );
+  // Only explicit tab actions move focus. Session restoration and pane updates
+  // should leave the current editor or file selection alone.
+  const focusTabAfterChange = useRef(false);
+  useLayoutEffect(() => {
+    if (!focusTabAfterChange.current) return;
+    focusTabAfterChange.current = false;
+    const selected = root.current?.querySelector<HTMLElement>('.wb-tabs [role="tab"][aria-selected="true"]');
+    selected?.focus({ preventScroll: true });
+  }, [state.activeTabId, state.tabs]);
+  useEffect(() => {
+    if (!workspaceActive || state.tabs.length < 2) return;
+    const strip = root.current?.querySelector<HTMLElement>(".wb-tabs");
+    const tab = strip?.querySelector<HTMLElement>('.wb-tab[data-active="true"]');
+    if (!strip || !tab) return;
+    // The toolbar can take space after the pane mounts. Keep the close button
+    // visible too, without scrolling the surrounding workbench.
+    const reveal = () => {
+      if (strip.scrollWidth <= strip.clientWidth) return;
+      const bounds = strip.getBoundingClientRect();
+      const item = tab.getBoundingClientRect();
+      const delta = item.right > bounds.right ? item.right - bounds.right : Math.min(0, item.left - bounds.left);
+      if (delta) strip.scrollLeft += delta;
+    };
+    const observer = new ResizeObserver(reveal);
+    observer.observe(strip);
+    observer.observe(tab);
+    return () => observer.disconnect();
+  }, [workspaceActive, state.activeTabId, state.tabs.length]);
   const add = useCallback(() => {
     if (useFileManagementStore.getState().transferOpen) return;
+    focusTabAfterChange.current = true;
     const tab = model.newTab();
-    if (!tab) useAppStore.getState().showError(t("wbTabLimit"));
-    else focus(tab.id, tab.activePaneId);
+    if (!tab) {
+      focusTabAfterChange.current = false;
+      useAppStore.getState().showError(t("wbTabLimit"));
+    } else focus(tab.id, tab.activePaneId);
   }, [focus, model, t]);
   const closeTab = useCallback(
     (tabId: string) => {
@@ -410,6 +457,7 @@ function WorkbenchSession({
         .getSnapshot()
         .tabs.find((tab) => tab.id === tabId)
         ?.panes.forEach((pane) => clearExpandedTreePaths(pane.id));
+      focusTabAfterChange.current = true;
       void model.close(tabId);
     },
     [model],
@@ -417,9 +465,18 @@ function WorkbenchSession({
   useEffect(() => {
     const el = root.current;
     if (!el) return;
-    const measure = () => setBounds({ width: el.clientWidth, height: el.clientHeight });
-    measure();
-    const observer = new ResizeObserver(measure);
+    const observer = new ResizeObserver(() => {
+      // Hidden workbenches have no layout. Preserve the last usable capacity.
+      const width = el.clientWidth;
+      if (width === 0) return;
+      // Only crossing a pane breakpoint changes the layout. Avoid a workbench
+      // render for every pixel of a continuous window resize.
+      const columns = Math.min(4, Math.floor(width / 500));
+      const twoRows = el.clientHeight >= 640;
+      startTransition(() => setCapacity(previous =>
+        previous.columns === columns && previous.twoRows === twoRows ? previous : { columns, twoRows }
+      ));
+    });
     observer.observe(el);
     return () => observer.disconnect();
   }, []);
@@ -508,7 +565,10 @@ function WorkbenchSession({
             (index + (event.shiftKey ? -1 : 1) + snapshot.tabs.length) %
               snapshot.tabs.length
           ];
-        focus(next.id, next.activePaneId);
+        if (next.id !== tab.id) {
+          focusTabAfterChange.current = true;
+          focus(next.id, next.activePaneId);
+        }
       }
     };
     window.addEventListener("keydown", key);
@@ -560,7 +620,7 @@ function WorkbenchSession({
     }
     if (affected.size > 0) void afterMutation([...affected]);
   }), [afterMutation]);
-  const focusedSurface = management.surfaces[active.activePaneId]?.read();
+  const focusedSurface = transferSource?.[active.activePaneId]?.read();
   const canTransfer = !!destinationPane?.path && !!focusedSurface && focusedSurface.count !== 0 && !transferLocked;
   const {
     feedback: internalDrop,
@@ -613,8 +673,9 @@ function WorkbenchSession({
   const revealCount = paneReveal.tabId === active.id ? Math.min(paneReveal.count, active.paneCount) : active.paneCount;
   const paneMotionRef = useRef<{ count: number; ids: string[] } | null>(null);
   useLayoutEffect(() => {
-    const panes = [...(root.current?.querySelectorAll<HTMLElement>(".wb-pane") ?? [])]
-      .filter((pane) => pane.offsetParent !== null);
+    // PaneHost already marks inactive tabs and unrevealed panes as hidden.
+    // Reading offsetParent here would force layout on every workbench commit.
+    const panes = [...(root.current?.querySelectorAll<HTMLElement>(".wb-pane:not([hidden])") ?? [])];
     const ids = panes.map((pane) => pane.getAttribute("data-pane-id") ?? "");
     const previous = paneMotionRef.current;
     paneMotionRef.current = { count: revealCount, ids };
@@ -626,24 +687,13 @@ function WorkbenchSession({
       const newlyRevealed = index >= previous.count || !previousIds.has(ids[index]);
       if (newlyRevealed) playPaneEnter(pane);
     });
-  }, [revealCount, active.layout]);
-
-  // Keep the known pane ids current for renders that do not change the count
-  // (initial hydration, async pane admission). Without this a first layout
-  // change saw an empty previous set and replayed every pane.
-  useLayoutEffect(() => {
-    if (!paneMotionRef.current || paneMotionRef.current.count !== active.paneCount) return;
-    const ids = [...(root.current?.querySelectorAll<HTMLElement>(".wb-pane") ?? [])]
-      .filter((pane) => pane.offsetParent !== null)
-      .map((pane) => pane.getAttribute("data-pane-id") ?? "");
-    if (ids.length !== paneMotionRef.current.ids.length || ids.some((id, index) => id !== paneMotionRef.current?.ids[index])) {
-      paneMotionRef.current = { count: active.paneCount, ids };
-    }
-  });
+  }, [revealCount, active.layout, active.id, active.activePaneId, workspaceReady, workspaceActive, wide]);
 
   const [paneMenuOpen, setPaneMenuOpen] = useState(false);
   const [paneMenuClosing, setPaneMenuClosing] = useState(false);
-  const [multiTreeOpen, setMultiTreeOpen] = useState(true);
+  const liquid = useAppearance(s => s.value.style === "liquid");
+  const [multiTreeOverride, setMultiTreeOpen] = useState<boolean | undefined>();
+  const multiTreeOpen = multiTreeOverride ?? !liquid;
   const paneMenuRef = useRef<HTMLDivElement | null>(null);
   const paneMenuTriggerRef = useRef<HTMLButtonElement | null>(null);
   const paneMenuTimerRef = useRef<number | null>(null);
@@ -763,7 +813,7 @@ function WorkbenchSession({
                 data-file-library-nav-toggle="true"
                 aria-label={multiTreeOpen ? t("fileLibraryNavigationClose") : t("fileLibraryNavigationOpen")}
                 aria-expanded={multiTreeOpen}
-                onClick={() => setMultiTreeOpen((open) => !open)}
+                onClick={() => setMultiTreeOpen(!multiTreeOpen)}
               >
                 {multiTreeOpen ? <PanelLeftClose size={15} aria-hidden="true" /> : <PanelLeftOpen size={15} aria-hidden="true" />}
                 <span>{t("fileLibraryNavigationLabel")}</span>
@@ -780,7 +830,7 @@ function WorkbenchSession({
             >
               <button
                 role="tab"
-                aria-label={`${t("wbTabPrefix")}: ${tabLabel(tab, t)}`}
+                aria-label={`${t("wbTabPrefix")}: ${tab === active ? activeLabel : tabLabel(tab, t)}`}
                 id={`wb-tab-${tab.id}`}
                 aria-controls={`wb-panel-${tab.id}`}
                 aria-selected={tab.id === state.activeTabId}
@@ -815,7 +865,7 @@ function WorkbenchSession({
                     ?.focus();
                 }}
               >
-                <span className="wb-tab-label">{tabLabel(tab, t)}</span>
+                <span className="wb-tab-label">{tab === active ? activeLabel : tabLabel(tab, t)}</span>
                 {tab.paneCount > 1 && <span className="wb-tab-pane-count">{tab.paneCount}</span>}
               </button>
               <button
@@ -846,6 +896,7 @@ function WorkbenchSession({
             <button
               type="button"
               className="wb-quick-compare-btn"
+              aria-label={t("wbCompareQuick")}
               disabled={locked}
               onClick={() => changePaneCount(active.id, 2)}
             >
@@ -1007,7 +1058,7 @@ function WorkbenchSession({
         </div>
       </header>
       {showWorkspaces && <NamedWorkspaces capture={capture}
-        locked={!switchTo || transferLocked || management.transferRunning || !!management.pendingAction || !!management.pendingTransfer}
+        locked={!switchTo || transferLocked || presetLocked}
         open={snapshot => switchTo?.(snapshot)} close={() => setShowWorkspaces(false)}
         restoreFocus={() => paneMenuTriggerRef.current} />}
       {active.paneCount > 1 ? (
@@ -1019,7 +1070,7 @@ function WorkbenchSession({
         >
           <div className="wb-mt-panes" role="tablist" aria-label={t("wbActivePane")}>
             {visiblePanes.map((pane, idx) => {
-              const letter = ["A", "B", "C", "D"][idx] ?? String(idx + 1);
+              const letter = "ABCD"[idx] ?? String(idx + 1);
               const shortName = pane.path.split(/[/\\]/).filter(Boolean).at(-1)
                 || pane.controller.getState().workspace.browse?.location.displayName
                 || t("fileLibraryNoFolderOpen");
@@ -1030,7 +1081,23 @@ function WorkbenchSession({
                   type="button"
                   role="tab"
                   className="wb-mt-pane-btn"
+                  aria-label={`${t("wbPane")} ${letter} · ${shortName}`}
+                  tabIndex={isSel ? 0 : -1}
                   aria-selected={isSel}
+                  onKeyDown={event => {
+                    if (event.nativeEvent.isComposing || event.keyCode === 229 || event.altKey || event.ctrlKey || event.metaKey) return;
+                    const count = visiblePanes.length;
+                    const next = event.key === "Home" ? 0
+                      : event.key === "End" ? count - 1
+                      : event.key === "ArrowLeft" ? (idx + count - 1) % count
+                      : event.key === "ArrowRight" ? (idx + 1) % count : -1;
+                    if (next < 0 || locked) return;
+                    event.preventDefault();
+                    event.stopPropagation();
+                    const button = event.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>('[role="tab"]')[next];
+                    button?.focus();
+                    focus(active.id, visiblePanes[next].id);
+                  }}
                   disabled={locked}
                   title={`${letter}: ${pane.path || shortName} (F6)`}
                   onClick={() => focus(active.id, pane.id)}
@@ -1131,7 +1198,8 @@ function WorkbenchSession({
         );
       })}
       {active.paneCount > 1 && wide ? (
-        <div className="wb-multi-status-slot" data-wb-multi-status-slot="" />
+        <div className="wb-multi-status-slot" data-wb-multi-status-slot=""
+          data-active-pane-label={activeLetter ? `${t("wbPane")} ${activeLetter}` : undefined} />
       ) : null}
     </div>
   );

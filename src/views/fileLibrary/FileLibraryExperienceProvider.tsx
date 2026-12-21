@@ -16,11 +16,13 @@ export function FileLibraryExperienceProvider({
   active,
   children,
   controller: suppliedController,
+  prepareLocations = false,
   disposeOnUnmount = true
 }: {
   active: boolean;
   children: ReactNode;
   controller?: FileLibraryExperienceController;
+  prepareLocations?: boolean;
   disposeOnUnmount?: boolean;
 }) {
   const [controller, setController] = useState(
@@ -48,12 +50,17 @@ export function FileLibraryExperienceProvider({
         // newer inactive state after the pending resume completes.
         if (lifecycleVersionRef.current !== lifecycleVersion && !activeRef.current) {
           void controller.suspend();
+        } else if (prepareLocations && lifecycleVersionRef.current === lifecycleVersion
+          && !controller.workspace.getState().locationsLoaded) {
+          // Overlap read-only discovery with the first deferred pane render.
+          // Consumers join the pending request or retry normally on failure.
+          void controller.workspace.loadLocations().catch(() => undefined);
         }
       });
     } else {
       void controller.suspend();
     }
-  }, [active, controller]);
+  }, [active, controller, prepareLocations]);
 
   useEffect(() => {
     if (pendingDisposeRef.current !== null) {

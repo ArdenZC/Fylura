@@ -1,0 +1,251 @@
+.settings-section-icon { display: none; }
+
+.settings-hotkey-state {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 20px;
+  margin-block: 12px;
+  color: var(--zc-text-secondary);
+  font-size: 12px;
+}
+
+.settings-hotkey-presets { margin-bottom: 20px; }
+.settings-file-shortcuts > legend { padding: 0; }
+.settings-file-shortcuts > p { margin-bottom: 10px; }
+
+:root[data-appearance="liquid"] .zc-app-workspace {
+  & :is([data-settings-v340], [data-workspace-view="automation"]) {
+    --pref-panel: rgb(var(--glass-rgb) / .42);
+    --pref-active: rgb(var(--glass-rgb) / .78);
+    & :is(.settings-v340-segmented, .zc-seg, .settings-v340-search) {
+      border: 1px solid var(--glass-rim);
+      border-radius: 24px;
+      background: var(--pref-panel);
+    }
+    & :is(.settings-v340-segment, .zc-seg button) { border-radius: 18px; }
+    & :is(.settings-v340-segment.is-selected, .zc-seg button[aria-pressed="true"]) {
+      background: var(--pref-active);
+      color: var(--zc-primary-text);
+      box-shadow: 0 1px 4px var(--glass-shadow);
+    }
+    & :is(button, summary):focus-visible, & .settings-v340-search:focus-within {
+      outline: 2px solid var(--zc-focus);
+      outline-offset: -2px;
+    }
+  }
+
+  & [data-settings-v340] {
+    & .settings-v340-section-title { font-size: var(--glass-section-size); }
+    & .settings-v340-row-desc, & .settings-v340-group-title { font-size: var(--glass-caption-size); }
+    & .settings-v340-group-title { color: var(--glass-ink); font-weight: 600; }
+    & .settings-v340-nav-item {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      min-height: 36px;
+      height: auto;
+      line-height: 1.4;
+      border-radius: 13px;
+    }
+    & .settings-v340-nav-item.is-active {
+      background: var(--pref-active);
+      box-shadow: inset 0 0 0 1px var(--glass-rim);
+    }
+    & .settings-v340-search-input { background: transparent; }
+    & .settings-v340-row:hover { background: var(--pref-panel); }
+    & .settings-v340-section-body > .settings-v340-row,
+    & #settings-ai .settings-v340-section-body > .grid > .settings-v340-row {
+      margin-inline: 0;
+      border-radius: 12px;
+    }
+    & .settings-file-shortcuts {
+      margin: 0 0 18px;
+      padding: 0 14px 8px;
+      border-radius: var(--glass-surface-radius);
+      border: 1px solid var(--glass-rim);
+      background: rgb(var(--glass-rgb) / .30);
+      & > legend { float: left; width: 100%; padding-block: 14px 4px; }
+      & > p { clear: both; }
+      & .settings-v340-row { margin-inline: -8px; padding-inline: 8px; }
+    }
+    & #settings-search :is(.settings-v340-row-control, .settings-hotkey-state, .settings-hotkey-presets) {
+      & kbd {
+        background: var(--pref-panel);
+        border: 1px solid var(--glass-rim);
+        border-radius: 8px;
+        padding: 4px 8px;
+        color: var(--glass-ink);
+        font-size: 12px;
+        white-space: nowrap;
+      }
+      & button {
+        border-radius: 18px;
+        padding: 5px 12px;
+        min-height: 32px;
+        background: var(--pref-panel);
+        border: 1px solid var(--glass-rim);
+        box-shadow: none;
+      }
+      & button:hover:not(:disabled) { background: var(--pref-active); }
+      & button[aria-pressed="true"] {
+        color: var(--zc-primary-text);
+        background: var(--zc-surface-selected);
+        border-color: var(--zc-primary-border);
+      }
+    }
+    & .settings-v340-group-rows {
+      background: rgb(var(--glass-rgb) / .30);
+      border: 1px solid color-mix(in srgb, var(--glass-rim) 72%, transparent);
+      border-radius: var(--glass-surface-radius);
+      padding-inline: 16px;
+      min-width: 0;
+    }
+    & .ap-settings {
+      margin: 6px 0;
+      background: var(--pref-panel);
+      border: 1px solid var(--glass-rim);
+      border-radius: 14px;
+      padding: 0;
+    }
+    & .ap-settings > summary {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      padding: 12px;
+      border-radius: inherit;
+      cursor: pointer;
+      &::before {
+        content: "";
+        width: 16px;
+        height: 16px;
+        border-radius: 50%;
+        background: linear-gradient(135deg,#fb5287,#965afa,#17ceef);
+      }
+      &::after {
+        content: "";
+        width: 7px;
+        height: 7px;
+        border: solid currentColor;
+        border-width: 0 1.5px 1.5px 0;
+        margin-inline: auto 4px;
+        transform: rotate(45deg);
+      }
+    }
+    & .ap-settings[open] > summary::after { transform: rotate(225deg); }
+    & .ap-settings .ap-walls { grid-template-columns: repeat(4,minmax(0,1fr)); }
+    & .ap-settings > .ap-controls { container: wallpaper / inline-size; margin: 0; padding: 4px 12px 14px; }
+  }
+
+  & [data-workspace-view="automation"] {
+    & [data-metric-strip] dl {
+      grid-template-columns: repeat(auto-fit, minmax(min(100%, 144px), 1fr));
+      gap: 8px;
+      & > div {
+        padding: 12px 14px;
+        border: none;
+        border-radius: 15px;
+        background: var(--pref-panel);
+      }
+    }
+    @media (max-width: 760px) {
+      & header:has(> div > h1) {
+        flex-wrap: wrap;
+        gap: 10px;
+        & > div:first-child { flex-basis: 100%; }
+      }
+    }
+    & button:not([role="switch"]) { border-radius: 18px; }
+    & :is(#automation-workspace-panel .v340-panel, section:has(> div > [data-automation-rule-table])) {
+      background: var(--pref-panel);
+      border: 1px solid var(--glass-rim);
+      border-radius: 20px;
+      box-shadow: none;
+    }
+    & [data-automation-empty] {
+      text-align: center;
+      & > span {
+        margin-inline: auto;
+        color: white;
+        background: linear-gradient(145deg,#509fff,#2369c9);
+        border-radius: 12px;
+        width: 44px;
+        height: 44px;
+      }
+      & h2 { font-size: 18px; }
+    }
+    & [aria-labelledby="automation-rule-config-title"] > div > div {
+      background: var(--pref-panel);
+      border-color: var(--glass-rim);
+      border-radius: 14px;
+    }
+    & [data-automation-rule-table] {
+      container: automation-rules / inline-size;
+      & > :is(ul, [aria-hidden]) { min-width: 0; }
+      & > [aria-hidden], & > ul > li {
+        grid-template-columns: minmax(0, 1fr) minmax(104px, .65fr) 90px;
+      }
+      & > [aria-hidden] { padding-inline: 13px; }
+      & > [aria-hidden] > :last-child { text-align: end; }
+      & > ul > li > span:nth-child(2) { white-space: normal; overflow-wrap: anywhere; }
+      @container automation-rules (width < 380px) {
+        & > [aria-hidden] { display: none; }
+        & > ul > li {
+          grid-template-columns: minmax(0, 1fr) auto;
+          row-gap: 4px;
+          & > span:nth-child(2) { grid-column: 1; display: block; }
+          & > span:last-child { grid-area: 1 / 2 / 3 / 3; }
+        }
+      }
+      & li:has([data-rule-row-content][aria-current="true"]) {
+        background: var(--pref-active);
+        border-color: var(--zc-primary-border);
+        border-radius: 14px;
+      }
+      & [data-rule-row-content] :is(strong,span) { white-space: normal; overflow-wrap: anywhere; }
+    }
+  }
+}
+
+/* Preserve the existing intrinsic height through the first paint. Direct
+   section requests release this before resolving their scroll position. */
+@media (max-height: 900px) {
+  :root[data-appearance="liquid"] [data-settings-first-frame]:not(:focus-within)
+    #settings-general[data-settings-section-current="true"] ~ #settings-search {
+    content-visibility: hidden;
+  }
+}
+
+@media (min-width: 841px) {
+  :root[data-appearance="liquid"] [data-settings-v340] .settings-file-shortcuts .settings-v340-row {
+    display: flex;
+    justify-content: space-between;
+  }
+  :root[data-appearance="liquid"] [data-settings-v340] {
+    & .settings-section-icon { display: block; flex: none; }
+    & .settings-v340-nav-item { white-space: normal; padding-block: 8px; }
+    & .settings-v340-nav { gap: 4px; }
+  }
+}
+
+@container wallpaper (max-width: 380px) {
+  :root[data-appearance="liquid"] .zc-app-workspace [data-settings-v340] .ap-settings .ap-walls {
+    grid-template-columns: repeat(2,minmax(0,1fr));
+  }
+}
+
+/* Clip the flush settings content to the same 20px arcs as the glass sheet.
+   A rounded overflow clip around a fading scroll layer creates an expensive
+   intermediate render pass in WebView2. Keep the shell shadow outside. */
+@supports (clip-path: shape(from 0 0, arc by 20px 20px of 20px cw, close)) {
+  :root[data-appearance="liquid"] .zc-app-workspace:has(> main[data-workspace-view="settings"]) {
+    overflow: visible;
+    & > main {
+      clip-path: shape(from 20px 0,
+        hline to calc(100% - 20px), arc by 20px 20px of 20px cw,
+        vline to calc(100% - 20px), arc by -20px 20px of 20px cw,
+        hline to 20px, arc by -20px -20px of 20px cw,
+        vline to 20px, arc by 20px -20px of 20px cw, close);
+    }
+  }
+}

@@ -1015,6 +1015,27 @@ describe("W2-04 Browse source owner contracts", () => {
     expect(locations.some((entry) => entry.availability === "offline" && !entry.capabilities.canBrowse)).toBe(true);
   });
 
+  it("keeps only matching visible selections and binds them to fresh enumeration refs", async () => {
+    const row = (entryId: string, size: number) => browseEntry({
+      name: "notes.md", kind: "file", pathRef: undefined, size,
+      ref: { kind: "ephemeral", browseSessionId: "session-1", entryId }
+    });
+    const initialEntries = [row("original", 24)];
+    const mounted = await mountSourceOwner(sourceOwnerApi({ initialEntries }).api);
+    await act(async () => { await mounted.experience.openBrowse({ platform: "windows", routingHint: "filter" }); });
+    await settleSourceOwner();
+    await act(async () => mounted.source().selectEntry("original", "replace"));
+    initialEntries[0] = row("fresh", 24);
+    await act(async () => mounted.source().setQueryText("notes"));
+    await settleSourceOwner();
+    expect([...mounted.source().selectedIds]).toEqual(["fresh"]);
+    expect(mounted.source().selectedEntryRefs).toEqual([initialEntries[0].ref]);
+    initialEntries[0] = row("changed", 42);
+    await act(async () => mounted.source().setQueryText("notes.md"));
+    await settleSourceOwner();
+    expect(mounted.source().selectedCount).toBe(0);
+  });
+
   it("keeps the Browse range anchor stable across repeated and reverse range operations", async () => {
     const initialEntries = ["entry-1", "entry-2", "entry-3", "entry-4"].map((entryId) => browseEntry({
       ref: { kind: "ephemeral", browseSessionId: "session-1", entryId },

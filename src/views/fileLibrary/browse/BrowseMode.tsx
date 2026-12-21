@@ -1,8 +1,10 @@
+import { useAppearance } from "../../../appearance/preferences";
+import { useScrollActivity } from "../useScrollActivity";
 import { usePreviewShortcut } from "../preview/usePreviewShortcut";
 import { createPortal } from "react-dom";
 import { usePaneQuerySelector, usePane } from "../workbench/PaneContext";
-import { ArrowUp, ChevronRight, Clock3, Folder, FolderOpen, LoaderCircle, MapPin, RefreshCw, Star } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useLayoutEffect, useState, type ReactNode } from "react";
+import { ArrowUp, ChevronRight, Download, FileText, House, Monitor, Folder, FolderOpen, LoaderCircle, MapPin, RefreshCw } from "lucide-react";
+import { memo, useCallback, useEffect, useMemo, useRef, useLayoutEffect, useState, type ReactNode } from "react";
 import { NoticeBanner, SearchField, StateBlock } from "../../shared/ui";
 import { useCommandContext, useI18nContext } from "../../../contexts/AppContexts";
 import type { BrowseSortSpec, LocationDescriptor } from "../../../types/fileWorkspace";
@@ -17,7 +19,8 @@ import {
   locationAvailabilityLabel,
   useBrowseSourceOwner
 } from "./browseSourceOwner";
-import { browsePlaceStatusLabel, useBrowsePlaces, type BrowsePlaceEntry } from "./useBrowsePlaces";
+import { MountedVolumeList } from "../navigation/MountedVolumeList";
+import { projectKnownLocations, browsePlaceStatusLabel, useBrowsePlaces, type BrowsePlaceEntry } from "./useBrowsePlaces";
 import { createBrowseInteractionProjection } from "../list/interactionAdapters";
 import { SharedFileGrid } from "../list/SharedFileGrid";
 import { SharedFileList } from "../list/SharedFileList";
@@ -40,14 +43,15 @@ import { folderDirectFileSize } from "./folderSizeSemantics";
 import { currentWorkbenchBrowsePath } from "../workbench/workbenchModel";
 import { isFileLibraryFocusTarget } from "../fileLibraryInteraction";
 import { useBrowseContextMenu } from "./useBrowseContextMenu";
-import { useFileManagementStore } from "../management/fileManagementStore";
+import { TRANSFER_BATCH_SIZE, useFileManagementStore } from "../management/fileManagementStore";
 import { useBrowseManagementSurface } from "../management/useManagementSurfaces";
 import { useAppStore } from "../../../store/useAppStore";
 import "./browseMode.css";
+import "./browseStart.css";
 /* v4：组件样式之后再压一层，避免被 browseMode.css 覆盖 */
 import "../../../styles/v4-files-ui.css";
 
-export function BrowseMode({ locationRow }: { locationRow?: ReactNode } = {}) {
+export function BrowseMode({ locationRow, contextOpen }: { locationRow?: ReactNode; contextOpen: boolean }) {
   const query = usePaneQuerySelector();
   const pane = usePane();
   const routingHint = pane?.routingHint ?? "";
@@ -66,23 +70,38 @@ export function BrowseMode({ locationRow }: { locationRow?: ReactNode } = {}) {
   });
   const { platform } = useCommandContext();
   const pathPlatform = fileLibraryPathPlatform(platform);
-  const mounted = useMountedLocations(!pane?.wideMultiPane && (pane?.visible ?? true));
   const source = useBrowseSourceOwner({ controller, state, t, platform, showHidden });
   const currentPath = useMemo(() => state.detachedBrowse ? ""
     : currentWorkbenchBrowsePath(routingHint, pane?.pathTargetKey, state.workspace.session.currentTarget) ?? "",
   [pane?.pathTargetKey, routingHint, state.detachedBrowse, state.workspace.session.currentTarget]);
   const pathSegments = useMemo(
-    () => currentPath ? fileLibraryPathCrumbs(currentPath, pathPlatform) : [],
+    () => currentPath ? fileLibraryPathCrumbs(currentPath, currentPath.startsWith("/") && !currentPath.startsWith("//") ? "posix" : pathPlatform) : [],
     [currentPath, pathPlatform]
   );
-  const syntheticCrumbs = source.breadcrumbs.length <= 1 && pathSegments.length > 0 ? pathSegments : null;
+  const syntheticCrumbs = pathSegments.length && pathSegments.length >= source.breadcrumbs.length ? pathSegments : null;
+  const crumbStrip = useRef<HTMLElement>(null);
+  useLayoutEffect(() => {
+    const strip = crumbStrip.current;
+    if (!strip) return;
+    const reveal = () => { strip.scrollTop = strip.scrollHeight; strip.scrollLeft = strip.scrollWidth; };
+    reveal();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(reveal);
+    observer.observe(strip);
+    return () => observer.disconnect();
+  }, [currentPath, breadcrumbHost, source.breadcrumbs.length]);
   const showingLocationPicker = state.detachedBrowse || source.showLocationPicker || source.target === null || source.browse === null;
+  // The picker already observes volumes. Only the folder status bar needs
+  // capacity updates here, not the whole browse surface while picking.
+  const mounted = useMountedLocations(!showingLocationPicker && !pane?.wideMultiPane && (pane?.visible ?? true));
   const locationUnavailable = source.browse !== null && (source.browse.location.availability !== "available"
     || !source.browse.location.capabilities.canBrowse);
+  // Neither the start page nor the unavailable state renders folder portals.
+  const hasFolder = !showingLocationPicker && !locationUnavailable;
   const paneId = pane?.id;
   const focused = pane?.focused;
   useLayoutEffect(() => {
-    if (!paneId) {
+    if (!hasFolder || !paneId) {
       setBreadcrumbHost(null);
       return;
     }
@@ -93,11 +112,26 @@ export function BrowseMode({ locationRow }: { locationRow?: ReactNode } = {}) {
       const raf = window.requestAnimationFrame(() => setBreadcrumbHost(document.getElementById(id)));
       return () => window.cancelAnimationFrame(raf);
     }
-  }, [paneId, pane?.wideMultiPane, focused, hasLocalLocationRow, showingLocationPicker, locationUnavailable]);
+  }, [paneId, pane?.wideMultiPane, focused, hasLocalLocationRow, hasFolder]);
   // Keep row geometry stable between the two clicks of a double-click.
-  useEffect(() => setRevealError(null), [source.sessionId, source.currentPathRef?.id]);
+  useEffect(() => {
+    setRevealError(null);
+    setBackgroundMenu(null);
+  }, [source.sessionId, source.currentPathRef?.id]);
+  useEffect(() => {
+    if (!backgroundMenu) return;
+    const dismiss = () => setBackgroundMenu(null);
+    // The menu stops pointerdown propagation for its own items.
+    document.addEventListener("pointerdown", dismiss);
+    window.addEventListener("blur", dismiss);
+    return () => {
+      document.removeEventListener("pointerdown", dismiss);
+      window.removeEventListener("blur", dismiss);
+    };
+  }, [backgroundMenu]);
   const { controller: previewController, state: previewState } = usePreviewExperience();
-  useBrowseManagementSurface(source, !state.detachedBrowse && !source.showLocationPicker, (entry, trigger) => {
+  const browseSearchInputRef = useRef<HTMLInputElement | null>(null);
+  useBrowseManagementSurface(source, !state.detachedBrowse && !source.showLocationPicker, browseSearchInputRef, (entry, trigger) => {
     source.setFocusedId(entry.entryRef.entryId);
     previewController.open(previewSourceFromEntry(entry, source.collection), trigger);
   });
@@ -119,7 +153,7 @@ export function BrowseMode({ locationRow }: { locationRow?: ReactNode } = {}) {
   }, [currentPathRefId, source.entries]);
 
   useLayoutEffect(() => {
-    if (!pane?.wideMultiPane || !focused) {
+    if (!hasFolder || !pane?.wideMultiPane || !focused) {
       setMultiStatusSlot(null);
       return;
     }
@@ -130,11 +164,11 @@ export function BrowseMode({ locationRow }: { locationRow?: ReactNode } = {}) {
     sync();
     const raf = window.requestAnimationFrame(sync);
     return () => window.cancelAnimationFrame(raf);
-  }, [pane?.rootRef, pane?.wideMultiPane, focused]);
+  }, [hasFolder, pane?.rootRef, pane?.wideMultiPane, focused]);
 
   const [statusHost, setStatusHost] = useState<HTMLElement | null>(null);
   useLayoutEffect(() => {
-    if (pane?.wideMultiPane || !focused) {
+    if (!hasFolder || pane?.wideMultiPane || !focused) {
       setStatusHost(null);
       return;
     }
@@ -142,7 +176,7 @@ export function BrowseMode({ locationRow }: { locationRow?: ReactNode } = {}) {
     sync();
     const raf = window.requestAnimationFrame(sync);
     return () => window.cancelAnimationFrame(raf);
-  }, [pane?.wideMultiPane, focused, query]);
+  }, [hasFolder, pane?.wideMultiPane, focused, query]);
 
   const selectedSize = useMemo(() => {
     if (source.selectedCount === 0) return null;
@@ -230,7 +264,7 @@ export function BrowseMode({ locationRow }: { locationRow?: ReactNode } = {}) {
     query(
       '[data-shared-file-list-source="browse"], [data-shared-file-grid-source="browse"]'
     )?.focus();
-  }, []);
+  }, [query]);
   const {
     contextMenu,
     contextClosing,
@@ -239,7 +273,6 @@ export function BrowseMode({ locationRow }: { locationRow?: ReactNode } = {}) {
     handleRowContextMenu
   } = useBrowseContextMenu({ source, restoreFocus: restoreBrowseFocus });
   const viewMode = state.workspace.session.presentation.viewMode ?? (platform === "darwin" ? "columns" : "list");
-  const browseSearchInputRef = useRef<HTMLInputElement | null>(null);
   const paneLetter = ["A", "B", "C", "D"][pane?.paneIndex ?? 0] ?? "A";
   const currentShortFolder = source.breadcrumbs.at(-1)?.label
     || currentPath.replaceAll("\\", "/").split("/").filter(Boolean).at(-1)
@@ -317,7 +350,11 @@ export function BrowseMode({ locationRow }: { locationRow?: ReactNode } = {}) {
     </div>
   ), [source.queryEntryKind, source.setQueryEntryKind, source.query.sort, source.setSort, showHidden, t, changeHiddenVisibility]);
 
-  useRegisterFileLibraryCommandBarSurface("browse", browseSearch, browseSearchInputRef, true, browseActions, source.loadedCount, browseFilterBadges);
+  // Match the single-pane location picker in workbenchGlass.css. Registering
+  // hidden folder controls would trigger another workspace render on entry.
+  const liquid = useAppearance(s => s.value.style === "liquid");
+  const hideFolderTools = liquid && showingLocationPicker && pane && !pane.wideMultiPane;
+  useRegisterFileLibraryCommandBarSurface(hideFolderTools ? null : "browse", browseSearch, browseSearchInputRef, true, browseActions, source.loadedCount, browseFilterBadges);
 
   const selectedPreviewEntries = visibleEntries.filter((entry) => source.selectedIds.has(entry.entryRef.entryId)).slice(0, SELECTED_PREVIEW_LIMIT);
   const previewSelected = useSelectedPreview(previewController, selectedPreviewEntries.flatMap((entry) => {
@@ -326,7 +363,6 @@ export function BrowseMode({ locationRow }: { locationRow?: ReactNode } = {}) {
   }));
   usePreviewShortcut(previewSelected);
 
-  const contextOpen = state.workspace.session.presentation.contextOpen === true;
   const contextProjection = createBrowseContextProjection({
     entries: visibleEntries,
     selectedIds: source.selectedIds,
@@ -391,9 +427,24 @@ export function BrowseMode({ locationRow }: { locationRow?: ReactNode } = {}) {
   const emptyPartialQuery = source.isQueryActive
     && source.enumerationState === "partial"
     && visibleEntries.length === 0;
-  const emptyLabel = emptyPartialQuery
+  // Sorting changes the order only. It cannot cause a filtered empty state.
+  const filtered = Boolean(source.queryText.trim()) || source.queryEntryKind !== "all";
+  const hiddenOnly = !showHidden && source.entries.length > 0 && visibleEntries.length === 0;
+  const emptyLabel = emptyPartialQuery || source.enumerationState === "loading_more"
     ? t("browseEnumerationSearching")
-    : t("browseEnumerationEmptyTitle");
+    : hiddenOnly ? t("browseOnlyHidden")
+      : filtered ? t("browseNoMatches") : t("browseEnumerationEmptyTitle");
+  const emptyAction = hiddenOnly ? (
+    <button type="button" className="browse-action" onClick={() => changeHiddenVisibility(true)}>
+      {t("fmShowHidden")}
+    </button>
+  ) : filtered ? (
+    <button type="button" className="browse-action" onClick={() => {
+      source.setQueryText("");
+      source.setQueryEntryKind("all");
+      browseSearchInputRef.current?.focus();
+    }}>{t("browseClearFilters")}</button>
+  ) : null;
   const statusText = source.enumerationState === "loading"
     ? t("browseEnumerationLoading")
     : source.enumerationState === "loading_more"
@@ -443,10 +494,10 @@ export function BrowseMode({ locationRow }: { locationRow?: ReactNode } = {}) {
     void launchBrowseEntry(entry.entryRef).catch(() => setRevealError(t("browseLaunchUnavailable")));
   }
 
-  async function copyTextToClipboard(value: string) {
+  async function copyTextToClipboard(value: string, message: "fmPathCopied" | "fmNameCopied") {
     try {
       await navigator.clipboard.writeText(value);
-      useAppStore.getState().showSuccess(t("fmTextCopied"));
+      useAppStore.getState().showSuccess(t(message));
     } catch {
       useAppStore.getState().showError(t("fmCopyTextUnavailable"));
     }
@@ -489,18 +540,67 @@ export function BrowseMode({ locationRow }: { locationRow?: ReactNode } = {}) {
       foldersFirst: source.query.sort?.foldersFirst ?? true });
   }
 
+  const multipleEntries = source.selectedCount > 1;
   const browseContextItems = contextMenu === null ? [] : [
-    { label: t("browseSystemOpen"), action: () => {
-      closeContextMenu(contextMenu.entry.entryKind === "directory" ? "source-change" : "action");
-      activateEntry(contextMenu.entry);
+    ...(multipleEntries ? [] : [
+      { label: t("browseSystemOpen"), action: () => {
+        closeContextMenu(contextMenu.entry.entryKind === "directory" ? "source-change" : "action");
+        activateEntry(contextMenu.entry);
+      } },
+    ]),
+    ...(["copy", "cut", "paste"] as const).map((action, index) => ({
+      label: t(action === "copy" ? "fmCopy" : action === "cut" ? "fmCut" : "fmPaste"),
+      dividerBefore: !multipleEntries && index === 0,
+      shortcut: fileLibraryMenuShortcut(action, platform),
+      ariaKeyShortcuts: fileLibraryMenuAriaKeyShortcuts(action, platform),
+      action: () => { closeContextMenu(action === "paste" ? "dialog-handoff" : "action"); useFileManagementStore.getState().requestAction(action); }
+    })),
+    ...(multipleEntries ? [] : [
+      {
+        label: t("fmRename"),
+        shortcut: fileLibraryMenuShortcut("rename", platform),
+        ariaKeyShortcuts: fileLibraryMenuAriaKeyShortcuts("rename", platform),
+        action: () => {
+          source.selectEntry(contextMenu.entry.entryRef.entryId, "replace");
+          closeContextMenu("dialog-handoff");
+          // The menu unmounts before the name dialog captures its return target.
+          restoreBrowseFocus(null);
+          requestAnimationFrame(() => useFileManagementStore.getState().requestAction("rename"));
+        }
+      },
+    ]),
+    { label: t("fmMove"), action: () => {
+      closeContextMenu("dialog-handoff");
+      useFileManagementStore.getState().requestAction("move");
     } },
-    ...(contextMenu.entry.entryKind === "file" ? [{ label: t("browseOpenWith"), action: () => {
+    { label: t("fmAddBasket"), action: () => {
       closeContextMenu("action");
-      setRevealError(null);
-      void launchBrowseEntry(contextMenu.entry.entryRef, "open_with").catch(() => setRevealError(t("browseLaunchUnavailable")));
+      useFileManagementStore.getState().requestAction("basket");
+    } },
+    { label: t("fmCompressSelection"), dividerBefore: true,
+      disabled: Boolean(source.directorySelection && source.selectedCount > TRANSFER_BATCH_SIZE),
+      action: () => {
+        closeContextMenu("dialog-handoff");
+        requestAnimationFrame(() => useFileManagementStore.getState().requestAction("zip_create"));
+      }
+    },
+    ...(source.selectedCount === 1 && contextMenu.entry.entryKind === "file" && /\.zip$/i.test(contextMenu.entry.displayName) ? [{ label: t("fmExtractZip"), action: () => {
+      source.selectEntry(contextMenu.entry.entryRef.entryId, "replace");
+      closeContextMenu("dialog-handoff");
+      requestAnimationFrame(() => useFileManagementStore.getState().requestAction("zip_extract"));
     } }] : []),
+    ...(multipleEntries ? [] : [
+      ...(contextMenu.entry.entryKind === "file" ? [{ label: t("browseOpenWith"), action: () => {
+        closeContextMenu("action");
+        setRevealError(null);
+        void launchBrowseEntry(contextMenu.entry.entryRef, "open_with").catch(() => setRevealError(t("browseLaunchUnavailable")));
+      } }] : []),
+      ...(contextMenu.entry.displayPath ? [{ label: t("fmCopyPath"), dividerBefore: true, action: () => { const path = contextMenu.entry.displayPath; closeContextMenu("action"); if (path) void copyTextToClipboard(path, "fmPathCopied"); } }] : []),
+      { label: t("fmCopyName"), dividerBefore: !contextMenu.entry.displayPath, action: () => { const name = contextMenu.entry.displayName; closeContextMenu("action"); void copyTextToClipboard(name, "fmNameCopied"); } },
+    ]),
     ...(platform === "win32" ? [{
       label: t("browseWindowsSystemMenu"),
+      dividerBefore: multipleEntries,
       disabled: source.directorySelection !== null
         || source.selectedCount > source.selectedEntryRefs.length
         || source.selectedCount > 256,
@@ -511,41 +611,14 @@ export function BrowseMode({ locationRow }: { locationRow?: ReactNode } = {}) {
         : undefined,
       action: () => openWindowsSystemMenu(contextMenu.entry),
     }] : []),
-    { label: t("browseReveal"), action: () => {
-      closeContextMenu("action");
-      setRevealError(null);
-      void revealBrowseEntry(contextMenu.entry.entryRef).catch(() => setRevealError(t("u4RevealUnavailable")));
-    } },
-    ...(contextMenu.entry.displayPath ? [{ label: t("fmCopyPath"), dividerBefore: true, action: () => { const path = contextMenu.entry.displayPath; closeContextMenu("action"); if (path) void copyTextToClipboard(path); } }] : []),
-    { label: t("fmCopyName"), dividerBefore: !contextMenu.entry.displayPath, action: () => { const name = contextMenu.entry.displayName; closeContextMenu("action"); void copyTextToClipboard(name); } },
-    { label: t("fmProperties"), action: () => { closeContextMenu("action"); controller.setContextOpen(true); } },
-    ...(["copy", "cut", "paste", "move", "basket"] as const).map((action, index) => ({
-      label: t(action === "basket" ? "fmAddBasket" : action === "copy" ? "fmCopy" : action === "cut" ? "fmCut" : action === "paste" ? "fmPaste" : "fmMove"),
-      dividerBefore: index === 0,
-      shortcut: action === "copy" || action === "cut" || action === "paste" ? fileLibraryMenuShortcut(action, platform) : undefined,
-      ariaKeyShortcuts: action === "copy" || action === "cut" || action === "paste" ? fileLibraryMenuAriaKeyShortcuts(action, platform) : undefined,
-      action: () => { closeContextMenu(action === "paste" || action === "move" ? "dialog-handoff" : "action"); useFileManagementStore.getState().requestAction(action); }
-    })),
-    { label: t("fmCompressSelection"), dividerBefore: true, action: () => {
-      source.selectEntry(contextMenu.entry.entryRef.entryId, "replace");
-      closeContextMenu("dialog-handoff");
-      requestAnimationFrame(() => useFileManagementStore.getState().requestAction("zip_create"));
-    } },
-    ...(contextMenu.entry.entryKind === "file" && /\.zip$/i.test(contextMenu.entry.displayName) ? [{ label: t("fmExtractZip"), action: () => {
-      source.selectEntry(contextMenu.entry.entryRef.entryId, "replace");
-      closeContextMenu("dialog-handoff");
-      requestAnimationFrame(() => useFileManagementStore.getState().requestAction("zip_extract"));
-    } }] : []),
-    {
-      label: t("fmRename"),
-      shortcut: fileLibraryMenuShortcut("rename", platform),
-      ariaKeyShortcuts: fileLibraryMenuAriaKeyShortcuts("rename", platform),
-      action: () => {
-        source.selectEntry(contextMenu.entry.entryRef.entryId, "replace");
-        closeContextMenu("dialog-handoff");
-        requestAnimationFrame(() => useFileManagementStore.getState().requestAction("rename"));
-      }
-    },
+    ...(multipleEntries ? [] : [
+      { label: t("browseReveal"), action: () => {
+        closeContextMenu("action");
+        setRevealError(null);
+        void revealBrowseEntry(contextMenu.entry.entryRef).catch(() => setRevealError(t("u4RevealUnavailable")));
+      } },
+      { label: t("fmProperties"), action: () => { closeContextMenu("action"); controller.setContextOpen(true); } },
+    ]),
     {
       label: t("fmSafeDelete"),
       dividerBefore: true,
@@ -565,15 +638,8 @@ export function BrowseMode({ locationRow }: { locationRow?: ReactNode } = {}) {
       }
     },
     {
-      label: t("fileLibraryContextOpen"),
-      dividerBefore: true,
-      action: () => {
-        closeContextMenu("action");
-        controller.setContextOpen(true);
-      }
-    },
-    {
       label: t("libraryClearSelection"),
+      dividerBefore: true,
       action: () => {
         source.clearSelection();
         closeContextMenu("action");
@@ -587,29 +653,31 @@ export function BrowseMode({ locationRow }: { locationRow?: ReactNode } = {}) {
       setBackgroundMenu(null);
       useFileManagementStore.getState().requestAction("create_directory");
     } },
-    { label: t("fmSelectPageCount").replace("{count}", source.currentPageCount.toLocaleString()), dividerBefore: true, action: () => { source.selectCurrentPage(); setBackgroundMenu(null); } },
-    { label: t("fmSelectDirectory"), action: () => { source.selectAllDirectory(); setBackgroundMenu(null); } },
-    { label: t("fmInvertSelection"), action: () => { source.invertSelection(); setBackgroundMenu(null); } },
-    { label: t("fmClearSelection"), action: () => { source.clearSelection(); setBackgroundMenu(null); } },
-    ...(currentPath ? [{ label: t("fmCopyPath"), dividerBefore: true, action: () => { const path = currentPath; setBackgroundMenu(null); void copyTextToClipboard(path); } }] : []),
+    ...(visibleEntries.length ? [
+      { label: t("fmSelectPageCount").replace("{count}", source.currentPageCount.toLocaleString()), dividerBefore: true, action: () => { source.selectCurrentPage(); setBackgroundMenu(null); } },
+      { label: t("fmSelectDirectory"), action: () => { source.selectAllDirectory(); setBackgroundMenu(null); } },
+      { label: t("fmInvertSelection"), action: () => { source.invertSelection(); setBackgroundMenu(null); } },
+      { label: t("fmClearSelection"), action: () => { source.clearSelection(); setBackgroundMenu(null); } },
+    ] : []),
+    ...(currentPath ? [{ label: t("fmCopyPath"), dividerBefore: true, action: () => { const path = currentPath; setBackgroundMenu(null); void copyTextToClipboard(path, "fmPathCopied"); } }] : []),
     { label: t("browseRefresh"), shortcut: fileLibraryMenuShortcut("refresh", platform), ariaKeyShortcuts: fileLibraryMenuAriaKeyShortcuts("refresh", platform), action: () => { setBackgroundMenu(null); void source.refreshEnumeration(); } }
   ];
   const navigateUp = () => {
+    const parent = source.breadcrumbs.at(-2);
+    if (parent) { source.navigateToBreadcrumb(parent); return; }
     const displayParent = syntheticCrumbs?.at(-2);
     if (displayParent) {
       void source.openKnownLocation(displayParent.path, displayParent.label);
       return;
     }
-    const parent = source.breadcrumbs.at(-2);
-    if (parent) source.navigateToBreadcrumb(parent);
-    else source.openLocationPicker();
+    source.openLocationPicker();
   };
   const typeToSelect = (text: string) => {
   const match = visibleEntries.find((entry) => entry.displayName.toLocaleLowerCase(language).startsWith(text.toLocaleLowerCase(language)));
     if (match) source.selectEntry(match.entryRef.entryId, "replace");
   };
 
-  const breadcrumbNavigation = (<nav className="browse-breadcrumbs" data-browse-breadcrumbs="true" aria-label={t("browseBreadcrumbLabel")}>
+  const breadcrumbNavigation = (<nav ref={crumbStrip} title={currentPath || undefined} className="browse-breadcrumbs" data-browse-breadcrumbs="true" aria-label={t("browseBreadcrumbLabel")}>
           {platform === "win32" && (
             <button className="wb-icon" type="button" aria-label={t("browseNavigateUp")} title={t("browseNavigateUp")}
               disabled={source.breadcrumbs.length < 2 && (syntheticCrumbs?.length ?? 0) < 2} onClick={navigateUp}>
@@ -619,19 +687,20 @@ export function BrowseMode({ locationRow }: { locationRow?: ReactNode } = {}) {
           {syntheticCrumbs
             ? syntheticCrumbs.map((crumb, index) => {
               const current = index === syntheticCrumbs.length - 1;
-              const label = index === 0 && /^[A-Za-z]:$/.test(crumb.label)
-                ? (language === "en" ? "This PC" : "本机")
-                : crumb.label;
+              const label = crumb.label;
+              // Reuse session references for the admitted suffix. Ancestors above
+              // the session root go through normal folder admission.
+              const admitted = source.breadcrumbs.at(index - syntheticCrumbs.length);
               return (
                 <span className="inline-flex min-w-0 items-center gap-1" key={`syn:${crumb.path}`}>
                   {index > 0 ? <ChevronRight className="browse-breadcrumb-separator" size={14} aria-hidden="true" /> : null}
                   <button
                     className="browse-breadcrumb"
                     type="button"
-                    disabled={current}
+                    disabled={current && !breadcrumbHost}
                     aria-current={current ? "page" : undefined}
                     title={crumb.path}
-                    onClick={() => void source.openKnownLocation(crumb.path, crumb.label)}
+                    onClick={current ? undefined : () => admitted ? source.navigateToBreadcrumb(admitted) : void source.openKnownLocation(crumb.path, crumb.label)}
                   >
                     {label}
                   </button>
@@ -651,9 +720,9 @@ export function BrowseMode({ locationRow }: { locationRow?: ReactNode } = {}) {
                   <button
                     className="browse-breadcrumb"
                     type="button"
-                    disabled={current}
+                    disabled={current && !breadcrumbHost}
                     aria-current={current ? "page" : undefined}
-                    onClick={() => source.navigateToBreadcrumb(breadcrumb)}
+                    onClick={current ? undefined : () => source.navigateToBreadcrumb(breadcrumb)}
                   >
                     {displayCrumbLabel}
                   </button>
@@ -666,31 +735,66 @@ export function BrowseMode({ locationRow }: { locationRow?: ReactNode } = {}) {
     <>
           {source.skippedEntries > 0 ? <NoticeBanner tone="warning" title={t("u3Incomplete")}>{t("u3Skipped").replace("{count}", String(source.skippedEntries))}</NoticeBanner> : null}
           {source.enumerationError ? (
-            <StateBlock
-              tone="error"
-              title={t("browseEnumerationFailedTitle")}
-              description={source.query.sort ? t("u3SortFailure") : t("browseEnumerationFailedDesc")}
-              primaryAction={(
-                <button className="browse-action" type="button" onClick={() => void source.refreshEnumeration()}>
-                  <RefreshCw size={15} aria-hidden="true" />
-                  {t("browseRefresh")}
-                </button>
-              )}
-            />
+            <div className="browse-empty">
+              <StateBlock
+                tone="error"
+                title={t(source.query.sort ? "browseSortFailedTitle" : "browseEnumerationFailedTitle")}
+                description={source.query.sort ? t("u3SortFailure") : t("browseEnumerationFailedDesc")}
+                secondaryAction={source.query.sort ? (
+                  <button type="button" className="browse-action" onClick={() => source.setSort(undefined)}>
+                    {t("u3NativeOrder")}
+                  </button>
+                ) : null}
+                primaryAction={(
+                  <button className="browse-action" type="button" onClick={() => void source.refreshEnumeration()}>
+                    <RefreshCw size={15} aria-hidden="true" />
+                    {t("browseRefresh")}
+                  </button>
+                )}
+              />
+            </div>
           ) : source.enumerationState === "loading" && visibleEntries.length === 0 ? (
             <StateBlock
               tone="info"
               title={t("browseEnumerationLoading")}
               description={t("fileLibraryBrowseTargetDesc")}
-              primaryAction={<LoaderCircle className="animate-spin" size={18} aria-label={t("browseEnumerationLoading")} />}
+              primaryAction={<LoaderCircle className="animate-spin motion-reduce:animate-none" size={18} aria-hidden="true" />}
             />
           ) : viewMode !== "columns" && source.enumerationState === "complete" && visibleEntries.length === 0 ? (
-            <StateBlock
-              title={t("browseEnumerationEmptyTitle")}
-              description={t("browseEnumerationEmptyDesc")}
-            />
+            <div className="browse-empty" data-browse-empty="true"
+              onContextMenu={(event) => {
+                event.preventDefault();
+                setBackgroundMenu({ x: event.clientX, y: event.clientY });
+              }}>
+              <StateBlock
+                title={emptyLabel}
+                description={emptyAction ? undefined : t("browseEnumerationEmptyDesc")}
+                primaryAction={emptyAction ?? (
+                  <button type="button" className="browse-action" onClick={() => useFileManagementStore.getState().requestAction("create_directory")}>
+                    <Folder size={15} aria-hidden="true" />
+                    {t("fmNewFolder")}
+                  </button>
+                )}
+              />
+            </div>
           ) : (
-            <section className="browse-results-panel" aria-label={t("browseCurrentFolder")}>
+            <section className="browse-results-panel" aria-label={t("browseCurrentFolder")}
+              onKeyDownCapture={platform === "darwin" ? (event) => {
+                if (!event.metaKey || event.altKey || event.ctrlKey || event.shiftKey || event.defaultPrevented ||
+                    event.nativeEvent.isComposing || event.keyCode === 229 ||
+                    (event.key !== "ArrowUp" && event.key !== "ArrowDown")) return;
+                if (!(event.target instanceof HTMLElement) ||
+                    !event.target.matches('[data-browse-list], [data-browse-grid], [role="option"]')) return;
+                event.preventDefault();
+                if (event.repeat) return;
+                if (event.key === "ArrowUp") navigateUp();
+                else {
+                  // In column view Tab can focus a row without changing the selection.
+                  const index = event.target.dataset.columnRowIndex;
+                  const entry = interaction.entryAt(index === undefined ? interaction.focusedIndex : Number(index));
+                  if (entry?.source === "browse") activateEntry(entry);
+                }
+              } : undefined}>
               {source.locationError && visibleEntries.length === 0 ? (
                 <NoticeBanner tone="warning" title={t("browseLocationUnavailable")}>
                   {t("browseLocationsDesc")}
@@ -699,6 +803,7 @@ export function BrowseMode({ locationRow }: { locationRow?: ReactNode } = {}) {
               {revealError ? <NoticeBanner tone="warning" title={revealError} /> : null}
               {shellMenuPending && shellMenuSlow ? <NoticeBanner tone="info" title={t("browseShellMenuStillWorking")} /> : null}
               {viewMode === "columns" ? <BrowseColumnView
+                currentEmpty={source.enumerationState === "complete" ? <>{emptyLabel}{emptyAction}</> : t("browseEnumerationSearching")}
                 source={source}
                 interaction={interaction}
                 t={t}
@@ -832,7 +937,7 @@ export function BrowseMode({ locationRow }: { locationRow?: ReactNode } = {}) {
             <FileLibraryContextMenu
               x={contextMenu.x}
               y={contextMenu.y}
-              title={contextMenu.entry.displayName}
+              title={multipleEntries ? t("statusSelectedDirectory").replace("{count}", source.selectedCount.toLocaleString()) : contextMenu.entry.displayName}
               ariaLabel={t("browseContextMenu")}
               items={browseContextItems}
               closing={contextClosing}
@@ -845,7 +950,10 @@ export function BrowseMode({ locationRow }: { locationRow?: ReactNode } = {}) {
             title={source.browse.location.displayName}
             ariaLabel={t("browseContextMenu")}
             items={backgroundContextItems}
-            onClose={() => setBackgroundMenu(null)}
+            onClose={(reason) => {
+              setBackgroundMenu(null);
+              if (reason === "escape") restoreBrowseFocus(query("[data-browse-empty] button"));
+            }}
           /> : null}
         </div>
       </div>
@@ -872,7 +980,7 @@ export function BrowseMode({ locationRow }: { locationRow?: ReactNode } = {}) {
             availableBytes={freeBytes}
             language={language}
             statusText={[changeStatusText ?? statusText].filter(Boolean).join(" · ")}
-            sourceText={`● ${locName} · ${completion === "complete" ? t("browseEnumerationCompleteShort") : t("browseEnumerationPartialShort")}${freeSuffix}`}
+            sourceText={`● ${locName} · ${source.enumerationError ? t("browseReadFailed") : source.enumerationState === "loading" ? t("browseEnumerationLoading") : completion === "complete" ? t("browseEnumerationCompleteShort") : t("browseEnumerationPartialShort")}${freeSuffix}`}
             live
             t={t}
           />
@@ -921,47 +1029,57 @@ export function BrowseLocationPicker({
   t: ReturnType<typeof useI18nContext>["t"];
 }) {
   const unavailable = usePane()?.restoreError;
+  const { locationState, locations, locationError, admissionLoading, admissionError,
+    chooseFolder, openKnownLocation, loadLocations, activateLocation } = source;
+  return <BrowseStartContent detached={detached} unavailable={unavailable} t={t}
+    locationState={locationState} locations={locations} locationError={locationError}
+    admissionLoading={admissionLoading} admissionError={admissionError}
+    chooseFolder={chooseFolder} openKnownLocation={openKnownLocation}
+    loadLocations={loadLocations} activateLocation={activateLocation} />;
+}
+
+type StartSource = Pick<ReturnType<typeof useBrowseSourceOwner>,
+  "locationState" | "locations" | "locationError" | "admissionLoading" | "admissionError" |
+  "chooseFolder" | "openKnownLocation" | "loadLocations" | "activateLocation">;
+
+// Pane focus and toolbar layout change on every return. The cards only
+// depend on location data and admission state.
+const BrowseStartContent = memo(function BrowseStartContent({
+  detached, unavailable, t, ...source
+}: StartSource & {
+  detached: boolean;
+  unavailable?: string;
+  t: ReturnType<typeof useI18nContext>["t"];
+}) {
+  const onScroll = useScrollActivity();
   const showLoading = source.locationState === "loading" && source.locations.length === 0;
   const showFailed = source.locationState === "failed" && source.locations.length === 0;
   const showEmpty = source.locationState === "ready" && source.locations.length === 0;
   const places = useBrowsePlaces({
     enabled: true,
-    openPath: (path, displayName) => source.openKnownLocation(path, displayName),
+    // Favorites and recent places belong to navigation, not the start cards.
+    includeSaved: false,
+    openPath: source.openKnownLocation,
     t
   });
 
   return (
-    <div className="browse-mode" data-browse-source-owner="browse" data-browse-state="locations">
-      <header className="browse-mode-header">
-        <div className="browse-location-intro min-w-0">
-          {/* v3.44 起始页：图标 → 标题 → 一行说明 */}
-          <span className="browse-start-icon" aria-hidden="true"><Folder size={18} /></span>
-          <h2 className="browse-mode-title truncate text-base font-semibold">{detached ? t("fileLibraryBrowseDetachedTitle") : t("browseLocationsTitle")}</h2>
-          <p className="browse-mode-description">
-            {detached ? t("fileLibraryBrowseDetachedDesc") : t("browseLocationsDesc")}
-          </p>
+    <div className="browse-mode" data-browse-source-owner="browse" data-browse-state="locations" onScroll={onScroll}>
+      <header className="browse-start-heading">
+        <div className="min-w-0">
+          <h2>{detached ? t("fileLibraryBrowseDetachedTitle") : t("browseLocationsTitle")}</h2>
+          <p>{detached ? t("fileLibraryBrowseDetachedDesc") : t("browseLocationsDesc")}</p>
         </div>
-        <div className="flex flex-wrap items-center justify-end gap-2">
-          <button
-            className="browse-action"
-            type="button"
-            disabled={source.admissionLoading}
-            data-browse-choose-folder="true"
-            onClick={() => void source.chooseFolder()}
-          >
-            <FolderOpen size={15} aria-hidden="true" />
-            {t("browseChooseFolder")}
-          </button>
-          <button
-            className="browse-action"
-            type="button"
-            disabled={source.locationState === "loading" || source.admissionLoading}
-            onClick={() => { void source.loadLocations(); void places.reload(); }}
-          >
-            <RefreshCw size={15} aria-hidden="true" />
-            {t("browseLocationsRetry")}
-          </button>
-        </div>
+        <button
+          className="browse-action browse-start-choose"
+          type="button"
+          disabled={source.admissionLoading}
+          data-browse-choose-folder="true"
+          onClick={() => void source.chooseFolder()}
+        >
+          <FolderOpen size={15} aria-hidden="true" />
+          {t("browseChooseFolder")}
+        </button>
       </header>
 
       {unavailable && <div role="alert" className="grid min-w-0 gap-2 p-3 text-sm">
@@ -988,8 +1106,21 @@ export function BrowseLocationPicker({
 
       <BrowsePlacesSection places={places} t={t} />
 
+      <StartDevices places={places} busy={source.admissionLoading} t={t} />
+
       <div className="browse-location-panel">
-        <h3 className="browse-location-section-title">{t("browseLocationsLibraryTitle")}</h3>
+        <div className="browse-start-library-heading">
+          <h3 className="browse-location-section-title">{t("browseLocationsLibraryTitle")}</h3>
+          <button
+            className="browse-action"
+            type="button"
+            disabled={source.locationState === "loading" || source.admissionLoading}
+            onClick={() => { void source.loadLocations(); void places.reload(); }}
+          >
+            <RefreshCw size={15} aria-hidden="true" />
+            {t("browseLocationsRetry")}
+          </button>
+        </div>
         {showLoading ? (
           <StateBlock
             tone="info"
@@ -1001,12 +1132,6 @@ export function BrowseLocationPicker({
             tone="error"
             title={t("browseLocationsEmptyTitle")}
             description={t("browseLocationsEmptyDesc")}
-            primaryAction={(
-              <button className="browse-action" type="button" onClick={() => void source.loadLocations()}>
-                <RefreshCw size={15} aria-hidden="true" />
-                {t("browseLocationsRetry")}
-              </button>
-            )}
           />
         ) : showEmpty ? (
           <StateBlock
@@ -1023,6 +1148,33 @@ export function BrowseLocationPicker({
       </div>
     </div>
   );
+});
+
+function StartDevices({ places, busy, t }: {
+  places: ReturnType<typeof useBrowsePlaces>;
+  busy: boolean;
+  t: ReturnType<typeof useI18nContext>["t"];
+}) {
+  const { mounted } = places;
+  if (!mounted.locations.length && !mounted.failed && !mounted.loading) return null;
+  const groups = [
+    { title: t("navThisComputer"), locations: mounted.locations.filter(item => item.kind !== "cloud_provider" && !["removable", "network"].includes(item.volume?.kind ?? "")) },
+    { title: t("navExternalDevices"), locations: mounted.locations.filter(item => item.kind !== "cloud_provider" && ["removable", "network"].includes(item.volume?.kind ?? "")) },
+    { title: t("filesCloudProvider"), locations: mounted.locations.filter(item => item.kind === "cloud_provider") }
+  ];
+  return <div className="browse-start-devices">
+    {mounted.loading && !mounted.locations.length && <p role="status">{t("browseLocationsLoading")}</p>}
+    {mounted.failed && <p role="status">{t("filesVolumesUnavailable")}</p>}
+    {groups.map(({ title, locations }) => locations.length > 0 && (
+      <section key={title} aria-label={title}>
+        <h3 className="browse-location-section-title">{title}</h3>
+        <div className="browse-device-grid">
+          <MountedVolumeList mounted={{ ...mounted, locations }} t={t} startPage busy={busy || places.openingKey !== null}
+            onOpen={item => void places.openPlace(projectKnownLocations([item], t)[0]!)} />
+        </div>
+      </section>
+    ))}
+  </div>;
 }
 
 function BrowsePlacesSection({
@@ -1032,7 +1184,8 @@ function BrowsePlacesSection({
   places: ReturnType<typeof useBrowsePlaces>;
   t: ReturnType<typeof useI18nContext>["t"];
 }) {
-  if (places.state === "loading" && places.entries.length === 0) {
+  const shortcuts = places.entries.filter((entry) => entry.kind === "system" && !entry.volume);
+  if (places.state === "loading" && shortcuts.length === 0) {
     return (
       <section className="browse-places" data-browse-places-state="loading" aria-busy="true">
         <h3 className="browse-location-section-title">{t("browsePlacesTitle")}</h3>
@@ -1040,7 +1193,7 @@ function BrowsePlacesSection({
       </section>
     );
   }
-  if (places.entries.length === 0) {
+  if (shortcuts.length === 0) {
     return (
       <section className="browse-places" data-browse-places-state={places.state}>
         <h3 className="browse-location-section-title">{t("browsePlacesTitle")}</h3>
@@ -1053,13 +1206,20 @@ function BrowsePlacesSection({
       <h3 className="browse-location-section-title">{t("browsePlacesTitle")}</h3>
       <div className="browse-location-grid" data-browse-places="true">
         {/* 起始页的「常用位置」只放系统文件夹；磁盘卷与收藏/最近位置另有归属 */}
-        {places.entries.filter((entry) => entry.kind === "system" && !entry.volume).map((entry) => (
+        {shortcuts.map((entry) => (
           <BrowsePlaceCard key={entry.key} entry={entry} places={places} t={t} />
         ))}
       </div>
     </section>
   );
 }
+
+const placeIcons: Record<string, typeof Folder> = {
+  "system:home": House,
+  "system:desktop": Monitor,
+  "system:downloads": Download,
+  "system:documents": FileText
+};
 
 function BrowsePlaceCard({
   entry,
@@ -1071,16 +1231,12 @@ function BrowsePlaceCard({
   t: ReturnType<typeof useI18nContext>["t"];
 }) {
   const opening = places.openingKey === entry.key;
-  const icon = entry.kind === "favorite"
-    ? <Star size={17} aria-hidden="true" />
-    : entry.kind === "recent"
-      ? <Clock3 size={17} aria-hidden="true" />
-      : <Folder size={17} aria-hidden="true" />;
-  /* v3.44 的常用位置是整块可点的卡：图标 / 名称 / 状态，没有第二颗按钮 */
+  const Icon = placeIcons[entry.key] ?? Folder;
   return (
     <article
       className={`browse-location-card browse-place-card${entry.openable ? "" : " is-unavailable"}`}
       data-browse-place={entry.kind}
+      data-shortcut={entry.key}
       data-browse-place-openable={entry.openable ? "true" : "false"}
     >
       <button
@@ -1092,7 +1248,7 @@ function BrowsePlaceCard({
         onClick={() => void places.openPlace(entry)}
       >
         <span className="browse-location-card-icon browse-place-icon" aria-hidden="true">
-          {opening ? <LoaderCircle className="animate-spin" size={16} /> : icon}
+          {opening ? <LoaderCircle className="animate-spin" size={16} /> : <Icon size={18} />}
         </span>
         <strong className="browse-place-name">{entry.label}</strong>
         <span className="browse-place-meta">{opening ? t("browseLocationOpening") : browsePlaceStatusLabel(entry, t)}</span>
@@ -1107,7 +1263,7 @@ function BrowseLocationCard({
   t
 }: {
   location: LocationDescriptor;
-  source: ReturnType<typeof useBrowseSourceOwner>;
+  source: StartSource;
   t: ReturnType<typeof useI18nContext>["t"];
 }) {
   const activatable = isActivatableLocation(location);

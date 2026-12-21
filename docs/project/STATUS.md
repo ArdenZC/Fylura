@@ -1,6 +1,8 @@
 # Fylura Project Status
 
-Last verified: 2026-12-15 against `master@1faaf56c03983c307d070a8626df245603f6b9bc` (#626). Fylura remains v1.0.0 with the independently accepted v3.42 design. Q01 freezes new feature scope across S01–S08. The unified development candidate is [draft #647](https://github.com/ArdenZC/Fylura/pull/647), starting at 1baf4cf5. Focus on quality, compatibility and installed acceptance. #642 stays frozen. S09, S10 and new themes remain paused. RELEASE=NO_GO. [#487](https://github.com/ArdenZC/Fylura/issues/487) owns native acceptance.
+2026-12-17 · Owner reopened the dual-theme frontend scope on master #649 (a1ae0a02). Liquid Glass v3.0 and Classic share the existing file workbench. This branch implements appearance controls and local wallpapers. Native Windows and macOS acceptance remain pending. Other Q01 freezes and RELEASE=NO_GO remain in effect.
+
+Last verified: 2026-12-15 against `master@1faaf56c03983c307d070a8626df245603f6b9bc` (#626). Fylura remains v1.0.0 with the independently accepted v3.42 design. Q01 freezes new feature scope across S01–S08. The unified development candidate is [draft #647](https://github.com/ArdenZC/Fylura/pull/647), starting at 1baf4cf5. Focus on quality, compatibility and installed acceptance. #642 stays frozen. S09 and S10 remain paused. RELEASE=NO_GO. [#487](https://github.com/ArdenZC/Fylura/issues/487) owns native acceptance.
 
 Q01 update (2026-12-16): [Combined qualification and platform matrix](../qa/evidence/q01/README.md) records bounded content continuation, restart tests and Windows Browse refresh fixes. Product build 2e0d477e remains unsigned and lacks installed acceptance. Keep R05, #603, #446 and #487 open.
 

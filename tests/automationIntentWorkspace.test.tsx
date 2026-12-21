@@ -55,6 +55,9 @@ describe("PM-02A Intent-first workspace", () => {
     const origin = button("Create intent"); origin.focus(); await click("Create intent");
     await act(async () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())));
     expect(document.activeElement?.tagName).toBe("INPUT");
+    const footer = document.querySelector('[role="dialog"] footer')!;
+    expect(footer.textContent).toContain(makeTranslator("en")("automationFixedPolicy"));
+    expect(footer.querySelector('button[type="submit"]')).not.toBeNull();
     await input(0, "Review docs"); await input(1, "annual");
     vi.mocked(automationApi.createAutomationIntent).mockResolvedValue(intent);
     vi.mocked(automationApi.listAutomationIntents).mockResolvedValue([intent]);

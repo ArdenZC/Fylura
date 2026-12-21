@@ -12,6 +12,52 @@ import { browsePlaceStatusLabel, projectKnownLocations, projectMountedNetworkSta
 import { mostSpecificFileLibraryRoot } from "../src/views/fileLibrary/pathSemantics";
 const usb: KnownLocation = { id: "usb", kind: "volume", path: "E:/", displayName: "USB", available: true };
 afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
+it("hands successful entry discovery to the first pane only and keeps refresh live", async () => {
+  vi.useFakeTimers();
+  const load = vi.fn().mockResolvedValueOnce([usb]).mockResolvedValue([]);
+  const projection = new MountedLocationProjection(load);
+  await projection.prepareEntry();
+  const stop = projection.subscribe(vi.fn());
+  expect(load).toHaveBeenCalledTimes(1);
+  expect(projection.getSnapshot().locations).toEqual([usb]);
+  window.dispatchEvent(new Event("focus"));
+  expect(load).toHaveBeenCalledTimes(2);
+  await vi.advanceTimersByTimeAsync(0);
+  await projection.refresh(true);
+  expect(load).toHaveBeenCalledTimes(3);
+  stop();
+  const close = projection.subscribe(vi.fn());
+  expect(load).toHaveBeenCalledTimes(4);
+  close();
+});
+
+it("consumes the entry handoff even when the pane subscribes before discovery finishes", async () => {
+  const load = vi.fn().mockResolvedValue([usb]);
+  const projection = new MountedLocationProjection(load);
+  const pending = projection.prepareEntry();
+  const stop = projection.subscribe(vi.fn());
+  await pending;
+  expect(load).toHaveBeenCalledTimes(1);
+  stop();
+  const close = projection.subscribe(vi.fn());
+  expect(load).toHaveBeenCalledTimes(2);
+  close();
+});
+
+it.each(["expired", "failed"])("refreshes on subscription after %s entry discovery", async reason => {
+  vi.useFakeTimers();
+  const load = vi.fn().mockResolvedValue([usb]);
+  if (reason === "failed") load.mockRejectedValueOnce(Error("offline"));
+  const projection = new MountedLocationProjection(load);
+  await projection.prepareEntry();
+  if (reason === "expired") await vi.advanceTimersByTimeAsync(300);
+  const stop = projection.subscribe(vi.fn());
+  expect(load).toHaveBeenCalledTimes(2);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(projection.getSnapshot().failed).toBe(false);
+  stop();
+});
+
 it("shares one foreground discovery request across panes and stops polling after the last pane closes", async () => {
   vi.useFakeTimers();
   const load = vi.fn().mockResolvedValue([usb, { ...usb, id: "home", kind: "folder" }]);
@@ -21,6 +67,7 @@ it("shares one foreground discovery request across panes and stops polling after
   await projection.refresh();
   expect(load).toHaveBeenCalledTimes(1);
   expect(projection.getSnapshot().locations).toEqual([usb]);
+  expect(projection.getSnapshot().folders).toEqual([{ ...usb, id: "home", kind: "folder" }]);
   await vi.advanceTimersByTimeAsync(5000);
   expect(load).toHaveBeenCalledTimes(2);
   stopA(); stopB();
@@ -204,6 +251,39 @@ it("verifies SMB only after an explicit Browse enumeration and resets stale fail
   expect(projection.getSnapshot().locations[0]).toMatchObject({ available: true, volume: { availability: "available" } });
 });
 
+it("starts active place lists in the loading state without a separate idle render", () => {
+  function Places({ enabled }: { enabled: boolean }) {
+    return useBrowsePlaces({ enabled, openPath: async () => false, t: makeTranslator("en") }).state;
+  }
+  expect(renderToString(createElement(Places, { enabled: true }))).toBe("loading");
+  expect(renderToString(createElement(Places, { enabled: false }))).toBe("idle");
+});
+
+it("shows system folders without waiting on saved places and clears them on discovery failure", async () => {
+  const folder: KnownLocation = { id: "home", displayName: "Home", kind: "folder", path: "C:/home", available: true };
+  const locations = vi.spyOn(fileManagementApi, "fileLibraryKnownLocations").mockResolvedValue([folder, usb]);
+  const saved = vi.spyOn(fileManagementApi, "fileLibraryPlaces").mockResolvedValue([]);
+  const t = makeTranslator("en");
+  const element = document.createElement("div");
+  const root = createRoot(element);
+  function Picker() {
+    const places = useBrowsePlaces({ enabled: true, includeSaved: false, openPath: async () => false, t });
+    return [places.state, ...places.entries.map(item => item.key)].join(" ");
+  }
+  try {
+    await act(async () => { root.render(createElement(Picker)); });
+    expect(element.textContent).toBe("ready system:home");
+    expect(saved).not.toHaveBeenCalled();
+    locations.mockRejectedValueOnce(new Error("offline"));
+    await act(async () => { await mountedLocations.refresh(); });
+    expect(element.textContent).toBe("failed");
+    await act(async () => { await mountedLocations.refresh(); });
+    expect(element.textContent).toBe("ready system:home");
+  } finally {
+    await act(async () => { root.unmount(); });
+  }
+});
+
 it("resets mounted SMB observations when the Browse Places refresh action is used", async () => {
   vi.spyOn(fileManagementApi, "fileLibraryKnownLocations").mockResolvedValue([]);
   vi.spyOn(fileManagementApi, "fileLibraryPlaces").mockResolvedValue([]);
@@ -293,7 +373,7 @@ it("renders a connected unlettered SMB share as an openable network location", (
   const onOpen = vi.fn();
   const html = renderToString(createElement(MountedVolumeList, {
     mounted: {
-      locations: [smb], loading: false, failed: false, ejectingId: null, ejectError: null,
+      folders: [], locations: [smb], loading: false, failed: false, ejectingId: null, ejectError: null,
       refresh: async () => undefined, recordNetworkBrowse: () => undefined, eject: async () => undefined
     },
     onOpen,
@@ -347,7 +427,7 @@ it("renders real capacity, read-only chip and eject affordance for a mounted vol
   };
   const html = renderToString(createElement(MountedVolumeList, {
     mounted: {
-      locations: [volume], loading: false, failed: false, ejectingId: null, ejectError: null,
+      folders: [], locations: [volume], loading: false, failed: false, ejectingId: null, ejectError: null,
       refresh: async () => undefined, recordNetworkBrowse: () => undefined, eject: async () => undefined
     },
     onOpen: () => undefined,
@@ -359,4 +439,11 @@ it("renders real capacity, read-only chip and eject affordance for a mounted vol
   // 40 of 100 GB free → 60% used.
   expect(html).toContain('style="width:60%"');
   expect(html).toContain("file-library-device-eject");
+});
+
+it("keeps mounted cloud roots out of folder shortcuts and preserves explicit open paths", () => {
+  const cloud: KnownLocation = { ...usb, kind: "cloud_provider", id: "cloud", displayName: "Cloud", path: "C:/Users/Test/Cloud" };
+  const entries = projectKnownLocations([usb, cloud, { ...usb, kind: "folder", id: "home" }], makeTranslator("en"));
+  expect(entries.filter(entry => !entry.volume).map(entry => entry.key)).toEqual(["system:home"]);
+  expect(entries[1]).toMatchObject({ path: cloud.path, openable: true });
 });

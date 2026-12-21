@@ -13,6 +13,8 @@ import {
 } from "../../../contexts/AppContexts";
 import { fileManagementApi } from "../../../api/fileManagementApi";
 import { useFileLibraryExperience } from "../FileLibraryExperienceProvider";
+import { isFileLibraryShortcutExcludedTarget } from "../fileLibraryInteraction";
+import { historySwipe } from "./trackpad";
 import { usePane } from "./PaneContext";
 import { readableError } from "../../../utils/viewHelpers";
 import { isBrowserMockEnabled } from "../../../utils/runtimeMode";
@@ -33,6 +35,27 @@ export function PathBar() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const input = useRef<HTMLInputElement | null>(null);
+  const editor = useRef<HTMLFormElement>(null);
+  const editButton = useRef<HTMLButtonElement>(null);
+  const restoreEditFocus = useRef(false);
+  const swipe = useRef(historySwipe());
+  const cancelEditing = () => {
+    restoreEditFocus.current = true;
+    setEditing(false);
+  };
+  useEffect(() => {
+    if (!editing) return;
+    const outside = (event: Event) => {
+      if (event.target instanceof Node && !editor.current?.contains(event.target)) setEditing(false);
+    };
+    document.addEventListener("pointerdown", outside, true);
+    document.addEventListener("focusin", outside, true);
+    return () => {
+      document.removeEventListener("pointerdown", outside, true);
+      document.removeEventListener("focusin", outside, true);
+    };
+  }, [editing]);
+  useEffect(() => { setEditing(false); }, [pane?.id, pane?.focused, state.detachedBrowse]);
   const visibleRef = useRef(pane?.visible ?? true);
   visibleRef.current = pane?.visible ?? true;
   useEffect(() => {
@@ -73,6 +96,10 @@ export function PathBar() {
     };
   }, [sessionId, pathId, targetKey, updateLocation]);
   useEffect(() => {
+    if (!editing && restoreEditFocus.current) {
+      restoreEditFocus.current = false;
+      editButton.current?.focus({ preventScroll: true });
+    }
     if (editing && !busy) {
       input.current?.focus();
       input.current?.select();
@@ -83,18 +110,16 @@ export function PathBar() {
     const shortcut = (event: globalThis.KeyboardEvent) => {
       if (
         event.defaultPrevented ||
-        event.isComposing ||
+        event.isComposing || event.keyCode === 229 || event.shiftKey || event.repeat ||
         document.querySelector('[aria-modal="true"]')
       )
         return;
-      if (
-        event.altKey &&
-        !event.ctrlKey &&
-        !event.metaKey &&
-        (event.key === "ArrowLeft" || event.key === "ArrowRight")
-      ) {
+      const historyKeys = platform === "darwin"
+        ? event.metaKey && !event.altKey && !event.ctrlKey && (event.key === "[" || event.key === "]")
+        : event.altKey && !event.ctrlKey && !event.metaKey && (event.key === "ArrowLeft" || event.key === "ArrowRight");
+      if (historyKeys && !isFileLibraryShortcutExcludedTarget(event.target)) {
         event.preventDefault();
-        void navigateHistory(event.key === "ArrowLeft" ? "back" : "forward");
+        void navigateHistory(event.key === "ArrowLeft" || event.key === "[" ? "back" : "forward");
         return;
       }
       if (
@@ -113,7 +138,25 @@ export function PathBar() {
     };
     window.addEventListener("keydown", shortcut);
     return () => window.removeEventListener("keydown", shortcut);
-  }, [pane?.focused, pane?.visible, activePath]);
+  }, [pane?.focused, pane?.visible, activePath, platform, busy, controller]);
+  useEffect(() => {
+    const root = pane?.rootRef.current;
+    if (platform !== "darwin" || !root || !pane?.focused || !pane.visible) return;
+    const wheel = (event: WheelEvent) => {
+      const list = event.target instanceof Element
+        ? event.target.closest<HTMLElement>("[data-browse-list], [data-browse-grid]") : null;
+      const direction = swipe.current(event, !!list && !busy && !editing && !event.ctrlKey &&
+        list.scrollWidth <= list.clientWidth && !isFileLibraryShortcutExcludedTarget(event.target) &&
+        !document.querySelector('[aria-modal="true"]'));
+      if (!direction) return;
+      if (direction === "back" ? !canGoBack :
+          state.workspace.session.historyIndex >= state.workspace.session.history.length - 1) return;
+      void navigateHistory(direction);
+    };
+    root.addEventListener("wheel", wheel, { passive: true });
+    return () => root.removeEventListener("wheel", wheel);
+  }, [platform, pane?.rootRef, pane?.focused, pane?.visible, busy, editing, canGoBack, state.workspace.session, controller]);
+
   async function navigate(path: string) {
     if (busy || !path.trim()) return;
     setBusy(true);
@@ -153,6 +196,20 @@ export function PathBar() {
       setBusy(false);
     }
   }
+  // Breadcrumbs arrive through a React portal. Listen on their DOM host so
+  // current-folder clicks and blank-space clicks use the same editor.
+  const bar = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const node = bar.current;
+    if (!node || editing || busy || state.mode !== "browse") return;
+    const begin = (event: MouseEvent) => {
+      if (!(event.target instanceof Element) || event.target.closest("button:not([aria-current]), input, form, a")) return;
+      setValue(activePath);
+      setEditing(true);
+    };
+    node.addEventListener("click", begin);
+    return () => node.removeEventListener("click", begin);
+  }, [activePath, editing, busy, state.mode]);
   const edit = () => {
     setValue(activePath);
     setEditing(true);
@@ -162,11 +219,8 @@ export function PathBar() {
       <div
         className="wb-pathbar"
         aria-label={t("wbPathNavigation")}
-        onClick={(event) => {
-          if (editing || busy || state.mode !== "browse") return;
-          if (event.target instanceof Element && event.target.closest("button:not(:disabled), input, form, a")) return;
-          edit();
-        }}
+        title={!editing && activePath ? activePath : undefined}
+        ref={bar}
       >
         <button
           type="button"
@@ -194,10 +248,11 @@ export function PathBar() {
         </button>
         {pane && <div id={`wb-crumbs-${pane.id}`} className="wb-crumbs" hidden={editing || state.mode !== "browse" || state.detachedBrowse} />}
         {!editing && !activePath && (
-          <span className="wb-crumbs-empty">{t("fileLibraryNoFolderOpen")}</span>
+          <span className="wb-crumbs-empty">{t(state.detachedBrowse ? "navStart" : "fileLibraryNoFolderOpen")}</span>
         )}
         {editing ? (
           <form
+            ref={editor}
             className="wb-path-edit"
             onSubmit={(event) => {
               event.preventDefault();
@@ -212,9 +267,10 @@ export function PathBar() {
               placeholder={t("fmPathHint")}
               onChange={(event) => setValue(event.target.value)}
               onKeyDown={(event) => {
-                if (event.key === "Escape") {
+                if (event.key === "Escape" && !event.nativeEvent.isComposing) {
                   event.preventDefault();
-                  setEditing(false);
+                  event.stopPropagation();
+                  cancelEditing();
                 }
               }}
             />
@@ -230,7 +286,7 @@ export function PathBar() {
               className="wb-icon"
               aria-label={t("fmCancel")}
               disabled={busy}
-              onClick={() => setEditing(false)}
+              onClick={cancelEditing}
             >
               <X size={15} />
             </button>
@@ -268,6 +324,7 @@ export function PathBar() {
             </nav>
             <button
               className="wb-icon"
+              ref={editButton}
               aria-label={t("wbEditPath")}
               title={`${t("wbEditPath")} (${platform === "darwin" ? "⌘L" : "Ctrl+L"})`}
               onClick={edit}

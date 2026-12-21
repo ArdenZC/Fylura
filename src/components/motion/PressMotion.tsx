@@ -1,4 +1,5 @@
 import { useEffect } from "react";
+import { prefersReducedMotion } from "../../utils/motion";
 
 /**
  * Delegated press feedback.
@@ -51,6 +52,7 @@ export function PressMotion() {
     const releaseTimers = new WeakMap<HTMLElement, number>();
 
     const begin = (target: EventTarget | null) => {
+      if (prefersReducedMotion() || document.documentElement.dataset.glassMotion === "light") return;
       const next = pressTarget(target);
       if (!next) return;
       if (active && active !== next) release();

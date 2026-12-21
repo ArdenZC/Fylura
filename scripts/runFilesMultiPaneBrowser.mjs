@@ -17,6 +17,36 @@ async function setPaneCount(page, count) {
 async function readPaneCount(page) {
   return page.locator('[data-pane-menu] .wb-pane-menu-trigger').getAttribute('data-pane-count');
 }
+async function assertMarquee(page, pane) {
+    const area = pane.locator('.shared-file-list');
+    const first = area.locator('[data-file-entry-name="Document-000.md"]');
+    await first.click();
+    const r = await area.boundingBox();
+    const x = r.x + 63, y = r.y + 2;
+    const overlay = page.locator('.file-selection-marquee');
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + 120, y + 115, { steps: 6 });
+    await overlay.waitFor();
+    const rect = await overlay.boundingBox();
+    assert.ok(Math.abs(rect.x - x) <= 1 && Math.abs(rect.y - y) <= 1);
+    await page.keyboard.press('Escape');
+    await overlay.waitFor({ state: 'detached' });
+    await page.mouse.up();
+    assert.equal(await area.locator('[aria-selected=true]').count(), 1);
+    assert.equal(await first.getAttribute('aria-selected'), 'true');
+
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + 145, r.y + r.height - 5, { steps: 6 });
+    await page.waitForFunction(el => el.scrollTop > 300, await area.elementHandle());
+    await page.mouse.up();
+    await overlay.waitFor({ state: 'detached' });
+    await area.evaluate(el => el.scrollTop = 0);
+    await area.locator('[data-file-entry-name="Document-000.md"][aria-selected=true]').waitFor();
+    await area.locator('[data-file-entry-name="Document-001.txt"][aria-selected=true]').waitFor();
+    await first.click();
+}
 async function assertPortalOwnership(page) {
   const activeMoreSlot = page.locator('[data-wb-more-slot="active"]');
   const docked = page.locator('[data-file-management][data-compact-dock="true"]');
@@ -113,9 +143,74 @@ try {
     await navigatePane(page, panes.nth(0), 'C:/U3/Left');
     assert.equal(await readPaneCount(page), '1');
     await assertPortalOwnership(page);
+    const filter = page.getByLabel('Filter folder', { exact: true });
+    await filter.fill('no-such-file-331');
+    const empty = panes.first().locator('[data-browse-empty]');
+    const clear = empty.getByRole('button', { name: 'Clear filters' });
+    await clear.waitFor();
+    assert.match(await empty.innerText(), /No items match your filters/);
+    await empty.click({ button: 'right', position: { x: 8, y: 8 } });
+    const background = page.getByRole('menu');
+    await background.waitFor();
+    await background.press('Escape');
+    await empty.locator('button:focus').waitFor();
+    await page.keyboard.press('Enter');
+    await panes.first().locator('[data-file-entry-name="Document-000.md"]').waitFor();
+    assert.equal(await filter.inputValue(), '');
+    await assertMarquee(page, panes.first());
+    await page.keyboard.press('Control+l');
+    const pathInput = page.getByRole('textbox', { name: 'Folder path', exact: true });
+    await pathInput.fill('C:/not-submitted');
+    await pathInput.press('Escape');
+    await page.locator('.wb-pathbar button:focus').waitFor();
+    await page.keyboard.press('Control+l');
+    assert.equal(await pathInput.inputValue(), 'C:/U3/Left');
+    await pathInput.press('Escape');
+
+    const divider = panes.first().locator('.shared-file-list-column-resize').first();
+    const before = await divider.boundingBox();
+    const widths = () => page.evaluate(() => localStorage.getItem('fylura.files.listColumnWidths'));
+    const saved = await widths();
+    const x = before.x + before.width / 2;
+    const y = before.y + before.height / 2;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x - 28, y, { steps: 4 });
+    assert.ok((await divider.boundingBox()).x < before.x - 20);
+    await page.keyboard.press('Escape');
+    await page.mouse.up();
+    assert.equal((await divider.boundingBox()).x, before.x);
+    assert.equal(await widths(), saved);
+
     let contextMenu = await openContextMenuForPane(page, panes.nth(0), 'Document-000.md');
-    await contextMenu.press('Escape');
+    const menuItems = contextMenu.getByRole('menuitem', { disabled: false });
+    await menuItems.nth(1).hover();
+    assert.ok(await menuItems.nth(1).evaluate(item => document.activeElement === item));
+    await page.setViewportSize({ width: 760, height: 470 });
+    await page.keyboard.press('End');
+    await page.waitForFunction(() => {
+        const menu = document.querySelector('[data-context-menu]');
+        const rect = menu?.getBoundingClientRect();
+        return rect && rect.left >= 7 && rect.top >= 7 && rect.right <= innerWidth - 7 &&
+            rect.bottom <= innerHeight - 7 && menu.contains(document.activeElement) &&
+            !document.querySelector('[aria-modal="true"]');
+    });
+    assert.ok(await menuItems.last().evaluate(item => document.activeElement === item && item.getBoundingClientRect().bottom <= innerHeight));
+    await page.keyboard.press('Escape');
     await contextMenu.waitFor({ state: 'detached' });
+    await page.setViewportSize({ width: 1800, height: 1100 });
+    const previewRow = panes.first().locator('[data-file-entry-name="Document-000.md"]');
+    await previewRow.click();
+    const listedSize = await previewRow.locator('.shared-file-list-size').innerText();
+    await page.keyboard.press('Space');
+    const preview = page.locator('[data-preview-host="zen-floating"]');
+    await preview.locator('[data-preview-details-toggle]').click();
+    const facts = preview.locator('[data-preview-details-facts]');
+    await facts.getByText('Basic information only', { exact: true }).waitFor();
+    assert.equal(await facts.locator('div').filter({ hasText: 'Size' }).locator('dd').innerText(), listedSize);
+    await page.keyboard.press('Escape');
+    await preview.waitFor({ state: 'detached' });
+    await panes.first().locator('.shared-file-list:focus').waitFor();
     for (const count of [2, 3, 4]) {
         await setPaneCount(page, count);
         assert.equal(await readPaneCount(page), String(count));
@@ -125,6 +220,7 @@ try {
         contextMenu = await openContextMenuForPane(page, panes.nth(index), 'Document-000.md');
         await contextMenu.press('Escape');
         await contextMenu.waitFor({ state: 'detached' });
+        await panes.nth(index).locator('.shared-file-list:focus').waitFor();
     }
     // Context actions must follow the pane that opened the menu, even when a
     // different pane held focus immediately before the right-click.
@@ -139,10 +235,18 @@ try {
     await contextMenu.getByRole('menuitem', { name: 'Rename', exact: true }).click();
     const renameDialog = page.locator('[data-fm-dialog="name"]');
     await renameDialog.waitFor();
-    assert.equal(await renameDialog.locator('input').inputValue(), 'Document-000.md');
+    const renameInput = renameDialog.locator('input');
+    assert.equal(await renameInput.inputValue(), 'Document-000.md');
+    assert.deepEqual(await renameInput.evaluate(el => [el.selectionStart, el.selectionEnd]), [0, 12]);
+    const submitRename = renameDialog.locator('button[type=submit]');
+    assert.ok(await submitRename.isDisabled());
+    await page.keyboard.type('New name');
+    assert.equal(await renameInput.inputValue(), 'New name.md');
+    assert.ok(await submitRename.isEnabled());
     assert.equal(await page.getByRole('menu').count(), 0);
     await renameDialog.getByRole('button', { name: 'Cancel', exact: true }).click();
     await renameDialog.waitFor({ state: 'detached' });
+    await rightPane.locator('.shared-file-list:focus').waitFor();
 
     contextMenu = await openContextMenuForPane(page, rightPane, 'Document-002.md');
     await contextMenu.getByRole('menuitem', { name: 'Copy', exact: true }).click();
@@ -201,6 +305,12 @@ try {
     await setPaneCount(page, 1);
     await navigatePane(page, panes.nth(0), 'C:/U3/Right');
     const tabs = page.locator('.wb-tabs').getByRole('tab');
+    await tabs.nth(1).focus();
+    for (const [key, index] of [['Control+Shift+Tab', 0], ['Control+Tab', 1], ['Control+t', 2], ['Control+w', 1]]) {
+        await page.keyboard.press(key);
+        await tabs.nth(index).and(page.locator('[aria-selected="true"]:focus')).waitFor();
+    }
+    assert.equal(await tabs.count(), 2);
     await tabs.first().click();
     await setPaneCount(page, 1);
     await tabs.nth(1).click();
@@ -221,6 +331,14 @@ try {
     const paneTabs = narrowSwitcher.getByRole('tab');
     await narrowSwitcher.waitFor();
     assert.equal(await paneTabs.count(), 4);
+    await paneTabs.nth(3).focus();
+    for (const [key, index] of [['Home', 0], ['ArrowLeft', 3], ['ArrowRight', 0], ['End', 3]]) {
+      await page.keyboard.press(key);
+      await paneTabs.nth(index).and(narrowSwitcher.locator('[aria-selected="true"]')).waitFor();
+      assert.equal(await paneTabs.nth(index).evaluate(el => el === document.activeElement), true);
+      assert.equal(await narrowSwitcher.locator('[role="tab"][tabindex="0"]').count(), 1);
+      assert.equal(await panes.nth(index).getAttribute('data-focused'), 'true');
+    }
     await paneTabs.nth(1).click();
     await paneTabs.nth(1).and(narrowSwitcher.locator('[aria-selected="true"]')).waitFor();
     await paneTabs.nth(2).click();

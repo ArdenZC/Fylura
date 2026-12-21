@@ -1,6 +1,7 @@
 import React from "react";
 import { createRoot } from "react-dom/client";
 
+document.documentElement.toggleAttribute("data-mac", /Mac|iPhone|iPad/.test(navigator.platform));
 const isSearchWindowMode = new URLSearchParams(window.location.search).get("mode") === "search";
 document.documentElement.classList.toggle("search-window-root", isSearchWindowMode);
 document.body.classList.toggle("search-window-root", isSearchWindowMode);

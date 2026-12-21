@@ -84,17 +84,19 @@ export function FindingRow({
         </div>
         <div className="flex flex-wrap items-center justify-end gap-x-1" data-cleanup-row-actions>
           <span className="px-1 text-xs tabular-nums text-[var(--zc-text-primary)]">{formatBytes(finding.sizeBytes)}</span>
-          {finding.pathSnapshot && <Button variant="ghost" size="compact" className="w-8 !px-0"
-            title={t("storageCleanupReveal")} aria-label={t("storageCleanupReveal")} onClick={() => onReveal(finding)}><FolderOpen size={14} aria-hidden="true" /></Button>}
-          <Button variant="ghost" size="compact" className="w-8 !px-0" aria-expanded={evidenceExpanded}
-            title={t("storageCleanupFindingEvidence")} aria-label={t(evidenceExpanded ? "storageCleanupFindingHideEvidence" : "storageCleanupFindingEvidence")}
-            onClick={() => onToggleEvidence(finding)}><FileSearch size={14} aria-hidden="true" /></Button>
-          {onKeep && !isCaution && <Button variant="ghost" size="compact" className="w-8 !px-0" disabled={interactionLocked}
-            title={keepLabel} aria-label={keepLabel} onClick={() => onKeep(finding)}><CircleMinus size={14} aria-hidden="true" /></Button>}
-          {finding.status === "stale" && <Button variant="secondary" size="compact" className="w-8 !px-0" disabled={interactionLocked}
-            title={t("storageCleanupFindingRecheck")} aria-label={t("storageCleanupFindingRecheck")} onClick={() => onRevalidate(finding)}><RefreshCw size={14} aria-hidden="true" /></Button>}
+          <div className="cleanup-finding-tools">
+            {finding.pathSnapshot && <Button variant="ghost" size="compact" className="w-8 !px-0"
+              title={t("storageCleanupReveal")} aria-label={t("storageCleanupReveal")} onClick={() => onReveal(finding)}><FolderOpen size={14} aria-hidden="true" /></Button>}
+            <Button variant="ghost" size="compact" className="w-8 !px-0" aria-expanded={evidenceExpanded}
+              title={t("storageCleanupFindingEvidence")} aria-label={t(evidenceExpanded ? "storageCleanupFindingHideEvidence" : "storageCleanupFindingEvidence")}
+              onClick={() => onToggleEvidence(finding)}><FileSearch size={14} aria-hidden="true" /></Button>
+            {onKeep && !isCaution && <Button variant="ghost" size="compact" className="w-8 !px-0" disabled={interactionLocked}
+              title={keepLabel} aria-label={keepLabel} onClick={() => onKeep(finding)}><CircleMinus size={14} aria-hidden="true" /></Button>}
+            {finding.status === "stale" && <Button variant="secondary" size="compact" className="w-8 !px-0" disabled={interactionLocked}
+              title={t("storageCleanupFindingRecheck")} aria-label={t("storageCleanupFindingRecheck")} onClick={() => onRevalidate(finding)}><RefreshCw size={14} aria-hidden="true" /></Button>}
+          </div>
         </div>
-        {!evidenceExpanded && <p className="col-start-2 col-end-4 truncate text-xs text-[var(--zc-text-secondary)]" title={riskNote ? `${reason} · ${riskNote}` : reason}>{confidence} · {t("storageCleanupFindingWhy")} · {reason}{riskNote && <span className="text-[var(--zc-warning-text)]"> · {riskNote}</span>}</p>}
+        {!evidenceExpanded && <p className="col-start-2 col-end-4 min-w-0 break-words text-xs text-[var(--zc-text-secondary)]" title={riskNote ? `${reason} · ${riskNote}` : reason}>{confidence} · {t("storageCleanupFindingWhy")} · {reason}{riskNote && <span className="text-[var(--zc-warning-text)]"> · {riskNote}</span>}</p>}
         {!evidenceExpanded && aiAdvice && <p className="col-start-2 col-end-4 truncate text-xs text-[var(--zc-text-secondary)]" data-cleanup-ai-advice title={aiAdvice.reason}>{t("cleanupSavedAIAdvice")} · {aiAdvice.reason}</p>}
         {isCaution && <span className="col-start-2 col-end-4 text-xs text-[var(--zc-warning-text)]">{t("storageCleanupCautionHint")}</span>}
       </div>

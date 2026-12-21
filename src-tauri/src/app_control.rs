@@ -1,3 +1,6 @@
+#[cfg(all(target_os = "windows", feature = "desktop-runtime"))]
+mod window_icons;
+
 use serde::{Deserialize, Serialize};
 use std::{
     sync::{Condvar, Mutex},
@@ -1218,6 +1221,8 @@ fn ensure_main_window_locked<R: Runtime>(
         }
     };
 
+    #[cfg(target_os = "windows")]
+    window_icons::install(&window);
     app.state::<ExitIntentState>().record_window_created();
     let app_handle = app.clone();
     window.on_window_event(move |event| {

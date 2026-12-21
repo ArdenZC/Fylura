@@ -62,6 +62,7 @@ export function AutomationRuleList({ rules, activeId, busyRuleIds, toggleErrorId
               type="button"
               data-rule-row-content
               data-rule-id={rule.id}
+              aria-current={active ? "true" : undefined}
               className={cn("min-w-0 text-left focus-visible:rounded-[var(--zc-radius-control)]", focusVisibleState)}
               tabIndex={active || (!activeId && index === 0) ? 0 : -1}
               onFocus={() => onFocus(rule)}

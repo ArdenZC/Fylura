@@ -122,6 +122,7 @@ export class FileWorkbenchModel {
   activate(tabId: string, paneId?: string) {
     const tab = this.snapshot.tabs.find((item) => item.id === tabId);
     if (!tab) return;
+    if (this.snapshot.activeTabId === tabId && (!paneId || paneId === tab.activePaneId)) return;
     if (paneId && tab.panes.some((pane) => pane.id === paneId)) {
       tab.activePaneId = paneId;
       tab.paneCount = Math.max(tab.paneCount, tab.panes.findIndex((pane) => pane.id === paneId) + 1);
@@ -131,16 +132,18 @@ export class FileWorkbenchModel {
   setPaneCount(tabId: string, count: number) {
     const tab = this.snapshot.tabs.find((item) => item.id === tabId);
     if (!tab || !Number.isInteger(count) || count < 1 || count > 4) return;
+    const layout = count === 4 ? "grid" : "columns";
+    if (tab.paneCount === count && tab.layout === layout) return;
     while (tab.panes.length < count) tab.panes.push(this.pane());
     tab.paneCount = count;
     if (!tab.panes.slice(0, count).some((pane) => pane.id === tab.activePaneId))
       tab.activePaneId = tab.panes[0].id;
-    tab.layout = count === 4 ? "grid" : "columns";
+    tab.layout = layout;
     this.publish();
   }
   setLayout(tabId: string, layout: "columns" | "grid") {
     const tab = this.snapshot.tabs.find((item) => item.id === tabId);
-    if (!tab) return;
+    if (!tab || tab.layout === layout) return;
     tab.layout = layout;
     this.publish();
   }
@@ -148,6 +151,7 @@ export class FileWorkbenchModel {
     const tab = this.snapshot.tabs.find((item) => item.id === tabId);
     if (!tab || sizes.length !== (axis === "columnSizes" ? 4 : 2) ||
         sizes.some((size) => !Number.isFinite(size) || size < 0.1 || size > 10)) return;
+    if (sizes.every((size, index) => size === tab[axis][index])) return;
     tab[axis] = [...sizes];
     this.publish();
   }

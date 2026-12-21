@@ -1257,7 +1257,12 @@ function makePage(
   }
   for (const entry of entries) {
     managementEntries.set(entry.ref.entryId, entry);
-    if (entry.pathRef !== undefined) session.pathRefs.add(entry.pathRef.id);
+    if (entry.pathRef !== undefined) {
+      session.pathRefs.add(entry.pathRef.id);
+      // Generic fixture entries have relative names. Resolve each child against
+      // the enumerated folder so Places returns the current path for this ref.
+      if (directory) session.fixturePaths.set(entry.pathRef.id, directory.replace(/\/+$/, "") + "/" + entry.name);
+    }
     session.entries.set(entry.ref.entryId, {
       enumerationId,
       ...(entry.pathRef === undefined ? {} : { pathRefId: entry.pathRef.id })
@@ -1944,7 +1949,8 @@ function mockMetadata(source: PreviewSnapshot["source"]): PreviewMetadata {
     displayName: source.kind === "managed" ? "Managed mock entry" : "Browse mock entry",
     mediaType: null,
     extension: null,
-    sizeBytes: 0,
+    // A generic snapshot has no size measurement. Preserve the source entry’s size.
+    sizeBytes: null,
     modifiedAtEpochMs: null,
     materialization: "metadata_only" as const,
     readEligibility: source.kind === "host_provided" ? "source_not_supported" as const : "eligible" as const

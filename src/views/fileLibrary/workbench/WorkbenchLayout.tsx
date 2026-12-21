@@ -19,6 +19,10 @@ export function WorkbenchLayout({ tab, model, wide, revealCount, children, label
         const before = sizes.slice(0, index).reduce((a, b) => a + b, 0);
         const position = (before + sizes[index]) / total * 100;
         const vertical = axis === "columnSizes";
+        // Grid distributes fr units after subtracting gaps. Center the hit target in the gutter.
+        const gutterIndex = index + 0.5;
+        const correction = gutterIndex - position / 100 * (count - 1);
+        const offset = `calc(${position}% + var(--wb-gap, 8px) * ${correction})`;
         const change = (delta: number) => {
             const current = model.getSnapshot().tabs.find((item) => item.id === tab.id);
             if (!current)
@@ -39,7 +43,7 @@ export function WorkbenchLayout({ tab, model, wide, revealCount, children, label
             next[index + 1] = pair / 2;
             model.setSizes(tab.id, axis, next);
         };
-        return <div key={`${axis}-${index}`} role="separator" tabIndex={disabled ? -1 : 0} aria-label={`${label} ${index + 1}`} aria-orientation={vertical ? "vertical" : "horizontal"} aria-valuemin={20} aria-valuemax={80} aria-valuenow={Math.round(sizes[index] / (sizes[index] + sizes[index + 1]) * 100)} className={`wb-divider wb-divider-${vertical ? "column" : "row"}`} style={vertical ? { left: `${position}%` } : { top: `${position}%` }} onDoubleClick={() => {
+        return <div key={`${axis}-${index}`} role="separator" tabIndex={disabled ? -1 : 0} aria-label={`${label} ${index + 1}`} aria-orientation={vertical ? "vertical" : "horizontal"} aria-valuemin={20} aria-valuemax={80} aria-valuenow={Math.round(sizes[index] / (sizes[index] + sizes[index + 1]) * 100)} className={`wb-divider wb-divider-${vertical ? "column" : "row"}`} style={vertical ? { left: offset } : { top: offset }} onDoubleClick={() => {
                 if (!disabled)
                     resetPair();
             }} onKeyDown={(event) => {
@@ -61,7 +65,11 @@ export function WorkbenchLayout({ tab, model, wide, revealCount, children, label
                 const rect = root.current?.getBoundingClientRect();
                 if (!rect)
                     return;
-                const fraction = vertical ? (event.clientX - rect.left) / rect.width : (event.clientY - rect.top) / rect.height;
+                const gap = parseFloat(getComputedStyle(event.currentTarget.parentElement!)[vertical ? "columnGap" : "rowGap"]) || 0;
+                const extent = (vertical ? rect.width : rect.height) - gap * (count - 1);
+                if (extent <= 0) return;
+                const distance = vertical ? event.clientX - rect.left : event.clientY - rect.top;
+                const fraction = (distance - gap * gutterIndex) / extent;
                 const desired = fraction * total - before;
                 change(desired - sizes[index]);
             }} onPointerUp={(event) => {

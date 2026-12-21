@@ -17,7 +17,8 @@ import {
 } from "lucide-react";
 import { useMarkTargets } from "../context/useMarkTargets";
 import { getAllBrowseTags, type BrowsePersonalMark, useBrowsePersonalMarksSnapshot } from "../context/browsePersonalMarksStore";
-import { memo, useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent, type PointerEvent as ReactPointerEvent } from "react";
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent, type PointerEvent as ReactPointerEvent } from "react";
+import { useAppearance } from "../../../appearance/preferences";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import type { BrowseSortSpec } from "../../../types/fileWorkspace";
 import type { Language } from "../../../i18n";
@@ -45,7 +46,7 @@ const OVERSCAN = 8;
 const LOAD_MORE_THRESHOLD = 4;
 // v3.40 list columns: name / type / modified / size. Creation time lives in
 // the Inspector, not as a fifth table column (DESIGN-SPEC §5.2).
-const LIST_COLUMN_MIN_WIDTHS = [180, 80, 100, 80] as const;
+const LIST_COLUMN_MIN_WIDTHS = [180, 68, 100, 64] as const;
 /** Below this container width the decorative type column is dropped. */
 const TYPE_COLUMN_MIN_CONTAINER = 540;
 /** Below this width the modified time gives way to the name and size. */
@@ -53,7 +54,53 @@ const MODIFIED_COLUMN_MIN_CONTAINER = 620;
 /** Below this width only the name survives. */
 const SIZE_COLUMN_MIN_CONTAINER = 360;
 
-const DEFAULT_LIST_COLUMN_WIDTHS = [290, 96, 118, 78] as const;
+const DEFAULT_LIST_COLUMN_WIDTHS = [290, 110, 150, 104] as const;
+
+// Fit visible metadata into the actual row, keeping stored preferences for wider windows.
+export function fitListWidths(preferred: number[], visible: number[], budget: number, nameFloor: number) {
+  const widths = [...preferred];
+  const sum = (values: readonly number[]) => visible.reduce((n, i) => n + values[i]!, 0);
+  const minimum = sum(LIST_COLUMN_MIN_WIDTHS);
+  const spare = Math.max(0, budget - nameFloor - minimum);
+  const extra = sum(preferred) - minimum;
+  if (extra > spare) {
+    for (const i of visible) {
+      const min = LIST_COLUMN_MIN_WIDTHS[i]!;
+      widths[i] = min + Math.floor((preferred[i]! - min) * spare / extra);
+    }
+  }
+  widths[0] = Math.max(0, budget - sum(widths));
+  return widths;
+}
+
+// Use the nearest track first, then pass excess motion to the next visible
+// neighbour. A narrow type or date column must not pin the name divider.
+export function listDivider(widths: number[], tracks: number[], left: number, nameFloor: number) {
+  const split = tracks.indexOf(left) + 1;
+  const before = tracks.slice(0, split).reverse();
+  const after = tracks.slice(split);
+  const room = (i: number) => Math.max(0, widths[i]! - (i === 0 ? nameFloor : LIST_COLUMN_MIN_WIDTHS[i]!));
+  const spare = (side: number[]) => side.reduce((sum, i) => sum + room(i), 0);
+  const position = before.reduce((sum, i) => sum + widths[i]!, 0);
+  const lower = position - Math.min(spare(before), 1200 - widths[after[0]!]!);
+  const upper = position + Math.min(spare(after), left ? 1200 - widths[left]! : Infinity);
+  const move = (delta: number) => {
+    const change = Math.max(lower, Math.min(upper, position + Math.round(delta))) - position;
+    if (!change) return widths;
+    const next = [...widths];
+    const receiver = change > 0 ? left : after[0]!;
+    let remaining = Math.abs(change);
+    next[receiver] = widths[receiver]! + remaining;
+    for (const i of change > 0 ? after : before) {
+      const used = Math.min(remaining, room(i));
+      next[i] = widths[i]! - used;
+      remaining -= used;
+      if (!remaining) break;
+    }
+    return next;
+  };
+  return { lower, upper, position, move };
+}
 
 function readListColumnWidths() {
   try {
@@ -94,7 +141,9 @@ export function loadedSelectionState(interaction: PresentationInteractionProject
   return { selected, all, some: selected > 0 && !all };
 }
 
-export function listRowHeight(density: string | undefined) {
+export function listRowHeight(density: string | undefined, liquid = false, browse = false) {
+  if (browse) return density === "compact" ? 32 : 38;
+  if (liquid) return density === "compact" ? 34 : 44;
   return density === "compact" ? ROW_HEIGHT_COMPACT : ROW_HEIGHT_DEFAULT;
 }
 
@@ -203,15 +252,15 @@ export function SharedFileList({
   const pane = usePane();
   const marks = useBrowsePersonalMarksSnapshot();
   const scrollRef = useRef<HTMLDivElement | null>(null);
-  const resizeRef = useRef<{ index: number; startX: number; initialWidth: number; invertDelta?: boolean } | null>(null);
+  const resizeRef = useRef<{ startX: number; original: number[]; move: (delta: number) => number[] } | null>(null);
   const [columnWidths, setColumnWidths] = useState(readListColumnWidths);
-  const columnWidthsRef = useRef(columnWidths);
-  columnWidthsRef.current = columnWidths;
+
   const marquee = useBrowseMarqueeSelection(scrollRef, interaction);
   const loadMoreInFlightRef = useRef(false);
   const typeAheadRef = useRef({ text: "", time: 0 });
   const density = useAppStore((state) => state.density);
-  const rowHeight = listRowHeight(pane?.wideMultiPane ? "compact" : density);
+  const liquid = useAppearance(s => s.value.style === "liquid");
+  const rowHeight = listRowHeight(pane?.wideMultiPane ? "compact" : density, liquid, interaction.source === "browse");
   const shellRef = useRef<HTMLDivElement | null>(null);
   const [containerWidth, setContainerWidth] = useState(0);
   const rowVirtualizer = useVirtualizer({
@@ -223,36 +272,32 @@ export function SharedFileList({
 
   // A density change alters every row's height, so the virtualiser must
   // re-measure instead of keeping the previous estimate.
-  useEffect(() => {
+  const previousHeight = useRef(rowHeight);
+  useLayoutEffect(() => {
+    const element = scrollRef.current;
+    const anchor = (element?.scrollTop ?? 0) / previousHeight.current;
     rowVirtualizer.measure();
+    if (element && previousHeight.current !== rowHeight) element.scrollTop = anchor * rowHeight;
+    previousHeight.current = rowHeight;
   }, [rowHeight, rowVirtualizer]);
 
-  useEffect(() => {
-    const element = shellRef.current;
-    if (!element) return;
-    // Only the column thresholds and the name floor depend on width. Updating
-    // state on every pixel re-rendered every row during the 200ms sidebar
-    // transition; crossing a breakpoint is the only change that matters.
+  const [rowSpace, setRowSpace] = useState({ width: 0, gap: 10 });
+  useLayoutEffect(() => {
+    const shell = shellRef.current;
+    const list = scrollRef.current;
+    const header = shell?.querySelector<HTMLElement>(".shared-file-list-header");
+    if (!shell || !list || !header) return;
     const measure = () => {
-      const width = element.clientWidth;
-      setContainerWidth((current) => {
-        if (current === width) return current;
-        const currentColumns = listColumnSet(current);
-        const nextColumns = listColumnSet(width);
-        if (currentColumns.showType === nextColumns.showType
-          && currentColumns.showModified === nextColumns.showModified
-          && currentColumns.showSize === nextColumns.showSize
-          && (current >= 380) === (width >= 380)
-          && listNameMinWidth(current) === listNameMinWidth(width)) {
-          return current;
-        }
-        return width;
-      });
+      setContainerWidth(shell.clientWidth);
+      const css = getComputedStyle(header);
+      const width = list.clientWidth - (parseFloat(css.paddingLeft) || 0) - (parseFloat(css.paddingRight) || 0);
+      const gap = parseFloat(css.columnGap) || 10;
+      setRowSpace(old => old.width === width && old.gap === gap ? old : { width, gap });
     };
     measure();
     if (typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(measure);
-    observer.observe(element);
+    observer.observe(list);
     return () => observer.disconnect();
   }, []);
   const virtualItems = rowVirtualizer.getVirtualItems();
@@ -304,9 +349,9 @@ export function SharedFileList({
   ]);
 
   function handleKeyDown(event: KeyboardEvent<HTMLDivElement>) {
-    if (event.target !== event.currentTarget) return;
-
-    if ((event.altKey && event.key === "ArrowUp") || event.key === "Backspace") {
+    if (event.target !== event.currentTarget || event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229) return;
+    if (!event.ctrlKey && !event.metaKey && !event.shiftKey &&
+        (event.altKey ? event.key === "ArrowUp" : event.key === "Backspace")) {
       if (onNavigateUp) {
         event.preventDefault();
         onNavigateUp();
@@ -389,21 +434,17 @@ export function SharedFileList({
   const showType = !pane?.wideMultiPane && rawColumns.showType;
   const showModified = pane?.wideMultiPane ? (containerWidth <= 0 || containerWidth >= 380) : rawColumns.showModified;
   const showSize = rawColumns.showSize;
-  const columns: { field: BrowseSortSpec["field"]; label: string; widthIndex?: number }[] = [
+  const columns: { field: BrowseSortSpec["field"]; label: string; widthIndex: number }[] = [
     ...(showType ? [{ field: "type" as const, label: t("fileListTypeColumn"), widthIndex: 1 }] : []),
     ...(showModified ? [{ field: "modified" as const, label: t("fileModified"), widthIndex: 2 }] : []),
     ...(showSize ? [{ field: "size" as const, label: t("fileSize"), widthIndex: 3 }] : [])
   ];
   const nameMinWidth = listNameMinWidth(containerWidth);
-  const columnMinWidth = (index: number) => index === 0 ? nameMinWidth : LIST_COLUMN_MIN_WIDTHS[index]!;
-  // The name track flexes between its floor and the stored width so a narrow
-  // pane shrinks names before it overflows; the other tracks stay exact.
+  const budget = rowSpace.width - CHECKBOX_COLUMN_WIDTH - rowSpace.gap * (columns.length + 1);
+  const widths = fitListWidths(columnWidths, columns.map(c => c.widthIndex), budget, nameMinWidth);
   const columnsStyle = [
-    `${CHECKBOX_COLUMN_WIDTH}px`,
-    // The name column absorbs wide displays; the data columns keep their
-    // measured widths (a 5K window must not turn the size lane into 1400px).
-    `minmax(${nameMinWidth}px, 1fr)`,
-    ...columns.map((column) => `${columnWidths[column.widthIndex!]}px`)
+    `${CHECKBOX_COLUMN_WIDTH}px`, "minmax(0, 1fr)",
+    ...columns.map(column => `${widths[column.widthIndex]}px`)
   ].join(" ");
 
   // Header selection state asks the source about each loaded entry instead of
@@ -416,40 +457,64 @@ export function SharedFileList({
   const selectAllLabel = interaction.capabilities.selectAll === "all_matching"
     ? t("statusSelectAllMatching").replace("{count}", interaction.rowCount.toLocaleString(language))
     : t("statusSelectAllLoaded").replace("{count}", interaction.loadedRowCount.toLocaleString(language));
-  function resizePointerDown(event: ReactPointerEvent<HTMLSpanElement>, widthIndex: number, invertDelta = false) {
-    if (event.button !== 0) return;
-    event.preventDefault();
-    event.stopPropagation();
-    resizeRef.current = { index: widthIndex, startX: event.clientX, initialWidth: columnWidths[widthIndex]!, invertDelta };
-    event.currentTarget.setPointerCapture(event.pointerId);
+  function saveWidths(next: number[]) {
+    setColumnWidths(next);
+    try { window.localStorage.setItem("fylura.files.listColumnWidths", JSON.stringify(next)); } catch { /* Session only. */ }
   }
-  function resizePointerMove(event: ReactPointerEvent<HTMLSpanElement>) {
-    const resize = resizeRef.current;
-    if (!resize) return;
-    const rawDelta = event.clientX - resize.startX;
-    const delta = resize.invertDelta ? -rawDelta : rawDelta;
-    const width = Math.min(1200, Math.max(columnMinWidth(resize.index), resize.initialWidth + delta));
-    setColumnWidths((current) => current.map((value, index) => index === resize.index ? width : value));
-  }
-  function resizePointerUp() {
-    if (!resizeRef.current) return;
-    resizeRef.current = null;
-    try { window.localStorage.setItem("fylura.files.listColumnWidths", JSON.stringify(columnWidthsRef.current)); } catch { /* Width changes remain active for this session. */ }
-  }
-  function resetColumnWidths() {
-    const defaults = [...DEFAULT_LIST_COLUMN_WIDTHS];
-    columnWidthsRef.current = defaults;
-    setColumnWidths(defaults);
-    try { window.localStorage.setItem("fylura.files.listColumnWidths", JSON.stringify(defaults)); } catch { /* Ignore storage unavailability. */ }
-  }
-  function resizeByKeyboard(event: KeyboardEvent<HTMLSpanElement>, widthIndex: number) {
-    if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
-    event.preventDefault();
-    event.stopPropagation();
-    const width = Math.min(1200, Math.max(columnMinWidth(widthIndex), columnWidths[widthIndex]! + (event.key === "ArrowRight" ? 16 : -16)));
-    setColumnWidths((current) => current.map((value, index) => index === widthIndex ? width : value));
-    const next = columnWidths.map((value, index) => index === widthIndex ? width : value);
-    try { window.localStorage.setItem("fylura.files.listColumnWidths", JSON.stringify(next)); } catch { /* Width changes remain active for this session. */ }
+
+  function separator(label: string, left: number) {
+    const tracks = [0, ...columns.map(column => column.widthIndex)];
+    const limits = listDivider(widths, tracks, left, nameMinWidth);
+    const { lower, upper } = limits;
+    const move = (delta: number) => {
+      const next = limits.move(delta);
+      if (next === widths) return columnWidths;
+      next[0] = columnWidths[0]!;
+      return next;
+    };
+    const cancel = () => {
+      if (resizeRef.current) setColumnWidths(resizeRef.current.original);
+      resizeRef.current = null;
+    };
+    return <span role="separator" aria-orientation="vertical" aria-label={t("fileListColumnWidth").replace("{name}", label)}
+      aria-valuemin={lower} aria-valuemax={upper} aria-valuenow={limits.position} tabIndex={0} className="shared-file-list-column-resize"
+      onDoubleClick={() => saveWidths([...DEFAULT_LIST_COLUMN_WIDTHS])}
+      onPointerDown={(event: ReactPointerEvent<HTMLSpanElement>) => {
+        if (event.button !== 0 || !event.isPrimary) return;
+        event.preventDefault();
+        event.stopPropagation();
+        event.currentTarget.focus({ preventScroll: true });
+        event.currentTarget.setPointerCapture(event.pointerId);
+        resizeRef.current = { startX: event.clientX, original: columnWidths, move };
+      }}
+      onPointerMove={event => {
+        const drag = resizeRef.current;
+        if (!drag || !event.currentTarget.hasPointerCapture(event.pointerId)) return;
+        setColumnWidths(drag.move(event.clientX - drag.startX));
+      }}
+      onPointerUp={event => {
+        const drag = resizeRef.current;
+        if (!drag || !event.currentTarget.hasPointerCapture(event.pointerId)) return;
+        resizeRef.current = null;
+        const final = drag.move(event.clientX - drag.startX);
+        if (final !== drag.original) saveWidths(final);
+        else setColumnWidths(drag.original);
+      }}
+      onPointerCancel={cancel} onLostPointerCapture={cancel}
+      onKeyDown={event => {
+        if (resizeRef.current) {
+          if (event.key === "Escape" && !event.nativeEvent.isComposing) {
+            event.preventDefault();
+            event.stopPropagation();
+            cancel();
+          }
+          return;
+        }
+        if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+        event.preventDefault();
+        event.stopPropagation();
+        saveWidths(move(event.key === "ArrowRight" ? 16 : -16));
+      }} />;
   }
   return (
     <div
@@ -482,13 +547,10 @@ export function SharedFileList({
             onClick={() => onSort("name")}>
             {t("fileName")}{sort?.field === "name" ? <span aria-hidden="true">{sort.direction === "asc" ? " ↑" : " ↓"}</span> : null}
           </button> : <span>{t("fileName")}</span>}
-          {columns.length > 0 ? <span role="separator" aria-orientation="vertical" aria-label={`${t("fileName")} column width`} aria-valuemin={LIST_COLUMN_MIN_WIDTHS[columns[0]!.widthIndex!]} aria-valuemax={1200} aria-valuenow={columnWidths[columns[0]!.widthIndex!]} tabIndex={0} className="shared-file-list-column-resize"
-            onDoubleClick={resetColumnWidths}
-            onPointerDown={(event) => resizePointerDown(event, columns[0]!.widthIndex!, true)} onPointerMove={resizePointerMove} onPointerUp={resizePointerUp}
-            onPointerCancel={resizePointerUp} onKeyDown={(event) => resizeByKeyboard(event, columns[0]!.widthIndex!)} /> : null}
+          {columns.length > 0 ? separator(t("fileName"), 0) : null}
         </div>
         {columns.map(({ field, label, widthIndex }, index) => (
-          <div key={field} className="shared-file-list-header-cell">
+          <div key={field} className="shared-file-list-header-cell" data-column={field}>
             {onSort ? <button type="button" data-browse-sort-column={field}
               className={field === "size" ? "shared-file-list-size-heading" : undefined}
               aria-pressed={sort?.field === field}
@@ -496,10 +558,7 @@ export function SharedFileList({
               onClick={() => onSort(field)}>
               {label}{sort?.field === field ? <span aria-hidden="true">{sort.direction === "asc" ? " ↑" : " ↓"}</span> : null}
             </button> : <span className={field === "size" ? "shared-file-list-size-heading" : undefined}>{label}</span>}
-            {index < columns.length - 1 ? <span role="separator" aria-orientation="vertical" aria-label={`${label} column width`} aria-valuemin={LIST_COLUMN_MIN_WIDTHS[widthIndex!]} aria-valuemax={1200} aria-valuenow={columnWidths[widthIndex!]} tabIndex={0} className="shared-file-list-column-resize"
-              onDoubleClick={resetColumnWidths}
-              onPointerDown={(event) => resizePointerDown(event, widthIndex!)} onPointerMove={resizePointerMove} onPointerUp={resizePointerUp}
-              onPointerCancel={resizePointerUp} onKeyDown={(event) => resizeByKeyboard(event, widthIndex!)} /> : null}
+            {index < columns.length - 1 ? separator(label, widthIndex) : null}
           </div>
         ))}
       </div>
@@ -524,16 +583,12 @@ export function SharedFileList({
         onPointerMove={marquee.onPointerMove}
         onPointerUp={marquee.onPointerUp}
         onPointerCancel={marquee.onPointerCancel}
+        onLostPointerCapture={marquee.onPointerCancel}
         onContextMenu={(event) => {
           if (!(event.target instanceof Element) || !event.target.closest("[data-file-entry-kind]")) onBackgroundContextMenu?.(event);
         }}
       >
-        {marquee.rectangle ? <div className="file-selection-marquee" aria-hidden="true" style={{
-          left: marquee.rectangle.left,
-          top: marquee.rectangle.top,
-          width: marquee.rectangle.right - marquee.rectangle.left,
-          height: marquee.rectangle.bottom - marquee.rectangle.top
-        }} /> : null}
+        {marquee.overlay}
         {interaction.rowCount === 0 ? (
           <div className="shared-file-list-empty">{emptyLabel ?? t("browseUnknownValue")}</div>
         ) : (
@@ -639,17 +694,15 @@ const SharedFileRow = memo(function SharedFileRow({
   const missingLabel = entry.source === "library" && entry.availability === "missing"
     ? t("libraryFileNotFound")
     : undefined;
-  /* v5：行内第二行给「所在目录」，和原型的 Documents / Workspace 一致；
-     没有目录上下文（搜索、资料库）才退回类型与物化状态。 */
-  const locationHint = entry.source === "browse" ? formatBrowseParentSubtitle(pane?.routingHint) : undefined;
   const kindToken = fileKindToken(entry, isDirectory);
-  const details = locationHint
-    ? [locationHint, missingLabel].filter(Boolean).join(" · ")
-    : [
-      missingLabel,
-      entry.typeHint,
-      entry.materialization === undefined || entry.source === "browse" && entry.materialization === "unknown" ? undefined : materializationLabel(entry.materialization, t)
-    ].filter(Boolean).join(" · ");
+  // Browse rows share one parent, already visible in the address bar.
+  // Keep availability and cloud status visible even in compact layouts.
+  const details = [
+    missingLabel,
+    entry.source === "library" ? entry.typeHint : undefined,
+    entry.materialization === undefined || entry.source === "browse" && entry.materialization === "unknown"
+      ? undefined : materializationLabel(entry.materialization, t)
+  ].filter(Boolean).join(" · ");
 
   return (
     <div
@@ -670,6 +723,7 @@ const SharedFileRow = memo(function SharedFileRow({
       data-virtual-row-index={index}
       data-library-row={entry.source === "library" ? entry.entryRef.fileId : undefined}
       data-library-availability={entry.source === "library" ? entry.availability : undefined}
+      aria-description={entry.source === "browse" && details ? details : undefined}
       data-browse-entry={entry.source === "browse" ? "true" : undefined}
       data-browse-session-id={entry.source === "browse" ? entry.entryRef.browseSessionId : undefined}
       data-browse-entry-id={entry.source === "browse" ? entry.entryRef.entryId : undefined}
@@ -691,6 +745,9 @@ const SharedFileRow = memo(function SharedFileRow({
         <span className="shared-file-list-name-copy">
           <span className="zc-list-name-inline">
             <strong title={entry.displayName}>{entry.displayName}</strong>
+            {entry.source === "browse" && details ? (
+              <span className="max-w-[45%] shrink-0 truncate text-[11px] text-[var(--zc-text-secondary)]" title={details}>{details}</span>
+            ) : null}
             {(() => {
               if (!mark) return null;
               const tags = mark.tagIds.length > 0 ? getAllBrowseTags().filter((tg) => mark.tagIds.includes(tg.id)) : [];
@@ -703,7 +760,7 @@ const SharedFileRow = memo(function SharedFileRow({
               );
             })()}
           </span>
-          {details ? <span className={cn(missingLabel && "shared-file-list-warning")} title={details}>{details}</span> : null}
+          {entry.source === "library" && details ? <span className={cn(missingLabel && "shared-file-list-warning")} title={details}>{details}</span> : null}
         </span>
       </span>
       {showType ? <span className="shared-file-list-kind">{isDirectory ? kindLabel : entryTypeLabel(entry, kindLabel, t)}</span> : null}

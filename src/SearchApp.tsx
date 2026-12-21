@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import "./search.css";
+import { preferenceKey, syncAppearance, useAppearance } from "./appearance/preferences";
 import { CommandModal } from "./components/CommandModal";
 import { makeTranslator } from "./i18n";
 import type { Language } from "./i18n";
@@ -11,6 +12,10 @@ const noop = () => undefined;
 
 export function SearchApp() {
   const [language, setLanguage] = useState<Language>(preferredLanguage);
+  useLayoutEffect(() => {
+    document.documentElement.lang = language === "zh" ? "zh-CN" : "en";
+  }, [language]);
+  const style = useAppearance(s => s.value.style);
   const [theme, setTheme] = useState<ThemeMode>(preferredTheme);
   const [systemDark, setSystemDark] = useState(() => window.matchMedia?.("(prefers-color-scheme: dark)").matches ?? false);
   const inputRef = useRef<HTMLInputElement | null>(null);
@@ -38,6 +43,7 @@ export function SearchApp() {
 
   useEffect(() => {
     const updatePreferences = (event: StorageEvent) => {
+      if (!event.key || event.key === preferenceKey) syncAppearance();
       if (!event.key || event.key === "zc-theme") setTheme(preferredTheme());
       if (!event.key || event.key === "zc-language" || event.key === "fma-language") setLanguage(preferredLanguage());
     };
@@ -50,7 +56,7 @@ export function SearchApp() {
   const setSelectedFileId = (_id: string) => undefined;
 
   return (
-    <div className={searchRoot} data-density="default">
+    <div className={searchRoot} data-appearance={style} data-density="default">
       <CommandModal
         inputRef={inputRef}
         setView={setView}

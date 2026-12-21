@@ -37,13 +37,25 @@ function cssDuration(name: string, fallback: number) {
 
 export function prefersReducedMotion() {
   try {
-    return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    return document.documentElement.dataset.glassMotion === "off" || window.matchMedia("(prefers-reduced-motion: reduce)").matches;
   } catch {
     return false;
   }
 }
 
-type ZcAnimationId = "zc-page-in" | "zc-pane-in" | "zc-view-swap" | "zc-tree-in";
+function lightMotion() {
+  return typeof document !== "undefined" && document.documentElement.dataset.glassMotion === "light";
+}
+
+function liquid() {
+  return typeof document !== "undefined" && document.documentElement.dataset.appearance === "liquid";
+}
+
+type ZcAnimationId = "zc-rail-ink" | "zc-rail-light" | "zc-rail-slide" | "zc-page-in" | "zc-pane-in" | "zc-view-swap" | "zc-tree-in";
+
+// The page stage is reused. Keep its handle so switching views does not
+// flush the entire incoming layout through Element.getAnimations().
+const pageAnimations = new WeakMap<Element, Animation>();
 
 /**
  * Plays a named animation without stacking duplicates. `fill: "none"` keeps
@@ -57,11 +69,24 @@ export function playMotion(
   options: KeyframeAnimationOptions
 ) {
   if (!element || prefersReducedMotion()) return null;
-  for (const animation of element.getAnimations()) {
-    if (animation.id === id) animation.cancel();
+  if (typeof element.animate !== "function") return null;
+  if (id === "zc-page-in") {
+    pageAnimations.get(element)?.cancel();
+  } else {
+    for (const animation of element.getAnimations()) {
+      if (animation.id === id) animation.cancel();
+    }
   }
   try {
-    return element.animate(keyframes, { ...options, id, fill: "none" });
+    if (lightMotion()) {
+      const fade = keyframes.filter(frame => frame.opacity != null).map(({ opacity }) => ({ opacity }));
+      if (fade.length < 2) return null;
+      keyframes = fade;
+      options = { duration: 105, easing: "ease-out" };
+    }
+    const animation = element.animate(keyframes, { ...options, id, fill: "none" });
+    if (id === "zc-page-in") pageAnimations.set(element, animation);
+    return animation;
   } catch {
     return null;
   }
@@ -69,21 +94,61 @@ export function playMotion(
 
 export function playPageEnter(element: Element | null | undefined, direction: "in" | "out" = "in") {
   if (!element) return null;
+  // Keep the large glass surface stationary so its backdrop can be reused.
+  const enter = liquid()
+    ? [{ opacity: .74 }, { opacity: 1 }]
+    : [{ opacity: 0, transform: "translateY(4px)" }, { opacity: 1, transform: "translateY(0)" }];
   return playMotion(
     element,
     "zc-page-in",
-    direction === "in"
-      ? [{ opacity: 0, transform: "translateY(4px)" }, { opacity: 1, transform: "translateY(0)" }]
-      : [{ opacity: 1 }, { opacity: 0 }],
-    { duration: cssDuration("--zc-dur-page", motionDuration.page), easing: cssToken("--zc-spring-smooth", motionEasing.smooth) }
+    direction === "in" ? enter : [{ opacity: 1 }, { opacity: 0 }],
+    // Both themes share these fixed tokens. Avoid a computed-style read at commit.
+    { duration: motionDuration.page, easing: motionEasing.smooth }
   );
+}
+
+// A single opacity group around scrolling glass panels forces WebView2 to
+// composite the whole workspace into an intermediate surface. Fade the
+// non-overlapping workbench rows together on the same timeline instead.
+export function playLibraryEnter(stage: HTMLElement) {
+  pageAnimations.get(stage)?.cancel();
+  if (!liquid() || prefersReducedMotion()) return;
+  const animations: Animation[] = [];
+  const start = document.timeline?.currentTime;
+  function enter() {
+    const workbench = stage.querySelector("[data-workbench]");
+    if (!workbench) return false;
+    for (const row of workbench.children) {
+      if (row.hasAttribute("hidden")) continue;
+      const animation = playPageEnter(row);
+      if (!animation) continue;
+      if (typeof start === "number") animation.startTime = start;
+      animations.push(animation);
+    }
+    return true;
+  }
+  const cancel = () => animations.forEach(animation => animation.cancel());
+  if (enter()) return cancel;
+
+  // First navigation can commit the lazy fallback before the workbench.
+  // Reuse the original start time and never replay the fade on a late load.
+  const observer = new MutationObserver(() => {
+    if (enter()) stop();
+  });
+  function stop() {
+    observer.disconnect();
+    window.clearTimeout(timer);
+  }
+  const timer = window.setTimeout(stop, lightMotion() ? 105 : motionDuration.page);
+  observer.observe(stage, { childList: true, subtree: true });
+  return () => { stop(); cancel(); };
 }
 
 export function playPaneEnter(element: Element | null | undefined) {
   return playMotion(
     element,
     "zc-pane-in",
-    [{ opacity: 0, transform: "scale(0.982)" }, { opacity: 1, transform: "scale(1)" }],
+    [{ opacity: liquid() ? .52 : 0, transform: liquid() ? "scale(.993)" : "scale(0.982)" }, { opacity: 1, transform: "scale(1)" }],
     { duration: cssDuration("--zc-dur-release", motionDuration.release), easing: cssToken("--zc-spring-smooth", motionEasing.smooth) }
   );
 }
@@ -92,7 +157,7 @@ export function playViewSwap(element: Element | null | undefined) {
   return playMotion(
     element,
     "zc-view-swap",
-    [{ opacity: 0.45, transform: "translateY(5px)" }, { opacity: 1, transform: "translateY(0)" }],
+    [{ opacity: liquid() ? .65 : .45, transform: liquid() ? "translateY(2px)" : "translateY(5px)" }, { opacity: 1, transform: "translateY(0)" }],
     { duration: cssDuration("--zc-dur-pop", motionDuration.pop), easing: cssToken("--zc-spring-smooth", motionEasing.smooth) }
   );
 }
@@ -116,12 +181,12 @@ export function playOverlayEnter(
     element,
     id,
     [
-      { opacity: 0, transform: `translateY(${y}px) scale(${scale})` },
+      { opacity: 0, transform: `translateY(${liquid() ? y * .65 : y}px) scale(${liquid() ? (1 + scale) / 2 : scale})` },
       { opacity: 1, transform: "translateY(0) scale(1)" }
     ],
     {
       duration: kind === "toast" ? cssDuration("--zc-dur-toast", motionDuration.toast) : kind === "bar" ? 140 : kind === "select" ? cssDuration("--zc-dur-panel", motionDuration.panel) : cssDuration("--zc-dur-pop", motionDuration.pop),
-      easing: cssToken(kind === "toast" ? "--zc-spring-bounce" : "--zc-spring-pop", kind === "toast" ? motionEasing.bounce : motionEasing.pop)
+      easing: liquid() ? motionEasing.smooth : cssToken(kind === "toast" ? "--zc-spring-bounce" : "--zc-spring-pop", kind === "toast" ? motionEasing.bounce : motionEasing.pop)
     }
   );
 }
@@ -148,7 +213,7 @@ export function playBadgePop(element: Element | null | undefined) {
   return playMotion(
     element,
     "zc-badge-pop",
-    [{ transform: "scale(1)" }, { transform: "scale(1.22)" }, { transform: "scale(1)" }],
+    [{ transform: "scale(1)" }, { transform: liquid() ? "scale(1.12)" : "scale(1.22)" }, { transform: "scale(1)" }],
     { duration: 320, easing: cssToken("--zc-spring-bounce", motionEasing.bounce) }
   );
 }
@@ -162,7 +227,7 @@ export function playBadgePop(element: Element | null | undefined) {
  */
 export function playExitGhost(element: Element | null | undefined): HTMLElement | null {
   if (!(element instanceof HTMLElement) || typeof document === "undefined") return null;
-  if (prefersReducedMotion()) return null;
+  if (prefersReducedMotion() || lightMotion()) return null;
   const rect = element.getBoundingClientRect();
   if (rect.width < 1 || rect.height < 1) return null;
   const ghost = element.cloneNode(true) as HTMLElement;
@@ -202,7 +267,7 @@ export function playExitGhost(element: Element | null | undefined): HTMLElement 
   const duration = sheetSide ? 165 : cssDuration("--zc-dur-pop-out", motionDuration.popOut);
   const animation = ghost.animate(
     [{ opacity: 1 }, { opacity: 0 }],
-    { duration, easing: cssToken("--zc-spring-out", motionEasing.out), fill: "forwards" }
+    { id: "zc-exit-ghost", duration, easing: cssToken("--zc-spring-out", motionEasing.out), fill: "forwards" }
   );
   if (card) {
     card.animate(
@@ -212,7 +277,7 @@ export function playExitGhost(element: Element | null | undefined): HTMLElement 
             { opacity: 0, transform: sheetSide === "left" ? "translateX(-22px)" : "translateX(22px)" }
           ]
         : [{ transform: "none" }, { transform: "translateY(4px) scale(.985)" }],
-      { duration, easing: cssToken("--zc-spring-out", motionEasing.out), fill: "forwards" }
+      { id: "zc-exit-ghost", duration, easing: cssToken("--zc-spring-out", motionEasing.out), fill: "forwards" }
     );
   }
   animation.finished.catch(() => undefined).then(() => ghost.remove());

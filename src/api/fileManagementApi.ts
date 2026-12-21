@@ -32,6 +32,11 @@ export interface TransferTask extends TransferControlStatus {
   total: number;
   priority: boolean;
 }
+// The start page, folder tree and capacity indicator mount together. Only
+// share an outstanding read. A later refresh must always query the OS again.
+let pendingLocations: Promise<KnownLocation[]> | undefined;
+let pendingPlaces: Promise<SavedPlace[]> | undefined;
+
 export const fileManagementApi = {
   transferTasks(): Promise<TransferTask[]> {
     return invokeCommand("file_workspace_transfer_tasks", {});
@@ -96,7 +101,22 @@ export const fileManagementApi = {
     return invokeCommand("file_workspace_zip_extract", { request });
   },
   fileLibraryPlaces(request: { sessionId?: string; pathRef?: BrowsePathRef; favorite?: boolean; removeId?: string } = {}): Promise<SavedPlace[]> {
-    return invokeCommand("file_workspace_places", { request });
+    // Only the empty request is read-only. Opening a path also records a visit.
+    if (Object.keys(request).length) {
+      pendingPlaces = undefined;
+      return invokeCommand<SavedPlace[]>("file_workspace_places", { request }).finally(() => {
+        // A read started during this operation may still describe the old list.
+        pendingPlaces = undefined;
+      });
+    }
+    if (pendingPlaces) return pendingPlaces;
+    const read = invokeCommand<SavedPlace[]>("file_workspace_places", { request });
+    pendingPlaces = read;
+    const clear = () => {
+      if (pendingPlaces === read) pendingPlaces = undefined;
+    };
+    void read.then(clear, clear);
+    return read;
   },
   /**
    * Read-only projection of well-known folders and mounted volumes. It is not a
@@ -104,6 +124,7 @@ export const fileManagementApi = {
    * existing user-intent Browse admission.
    */
   fileLibraryKnownLocations(): Promise<KnownLocation[]> {
-    return invokeCommand("file_workspace_known_locations");
+    return pendingLocations ??= invokeCommand<KnownLocation[]>("file_workspace_known_locations")
+      .finally(() => { pendingLocations = undefined; });
   }
 };

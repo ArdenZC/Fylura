@@ -90,6 +90,7 @@ function priorityContent(task: OverviewPriorityTaskModel, t: Translator) {
   if (task.kind === "operation") return {
     icon: task.reason === "failed" ? AlertTriangle : LoaderCircle,
     iconClass: task.reason === "failed" ? "bg-[var(--zc-danger-soft)] text-[var(--zc-danger-text)]" : "bg-[var(--zc-info-soft)] text-[var(--zc-info-text)]",
+    tone: task.reason === "failed" ? "danger" : "info",
     title: task.reason === "failed" ? t("overviewTaskOperationAttention") : t("overviewTaskOperationRunning"),
     description: task.reason === "failed" ? t("overviewTaskOperationAttentionDesc") : t("overviewTaskOperationRunningDesc"),
     primaryLabel: t("overviewReviewHistory")

@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 
-import { act } from "react";
+import { act, StrictMode } from "react";
+import { tauriApi } from "../src/api/tauriApi";
 import { renderToStaticMarkup } from "react-dom/server";
 import { GlobalSearchSettingsSection, type GlobalSearchSettingsSectionProps } from "../src/views/settings/sections/GlobalSearchSettingsSection";
 import { makeTranslator } from "../src/i18n";
@@ -317,6 +318,18 @@ function aiModeValue() {
 }
 
 describe("settings view behavior", () => {
+  it("focuses the AI mode when a pending provider link opens with AI off", async () => {
+    await act(async () => root.render(null));
+    mocks.getAISettings.mockResolvedValue({ ...initialAISettings(), enabled: false });
+    requestSettingsSection("settings-ai-provider");
+    await act(async () => root.render(<StrictMode><SettingsView /></StrictMode>));
+    await flushEffects();
+
+    expect(container.querySelector("#settings-ai-provider:disabled")).toBeTruthy();
+    expect(document.activeElement).toBe(container.querySelector('#settings-ai-mode [aria-checked="true"]'));
+    expect(container.querySelector("[data-settings-search-input]")?.hasAttribute("aria-expanded")).toBe(false);
+  });
+
   it.each([
     ["local", "Using a local model"],
     ["cloud", "Using cloud AI"]
@@ -443,6 +456,40 @@ describe("settings view behavior", () => {
     expect(container.querySelectorAll("[data-settings-scroll-container]")).toHaveLength(1);
   });
 
+  it("finds Copy in the grouped shortcuts and focuses its edit button without recording", async () => {
+    const input = container.querySelector<HTMLInputElement>("[data-settings-search-input]")!;
+    for (const query of ["Copy shortcut", "Ctrl+C", "Copy"]) {
+      await changeInput(input, query);
+      expect(container.querySelector('[data-settings-search-target="settings-search-copyShortcut"]')).toBeTruthy();
+    }
+    const result = container.querySelector<HTMLButtonElement>('[data-settings-search-target="settings-search-copyShortcut"]');
+    expect(result?.dataset.settingsSearchResult).toBe("settings-search");
+    const frames: FrameRequestCallback[] = [];
+    vi.mocked(window.requestAnimationFrame).mockImplementation(callback => frames.push(callback));
+    await act(async () => result!.click());
+    await act(async () => frames.splice(0).forEach(callback => callback(0)));
+    expect(input.value).toBe("");
+    expect(container.querySelector('[data-settings-section="settings-search"]')?.getAttribute("aria-current")).toBe("location");
+    expect(document.activeElement?.id).toBe("settings-search-copyShortcut");
+    expect(document.activeElement?.getAttribute("aria-pressed")).toBe("false");
+  });
+
+  it("keeps the expanded wallpaper search result in view after navigation settles", async () => {
+    const owner = container.querySelector<HTMLElement>("[data-settings-scroll-container]")!;
+    const wallpaper = container.querySelector<HTMLDetailsElement>("#settings-wallpaper")!;
+    vi.spyOn(owner, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 640, 400));
+    vi.spyOn(wallpaper, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 460, 600, 700));
+    await changeInput(container.querySelector<HTMLInputElement>("[data-settings-search-input]")!, "wallpaper");
+    const frames: FrameRequestCallback[] = [];
+    vi.mocked(window.requestAnimationFrame).mockImplementation(callback => frames.push(callback));
+    await act(async () => container.querySelector<HTMLButtonElement>("[data-settings-search-result]")!.click());
+    for (let i = 0; i < 3; i++) {
+      await act(async () => frames.splice(0).forEach(callback => callback(i)));
+    }
+    expect(wallpaper.open).toBe(true);
+    expect(owner.scrollTop).toBeGreaterThan(0);
+  });
+
   it("keeps direct and pending Spotlight section requests active and focuses the requested heading", async () => {
     await act(async () => requestSettingsSection("settings-ai"));
     expect(container.querySelector('[data-settings-section="settings-ai"]')?.getAttribute("aria-current")).toBe("location");
@@ -450,7 +497,7 @@ describe("settings view behavior", () => {
 
     await act(async () => root.render(null));
     requestSettingsSection("settings-privacy");
-    await act(async () => root.render(<SettingsView />));
+    await act(async () => root.render(<StrictMode><SettingsView /></StrictMode>));
     await flushEffects();
     expect(container.querySelector('[data-settings-section="settings-ai"]')?.getAttribute("aria-current")).toBe("location");
     expect(document.activeElement).toBe(container.querySelector("#settings-privacy-heading"));
@@ -529,18 +576,22 @@ describe("settings view behavior", () => {
       canRebuild: true,
       technicalDetail: null
     }]);
+    vi.mocked(tauriApi.globalIndexCoverage).mockClear();
     await act(async () => root.render(<SettingsView />));
     await flushEffects();
 
+    expect(tauriApi.globalIndexCoverage).toHaveBeenCalledExactlyOnceWith({ action: "read" });
     expect(container.textContent).toContain(label);
   });
 
   it("localizes a typed SQLite busy load failure instead of presenting it as an empty index", async () => {
     await act(async () => root.render(null));
+    vi.mocked(tauriApi.globalIndexCoverage).mockClear();
     mocks.getGlobalIndexStatus.mockRejectedValue(new Error("global_index_database_busy"));
     await act(async () => root.render(<SettingsView />));
     await flushEffects();
 
+    expect(tauriApi.globalIndexCoverage).toHaveBeenCalledExactlyOnceWith({ action: "read" });
     expect(container.textContent).toContain("index database is busy");
     expect(container.textContent).not.toContain("global_index_database_busy");
     expect(container.textContent).not.toContain("No index sources are available yet");
@@ -800,10 +851,9 @@ describe("settings view behavior", () => {
 });
 
 
-it("does not offer Windows folder-index controls as Global Search coverage", () => {
-  const noop = vi.fn();
+function globalSearchProps(noop: () => void): GlobalSearchSettingsSectionProps {
   const t = makeTranslator("en");
-  const props: GlobalSearchSettingsSectionProps = {
+  return {
     t, platform: "win32", searchHotkey: "CmdOrCtrl+K", hotkey: "Ctrl K", isRecordingHotkey: false,
     recordingHotkeyPreview: "", hotkeyCaptureRef: { current: null }, globalHotkeyError: "", globalHotkeyStatus: null,
     searchScopeMode: "custom_roots", customSearchRoots: [{ id: "unindexed-f", path: "F:/owned-fixture", label: "F fixture", enabled: true, createdAt: "2026-10-24" }],
@@ -811,6 +861,28 @@ it("does not offer Windows folder-index controls as Global Search coverage", () 
     onStartRecording: noop, onUpdateHotkey: noop, onSearchScopeMode: noop, onAddSearchRoot: noop, onSetSearchRootEnabled: noop,
     onIndexSearchRootNow: noop, onRequestDelete: noop, backgroundRootState: () => "completed"
   };
+}
+
+it("reports only confirmed global shortcuts, including a restored previous binding", () => {
+  const props = globalSearchProps(vi.fn());
+  const { t } = props;
+  const render = (globalHotkeyStatus: GlobalSearchSettingsSectionProps["globalHotkeyStatus"]) =>
+    renderToStaticMarkup(<GlobalSearchSettingsSection {...props} globalHotkeyStatus={globalHotkeyStatus} />);
+  expect(render(null)).toContain(t("hotkeyUnconfirmed"));
+  const failure = { requestedAccelerator: "CmdOrCtrl+K", effectiveAccelerator: null,
+    registered: false, error: "unavailable", revision: 2 };
+  const unavailable = render(failure);
+  expect(unavailable).toContain(t("hotkeyNotRegistered"));
+  expect(unavailable).not.toContain(t("hotkeyActiveHint"));
+  const restored = render({ ...failure, registered: true, effectiveAccelerator: "Alt+Space" });
+  expect(restored).toContain(t("hotkeyConflictHint"));
+  expect(restored).toContain(t("hotkeyEffective") + " <kbd>Alt Space</kbd>");
+});
+
+it("does not offer Windows folder-index controls as Global Search coverage", () => {
+  const noop = vi.fn();
+  const props = globalSearchProps(noop);
+  const { t } = props;
   const markup = renderToStaticMarkup(<GlobalSearchSettingsSection {...props} />);
   expect(markup).toContain(t("globalSearchWindowsScopeDesc"));
   expect(markup).toContain(t("globalSearchManage"));

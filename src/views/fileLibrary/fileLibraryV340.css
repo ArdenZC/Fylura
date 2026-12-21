@@ -327,13 +327,13 @@
   gap: 0;
 }
 
+.file-library-workspace:not([data-layout="large"])[data-tree-inline="true"] .file-library-workspace-body,
 .file-library-workspace[data-layout="large"][data-tree-inline="true"] .file-library-workspace-body {
   grid-template-columns: var(--file-tree-width, var(--zc-tree-width)) minmax(0, 1fr);
 }
 
 
-/* Column resizer: a 9px hit band with a 1px visual line that turns primary on
- * hover/drag (DESIGN-SPEC §9.12). */
+/* Transparent resize target. Keyboard focus outlines the navigation pane. */
 .file-library-tree-resizer {
   position: absolute;
   z-index: 3;
@@ -346,26 +346,9 @@
   background: transparent;
 }
 
-.file-library-tree-resizer::after {
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  left: 4px;
-  width: 1px;
-  background: transparent;
-  content: "";
-  transition: background-color var(--zc-duration-fast) var(--zc-ease-standard);
-}
-
-.file-library-tree-resizer:hover::after,
-.file-library-tree-resizer:focus-visible::after,
-.file-library-tree-resizer:active::after {
-  background: var(--zc-primary);
-}
-
-.file-library-tree-resizer:focus-visible {
-  outline: 2px solid var(--zc-focus);
-  outline-offset: -2px;
+.file-library-tree-resizer:focus-visible { outline: none; }
+.file-library-navigation-slot:has(.file-library-tree-resizer:focus-visible) {
+  box-shadow: inset 0 0 0 2px var(--zc-focus);
 }
 
 /* Edge capsule when the column is collapsed: the tree stays one click away
@@ -699,74 +682,9 @@
   border-radius: 8px;
 }
 
-.wb-divider {
-  background: transparent;
-}
-
-.wb-divider-column::before,
-.wb-divider-row::before {
-  position: absolute;
-  left: 50%;
-  top: 50%;
-  z-index: 1;
-  transform: translate(-50%, -50%) scale(0.85);
-  border-radius: 999px;
-  background: var(--zc-primary);
-  opacity: 0;
-  content: "";
-  transition:
-    opacity 140ms var(--zc-ease-standard),
-    transform 160ms var(--zc-spring-smooth, cubic-bezier(0.32, 0.72, 0, 1));
-}
-
-.wb-divider-column::before {
-  width: 4px;
-  height: 28px;
-}
-
-.wb-divider-row::before {
-  width: 28px;
-  height: 4px;
-}
-
-.wb-divider:hover::before,
-.wb-divider:focus-visible::before,
-.wb-divider:active::before {
-  opacity: 1;
-  transform: translate(-50%, -50%) scale(1);
-}
-
-.wb-divider-column::after,
-.wb-divider-row::after {
-  position: absolute;
-  background: var(--zc-divider);
-  content: "";
-  transition: background-color var(--zc-duration-fast) var(--zc-ease-standard);
-}
-
-.wb-divider-column::after {
-  top: 0;
-  bottom: 0;
-  left: 50%;
-  width: 1px;
-}
-
-.wb-divider-row::after {
-  top: 50%;
-  right: 0;
-  left: 0;
-  height: 1px;
-}
-
-.wb-divider:hover::after,
-.wb-divider:focus-visible::after,
-.wb-divider:active::after {
-  background: var(--zc-primary);
-}
-
-.wb-divider:focus-visible {
+.wb-layout:has(.wb-divider:focus-visible) .wb-pane-cell {
   outline: 2px solid var(--zc-focus);
-  outline-offset: -2px;
+  outline-offset: -3px;
 }
 
 /* ------------------------------------------------------------- inspector */
@@ -1054,4 +972,36 @@
 .wb-pane-menu-row .wb-seg > button:focus-visible {
   outline: 2px solid var(--zc-focus);
   outline-offset: 1px;
+}
+
+/* Keep the scroll thumb clear of the rounded corners and the tree resize handle. */
+.file-library-workspace[data-tree-inline="true"] .file-library-navigation-slot > .file-library-navigation-panel {
+  border: 0;
+  width: calc(100% - 5px);
+  height: calc(100% - 16px);
+  margin-block: 8px;
+  padding: 2px 2px 4px 6px !important;
+  overflow-x: hidden;
+}
+.file-library-navigation-panel .file-library-device-row:not(:has(.file-library-device-eject)) .file-library-device-open {
+  padding-right: 0;
+}
+@media (forced-colors: none) {
+  :root :is(.file-library-navigation-panel, .browse-mode[data-browse-state="locations"]) {
+    --scroll-thumb: transparent;
+    scrollbar-gutter: stable;
+    &[data-scrolling] {
+      --scroll-thumb: color-mix(in srgb, var(--zc-text-secondary) 38%, transparent);
+    }
+    &::-webkit-scrollbar { width: 9px; }
+    &::-webkit-scrollbar-track { margin-block: 10px; }
+    &::-webkit-scrollbar-thumb {
+      border: 2px solid transparent;
+      border-radius: 99px;
+      background: var(--scroll-thumb) content-box;
+    }
+    &::-webkit-scrollbar-thumb:hover, &::-webkit-scrollbar-thumb:active {
+      background-color: color-mix(in srgb, var(--zc-text-secondary) 58%, transparent);
+    }
+  }
 }

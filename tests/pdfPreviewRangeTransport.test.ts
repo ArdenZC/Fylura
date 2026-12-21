@@ -1,9 +1,9 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { pdfPageNumbers, watchPdfResolution } from "../src/views/fileLibrary/preview/renderers/PdfPreviewRenderer";
 import {
-  pdfPageNumbers,
   PreviewPdfRangeTransport,
   PDF_RANGE_CHUNK_BYTES
-} from "../src/views/fileLibrary/preview/renderers/PdfPreviewRenderer";
+} from "../src/views/fileLibrary/preview/renderers/pdfRangeTransport";
 import type { PreviewAssetRequest } from "../src/types/fileWorkspace";
 
 const request: Omit<PreviewAssetRequest, "offsetBytes" | "maxBytes"> = {
@@ -12,6 +12,35 @@ const request: Omit<PreviewAssetRequest, "offsetBytes" | "maxBytes"> = {
   sourceVersion: "source-pdf",
   assetToken: "asset-pdf"
 };
+
+it("observes display density changes without a resize and releases the active query", () => {
+  const queries: EventTarget[] = [];
+  const display = {
+    devicePixelRatio: 1,
+    matchMedia: vi.fn((_query: string) => {
+      const media = new EventTarget();
+      queries.push(media);
+      return media;
+    })
+  };
+  vi.stubGlobal("window", display);
+  try {
+    const notify = vi.fn();
+    const stop = watchPdfResolution(notify);
+    display.devicePixelRatio = 2;
+    queries[0].dispatchEvent(new Event("change"));
+    expect(display.matchMedia).toHaveBeenLastCalledWith("(resolution: 2dppx)");
+    queries[0].dispatchEvent(new Event("change"));
+    display.devicePixelRatio = 1.25;
+    queries[1].dispatchEvent(new Event("change"));
+    expect(display.matchMedia).toHaveBeenLastCalledWith("(resolution: 1.25dppx)");
+    stop();
+    queries[2].dispatchEvent(new Event("change"));
+    expect(notify).toHaveBeenCalledTimes(2);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
 
 describe("PreviewPdfRangeTransport", () => {
   it.each([

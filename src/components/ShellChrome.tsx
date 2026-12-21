@@ -1,6 +1,7 @@
 import { useId, useRef, useState } from "react";
 import { Eye, Languages, Monitor, Moon, Sun } from "lucide-react";
 import type { Language } from "../i18n";
+import { AppearanceButton } from "../appearance/AppearanceControls";
 import type { ThemeMode, Translator } from "../types/ui";
 import { useI18nContext, useThemeContext } from "../contexts/AppContexts";
 import { cn, overlaySurface, focusVisibleState, buttonDefault, buttonPrimary } from "../utils/tw";
@@ -81,6 +82,7 @@ export function WorkspaceTopActions() {
 
   return (
     <div className="flex items-center gap-1 [-webkit-app-region:no-drag]" aria-label={t("workspaceDisplayControls")}>
+      <AppearanceButton t={t} />
       <button
         type="button"
         className="zc-titlebar-tool"

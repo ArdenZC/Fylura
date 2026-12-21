@@ -163,6 +163,18 @@ export function parsePersistedWorkbench(value: unknown): PersistedWorkbench | nu
   };
 }
 
+/** Pure presence check for initial render. Migration and validation stay in the restore effect. */
+export function hasWorkbenchToRestore(storage: Storage | null = localStorageOrNull()): boolean {
+  if (!storage) return false;
+  try {
+    return storage.getItem(WORKSPACE_STORAGE_KEY) !== null
+      || storage.getItem(LEGACY_WORKSPACE_STORAGE_KEY) !== null;
+  } catch {
+    // Let the normal restore path handle an inaccessible store.
+    return true;
+  }
+}
+
 export function readPersistedWorkbench(
   storage: Storage | null = localStorageOrNull(),
 ): PersistedWorkbench | null {

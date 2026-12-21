@@ -6,7 +6,7 @@ import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from "re
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { desktopDir, documentDir, downloadDir, tempDir } from "@tauri-apps/api/path";
 import { openFolderDialog } from "../../utils/openFolderDialog";
-import { FolderOpen, History, LoaderCircle, RefreshCw, Search, Sparkles, Trash2, XCircle } from "lucide-react";
+import { Clock3, Download, FileText, FolderOpen, History, LoaderCircle, Monitor, RefreshCw, Search, Sparkles, Trash2, XCircle } from "lucide-react";
 import { tauriApi } from "../../api/tauriApi";
 import { useI18nContext, useNavigationContext } from "../../contexts/AppContexts";
 import type {
@@ -1131,11 +1131,11 @@ function StorageCleanupPanel({
             </div>
             <div className="flex flex-wrap items-center gap-2">
               {api === tauriApi ? <Button variant="secondary" size="compact" disabled={isMutating || isAiWorking} onClick={() => setDuplicatesOpen(true)}>{t("duplicateGroupsTitle")}</Button> : null}
-              <div className="flex flex-wrap gap-1.5" aria-label={t("storageCleanupQuickScopesLabel")}>
-                <Button variant="ghost" size="compact" disabled={scopeLocked} onClick={() => void chooseQuickScope("downloads").catch(() => undefined)}>{t("storageCleanupQuickDownloads")}</Button>
-                <Button variant="ghost" size="compact" disabled={scopeLocked} onClick={() => void chooseQuickScope("desktop").catch(() => undefined)}>{t("storageCleanupQuickDesktop")}</Button>
-                <Button variant="ghost" size="compact" disabled={scopeLocked} onClick={() => void chooseQuickScope("documents").catch(() => undefined)}>{t("storageCleanupQuickDocuments")}</Button>
-                <Button variant="ghost" size="compact" disabled={scopeLocked} onClick={() => void chooseQuickScope("temp").catch(() => undefined)}>{t("storageCleanupQuickTemp")}</Button>
+              <div data-quick-scopes role="group" className="flex flex-wrap gap-1.5" aria-label={t("storageCleanupQuickScopesLabel")}>
+                <Button variant="ghost" size="compact" disabled={scopeLocked} onClick={() => void chooseQuickScope("downloads").catch(() => undefined)}><Download className="task-symbol" size={18} aria-hidden="true" />{t("storageCleanupQuickDownloads")}</Button>
+                <Button variant="ghost" size="compact" disabled={scopeLocked} onClick={() => void chooseQuickScope("desktop").catch(() => undefined)}><Monitor className="task-symbol" size={18} aria-hidden="true" />{t("storageCleanupQuickDesktop")}</Button>
+                <Button variant="ghost" size="compact" disabled={scopeLocked} onClick={() => void chooseQuickScope("documents").catch(() => undefined)}><FileText className="task-symbol" size={18} aria-hidden="true" />{t("storageCleanupQuickDocuments")}</Button>
+                <Button variant="ghost" size="compact" disabled={scopeLocked} onClick={() => void chooseQuickScope("temp").catch(() => undefined)}><Clock3 className="task-symbol task-temp" size={18} aria-hidden="true" />{t("storageCleanupQuickTemp")}</Button>
               </div>
               <Button variant="secondary" size="compact" disabled={scopeLocked} onClick={() => void chooseScope().catch(() => undefined)}>
                 <FolderOpen size={15} aria-hidden="true" />{t("storageCleanupChooseFolder")}
@@ -1221,8 +1221,8 @@ function StorageCleanupPanel({
 
         {!loading && !run ? (
           <section className="v340-panel v340-panel-pad grid gap-1.5" data-cleanup-empty>
-            <h2 className="v340-section-title">{t("storageCleanupChooseScopeEmptyTitle")}</h2>
-            <p className="v340-page-sub">{t("storageCleanupChooseScopeEmptyDesc")}</p>
+            <h2 className="v340-section-title">{selectedRoots.length ? t("storageCleanupScopeReady") : t("storageCleanupChooseScopeEmptyTitle")}</h2>
+            <p className="v340-page-sub">{selectedRoots.length ? t("storageCleanupScopeSafetyDesc") : t("storageCleanupChooseScopeEmptyDesc")}</p>
           </section>
         ) : null}
 
@@ -1263,6 +1263,7 @@ function StorageCleanupPanel({
               {findings.length ? <div className="flex items-center justify-between gap-3 border-b border-[var(--zc-divider)] px-4 py-2 text-[11.5px] font-medium tracking-[0.01em] text-[var(--zc-text-tertiary)]" data-cleanup-findings-header>
                 <span>{t("storageCleanupFindingsHeaderName")}</span>
                 <span>{t("storageCleanupFindingsHeaderSize")}</span>
+                <span className="cleanup-finding-tools">{t("safeTrashColAction")}</span>
               </div> : null}
               {findings.length ? (
                 <div

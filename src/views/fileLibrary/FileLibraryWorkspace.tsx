@@ -4,8 +4,8 @@ import { PathBar } from "./workbench/PathBar";
 import { usePane, usePaneQuerySelector } from "./workbench/PaneContext";
 import { usePreviewExperience } from "./preview/PreviewExperienceProvider";
 import { ArrowDownWideNarrow, ArrowLeft, ArrowRight, ChevronDown, ChevronRight, Columns3, Filter, Grid2X2, List, PanelLeftClose, PanelLeftOpen, PanelRightClose, PanelRightOpen } from "lucide-react";
-import { lazy, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
-import { createPortal } from "react-dom";
+import { lazy, startTransition, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
+import { createPortal, flushSync } from "react-dom";
 import { FILE_SHORTCUTS, matchesAcceleratorEvent } from "../../utils/hotkeys";
 import { useSettingsContext, useChromeContext, useI18nContext } from "../../contexts/AppContexts";
 import type { WorkspaceViewMode } from "../../fileWorkspace";
@@ -35,8 +35,9 @@ const BrowseMode = lazy(() => import("./browse/BrowseMode").then((module) => ({ 
 
 export type FileLibraryLayout = "large" | "medium" | "compact";
 
+const LARGE_LAYOUT_MIN = 1120;
 export const layoutForWidth = (width: number): FileLibraryLayout => {
-  if (width >= 1120) return "large";
+  if (width >= LARGE_LAYOUT_MIN) return "large";
   if (width >= 820) return "medium";
   return "compact";
 };
@@ -46,6 +47,21 @@ const LIBRARY_TREE_WIDTH_KEY = "fylura:file-tree-width";
 const TREE_WIDTH_DEFAULT = 156;
 const TREE_WIDTH_MIN = 156;
 const TREE_WIDTH_MAX = 340;
+const LIST_AND_GAP_MIN = 544;
+
+// The browser sizes the grid. React needs pixel precision only while the
+// navigation column is constrained by the remaining space for the file list.
+export function workspaceLayoutWidth(width: number) {
+  if (width >= LARGE_LAYOUT_MIN) return LARGE_LAYOUT_MIN;
+  if (width < LIST_AND_GAP_MIN + TREE_WIDTH_MIN) return 0;
+  return Math.min(width, LIST_AND_GAP_MIN + TREE_WIDTH_MAX);
+}
+
+export function treeLayout(workspaceWidth: number, treeWidth: number, wideMultiPane = false) {
+  const maxTreeWidth = Math.min(TREE_WIDTH_MAX, workspaceWidth - LIST_AND_GAP_MIN);
+  const dockTree = !wideMultiPane && maxTreeWidth >= TREE_WIDTH_MIN;
+  return { dockTree, maxTreeWidth, visibleTreeWidth: dockTree ? Math.min(treeWidth, maxTreeWidth) : 0 };
+}
 
 export function clampTreeWidth(width: number) {
   if (!Number.isFinite(width)) return TREE_WIDTH_DEFAULT;
@@ -98,7 +114,10 @@ function FileLibraryPane() {
   const { folderFilterShortcut } = settings;
   const workspaceRef = useRef<HTMLDivElement | null>(null);
   const navigationToggleRef = useRef<HTMLButtonElement | null>(null);
-  const [layout, setLayout] = useState<FileLibraryLayout>("compact");
+  const paneVisible = pane?.visible ?? true;
+  const [measuredWidth, setWorkspaceWidth] = useState<number | null>(null);
+  const workspaceWidth = measuredWidth ?? 0;
+  const layout = layoutForWidth(workspaceWidth);
   const [navigationOpen, setNavigationOpen] = useState(false);
   const [treeOpen, setTreeOpen] = useState(readTreeOpenPreference);
   const [treeWidth, setTreeWidth] = useState(readTreeWidthPreference);
@@ -118,24 +137,49 @@ function FileLibraryPane() {
     setCommandBarSurface((current) => current?.owner === owner ? null : current);
   }, []);
 
-  // Measured before paint: the first frame must already know whether the tree
-  // is an inline column or a drawer, otherwise the toggle briefly reports the
-  // wrong state and can be clicked into the wrong branch.
+  // Let the initial ResizeObserver delivery measure the shell after browser layout.
+  // On return only a changed width needs a synchronous update before paint.
+  const lastLayoutWidth = useRef<number | null>(null);
   useLayoutEffect(() => {
     const element = workspaceRef.current;
-    if (!element) return;
+    if (!element || !paneVisible) return;
+    if (typeof ResizeObserver === "undefined") {
+      setWorkspaceWidth(workspaceLayoutWidth(element.clientWidth));
+      return;
+    }
 
-    const updateLayout = () => setLayout(layoutForWidth(element.clientWidth));
-    updateLayout();
-    if (typeof ResizeObserver === "undefined") return;
-
-    const observer = new ResizeObserver(updateLayout);
-    observer.observe(element);
-    return () => observer.disconnect();
-  }, []);
+    const measure = (revealing: boolean) => {
+      const width = element.clientWidth;
+      if (!width) return;
+      const next = workspaceLayoutWidth(width);
+      if (lastLayoutWidth.current === next) return;
+      const first = lastLayoutWidth.current === null;
+      lastLayoutWidth.current = next;
+      if (first) startTransition(() => setWorkspaceWidth(next));
+      else if (revealing) flushSync(() => setWorkspaceWidth(next));
+      else setWorkspaceWidth(next);
+    };
+    const observer = new ResizeObserver(() => measure(false));
+    if (lastLayoutWidth.current === null) {
+      // A synchronous clientWidth read here would force layout during the mount commit.
+      observer.observe(element);
+      return () => observer.disconnect();
+    }
+    const frame = requestAnimationFrame(() => {
+      measure(true);
+      observer.observe(element);
+    });
+    return () => {
+      cancelAnimationFrame(frame);
+      observer.disconnect();
+    };
+  }, [paneVisible]);
 
   const history = state.workspace.session;
-  const contextOpen = history.presentation.contextOpen === true;
+  // The default inspector belongs to the wide layout. Persist only explicit
+  // choices so shrinking a window cannot turn that default into a modal sheet.
+  const contextOpen = history.presentation.contextOpen ??
+    (platform !== "darwin" && state.mode === "browse" && layout === "large" && !pane?.wideMultiPane);
 
   /* 检查器是文件页单栏宽屏的常驻右栏（DESIGN-SPEC 5.6）。多窗格并排时自动收起浮动检查器避免遮挡窗格列表，用户仍可点击工具栏按需唤出。 */
   const prevWideMultiRef = useRef(Boolean(pane?.wideMultiPane));
@@ -147,17 +191,11 @@ function FileLibraryPane() {
     prevWideMultiRef.current = nowMulti;
   }, [pane?.wideMultiPane, history.presentation.contextOpen, controller]);
 
-  useEffect(() => {
-    if (platform === "darwin") return;
-    if (state.mode !== "browse" || layout !== "large" || pane?.wideMultiPane) return;
-    if (history.presentation.contextOpen !== undefined) return;
-    controller.setContextOpen(true);
-  }, [platform, state.mode, layout, pane?.wideMultiPane, history.presentation.contextOpen, controller]);
   const viewMode = history.presentation.viewMode
     ?? (state.mode === "browse" && platform === "darwin" ? "columns" : "list");
   const targetLabel = state.mode === "library"
     ? t("fileLibraryModeLibrary")
-    : state.workspace.browse?.location.displayName ?? t("fileLibraryNoFolderOpen");
+    : state.detachedBrowse ? t("navStart") : state.workspace.browse?.location.displayName ?? t("fileLibraryNoFolderOpen");
 
   // Finder-style columns are a browsing mode, not a per-folder preference:
   // after navigating into a folder the new history entry starts empty, so the
@@ -181,15 +219,15 @@ function FileLibraryPane() {
   }, [controller, history.presentation.viewMode, viewMode]);
 
   const closeNavigation = useCallback(() => setNavigationOpen(false), []);
-  /**
-   * The directory tree has two presentations: an inline 156px column on wide
-   * layouts and a drawer below that. They keep separate state so resizing does
-   * not silently open a drawer, and the inline column's choice is remembered.
-   */
-  const treeInline = layout === "large" && treeOpen;
-  const navigationVisible = layout === "large" ? treeOpen : navigationOpen;
+  // The inspector needs a wide layout. The tree only needs room for the file list.
+  const { dockTree, maxTreeWidth, visibleTreeWidth } = treeLayout(workspaceWidth, treeWidth, pane?.wideMultiPane);
+  const treeInline = dockTree && treeOpen;
+  const navigationVisible = dockTree ? treeOpen : navigationOpen;
+  useLayoutEffect(() => {
+    if (dockTree) setNavigationOpen(false);
+  }, [dockTree]);
   const toggleNavigation = useCallback(() => {
-    if (layout === "large") {
+    if (dockTree) {
       setTreeOpen((open) => {
         const next = !open;
         try { window.localStorage.setItem(LIBRARY_TREE_PREFERENCE_KEY, String(next)); } catch { /* optional preference */ }
@@ -202,7 +240,7 @@ function FileLibraryPane() {
     // inspector back to the layout rather than stacking two overlays.
     if (nextOpen && contextOpen) controller.setContextOpen(false);
     setNavigationOpen(nextOpen);
-  }, [contextOpen, controller, layout, navigationOpen]);
+  }, [contextOpen, controller, dockTree, navigationOpen]);
   /** Live width during a drag: state only, so pointer moves stay cheap. */
   const previewTreeWidth = useCallback((width: number) => {
     setTreeWidth(clampTreeWidth(width));
@@ -228,8 +266,8 @@ function FileLibraryPane() {
   useEffect(() => {
     // A resize can move both inline surfaces into modal presentation without
     // a new click. Keep one File Library overlay owner in that transition.
-    if (layout !== "large" && navigationOpen && contextOpen) controller.setContextOpen(false);
-  }, [contextOpen, controller, layout, navigationOpen]);
+    if (!dockTree && navigationOpen && contextOpen) controller.setContextOpen(false);
+  }, [contextOpen, controller, dockTree, navigationOpen]);
 
   useEffect(() => {
     const handleLocalSearchShortcut = (event: globalThis.KeyboardEvent) => {
@@ -252,20 +290,21 @@ function FileLibraryPane() {
   }, [commandBarSurface, pane?.focused, pane?.visible, folderFilterShortcut, platform, settings, controller, history, state.detachedBrowse]);
 
   const paneBadgeLetter = ["A", "B", "C", "D"][pane?.paneIndex ?? 0] ?? "A";
-  const rawSubpanePath = pane?.routingHint || targetLabel;
-  const subpaneDisplayPath = pane?.routingHint ? formatFriendlySubpanePath(pane.routingHint) : targetLabel;
+  const visiblePath = state.detachedBrowse ? "" : pane?.routingHint;
+  const rawSubpanePath = visiblePath || targetLabel;
+  const subpaneDisplayPath = visiblePath ? formatFriendlySubpanePath(visiblePath) : targetLabel;
   const [editingSubpanePath, setEditingSubpanePath] = useState(false);
   const [subpanePathDraft, setSubpanePathDraft] = useState("");
   const subpanePathInputRef = useRef<HTMLInputElement | null>(null);
 
   const openSubpanePathEditor = useCallback(() => {
-    setSubpanePathDraft(pane?.routingHint || "");
+    setSubpanePathDraft(visiblePath || "");
     setEditingSubpanePath(true);
     requestAnimationFrame(() => {
       subpanePathInputRef.current?.focus();
       subpanePathInputRef.current?.select();
     });
-  }, [pane?.routingHint]);
+  }, [visiblePath]);
 
   const submitSubpanePath = useCallback(async (nextPath: string) => {
     const trimmed = nextPath.trim();
@@ -298,6 +337,12 @@ function FileLibraryPane() {
   const browseOwnsLocationRow = (platform === "win32" || platform === "darwin") && state.mode === "browse" && layout === "large" && !pane?.wideMultiPane;
   const dockedNavigationSlot = browseOwnsLocationRow && ownsTabActions && tabNavigationSlot && !finderSingleSlot ? tabNavigationSlot : undefined;
   const dockedInspectorSlot = (browseOwnsLocationRow || Boolean(pane?.wideMultiPane)) && ownsTabActions && tabActionsSlot ? tabActionsSlot : undefined;
+
+  // The flex shell sizes independently. Skip descendant layout until the
+  // first nonzero observation so the compact fallback never flashes.
+  const workspaceStyle: React.CSSProperties | undefined = measuredWidth === null
+    ? { contentVisibility: "hidden" }
+    : dockTree ? { "--file-tree-width": `${visibleTreeWidth}px` } as React.CSSProperties : undefined;
 
   const locationRowNode = (
     <div className={`file-library-location-row${pane?.wideMultiPane ? " is-shared-multi" : ""}${finderSingleSlot ? " is-finder-inline" : ""}`} data-toolbar-pane={pane?.id}>
@@ -358,13 +403,16 @@ function FileLibraryPane() {
             data-context-open={contextOpen ? "true" : "false"}
             data-file-library-navigation-open={navigationVisible ? "true" : "false"}
             data-tree-inline={treeInline ? "true" : "false"}
-            style={layout === "large" ? { "--file-tree-width": `${treeWidth}px` } as React.CSSProperties : undefined}
+            style={workspaceStyle}
           >
             {pane?.wideMultiPane ? (
               <>
                 {ownsMultiToolbar && multiToolbarSlot ? createPortal(locationRowNode, multiToolbarSlot) : null}
                 <header className="wb-subpane-head" data-subpane-focused={pane.focused ? "true" : "false"}>
-                  <span className="wb-subpane-badge">{paneBadgeLetter}</span>
+                  <span className="wb-subpane-badge">
+                    <span className="wb-glass-label">{t("wbPane")} </span>{paneBadgeLetter}
+                    {pane.focused && <span className="wb-glass-label"> · {t("wbCurrentPaneShort")}</span>}
+                  </span>
                   {editingSubpanePath ? (
                     <form
                       className="wb-subpane-path-form"
@@ -420,9 +468,9 @@ function FileLibraryPane() {
                   ) : null}
                 </header>
               </>
-            ) : finderSingleSlot ? createPortal(locationRowNode, finderSingleSlot) : browseOwnsLocationRow ? null : locationRowNode}
+            ) : finderSingleSlot ? createPortal(locationRowNode, finderSingleSlot) : browseOwnsLocationRow || measuredWidth === null ? null : locationRowNode}
 
-            {tabActionsSlot ? null : <FileManagementToolbar />}
+            {tabActionsSlot === null ? <FileManagementToolbar /> : null}
             {ownsTabActions && tabActionsSlot ? createPortal(<FileManagementToolbar docked />, tabActionsSlot) : null}
             <ContextPanelPresentationProvider
               layout={layout}
@@ -436,11 +484,11 @@ function FileLibraryPane() {
                   aria-hidden={!navigationVisible}
                   inert={!navigationVisible ? true : undefined}
                 >
-                  {(layout === "large" || navigationVisible) && (pane?.visible ?? true) ? (
+                  {(dockTree || navigationVisible) && (pane?.visible ?? true) ? (
                     <FileLibraryNavigation
                       controller={controller}
                       state={state}
-                      layout={layout === "large" ? "large" : "drawer"}
+                      layout={dockTree ? "large" : "drawer"}
                       platform={platform}
                       t={t}
                       onClose={closeNavigation}
@@ -448,14 +496,15 @@ function FileLibraryPane() {
                   ) : null}
                   {treeInline ? (
                     <TreeResizeHandle
-                      width={treeWidth}
+                      width={visibleTreeWidth}
+                      maxWidth={maxTreeWidth}
                       onPreview={previewTreeWidth}
                       onCommit={commitTreeWidth}
                       label={t("fileLibraryTreeResize")}
                     />
                   ) : null}
                 </aside>
-                {layout === "large" && !treeOpen ? (
+                {dockTree && !treeOpen ? (
                   <button
                     type="button"
                     className="file-library-tree-handle"
@@ -471,7 +520,7 @@ function FileLibraryPane() {
                   <div className="file-library-content-body">
                     {state.mode === "library"
                       ? <LibrarySourceSlot />
-                      : <BrowseMode locationRow={browseOwnsLocationRow && !finderSingleSlot ? locationRowNode : undefined} />}
+                      : <BrowseMode contextOpen={contextOpen} locationRow={browseOwnsLocationRow && !finderSingleSlot ? locationRowNode : undefined} />}
                   </div>
                 </main>
 
@@ -493,9 +542,13 @@ function FileLibraryPane() {
  * 同时往同一个节点里塞出两三行重复按钮。
  */
 function useWorkbenchSlot(selector: string) {
-  const [slot, setSlot] = useState<HTMLElement | null>(null);
+  // Undefined while resolving. Only mount an inline toolbar for a confirmed missing slot.
+  const [slot, setSlot] = useState<HTMLElement | null>();
   useLayoutEffect(() => {
-    setSlot(document.querySelector<HTMLElement>(selector));
+    const host = document.querySelector<HTMLElement>(selector);
+    // Let the initial toolbar and pane measurements commit together. A sync
+    // update here mounts the full toolbar while the pane is still hidden.
+    startTransition(() => setSlot(host));
   }, [selector]);
   return slot;
 }
@@ -560,11 +613,13 @@ function useFinderSingleSlot(active: boolean) {
  * same reach without a pointer.
  */
 function TreeResizeHandle({
+  maxWidth,
   width,
   onPreview,
   onCommit,
   label
 }: {
+  maxWidth: number;
   width: number;
   onPreview: (width: number) => void;
   onCommit: (width: number) => void;
@@ -588,7 +643,7 @@ function TreeResizeHandle({
       aria-label={label}
       aria-valuenow={width}
       aria-valuemin={TREE_WIDTH_MIN}
-      aria-valuemax={TREE_WIDTH_MAX}
+      aria-valuemax={maxWidth}
       tabIndex={0}
       className="file-library-tree-resizer"
       onPointerDown={(event) => {
@@ -598,7 +653,7 @@ function TreeResizeHandle({
       }}
       onPointerMove={(event) => {
         if (!drag.current) return;
-        const next = drag.current.width + (event.clientX - drag.current.x);
+        const next = Math.min(maxWidth, drag.current.width + (event.clientX - drag.current.x));
         latest.current = next;
         onPreview(next);
       }}
@@ -626,7 +681,7 @@ function TreeResizeHandle({
       onKeyDown={(event) => {
         const step = event.shiftKey ? 24 : 8;
         if (event.key === "ArrowLeft") { event.preventDefault(); onCommit(width - step); }
-        else if (event.key === "ArrowRight") { event.preventDefault(); onCommit(width + step); }
+        else if (event.key === "ArrowRight") { event.preventDefault(); onCommit(Math.min(maxWidth, width + step)); }
         else if (event.key === "Home") { event.preventDefault(); onCommit(TREE_WIDTH_DEFAULT); }
       }}
     />

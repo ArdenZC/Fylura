@@ -27,7 +27,7 @@ import type {
   BrowsePresentationEntry
 } from "../presentation/contracts";
 import { mountedLocations, networkAvailabilityFromBrowseError } from "../navigation/mountedLocations";
-import { invertLoadedSelection, mergeMarqueeSelection } from "./browseSelection";
+import { filteredSelection, invertLoadedSelection, mergeMarqueeSelection } from "./browseSelection";
 
 export const BROWSE_PAGE_SIZE = 32;
 export const QUERY_SCAN_PAGE_BATCH = 8;
@@ -219,7 +219,7 @@ export function useBrowseSourceOwner({
     ? null
     : `${sessionId ?? "managed"}:${target.pathRef.id}`;
   const canWatch = browse?.location.capabilities.canWatch === true;
-  const [locationState, setLocationState] = useState<BrowseLocationState>("idle");
+  const [locationState, setLocationState] = useState<BrowseLocationState>(state.workspace.locationsLoaded ? "ready" : "idle");
   const [locationError, setLocationError] = useState(false);
   const [admissionError, setAdmissionError] = useState(false);
   const [admissionLoading, setAdmissionLoading] = useState(false);
@@ -260,6 +260,12 @@ export function useBrowseSourceOwner({
   const activeEnumerationKeyRef = useRef<string | null>(null);
   const consumedAdmissionPageRef = useRef<BrowsePage | null>(null);
   const activeChangeTargetKeyRef = useRef<string | null>(null);
+  const filterSelectionRef = useRef<{
+    target: string;
+    query: BrowseQuerySpecV1;
+    generation?: number;
+    rows: BrowsePresentationEntry[];
+  } | null>(null);
   const selectionAnchorRef = useRef<string | null>(null);
   const locationLoadStartedRef = useRef(false);
   const breadcrumbChainsRef = useRef<Map<string, readonly BrowseBreadcrumb[]>>(new Map());
@@ -454,6 +460,18 @@ export function useBrowseSourceOwner({
     const merged = pageMerger.current(page.entries);
     setActivePage(page);
     setEntries(merged.entries);
+    const pending = filterSelectionRef.current;
+    // Filtered enumerations may yield empty cursor pages before the first hit.
+    // Never add selections as the user later scrolls through additional pages.
+    if (pending?.generation === generation && pending.target === expectedTargetKey &&
+        (merged.added.length || !page.nextCursor)) {
+      filterSelectionRef.current = null;
+      const ids = filteredSelection(pending.rows, merged.added);
+      const first = ids.values().next().value ?? null;
+      setSelectedIds(ids);
+      selectionAnchorRef.current = first;
+      setFocusedId(first);
+    }
     setEnumerationState(browseEnumerationStateForPage(page));
     setEnumerationError(false);
     return merged.added;
@@ -500,6 +518,12 @@ export function useBrowseSourceOwner({
     expectedQuery: BrowseQuerySpecV1
   ) => {
     const generation = prepareEnumerationPublication();
+    const pending = filterSelectionRef.current;
+    if (pending?.query === expectedQuery && pending.target === expectedTargetKey) {
+      pending.generation = generation;
+    } else {
+      filterSelectionRef.current = null;
+    }
     const expectedSessionId = sessionId;
     try {
       const page = await controller.workspace.startEnumeration(
@@ -529,6 +553,7 @@ export function useBrowseSourceOwner({
 
   useEffect(() => {
     if (queryTargetKey === targetKey) return;
+    filterSelectionRef.current = null;
     setQueryTargetKey(targetKey);
     // Never leave rows or selection from a different target visible during admission failure.
     generationRef.current++;
@@ -1061,6 +1086,7 @@ export function useBrowseSourceOwner({
   }, [clearDirectorySelection, currentPathRef, entries, query, queryTargetKey, sessionId, showHidden, t, targetKey]);
 
   const clearSelection = useCallback(() => {
+    filterSelectionRef.current = null;
     clearDirectorySelection();
     setSelectedIds(new Set());
     setFocusedId(null);
@@ -1099,27 +1125,45 @@ export function useBrowseSourceOwner({
     [entries, projectedSelectedIds]
   );
 
+  useEffect(() => {
+    if (enumerationState === "failed" && filterSelectionRef.current?.generation === generationRef.current) {
+      filterSelectionRef.current = null;
+    }
+  }, [enumerationState]);
+
+  const rememberFilterSelection = useCallback((next: BrowseQuerySpecV1) => {
+    const previous = filterSelectionRef.current;
+    const rows = previous && previous.target === targetKey ? previous.rows
+      : selectedIds.size && !directorySelection
+        ? entries.filter(row => selectedIds.has(row.entryRef.entryId) && (showHidden || !row.isHidden))
+        : [];
+    filterSelectionRef.current = targetKey && rows.length ? { target: targetKey, rows, query: next } : null;
+  }, [directorySelection, entries, selectedIds, showHidden, targetKey]);
+
   const setQueryText = useCallback((text: string) => {
     const nextQuery = { ...queryRef.current, text: text || null };
     if (JSON.stringify(nextQuery) === JSON.stringify(queryRef.current)) return;
+    rememberFilterSelection(nextQuery);
     invalidateEnumerationRequests();
     queryRef.current = nextQuery;
     setQuery(nextQuery);
     controller.setBrowseQuery(nextQuery);
-  }, [controller, invalidateEnumerationRequests]);
+  }, [controller, invalidateEnumerationRequests, rememberFilterSelection]);
   const setQueryEntryKind = useCallback((entryKind: BrowseQueryEntryKind) => {
     const nextQuery = { ...queryRef.current, entryKind };
     if (JSON.stringify(nextQuery) === JSON.stringify(queryRef.current)) return;
+    rememberFilterSelection(nextQuery);
     invalidateEnumerationRequests();
     queryRef.current = nextQuery;
     setQuery(nextQuery);
     controller.setBrowseQuery(nextQuery);
-  }, [controller, invalidateEnumerationRequests]);
+  }, [controller, invalidateEnumerationRequests, rememberFilterSelection]);
 
   const setSort = useCallback((sort: BrowseQuerySpecV1["sort"]) => {
     const next = { ...queryRef.current, sort };
     if (JSON.stringify(next) === JSON.stringify(queryRef.current)) return;
     invalidateEnumerationRequests();
+    filterSelectionRef.current = null;
     queryRef.current = next; setQuery(next); controller.setBrowseQuery(next);
   }, [controller, invalidateEnumerationRequests]);
   const selectIds = useCallback((ids: readonly string[], intent: "replace" | "add" = "replace") => {

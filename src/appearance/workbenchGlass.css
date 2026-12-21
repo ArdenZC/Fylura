@@ -1,0 +1,171 @@
+/* Keep tab, navigation and command surfaces separate. The row itself must
+   not create a backdrop containing block for portalled menus. */
+:root[data-appearance="liquid"] .wb-workbench > header.wb-tabs-row {
+  --bar-fill: rgb(var(--glass-rgb) / clamp(max(.52,var(--glass-floor,0)), calc(.64 + var(--glass-bias)), .98));
+  --bar-sheen: linear-gradient(145deg in srgb, color-mix(in srgb, var(--glass-rim) 24%, transparent), transparent 62%);
+  border: 0;
+  padding: 0;
+  margin: 0 0 var(--glass-surface-gap);
+  background: transparent;
+  box-shadow: none;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+:root[data-appearance="liquid"] .wb-workbench[data-finder-single="true"] > header.wb-tabs-row {
+  background: var(--bar-sheen), var(--bar-fill);
+  border-radius: 18px;
+  box-shadow: var(--glass-panel);
+  padding-inline: 8px;
+  height: auto;
+  padding-block: 4px;
+  flex-wrap: wrap;
+}
+:root[data-appearance="liquid"] :where(.wb-workbench:not([data-finder-single="true"])) > .wb-tabs-row > :is(.wb-tab-actions, .wb-tab-navigation:not(:empty), .wb-new-tab-btn, .wb-tabs) {
+  background: var(--bar-sheen), var(--bar-fill);
+  box-shadow: var(--glass-panel);
+  border-radius: 22px;
+  padding: 4px;
+  min-height: 36px;
+  align-items: center;
+}
+/* Isolate the scrolling tab strip's rounded shadow from the first WebView2
+   workspace paint. Keep the controls and menu hosts on their existing layers. */
+:root[data-appearance="liquid"] .zc-shell-body[data-sidebar-mode="expanded"]
+  [data-workbench][data-platform="win32"] > .wb-tabs-row > .wb-tabs {
+  transform: translateZ(0);
+}
+:root[data-appearance="liquid"] :where(.wb-workbench:not([data-finder-single="true"])) > .wb-tabs-row > .wb-tabs {
+  flex: 0 1 auto;
+  min-width: min(80px, 14%);
+}
+:root[data-appearance="liquid"] :where(.wb-workbench:not([data-finder-single="true"])) > .wb-tabs-row > .wb-new-tab-btn {
+  flex-basis: 36px;
+}
+:root[data-appearance="liquid"] :where(.wb-workbench:not([data-finder-single="true"])) > .wb-tabs-row > .wb-tab-actions {
+  flex-grow: 0;
+  margin-inline-start: auto;
+  padding-inline: 7px;
+}
+:root[data-appearance="liquid"] .wb-tabs-row .wb-tab {
+  border: 0;
+  border-radius: 18px;
+  background: transparent;
+  box-shadow: none;
+}
+:root[data-appearance="liquid"] .wb-tabs-row .wb-tab[data-active="true"] {
+  background: rgb(var(--glass-rgb) / .88);
+  box-shadow: inset 0 1px 1px var(--glass-rim), 0 2px 5px var(--glass-shadow);
+}
+:root[data-appearance="liquid"] .wb-tabs-row :is(.wb-tab > button, .wb-pane-menu-trigger, .wb-quick-compare-btn, .fm-organize-cta, .fm-basket-trigger, .fm-tasks-trigger) {
+  border-radius: 18px !important;
+}
+:root[data-appearance="liquid"] .wb-tabs-row .wb-tab > [role="tab"] {
+  padding-inline: 13px;
+}
+:root[data-appearance="liquid"] .wb-tabs-row .wb-tab > button:focus-visible {
+  outline: 2px solid var(--zc-focus);
+  outline-offset: -2px;
+}
+:root[data-appearance="liquid"] .wb-tabs-row :is(.wb-new-tab-btn, .wb-tab[data-active="false"]):hover {
+  background: rgb(var(--glass-rgb) / .9);
+}
+
+/* No current directory to filter, sort or organize. Keep the path editor,
+   navigation, overflow menu and inspector reachable. */
+:root[data-appearance="liquid"] .wb-workbench:has(> .wb-tab-panel:not([hidden]):not([data-multiple="true"]) [data-browse-state="location-picker"]) > .wb-tabs-row .wb-tab-cta,
+:root[data-appearance="liquid"] .wb-workbench[data-finder-single="true"]:has(> .wb-tab-panel:not([hidden]) [data-browse-state="location-picker"]) .is-finder-inline .file-library-command-bar > :is(.file-library-command-search, .file-library-query-menu, .file-library-sort-quick-btn, .file-library-view-switch),
+:root[data-appearance="liquid"] .wb-tab-panel:not([data-multiple="true"]) .file-library-workspace:has([data-browse-state="location-picker"]) .file-library-command-bar > :is(.file-library-command-count, .file-library-command-search, .file-library-query-menu, .file-library-sort-quick-btn, .file-library-view-switch) {
+  display: none !important;
+}
+
+/* Windows keeps the location strip outside the results. Inline layouts
+   already apply the reading surface to the folder itself. */
+:root[data-appearance="liquid"] .wb-workbench .wb-tab-panel:not([data-multiple="true"]) .file-library-workspace:not([data-browse-location-row="inline"]) .file-library-content-slot:has(.browse-results-panel) {
+  background: var(--panel-read);
+}
+
+:root[data-appearance="liquid"] .wb-workbench .file-library-location-row {
+  box-shadow: var(--glass-panel);
+  background: rgb(var(--glass-rgb) / clamp(max(.55,var(--glass-floor,0)),calc(.68 + var(--glass-bias)),.98));
+  border-radius: 16px;
+  margin: 6px;
+}
+/* The single-pane toolbar sits between two separate glass surfaces. Its
+   parent already contributes the tab gap and a 3px workspace gap. */
+:root[data-appearance="liquid"] .wb-workbench:not([data-finder-single="true"]) .wb-tab-panel:not([data-multiple="true"]) .wb-pane {
+  padding-top: 0;
+}
+:root[data-appearance="liquid"] .wb-workbench:not([data-finder-single="true"]) .wb-tab-panel:not([data-multiple="true"]) .file-library-location-row {
+  margin: 0 0 calc(var(--glass-surface-gap) - 3px);
+  padding-inline: 10px;
+  border-radius: var(--glass-surface-radius);
+}
+/* Share the same leading slot between the header, folders and file badges. */
+:root[data-appearance="liquid"] .wb-workbench .shared-file-list-shell {
+  --browse-name-gap: 10px;
+  & .shared-file-list-icon[data-file-kind="folder"] {
+    width: var(--browse-icon-width);
+    flex-basis: var(--browse-icon-width);
+  }
+  & .shared-file-list-name { gap: var(--browse-name-gap); }
+  & .shared-file-list-header-cell:nth-child(2) {
+    padding-left: calc(var(--browse-icon-width) + var(--browse-name-gap)) !important;
+  }
+  & .shared-file-list-size, & .shared-file-list-modified { font-variant-numeric: tabular-nums; }
+}
+:root[data-appearance="liquid"] [data-density="default"] .wb-tab-panel:not([data-multiple="true"]) .shared-file-list-shell:not(.is-compact) [data-shared-file-list-source="browse"] {
+  & .zc-list-name-inline > strong { font-size: var(--glass-body-size); }
+  & .shared-file-list-name-copy > span:not(.zc-list-name-inline) { font-size: var(--glass-caption-size); }
+}
+:root[data-appearance="liquid"] .wb-workbench .file-library-view-switch {
+  padding: 2px;
+  border-radius: 18px;
+  background: color-mix(in srgb, var(--glass-muted) 8%, transparent);
+}
+:root[data-appearance="liquid"] .wb-workbench .file-library-view-switch > button {
+  border-radius: 16px;
+}
+
+/* Finder uses the tab strip for path and search as well. Allocate space
+   in normal flow so the title cannot overlap the right-hand actions. */
+:root[data-appearance="liquid"] .wb-workbench[data-finder-single="true"] .file-library-command-target {
+  position: static;
+  transform: none;
+  order: 2;
+  flex: 1 1 120px;
+  min-width: 0;
+  max-width: none;
+  overflow: hidden;
+}
+:root[data-appearance="liquid"] .wb-workbench[data-finder-single="true"] .file-library-command-target-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+:root[data-appearance="liquid"] .wb-workbench .browse-results-panel .browse-columns,
+:root[data-appearance="liquid"] .wb-workbench .file-library-status-host .fl-status-finder {
+  background: transparent !important;
+}
+:root[data-appearance="liquid"] .wb-workbench[data-finder-single="true"] .file-library-command-search {
+  flex: 0 1 210px;
+  min-width: 0;
+}
+@media (max-width: 1180px) {
+  :root[data-appearance="liquid"] .wb-workbench[data-finder-single="true"] > .wb-tabs-row:has(.file-library-view-switch)::before {
+    content: "";
+    order: 4;
+    flex-basis: 100%;
+    height: 0;
+  }
+  :root[data-appearance="liquid"] .wb-workbench[data-finder-single="true"]:has(> .wb-tab-panel:not([hidden]) [data-browse-state="location-picker"]) > .wb-tabs-row::before {
+    content: none;
+  }
+  :root[data-appearance="liquid"] .wb-workbench[data-finder-single="true"] .file-library-command-search {
+    order: 3;
+    flex: 0 1 216px;
+  }
+  :root[data-appearance="liquid"] .wb-workbench[data-finder-single="true"] .file-library-view-switch {
+    margin-left: 0;
+  }
+}

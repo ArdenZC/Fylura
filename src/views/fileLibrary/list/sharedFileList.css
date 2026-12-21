@@ -50,6 +50,9 @@
 
 .shared-file-list-header {
   z-index: 2;
+  overflow: hidden;
+  scrollbar-gutter: stable;
+  scrollbar-width: thin;
   min-height: 36px;
   flex: none;
   padding: 0 12px 0 10px;
@@ -101,9 +104,9 @@
   position: absolute;
   z-index: 3;
   top: -8px;
-  right: -6px;
+  right: -12px;
   bottom: -8px;
-  width: 12px;
+  width: 14px;
   cursor: col-resize;
   touch-action: none;
 }
@@ -112,7 +115,7 @@
   position: absolute;
   top: 9px;
   bottom: 9px;
-  left: 5px;
+  left: 6px;
   width: 1.5px;
   border-radius: 999px;
   background: transparent;
@@ -124,16 +127,21 @@
   background: var(--zc-divider);
 }
 
-.shared-file-list-column-resize:hover::after,
-.shared-file-list-column-resize:focus-visible::after,
-.shared-file-list-column-resize:active::after {
-  background: var(--zc-primary) !important;
+.shared-file-list-header-cell:has(.shared-file-list-column-resize:is(:hover, :active, :focus-visible)) {
+  background: var(--zc-surface-hover);
+  border-radius: 6px;
 }
-
-.shared-file-list-column-resize:focus-visible {
+.shared-file-list-header-cell:has(.shared-file-list-column-resize:focus-visible) {
   outline: 2px solid var(--zc-focus);
-  outline-offset: -4px;
+  outline-offset: -1px;
 }
+/* Focus the whole heading instead of drawing a narrow ring over its text. */
+.shared-file-list-shell .shared-file-list-header .shared-file-list-column-resize:focus-visible {
+  outline: none;
+  box-shadow: none;
+}
+.shared-file-list-header-cell > button[data-browse-sort-column="type"] { padding-inline-start: 0; }
+.shared-file-list-header-cell > button[data-browse-sort-column="modified"] { padding-inline-end: 0; }
 
 /* ------------------------------------------------------------ selection */
 
@@ -396,7 +404,7 @@
   font-size: 12.5px;
 }
 
-.shared-file-list-shell.is-compact .shared-file-list-name-copy > span {
+.shared-file-list-shell.is-compact .shared-file-list-name-copy > span:not(.zc-list-name-inline) {
   display: none;
 }
 
@@ -437,8 +445,7 @@
   margin-left: auto;
 }
 
-.shared-file-list-header-cell > button.shared-file-list-size-heading,
-.shared-file-list-header-cell:nth-last-child(-n + 2) > button {
+.shared-file-list-header-cell:is([data-column="modified"], [data-column="size"]) > button {
   padding-right: 0;
 }
 
@@ -451,3 +458,10 @@
 .shared-file-list-row .shared-file-list-modified {
   text-align: right;
 }
+
+
+.shared-file-list-shell:has(.shared-file-list-column-resize:active) {
+  cursor: col-resize;
+  user-select: none;
+}
+.shared-file-list-shell:has(.shared-file-list-column-resize:active) * { cursor: inherit; }

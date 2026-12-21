@@ -4,7 +4,9 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { useAppStore } from "../src/store/useAppStore";
+import { useAppearance } from "../src/appearance/preferences";
 import { makeTranslator } from "../src/i18n";
 import type { FileLibrarySummary } from "../src/types/domain";
 import type { BrowseEntry } from "../src/types/fileWorkspace";
@@ -236,7 +238,20 @@ describe("W2-05 interaction convergence", () => {
     expect(list.getAttribute("aria-activedescendant")).toBe(focusedRowId);
   });
 
-  it("defines bounded no-focus keyboard destinations instead of relying on -1 arithmetic", async () => {
+  it.each([
+    ["classic", "default", 38, "browse-3"],
+    ["liquid", "default", 38, "browse-3"],
+    ["classic", "compact", 32, "browse-4"],
+    ["liquid", "compact", 32, "browse-4"]
+  ] as const)("defines bounded no-focus keyboard destinations for %s / %s", async (style, density, height, pageTarget) => {
+    const previous = useAppearance.getState().value;
+    const previousDensity = useAppStore.getState().density;
+    useAppearance.setState({ value: { ...previous, style } });
+    useAppStore.setState({ density });
+    onTestFinished(() => {
+      useAppearance.setState({ value: previous });
+      useAppStore.setState({ density: previousDensity });
+    });
     const entries = Array.from({ length: 8 }, (_, index) =>
       adaptBrowseEntry(browseEntry(`browse-${index}`))
     );
@@ -249,7 +264,9 @@ describe("W2-05 interaction convergence", () => {
     expect(nextNavigationIndex("Home", -1, 8, list)).toBe(0);
     expect(nextNavigationIndex("End", -1, 8, list)).toBe(7);
     expect(nextNavigationIndex("PageUp", -1, 8, list)).toBe(0);
-    // Page size follows the v3.40 46px row measured inside the mounted list.
+    // The 176px viewport contains four default or five compact rows. Keep one row of overlap.
+    expect(list.closest("[data-list-row-height]")?.getAttribute("data-list-row-height")).toBe(String(height));
+    // The standalone helper still defaults to the managed Classic list height.
     expect(nextNavigationIndex("PageDown", -1, 8, list)).toBe(2);
     expect(nextNavigationIndex("ArrowUp", 0, 8, list)).toBe(0);
     expect(nextNavigationIndex("ArrowDown", 7, 8, list)).toBe(7);
@@ -262,7 +279,7 @@ describe("W2-05 interaction convergence", () => {
       ["Home", "browse-0"],
       ["End", "browse-7"],
       ["PageUp", "browse-0"],
-      ["PageDown", "browse-2"]
+      ["PageDown", pageTarget]
     ] as const) {
       setFocusedId.mockClear();
       await act(async () => {

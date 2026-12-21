@@ -1,5 +1,6 @@
+import { useScrollActivity } from "../useScrollActivity";
 import { MarkCollection } from "../context/MarkCollection";
-import { networkAvailabilityFromBrowseError, useMountedLocations } from "./mountedLocations";
+import { networkAvailabilityFromBrowseError } from "./mountedLocations";
 import { MountedVolumeList } from "./MountedVolumeList";
 import { useBrowsePlaces } from "../browse/useBrowsePlaces";
 import { workspacePlatformForRuntime } from "../browse/browseSourceOwner";
@@ -109,7 +110,6 @@ export function FileLibraryNavigation({
 }) {
   const pane = usePane();
   useBrowsePersonalMarksSnapshot();
-  const mounted = useMountedLocations(state.mode === "browse" && (pane?.visible ?? true));
   const [collapsedSections, setCollapsedSections] = useState<Record<string, boolean>>(() => ({
     recent: true,
     smart: true,
@@ -137,7 +137,7 @@ export function FileLibraryNavigation({
   const [locationsLoading, setLocationsLoading] = useState(false);
   const [locationsFailed, setLocationsFailed] = useState(false);
   const [treeNavigationError, setTreeNavigationError] = useState<unknown | null>(null);
-  const locationLoadStartedRef = useRef(false);
+  const locationLoadStartedRef = useRef(!!state.workspace.locationsLoaded);
   const locations = state.workspace.locations;
   const librarySurface = useLibraryNavigationSurface();
   const managedLocationEntries = librarySurface?.managedLocations ?? [];
@@ -183,7 +183,7 @@ export function FileLibraryNavigation({
     && browse.location.ref.kind === "ephemeral"
     && browse.location.ref.browseSessionId === browse.sessionId
     && browseTarget.location.locationId === browse.location.ref.locationId;
-  const treeLocation = state.mode === "browse" && treeAdmissionMatchesTarget
+  const treeLocation = state.mode === "browse" && !state.detachedBrowse && treeAdmissionMatchesTarget
     ? browse?.location ?? null
     : null;
   const treeCurrentPath = pane && browseTarget !== null
@@ -200,6 +200,20 @@ export function FileLibraryNavigation({
   useEffect(() => {
     setTreeNavigationError(null);
   }, [currentTargetKey, pane?.routingHint, treeLocation?.ref]);
+  /* 收藏 / 最近位置：与原型的两个分组对应，没有数据时不渲染 */
+  const openPlace = useCallback(async (path: string, displayName: string) => {
+    const runtimePlatform = workspacePlatformForRuntime(platform);
+    if (!runtimePlatform) return false;
+    const response = await controller.openBrowse({ platform: runtimePlatform, routingHint: path, displayHint: displayName });
+    if (!response) return false;
+    pane?.updateLocation(path, workbenchTargetKey(controller.getState().workspace.session.currentTarget));
+    if (layout === "drawer") onClose();
+    return true;
+  }, [controller, layout, onClose, pane, platform]);
+
+  const places = useBrowsePlaces({ enabled: state.mode === "browse" && (pane?.visible ?? true), openPath: openPlace, t });
+  const { mounted } = places;
+
   /* 本机卷 → 此电脑；可移动 / 网络 / 云 → 外部设备（原型的分法） */
   const localVolumes = useMemo(
     () => mounted.locations.filter((location) => location.volume?.kind !== "removable"
@@ -214,18 +228,6 @@ export function FileLibraryNavigation({
     [mounted.locations]
   );
 
-  /* 收藏 / 最近位置：与原型的两个分组对应，没有数据时不渲染 */
-  const openPlace = useCallback(async (path: string, displayName: string) => {
-    const runtimePlatform = workspacePlatformForRuntime(platform);
-    if (!runtimePlatform) return false;
-    const response = await controller.openBrowse({ platform: runtimePlatform, routingHint: path, displayHint: displayName });
-    if (!response) return false;
-    pane?.updateLocation(path, workbenchTargetKey(controller.getState().workspace.session.currentTarget));
-    if (layout === "drawer") onClose();
-    return true;
-  }, [controller, layout, onClose, pane, platform]);
-
-  const places = useBrowsePlaces({ enabled: state.mode === "browse", openPath: openPlace, t });
   const windowsQuickAccess = platform === "win32" ? WINDOWS_QUICK_ACCESS.flatMap(({ key, Icon }) => {
     const entry = places.entries.find((place) => place.key === key);
     return entry ? [{ entry, Icon }] : [];
@@ -242,7 +244,7 @@ export function FileLibraryNavigation({
   const recentPlaces = places.entries.filter((entry) => entry.kind === "recent");
   const comparisonPlatform = fileLibraryPathPlatform(platform);
   const isPlaceActive = (targetPath?: string) => {
-    if (!targetPath || !pane?.routingHint) return false;
+    if (state.detachedBrowse || !targetPath || !pane?.routingHint) return false;
     return sameFileLibraryPath(targetPath, pane.routingHint, comparisonPlatform);
   };
 
@@ -268,10 +270,12 @@ export function FileLibraryNavigation({
   const locationsLabel = platform === "darwin"
     ? t("fileLibraryNavigationLocationsMac")
     : state.mode === "library" ? t("fileLibraryNavigationLibraryLocations") : t("fileLibraryNavigationLocations");
+  const onScroll = useScrollActivity();
   const navigation = (
     <nav
       className="file-library-navigation-panel"
       aria-label={t("fileLibraryNavigationLabel")}
+      onScroll={onScroll}
       data-file-library-navigation-panel="true"
       data-file-library-navigation-mode={layout}
     >
@@ -290,7 +294,7 @@ export function FileLibraryNavigation({
             className={cn("file-library-navigation-item", (state.detachedBrowse || state.workspace.session.currentTarget === null) && "is-active")}
             aria-current={state.detachedBrowse || state.workspace.session.currentTarget === null ? "page" : undefined}
             data-file-library-start="true"
-            onClick={() => controller.returnToStartPage()}
+            onClick={() => { controller.returnToStartPage(); if (layout === "drawer") onClose(); }}
           >
             <Home size={16} aria-hidden="true" /><span>{t("navStart")}</span>
           </button>

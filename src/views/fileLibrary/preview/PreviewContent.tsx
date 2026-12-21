@@ -1,3 +1,5 @@
+import { usePreviewPinch } from "./usePreviewPinch";
+import { sampleTint } from "../../../appearance/wallpaper";
 import { PreviewReader } from "./PreviewReader";
 import { File, Folder, LoaderCircle, TriangleAlert } from "lucide-react";
 import { Children, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
@@ -136,7 +138,8 @@ export function renderPreviewBody(
   requestPreviewAsset?: PreviewAssetRequestHandler,
   updateNativePreviewGeometry?: NativePreviewGeometryHandler,
   onImagePresentationState?: PreviewImagePresentationHandler,
-  onPdfPresentationState?: PreviewPdfPresentationHandler
+  onPdfPresentationState?: PreviewPdfPresentationHandler,
+  fallback?: { icon: typeof File; action: ReactNode }
 ) {
   if (source === null || phase === "no_source") {
     return (
@@ -302,6 +305,7 @@ export function renderPreviewBody(
     />;
   }
 
+  const FallbackIcon = fallback?.icon ?? (source.entryKind === "directory" ? Folder : File);
   const fallbackState = previewFallbackState(snapshot);
   const fallbackTitle = fallbackState === "failed"
     ? t("previewContentFailed")
@@ -323,12 +327,13 @@ export function renderPreviewBody(
       <div className="zc-quick-preview-entry-icon" aria-hidden="true">
         {fallbackState === "failed"
           ? <TriangleAlert size={22} />
-          : source.entryKind === "directory" ? <Folder size={22} /> : <File size={22} />}
+          : <FallbackIcon size={22} />}
       </div>
       <div className="zc-quick-preview-fallback-note">
         <strong>{fallbackTitle}</strong>
         <span>{fallbackDescription}</span>
       </div>
+      {fallback?.action}
     </div>
   );
 }
@@ -627,12 +632,30 @@ function ImageRepresentation({
     setAsset({ key: requestKey, status: "ready", url: loadedUrl, failure: undefined });
   };
 
+  const stage = useRef<HTMLDivElement>(null);
+  const [magnification, setMagnification] = useState(1);
+  useLayoutEffect(() => setMagnification(1), [requestKey]);
+  usePreviewPinch(stage, displayedAsset.status === "ready" ? displayedAsset.url : null,
+    magnification, 1, 5, setMagnification);
   const imageElement = displayedAsset.url === null ? null : (
     <img
       className="zc-preview-image-value"
+      style={magnification > 1 ? {
+        maxWidth: 100 / magnification + "%", maxHeight: 100 / magnification + "%",
+        transform: "scale(" + magnification + ")"
+      } : undefined}
       src={displayedAsset.url}
       alt={alt}
-      onLoad={() => handleImageLoad(displayedAsset.url!)}
+      onLoad={event => {
+        handleImageLoad(displayedAsset.url!);
+        const image = event.currentTarget;
+        if (document.documentElement.dataset.appearance !== "liquid") return;
+        // Only use pixels already granted to the preview. Never re-open a file.
+        try {
+          const tint = sampleTint(image);
+          image.closest<HTMLElement>(".zc-preview-image-stage")?.style.setProperty("--preview-tint", tint);
+        } catch { /* keep the neutral stage when canvas access is unavailable */ }
+      }}
       onError={() => markImageFailure("failed")}
     />
   );
@@ -652,8 +675,11 @@ function ImageRepresentation({
         </div>
       ) : null}
       {displayedAsset.status === "ready" && displayedAsset.url !== null ? (
-        <div className="zc-preview-image-stage">
-          {imageElement}
+        <div ref={stage} className="zc-preview-image-stage"
+          onDoubleClick={() => setMagnification(1)}>
+          <div className="zc-preview-image-plane" style={{ width: magnification * 100 + "%", height: magnification * 100 + "%" }}>
+            {imageElement}
+          </div>
         </div>
       ) : displayedAsset.status === "loading" ? (
         <div className="zc-preview-image-stage" data-preview-image-loading="true">

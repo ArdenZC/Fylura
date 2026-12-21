@@ -175,6 +175,9 @@ describe("first-run product intro", () => {
     // A representative Files composition is shown, not only bullet copy.
     expect(document.querySelector('[data-onboarding-showcase="files"]')).toBeTruthy();
     expect(document.body.textContent).toContain("不需要任何前置配置");
+    expect(document.querySelector("footer [data-onboarding-skip]")).toBeNull();
+    expect(document.querySelector("[data-onboarding-step] details")?.hasAttribute("open")).toBe(false);
+    expect(document.activeElement).toBe(document.querySelector("[data-onboarding-start]"));
 
     await click("[data-onboarding-start]");
 

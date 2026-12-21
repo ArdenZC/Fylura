@@ -1,4 +1,4 @@
-import { matchesFileShortcut } from "../../../utils/hotkeys";
+import { isMovePaste, matchesFileShortcut } from "../../../utils/hotkeys";
 import { isTauri } from "@tauri-apps/api/core";
 import { readSystemClipboardForPaste, writeSystemClipboardForCopy } from "./systemClipboardTransfer";
 import { usePane } from "../workbench/PaneContext";
@@ -16,7 +16,8 @@ import { useChromeContext, useI18nContext, useNavigationContext, useSettingsCont
 import { useOperationQueueStore } from "../../../store/useOperationQueueStore";
 import { useOrganizationPlanStore } from "../../../store/useOrganizationPlanStore";
 import { requestCleanupScopeHandoff, requestOrganizeScopeHandoff } from "../../../utils/workspaceHandoff";
-import { groupOperationLogs, isSystemTrashOperation, operationBatchUndoEligibility, type OperationHistoryBatch } from "../../history/historyModel";
+import { formatCount } from "../../../i18n";
+import { groupOperationLogs, isSystemTrashOperation, operationTypeLabel, operationBatchUndoEligibility, type OperationHistoryBatch } from "../../history/historyModel";
 import { buttonGhost, buttonPrimary, buttonSecondary, cn } from "../../../utils/tw";
 import { formatBytes } from "../../../utils/format";
 import { localizedStableError, normalizePathLike, readableError } from "../../../utils/viewHelpers";
@@ -27,7 +28,8 @@ import { CountBadge } from "../../../components/motion/CountBadge";
 import { useFileLibraryExperience } from "../FileLibraryExperienceProvider";
 import { isFileLibraryShortcutExcludedTarget } from "../fileLibraryInteraction";
 import { usePreviewExperience } from "../preview/PreviewExperienceProvider";
-import { transferDestinationContextKey, transferSourceContextKey, useFileManagementStore, type ManagementSurface, type ManagementTransferIntent } from "./fileManagementStore";
+import { fileLibraryMenuAriaKeyShortcuts, fileLibraryMenuShortcut } from "../library/LibraryContextMenu";
+import { TRANSFER_BATCH_SIZE, transferDestinationContextKey, transferSourceContextKey, useFileManagementStore, type ManagementSurface, type ManagementTransferIntent } from "./fileManagementStore";
 import { releaseTransferTickets } from "./transferTicketOwnership";
 import { ScheduledTransfers } from "./ScheduledTransfers";
 import { TransferQueue } from "./TransferQueue";
@@ -37,7 +39,6 @@ import { isBrowseBatchRenameSelectionEligible, renameRanges } from "../library/b
 import "./fileManagement.css";
 
 const PAGE_SIZE = 40;
-const TRANSFER_BATCH_SIZE = 1000;
 type TransferOrigin = "selection" | "clipboard" | "basket" | "external";
 type ZipExtractTarget = "here" | "same_name_folder" | "chosen_directory";
 interface DirectoryBulkTransfer {
@@ -89,14 +90,20 @@ function PageControls({ count, page, change, previous, next }: { count: number; 
   if (count <= PAGE_SIZE) return null;
   return <div className="fm-toolbar"><button className={buttonGhost} disabled={page <= 0} onClick={() => change(page - 1)}>{previous}</button><span className="text-xs">{page * PAGE_SIZE + 1}–{Math.min((page + 1) * PAGE_SIZE, count)} / {count}</span><button className={buttonGhost} disabled={(page + 1) * PAGE_SIZE >= count} onClick={() => change(page + 1)}>{next}</button></div>;
 }
-function taskBatchStatus(batch: OperationHistoryBatch, live: boolean, t: Translator) {
-  if (batch.logs.some((log) => log.status === "manual_review")) return t("fmTaskNeedsReview");
-  if (batch.pending > 0) return t(live ? "fmTaskActive" : "fmTaskNeedsReview");
-  if (batch.failed > 0 && batch.success > 0) return t("fmTaskPartial");
-  if (batch.failed > 0) return t("fmTaskFailed");
-  if (batch.skipped > 0 && batch.success === 0) return t("fmTaskSkipped");
-  if (batch.success > 0) return t("fmTaskCompleted");
-  return t("fmTaskNeedsReview");
+const taskActionKeys = {
+  copy: "fmCopy", move: "fmMove", duplicate: "fmDuplicate", rename: "fmRename",
+  trash: "fmSafeDelete", system_trash: "fmSystemDelete",
+  create_directory: "fmNewFolder", create_file: "fmNewFile",
+} as const satisfies Record<TransferAction, string>;
+
+function taskBatchStatus(batch: OperationHistoryBatch, live: boolean) {
+  if (batch.logs.some((log) => log.status === "manual_review")) return "fmTaskNeedsReview";
+  if (batch.pending > 0) return live ? "fmTaskActive" : "fmTaskNeedsReview";
+  if ((batch.failed > 0 || batch.skipped > 0) && batch.success > 0) return "fmTaskPartial";
+  if (batch.failed > 0) return "fmTaskFailed";
+  if (batch.skipped > 0 && batch.success === 0) return "fmTaskSkipped";
+  if (batch.success > 0) return "fmTaskCompleted";
+  return "fmTaskNeedsReview";
 }
 function copyCheckpoint(log: OperationLog) {
   const proof = log.target_full_hash;
@@ -141,6 +148,7 @@ export function FileManagementToolbar({ docked = false }: { docked?: boolean } =
   const [panelClosing, setPanelClosing] = useState(false);
   const panelRef = useRef<HTMLDivElement | null>(null);
   const panelTriggerRef = useRef<HTMLElement | null>(null);
+  const tasksTriggerRef = useRef<HTMLButtonElement | null>(null);
   const panelCloseTimerRef = useRef<number | null>(null);
   const panelOpen = focused && (state.basketOpen || panel !== null);
   const panelMounted = panelOpen || panelClosing;
@@ -238,6 +246,15 @@ export function FileManagementToolbar({ docked = false }: { docked?: boolean } =
   const [batchRenameSourceKey, setBatchRenameSourceKey] = useState<string | null>(null);
   const [newName, setNewName] = useState("");
   const nameInputRef = useRef<HTMLInputElement | null>(null);
+  const renameTarget = nameIntent?.action === "rename" ? nameIntent.tickets[0] : undefined;
+  const canSubmitName = Boolean(newName.trim()) && newName.trim() !== renameTarget?.name;
+  useLayoutEffect(() => {
+    if (!renameTarget) return;
+    const { name, isDirectory } = renameTarget;
+    const dot = name.lastIndexOf(".");
+    const hasExtension = !isDirectory && dot > 0 && dot < name.length - 1;
+    nameInputRef.current?.setSelectionRange(0, hasExtension ? dot : name.length);
+  }, [renameTarget]);
   const [plan, setPlan] = useState<TransferPreview | null>(null);
   const [conflictTicketIds, setConflictTicketIds] = useState<string[]>([]);
   const [skip, setSkip] = useState<string[]>([]); const [keepBoth, setKeepBoth] = useState<string[]>([]); const [overwrite, setOverwrite] = useState<string[]>([]);
@@ -360,6 +377,10 @@ export function FileManagementToolbar({ docked = false }: { docked?: boolean } =
   async function releaseUnused(ids: string[]) {
     await releaseTransferTickets(ids);
   }
+  function clipboardFeedback(action: "copy" | "cut", count: number) {
+    return t(action === "cut" ? "fmClipboardMoveReady" : "fmClipboardReady")
+      .replace("{count}", count.toLocaleString());
+  }
   function collect(action: "copy" | "cut" | "basket") {
     const current = currentSurface();
     if (action !== "basket" && current?.directorySelection && (current.count ?? 0) > TRANSFER_BATCH_SIZE) {
@@ -384,8 +405,9 @@ export function FileManagementToolbar({ docked = false }: { docked?: boolean } =
       void run(async () => {
         setNotice("");
         if (useFileManagementStore.getState().transferActive) throw Error("transfer_busy");
-        const written = await writeSystemClipboardForCopy(capturedSelection(), action === "cut");
-        if (written) setNotice(t(action === "cut" ? "fmClipboardMoveReady" : "fmClipboardReady"));
+        const capture = capturedSelection();
+        const written = await writeSystemClipboardForCopy(capture, action === "cut");
+        if (written) setNotice(clipboardFeedback(action, (await capture).length));
       });
       return;
     }
@@ -414,7 +436,7 @@ export function FileManagementToolbar({ docked = false }: { docked?: boolean } =
         useFileManagementStore.setState({ clipboard: { action: action === "cut" ? "move" : "copy", tickets } });
         await releaseUnused(old.clipboard?.tickets.map((ticket) => ticket.id) ?? []);
       }
-      setNotice(t(action === "basket" ? "fmAdded" : action === "cut" ? "fmClipboardMoveReady" : "fmClipboardReady"));
+      setNotice(action === "basket" ? t("fmAdded") : clipboardFeedback(action, tickets.length));
     });
   }
   async function addDirectorySelectionToBasket(current: NonNullable<ReturnType<typeof currentSurface>>) {
@@ -967,7 +989,7 @@ export function FileManagementToolbar({ docked = false }: { docked?: boolean } =
       const needsReview = result.logs.some((log) => log.status === "manual_review" || log.status === "pending");
       setNotice(needsReview ? t("fmTaskNeedsReview")
         : transferCancelRequested() && result.logs.some((log) => log.status !== "success") ? t("fmCancelled")
-          : batch && batch.failed > 0 ? taskBatchStatus(batch, false, t) : t("fmFinished"));
+          : batch && (batch.failed > 0 || batch.skipped > 0) ? t(taskBatchStatus(batch, false)) : t("fmFinished"));
       previewController.close("escape");
       const affectedSurface = intent.sourcePaneId ? useFileManagementStore.getState().surfaces[intent.sourcePaneId]?.read() : currentSurface();
       if (!directoryBulk && !basketBulk && intent.tickets.length > 0 && (!intent.sourceContextKey || transferSourceContextKey(affectedSurface) === intent.sourceContextKey)) affectedSurface?.clear();
@@ -1465,7 +1487,7 @@ export function FileManagementToolbar({ docked = false }: { docked?: boolean } =
   function submitNameEntry() {
     const pending = nameIntent;
     const trimmedName = newName.trim();
-    if (!pending || !trimmedName) return;
+    if (!pending || !canSubmitName) return;
     playExitGhost(document.querySelector('[data-fm-dialog="name"]'));
     setNameIntent(null);
     begin(pending.tickets, pending.action, "selection", {
@@ -1529,7 +1551,8 @@ export function FileManagementToolbar({ docked = false }: { docked?: boolean } =
   actionsRef.current = { collect, paste, moveSelection, renameSelection, createDirectory, trashSelection, undoLastOperation, showZipCreateDialog, showZipExtractDialog };
   useEffect(() => {
     const handle = (event: KeyboardEvent) => {
-      if (event.keyCode === 229 || document.querySelector('[aria-modal="true"]') || !focused || pane && useFileManagementStore.getState().activePaneId !== pane.id || event.defaultPrevented || event.isComposing || (event.altKey && !(event.metaKey && event.key.toLowerCase() === "v")) || isFileLibraryShortcutExcludedTarget(event.target) || busyRef.current || useFileManagementStore.getState().transferActive) return;
+      const movePaste = isMovePaste(event, platform);
+      if (event.repeat || event.keyCode === 229 || document.querySelector('[aria-modal="true"]') || !focused || pane && useFileManagementStore.getState().activePaneId !== pane.id || event.defaultPrevented || event.isComposing || (event.altKey && !movePaste) || isFileLibraryShortcutExcludedTarget(event.target) || busyRef.current || useFileManagementStore.getState().transferActive) return;
       for (const action of ["copy", "cut", "paste", "rename", "basket"] as const) {
         if (!matchesFileShortcut(event, `${action}Shortcut`, settings, platform)) continue;
         const destination = currentSurface();
@@ -1541,17 +1564,22 @@ export function FileManagementToolbar({ docked = false }: { docked?: boolean } =
         else actionsRef.current.collect(action);
         return;
       }
-      const key = event.key.toLowerCase();
+      const key = movePaste ? "v" : event.key.toLowerCase();
       if ((event.ctrlKey || event.metaKey) && !event.shiftKey && key === "z") { event.preventDefault(); void actionsRef.current.undoLastOperation(); return; }
       if (!event.ctrlKey && !event.metaKey && key === "f2") { event.preventDefault(); actionsRef.current.renameSelection(); return; }
-      if ((!event.ctrlKey && !event.metaKey && key === "delete") || (event.metaKey && !event.ctrlKey && key === "backspace")) { event.preventDefault(); actionsRef.current.trashSelection(); return; }
+      const trashKey = event.metaKey ? platform === "darwin" && key === "backspace" : key === "delete";
+      if (trashKey && !event.shiftKey && !event.ctrlKey) {
+        event.preventDefault();
+        actionsRef.current.trashSelection();
+        return;
+      }
       if ((event.ctrlKey || event.metaKey) && event.shiftKey && key === "n") { event.preventDefault(); actionsRef.current.createDirectory(); return; }
       if (!(event.ctrlKey || event.metaKey) || event.shiftKey || !["c", "x", "v"].includes(key)) return;
       const destination = currentSurface();
       if (key !== "v" && (!destination || destination.count === 0)) return;
       if (key === "v" && !destination) return;
       if (key === "v" && !isTauri() && !useFileManagementStore.getState().clipboard?.tickets.length) return;
-      event.preventDefault(); if (key === "v") actionsRef.current.paste(event.metaKey && event.altKey); else actionsRef.current.collect(key === "x" ? "cut" : "copy");
+      event.preventDefault(); if (key === "v") actionsRef.current.paste(movePaste); else actionsRef.current.collect(key === "x" ? "cut" : "copy");
     };
     window.addEventListener("keydown", handle); return () => window.removeEventListener("keydown", handle);
   }, [focused, pane?.id, settings, platform]);
@@ -1625,14 +1653,16 @@ export function FileManagementToolbar({ docked = false }: { docked?: boolean } =
   const taskAttentionCount = operationTaskBatches.reduce((count, batch) => count + batch.pending + batch.failed, 0)
     + operationTaskBatches.filter((batch) => batch.logs.some((log) => log.status === "manual_review")).length;
   const rawLiveTaskProgress = state.activeTransferTask?.phase === "execute" && activeOperationKind === "execute" ? operationProgress : null;
-  const liveTaskProgress = rawLiveTaskProgress && rawLiveTaskProgress.processedItems !== undefined
+  // Only the outer operation index spans pages. The backend counts files
+  // and bytes separately within the current operation.
+  const liveTaskProgress = rawLiveTaskProgress && state.activeTransferTask?.totalItems != null && rawLiveTaskProgress.total > 0
     ? {
       ...rawLiveTaskProgress,
-      processedItems: (state.activeTransferTask?.progressOffset ?? 0) + rawLiveTaskProgress.processedItems,
-      totalItems: state.activeTransferTask?.totalItems ?? rawLiveTaskProgress.totalItems
+      processed: state.activeTransferTask.progressOffset + rawLiveTaskProgress.processed,
+      total: state.activeTransferTask.totalItems
     }
     : rawLiveTaskProgress;
-  const liveArchiveProgress = activeOperationKind === "execute"
+  const liveArchiveProgress = !state.activeTransferTask && activeOperationKind === "execute"
     && (operationProgress?.phase === "preparing" || operationProgress?.phase === "compressing" || operationProgress?.phase === "extracting")
     ? operationProgress
     : null;
@@ -1683,10 +1713,11 @@ export function FileManagementToolbar({ docked = false }: { docked?: boolean } =
     const key = (keys[phase ?? ""] ?? "fmTaskPhaseUnknown") as Parameters<typeof t>[0];
     return t(key);
   };
-  const taskProgressDetails = (progress: typeof liveTaskProgress) => {
+  const taskProgressDetails = (progress: typeof liveTaskProgress, archive = false) => {
     if (!progress) return "";
     const parts: string[] = [];
-    if (progress.total > 0) {
+    // Archive progress uses processed/total for bytes, not selected items.
+    if (!archive && progress.total > 0) {
       parts.push(`${progress.processed}/${progress.total} ${t("fmTaskItems")}`);
     }
     if (progress.processedItems !== undefined) {
@@ -1713,17 +1744,29 @@ export function FileManagementToolbar({ docked = false }: { docked?: boolean } =
   };
   const taskProgressBar = (progress: typeof liveTaskProgress) => {
     const label = progress?.phase ? taskPhaseLabel(progress.phase) : t("fmExecuting");
+    const meter = (done: number, total: number) => {
+      const value = Math.max(0, Math.min(done, total));
+      return <div className="fm-progress-meter">
+        <progress aria-label={label} max={total} value={value}/>
+        <span aria-hidden="true">{Math.floor(value / total * 100)}%</span>
+      </div>;
+    };
     if (progress?.processedBytes !== undefined && progress.totalBytes !== undefined && progress.totalBytes > 0) {
-      return <progress aria-label={label} max={progress.totalBytes} value={Math.min(progress.processedBytes, progress.totalBytes)}/>;
+      return meter(progress.processedBytes, progress.totalBytes);
     }
     if (progress?.processedItems !== undefined && progress.totalItems !== undefined && progress.totalItems > 0) {
-      return <progress aria-label={label} max={progress.totalItems} value={Math.min(progress.processedItems, progress.totalItems)}/>;
+      return meter(progress.processedItems, progress.totalItems);
     }
-    if (progress && !progress.phase && progress.total > 0) {
-      return <progress aria-label={label} max={progress.total} value={progress.processed}/>;
-    }
+    if (progress && !progress.phase && progress.total > 0) return meter(progress.processed, progress.total);
     return <progress aria-label={label}/>;
   };
+  const archiveDetails = liveArchiveProgress && <>
+      <div className="fm-task-heading"><strong>{taskPhaseLabel(liveArchiveProgress.phase)}</strong><button className={buttonGhost} disabled={operationCanceling} onClick={() => void useOperationQueueStore.getState().cancelOperations()}>{operationCanceling ? t("fmCancelPending") : t("fmCancelRunning")}</button></div>
+      {taskProgressBar(liveArchiveProgress)}
+      <span className="fm-path" title={liveArchiveProgress.currentPath}>{liveArchiveProgress.currentPath}</span>
+      <p className="fm-muted">{taskProgressDetails(liveArchiveProgress, true)}</p>
+    </>;
+
   const resolution = (id: string, value: string) => {
     setSkip((current) => value === "skip" ? [...new Set([...current, id])] : current.filter((item) => item !== id));
     setKeepBoth((current) => value === "both" ? [...new Set([...current, id])] : current.filter((item) => item !== id));
@@ -1773,8 +1816,17 @@ export function FileManagementToolbar({ docked = false }: { docked?: boolean } =
       && selectedOrganizeFileEntries.length === selectedBrowseEntries.length
       && selectedOrganizeFileEntries.length <= 100
   );
+  // A filter or unsupported selection must never fall back to the whole folder.
+  const browseSource = surface?.browseSource;
+  const selectionRequired = Boolean(surface?.browse && (
+    surface.count || surface.directorySelection || browseSource?.queryText.trim() ||
+    (browseSource && browseSource.queryEntryKind !== "all") || browseSource?.enumerationState === "loading" ||
+    browseSource?.enumerationState === "failed"
+  ));
+  const needsFileSelection = selectionRequired && !canOrganizeSelectedBrowseFiles;
   const activeBrowseFolderPath = surface?.browse ? surface.routingHint?.trim() ?? "" : "";
   function openOrganizeFromWorkspace(bindSelection: boolean) {
+    if (bindSelection && needsFileSelection) return;
     closePanel(false);
     if (activeBrowseFolderPath) {
       requestOrganizeScopeHandoff(activeBrowseFolderPath);
@@ -1857,10 +1909,31 @@ export function FileManagementToolbar({ docked = false }: { docked?: boolean } =
   }, [focused, selectedBrowseEntries.length]);
 
   const taskBadgeCount = state.transferReview.length + state.backgroundCount + state.queuedTickets.length + (taskAttentionCount > 0 ? taskAttentionCount : operationTaskBatches.length);
+  const quickActions = compactDock && surface?.browse && (
+    <div className="fm-quick-actions" role="group" aria-label={t("fmActions")}>
+      {(["copy", "cut", "paste", "rename"] as const).map(action => {
+        const label = t(({ copy: "fmCopy", cut: "fmCut", paste: "fmPaste", rename: "fmRename" } as const)[action]);
+        const Icon = { copy: Copy, cut: Scissors, paste: ClipboardPaste, rename: Pencil }[action];
+        const unavailable = action === "paste" ? pasteDisabled
+          : action === "rename" ? boundedSelectionActionDisabled || surface.count !== 1 : disabled;
+        return <button key={action} type="button" className={buttonGhost}
+          disabled={unavailable} aria-label={label}
+          aria-keyshortcuts={fileLibraryMenuAriaKeyShortcuts(action, platform)}
+          title={`${label} · ${fileLibraryMenuShortcut(action, platform)}`}
+          onClick={() => {
+            if (action === "rename") renameSelection();
+            else if (action === "paste") paste();
+            else collect(action);
+          }}>
+          <Icon size={15} aria-hidden="true" />
+        </button>;
+      })}
+    </div>
+  );
   const organizeCtaButton = (
-    <button type="button" className="fm-organize-cta" data-fm-primary-organize onClick={() => openOrganizeFromWorkspace(true)}>
+    <button type="button" className="fm-organize-cta" data-fm-primary-organize disabled={needsFileSelection} title={needsFileSelection ? t("fmOrganizePickHint") : undefined} onClick={() => openOrganizeFromWorkspace(true)}>
       {(!compactDock || platform === "darwin") && <Sparkles size={13} aria-hidden="true" />}
-      <span>{canOrganizeSelectedBrowseFiles ? t("fmOrganizeSelected").replace("{count}", String(selectedOrganizeFileEntries.length)) : t("fmOrganizeCurrentFolder")}</span>
+      <span>{needsFileSelection ? t("fmOrganizePickFiles") : canOrganizeSelectedBrowseFiles ? t("fmOrganizeSelected").replace("{count}", String(selectedOrganizeFileEntries.length)) : t("fmOrganizeCurrentFolder")}</span>
     </button>
   );
   const moreTriggerButton = (
@@ -1877,33 +1950,38 @@ export function FileManagementToolbar({ docked = false }: { docked?: boolean } =
       <button className={buttonGhost} disabled={disabled} aria-label={t("fmCut")} title={directorySelectionLimit ? t("fmDirectorySelectionBatchInfo") : t("fmCut")} data-fm-primary-action onClick={() => collect("cut")}><Scissors size={14}/><span className="fm-action-label">{t("fmCut")}</span></button>
       <button className={buttonGhost} disabled={pasteDisabled} aria-label={`${t("fmPaste")}${state.clipboard?.tickets.length ? ` (${state.clipboard.tickets.length})` : ""}`} title={t("fmPaste")} data-fm-primary-action data-fm-group-end onClick={() => paste()}><ClipboardPaste size={14}/><span className="fm-action-label">{t("fmPaste")}</span>{state.clipboard?.tickets.length ? ` (${state.clipboard.tickets.length})` : ""}</button>
   </>;
+  // Keep feedback outside the docked toolbar's flex layout.
+  const feedback = focused && (error || notice) ? (
+    <div className="fm-notice" role={error ? "alert" : "status"} aria-atomic="true">
+      <span>{error || notice}</span>
+      <button type="button" className={buttonGhost} aria-label={t("fmDismiss")} onClick={dismissNotice}><X size={14}/></button>
+    </div>
+  ) : null;
+  const feedbackHost = feedback && docked ? tabCtaSlot?.closest(".wb-workbench") : null;
   return <section className="fm-workflow" aria-label={t("fmActions")} data-file-management data-compact-dock={compactDock || undefined}>
     <div className="fm-toolbar fm-primary-toolbar">
       <span className="fm-selection" data-has-selection={!disabled} aria-live="polite">{t("fmSelection")} <strong>{selected}</strong></span>
       {directorySelectionLimit ? <span className="fm-muted" role="status">{t("fmDirectorySelectionBatchInfo")}</span> : null}
       {!compactDock ? basicActions : null}
       <button className={cn(buttonGhost, "fm-basket-trigger")} aria-label={t("fmBasket")} aria-expanded={state.basketOpen} onClick={(event) => state.basketOpen ? closePanel() : openPanel("basket", event.currentTarget)}><Grid2X2 size={13.5}/><span>{t(compactDock ? "fmWorkspaceBasket" : "fmBasket")}</span>{(compactDock || state.basketTotal > 0) && <CountBadge className="fm-count fm-soft-badge" value={state.basketTotal} />}</button>
-      <button className={cn(buttonGhost, "fm-result-trigger fm-tasks-trigger")} aria-label={t("fmTasks")} aria-expanded={panel === "tasks"} onClick={(event) => panel === "tasks" ? closePanel() : openPanel("tasks", event.currentTarget)}><Clock3 size={13.5}/><span>{t("fmTasks")}</span>{(compactDock || taskBadgeCount > 0) && <CountBadge className="fm-count fm-soft-badge" value={taskBadgeCount} />}</button>
+      <button ref={tasksTriggerRef} className={cn(buttonGhost, "fm-result-trigger fm-tasks-trigger")} aria-label={t("fmTasks")} aria-expanded={panel === "tasks"} onClick={(event) => panel === "tasks" ? closePanel() : openPanel("tasks", event.currentTarget)}><Clock3 size={13.5}/><span>{t("fmTasks")}</span>{(compactDock || taskBadgeCount > 0) && <CountBadge className="fm-count fm-soft-badge" value={taskBadgeCount} />}</button>
       {compactDock && moreSlot && focused ? createPortal(moreTriggerButton, moreSlot) : moreTriggerButton}
       {!!state.results.length && <button className={cn(buttonGhost, "fm-result-trigger fm-op-results-trigger")} aria-expanded={panel === "results"} onClick={(event) => panel === "results" ? closePanel() : openPanel("results", event.currentTarget)}>{state.results.some((log) => log.status !== "success") ? <AlertTriangle size={14}/> : <Check size={14}/>}<span>{resultsSummary}</span></button>}
-      {docked && tabCtaSlot && focused ? createPortal(organizeCtaButton, tabCtaSlot) : organizeCtaButton}
+      {docked && tabCtaSlot && focused ? createPortal(<>{quickActions}{organizeCtaButton}</>, tabCtaSlot) : organizeCtaButton}
     </div>
-    {focused && (error || notice) && <div className="fm-notice" role={error ? "alert" : "status"}>{error || notice}<button className={buttonGhost} aria-label={t("fmDismiss")} onClick={dismissNotice}><X size={14}/></button></div>}
-      {focused && state.activeTransferTask && state.transferRunning && <aside className="fm-task-progress" role="status" aria-live="polite">
+    {feedbackHost ? createPortal(feedback, feedbackHost) : feedback}
+      {focused && !panelOpen && state.activeTransferTask && state.transferRunning && <aside className="fm-task-progress" role="status" aria-live="polite">
       <div className="fm-task-heading"><strong>{liveTaskProgress?.phase ? taskPhaseLabel(liveTaskProgress.phase) : state.activeTransferTask.phase === "preview" ? t("fmPreparing") : liveTaskProgress ? `${liveTaskProgress.processed}/${liveTaskProgress.total} · ${t("fmTaskItems")}` : state.activeTransferTask.phase === "canceling" ? t("fmCancelPending") : t("fmExecuting")}</strong><button className={buttonGhost} disabled={state.activeTransferTask.cancelRequested} onClick={cancelRunningTransfer}>{state.activeTransferTask.cancelRequested ? t("fmCancelPending") : t("fmCancelRunning")}</button></div>
       {taskProgressBar(liveTaskProgress)}
       <span className="fm-path" title={liveTaskProgress?.currentPath || state.activeTransferTask.sourceSummary}>{liveTaskProgress?.currentPath || `${state.activeTransferTask.sourceSummary} → ${state.activeTransferTask.destinationSummary}`}</span>
       <p className="fm-muted">{taskProgressDetails(liveTaskProgress) || t("fmTaskBytesUnknown")}</p>
-      <div className="fm-toolbar"><button className={buttonGhost} onClick={() => openPanel("tasks")}>{t("fmTaskDetails")}</button><button className={buttonGhost} onClick={() => setView("restore")}>{t("fmHistory")}</button></div>
+      <div className="fm-toolbar"><button className={buttonGhost} onClick={() => openPanel("tasks", tasksTriggerRef.current ?? undefined)}>{t("fmTaskDetails")}</button><button className={buttonGhost} onClick={() => setView("restore")}>{t("fmHistory")}</button></div>
     </aside>}
-    {focused && liveArchiveProgress && <aside className="fm-task-progress" role="status" aria-live="polite">
-      <div className="fm-task-heading"><strong>{taskPhaseLabel(liveArchiveProgress.phase)}</strong><button className={buttonGhost} disabled={operationCanceling} onClick={() => void useOperationQueueStore.getState().cancelOperations()}>{operationCanceling ? t("fmCancelPending") : t("fmCancelRunning")}</button></div>
-      {taskProgressBar(liveArchiveProgress)}
-      <span className="fm-path" title={liveArchiveProgress.currentPath}>{liveArchiveProgress.currentPath}</span>
-      <p className="fm-muted">{taskProgressDetails(liveArchiveProgress)}</p>
-      <div className="fm-toolbar"><button className={buttonGhost} onClick={() => openPanel("tasks")}>{t("fmTaskDetails")}</button><button className={buttonGhost} onClick={() => setView("restore")}>{t("fmHistory")}</button></div>
+    {focused && !panelOpen && liveArchiveProgress && <aside className="fm-task-progress" role="status" aria-live="polite">
+      {archiveDetails}
+      <div className="fm-toolbar"><button className={buttonGhost} onClick={() => openPanel("tasks", tasksTriggerRef.current ?? undefined)}>{t("fmTaskDetails")}</button><button className={buttonGhost} onClick={() => setView("restore")}>{t("fmHistory")}</button></div>
     </aside>}
-    {panelMounted && <div ref={panelRef} id={panelId} data-fm-panel data-closing={panelClosing ? "true" : undefined} aria-hidden={panelClosing ? true : undefined} inert={panelClosing ? true : undefined} className="fm-panel" role="region" aria-label={panelTitle}>
+    {panelMounted && <div ref={panelRef} id={panelId} data-fm-panel data-panel-kind={panel} data-closing={panelClosing ? "true" : undefined} aria-hidden={panelClosing ? true : undefined} inert={panelClosing ? true : undefined} className="fm-panel" role="region" aria-label={panelTitle}>
       <div className="fm-panel-heading"><h2>{panelTitle}{state.basketOpen ? ` (${state.basketTotal})` : ""}</h2><button className={buttonGhost} aria-label={t("fmDismiss")} onClick={() => dismissPanel()}><X size={16}/></button></div>
       <div className="fm-panel-body">
       {panel === "more" && <div className="fm-more-actions">
@@ -1945,11 +2023,12 @@ export function FileManagementToolbar({ docked = false }: { docked?: boolean } =
       </>}
       {panel === "tasks" && <>
         <p className="fm-muted">{t("fmTaskCenterDescription")}</p>
+        {archiveDetails && <section className="fm-task-entry" aria-label={t("fmTaskActive")}>{archiveDetails}</section>}
         {state.activeTransferTask && <section className="fm-task-entry" aria-label={t("fmTaskActive")}>
           <div className="fm-task-heading"><strong>{t(state.activeTransferTask.phase === "awaiting_conflict" ? "fmTaskAwaitingConflict" : state.activeTransferTask.cancelRequested ? "fmCancelPending" : state.activeTransferTask.phase === "execute" ? "fmExecuting" : "fmPreparing")}</strong>
             {state.activeTransferTask.totalItems !== null && <span>{state.activeTransferTask.totalItems} {t("fmTaskItems")}</span>}
           </div>
-          <p>{t(state.activeTransferTask.action === "move" ? "fmMove" : state.activeTransferTask.action === "duplicate" ? "fmDuplicate" : "fmCopy")}</p>
+          <p>{t(taskActionKeys[state.activeTransferTask.action])}</p>
           <p className="fm-path" title={state.activeTransferTask.sourceSummary}>{t("fmSource")}: {state.activeTransferTask.sourceSummary || "—"}</p>
           <p className="fm-path" title={state.activeTransferTask.destinationSummary}>{t("fmDestination")}: {state.activeTransferTask.destinationSummary || "—"}</p>
           {liveTaskProgress && taskProgressBar(liveTaskProgress)}
@@ -1961,7 +2040,7 @@ export function FileManagementToolbar({ docked = false }: { docked?: boolean } =
         <ScheduledTransfers foreground={state.activeTransferTask?.executionId} pending={state.backgroundCount}/>
         <TransferQueue selectionCount={surface?.count ?? 0} destination={surface?.browse ? surface.routingHint : undefined}
           busy={busy || state.transferOpen || state.backgroundCount >= 4} capture={capturedSelection} run={run} dispatch={dispatchQueued} />
-        {!operationTaskBatches.length && !state.activeTransferTask && !state.backgroundCount && !state.transferReview.length && !state.queuedTickets.length && <p className="fm-empty">{t("fmTaskNoHistory")}</p>}
+        {!operationTaskBatches.length && !liveArchiveProgress && !state.activeTransferTask && !state.backgroundCount && !state.transferReview.length && !state.queuedTickets.length && <p className="fm-empty">{t("fmTaskNoHistory")}</p>}
         <ul className="fm-task-list">{operationTaskBatches.map((batch) => {
           const live = activeOperationKind === "execute" && operationProgress?.batchId === batch.id;
           const firstOperation = batch.logs[0];
@@ -1969,17 +2048,16 @@ export function FileManagementToolbar({ docked = false }: { docked?: boolean } =
             ? t("fmSystemDelete")
             : firstOperation?.operation_type === "move_to_trash"
               ? t("fmSafeDelete")
-              : firstOperation?.operation_type === "move"
-                ? t("fmMove")
-                : firstOperation?.operation_type === "duplicate"
-                  ? t("fmDuplicate")
-                  : firstOperation?.operation_type === "copy"
-                    ? t("fmCopy")
-                    : firstOperation?.operation_type ?? "";
-          return <li key={batch.id} className="fm-task-entry">
-            <div className="fm-task-heading"><strong>{taskBatchStatus(batch, live, t)}</strong><span>{batch.total} · {t("fmTaskItems")}</span></div>
-            <p className="fm-path" title={firstOperation?.source_path}>{operationLabel}</p>
-            <details><summary>{batch.success}/{batch.total} · {batch.failed ? `${batch.failed} ${t("fmTaskFailed")}` : ""}</summary>
+              : firstOperation ? operationTypeLabel(firstOperation, t) : t("historyOperationSourceUnknown");
+          const status = taskBatchStatus(batch, live);
+          const firstName = firstOperation?.name_after || firstOperation?.name_before;
+          return <li key={batch.id} className="fm-task-entry" data-task-status={status}>
+            <div className="fm-task-heading">
+              <strong>{t(status)}</strong>
+              <span>{formatCount(t, batch.total, { zero: "historyBatchItemsZero", one: "historyBatchItemsOne", other: "historyBatchItemsOther" })}</span>
+            </div>
+            <p className="fm-path" title={firstOperation?.source_path}>{operationLabel}{firstName && ` · ${firstName}`}</p>
+            <details><summary>{t("fmTaskCompleted")} {batch.success}/{batch.total}{batch.failed > 0 && ` · ${t("fmTaskFailed")} ${batch.failed}`}{batch.skipped > 0 && ` · ${t("fmTaskSkipped")} ${batch.skipped}`}</summary>
               <ul className="fm-task-items">{batch.logs.map((log) => <li key={log.id}>
                 <div className="fm-task-heading"><strong>{log.name_after || log.name_before}</strong><span>{taskOperationStatus(log, live)}</span></div>
                 <p className="fm-path" title={log.path_before}>{t("fmSource")}: {log.path_before}</p>
@@ -1998,7 +2076,6 @@ export function FileManagementToolbar({ docked = false }: { docked?: boolean } =
             </details>
           </li>;
         })}</ul>
-        <div className="fm-toolbar"><button className={buttonSecondary} onClick={() => setView("restore")}>{t("fmHistory")}</button><button className={buttonGhost} onClick={() => void useOperationQueueStore.getState().refreshOperationLogs().catch((value) => setError(describeError(value)))}>{t("browseRefresh")}</button></div>
       </>}
       {state.basketOpen && <>
         <div className="fm-toolbar"><button className={buttonSecondary} disabled={busy || state.transferActive || !state.basketTotal} onClick={() => beginBasketTransfer("copy")}>{t("fmCopyBasket")}</button><button className={buttonSecondary} disabled={busy || state.transferActive || !state.basketTotal} onClick={() => beginBasketTransfer("move")}>{t("fmMoveBasket")}</button><button className={buttonGhost} disabled={busy || state.transferActive || !state.basketTotal} onClick={() => void run(async () => { await api.basketClear(); setBasketPage(0); await refreshBasket(0); })}>{t("fmClearBasket")}</button><button className={buttonGhost} disabled={busy || state.transferActive || !state.basket.some((entry) => entry.status !== "available")} onClick={() => void run(async () => { const invalid = state.basket.filter((entry) => entry.status !== "available"); await api.basketRemove({ entryIds: invalid.map((entry) => entry.id) }); await refreshBasket(basketPage); })}>{t("fmRemoveUnavailable")}</button></div>
@@ -2010,12 +2087,13 @@ export function FileManagementToolbar({ docked = false }: { docked?: boolean } =
       {panel === "results" && <>
         {state.activeTransferTask && state.transferRunning && <div className="fm-progress fm-task-details" role="status"><strong>{liveTaskProgress?.phase ? taskPhaseLabel(liveTaskProgress.phase) : state.activeTransferTask.phase === "preview" ? t("fmPreparing") : t("fmExecuting")}</strong>{taskProgressBar(liveTaskProgress)}<span>{liveTaskProgress ? `${liveTaskProgress.phase ? taskPhaseLabel(liveTaskProgress.phase) : `${liveTaskProgress.processed}/${liveTaskProgress.total}`} · ${liveTaskProgress.currentPath}` : state.activeTransferTask.sourceSummary}</span><button className={buttonGhost} onClick={() => setView("restore")}>{t("fmHistory")}</button></div>}
         <p className="fm-muted">{resultsSummary}</p>
-        <ul className="fm-results">{state.results.slice(resultPage * PAGE_SIZE, (resultPage + 1) * PAGE_SIZE).map((log) => <li key={log.id}><strong>{log.name_after}</strong><span className="fm-item-status">{taskOperationStatus(log, false)}</span><p className="fm-path" title={log.path_after}>{log.path_after}</p>{log.error_message && <p role="alert" className="fm-item-error">{localizedStableError(log.error_message, t)}</p>}</li>)}</ul>
+        <ul className="fm-results">{state.results.slice(resultPage * PAGE_SIZE, (resultPage + 1) * PAGE_SIZE).map((log) => <li key={log.id}><strong>{log.name_after || log.name_before}</strong><span className="fm-item-status">{taskOperationStatus(log, false)}</span><p className="fm-path" title={log.path_after || log.path_before}>{log.path_after || log.path_before}</p>{log.error_message && <p role="alert" className="fm-item-error">{localizedStableError(log.error_message, t)}</p>}</li>)}</ul>
         {pageControls(state.results.length, resultPage, setResultPage)}
         <div className="fm-toolbar"><button className={buttonSecondary} onClick={() => setView("restore")}>{t("fmHistory")}</button><button className={buttonGhost} disabled={!resultDestination} onClick={() => void go(resultDestination)}>{t("fmOpenDestination")}</button><button className={buttonGhost} onClick={() => { useFileManagementStore.setState({ results: [] }); closePanel(); }}>{t("fmDismiss")}</button></div>
         <p className="fm-muted">{t("fmRestoreHelp")}</p>
       </>}
       </div>
+      {panel === "tasks" && <div className="fm-toolbar fm-task-actions"><button className={buttonSecondary} onClick={() => setView("restore")}>{t("fmHistory")}</button><button className={buttonGhost} onClick={() => void useOperationQueueStore.getState().refreshOperationLogs().catch((value) => setError(describeError(value)))}>{t("browseRefresh")}</button></div>}
     </div>}
     {zipCreateOpen && <ModalPortal restoreFocus={() => panelTriggerRef.current} onEscape={() => setZipCreateOpen(false)}><div data-confirm-backdrop="true" className="fixed inset-0 grid place-items-center bg-[var(--zc-overlay)] p-4"><section data-confirm-card="true" className="fm-dialog" role="dialog" aria-modal="true" aria-labelledby={pane ? `fm-zip-create-title-${pane.id}` : "fm-zip-create-title"}>
       <header className="fm-dialog-header"><h2 id={pane ? `fm-zip-create-title-${pane.id}` : "fm-zip-create-title"}>{t("fmChooseZipOutput")}</h2></header>
@@ -2038,7 +2116,7 @@ export function FileManagementToolbar({ docked = false }: { docked?: boolean } =
       <header className="fm-dialog-header"><h2 id={pane ? `fm-name-title-${pane.id}` : "fm-name-title"}>{t(nameIntent.action === "rename" ? "fmRename" : nameIntent.action === "create_file" ? "fmNewFile" : "fmNewFolder")}</h2></header>
       <form onSubmit={(event) => { event.preventDefault(); submitNameEntry(); }}>
         <div className="fm-dialog-body"><label className="fm-destination">{t(nameIntent.action === "rename" ? "fmNewName" : nameIntent.action === "create_file" ? "fmFileName" : "fmFolderName")}<input ref={nameInputRef} value={newName} onChange={(event) => setNewName(event.target.value)} /></label></div>
-        <footer className="fm-dialog-footer"><button type="button" className={buttonSecondary} onClick={cancelNameEntry}>{t("fmCancel")}</button><button type="submit" className={buttonPrimary} disabled={!newName.trim()}>{t(nameIntent.action === "rename" ? "fmRename" : nameIntent.action === "create_file" ? "fmNewFile" : "fmNewFolder")}</button></footer>
+        <footer className="fm-dialog-footer"><button type="button" className={buttonSecondary} onClick={cancelNameEntry}>{t("fmCancel")}</button><button type="submit" className={buttonPrimary} disabled={!canSubmitName}>{t(nameIntent.action === "rename" ? "fmRename" : nameIntent.action === "create_file" ? "fmNewFile" : "fmNewFolder")}</button></footer>
       </form>
     </section></div></ModalPortal>}
     {focused && transfer && state.transferOpen && plan && <ModalPortal initialFocusRef={nameConflict ? nameInputRef : undefined} restoreFocus={() => restoreRef.current?.isConnected ? restoreRef.current : panelTriggerRef.current} onEscape={closeTransfer}><div data-confirm-backdrop="true" data-fm-dialog="conflict" className="fixed inset-0 grid place-items-center bg-[var(--zc-overlay)] p-4"><section data-confirm-card="true" className="fm-dialog fm-conflict-dialog" role="dialog" aria-modal="true" aria-labelledby={pane ? `fm-conflict-title-${pane.id}` : "fm-conflict-title"} aria-busy={state.transferRunning}>

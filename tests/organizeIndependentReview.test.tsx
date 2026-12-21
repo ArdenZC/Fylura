@@ -433,6 +433,11 @@ describe("Organize independent review behavior", () => {
 
     expect(container.querySelectorAll("[data-workflow-steps]")).toHaveLength(1);
     expect(container.querySelector('[data-workflow-steps] [data-workflow-state="blocked"]')).not.toBeNull();
+    const footer = container.querySelector("[data-organize-review-action]");
+    expect(footer?.textContent).toContain(t("organizeFooterBlocked"));
+    expect(footer?.textContent).not.toContain("请先勾选");
+    await act(async () => button(t("organizeCannotProcessTab") + " (1)").click());
+    expect(button(t("organizeCannotProcessTab") + " (1)").getAttribute("aria-pressed")).toBe("true");
     expect(container.querySelector('[data-workflow-steps] [data-workflow-state="done"]')?.getAttribute("aria-label")).toContain(t("workflowStateDone"));
     expect(container.querySelector('[data-workflow-steps] [data-workflow-state="blocked"]')?.getAttribute("aria-label")).toContain(t("workflowStateBlocked"));
     expect(container.querySelectorAll("[data-workflow-marker]")).toHaveLength(4);

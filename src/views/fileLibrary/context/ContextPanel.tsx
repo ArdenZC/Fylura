@@ -2,9 +2,9 @@ import { SELECTED_PREVIEW_LIMIT } from "../preview/useSelectedPreview";
 import { useEffect, useState } from "react";
 import { buttonSecondary } from "../../../utils/tw";
 import type { Translator } from "../../../types/ui";
-import { File, Folder, Info, Package, X } from "lucide-react";
+import { File, Folder, Info, X } from "lucide-react";
 import { SideSheet } from "../../shared/ui";
-import { libraryRevealLabel } from "../presentation/fileLibraryPresentation";
+import { libraryRevealLabel, materializationLabel } from "../presentation/fileLibraryPresentation";
 import { entryTypeLabel } from "../presentation/entryTypeLabel";
 import { FileLibraryInspector } from "../../vault/components/FileLibraryInspector";
 import { formatBytes, formatBytesCompact, formatDateOnly, formatRelativeDate } from "../../../utils/format";
@@ -16,6 +16,7 @@ import {
   type BrowseContextProjection,
   type ContextPanelProjection
 } from "./contextPanelProjection";
+import { InspectorArtwork } from "./InspectorArtwork";
 import { BatchTags } from "./BatchTags";
 import { BrowsePersonalMarksSection } from "./BrowsePersonalMarksSection";
 
@@ -157,9 +158,14 @@ function BrowseContextContent({
     return (
       <section className="file-library-context-content-inner" aria-labelledby="file-library-context-entry-title">
         {/* 预览块是检查器的视觉主体（原型 150px 高、r14） */}
-        <div className="file-library-context-preview" data-kind={selected.entryKind} aria-hidden="true">
-          <Icon size={46} strokeWidth={1.25} />
-          {extensionTag ? <span className="file-library-context-preview-tag">{extensionTag}</span> : null}
+        <div className="file-library-context-preview" data-kind={selected.entryKind}>
+          <InspectorArtwork
+            t={t}
+            entry={selected}
+            available={!hasLocationWarning}
+            fallback={<Icon size={46} strokeWidth={1.25} />}
+          />
+          {extensionTag ? <span aria-hidden="true" className="file-library-context-preview-tag">{extensionTag}</span> : null}
         </div>
         <div className="file-library-context-entry-heading">
           <div className="min-w-0">
@@ -267,14 +273,6 @@ function browseSizeLabel(projection: BrowseContextProjection) {
     : formatted;
 }
 
-function materializationLabel(value: string | undefined, t: BrowseContextProjection["t"]) {
-  if (value === "metadata_only") return t("browseMaterializationMetadata");
-  if (value === "remote_placeholder") return t("browseMaterializationRemote");
-  if (value === "hydrating") return t("browseMaterializationHydrating");
-  if (value === "unavailable") return t("browseMaterializationUnavailable");
-  if (value === undefined || value === "unknown") return t("browseMaterializationUnknown");
-  return t("fileLibraryContextLocal");
-}
 
 function contextTitle(projection: ContextPanelProjection) {
   return projection.source === "library"
@@ -285,7 +283,7 @@ function contextTitle(projection: ContextPanelProjection) {
 function contextDescription(projection: ContextPanelProjection) {
   return projection.source === "library"
     ? projection.inspector.t("fileLibraryContextDescription")
-    : projection.t("fileLibraryContextDescription");
+    : projection.t("browseInspectorDescription");
 }
 
 function contextCloseLabel(projection: ContextPanelProjection) {

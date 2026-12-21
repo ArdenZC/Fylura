@@ -1,0 +1,123 @@
+.wb-glass-label { display: none; }
+:root[data-appearance="liquid"] .wb-glass-label { display: inline; white-space: pre; }
+
+/* The shared path already names the current folder in side-by-side layouts. */
+:root[data-appearance="liquid"] .wb-workbench > .wb-multi-toolbar[data-wb-multi-toolbar] {
+  padding: 5px 10px;
+  gap: 10px;
+  margin: 0 0 8px;
+  border-radius: 20px;
+}
+:root[data-appearance="liquid"] .wb-multi-toolbar .wb-mt-panes {
+  background: color-mix(in srgb,var(--glass-muted) 9%,transparent);
+  border: 0;
+  border-radius: 18px;
+  gap: 2px;
+  padding: 3px;
+}
+:root[data-appearance="liquid"] .wb-mt-pane-btn {
+  height: 28px;
+  border-radius: 16px;
+  padding: 0 10px;
+  justify-content: center;
+  min-width: 0;
+  color: var(--glass-muted);
+}
+:root[data-appearance="liquid"] .wb-mt-pane-btn:enabled:hover {
+  background: rgb(var(--glass-rgb) / .44);
+}
+:root[data-appearance="liquid"] .wb-mt-pane-btn[aria-selected="true"] {
+  background: rgb(var(--glass-rgb) / .94);
+  color: var(--zc-primary-text);
+  box-shadow: inset 0 1px 1px var(--glass-rim),0 2px 5px #0d223021;
+}
+:root[data-appearance="liquid"] .wb-mt-pane-btn:focus-visible {
+  outline: 2px solid var(--zc-focus);
+  outline-offset: -2px;
+}
+:root[data-appearance="liquid"] .wb-workbench .wb-multi-toolbar:not(.is-narrow-switcher) .wb-mt-pane-btn .wb-mt-k {
+  color: inherit;
+  background: transparent;
+  font-size: 12px;
+}
+:root[data-appearance="liquid"] .wb-multi-toolbar:not(.is-narrow-switcher) .wb-mt-lbl { display: none; }
+:root[data-appearance="liquid"] .wb-mt-shared-slot .file-library-location-row.is-shared-multi {
+  margin: 0;
+  box-shadow: none;
+}
+:root[data-appearance="liquid"] .wb-workbench > .wb-multi-toolbar.is-narrow-switcher {
+  padding: 2px;
+}
+:root[data-appearance="liquid"] .is-narrow-switcher .wb-mt-panes {
+  flex: 1;
+  min-width: 0;
+  background: transparent;
+}
+:root[data-appearance="liquid"] .is-narrow-switcher .wb-mt-pane-btn {
+  flex: 1;
+  max-width: none;
+}
+:root[data-appearance="liquid"] .is-narrow-switcher .wb-mt-k {
+  border-radius: 50%;
+  width: 21px;
+  height: 21px;
+  background: color-mix(in srgb,var(--glass-muted) 10%,transparent);
+}
+:root[data-appearance="liquid"] .is-narrow-switcher .wb-mt-pane-btn[aria-selected="true"] .wb-mt-k {
+  background: var(--zc-primary);
+  color: var(--zc-primary-contrast);
+}
+
+:root[data-appearance="liquid"] .wb-workbench .wb-subpane-head {
+  margin: 9px 10px 3px;
+  min-height: 36px;
+  padding: 0 10px 0 5px;
+  border: none;
+  border-radius: 18px;
+  background: rgb(var(--glass-rgb) / .42);
+  box-shadow: inset 0 1px 1px var(--glass-rim);
+}
+:root[data-appearance="liquid"] .wb-workbench .wb-subpane-head[data-subpane-focused="true"] {
+  background: rgb(var(--glass-rgb) / .81);
+  box-shadow: inset 0 1px 1px var(--glass-rim),0 3px 9px var(--glass-shadow);
+}
+:root[data-appearance="liquid"] .wb-subpane-head .wb-subpane-badge {
+  display: inline-flex;
+  width: auto;
+  height: 26px;
+  padding-inline: 10px;
+  border-radius: 16px;
+  font-size: 11px;
+  background: color-mix(in srgb,var(--glass-muted) 9%,transparent);
+  color: var(--glass-muted);
+}
+:root[data-appearance="liquid"] .wb-subpane-head[data-subpane-focused="true"] .wb-subpane-badge {
+  color: var(--zc-primary-contrast);
+  background: var(--zc-primary);
+}
+:root[data-appearance="liquid"] .wb-workbench .wb-multi-status-slot:not(:empty) {
+  display: flex;
+  align-items: center;
+  margin: 8px 0 0;
+  padding-inline: 7px;
+  border-radius: 20px;
+}
+:root[data-appearance="liquid"] .wb-multi-status-slot:not(:empty)::before {
+  content: attr(data-active-pane-label);
+  background: rgb(var(--glass-rgb) / .72);
+  color: var(--zc-primary-text);
+  font-size: 11px;
+  font-weight: 600;
+  padding: 3px 10px;
+  white-space: nowrap;
+  border-radius: 14px;
+}
+:root[data-appearance="liquid"] .wb-workbench .wb-multi-status-slot > .fl-status {
+  background: transparent;
+  border: 0;
+  min-width: 0;
+  flex: 1;
+}
+@media (prefers-reduced-motion: reduce) {
+  :root[data-appearance="liquid"] .wb-mt-pane-btn { transition: none; }
+}

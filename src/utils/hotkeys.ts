@@ -146,6 +146,30 @@ export const FILE_SHORTCUTS = {
 };
 
 export type FileShortcut = keyof typeof FILE_SHORTCUTS;
+// These built-in keys are handled by the file surface even when the optional
+// extra accelerator is empty. Reset removes only the extra binding.
+export const builtInFileKeys: Partial<Record<FileShortcut, string>> = {
+  copyShortcut: "CmdOrCtrl+C", cutShortcut: "CmdOrCtrl+X", pasteShortcut: "CmdOrCtrl+V",
+  renameShortcut: "F2", backShortcut: "Alt+←", forwardShortcut: "Alt+→",
+  paneShortcut: "F6", previewShortcut: "Space"
+};
+
+export function fileShortcutLabel(action: FileShortcut, platform: NodeJS.Platform | "browser") {
+  if (platform === "darwin") {
+    if (action === "backShortcut") return "⌘ [";
+    if (action === "forwardShortcut") return "⌘ ]";
+  }
+  const fixed = builtInFileKeys[action];
+  return fixed && formatHotkeyLabel(fixed, platform);
+}
+
+// Option can change the character produced by V (for example to √).
+export function isMovePaste(event: KeyboardEvent, platform: NodeJS.Platform | "browser") {
+  return platform === "darwin" && event.metaKey && event.altKey && !event.shiftKey && !event.ctrlKey &&
+    !event.isComposing && event.keyCode !== 229 && !event.repeat && !event.defaultPrevented &&
+    (event.key.toLowerCase() === "v" || event.code === "KeyV" && event.key === "√");
+}
+
 type Bindings = Partial<Record<FileShortcut, string>> & { searchHotkey: string };
 
 // Exact modifiers keep editing, pane navigation and file management commands independent.
@@ -182,6 +206,8 @@ export function matchesFileShortcut(
 ) {
   if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.repeat ||
       (!event.ctrlKey && !event.metaKey) || event.altKey) return false;
+  const fixed = builtInFileKeys[action];
+  if (fixed?.startsWith("CmdOrCtrl+") && matchesAcceleratorEvent(event, fixed, platform)) return true;
   const binding = settings[action] ?? FILE_SHORTCUTS[action];
   return !!binding && matchesAcceleratorEvent(event, binding, platform)
     && !shortcutConflict(action, binding, settings, platform);

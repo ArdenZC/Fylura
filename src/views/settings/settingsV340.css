@@ -177,18 +177,23 @@
   scrollbar-gutter: stable;
 }
 
-[data-settings-v340] .settings-v340-scroll[data-scrolled="true"] {
-  box-shadow: inset 0 10px 12px -12px rgba(24, 48, 80, 0.55);
+/* Avoid masking the whole scrolling layer while a glass page fades in. */
+[data-settings-v340] .settings-v340-scroll {
+  --scroll-edge: rgba(24, 48, 80, 0.55);
+  box-shadow: var(--scroll-top, inset 0 0 transparent), var(--scroll-bottom, inset 0 0 transparent);
 }
 
-html.dark [data-settings-v340] .settings-v340-scroll[data-scrolled="true"],
-[data-theme="dark"] [data-settings-v340] .settings-v340-scroll[data-scrolled="true"] {
-  box-shadow: inset 0 10px 12px -12px rgba(0, 0, 0, 0.7);
+html.dark [data-settings-v340] .settings-v340-scroll,
+[data-theme="dark"] [data-settings-v340] .settings-v340-scroll {
+  --scroll-edge: rgba(0, 0, 0, 0.7);
+}
+
+[data-settings-v340] .settings-v340-scroll[data-scrolled="true"] {
+  --scroll-top: inset 0 10px 12px -12px var(--scroll-edge);
 }
 
 [data-settings-v340] .settings-v340-scroll[data-more-below="true"] {
-  -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 26px), transparent);
-  mask-image: linear-gradient(to bottom, #000 calc(100% - 26px), transparent);
+  --scroll-bottom: inset 0 -10px 12px -12px var(--scroll-edge);
 }
 
 [data-settings-v340] .settings-v340-scroll::-webkit-scrollbar {
@@ -230,6 +235,9 @@ html.dark [data-settings-v340] .settings-v340-scroll::-webkit-scrollbar-thumb,
 
 [data-settings-v340] .settings-v340-section[data-settings-section-current="true"] {
   display: block;
+}
+
+[data-settings-v340] [data-section-switched] .settings-v340-section[data-settings-section-current="true"] {
   animation: settings-section-in 180ms var(--zc-ease-standard) both;
 }
 
@@ -291,6 +299,24 @@ html.dark [data-settings-v340] .settings-v340-scroll::-webkit-scrollbar-thumb,
 
 [data-settings-v340] .settings-v340-group:first-child {
   margin-top: 0;
+}
+
+/* Keep all rows available to search, keyboard focus and accessibility.
+   Let the browser schedule below-fold layout and remember actual sizes. */
+#settings-general :is(.zc-settings-workspace-group, .zc-settings-ai-group),
+#settings-search,
+#settings-search .settings-file-shortcuts {
+  content-visibility: auto;
+  overflow-clip-margin: 16px;
+  contain-intrinsic-block-size: auto 12rem;
+}
+
+#settings-search {
+  contain-intrinsic-block-size: auto 82rem;
+}
+
+#settings-search .settings-file-shortcuts {
+  contain-intrinsic-block-size: auto 56rem;
 }
 
 [data-settings-v340] .settings-v340-group-title {
@@ -765,6 +791,13 @@ html.dark [data-settings-v340] .settings-v340-scroll::-webkit-scrollbar-thumb,
 
 [data-density="compact"] [data-settings-v340] .settings-v340-row {
   padding: 10px 12px;
+}
+
+/* Keep more room for controls between the stacked and full-width layouts. */
+@media (min-width: 841px) and (max-width: 1413px) {
+  [data-settings-v340] {
+    grid-template-columns: clamp(184px, 15vw, 212px) minmax(0, 1fr);
+  }
 }
 
 @media (max-width: 840px) {

@@ -1,6 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import type * as React from "react";
 import { Activity, Brush, ChevronRight, Clock3, CornerDownLeft, Edit3, File as FileIcon, Folder, FolderSearch, House, Radar, Search, Settings, SlidersHorizontal, Sparkles, Trash2, X, Zap } from "lucide-react";
+import { useAppearance } from "../appearance/preferences";
 import { motion, useReducedMotion } from "motion/react";
 import { searchRuntimeApi } from "../api/searchRuntimeApi";
 import type { SearchWindowSnapshot } from "../api/types";
@@ -183,8 +184,10 @@ export function CommandModal({
   recentFiles,
   onOpenRecentFile,
   onRevealRecentFile,
-  onOpenBatchRename
+  onOpenBatchRename,
+  onFilterCurrentFolder
 }: {
+  onFilterCurrentFolder?: (text: string) => HTMLInputElement | null;
   inputRef: RefObject<HTMLInputElement | null>;
   setView: (view: View) => void;
   setSelectedFileId: (id: string) => void;
@@ -254,7 +257,8 @@ export function CommandModal({
   const settingsCommandSectionRef = useRef<string | null>(null);
   const queryControllerRef = useRef(new SpotlightQueryController());
   const searchWindowSnapshotRef = useRef<SearchWindowSnapshot | null>(null);
-  const prefersReducedMotion = useReducedMotion();
+  const motionMode = useAppearance(state => state.value.motion);
+  const prefersReducedMotion = useReducedMotion() || motionMode !== "full";
   const trimmedSearch = search.trim();
   const hasQuery = Boolean(trimmedSearch) || hasCriteria;
   const searchableQuery = isComposing ? "" : trimmedSearch;
@@ -305,6 +309,11 @@ export function CommandModal({
     && !hasQuery && !filtersOpen
     && queryState === "idle";
   const shouldShowIdleState = !standalone && !trimmedSearch && !hasCriteria && !filtersOpen && !smartOpen;
+  const folderFocusRef = useRef<HTMLInputElement | null>(null);
+  const offerFolderFilter = !standalone && onFilterCurrentFolder && !isComposing && !hasCriteria &&
+    !filtersOpen && !smartOpen && !isContinuation && page?.nextOffset == null &&
+    trimmedSearch && trimmedSearch === committedSearch.trim() &&
+    (queryState === "empty" || queryState === "no_source");
   const shouldShowStateBlock = !showResults && hasQuery && queryState !== "idle";
   const showGlobalIndexMeta = !isStandaloneCollapsed && Boolean(
     globalIndexStatus
@@ -883,7 +892,7 @@ export function CommandModal({
           <div className="px-4 py-2 text-sm text-[var(--zc-text-primary)]" role="alert">{commandError}</div>
         )}
         {showGlobalIndexMeta && (
-          <div className="flex items-center justify-between gap-3 border-b border-[var(--zc-divider)] px-4 py-2 text-[11px] leading-tight text-[var(--zc-text-secondary)]">
+          <div data-search-coverage className="flex items-center justify-between gap-3 border-b border-[var(--zc-divider)] px-4 py-2 text-[11px] leading-tight text-[var(--zc-text-secondary)]">
             <span className="min-w-0 truncate" title={globalSearchIndexMeta}>{globalSearchIndexMeta}</span>
             {hasQuery && !isContinuation && page?.nextOffset == null && page?.exactTotal != null && (
               <span className="shrink-0" role="status">{t("globalSearchTotal")} {page.exactTotal}</span>
@@ -972,6 +981,19 @@ export function CommandModal({
               description={page?.nextOffset != null ? t("globalSearchPageContinue") : statusDescription}
               density="compact"
             />
+            {offerFolderFilter && (
+              <div className="mt-2 flex justify-center">
+                <button type="button"
+                  className={cn("rounded-full bg-[var(--zc-primary-soft)] px-4 py-2 text-sm font-medium text-[var(--zc-primary-text)]", focusVisibleState)}
+                  onClick={() => {
+                    if (isComposingRef.current || libraryActionPending) return;
+                    folderFocusRef.current = onFilterCurrentFolder?.(trimmedSearch) ?? null;
+                    if (folderFocusRef.current) dismissSpotlight();
+                  }}>
+                  {t("globalSearchFilterFolder")}
+                </button>
+              </div>
+            )}
           </div>
         )}
       </motion.div>
@@ -979,6 +1001,7 @@ export function CommandModal({
   );
 
   function restoreSpotlightFocus() {
+    if (folderFocusRef.current?.isConnected) return folderFocusRef.current;
     return findSpotlightSettingsRestoreTarget(settingsCommandSectionRef.current, restoreFocusRef?.current ?? null);
   }
 

@@ -8,7 +8,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import { WorkspaceSession } from "../src/fileWorkspace/workspaceSession";
 import { makeTranslator } from "../src/i18n";
-import { WorkspaceCommandBar } from "../src/views/fileLibrary/FileLibraryWorkspace";
+import { layoutForWidth, treeLayout, workspaceLayoutWidth, WorkspaceCommandBar } from "../src/views/fileLibrary/FileLibraryWorkspace";
 import { FileLibraryContextMenu } from "../src/views/fileLibrary/library/LibraryContextMenu";
 import {
   isFileLibraryFocusTarget,
@@ -128,10 +128,32 @@ describe("W2-10 interaction/accessibility/responsive integration contracts", () 
     expect(workspace).toContain('if (nextOpen && layout !== "large") setNavigationOpen(false)');
     // The inline tree and the drawer keep separate state so a resize never
     // silently opens an overlay.
-    expect(workspace).toContain('const treeInline = layout === "large" && treeOpen');
-    expect(workspace).toContain('const navigationVisible = layout === "large" ? treeOpen : navigationOpen');
+    expect(workspace).toContain('const treeInline = dockTree && treeOpen');
+    expect(workspace).toContain('const navigationVisible = dockTree ? treeOpen : navigationOpen');
     expect(workspaceCss).toContain("@media (prefers-reduced-motion: reduce)");
     expect(browseCss).toContain("@media (prefers-reduced-motion: reduce)");
+  });
+
+  it("keeps the same layout and column limits when redundant width updates are skipped", () => {
+    for (const width of [0, 420, 699, 700, 730, 819, 820, 883, 884, 930, 1119, 1120, 1580, 3840]) {
+      const effective = workspaceLayoutWidth(width);
+      expect(layoutForWidth(effective)).toBe(layoutForWidth(width));
+      const actual = treeLayout(width, 340);
+      const result = treeLayout(effective, 340);
+      expect(result.dockTree).toBe(actual.dockTree);
+      expect(result.visibleTreeWidth).toBe(actual.visibleTreeWidth);
+      if (actual.dockTree) expect(result.maxTreeWidth).toBe(actual.maxTreeWidth);
+    }
+    expect(workspaceLayoutWidth(1600)).toBe(workspaceLayoutWidth(1120));
+    expect(workspaceLayoutWidth(900)).toBe(workspaceLayoutWidth(1100));
+  });
+
+  it("reserves space for files without hiding navigation behind the wide inspector breakpoint", () => {
+    expect(treeLayout(1038, 340)).toMatchObject({ dockTree: true, visibleTreeWidth: 340 });
+    expect(treeLayout(820, 340)).toMatchObject({ dockTree: true, visibleTreeWidth: 276 });
+    expect(treeLayout(700, 340)).toMatchObject({ dockTree: true, visibleTreeWidth: 156 });
+    expect(treeLayout(699, 156).dockTree).toBe(false);
+    expect(treeLayout(1200, 156, true).dockTree).toBe(false);
   });
 
   it("keeps the locations column independently resizable, collapsible and re-openable", () => {

@@ -34,6 +34,7 @@ export function BrowseColumnView({
   t,
   language,
   cachedColumns,
+  currentEmpty,
   showHidden,
   onActivate,
   onNavigateCrumb,
@@ -48,6 +49,7 @@ export function BrowseColumnView({
   t: Translator;
   language: Language;
   cachedColumns: ReadonlyMap<string, readonly BrowsePresentationEntry[]>;
+  currentEmpty?: React.ReactNode;
   showHidden: boolean;
   /** `ancestor` is the column the entry was activated from, or null when the
    * activation came from the current directory. */
@@ -76,6 +78,7 @@ export function BrowseColumnView({
   // selection or a multi-selection keeps the columns alone; the Inspector
   // still owns the full selection summary.
   const previewEntry = selectedFiles.length === 1 ? selectedFiles[0] : null;
+  const previewVisible = previewEntry !== null;
   const locationLabel = source.breadcrumbs.length > 1
     ? source.breadcrumbs.slice(1).map((crumb) => crumb.label).join(" / ")
     : source.breadcrumbs.at(-1)?.label ?? "";
@@ -89,7 +92,7 @@ export function BrowseColumnView({
       if (node) node.scrollLeft = node.scrollWidth;
     });
     return () => cancelAnimationFrame(frame);
-  }, [source.breadcrumbs.length, lastCrumbKey, previewEntry?.renderKey]);
+  }, [source.breadcrumbs.length, lastCrumbKey, previewVisible]);
 
   return (
     <div
@@ -108,6 +111,7 @@ export function BrowseColumnView({
           isCurrent={isCurrent}
           entries={entries}
           rawCount={rawCount}
+          currentEmpty={currentEmpty}
           trailPathRefId={columns[index + 1]?.crumb.pathRef.id ?? null}
           selectedIds={source.selectedIds}
           focusedId={source.focusedId}
@@ -169,6 +173,7 @@ function BrowseColumn({
   isCurrent,
   entries,
   rawCount,
+  currentEmpty,
   trailPathRefId,
   selectedIds,
   focusedId,
@@ -189,6 +194,7 @@ function BrowseColumn({
   entries: readonly BrowsePresentationEntry[] | null;
   /** Entries before the hidden-file filter, used to explain an empty column. */
   rawCount: number;
+  currentEmpty?: React.ReactNode;
   /** The folder this column navigated into; Finder keeps that row selected. */
   trailPathRefId: string | null;
   selectedIds: ReadonlySet<string>;
@@ -225,7 +231,7 @@ function BrowseColumn({
   }
 
   function handleKeyDown(event: KeyboardEvent<HTMLUListElement>) {
-    if (!isCurrent) return;
+    if (!isCurrent || event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229) return;
     const row = event.target instanceof Element
       ? event.target.closest<HTMLElement>("[data-column-row-index]")
       : null;
@@ -303,7 +309,7 @@ function BrowseColumn({
         </div>
       ) : entries.length === 0 ? (
         <div className="browse-column-empty">
-          {rawCount > 0 ? t("browseColumnHiddenEmpty") : t("browseColumnEmpty")}
+          {isCurrent && currentEmpty ? currentEmpty : rawCount > 0 ? t("browseColumnHiddenEmpty") : t("browseColumnEmpty")}
         </div>
       ) : (
         <>
@@ -360,7 +366,9 @@ function BrowseColumn({
                     aria-selected={isCurrent ? selected : undefined}
                     aria-current={trail ? "true" : undefined}
                     aria-label={`${entry.displayName}, ${folder ? t("browseFolder") : t("browseFile")}`}
-                    onClick={() => {
+                    onClick={(event) => {
+                      // WebKit does not always focus buttons on pointer clicks.
+                      if (isCurrent) event.currentTarget.focus({ preventScroll: true });
                       if (folder) {
                         onActivate(entry, isCurrent ? null : crumb);
                         return;

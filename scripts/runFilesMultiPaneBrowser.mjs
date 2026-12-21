@@ -235,7 +235,9 @@ try {
     await contextMenu.getByRole('menuitem', { name: 'Rename', exact: true }).click();
     const renameDialog = page.locator('[data-fm-dialog="name"]');
     await renameDialog.waitFor();
+    // ModalPortal moves focus on the next frame. Keep testing real keyboard input.
     const renameInput = renameDialog.locator('input');
+    await renameDialog.locator('input:focus').waitFor();
     assert.equal(await renameInput.inputValue(), 'Document-000.md');
     assert.deepEqual(await renameInput.evaluate(el => [el.selectionStart, el.selectionEnd]), [0, 12]);
     const submitRename = renameDialog.locator('button[type=submit]');
@@ -286,12 +288,24 @@ try {
     await sharedToolbar.locator('[data-file-library-query-menu] > summary').click();
     await sharedToolbar.locator('[data-browse-sort]').selectOption('size');
     await sharedToolbar.locator('[data-file-library-query-menu] > summary').click();
-    await panes.nth(2).locator('[data-file-entry-name="notes.md"]').click();
+    const notes = panes.nth(2).locator('[data-file-entry-name="notes.md"]');
+    const selectedNotes = notes.and(page.locator('[aria-selected="true"]'));
+    await notes.click();
+    await selectedNotes.waitFor();
     assert.equal(await panes.nth(2).locator('[aria-selected="true"]').count(), 1);
     await setDestinationPane(page, await panes.nth(3).getAttribute('data-pane-id'));
     await page.getByRole('button', { name: 'Copy to other pane', exact: true }).click();
+    // The preceding paste also shows 1/1. Wait for this copy and its source
+    // selection reset before selecting the file we expect to survive resizing.
+    await page.waitForFunction(async () => {
+        const { useFileManagementStore } = await import('/src/views/fileLibrary/management/fileManagementStore.ts');
+        const { results, transferRunning } = useFileManagementStore.getState();
+        return !transferRunning && results.length === 1 && results[0].operation_type === 'copy'
+            && results[0].status === 'success' && results[0].path_after === 'C:/Pane4/notes.md';
+    });
     await page.getByText('Operation results · 1/1', { exact: true }).first().waitFor();
-    await panes.nth(2).locator('[data-file-entry-name="notes.md"]').click();
+    await notes.and(page.locator('[aria-selected="false"]')).click();
+    await selectedNotes.waitFor();
     await page.screenshot({ path: path.join(output, 'four-pane.png') });
     assert.equal(await page.locator('.wb-layout[data-rows="2"]').count(), 1);
     await page.getByRole('separator', { name: 'Resize panes 1', exact: true }).first().focus();
@@ -347,10 +361,12 @@ try {
     assert.equal(await page.locator('[data-pane-id]:visible').count(), 1);
     assert.equal(await page.locator('[data-pane-id][data-focused="true"]:visible').count(), 1);
     await assertPortalOwnership(page);
+    await selectedNotes.waitFor();
     await page.screenshot({ path: path.join(output, 'compact-pane.png') });
     await page.setViewportSize({ width: 1800, height: 1100 });
     await narrowSwitcher.waitFor({ state: 'hidden' });
     assert.equal(await page.locator('[data-pane-id]:visible').count(), 4);
+    await selectedNotes.waitFor();
     assert.equal(await panes.nth(2).locator('[aria-selected="true"]').count(), 1);
     await page.reload();
     await page.locator('[data-workbench-ready="true"]').waitFor();

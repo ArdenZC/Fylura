@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import "./search.css";
 import { preferenceKey, syncAppearance, useAppearance } from "./appearance/preferences";
 import { CommandModal } from "./components/CommandModal";
@@ -12,6 +12,9 @@ const noop = () => undefined;
 
 export function SearchApp() {
   const [language, setLanguage] = useState<Language>(preferredLanguage);
+  useLayoutEffect(() => {
+    document.documentElement.lang = language === "zh" ? "zh-CN" : "en";
+  }, [language]);
   const style = useAppearance(s => s.value.style);
   const [theme, setTheme] = useState<ThemeMode>(preferredTheme);
   const [systemDark, setSystemDark] = useState(() => window.matchMedia?.("(prefers-color-scheme: dark)").matches ?? false);

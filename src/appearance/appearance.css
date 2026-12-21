@@ -214,6 +214,11 @@
 }
 :root[data-solid-glass] { --glass-bias: .64; }
 :root[data-solid-glass] .ap-dialog { background: var(--zc-surface); }
+:root[data-appearance="liquid"][data-solid-glass] .zc-app-frame :is(.zc-titlebar, #zc-main-sidebar),
+:root[data-solid-glass] .ap-dialog {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
 :root[data-glass-motion="full"] .ap-trigger { transition: transform 160ms ease; }
 :root[data-glass-motion="full"] .ap-trigger:active { transform: scale(.96); }
 :root[data-glass-motion="off"] :is(.ap-trigger,.zc-titlebar,.zc-nav-item,.shared-file-list-row) { transition: none; }

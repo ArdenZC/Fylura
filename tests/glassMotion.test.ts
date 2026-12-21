@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { flushSync } from "react-dom";
-import { useRailMotion, railGlide, railInkClip, sameRailSlot } from "../src/components/motion/useRailMotion";
+import { useRailMotion, railGlide, railPoses, railPoseAt, railInkClip, sameRailSlot } from "../src/components/motion/useRailMotion";
 import { playBadgePop, playLibraryEnter, playMotion, playPageEnter } from "../src/utils/motion";
 
 function surface() {
@@ -65,6 +65,18 @@ describe("glass motion profiles", () => {
 });
 
 describe("vertical selection glide", () => {
+  it.each([60, 90, 120, 144])("keeps the lens shape and position continuous on a %i Hz reversal", hz => {
+    const glide = railGlide(-258);
+    const poses = railPoses(glide, 42);
+    const sample = railPoseAt(poses, (1000 / hz * 7) / glide.duration);
+    const next = railPoses(railGlide(sample.position + 258, sample.speed), 42, sample);
+    expect(next[0].position - 258).toBeCloseTo(sample.position);
+    expect(next[0].length).toBeCloseTo(sample.length);
+    expect(next[0].width).toBeCloseTo(sample.width);
+    expect(next.at(-1)).toMatchObject({ width: 1, length: 1 });
+    expect(Math.abs(next.at(-1)!.position)).toBe(0);
+  });
+
   it("ignores the first observer callback even with fractional CSS coordinates", () => {
     const style = { top: "57.4727px", height: "51.0545px" };
     expect(sameRailSlot(style, 57.472747802734375, 51.05450439453125)).toBe(true);

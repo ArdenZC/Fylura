@@ -160,6 +160,10 @@
     &[role="alert"] { --feedback: var(--zc-danger-soft); color: var(--zc-danger-text); border-color: var(--zc-danger-border); }
   }
   & :is(.fm-notice, .ap-controls [role="alert"], .wb-path-error) { padding: 7px 10px; }
+  /* Text beneath a floating notice must stay quiet even without live blur. */
+  & .wb-workbench > .fm-notice {
+    background: color-mix(in srgb, rgb(var(--glass-rgb) / .96) 86%, var(--feedback));
+  }
   & .fm-conflict-dialog {
     overflow-y: auto;
     & .fm-path { white-space: normal; overflow-wrap: anywhere; }

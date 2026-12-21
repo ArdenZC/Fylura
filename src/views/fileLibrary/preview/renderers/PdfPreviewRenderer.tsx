@@ -6,6 +6,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type CSSProperties,
   type RefObject
 } from "react";
@@ -67,6 +68,26 @@ export function previewPdfRequestKey(
     representation.lengthBytes
   ].join("\u001f");
 }
+
+// A window can cross displays without changing its CSS viewport. Subscribe
+// once for the whole preview, never once per page or animation frame.
+export function watchPdfResolution(notify: () => void) {
+  if (!window.matchMedia) return () => {};
+  let media: MediaQueryList;
+  const listen = () => {
+    media = window.matchMedia(`(resolution: ${window.devicePixelRatio || 1}dppx)`);
+    media.addEventListener("change", changed);
+  };
+  const changed = () => {
+    media.removeEventListener("change", changed);
+    listen();
+    notify();
+  };
+  listen();
+  return () => media.removeEventListener("change", changed);
+}
+
+const pdfPixelRatio = () => Math.min(2, Math.max(1, window.devicePixelRatio || 1));
 
 export function PdfPreviewRenderer({
   representation,
@@ -213,6 +234,7 @@ export function PdfPreviewRenderer({
     onPdfPresentationState(requestKey, state);
   }, [documentProxy, onPdfPresentationState, requestKey, status]);
 
+  const pixelRatio = useSyncExternalStore(watchPdfResolution, pdfPixelRatio, () => 1);
   const pageNumbers = useMemo(() => pdfPageNumbers(totalPages), [totalPages]);
 
   const updateCurrentPage = useCallback(() => {
@@ -327,6 +349,7 @@ export function PdfPreviewRenderer({
             key={requestKey + "-" + pageNumber}
             documentProxy={documentProxy}
             pageNumber={pageNumber}
+            pixelRatio={pixelRatio}
             scaleMode={scaleMode}
             zoom={zoom}
             onFitScale={pageNumber === currentPage && scaleMode !== "manual" ? setFitScale : undefined}
@@ -341,6 +364,7 @@ export function PdfPreviewRenderer({
 
 function PdfPageCanvas({
   documentProxy,
+  pixelRatio,
   pageNumber,
   scaleMode,
   zoom,
@@ -349,6 +373,7 @@ function PdfPageCanvas({
   pageErrorLabel
 }: {
   documentProxy: PDFDocumentProxy;
+  pixelRatio: number;
   pageNumber: number;
   scaleMode: PdfScaleMode;
   zoom: number;
@@ -522,13 +547,14 @@ function PdfPageCanvas({
     }
     setFailed(false);
     setRenderState("rendering");
-    const pixelRatio = Math.min(2, Math.max(1, window.devicePixelRatio || 1));
-    canvas.width = Math.max(1, Math.floor(viewport.width * pixelRatio));
-    canvas.height = Math.max(1, Math.floor(viewport.height * pixelRatio));
+    canvas.width = Math.max(1, Math.ceil(viewport.width * pixelRatio));
+    canvas.height = Math.max(1, Math.ceil(viewport.height * pixelRatio));
     canvas.style.width = viewport.width + "px";
     canvas.style.height = viewport.height + "px";
-    context.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
-    const renderTask = page.render({ canvasContext: context, viewport });
+    const renderTask = page.render({
+      canvasContext: context, viewport,
+      transform: [canvas.width / viewport.width, 0, 0, canvas.height / viewport.height, 0, 0]
+    });
     let active = true;
     void renderTask.promise.then(() => {
       if (active) setRenderState("rendered");
@@ -546,7 +572,7 @@ function PdfPageCanvas({
       canvas.style.width = "";
       canvas.style.height = "";
     };
-  }, [page, viewport]);
+  }, [page, viewport, pixelRatio]);
 
   const pageState = failed || renderState === "failed"
     ? "failed"

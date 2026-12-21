@@ -243,7 +243,7 @@ export function AppShell() {
     <FileLibraryExperienceProvider active={!isSearchMode && (view === "library" || hasOpenedLibrary)} prepareLocations>
       {!isSearchMode && <SearchLibraryHandoff />}
       {isSearchMode ? <SearchWindow /> : (
-        <div className={appRoot} data-density={density}>
+        <div className={appRoot} data-density={density} data-platform={platform === "darwin" ? "macos" : platform}>
           <AppearanceLayer
             dark={effectiveTheme === "dark"}
             prepareRaster={platform === "win32" && !hasOpenedLibrary && view !== "library"}
@@ -562,10 +562,16 @@ function MacWindowControls() {
   const { t } = useI18nContext();
 
   return (
-    <div className={cn("zc-mac-controls", noDrag)} aria-label={t("windowControls")}>
-      <button type="button" data-action="close" onClick={() => handleWindowAction("close")} aria-label={t("close")} />
-      <button type="button" data-action="minimize" onClick={() => handleWindowAction("minimize")} aria-label={t("minimize")} />
-      <button type="button" data-action="maximize" onClick={() => handleWindowAction("maximize")} aria-label={t("maximize")} />
+    <div role="group" className={cn("zc-mac-controls", noDrag)} aria-label={t("windowControls")}>
+      <button type="button" data-action="close" onClick={() => handleWindowAction("close")} aria-label={t("close")}>
+        <X size={9} strokeWidth={3} aria-hidden="true" />
+      </button>
+      <button type="button" data-action="minimize" onClick={() => handleWindowAction("minimize")} aria-label={t("minimize")}>
+        <Minus size={10} strokeWidth={3} aria-hidden="true" />
+      </button>
+      <button type="button" data-action="maximize" onClick={() => handleWindowAction("maximize")} aria-label={t("maximize")}>
+        <svg width="8" height="8" viewBox="0 0 8 8" fill="currentColor" aria-hidden="true"><path d="M1 1h5L1 6zm6 6H2l5-5z" /></svg>
+      </button>
     </div>
   );
 }

@@ -13,6 +13,10 @@
  *    `--zc-border` carries the prototype's decorative hairline.
  */
 
+:root[data-mac] {
+  font-family: -apple-system, BlinkMacSystemFont, system-ui, "PingFang SC", sans-serif;
+}
+
 :root {
   /* ---- Neutral surfaces -------------------------------------------------- */
   --zc-canvas: #eff3f9;

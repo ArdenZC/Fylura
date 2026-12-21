@@ -47,18 +47,39 @@ function measureInks(nav: HTMLElement, target: DOMRect) {
   });
 }
 
-function animateSelection(icons: ReturnType<typeof measureInks>, lens: HTMLElement, target: DOMRect, glide: ReturnType<typeof railGlide>) {
-  const options = { duration: glide.duration, easing: "linear" };
-  const distance = glide.frames[0].position;
-  const travel = Math.min(1, Math.abs(distance) / (target.height * 3));
+type RailPose = { position: number; speed: number; width: number; length: number };
+
+// The compositor interpolates between keyframes. Reuse that exact pose when
+// redirecting a running slide, even between two samples at high refresh rates.
+export function railPoseAt(poses: RailPose[], progress: number): RailPose {
+  const index = Math.max(0, Math.min(1, progress)) * (poses.length - 1);
+  const from = poses[Math.floor(index)];
+  const to = poses[Math.ceil(index)];
+  const mix = (key: keyof RailPose) => from[key] + (to[key] - from[key]) * (index % 1);
+  return { position: mix("position"), speed: mix("speed"), width: mix("width"), length: mix("length") };
+}
+
+export function railPoses(glide: ReturnType<typeof railGlide>, height: number, start?: RailPose) {
+  const travel = Math.min(1, Math.abs(glide.frames[0].position) / (height * 3));
   // Adjacent taps round out. Longer flights develop a longer leading edge.
-  const poses = glide.frames.map(({ position, stretch }, i) => {
+  return glide.frames.map(({ position, speed, stretch }, i) => {
     const t = i / (glide.frames.length - 1);
     const lift = Math.sin(Math.PI * t) ** 2;
     const length = 1 + stretch * (1 + travel) + lift * (.04 + .09 * travel);
     const width = 1 + lift * .075 - stretch * travel * .77;
-    return { position, width, length };
+    const carry = start ? (1 - t) ** 8 : 0;
+    return {
+      position, speed,
+      width: width + ((start?.width ?? 1) - 1) * carry,
+      length: length + ((start?.length ?? 1) - 1) * carry
+    };
   });
+}
+
+function animateSelection(icons: ReturnType<typeof measureInks>, lens: HTMLElement, target: DOMRect, glide: ReturnType<typeof railGlide>, start?: RailPose) {
+  const options = { duration: glide.duration, easing: "linear" };
+  const distance = glide.frames[0].position;
+  const poses = railPoses(glide, target.height, start);
   const animation = playMotion(lens, "zc-rail-slide", poses.map(({ position, width, length }) => ({
     transform: `translate3d(0,${position}px,0) scale(${width},${length})`
   })), options);
@@ -75,7 +96,7 @@ function animateSelection(icons: ReturnType<typeof measureInks>, lens: HTMLEleme
     })), options);
     if (ink) effects.push(ink);
   }
-  return { animation, glide, effects };
+  return { animation, poses, effects };
 }
 
 /** One non-interactive selection surface in the nav's scroll coordinates. */
@@ -129,12 +150,8 @@ export function useRailMotion(enabled: boolean, view: string) {
       if (!lens.hidden && sameRailSlot(lens.style, top, target.height)) return;
       const previous = flight.current;
       const progress = previous?.animation.effect?.getComputedTiming().progress ?? 1;
-      const frames = previous?.glide.frames;
-      const index = frames ? progress * (frames.length - 1) : 0;
-      const sample = frames?.[Math.floor(index)];
-      const next = frames?.[Math.ceil(index)];
-      const fraction = index % 1;
-      const offset = sample && next ? sample.position + (next.position - sample.position) * fraction : 0;
+      const sample = previous && progress < 1 ? railPoseAt(previous.poses, progress) : undefined;
+      const offset = sample?.position ?? 0;
       const delta = slide && !lens.hidden && lens.style.top
         ? parseFloat(lens.style.top) + offset - top : 0;
       const icons = Math.abs(delta) >= .5 && !prefersReducedMotion() && document.documentElement.dataset.glassMotion !== "light"
@@ -145,8 +162,8 @@ export function useRailMotion(enabled: boolean, view: string) {
       lens.style.top = top + "px";
       lens.style.height = target.height + "px";
       if (!icons) return;
-      const glide = railGlide(delta, sample?.speed, sample?.stretch);
-      flight.current = animateSelection(icons, lens, target, glide);
+      const glide = railGlide(delta, sample?.speed);
+      flight.current = animateSelection(icons, lens, target, glide, sample);
     }
 
     // A pointer preview already measured the destination. Reading it again

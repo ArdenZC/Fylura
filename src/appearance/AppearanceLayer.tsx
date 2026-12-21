@@ -1,5 +1,5 @@
 import { prepareGlassRaster } from "./prepareGlassRaster";
-import { useLayoutEffect, useRef } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { defaults, preferenceKey, syncAppearance, useAppearance, type Appearance } from "./preferences";
 import { photoKey, readabilityBoost, restorePhoto, usePhoto } from "./wallpaper";
 import type { Preset } from "./preferences";
@@ -29,6 +29,16 @@ export function AppearanceLayer({ dark, prepareRaster }: { dark: boolean; prepar
   const wallpaper = useRef<HTMLDivElement>(null);
   const firstShellPaint = useRef(true);
   const p = useAppearance(s => s.value);
+  const [transparencyQuery] = useState(() => globalThis.matchMedia?.("(prefers-reduced-transparency: reduce)"));
+  const [systemSolid, setSystemSolid] = useState(transparencyQuery?.matches ?? false);
+  const solid = p.reduceTransparency || (p.style === "liquid" && systemSolid);
+  useLayoutEffect(() => {
+    if (!transparencyQuery) return;
+    const sync = () => setSystemSolid(transparencyQuery.matches);
+    sync();
+    transparencyQuery.addEventListener?.("change", sync);
+    return () => transparencyQuery.removeEventListener?.("change", sync);
+  }, [transparencyQuery]);
   const photo = usePhoto(s => s.url);
   const tint = usePhoto(s => s.tint);
   const name = wallpaperName(p, dark);
@@ -53,7 +63,7 @@ export function AppearanceLayer({ dark, prepareRaster }: { dark: boolean; prepar
     root.dataset.appearance = p.style;
     root.dataset.glassMotion = p.motion;
     root.dataset.glassTint = p.tint;
-    root.toggleAttribute("data-solid-glass", p.reduceTransparency);
+    root.toggleAttribute("data-solid-glass", solid);
     root.toggleAttribute("data-custom-glass", p.clarity !== defaults.clarity || p.background !== "default");
     root.style.setProperty("--glass-adjust", String((defaults.clarity - p.clarity) * 0.0024));
     const boost = name === "photo" || name === "solid"
@@ -64,7 +74,7 @@ export function AppearanceLayer({ dark, prepareRaster }: { dark: boolean; prepar
     root.style.setProperty("--glass-floor", String(floor));
     root.style.setProperty("--reading-floor", String(readingFloor(p, floor)));
     root.style.setProperty("--ambient-photo", name === "photo" && p.tint === "auto" && tint ? tint : "transparent");
-  }, [p, name, tint, dark]);
+  }, [p, name, tint, dark, solid]);
 
   useLayoutEffect(() => {
     const media = window.matchMedia?.("(prefers-reduced-motion: reduce)");
@@ -109,10 +119,10 @@ export function AppearanceLayer({ dark, prepareRaster }: { dark: boolean; prepar
   useLayoutEffect(() => {
     const initial = firstShellPaint.current;
     firstShellPaint.current = false;
-    if (prepareRaster && p.style === "liquid" && !p.reduceTransparency && wallpaper.current) {
+    if (prepareRaster && p.style === "liquid" && !solid && wallpaper.current) {
       return prepareGlassRaster(wallpaper.current, initial);
     }
-  }, [prepareRaster, p.style, p.reduceTransparency]);
+  }, [prepareRaster, p.style, solid]);
 
   if (!visible) return null;
   return <div ref={wallpaper} aria-hidden="true" className="appearance-layer">

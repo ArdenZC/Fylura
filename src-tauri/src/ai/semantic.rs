@@ -126,7 +126,7 @@ impl SemanticAssessmentV1 {
         if response.len() > MAX_SEMANTIC_JSON_BYTES {
             return Err("managed_ai_response_too_large".to_string());
         }
-        let value: serde_json::Value = serde_json::from_str(response)
+        let mut value: serde_json::Value = serde_json::from_str(response)
             .map_err(|error| format!("managed_ai_invalid_json: {error}"))?;
         let version = read_semantic_version(&value)?;
         let expected_ref = source_binding.ref_id();
@@ -147,6 +147,17 @@ impl SemanticAssessmentV1 {
             mut requires_confirmation,
         ) = match version {
             Some(1) => {
+                // Some models misread the old one-off prompt's "relative" adjective as
+                // part of the key. Normalize only that spelling before strict decoding.
+                // A response with both spellings still fails the unknown-field check.
+                if source_binding.one_off.is_some() && value.get("targetTemplate").is_none() {
+                    if let Some(target) = value
+                        .as_object_mut()
+                        .and_then(|fields| fields.remove("relativeTargetTemplate"))
+                    {
+                        value["targetTemplate"] = target;
+                    }
+                }
                 let parsed: ProviderAssessmentV1 = serde_json::from_value(value)
                     .map_err(|error| format!("managed_ai_invalid_v1: {error}"))?;
                 if parsed.version != 1 {
@@ -599,6 +610,59 @@ mod tests {
         assert_eq!(parsed.target_template.as_deref(), Some("Work/{year}"));
         assert_eq!(parsed.suggested_action.as_str(), "Move");
         assert!(!parsed.requires_confirmation);
+    }
+
+    #[test]
+    fn one_off_folder_hint_uses_the_same_validation_for_both_spellings() {
+        let mut source = binding();
+        source.one_off = Some(OneOffSemanticBinding {
+            version: 1,
+            plan_id: "plan".into(),
+            source_id: "file".into(),
+        });
+        let parse = |raw: &str| {
+            SemanticAssessmentV1::parse_provider_response(
+                raw,
+                source.clone(),
+                "source.txt",
+                "txt",
+                false,
+            )
+        };
+        let response = |target: &str| {
+            provider_v1(target)
+                .replace("managed:entry-1", "one-off:file")
+                .replace("\"targetTemplate\"", "\"relativeTargetTemplate\"")
+        };
+        let parsed = parse(&response("Work/Notes")).unwrap();
+        assert_eq!(parsed.target_template.as_deref(), Some("Work/Notes"));
+        assert_eq!(parsed.suggested_action.as_str(), "Move");
+        assert!(!parsed
+            .canonical_json()
+            .unwrap()
+            .contains("relativeTargetTemplate"));
+        for target in ["../outside", "C:/outside", "/outside"] {
+            let unsafe_hint = parse(&response(target)).unwrap();
+            assert!(unsafe_hint.target_template.is_none());
+            assert_eq!(unsafe_hint.suggested_action.as_str(), "Review");
+            assert!(unsafe_hint.requires_confirmation);
+        }
+
+        let mut extra: serde_json::Value = serde_json::from_str(&response("Work")).unwrap();
+        extra["targetTemplate"] = serde_json::json!("Other");
+        assert!(parse(&extra.to_string()).is_err());
+        extra.as_object_mut().unwrap().remove("targetTemplate");
+        extra["operationId"] = serde_json::json!("not-authorized");
+        assert!(parse(&extra.to_string()).is_err());
+        let managed = response("Work").replace("one-off:file", "managed:entry-1");
+        assert!(SemanticAssessmentV1::parse_provider_response(
+            &managed,
+            binding(),
+            "source.txt",
+            "txt",
+            false
+        )
+        .is_err());
     }
 
     #[test]

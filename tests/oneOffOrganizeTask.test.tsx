@@ -42,6 +42,28 @@ describe("one-off task authorization and lifecycle", () => {
     await act(async () => { await task.analyze(); });
     expect(api.queryOrganizationPlanItems).not.toHaveBeenCalled();
   });
+  it.each([
+    ["managed_ai_invalid_v1: unknown field private-data", "invalid suggestion format"],
+    ["one_off_ai_provider_failed", "provider settings"]
+  ])("explains an unapplied suggestion using the refreshed reason for that file (%s)", async (blockingDetail, expected) => {
+    const analyze = vi.fn()
+      .mockResolvedValueOnce({ applied: true, value: 0 })
+      .mockResolvedValueOnce({ applied: true, value: 1 });
+    useOrganizationPlanStore.setState({ analyzeMissing: analyze });
+    api.queryOrganizationPlanItems
+      .mockResolvedValueOnce({ hasMore: false, items: ["a", "b"].map(id => ({ id, validity: "needs_analysis" })) })
+      .mockResolvedValueOnce({ hasMore: false, items: [
+        { id: "a", validity: "needs_analysis", blockingDetail },
+        { id: "b", validity: "ready" },
+        { id: "other", validity: "needs_analysis", blockingDetail: "managed_ai_invalid_json" }
+      ] });
+    await act(async () => { task.setConsent(true); });
+    await act(async () => { await task.analyze(); });
+    expect(analyze).toHaveBeenCalledTimes(2);
+    expect(task.error).toContain(expected);
+    expect(task.error).not.toContain("private-data");
+  });
+
   it("stops after the in-flight file and prevents a duplicate analysis loop", async () => {
     let resolve!: (value: { applied: true; value: number }) => void;
     const pending = new Promise<{ applied: true; value: number }>(done => { resolve = done; });

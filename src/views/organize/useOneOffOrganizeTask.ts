@@ -69,14 +69,31 @@ export function useOneOffOrganizeTask(t: Translator, platform: string) {
       if (page.hasMore) throw new Error("one_off_folder_too_large");
       const candidates = page.items.filter((item) => item.validity === "needs_analysis" && !item.sourceIsDirSnapshot && item.decision !== "kept");
       setProgress({ done: 0, total: candidates.length });
+      const missing = new Set<string>();
       let done = 0;
       for (const item of candidates) {
         if (stop.current || useOrganizationPlanStore.getState().activePlan?.id !== plan.id) break;
-        try { const result = await useOrganizationPlanStore.getState().analyzeMissing([item.id], true); if (result.applied && result.value === 0) setError(t("organizeOneOffProviderError")); }
-        catch (error) { setError(taskError(error)); }
+        try {
+          const result = await useOrganizationPlanStore.getState().analyzeMissing([item.id], true);
+          if (result.applied && result.value === 0) missing.add(item.id);
+        } catch (error) { setError(taskError(error)); }
         setProgress({ done: ++done, total: candidates.length });
       }
-      if (useOrganizationPlanStore.getState().activePlan?.id === plan.id) await useOrganizationPlanStore.getState().refreshPlan();
+      const stillActive = () => useOrganizationPlanStore.getState().activePlan?.id === plan.id;
+      if (!stillActive()) return;
+      const refreshed = await useOrganizationPlanStore.getState().refreshPlan();
+      if (!refreshed.applied || !stillActive() || !missing.size) return;
+
+      // A zero count can mean a rejected model response or a provider failure.
+      // The refreshed items carry the reason. Never display raw provider output.
+      const latest = await tauriApi.queryOrganizationPlanItems({ planId: plan.id, pageSize: 100 });
+      if (!stillActive()) return;
+      const failures = latest.items.filter(item => missing.has(item.id) && item.validity === "needs_analysis");
+      if (failures.some(item => item.blockingDetail?.startsWith("managed_ai_"))) {
+        setError(t("organizeOneOffInvalidResponse"));
+      } else if (failures.length) {
+        setError(t("organizeOneOffProviderError"));
+      }
     } catch (error) { setError(taskError(error)); }
     finally { analysisRunning.current = false; setProgress(null); }
   }

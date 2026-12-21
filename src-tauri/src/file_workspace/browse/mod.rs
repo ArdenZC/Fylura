@@ -260,7 +260,20 @@ impl Default for BrowseQuerySpecV1 {
 }
 
 impl BrowseQuerySpecV1 {
-    fn normalized(self) -> Result<Self, BrowseError> {
+    pub(crate) fn matches_name_and_kind(&self, name: &str, kind: BrowseEntryKind) -> bool {
+        let kind_matches = match self.entry_kind {
+            BrowseQueryEntryKind::All => true,
+            BrowseQueryEntryKind::File => kind == BrowseEntryKind::File,
+            BrowseQueryEntryKind::Directory => kind == BrowseEntryKind::Directory,
+        };
+        kind_matches
+            && self
+                .text
+                .as_ref()
+                .is_none_or(|text| name.to_lowercase().contains(text))
+    }
+
+    pub(crate) fn normalized(self) -> Result<Self, BrowseError> {
         let text = self
             .text
             .map(|value| value.trim().to_lowercase())
@@ -2581,16 +2594,7 @@ fn compare_pending(
 }
 
 fn entry_matches_query(entry: &PendingEntry, query: &BrowseQuerySpecV1) -> bool {
-    let kind_matches = match query.entry_kind {
-        BrowseQueryEntryKind::All => true,
-        BrowseQueryEntryKind::File => entry.kind == BrowseEntryKind::File,
-        BrowseQueryEntryKind::Directory => entry.kind == BrowseEntryKind::Directory,
-    };
-    let text_matches = query
-        .text
-        .as_ref()
-        .is_none_or(|text| entry.name.to_lowercase().contains(text));
-    kind_matches && text_matches
+    query.matches_name_and_kind(&entry.name, entry.kind)
 }
 
 fn next_dir_entry(source: &mut EnumerationSource) -> Result<Option<DirEntry>, BrowseError> {

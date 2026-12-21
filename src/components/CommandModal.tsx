@@ -310,6 +310,7 @@ export function CommandModal({
     && queryState === "idle";
   const shouldShowIdleState = !standalone && !trimmedSearch && !hasCriteria && !filtersOpen && !smartOpen;
   const folderFocusRef = useRef<HTMLInputElement | null>(null);
+  const openedSearchParent = useRef(false);
   const offerFolderFilter = !standalone && onFilterCurrentFolder && !isComposing && !hasCriteria &&
     !filtersOpen && !smartOpen && !isContinuation && page?.nextOffset == null &&
     trimmedSearch && trimmedSearch === committedSearch.trim() &&
@@ -569,6 +570,7 @@ export function CommandModal({
       if (standalone) {
         await tauriApi.activateSearchResult("library", null, searchWindowSnapshot ?? undefined, null, entry.id);
       } else if (await openGlobalEntry?.(entry.id, accept)) {
+        openedSearchParent.current = true;
         setView("library");
         dismissSpotlight();
       } else if (accept()) {
@@ -1002,6 +1004,12 @@ export function CommandModal({
 
   function restoreSpotlightFocus() {
     if (folderFocusRef.current?.isConnected) return folderFocusRef.current;
+    if (openedSearchParent.current) {
+      const result = document.querySelector<HTMLElement>(
+        '[data-pane-id][data-focused="true"] [data-browse-search-focus="found"] :is([data-shared-file-list-source="browse"], [data-shared-file-grid-source="browse"], .browse-column-row.is-focused)'
+      );
+      if (result) return result;
+    }
     return findSpotlightSettingsRestoreTarget(settingsCommandSectionRef.current, restoreFocusRef?.current ?? null);
   }
 

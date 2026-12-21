@@ -42,6 +42,7 @@ pub(crate) const MAX_THUMBNAIL_TASKS: usize = 128;
 pub(crate) struct BrowseRecord {
     pub(crate) info: super::super::browse::BrowseSessionInfo,
     pub(crate) display_name: String,
+    pub(super) search_handoff: Option<super::search_focus::SearchHandoff>,
 }
 
 pub(crate) struct MonitorRecord {

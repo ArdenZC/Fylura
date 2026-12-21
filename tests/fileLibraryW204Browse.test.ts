@@ -194,7 +194,7 @@ function deferred<T>() {
   return { promise, resolve, reject };
 }
 
-async function mountSourceOwner(api: FileWorkspaceApi, platform: NodeJS.Platform | "browser" = "win32") {
+async function mountSourceOwner(api: FileWorkspaceApi, platform: NodeJS.Platform | "browser" = "win32", showHidden = true) {
   const workspace = new FileWorkspaceController(
     api,
     new WorkspaceSession({ initialTarget: LEGACY_LIBRARY_MIGRATION_TARGET })
@@ -203,7 +203,7 @@ async function mountSourceOwner(api: FileWorkspaceApi, platform: NodeJS.Platform
   let latestSource: BrowseSourceOwner | null = null;
   function Probe() {
     const { controller, state } = useFileLibraryExperience();
-    const source = useBrowseSourceOwner({ controller, state, t, platform });
+    const source = useBrowseSourceOwner({ controller, state, t, platform, showHidden });
     latestSource = source;
     return createElement("output", { "data-w204-change-state": source.changeState });
   }
@@ -1086,6 +1086,122 @@ describe("W2-04 Browse source owner contracts", () => {
 });
 
 describe("Search admission Browse projection", () => {
+  const searchRequest = { platform: "windows", routingHint: "", globalEntryId: "index-id" } as const;
+  const pendingPage = (): BrowsePage => ({
+    ...pageFor("search", "admission", "first"),
+    completion: "partial", knownCount: undefined, nextCursor: "cursor", searchFocus: { state: "pending" }
+  });
+
+  function hitPage(previous: BrowsePage): BrowsePage {
+    const row = pageFor(previous.sessionId, previous.requestId, "target").entries[0]!;
+    return {
+      ...previous, entries: [row], completion: "partial", nextCursor: "after-hit",
+      searchFocus: { state: "found", entryRef: row.ref }
+    };
+  }
+
+  it("advances beyond admission in order and stops exactly on the first verified page", async () => {
+    const initialPage = pendingPage();
+    const fixture = sourceOwnerApi({
+      responses: [{ ...browseResponse("search", false), initialPage }],
+      browseNextPage: async ({ cursor }) => cursor === "cursor"
+        ? { ...initialPage, nextCursor: "two", entries: pageFor("search", "admission", "second").entries }
+        : hitPage(initialPage)
+    });
+    const mounted = await mountSourceOwner(fixture.api);
+    await act(async () => { await mounted.experience.openBrowse(searchRequest); });
+    await settleSourceOwner();
+    expect(fixture.browseNextPage.mock.calls.map(([r]) => r.cursor)).toEqual(["cursor", "two"]);
+    expect(mounted.source().entries.map(row => row.displayName)).toEqual(["first", "second", "target"]);
+    expect(mounted.source().searchFocus).toBe("found");
+    expect(mounted.source().focusedId).toBe("entry-target");
+    expect([...mounted.source().selectedIds]).toEqual(["entry-target"]);
+    expect(mounted.source().hasMore).toBe(true);
+    expect(mounted.source().knownCount).toBeNull();
+  });
+
+  it.each(["asc", "desc"] as const)("rebinds %s sort, crosses empty scan pages and ignores the old ref", async direction => {
+    const initialPage = pageFor("search", "admission", "old");
+    const sorted: BrowsePage = {
+      ...pendingPage(), requestId: "sorted", enumerationId: "second-generation", entries: []
+    };
+    const fixture = sourceOwnerApi({
+      responses: [{ ...browseResponse("search", false), initialPage, focusEntryRef: initialPage.entries[0]!.ref }],
+      browseStartEnumeration: async () => sorted,
+      browseNextPage: async ({ cursor }) => cursor === "cursor"
+        ? { ...sorted, nextCursor: "sorted-2" } : hitPage(sorted)
+    });
+    const mounted = await mountSourceOwner(fixture.api);
+    await act(async () => {
+      mounted.experience.setBrowseQuery({ text: null, entryKind: "all", sort: { field: "name", direction, foldersFirst: true } });
+      await mounted.experience.openBrowse(searchRequest);
+    });
+    await settleSourceOwner();
+    expect(fixture.browseStartEnumeration.mock.calls[0]?.[0].query?.sort?.direction).toBe(direction);
+    expect(mounted.source().focusedId).toBe("entry-target");
+    expect(mounted.source().entries.map(row => row.displayName)).toEqual(["target"]);
+    expect(mounted.source().selectedEntryRefs[0]).toEqual(hitPage(sorted).entries[0]!.ref);
+  });
+
+  it.each(["select", "clear", "navigate"])("does not override a later %s while a continuation is pending", async action => {
+    const initialPage = pendingPage();
+    const late = deferred<BrowsePage>();
+    const fixture = sourceOwnerApi({
+      responses: [{ ...browseResponse("search", false), initialPage }, browseResponse("away", false)],
+      browseNextPage: () => late.promise
+    });
+    const mounted = await mountSourceOwner(fixture.api);
+    await act(async () => { await mounted.experience.openBrowse(searchRequest); });
+    await settleSourceOwner();
+    expect(fixture.browseNextPage).toHaveBeenCalledOnce();
+    expect(mounted.source().searchFocus).toBe("pending");
+    await act(async () => {
+      if (action === "select") mounted.source().selectEntry("entry-first", "replace");
+      if (action === "clear") mounted.source().clearSelection();
+      if (action === "navigate") await mounted.experience.openBrowse({ platform: "windows", routingHint: "F:/away" });
+    });
+    await act(async () => { late.resolve(hitPage(initialPage)); });
+    await settleSourceOwner();
+    expect(mounted.source().searchFocus).toBeNull();
+    expect([...mounted.source().selectedIds]).toEqual(action === "select" ? ["entry-first"] : []);
+    if (action === "navigate") expect(mounted.source().sessionId).toBe("away");
+  });
+
+  it.each(["hidden", "filtered", "unverified", "unavailable", "changed"] as const)("explains %s without guessing a row", async reason => {
+    const initialPage = hitPage(pendingPage());
+    if (reason === "hidden") initialPage.entries[0]!.isHidden = true;
+    else initialPage.searchFocus = { state: reason };
+    const fixture = sourceOwnerApi({ responses: [{ ...browseResponse("search", false), initialPage }] });
+    const mounted = await mountSourceOwner(fixture.api, "win32", false);
+    await act(async () => { await mounted.experience.openBrowse(searchRequest); });
+    await settleSourceOwner();
+    expect(mounted.source().searchFocus).toBe(reason);
+    expect(mounted.source().selectedCount).toBe(0);
+    expect(mounted.source().focusedId).toBeNull();
+    expect(fixture.browseNextPage).not.toHaveBeenCalled();
+  });
+
+  it("stops the automatic lookup at 10,000 rows and keeps manual pagination usable", async () => {
+    const initialPage = pendingPage();
+    let counter = 1;
+    const fixture = sourceOwnerApi({
+      responses: [{ ...browseResponse("search", false), initialPage }],
+      browseNextPage: async ({ pageSize }) => {
+        const entries = Array.from({ length: pageSize }, () => pageFor("search", "admission", String(++counter)).entries[0]!);
+        return { ...initialPage, entries, nextCursor: String(counter) };
+      }
+    });
+    const mounted = await mountSourceOwner(fixture.api);
+    await act(async () => { await mounted.experience.openBrowse(searchRequest); });
+    for (let i = 0; i < 8 && mounted.source().searchFocus === "pending"; i++) await settleSourceOwner();
+    expect(mounted.source().searchFocus).toBe("limit");
+    expect(mounted.source().loadedCount).toBe(10_000);
+    expect(mounted.source().hasMore).toBe(true);
+    await act(async () => { await mounted.source().loadNextPage(); });
+    expect(mounted.source().loadedCount).toBe(10_032);
+    expect(mounted.source().selectedCount).toBe(0);
+  });
+
   it.each([true, false])("uses only fresh enumeration authority and selects only with a verified ref (%s)", async (verified) => {
     const initialPage = pageFor("search-session", "search-admission", "search-target");
     const response = { ...browseResponse("search-session", false), initialPage,

@@ -109,7 +109,7 @@ function renderView({
     breadcrumbs: [rootCrumb, childCrumb],
     entries: current,
     selectedIds,
-    focusedId: null,
+    focusedId: current[interaction.focusedIndex]?.entryRef.entryId ?? null,
     loadedCount,
     knownCount
   } as unknown as BrowseSourceOwner;
@@ -179,6 +179,21 @@ describe("Browse column view interaction", () => {
     expect(loadMore).toHaveBeenCalledTimes(1);
     // Pagination is the source's action: the view never enumerates on its own.
     expect(container.querySelectorAll(".browse-column-row").length).toBe(32);
+  });
+
+  it("shows a deep search hit in a bounded window and keeps absolute preview and arrow targets", () => {
+    const current = Array.from({ length: 1000 }, (_, index) => entry(`c${index}`, `file-${index}.txt`));
+    const interaction = makeInteraction(current, { focusedIndex: 810 });
+    const { onPreview } = renderView({ current, interaction, selectedIds: new Set(["c810"]) });
+    const hit = container.querySelector('[data-column-row-index="810"]')!;
+    expect(hit.classList.contains("is-selected")).toBe(true);
+    expect(container.querySelectorAll(".browse-column-row").length).toBe(COLUMN_ROW_WINDOW);
+    keydown(hit, " ");
+    expect(onPreview.mock.calls[0]?.[0]).toBe(current[810]);
+    keydown(hit, "ArrowUp");
+    expect(document.activeElement).toBe(container.querySelector('[data-column-row-index="809"]'));
+    act(() => container.querySelector<HTMLButtonElement>(".browse-column-show-more")!.click());
+    expect(container.querySelector('[data-column-row-index="500"]')).not.toBeNull();
   });
 
   it("bounds the rendered rows and reveals them in windows", () => {

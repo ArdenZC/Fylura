@@ -793,6 +793,9 @@ fn open_path(path: &str) -> Result<(), String> {
     }
 }
 
+#[cfg(all(test, any(windows, target_os = "macos")))]
+mod search_focus_tests;
+
 #[cfg(test)]
 mod tests {
     use super::*;

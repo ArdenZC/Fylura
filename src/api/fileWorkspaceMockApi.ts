@@ -2787,6 +2787,7 @@ export function mockSearchParent(entry: GlobalSearchResult): BrowseOpenResponse 
   const pathRef = entry.isDirectory ? { id: `${enumerationId}-directory` } : undefined;
   const page: BrowsePage = {
     sessionId: response.sessionId, requestId: "search-admission", enumerationId,
+    searchFocus: { state: "unverified" },
     entries: [{ ref, pathRef, name: entry.name, displayPath: entry.path,
       kind: entry.isDirectory ? "directory" : "file", materialization: "unknown" }],
     completion: "complete", knownCount: 1

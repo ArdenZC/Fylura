@@ -210,9 +210,24 @@ function BrowseColumn({
   onOpenContextMenu: (entry: BrowsePresentationEntry, index: number) => void;
   onEscape?: () => boolean;
 }) {
+  const [start, setStart] = useState(0);
   const [limit, setLimit] = useState(COLUMN_ROW_WINDOW);
   const listRef = useRef<HTMLUListElement | null>(null);
-  const visible = useMemo(() => entries === null ? null : entries.slice(0, limit), [entries, limit]);
+  // Jump to a bounded window around an externally focused row without
+  // rendering every preceding page. Earlier rows remain reachable in order.
+  const focusIndex = isCurrent ? interaction.focusedIndex : -1;
+  useEffect(() => {
+    if (!entries?.length || (focusIndex < 0 && start >= entries.length)) {
+      setStart(0);
+      setLimit(COLUMN_ROW_WINDOW);
+      return;
+    }
+    if (focusIndex < 0 || (focusIndex >= start && focusIndex < limit)) return;
+    const first = Math.max(0, focusIndex - Math.floor(COLUMN_ROW_WINDOW / 2));
+    setStart(first);
+    setLimit(first + COLUMN_ROW_WINDOW);
+  }, [focusIndex, start, limit, entries?.length]);
+  const visible = useMemo(() => entries === null ? null : entries.slice(start, limit), [entries, start, limit]);
 
   const countTitle = knownCount === null
     ? t("statusLoadScopeLoaded").replace("{loaded}", loadedCount.toLocaleString())
@@ -222,7 +237,7 @@ function BrowseColumn({
 
   function focusRow(nextIndex: number) {
     if (visible === null) return;
-    const entry = visible[nextIndex];
+    const entry = visible[nextIndex - start];
     if (entry === undefined) return;
     interaction.actions.focus(entry, nextIndex);
     const row = listRef.current?.querySelector<HTMLElement>(`[data-column-row-index="${nextIndex}"]`);
@@ -238,16 +253,16 @@ function BrowseColumn({
     const currentIndex = row === null
       ? interaction.focusedIndex
       : Number(row.dataset.columnRowIndex);
-    const total = visible?.length ?? 0;
+    const total = start + (visible?.length ?? 0);
 
     if (event.key === "ArrowDown" || event.key === "ArrowUp" || event.key === "Home" || event.key === "End") {
       if (total === 0) return;
       event.preventDefault();
       const next = event.key === "Home"
-        ? 0
+        ? start
         : event.key === "End"
           ? total - 1
-          : Math.min(total - 1, Math.max(0, currentIndex + (event.key === "ArrowDown" ? 1 : -1)));
+          : Math.min(total - 1, Math.max(start, currentIndex + (event.key === "ArrowDown" ? 1 : -1)));
       focusRow(next);
       return;
     }
@@ -255,7 +270,7 @@ function BrowseColumn({
       event.preventDefault();
       return;
     }
-    const entry = currentIndex >= 0 ? visible?.[currentIndex] : undefined;
+    const entry = currentIndex >= start ? visible?.[currentIndex - start] : undefined;
     if (entry === undefined) return;
     if (event.key === "Enter") {
       event.preventDefault();
@@ -313,6 +328,12 @@ function BrowseColumn({
         </div>
       ) : (
         <>
+          {start > 0 && (
+            <button type="button" className="browse-column-show-more"
+              onClick={() => setStart(current => Math.max(0, current - COLUMN_ROW_WINDOW))}>
+              {t("browseColumnShowEarlier").replace("{count}", String(Math.min(start, COLUMN_ROW_WINDOW)))}
+            </button>
+          )}
           <ul
             ref={listRef}
             className="browse-column-list"
@@ -321,7 +342,8 @@ function BrowseColumn({
             aria-multiselectable={isCurrent ? "true" : undefined}
             onKeyDown={isCurrent ? handleKeyDown : undefined}
           >
-            {(visible ?? []).map((entry, entryIndex) => {
+            {(visible ?? []).map((entry, offset) => {
+              const entryIndex = start + offset;
               const selected = isCurrent
                 && entry.source === "browse"
                 && selectedIds.has(entry.entryRef.entryId);
@@ -391,13 +413,13 @@ function BrowseColumn({
               );
             })}
           </ul>
-          {visible !== null && entries.length > visible.length ? (
+          {visible !== null && entries.length > limit ? (
             <button
               type="button"
               className="browse-column-show-more"
               onClick={() => setLimit((current) => current + COLUMN_ROW_WINDOW)}
             >
-              {t("browseColumnShowMore").replace("{count}", String(Math.min(COLUMN_ROW_WINDOW, entries.length - visible.length)))}
+              {t("browseColumnShowMore").replace("{count}", String(Math.min(COLUMN_ROW_WINDOW, entries.length - limit)))}
             </button>
           ) : null}
           {isCurrent && interaction.hasMore ? (

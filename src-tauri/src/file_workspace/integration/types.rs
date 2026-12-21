@@ -253,9 +253,27 @@ pub enum BrowseEntryKindDto {
     Directory,
 }
 
+/// An optional, display-only result for the current search navigation. The
+/// renderer can echo this on page release, but it is never an input to Browse.
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(tag = "state", rename_all = "snake_case", deny_unknown_fields)]
+pub enum BrowseSearchFocus {
+    Pending,
+    Found {
+        #[serde(rename = "entryRef")]
+        entry_ref: BrowseEntryRef,
+    },
+    Unverified,
+    Filtered,
+    Changed,
+    Unavailable,
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct BrowsePageDto {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub search_focus: Option<BrowseSearchFocus>,
     pub session_id: String,
     pub request_id: String,
     pub enumeration_id: String,
@@ -549,6 +567,7 @@ pub enum PreviewSessionStateDto {
 impl BrowsePageDto {
     pub(crate) fn from_internal(page: BrowsePage) -> Self {
         Self {
+            search_focus: None,
             session_id: page.session_id,
             request_id: page.request_id,
             enumeration_id: page.enumeration_id,

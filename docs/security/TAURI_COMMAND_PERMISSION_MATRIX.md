@@ -280,13 +280,17 @@ The browser mock validates the same target field but performs no native window o
 `activate_search_result` accepts an optional `globalEntryId` only with the
 Library route and no managed `fileId` or Settings target. The existing
 session/revision/generation/nonce handshake and three-second commit ACK remain
-in force; Search has no Browse permission. Main resolves the ID through
-`file_workspace_browse_open` with optional `globalEntryId`; renderer routing and
+in force. Search has no Browse permission. Main resolves the ID through
+`file_workspace_browse_open` with optional `globalEntryId`. Renderer routing and
 display hints are ignored for this intent. The backend reuses Global Index
 open/reveal revalidation and BrowseService admission/enumeration. Only fresh
-opaque refs and an optional matching native-object focus ref are returned.
-Main checks the original visible Search revision and expiry before publication;
-rejected or timed-out admission disposes the candidate session. No scan, index,
+opaque refs and a display-only search focus result are returned. The initial
+root query or its first sorted/filtered replacement may continue that lookup
+on its existing cursor. A match requires fresh source and native object checks
+and a ref on the current page. Path-only hits open the parent without selection.
+Page release ignores the echoed focus result.
+Main checks the original visible Search revision and expiry before publication.
+Rejected or timed-out admission disposes the candidate session. No scan, index,
 managed identity or mutation authority is granted. Standalone query edits pause
 while this bounded handoff is pending; Escape still cancels the Search session.
 

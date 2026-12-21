@@ -1805,8 +1805,17 @@ export function FileManagementToolbar({ docked = false }: { docked?: boolean } =
       && selectedOrganizeFileEntries.length === selectedBrowseEntries.length
       && selectedOrganizeFileEntries.length <= 100
   );
+  // A filter or unsupported selection must never fall back to the whole folder.
+  const browseSource = surface?.browseSource;
+  const selectionRequired = Boolean(surface?.browse && (
+    surface.count || surface.directorySelection || browseSource?.queryText.trim() ||
+    (browseSource && browseSource.queryEntryKind !== "all") || browseSource?.enumerationState === "loading" ||
+    browseSource?.enumerationState === "failed"
+  ));
+  const needsFileSelection = selectionRequired && !canOrganizeSelectedBrowseFiles;
   const activeBrowseFolderPath = surface?.browse ? surface.routingHint?.trim() ?? "" : "";
   function openOrganizeFromWorkspace(bindSelection: boolean) {
+    if (bindSelection && needsFileSelection) return;
     closePanel(false);
     if (activeBrowseFolderPath) {
       requestOrganizeScopeHandoff(activeBrowseFolderPath);
@@ -1890,9 +1899,9 @@ export function FileManagementToolbar({ docked = false }: { docked?: boolean } =
 
   const taskBadgeCount = state.transferReview.length + state.backgroundCount + state.queuedTickets.length + (taskAttentionCount > 0 ? taskAttentionCount : operationTaskBatches.length);
   const organizeCtaButton = (
-    <button type="button" className="fm-organize-cta" data-fm-primary-organize onClick={() => openOrganizeFromWorkspace(true)}>
+    <button type="button" className="fm-organize-cta" data-fm-primary-organize disabled={needsFileSelection} title={needsFileSelection ? t("fmOrganizePickHint") : undefined} onClick={() => openOrganizeFromWorkspace(true)}>
       {(!compactDock || platform === "darwin") && <Sparkles size={13} aria-hidden="true" />}
-      <span>{canOrganizeSelectedBrowseFiles ? t("fmOrganizeSelected").replace("{count}", String(selectedOrganizeFileEntries.length)) : t("fmOrganizeCurrentFolder")}</span>
+      <span>{needsFileSelection ? t("fmOrganizePickFiles") : canOrganizeSelectedBrowseFiles ? t("fmOrganizeSelected").replace("{count}", String(selectedOrganizeFileEntries.length)) : t("fmOrganizeCurrentFolder")}</span>
     </button>
   );
   const moreTriggerButton = (

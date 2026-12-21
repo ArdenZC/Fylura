@@ -130,7 +130,8 @@ export function BrowseMode({ locationRow, contextOpen }: { locationRow?: ReactNo
     };
   }, [backgroundMenu]);
   const { controller: previewController, state: previewState } = usePreviewExperience();
-  useBrowseManagementSurface(source, !state.detachedBrowse && !source.showLocationPicker, (entry, trigger) => {
+  const browseSearchInputRef = useRef<HTMLInputElement | null>(null);
+  useBrowseManagementSurface(source, !state.detachedBrowse && !source.showLocationPicker, browseSearchInputRef, (entry, trigger) => {
     source.setFocusedId(entry.entryRef.entryId);
     previewController.open(previewSourceFromEntry(entry, source.collection), trigger);
   });
@@ -272,7 +273,6 @@ export function BrowseMode({ locationRow, contextOpen }: { locationRow?: ReactNo
     handleRowContextMenu
   } = useBrowseContextMenu({ source, restoreFocus: restoreBrowseFocus });
   const viewMode = state.workspace.session.presentation.viewMode ?? (platform === "darwin" ? "columns" : "list");
-  const browseSearchInputRef = useRef<HTMLInputElement | null>(null);
   const paneLetter = ["A", "B", "C", "D"][pane?.paneIndex ?? 0] ?? "A";
   const currentShortFolder = source.breadcrumbs.at(-1)?.label
     || currentPath.replaceAll("\\", "/").split("/").filter(Boolean).at(-1)

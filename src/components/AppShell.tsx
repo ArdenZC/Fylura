@@ -47,6 +47,7 @@ import { useAppStore } from "../store/useAppStore";
 import { useWatcherStatusStore } from "../store/useWatcherStatusStore";
 import { deriveWatcherPresentation, watcherPresentationNeedsAttention } from "../utils/watcherPresentation";
 import { mountedLocations } from "../views/fileLibrary/navigation/mountedLocations";
+import { useFileManagementStore } from "../views/fileLibrary/management/fileManagementStore";
 import { useFileLibraryStore } from "../store/useFileLibraryStore";
 import { useFileLibraryInspectorStore, useFileLibrarySelectionStore } from "../store/useFileLibraryV2Store";
 import { organizationPlanPendingReview, useOrganizationPlanStore } from "../store/useOrganizationPlanStore";
@@ -443,9 +444,21 @@ function CommandLauncher({
   restoreFocusRef?: React.RefObject<HTMLElement | null>;
 }) {
   const { commandInputRef, setIsCommandOpen, platform } = useCommandContext();
-  const { setView, onError } = useNavigationContext();
+  const { view, setView, onError } = useNavigationContext();
   const { t } = useI18nContext();
   const { controller } = useFileLibraryExperience();
+  const activeSurface = useFileManagementStore(state => !standalone && view === "library" ? state.surface : null);
+  const folder = activeSurface?.();
+  const filterCurrentFolder = folder?.visible && folder.browse && folder.folderFilterRef?.current ? (text: string) => {
+    const current = useFileManagementStore.getState().surface?.();
+    const input = current?.folderFilterRef?.current;
+    if (!input?.isConnected || !current?.visible || !current.browseSource || !current.browse ||
+        current.browse.sessionId !== folder.browse?.sessionId ||
+        current.browse.pathRef.id !== folder.browse.pathRef.id ||
+        current.folderFilterRef !== folder.folderFilterRef) return null;
+    current.browseSource.setQueryText(text);
+    return input;
+  } : undefined;
   const isBackgroundIndexing = useBackgroundIndexerStore((state) => state.isBackgroundIndexing);
   const currentBackgroundRoot = useBackgroundIndexerStore((state) => state.currentRoot);
   const pendingBackgroundRoots = useBackgroundIndexerStore((state) => state.pendingRoots.length);
@@ -520,6 +533,7 @@ function CommandLauncher({
       setSelectedFileId={setSelectedFileId}
       openGlobalEntry={openGlobalEntry}
       activateFileLibraryFile={activateFileLibraryFile}
+      onFilterCurrentFolder={filterCurrentFolder}
       onClose={closeCommand}
       platform={platform}
       t={t}

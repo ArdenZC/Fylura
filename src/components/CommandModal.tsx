@@ -184,8 +184,10 @@ export function CommandModal({
   recentFiles,
   onOpenRecentFile,
   onRevealRecentFile,
-  onOpenBatchRename
+  onOpenBatchRename,
+  onFilterCurrentFolder
 }: {
+  onFilterCurrentFolder?: (text: string) => HTMLInputElement | null;
   inputRef: RefObject<HTMLInputElement | null>;
   setView: (view: View) => void;
   setSelectedFileId: (id: string) => void;
@@ -307,6 +309,11 @@ export function CommandModal({
     && !hasQuery && !filtersOpen
     && queryState === "idle";
   const shouldShowIdleState = !standalone && !trimmedSearch && !hasCriteria && !filtersOpen && !smartOpen;
+  const folderFocusRef = useRef<HTMLInputElement | null>(null);
+  const offerFolderFilter = !standalone && onFilterCurrentFolder && !isComposing && !hasCriteria &&
+    !filtersOpen && !smartOpen && !isContinuation && page?.nextOffset == null &&
+    trimmedSearch && trimmedSearch === committedSearch.trim() &&
+    (queryState === "empty" || queryState === "no_source");
   const shouldShowStateBlock = !showResults && hasQuery && queryState !== "idle";
   const showGlobalIndexMeta = !isStandaloneCollapsed && Boolean(
     globalIndexStatus
@@ -974,6 +981,19 @@ export function CommandModal({
               description={page?.nextOffset != null ? t("globalSearchPageContinue") : statusDescription}
               density="compact"
             />
+            {offerFolderFilter && (
+              <div className="mt-2 flex justify-center">
+                <button type="button"
+                  className={cn("rounded-full bg-[var(--zc-primary-soft)] px-4 py-2 text-sm font-medium text-[var(--zc-primary-text)]", focusVisibleState)}
+                  onClick={() => {
+                    if (isComposingRef.current || libraryActionPending) return;
+                    folderFocusRef.current = onFilterCurrentFolder?.(trimmedSearch) ?? null;
+                    if (folderFocusRef.current) dismissSpotlight();
+                  }}>
+                  {t("globalSearchFilterFolder")}
+                </button>
+              </div>
+            )}
           </div>
         )}
       </motion.div>
@@ -981,6 +1001,7 @@ export function CommandModal({
   );
 
   function restoreSpotlightFocus() {
+    if (folderFocusRef.current?.isConnected) return folderFocusRef.current;
     return findSpotlightSettingsRestoreTarget(settingsCommandSectionRef.current, restoreFocusRef?.current ?? null);
   }
 

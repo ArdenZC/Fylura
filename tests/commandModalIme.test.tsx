@@ -94,6 +94,25 @@ describe("mounted CommandModal IME behavior", () => {
     vi.useRealTimers();
   });
 
+  it("offers an explicit local filter only after the global query settles", async () => {
+    vi.spyOn(tauriApi, "searchGlobalEntries").mockImplementation(async req => scopeResponse(req, "ready"));
+    const close = vi.fn();
+    const filter = vi.fn(() => document.createElement("input"));
+    act(() => {
+      root = createRoot(container);
+      root.render(<CommandModal inputRef={{ current: null }} setView={vi.fn()} setSelectedFileId={vi.fn()}
+        onFilterCurrentFolder={filter} onClose={close} platform="browser" t={t} />);
+    });
+    const action = () => [...document.querySelectorAll("button")].find(button => button.textContent === t("globalSearchFilterFolder"));
+    act(() => setInputValue(document.querySelector<HTMLInputElement>('[role="combobox"]')!, "notes.md"));
+    expect(action()).toBeUndefined();
+    await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+    expect(filter).not.toHaveBeenCalled();
+    act(() => action()!.click());
+    expect(filter).toHaveBeenCalledWith("notes.md");
+    expect(close).toHaveBeenCalledOnce();
+  });
+
   it("uses backend offsets, rejects late pages and resets on a new query", async () => {
     let resolveLate!: (response: GlobalSearchResponse) => void;
     const request = vi.spyOn(tauriApi, "searchGlobalEntries").mockImplementation(async (req) => {

@@ -263,6 +263,13 @@ export function OrganizeSuggestionsView() {
   const organizePlanReadinessState = organizationPlanReadiness(plan);
   const organizeBlockedCount = effectiveSummary?.blocked ?? 0;
   const organizeReviewCount = effectiveSummary?.pendingReview ?? 0;
+  const emptyPlanHint = organizeReviewCount > 0
+    ? t("organizeFooterPending")
+    : organizeBlockedCount > 0 && !effectiveSummary?.ready
+      ? t("organizeFooterBlocked")
+      : effectiveSummary?.ready
+        ? t("organizeFooterZeroIncluded").replace("{total}", String(plan?.materializedCount ?? 0))
+        : t("organizeFooterUnavailable");
   const organizeSafetyWarning = Boolean(plan && (!aiProviderReady || organizeBlockedCount > 0));
   const organizeSafetySummary = !plan
     ? ""
@@ -691,7 +698,7 @@ export function OrganizeSuggestionsView() {
   }
 
   return (
-    <div className={cn(pageFrame, "gap-3") }>
+    <div className={cn(pageFrame, "gap-3", plan && "overflow-y-auto") }>
       {!plan ? <AIReadinessNotice
         feature="organize"
         sourceMode="one_off"
@@ -890,15 +897,16 @@ export function OrganizeSuggestionsView() {
           {error ? <NoticeBanner tone="error" title={t("organizeLoadFailedTitle")} action={<Button variant="secondary" size="compact" onClick={() => void openPlan(plan.id).catch(() => undefined)}>{t("organizePlanRefresh")}</Button>}>{t("organizeLoadFailedDesc")}</NoticeBanner> : null}
           {reviewActionError ? <NoticeBanner tone="warning" title={t("organizeGroupActionFailed")} action={reviewActionNeedsRefresh ? <Button variant="secondary" size="compact" onClick={() => { setReviewActionError(null); setReviewActionNeedsRefresh(false); void handleRefreshPlan().catch(() => undefined); }}>{t("organizePlanRefresh")}</Button> : <Button variant="ghost" size="compact" onClick={() => setReviewActionError(null)}>{t("close")}</Button>}>{reviewActionError}</NoticeBanner> : null}
 
-          <div className="grid min-h-0 flex-1 gap-3" data-organize-plan-shell>
-            <div className="grid min-h-0 gap-3">
+          <div className="grid min-h-[212px] flex-1 gap-3 max-[1100px]:min-h-[368px]" data-organize-plan-shell>
+            <div className="grid min-h-0 grid-rows-[auto_minmax(0,1fr)] gap-3">
               <SegmentedControl
                 value={activeTab}
                 ariaLabel={t("organizePlanTabsLabel")}
                 onChange={setActiveTab}
                 options={[
                   { value: "plan", label: `${t("organizeTabAllGroups")} (${groups.length})` },
-                  { value: "decision", label: `${t("organizeTabNeedsConfirm")} (${effectiveSummary?.pendingReview ?? 0})` }
+                  { value: "decision", label: `${t("organizeTabNeedsConfirm")} (${effectiveSummary?.pendingReview ?? 0})` },
+                  { value: "blocked", label: `${t("organizeCannotProcessTab")} (${organizeBlockedCount})` }
                 ]}
               />
 
@@ -1025,7 +1033,7 @@ export function OrganizeSuggestionsView() {
                 ? t("organizeFooterDryRunSummary").replace("{count}", planMetrics.executableItemCount.toLocaleString())
                 : (planMetrics?.executableItemCount ?? 0) > 0
                   ? t("organizeFooterPlanSummary").replace("{count}", planMetrics!.executableItemCount.toLocaleString())
-                  : t("organizeFooterZeroIncluded").replace("{total}", plan.materializedCount.toLocaleString())}
+                  : emptyPlanHint}
             </span>
             <div className="flex items-center gap-2">
               <Button variant="ghost" disabled={isMutating || !canCancel} onClick={() => void handleCancelPlan().catch(() => undefined)}>{t("organizePlanCancel")}</Button>

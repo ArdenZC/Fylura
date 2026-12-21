@@ -197,8 +197,9 @@ export function SharedFileGrid({
   ]);
 
   function handleKeyDown(event: KeyboardEvent<HTMLDivElement>) {
-    if (event.target !== event.currentTarget) return;
-    if ((event.altKey && event.key === "ArrowUp") || event.key === "Backspace") {
+    if (event.target !== event.currentTarget || event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229) return;
+    if (!event.ctrlKey && !event.metaKey && !event.shiftKey &&
+        (event.altKey ? event.key === "ArrowUp" : event.key === "Backspace")) {
       if (onNavigateUp) {
         event.preventDefault();
         onNavigateUp();
@@ -243,6 +244,7 @@ export function SharedFileGrid({
       return;
     }
 
+    if (event.altKey && (event.key === "ArrowLeft" || event.key === "ArrowRight")) return;
     if (["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End", "PageUp", "PageDown"].includes(event.key)) {
       event.preventDefault();
       const nextIndex = nextGridIndex(event.key, interaction.focusedIndex, interaction.loadedRowCount, columns, gridRef.current);

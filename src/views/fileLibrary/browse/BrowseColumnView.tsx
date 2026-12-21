@@ -230,7 +230,7 @@ function BrowseColumn({
   }
 
   function handleKeyDown(event: KeyboardEvent<HTMLUListElement>) {
-    if (!isCurrent) return;
+    if (!isCurrent || event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229) return;
     const row = event.target instanceof Element
       ? event.target.closest<HTMLElement>("[data-column-row-index]")
       : null;
@@ -365,7 +365,9 @@ function BrowseColumn({
                     aria-selected={isCurrent ? selected : undefined}
                     aria-current={trail ? "true" : undefined}
                     aria-label={`${entry.displayName}, ${folder ? t("browseFolder") : t("browseFile")}`}
-                    onClick={() => {
+                    onClick={(event) => {
+                      // WebKit does not always focus buttons on pointer clicks.
+                      if (isCurrent) event.currentTarget.focus({ preventScroll: true });
                       if (folder) {
                         onActivate(entry, isCurrent ? null : crumb);
                         return;

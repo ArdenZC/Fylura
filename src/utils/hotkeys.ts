@@ -154,6 +154,22 @@ export const builtInFileKeys: Partial<Record<FileShortcut, string>> = {
   paneShortcut: "F6", previewShortcut: "Space"
 };
 
+export function fileShortcutLabel(action: FileShortcut, platform: NodeJS.Platform | "browser") {
+  if (platform === "darwin") {
+    if (action === "backShortcut") return "⌘ [";
+    if (action === "forwardShortcut") return "⌘ ]";
+  }
+  const fixed = builtInFileKeys[action];
+  return fixed && formatHotkeyLabel(fixed, platform);
+}
+
+// Option can change the character produced by V (for example to √).
+export function isMovePaste(event: KeyboardEvent, platform: NodeJS.Platform | "browser") {
+  return platform === "darwin" && event.metaKey && event.altKey && !event.shiftKey && !event.ctrlKey &&
+    !event.isComposing && event.keyCode !== 229 && !event.repeat && !event.defaultPrevented &&
+    (event.key.toLowerCase() === "v" || event.code === "KeyV" && event.key === "√");
+}
+
 type Bindings = Partial<Record<FileShortcut, string>> & { searchHotkey: string };
 
 // Exact modifiers keep editing, pane navigation and file management commands independent.

@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useCommandContext, useI18nContext, useSettingsContext } from "../../../contexts/AppContexts";
-import { acceleratorFromKeyboardEvent, builtInFileKeys, FILE_SHORTCUTS, formatHotkeyLabel, shortcutConflict, type FileShortcut } from "../../../utils/hotkeys";
+import { acceleratorFromKeyboardEvent, builtInFileKeys, fileShortcutLabel, FILE_SHORTCUTS, formatHotkeyLabel, shortcutConflict, type FileShortcut } from "../../../utils/hotkeys";
 import { buttonDefault, buttonSecondary } from "../../../utils/tw";
 import { quietText } from "../../shared/ui";
 import { SettingsRow } from "../components/SettingsPrimitives";
@@ -69,7 +69,7 @@ export function FileShortcuts() {
       const value = settings[action] ?? FILE_SHORTCUTS[action];
       const active = recording === action;
       const fixed = builtInFileKeys[action];
-      const fixedLabel = fixed && formatHotkeyLabel(fixed, platform);
+      const fixedLabel = fileShortcutLabel(action, platform);
       const customLabel = value && formatHotkeyLabel(value, platform);
       const keywords = [labels[action] + (language === "zh" ? "快捷键" : " shortcut")];
       for (const key of [fixedLabel, customLabel]) {

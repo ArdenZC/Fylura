@@ -1,4 +1,4 @@
-import { matchesFileShortcut } from "../../../utils/hotkeys";
+import { isMovePaste, matchesFileShortcut } from "../../../utils/hotkeys";
 import { isTauri } from "@tauri-apps/api/core";
 import { readSystemClipboardForPaste, writeSystemClipboardForCopy } from "./systemClipboardTransfer";
 import { usePane } from "../workbench/PaneContext";
@@ -1551,7 +1551,8 @@ export function FileManagementToolbar({ docked = false }: { docked?: boolean } =
   actionsRef.current = { collect, paste, moveSelection, renameSelection, createDirectory, trashSelection, undoLastOperation, showZipCreateDialog, showZipExtractDialog };
   useEffect(() => {
     const handle = (event: KeyboardEvent) => {
-      if (event.repeat || event.keyCode === 229 || document.querySelector('[aria-modal="true"]') || !focused || pane && useFileManagementStore.getState().activePaneId !== pane.id || event.defaultPrevented || event.isComposing || (event.altKey && !(event.metaKey && event.key.toLowerCase() === "v")) || isFileLibraryShortcutExcludedTarget(event.target) || busyRef.current || useFileManagementStore.getState().transferActive) return;
+      const movePaste = isMovePaste(event, platform);
+      if (event.repeat || event.keyCode === 229 || document.querySelector('[aria-modal="true"]') || !focused || pane && useFileManagementStore.getState().activePaneId !== pane.id || event.defaultPrevented || event.isComposing || (event.altKey && !movePaste) || isFileLibraryShortcutExcludedTarget(event.target) || busyRef.current || useFileManagementStore.getState().transferActive) return;
       for (const action of ["copy", "cut", "paste", "rename", "basket"] as const) {
         if (!matchesFileShortcut(event, `${action}Shortcut`, settings, platform)) continue;
         const destination = currentSurface();
@@ -1563,17 +1564,22 @@ export function FileManagementToolbar({ docked = false }: { docked?: boolean } =
         else actionsRef.current.collect(action);
         return;
       }
-      const key = event.key.toLowerCase();
+      const key = movePaste ? "v" : event.key.toLowerCase();
       if ((event.ctrlKey || event.metaKey) && !event.shiftKey && key === "z") { event.preventDefault(); void actionsRef.current.undoLastOperation(); return; }
       if (!event.ctrlKey && !event.metaKey && key === "f2") { event.preventDefault(); actionsRef.current.renameSelection(); return; }
-      if ((!event.ctrlKey && !event.metaKey && key === "delete") || (event.metaKey && !event.ctrlKey && key === "backspace")) { event.preventDefault(); actionsRef.current.trashSelection(); return; }
+      const trashKey = event.metaKey ? platform === "darwin" && key === "backspace" : key === "delete";
+      if (trashKey && !event.shiftKey && !event.ctrlKey) {
+        event.preventDefault();
+        actionsRef.current.trashSelection();
+        return;
+      }
       if ((event.ctrlKey || event.metaKey) && event.shiftKey && key === "n") { event.preventDefault(); actionsRef.current.createDirectory(); return; }
       if (!(event.ctrlKey || event.metaKey) || event.shiftKey || !["c", "x", "v"].includes(key)) return;
       const destination = currentSurface();
       if (key !== "v" && (!destination || destination.count === 0)) return;
       if (key === "v" && !destination) return;
       if (key === "v" && !isTauri() && !useFileManagementStore.getState().clipboard?.tickets.length) return;
-      event.preventDefault(); if (key === "v") actionsRef.current.paste(event.metaKey && event.altKey); else actionsRef.current.collect(key === "x" ? "cut" : "copy");
+      event.preventDefault(); if (key === "v") actionsRef.current.paste(movePaste); else actionsRef.current.collect(key === "x" ? "cut" : "copy");
     };
     window.addEventListener("keydown", handle); return () => window.removeEventListener("keydown", handle);
   }, [focused, pane?.id, settings, platform]);

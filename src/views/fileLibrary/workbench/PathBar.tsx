@@ -13,6 +13,7 @@ import {
 } from "../../../contexts/AppContexts";
 import { fileManagementApi } from "../../../api/fileManagementApi";
 import { useFileLibraryExperience } from "../FileLibraryExperienceProvider";
+import { isFileLibraryShortcutExcludedTarget } from "../fileLibraryInteraction";
 import { usePane } from "./PaneContext";
 import { readableError } from "../../../utils/viewHelpers";
 import { isBrowserMockEnabled } from "../../../utils/runtimeMode";
@@ -107,18 +108,16 @@ export function PathBar() {
     const shortcut = (event: globalThis.KeyboardEvent) => {
       if (
         event.defaultPrevented ||
-        event.isComposing ||
+        event.isComposing || event.keyCode === 229 || event.shiftKey || event.repeat ||
         document.querySelector('[aria-modal="true"]')
       )
         return;
-      if (
-        event.altKey &&
-        !event.ctrlKey &&
-        !event.metaKey &&
-        (event.key === "ArrowLeft" || event.key === "ArrowRight")
-      ) {
+      const historyKeys = platform === "darwin"
+        ? event.metaKey && !event.altKey && !event.ctrlKey && (event.key === "[" || event.key === "]")
+        : event.altKey && !event.ctrlKey && !event.metaKey && (event.key === "ArrowLeft" || event.key === "ArrowRight");
+      if (historyKeys && !isFileLibraryShortcutExcludedTarget(event.target)) {
         event.preventDefault();
-        void navigateHistory(event.key === "ArrowLeft" ? "back" : "forward");
+        void navigateHistory(event.key === "ArrowLeft" || event.key === "[" ? "back" : "forward");
         return;
       }
       if (
@@ -137,7 +136,7 @@ export function PathBar() {
     };
     window.addEventListener("keydown", shortcut);
     return () => window.removeEventListener("keydown", shortcut);
-  }, [pane?.focused, pane?.visible, activePath]);
+  }, [pane?.focused, pane?.visible, activePath, platform, busy, controller]);
   async function navigate(path: string) {
     if (busy || !path.trim()) return;
     setBusy(true);

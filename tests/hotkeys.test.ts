@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import {
-  DEFAULT_SEARCH_HOTKEY, shortcutConflict, matchesFileShortcut, FILE_SHORTCUTS,
+  DEFAULT_SEARCH_HOTKEY, shortcutConflict, matchesFileShortcut, FILE_SHORTCUTS, isMovePaste, fileShortcutLabel,
   acceleratorFromKeyboardEvent,
   formatHotkeyLabel,
   isValidSearchHotkey,
@@ -105,6 +105,26 @@ describe("Files action registry", () => {
       expect(matchesFileShortcut(keyEvent({ ...event, ...block }), action, settings, "win32")).toBe(false);
     }
     expect(matchesFileShortcut(event, action, { ...settings, [action]: FILE_SHORTCUTS[action] }, "win32")).toBe(false);
+  });
+});
+
+describe("platform file shortcuts", () => {
+  it("shows Finder and Explorer history keys in settings", () => {
+    expect(fileShortcutLabel("backShortcut", "darwin")).toBe("⌘ [");
+    expect(fileShortcutLabel("forwardShortcut", "darwin")).toBe("⌘ ]");
+    expect(fileShortcutLabel("backShortcut", "win32")).toBe("Alt ←");
+    expect(fileShortcutLabel("forwardShortcut", "win32")).toBe("Alt →");
+  });
+
+  it("recognizes only an exact Mac move-paste including the Option character", () => {
+    const move = { metaKey: true, altKey: true, key: "√", code: "KeyV" };
+    expect(isMovePaste(keyEvent(move), "darwin")).toBe(true);
+    expect(isMovePaste(keyEvent({ ...move, key: "v" }), "darwin")).toBe(true);
+    expect(isMovePaste(keyEvent(move), "win32")).toBe(false);
+    for (const block of [{ code: "KeyB" }, { ctrlKey: true }, { shiftKey: true }, { repeat: true },
+      { altKey: false }, { isComposing: true }, { keyCode: 229 }, { defaultPrevented: true }]) {
+      expect(isMovePaste(keyEvent({ ...move, ...block }), "darwin")).toBe(false);
+    }
   });
 });
 

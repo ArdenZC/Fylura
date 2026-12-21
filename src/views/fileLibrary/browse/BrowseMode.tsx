@@ -778,7 +778,23 @@ export function BrowseMode({ locationRow, contextOpen }: { locationRow?: ReactNo
               />
             </div>
           ) : (
-            <section className="browse-results-panel" aria-label={t("browseCurrentFolder")}>
+            <section className="browse-results-panel" aria-label={t("browseCurrentFolder")}
+              onKeyDownCapture={platform === "darwin" ? (event) => {
+                if (!event.metaKey || event.altKey || event.ctrlKey || event.shiftKey || event.defaultPrevented ||
+                    event.nativeEvent.isComposing || event.keyCode === 229 ||
+                    (event.key !== "ArrowUp" && event.key !== "ArrowDown")) return;
+                if (!(event.target instanceof HTMLElement) ||
+                    !event.target.matches('[data-browse-list], [data-browse-grid], [role="option"]')) return;
+                event.preventDefault();
+                if (event.repeat) return;
+                if (event.key === "ArrowUp") navigateUp();
+                else {
+                  // In column view Tab can focus a row without changing the selection.
+                  const index = event.target.dataset.columnRowIndex;
+                  const entry = interaction.entryAt(index === undefined ? interaction.focusedIndex : Number(index));
+                  if (entry?.source === "browse") activateEntry(entry);
+                }
+              } : undefined}>
               {source.locationError && visibleEntries.length === 0 ? (
                 <NoticeBanner tone="warning" title={t("browseLocationUnavailable")}>
                   {t("browseLocationsDesc")}

@@ -1,7 +1,7 @@
 /* Clip the gradient to the face of the button while keeping the solid
    base beneath the antialiased border. In WebView2 a tiled gradient under
    that border otherwise requires another cold GPU pipeline. */
-:root[data-appearance="liquid"]:not(.dark) .zc-app-workspace [data-workspace-view="scanner"] button.bg-\[var\(--zc-primary\)\]:not(:disabled) {
+:root[data-appearance="liquid"]:not(.dark) .zc-app-workspace :is([data-workspace-view="scanner"], [data-workspace-view="automation"]) button.bg-\[var\(--zc-primary\)\]:not(:disabled) {
   background-image: var(--zc-primary-face), none;
   background-clip: padding-box, border-box;
 }

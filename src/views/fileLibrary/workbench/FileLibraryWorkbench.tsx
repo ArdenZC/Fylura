@@ -59,6 +59,7 @@ import {
 } from "./workbenchPersistence";
 import type { Translator } from "../../../types/ui";
 import { useWorkbenchDrag } from "./useWorkbenchDrag";
+import { DragNavigatorView } from "./DragNavigator";
 import { NamedWorkspaces } from "./NamedWorkspaces";
 import { useNativeFileDrop } from "./useNativeFileDrop";
 import { fileLibraryPathPlatform, mutationRefreshKey } from "../pathSemantics";
@@ -624,6 +625,7 @@ function WorkbenchSession({
   const canTransfer = !!destinationPane?.path && !!focusedSurface && focusedSurface.count !== 0 && !transferLocked;
   const {
     feedback: internalDrop,
+    flyout,
     onPointerDown,
     onPointerMove,
     onPointerUp,
@@ -803,6 +805,7 @@ function WorkbenchSession({
       data-pane-count={active.paneCount}
       data-wide={wide}
     >
+      {flyout && <DragNavigatorView view={flyout} t={t} />}
       <header className="wb-tabs-row">
         <div className="wb-tab-navigation" data-wb-tab-navigation>
           {active.paneCount > 1 && wide ? (
@@ -832,6 +835,7 @@ function WorkbenchSession({
                 role="tab"
                 aria-label={`${t("wbTabPrefix")}: ${tab === active ? activeLabel : tabLabel(tab, t)}`}
                 id={`wb-tab-${tab.id}`}
+                data-drag-tab={tab.id}
                 aria-controls={`wb-panel-${tab.id}`}
                 aria-selected={tab.id === state.activeTabId}
                 tabIndex={tab.id === state.activeTabId ? 0 : -1}

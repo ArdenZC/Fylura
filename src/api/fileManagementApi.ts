@@ -3,7 +3,11 @@ import type { EntryRef, BrowseEntryRef, BrowsePathRef } from "../types/fileWorks
 import type { LibrarySelectionV1, OperationPreview, ExecuteOperationResult } from "../types/domain";
 export type TransferAction = "copy" | "move" | "duplicate" | "rename" | "trash" | "system_trash" | "create_directory" | "create_file";
 export interface TransferTicket { id: string; name: string; path: string; isDirectory: boolean; relativePath?: string }
-export interface PersistentBasketEntry { id: string; name: string; path: string; isDirectory: boolean; status: "available" | "changed" | "unavailable" | "offline" }
+export interface PersistentBasketEntry {
+  id: string; name: string; path: string; isDirectory: boolean;
+  status: "available" | "changed" | "unavailable" | "offline";
+  size?: number | null; modifiedMs?: number | null;
+}
 export interface PersistentBasketPage { entries: PersistentBasketEntry[]; total: number }
 export interface TransferPreviewRow { ticketId: string; preview: OperationPreview | null; error: string | null; skipped: boolean }
 export interface TransferPreview { id: string; destinationDirectory: string; rows: TransferPreviewRow[] }

@@ -3,6 +3,13 @@ import type { UnlistenFn } from "@tauri-apps/api/event";
 import type { GlobalHotkeyErrorPayload, GlobalHotkeyStatus, MainWindowReadyRequest, SearchWindowSnapshot } from "./types";
 import type { SearchNavigatePayload, SearchSettingsTarget } from "../utils/searchNavigation";
 import type { View } from "../types/ui";
+import type { GlobalSearchFilters } from "../types/domain";
+
+export interface SearchContinuation {
+  id: string;
+  query: string;
+  filters: GlobalSearchFilters;
+}
 
 export interface SearchNavigationAcknowledgement {
   generation: number;
@@ -30,7 +37,8 @@ export const windowApi = {
     fileId: string | null,
     snapshot?: Pick<SearchWindowSnapshot, "sessionId" | "revision">,
     settingsTarget?: SearchSettingsTarget | null,
-    globalEntryId?: string
+    globalEntryId?: string,
+    continuationId?: string
   ): Promise<void> {
     return invokeCommand<void>("activate_search_result", {
       request: {
@@ -39,7 +47,8 @@ export const windowApi = {
         view,
         fileId,
         settingsTarget: settingsTarget ?? null,
-        ...(globalEntryId === undefined ? {} : { globalEntryId })
+        ...(globalEntryId === undefined ? {} : { globalEntryId }),
+        ...(continuationId === undefined ? {} : { continuationId })
       }
     });
   },
@@ -58,8 +67,8 @@ export const windowApi = {
   markMainWindowReady(ready: boolean): Promise<void> {
     return invokeCommand<void>("mark_main_window_ready", { ready });
   },
-  acknowledgeMainWindowReady(nonce: number): Promise<void> {
-    return invokeCommand<void>("acknowledge_main_window_ready", { nonce });
+  acknowledgeMainWindowReady(nonce: number): Promise<SearchContinuation | null> {
+    return invokeCommand<SearchContinuation | null>("acknowledge_main_window_ready", { nonce });
   },
   acknowledgeSearchNavigation(request: SearchNavigationAcknowledgement): Promise<void> {
     return invokeCommand<void>("acknowledge_search_navigation", { request });

@@ -2191,7 +2191,69 @@ fn browse_launch_rejects_paths_foreign_stale_missing_and_non_file_refs() {
 }
 
 #[test]
+fn hover_branch_is_disposable_and_keeps_the_original_enumeration_live() {
+    use super::types::BrowseAdmission;
+    let fixture = Fixture::new("hover-branch");
+    let runtime = fixture.runtime();
+    let opened = runtime.open_browse(open_request(&fixture)).unwrap();
+    let list = |session_id, path_ref| {
+        runtime
+            .start_enumeration(BrowseStartEnumerationRequest {
+                session_id,
+                request_id: "hover".into(),
+                path_ref,
+                page_size: 32,
+                query: Default::default(),
+            })
+            .unwrap()
+    };
+    let original = list(opened.session_id.clone(), opened.root_path_ref);
+    let nested = original
+        .entries
+        .iter()
+        .find(|row| row.name == "nested")
+        .unwrap();
+    let path = nested.path_ref.as_ref().unwrap();
+    assert!(serde_json::from_value::<BrowseAdmission>(
+        serde_json::json!({"sessionId":opened.session_id,"pathRef":path,"routingHint":"untrusted"})
+    )
+    .is_err());
+    let preview = runtime.branch_browse(&opened.session_id, path).unwrap();
+    assert_ne!(opened.session_id, preview.session_id);
+    let _ = list(preview.session_id.clone(), preview.root_path_ref);
+    runtime
+        .dispose_browse(super::types::BrowseSessionRequest {
+            session_id: preview.session_id,
+        })
+        .unwrap();
+    assert!(runtime
+        .inner
+        .browse
+        .resolve_current_entry(&nested.entry_ref)
+        .is_ok());
+    assert!(runtime.branch_browse("unknown", path).is_err());
+    runtime
+        .dispose_browse(super::types::BrowseSessionRequest {
+            session_id: opened.session_id.clone(),
+        })
+        .unwrap();
+    assert!(runtime.branch_browse(&opened.session_id, path).is_err());
+}
+
+#[test]
 fn compare_content_rejects_renderer_paths_and_managed_refs() {
+    type Compare = super::types::CompareContentRequest;
+    for payload in [
+        serde_json::json!({"requestId":"t","basketEntryIds":["a"]}),
+        serde_json::json!({"requestId":"t","basketEntryIds":["a","b"],"path":"untrusted"}),
+        serde_json::json!({"requestId":"t","basketEntryIds":["a","b"],"left":null}),
+    ] {
+        assert!(serde_json::from_value::<Compare>(payload).is_err());
+    }
+    assert!(serde_json::from_value::<Compare>(
+        serde_json::json!({"requestId":"t","basketEntryIds":["a","b"]})
+    )
+    .is_ok());
     let entry = serde_json::json!({"kind":"ephemeral","browseSessionId":"s","entryId":"e"});
     for right in [
         serde_json::json!({"path":"/tmp/entry"}),
@@ -2204,6 +2266,71 @@ fn compare_content_rejects_renderer_paths_and_managed_refs() {
             .is_err()
         );
     }
+}
+
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+#[test]
+fn compare_content_basket_revalidates_both_ids_and_reports_only_known_equality() {
+    use crate::file_ops::manual_transfer::{BasketAddRequest, BasketPageRequest, CaptureRequest};
+    let fixture = Fixture::new("compare-basket");
+    let runtime = fixture.runtime();
+    let left = fixture.root.join("same.bin");
+    let right = fixture.root.join("nested").join("same.bin");
+    fs::write(&left, vec![42; 300_000]).unwrap();
+    let collect = || {
+        let tickets = runtime
+            .capture_transfer(CaptureRequest {
+                refs: vec![],
+                selection: None,
+                release_ids: vec![],
+                external_paths: [&left, &right]
+                    .map(|path| path.to_string_lossy().into_owned())
+                    .to_vec(),
+            })
+            .unwrap();
+        runtime
+            .basket_add(BasketAddRequest {
+                ticket_ids: tickets.into_iter().map(|t| t.id).collect(),
+            })
+            .unwrap();
+        let rows = runtime
+            .basket_page(BasketPageRequest {
+                offset: 0,
+                limit: 3,
+            })
+            .unwrap()
+            .entries;
+        assert!(rows
+            .iter()
+            .all(|row| row.size == Some(300_000) && row.modified_ms.is_some()));
+        [rows[0].id.clone(), rows[1].id.clone()]
+    };
+    fs::copy(&left, &right).unwrap();
+    let ids = collect();
+    assert_eq!(runtime.compare_basket(&ids, || false), Some(true));
+    assert_eq!(runtime.compare_basket(&ids, || true), None);
+    assert_eq!(
+        runtime.compare_basket(&[ids[0].clone(), ids[0].clone()], || false),
+        None
+    );
+    fs::rename(&right, fixture.root.join("moved.bin")).unwrap();
+    fs::write(&right, vec![43; 300_000]).unwrap();
+    assert_eq!(runtime.compare_basket(&ids, || false), None);
+    runtime.basket_clear().unwrap();
+    let new_ids = collect();
+    assert_eq!(runtime.compare_basket(&new_ids, || false), Some(false));
+    assert_eq!(runtime.compare_basket(&ids, || false), None);
+    let polls = std::cell::Cell::new(0);
+    assert_eq!(
+        runtime.compare_basket(&new_ids, || {
+            polls.set(polls.get() + 1);
+            if polls.get() == 4 {
+                runtime.basket_clear().unwrap();
+            }
+            false
+        }),
+        None
+    );
 }
 
 #[cfg(any(target_os = "windows", target_os = "macos"))]

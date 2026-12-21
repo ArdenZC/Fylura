@@ -9,6 +9,7 @@ import type { BrowseInteractionProjection } from "../list/interactionContracts";
 import type { BrowseBreadcrumb, BrowseSourceOwner } from "./browseSourceOwner";
 import { cn } from "../../../utils/tw";
 import "./browseColumnView.css";
+import { useVisibleAliases } from "../context/useMarkTargets";
 
 /** Rows rendered per column before an explicit "show more" step. Columns stay
  * bounded even when the owning enumeration has loaded thousands of entries. */
@@ -228,6 +229,7 @@ function BrowseColumn({
     setLimit(first + COLUMN_ROW_WINDOW);
   }, [focusIndex, start, limit, entries?.length]);
   const visible = useMemo(() => entries === null ? null : entries.slice(start, limit), [entries, start, limit]);
+  const aliases = useVisibleAliases(isCurrent && visible ? visible : []);
 
   const countTitle = knownCount === null
     ? t("statusLoadScopeLoaded").replace("{loaded}", loadedCount.toLocaleString())
@@ -344,6 +346,8 @@ function BrowseColumn({
           >
             {(visible ?? []).map((entry, offset) => {
               const entryIndex = start + offset;
+              const alias = aliases.get(entry.renderKey);
+              const label = alias ? `${entry.displayName} · ${t("inspectorAlias")} ${alias}` : entry.displayName;
               const selected = isCurrent
                 && entry.source === "browse"
                 && selectedIds.has(entry.entryRef.entryId);
@@ -387,7 +391,7 @@ function BrowseColumn({
                     role={isCurrent ? "option" : undefined}
                     aria-selected={isCurrent ? selected : undefined}
                     aria-current={trail ? "true" : undefined}
-                    aria-label={`${entry.displayName}, ${folder ? t("browseFolder") : t("browseFile")}`}
+                    aria-label={`${label}, ${folder ? t("browseFolder") : t("browseFile")}`}
                     onClick={(event) => {
                       // WebKit does not always focus buttons on pointer clicks.
                       if (isCurrent) event.currentTarget.focus({ preventScroll: true });
@@ -406,7 +410,8 @@ function BrowseColumn({
                     <span className="browse-column-icon" data-file-kind={fileKindToken(entry, folder)} aria-hidden="true">
                       {folder ? <Folder size={16} /> : <FileText size={16} />}
                     </span>
-                    <span className="browse-column-name" title={entry.displayName}>{entry.displayName}</span>
+                    <span className="browse-column-name" title={label}>{entry.displayName}
+                      {alias && <bdi> · {t("inspectorAlias")} {alias}</bdi>}</span>
                     {folder ? <span className="browse-column-chevron" aria-hidden="true">›</span> : null}
                   </button>
                 </li>

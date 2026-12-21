@@ -63,10 +63,14 @@ impl Matcher {
                     .map_err(|_| INVALID.into())
             }
             "terms" | "boolean" => parse_terms(query, mode == "boolean").map(Self::Groups),
-            "pinyin" | "initials" if query.is_ascii() && query.len() <= 128 => Ok(Self::Romanized(
-                query.to_ascii_lowercase(),
-                mode == "initials",
-            )),
+            "pinyin" | "initials"
+                if (mode == "pinyin" || query.is_ascii()) && query.len() <= 128 =>
+            {
+                Ok(Self::Romanized(
+                    query.to_ascii_lowercase(),
+                    mode == "initials",
+                ))
+            }
             _ => Err(INVALID.into()),
         }
     }
@@ -151,20 +155,28 @@ fn romanized(name: &str, query: &str, initials: bool) -> bool {
         let mut next = [false; 129];
         let mut advance = |part: &str| {
             for (i, live) in active[..query.len()].iter().enumerate() {
-                if *live && query[i..].starts_with(part) {
+                if *live && query.as_bytes()[i..].starts_with(part.as_bytes()) {
                     next[i + part.len()] = true;
                 }
             }
         };
+        // Each character consumes a literal, a full reading or its initial.
+        // Track byte offsets instead of expanding combinations of polyphones.
+        if !initials || ch.is_ascii() {
+            advance(ch.to_ascii_lowercase().encode_utf8(&mut [0; 4]));
+        }
         if let Some(readings) = ch.to_pinyin_multi() {
             for p in readings {
                 let sound = p.plain();
                 if !sound.is_empty() {
-                    advance(if initials { &sound[..1] } else { sound });
+                    if !initials {
+                        advance(sound);
+                    }
+                    if initials || query.len() > 1 {
+                        advance(&sound[..1]);
+                    }
                 }
             }
-        } else if ch.is_ascii() {
-            advance(ch.to_ascii_lowercase().encode_utf8(&mut [0; 4]));
         }
         if next[query.len()] {
             return true;
@@ -190,6 +202,9 @@ mod tests {
     fn language_and_limits() {
         for (mode, q, name) in [
             ("pinyin", "ChongQingABC", "重庆AbC.txt"),
+            ("pinyin", "ChongqABC", "重庆AbC.txt"),
+            ("pinyin", "c庆lab", "重庆Lab.txt"),
+            ("pinyin", "重qing-XS", "重庆-学生.txt"),
             ("pinyin", "zhong", "重庆"),
             ("initials", "CQA", "重庆A"),
             ("terms", "report \"new york\"", "New York Report"),
@@ -206,5 +221,8 @@ mod tests {
         assert!(compile("terms", "\"unfinished").is_err());
         assert!(compile("regex", "a{10000000}").is_err());
         assert!(compile("pinyin", &"a".repeat(129)).is_err());
+        assert!(!compile("pinyin", "chongq.X").unwrap().matches("重庆-X"));
+        assert!(!compile("pinyin", "c").unwrap().matches("重庆"));
+        assert!(!compile("initials", "chongq").unwrap().matches("重庆"));
     }
 }

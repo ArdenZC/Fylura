@@ -2,8 +2,8 @@ use super::{
     runtime::FileWorkspaceRuntime,
     runtime_owner::FileWorkspaceRuntimeOwner,
     types::{
-        encode_preview_asset_ipc_response, encode_thumbnail_ipc_response, BrowseCancelRequest,
-        BrowseNextPageRequest, BrowseOpenRequest, BrowseReleasePageRequest,
+        encode_preview_asset_ipc_response, encode_thumbnail_ipc_response, BrowseAdmission,
+        BrowseCancelRequest, BrowseNextPageRequest, BrowseReleasePageRequest,
         BrowseReleasePathRequest, BrowseRestoreRequest, BrowseRetainPathRequest,
         BrowseSelectionSnapshotReleaseRequest, BrowseSelectionSnapshotRequest,
         BrowseSessionRequest, BrowseStartEnumerationRequest, ChangePendingRequest,
@@ -156,13 +156,21 @@ pub async fn file_workspace_browse_shell_menu<R: Runtime>(
 pub async fn file_workspace_browse_open<R: Runtime>(
     window: WebviewWindow<R>,
     runtime: State<'_, FileWorkspaceRuntimeOwner>,
-    request: BrowseOpenRequest,
+    request: BrowseAdmission,
 ) -> Result<super::types::BrowseOpenResponse, String> {
     require_main_window(&window)?;
     let runtime = runtime.acquire_for_window(&window)?;
-    spawn_runtime(runtime.clone(), "workspace_browse_open", move |runtime| {
-        runtime.open_browse(request)
-    })
+    spawn_runtime(
+        runtime.clone(),
+        "workspace_browse_open",
+        move |runtime| match request {
+            BrowseAdmission::Open(request) => runtime.open_browse(request),
+            BrowseAdmission::Branch {
+                session_id,
+                path_ref,
+            } => runtime.branch_browse(&session_id, &path_ref),
+        },
+    )
     .await
 }
 
@@ -477,20 +485,30 @@ pub async fn file_workspace_compare_content<R: Runtime>(
     require_main_window(&window)?;
     let runtime = runtime.acquire_for_window(&window)?;
     // Admit before spawning to avoid an unbounded queue of blocking reads.
-    let Some(job) = super::compare::Comparison::start(request.request_id) else {
+    use super::types::CompareContentRequest::{Basket, Browse};
+    let id = match &request {
+        Browse { request_id, .. } | Basket { request_id, .. } => request_id,
+    };
+    let Some(job) = super::compare::Comparison::start(id.clone()) else {
         return Ok("unknown");
     };
     spawn_runtime(
         runtime.clone(),
         "workspace_compare_content",
         move |runtime| {
-            Ok(
-                match runtime.compare_content(&request.left, &request.right, || job.stopped()) {
-                    Some(true) => "same",
-                    Some(false) => "different",
-                    None => "unknown",
-                },
-            )
+            let result = match request {
+                Browse { left, right, .. } => {
+                    runtime.compare_content(&left, &right, || job.stopped())
+                }
+                Basket {
+                    basket_entry_ids, ..
+                } => runtime.compare_basket(&basket_entry_ids, || job.stopped()),
+            };
+            Ok(match result {
+                Some(true) => "same",
+                Some(false) => "different",
+                None => "unknown",
+            })
         },
     )
     .await

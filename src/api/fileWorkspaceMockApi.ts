@@ -494,6 +494,16 @@ export async function mockFileWorkspaceInvoke<T>(
       resolveManagementMockEntry(request?.entryRef as import("../types/fileWorkspace").EntryRef);
       throw new Error("browser_mock_reveal_unavailable");
     case "file_workspace_browse_open":
+      if (request && "sessionId" in request) {
+        const parent = getSession(String(request.sessionId));
+        const pathId = (request.pathRef as { id: string })?.id;
+        if (!parent.pathRefs.has(pathId) || Object.keys(request).length !== 2) throw Error("workspace_browse_invalid_path_ref");
+        const hint = parent.fixturePaths.get(pathId) ?? (parent.rootPathRef.id === pathId ? parent.routingHint : undefined);
+        if (!hint) throw Error("workspace_browse_invalid_path_ref");
+        const child = newBrowseSession(hint.split(/[\\/]/).pop() || "Browse", true);
+        getSession(child.sessionId).routingHint = hint;
+        return child as T;
+      }
       return openBrowse(request as unknown as BrowseOpenRequest) as T;
     case "file_workspace_browse_restore":
       return restoreBrowse(request as unknown as BrowseRestoreRequest) as T;

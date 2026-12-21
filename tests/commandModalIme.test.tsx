@@ -94,6 +94,80 @@ describe("mounted CommandModal IME behavior", () => {
     vi.useRealTimers();
   });
 
+  it("runs mixed pinyin only on request and keeps the continued scope", async () => {
+    const requests = vi.spyOn(tauriApi, "searchGlobalEntries").mockImplementation(async req => scopeResponse(req, "ready"));
+    await act(async () => {
+      root = createRoot(container);
+      root.render(<CommandModal inputRef={{ current: null }} setView={vi.fn()} setSelectedFileId={vi.fn()}
+        continuation={{ id: "seed", query: "chongq", filters: { extension: "pdf" } }}
+        onClose={vi.fn()} platform="browser" t={t} />);
+    });
+    const action = () => [...container.querySelectorAll("button")].find(button => button.textContent === t("globalSearchTryPinyin"));
+    const tick = () => act(async () => { await vi.advanceTimersByTimeAsync(100); });
+    await tick();
+    expect(requests.mock.calls[0][0]).toMatchObject({ query: "chongq", filters: { extension: "pdf" }, offset: 0 });
+    expect(requests.mock.calls[0][0].filters?.mode).toBeUndefined();
+    act(() => action()!.click());
+    await tick();
+    expect(requests.mock.calls[1][0].filters).toEqual({ extension: "pdf", mode: "pinyin" });
+    expect(action()).toBeUndefined();
+  });
+
+  it("scans sparse phonetic results only on demand and stops at the next visible page", async () => {
+    let release!: () => void;
+    let count = 0;
+    const requests = vi.spyOn(tauriApi, "searchGlobalEntries").mockImplementation(async req => {
+      const n = ++count;
+      if (n === 5) await new Promise<void>(resolve => { release = resolve; });
+      return { ...scopeResponse(req, "ready"), nextOffset: 0, nextCursor: "window-" + n,
+        results: n === 245 ? [{ id: "hit", name: "重庆Lab.txt", path: "C:/重庆Lab.txt", isDirectory: false } as GlobalSearchResponse["results"][number]] : [] };
+    });
+    await act(async () => {
+      root = createRoot(container);
+      root.render(<CommandModal inputRef={{ current: null }} setView={vi.fn()} setSelectedFileId={vi.fn()}
+        continuation={{ id: "seed", query: "chongq", filters: { mode: "pinyin" } }}
+        onClose={vi.fn()} platform="browser" t={t} />);
+    });
+    const action = (text: string) => [...container.querySelectorAll("button")].find(button => button.textContent === text)!;
+    await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+    expect(requests).toHaveBeenCalledTimes(4);
+    act(() => action(t("globalSearchContinueScan")).click());
+    await act(async () => { await vi.advanceTimersByTimeAsync(5); });
+    act(() => action(t("globalSearchStopScan")).click());
+    await act(async () => { release(); });
+    expect(requests).toHaveBeenCalledTimes(5);
+    act(() => action(t("globalSearchContinueScan")).click());
+    await act(async () => { await vi.advanceTimersByTimeAsync(5); });
+    expect(requests).toHaveBeenCalledTimes(245);
+    expect(container.textContent).toContain("重庆Lab.txt");
+    expect(requests.mock.calls[5][0].cursor).toBe("window-5");
+  });
+
+  it("continues only committed standalone input by opaque ID with Shift+Enter", async () => {
+    const id = crypto.randomUUID();
+    vi.spyOn(tauriApi, "searchGlobalEntries").mockImplementation(async req => ({ ...scopeResponse(req, "ready"), continuationId: id }));
+    vi.spyOn(tauriApi, "onSearchWindowState").mockResolvedValue(() => undefined);
+    vi.spyOn(tauriApi, "getSearchWindowState").mockResolvedValue({ sessionId: 1, revision: 1, phase: "visible_collapsed" });
+    vi.spyOn(tauriApi, "resizeSearchWindow").mockResolvedValue({ sessionId: 1, revision: 2, phase: "visible_expanded" });
+    const activation = vi.spyOn(tauriApi, "activateSearchResult").mockResolvedValue();
+    await act(async () => {
+      root = createRoot(container);
+      root.render(<CommandModal inputRef={{ current: null }} setView={vi.fn()} setSelectedFileId={vi.fn()}
+        onClose={vi.fn()} platform="win32" standalone t={t} />);
+    });
+    const input = container.querySelector<HTMLInputElement>('input[role="combobox"]')!;
+    const enter = (isComposing: boolean) => input.dispatchEvent(new KeyboardEvent("keydown", {
+      key: "Enter", shiftKey: true, isComposing, bubbles: true, cancelable: true
+    }));
+    act(() => setInputValue(input, "private"));
+    await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+    act(() => { enter(true); });
+    expect(activation).not.toHaveBeenCalled();
+    await act(async () => { enter(false); });
+    expect(activation).toHaveBeenCalledWith("library", null, expect.objectContaining({ sessionId: 1 }), null, undefined, id);
+    expect(JSON.stringify(activation.mock.calls)).not.toContain("private");
+  });
+
   it("offers an explicit local filter only after the global query settles", async () => {
     vi.spyOn(tauriApi, "searchGlobalEntries").mockImplementation(async req => scopeResponse(req, "ready"));
     const close = vi.fn();

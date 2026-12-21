@@ -1,4 +1,5 @@
 import { edgeSpeed } from "./trackpad";
+import { DragNavigator, type DragNavigatorState, type HoverDirectory } from "./DragNavigator";
 import type { BrowseEntryRef } from "../../../types/fileWorkspace";
 import {
   useCallback,
@@ -30,6 +31,8 @@ import {
 } from "./workbenchPointerSession";
 
 interface PointerSession extends WorkbenchPointerSession {
+  navigator: DragNavigator;
+  previousFocus: HTMLElement | null;
   sourceElement: HTMLElement;
   observer?: MutationObserver;
   tickets?: Promise<TransferTicket[]>;
@@ -48,8 +51,8 @@ export interface InternalDropFeedback {
 type PointerPaneTarget =
   | { kind: "same-pane" }
   | { kind: "target-pane"; pane: WorkbenchPane }
-  | { kind: "folder"; pane: WorkbenchPane; destinationEntry: BrowseEntryRef; label: string }
-  | { kind: "browse-path"; pane: WorkbenchPane; destinationBrowse: TransferBrowseDestination; destination: string; label: string }
+  | { kind: "folder"; pane: WorkbenchPane; destinationEntry: BrowseEntryRef; label: string; hover?: HoverDirectory }
+  | { kind: "browse-path"; pane: WorkbenchPane; destinationBrowse: TransferBrowseDestination; destination: string; label: string; hover?: HoverDirectory }
   | { kind: "saved-place"; pane: WorkbenchPane; destinationSavedPlace: { id: string; routingHint: string }; destination: string; label: string }
   | { kind: "unsupported" };
 
@@ -74,6 +77,13 @@ function resolvePointerPaneTarget(
   const snapshot = model.getSnapshot();
   const tab = snapshot.tabs.find((item) => item.id === session.tabId);
   if (!tab || snapshot.activeTabId !== session.tabId) return { kind: "unsupported" };
+  const preview = session.navigator.resolve(element);
+  if (preview) {
+    const { dir, row } = preview;
+    if (row) return { kind: "folder", pane: dir.pane, destinationEntry: row.ref, label: row.name, hover: dir };
+    if (preview.tabPath) return { kind: "browse-path", pane: dir.pane, destination: preview.tabPath,
+      destinationBrowse: { sessionId: dir.sessionId, pathRef: dir.pathRef }, label: dir.label, hover: dir };
+  }
   const savedPlaceTarget = element.closest<HTMLElement>('[data-file-drop-target-kind="saved-place"]');
   const placeId = savedPlaceTarget?.dataset.fileDropPlaceId;
   const placePath = savedPlaceTarget?.dataset.fileDropPath;
@@ -162,6 +172,7 @@ export function useWorkbenchDrag({
   const registry = useRef(new WorkbenchPointerSessionRegistry());
   const mounted = useRef(true);
   const [feedback, setFeedback] = useState<InternalDropFeedback | null>(null);
+  const [flyout, setFlyout] = useState<DragNavigatorState>(null);
   const edgeFrame = useRef(0);
   const edgeClock = useRef({ last: 0, remainder: 0 });
   const suppressedClick = useRef<HTMLElement | null>(null);
@@ -184,6 +195,9 @@ export function useWorkbenchDrag({
     if (!cancelled) return;
     cancelAnimationFrame(edgeFrame.current);
     cancelled.observer?.disconnect();
+    cancelled.navigator.close();
+    if (cancelled.moved && !hasActiveModal() && cancelled.previousFocus?.isConnected && document.hasFocus())
+      cancelled.previousFocus.focus({ preventScroll: true });
     try {
       if (cancelled.sourceElement.hasPointerCapture(cancelled.pointerId))
         cancelled.sourceElement.releasePointerCapture(cancelled.pointerId);
@@ -228,6 +242,7 @@ export function useWorkbenchDrag({
       if (!finished) return;
       finished.ended = true;
       finished.handedOff = true;
+      finished.navigator.close();
       finished.observer?.disconnect();
       try {
         if (finished.sourceElement.hasPointerCapture(finished.pointerId))
@@ -292,6 +307,8 @@ export function useWorkbenchDrag({
     }, sourceSurface);
     if (!captureRequest) return;
     const session: PointerSession = {
+      navigator: new DragNavigator(view => { if (mounted.current) setFlyout(view); }),
+      previousFocus: document.activeElement instanceof HTMLElement ? document.activeElement : null,
       token: crypto.randomUUID(),
       pointerId: event.pointerId,
       tabId,
@@ -352,6 +369,7 @@ export function useWorkbenchDrag({
     }
     cancelAnimationFrame(edgeFrame.current);
     if (nativeDragOut && (event.clientX < -8 || event.clientY < -48 || event.clientX > window.innerWidth + 8 || event.clientY > window.innerHeight + 8)) {
+      session.navigator.close();
       void startNativeDragOut(session);
       return;
     }
@@ -381,6 +399,34 @@ export function useWorkbenchDrag({
       return target;
     };
     const target = refresh();
+    const hit = document.elementFromPoint(clientX, clientY);
+    const preview = hit && session.navigator.resolve(hit);
+    const tabId = hit?.closest<HTMLElement>("[data-drag-tab]")?.dataset.dragTab;
+    const tabs = model.getSnapshot().tabs;
+    let dir: HoverDirectory | undefined;
+    if (preview?.row?.pathRef) {
+      dir = { ...preview.dir, tabPath: undefined, label: preview.row.name,
+        pathRef: preview.row.pathRef, sessionId: preview.row.ref.browseSessionId };
+    } else if (tabId && tabId !== session.tabId && workbenchRef.current?.contains(hit)) {
+      const tab = tabs.find(item => item.id === tabId);
+      const destination = tab?.panes.find(item => item.id === tab.activePaneId);
+      const pane = tabs.find(item => item.id === session.tabId)?.panes.find(item => item.id === session.sourcePaneId);
+      const surface = destination && useFileManagementStore.getState().surfaces[destination.id]?.read();
+      if (pane && destination && surface?.browse && surface.routingHint) {
+        const signature = transferDestinationContextKey(surface);
+        dir = { ...surface.browse, label: surface.routingHint, tabPath: surface.routingHint, pane,
+          current: () => isCurrent(session) && model.getSnapshot().tabs.some(item => item.id === tabId && item.activePaneId === destination.id)
+            && transferDestinationContextKey(useFileManagementStore.getState().surfaces[destination.id]?.read()) === signature };
+      }
+    } else if (target.kind === "folder" && !target.hover) {
+      const ref = target.destinationEntry;
+      const currentEntry = () => useFileManagementStore.getState().surfaces[target.pane.id]?.read().browseSource?.entries
+        .find(entry => entry.entryRef.browseSessionId === ref.browseSessionId && entry.entryRef.entryId === ref.entryId);
+      const pathRef = currentEntry()?.pathRef;
+      if (pathRef) dir = { pane: target.pane, label: target.label, sessionId: ref.browseSessionId, pathRef,
+        current: () => isCurrent(session) && currentEntry()?.pathRef?.id === pathRef.id };
+    }
+    session.navigator.hover(dir, clientX, clientY);
     // Keep the captured source row mounted. Scroll only an admitted destination.
     if ((target.kind !== "target-pane" && target.kind !== "folder") || target.pane.id === session.sourcePaneId) return;
     const list = document.elementFromPoint(clientX, clientY)?.closest<HTMLElement>("[data-browse-list], [data-browse-grid]");
@@ -426,7 +472,7 @@ export function useWorkbenchDrag({
       if (!session.tickets) throw Error(t("wbUnsupportedDrop"));
       tickets = await session.tickets;
       if (registry.current.current?.token !== session.token) return;
-      if (!isCurrent(session) || !workbenchPointerDestinationIsCurrent(session, targetPane.id,
+      if (!isCurrent(session) || ("hover" in target && target.hover && !target.hover.current()) || !workbenchPointerDestinationIsCurrent(session, targetPane.id,
           model.getSnapshot().tabs.find((tab) => tab.id === session.tabId)?.panes.find((pane) => pane.id === targetPane.id)?.path ?? null,
           transferDestinationContextKey(useFileManagementStore.getState().surfaces[targetPane.id]?.read()),
           !!workbenchRef.current?.querySelector<HTMLElement>(`[data-pane-id="${targetPane.id}"]:not([hidden])`) &&
@@ -442,6 +488,7 @@ export function useWorkbenchDrag({
       }
       finished.observer?.disconnect();
       setFeedback(null);
+      finished.navigator.close(target.kind === "folder" && !!target.hover);
       focus(session.tabId, targetPane.id);
       useFileManagementStore.setState({
         pendingTransfer: {
@@ -479,6 +526,7 @@ export function useWorkbenchDrag({
     }
     event.preventDefault();
     session.ended = true;
+    session.navigator.hover(undefined, event.clientX, event.clientY);
     suppressedClick.current = session.sourceElement;
     if (clickReset.current !== undefined) window.clearTimeout(clickReset.current);
     clickReset.current = window.setTimeout(() => {
@@ -540,16 +588,24 @@ export function useWorkbenchDrag({
       const session = registry.current.current;
       if (event.key !== "Escape" || !session) return;
       event.preventDefault();
+      event.stopPropagation();
       cancelSession(session.token);
     };
-    window.addEventListener("keydown", escape);
+    const lost = () => cancelSession();
+    const visibility = () => { if (document.hidden) lost(); };
+    window.addEventListener("keydown", escape, true);
+    window.addEventListener("blur", lost);
+    document.addEventListener("visibilitychange", visibility);
     return () => {
       cancelAnimationFrame(edgeFrame.current);
       mounted.current = false;
       unsubscribe();
-      window.removeEventListener("keydown", escape);
+      window.removeEventListener("keydown", escape, true);
+      window.removeEventListener("blur", lost);
+      document.removeEventListener("visibilitychange", visibility);
       const cancelled = registry.current.dispose() as PointerSession | null;
       cancelled?.observer?.disconnect();
+      cancelled?.navigator.close();
       try {
         if (cancelled?.sourceElement.hasPointerCapture(cancelled.pointerId))
           cancelled.sourceElement.releasePointerCapture(cancelled.pointerId);
@@ -567,6 +623,7 @@ export function useWorkbenchDrag({
 
   return {
     feedback,
+    flyout,
     onPointerDown,
     onPointerMove,
     onPointerUp,

@@ -77,6 +77,10 @@ pub struct BasketEntryDto {
     pub path: String,
     pub is_directory: bool,
     pub status: String,
+    pub size: Option<u64>,
+    pub modified_ms: Option<i64>,
+    #[serde(skip)]
+    pub(crate) expected_object: Option<(String, String, Option<i128>)>,
 }
 
 #[derive(Serialize)]
@@ -536,6 +540,9 @@ impl FileWorkspaceRuntime {
             .into_iter()
             .map(
                 |(id, path, name, is_directory, identity_json, volume_id, object_id)| {
+                    let mut size = None;
+                    let mut modified_ms = None;
+                    let mut expected_object = None;
                     let status =
                         match serde_json::from_str::<FileIdentityFingerprint>(&identity_json) {
                             Ok(identity)
@@ -544,11 +551,24 @@ impl FileWorkspaceRuntime {
                                     && identity.platform_file_id.as_deref()
                                         == Some(object_id.as_str()) =>
                             {
-                                basket_entry_status(Path::new(&path), is_directory, &identity)
+                                let status =
+                                    basket_entry_status(Path::new(&path), is_directory, &identity);
+                                if !is_directory && status == "available" {
+                                    size = Some(identity.size);
+                                    modified_ms = identity
+                                        .modified_ns
+                                        .and_then(|ns| i64::try_from(ns / 1_000_000).ok());
+                                    expected_object =
+                                        Some((volume_id, object_id, identity.modified_ns));
+                                }
+                                status
                             }
                             _ => "changed".to_string(),
                         };
                     BasketEntryDto {
+                        size,
+                        modified_ms,
+                        expected_object,
                         id,
                         name,
                         path,

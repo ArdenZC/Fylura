@@ -89,6 +89,32 @@ impl FileWorkspaceRuntime {
         Ok(entry.path)
     }
 
+    /// A hover preview must not replace the source pane's enumeration.
+    pub(crate) fn branch_browse(
+        &self,
+        session_id: &str,
+        path_ref: &crate::file_workspace::BrowsePathRef,
+    ) -> Result<BrowseOpenResponse, String> {
+        self.ensure_live()?;
+        let directory = self
+            .inner
+            .browse
+            .resolve_watch_target(session_id, path_ref)
+            .map_err(map_browse_error)?;
+        let label = directory
+            .as_path()
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        let info = self
+            .inner
+            .browse
+            .start_session(directory)
+            .map_err(map_browse_error)?;
+        self.publish_browse_admission(info, label, LocationRuntimeEvidence::browse_admitted())
+    }
+
     pub(crate) fn open_browse(
         &self,
         request: BrowseOpenRequest,

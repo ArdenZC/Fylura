@@ -9,6 +9,7 @@ export interface BrowseTagOption {
 }
 
 export interface BrowsePersonalMark {
+  alias?: string;
   starred: boolean;
   note: string;
   tagIds: string[];
@@ -97,7 +98,7 @@ export function deleteCustomTag(id: string) {
 }
 
 function put(map: Record<string, BrowsePersonalMark>, key: string, mark: BrowsePersonalMark) {
-  if (!mark.starred && !mark.note && !mark.tagIds.length) delete map[key];
+  if (!mark.starred && !mark.note && !mark.tagIds.length && !mark.alias) delete map[key];
   else map[key] = mark;
 }
 
@@ -122,7 +123,13 @@ export function updateBrowseMarks(targets: MarkTarget[], updater: (current: Brow
   const map = { ...loadMarksMap() };
   for (const { key, displayPath } of targets) {
     const prev = map[key] ?? { starred: false, note: "", tagIds: [], updatedAt: 0 };
-    put(map, key, { ...prev, ...updater(prev), displayPath, replaced: false, updatedAt: Date.now() });
+    const changes = updater(prev);
+    if (changes.alias !== undefined) {
+      const alias = changes.alias.trim();
+      if (alias.length > 80 || /[\p{Cc}\u2028\u2029\u202a-\u202e\u2066-\u2069]/u.test(alias)) throw Error("invalid_alias");
+      changes.alias = alias || undefined;
+    }
+    put(map, key, { ...prev, ...changes, displayPath, replaced: false, updatedAt: Date.now() });
   }
   saveMarksMap(map);
 }

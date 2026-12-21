@@ -217,7 +217,7 @@ describe("app render architecture", () => {
     );
     const hotkeyFailureIndex = runtimeProviders.indexOf("tauriApi.onGlobalHotkeyRegistrationFailed");
     const searchNavigateHandler = read("src/hooks/useSearchNavigationHandoff.ts");
-    expect(read("src/components/AppShell.tsx")).toContain("{!isSearchMode && <SearchLibraryHandoff />}");
+    expect(read("src/components/AppShell.tsx")).toContain("{!isSearchMode && <SearchLibraryHandoff continueSearch={continueSearch} />}");
     const hotkeyFailureHandler = runtimeProviders.slice(
       runtimeProviders.lastIndexOf("useEffect", hotkeyFailureIndex),
       runtimeProviders.indexOf("const setCloseBehavior")

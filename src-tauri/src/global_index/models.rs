@@ -200,6 +200,8 @@ pub struct GlobalSearchSourceHealth {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct GlobalSearchResponse {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub continuation_id: Option<String>,
     pub version: u32,
     pub request_id: String,
     pub normalized_query: String,

@@ -150,21 +150,28 @@ function decodePreviewAssetIpcResponse(payload: ArrayBuffer | Uint8Array): Previ
   };
 }
 
+type ComparisonResult = "same" | "different" | "unknown";
+async function compareFiles(pair: { left: BrowseEntryRef; right: BrowseEntryRef } | { basketEntryIds: [string, string] }, signal?: AbortSignal) {
+  signal?.throwIfAborted();
+  const requestId = crypto.randomUUID();
+  const cancel = () => { void command("file_workspace_cancel_compare", { requestId }).catch(() => undefined); };
+  signal?.addEventListener("abort", cancel, { once: true });
+  try {
+    return await command<ComparisonResult>("file_workspace_compare_content", { ...pair, requestId });
+  } finally {
+    signal?.removeEventListener("abort", cancel);
+  }
+}
+
 export const fileWorkspaceApi: FileWorkspaceApi & {
-  compareContent(left: BrowseEntryRef, right: BrowseEntryRef, signal?: AbortSignal): Promise<"same" | "different" | "unknown">;
+  browseBranch(request: Pick<BrowseStartEnumerationRequest, "sessionId" | "pathRef">): Promise<BrowseOpenResponse>;
+  compareContent(left: BrowseEntryRef, right: BrowseEntryRef, signal?: AbortSignal): Promise<ComparisonResult>;
+  compareBasket(basketEntryIds: [string, string], signal?: AbortSignal): Promise<ComparisonResult>;
 } = {
-  async compareContent(left, right, signal) {
-    signal?.throwIfAborted();
-    const requestId = crypto.randomUUID();
-    const cancel = () => { void command("file_workspace_cancel_compare", { requestId }).catch(() => undefined); };
-    signal?.addEventListener("abort", cancel, { once: true });
-    try {
-      return await command<"same" | "different" | "unknown">("file_workspace_compare_content", { left, right, requestId });
-    } finally {
-      signal?.removeEventListener("abort", cancel);
-    }
-  },
+  compareContent: (left, right, signal) => compareFiles({ left, right }, signal),
+  compareBasket: (basketEntryIds, signal) => compareFiles({ basketEntryIds }, signal),
   browseOpen: (request) => command("file_workspace_browse_open", request),
+  browseBranch: (request) => command("file_workspace_browse_open", request),
   browseRestore: (request) => command("file_workspace_browse_restore", request),
   locationBrowse: (request) => command("file_workspace_location_browse", request),
   browseStartEnumeration: (request) => command("file_workspace_browse_start_enumeration", request),

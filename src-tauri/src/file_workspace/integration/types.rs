@@ -68,6 +68,16 @@ pub struct BrowseOpenRequest {
     pub global_entry_id: Option<String>,
 }
 
+#[derive(serde::Deserialize)]
+#[serde(untagged, deny_unknown_fields, rename_all_fields = "camelCase")]
+pub enum BrowseAdmission {
+    Open(BrowseOpenRequest),
+    Branch {
+        session_id: String,
+        path_ref: crate::file_workspace::BrowsePathRef,
+    },
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct BrowseOpenResponse {
@@ -738,9 +748,15 @@ pub struct CancelCompareRequest {
 }
 
 #[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-pub struct CompareContentRequest {
-    pub request_id: String,
-    pub left: crate::file_workspace::BrowseEntryRef,
-    pub right: crate::file_workspace::BrowseEntryRef,
+#[serde(deny_unknown_fields, untagged, rename_all_fields = "camelCase")]
+pub enum CompareContentRequest {
+    Browse {
+        request_id: String,
+        left: crate::file_workspace::BrowseEntryRef,
+        right: crate::file_workspace::BrowseEntryRef,
+    },
+    Basket {
+        request_id: String,
+        basket_entry_ids: [String; 2],
+    },
 }

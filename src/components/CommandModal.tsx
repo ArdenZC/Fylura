@@ -77,7 +77,9 @@ const commandIdleGroup = "grid gap-1 border-b border-[var(--zc-divider)] pb-3 la
 const commandIdleAction = cn("flex min-h-[34px] items-center gap-2.5 rounded-[var(--zc-radius-control)] px-2 text-left text-[12.5px] text-[var(--zc-text-primary)] transition-colors hover:bg-[var(--zc-surface-hover)] focus-visible:bg-[var(--zc-surface-selected)]", focusVisibleState);
 const commandBackgroundStatus = "flex min-h-9 items-center gap-2 border-t border-[var(--zc-divider)] bg-[var(--zc-surface-subtle)] px-4 text-xs text-[var(--zc-text-secondary)]";
 const SEARCH_RESULT_LIMIT = 80;
-type ResultPage = Pick<GlobalSearchResponse, "nextOffset" | "nextCursor" | "exactTotal" | "windowFull">;
+type ResultPage = Pick<GlobalSearchResponse, "continuationId" | "nextOffset" | "nextCursor" | "exactTotal" | "windowFull"> & {
+  intent: string; complete: boolean;
+};
 interface PageStart { offset: number; cursor: string | null }
 const firstPage: PageStart[] = [{ offset: 0, cursor: null }];
 
@@ -179,6 +181,7 @@ export function CommandModal({
   t,
   onError,
   standalone = false,
+  continuation,
   restoreFocusRef,
   backgroundStatus,
   recentFiles,
@@ -198,6 +201,7 @@ export function CommandModal({
   t: Translator;
   onError?: (message: string) => void;
   standalone?: boolean;
+  continuation?: import("../api/windowApi").SearchContinuation;
   restoreFocusRef?: React.RefObject<HTMLElement | null>;
   backgroundStatus?: {
     isRunning: boolean;
@@ -209,13 +213,15 @@ export function CommandModal({
   onRevealRecentFile?: (file: SpotlightRecentFileItem) => void;
   onOpenBatchRename?: () => void;
 }) {
-  const [search, setSearch] = useState("");
-  const [committedSearch, commitQuery] = useState("");
+  const [search, setSearch] = useState(continuation?.query ?? "");
+  const [committedSearch, commitQuery] = useState(continuation?.query ?? "");
   const [smartOpen, setSmartOpen] = useState(false);
   const [filtersOpen, setFiltersOpen] = useState(false);
-  const [filters, setFilters] = useState<GlobalSearchFilters>({});
+  const [filters, setFilters] = useState<GlobalSearchFilters>(() =>
+    Object.fromEntries(Object.entries(continuation?.filters ?? {}).filter(([, value]) => value != null)));
   const [sources, setSources] = useState<GlobalSearchSourceHealth[]>([]);
   const [starts, setStarts] = useState(firstPage);
+  const scan = useRef<{ cursor: string; deadline: number } | null>(null);
   const { offset, cursor } = starts[starts.length - 1];
   // A scan budget can expire before the first readable hit. Its cursor
   // advances even when the count of previously displayed rows is still zero.
@@ -316,6 +322,10 @@ export function CommandModal({
     trimmedSearch && trimmedSearch === committedSearch.trim() &&
     (queryState === "empty" || queryState === "no_source");
   const shouldShowStateBlock = !showResults && hasQuery && queryState !== "idle";
+  const offerPinyin = queryState === "empty" && !isComposing && !isContinuation && !filtersOpen &&
+    !smartOpen && page?.complete && page.nextOffset == null && trimmedSearch === committedSearch.trim() &&
+    (!filters.mode || filters.mode === "literal") && /[a-z]/i.test(trimmedSearch) &&
+    trimmedSearch.length > 1 && new TextEncoder().encode(trimmedSearch).length <= 128;
   const showGlobalIndexMeta = !isStandaloneCollapsed && Boolean(
     globalIndexStatus
   );
@@ -454,6 +464,8 @@ export function CommandModal({
 
   useEffect(() => {
     const committedTrimmedSearch = committedSearch.trim();
+    if (scan.current?.cursor !== cursor) scan.current = null;
+    const scanning = scan.current;
     setPage(null);
     if (!committedTrimmedSearch && !hasCriteria) {
       setGlobalResultState({ query: "", results: [] });
@@ -487,12 +499,16 @@ export function CommandModal({
           // Advanced search may spend a whole scan budget without a hit.
           // Skip a bounded number of empty cursor windows, never visible hits.
           if (remaining > 0 && response.results.length === 0 && response.nextCursor
+            && !isComposingRef.current && (!scanning || (scanning === scan.current && performance.now() < scanning.deadline))
             && response.nextCursor !== token && response.nextOffset != null) {
             fetchPage(response.nextOffset, response.nextCursor, remaining - 1);
             return;
           }
+          scan.current = null;
           setSources(usableSources(response.sourceHealth));
-          setPage({ nextCursor: response.nextCursor, nextOffset: response.nextOffset, exactTotal: response.exactTotal, windowFull: response.windowFull });
+          setPage({ continuationId: response.continuationId, intent: JSON.stringify([committedSearch, filters, offset, cursor]),
+            complete: response.collectionComplete, nextCursor: response.nextCursor, nextOffset: response.nextOffset,
+            exactTotal: response.exactTotal, windowFull: response.windowFull });
           setGlobalResultState({ query: response.normalizedQuery, results: response.results });
           setGlobalIndexStatus(response.indexStatus);
           setFeedback(globalSearchFeedback(response, t));
@@ -507,6 +523,7 @@ export function CommandModal({
         })
         .catch((error) => {
           if (cancelled) return;
+          scan.current = null;
           setGlobalResultState({ query: committedTrimmedSearch, results: [] });
           setQueryState("failed");
           const message = readableError(error);
@@ -528,7 +545,9 @@ export function CommandModal({
                 : t("commandSearchFailed"));
         });
     }
-    const timer = window.setTimeout(() => fetchPage(offset, cursor, filterCount && !revisionChanged ? 3 : 0),
+    // The longer scan is explicitly requested and stops at the first visible
+    // page, cancellation, a revision change, 256 windows or ten seconds.
+    const timer = window.setTimeout(() => fetchPage(offset, cursor, scanning ? 255 : filterCount && !revisionChanged ? 3 : 0),
       isContinuation ? 0 : 50);
 
     return () => {
@@ -558,8 +577,12 @@ export function CommandModal({
     }
   }
 
-  async function showInFileLibrary(entry: GlobalSearchResult) {
+  const canContinue = standalone && page?.continuationId && page.intent === queryIntentRef.current &&
+    !isComposing && !filtersOpen && searchWindowSnapshot?.phase.startsWith("visible_");
+
+  async function showInFileLibrary(entry?: GlobalSearchResult) {
     if (isComposingRef.current || libraryActionPending) return;
+    if (!entry && !canContinue) return;
     const action = ++libraryActionRef.current;
     const query = queryIntentRef.current;
     const accept = () => libraryActionRef.current === action && queryIntentRef.current === query;
@@ -567,7 +590,9 @@ export function CommandModal({
     trackStandaloneActivation(true);
     setCommandError("");
     try {
-      if (standalone) {
+      if (!entry) {
+        await tauriApi.activateSearchResult("library", null, searchWindowSnapshot ?? undefined, null, undefined, page?.continuationId);
+      } else if (standalone) {
         await tauriApi.activateSearchResult("library", null, searchWindowSnapshot ?? undefined, null, entry.id);
       } else if (await openGlobalEntry?.(entry.id, accept)) {
         openedSearchParent.current = true;
@@ -705,6 +730,7 @@ export function CommandModal({
       <motion.div
         layout
         data-command-modal="true"
+        data-continuation-id={continuation?.id}
         className={cn(
           commandShellBase,
           !isStandaloneCollapsed && "max-h-[82vh] overflow-y-auto",
@@ -729,6 +755,11 @@ export function CommandModal({
             return;
           }
           if (event.target instanceof Element && event.target.closest("#spotlight-filters, #spotlight-smart")) return;
+          if (standalone && event.target === inputRef.current && event.key === "Enter" && event.shiftKey) {
+            event.preventDefault();
+            if (canContinue && !event.repeat) void showInFileLibrary();
+            return;
+          }
           if (shouldShowIdleState && (event.key === "ArrowDown" || event.key === "ArrowUp")) {
             const buttons = [...event.currentTarget.querySelectorAll<HTMLButtonElement>("[data-spotlight-idle-action]")];
             const index = buttons.findIndex((button) => button === event.target);
@@ -824,6 +855,7 @@ export function CommandModal({
               if (committed !== null) setCommittedSearch(committed);
             }}
             onCompositionStart={() => {
+              scan.current = null;
               isComposingRef.current = true;
               setIsComposing(true);
             }}
@@ -837,6 +869,10 @@ export function CommandModal({
             onClick={() => inputRef.current?.focus()}
             className={commandInput}
           />
+          {canContinue && <button type="button" disabled={libraryActionPending}
+            aria-keyshortcuts="Shift+Enter" title={t("globalSearchContinue") + " (Shift+Enter)"}
+            className={cn("shrink-0 rounded-md px-2 py-1.5 text-xs font-medium hover:bg-[var(--zc-surface-hover)]", focusVisibleState)}
+            onClick={() => void showInFileLibrary()}>{t("globalSearchContinue")}</button>}
           {search && (
             <IconButton
               className="h-8 w-8 rounded-lg border-transparent bg-transparent text-[var(--zc-text-secondary)] shadow-none hover:bg-[var(--zc-surface-hover)] hover:text-[var(--zc-text-primary)]"
@@ -983,6 +1019,33 @@ export function CommandModal({
               description={page?.nextOffset != null ? t("globalSearchPageContinue") : statusDescription}
               density="compact"
             />
+            {!isComposing && !filtersOpen && (filters.mode === "pinyin" || filters.mode === "initials") &&
+              (page?.nextCursor && page.nextOffset != null || queryState === "pending" && scan.current) && (
+              <div className="mt-2 flex justify-center">
+                <button type="button" disabled={libraryActionPending}
+                  className={cn("rounded-full bg-[var(--zc-primary-soft)] px-4 py-2 text-sm font-medium text-[var(--zc-primary-text)]", focusVisibleState)}
+                  onClick={() => {
+                    if (isComposingRef.current) return;
+                    if (queryState === "pending") scan.current = null;
+                    else if (page?.nextCursor && page.nextOffset != null) {
+                      scan.current = { cursor: page.nextCursor, deadline: performance.now() + 10_000 };
+                      setStarts([...starts, { offset: page.nextOffset, cursor: page.nextCursor }]);
+                    }
+                    inputRef.current?.focus();
+                  }}>
+                  {t(queryState === "pending" ? "globalSearchStopScan" : "globalSearchContinueScan")}
+                </button>
+              </div>
+            )}
+            {offerPinyin && (
+              <div className="mt-2 flex justify-center">
+                <button type="button" disabled={libraryActionPending}
+                  className={cn("rounded-full bg-[var(--zc-primary-soft)] px-4 py-2 text-sm font-medium text-[var(--zc-primary-text)]", focusVisibleState)}
+                  onClick={() => { if (!isComposingRef.current) applyFilters({ ...filters, mode: "pinyin" }); }}>
+                  {t("globalSearchTryPinyin")}
+                </button>
+              </div>
+            )}
             {offerFolderFilter && (
               <div className="mt-2 flex justify-center">
                 <button type="button"

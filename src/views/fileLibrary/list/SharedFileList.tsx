@@ -719,7 +719,7 @@ const SharedFileRow = memo(function SharedFileRow({
       role="option"
       tabIndex={-1}
       aria-selected={selected}
-      aria-label={`${entry.displayName}, ${kindLabel}${missingLabel ? `, ${missingLabel}` : ""}`}
+      aria-label={`${entry.displayName}, ${kindLabel}${missingLabel ? `, ${missingLabel}` : ""}${mark?.alias ? `, ${t("inspectorAlias")} ${mark.alias}` : ""}`}
       data-virtual-row-index={index}
       data-library-row={entry.source === "library" ? entry.entryRef.fileId : undefined}
       data-library-availability={entry.source === "library" ? entry.availability : undefined}
@@ -745,6 +745,8 @@ const SharedFileRow = memo(function SharedFileRow({
         <span className="shared-file-list-name-copy">
           <span className="zc-list-name-inline">
             <strong title={entry.displayName}>{entry.displayName}</strong>
+            {mark?.alias && <bdi className="max-w-[35%] shrink-0 truncate text-xs text-[var(--zc-text-secondary)]"
+              title={mark.alias}>{t("inspectorAlias")} · {mark.alias}</bdi>}
             {entry.source === "browse" && details ? (
               <span className="max-w-[45%] shrink-0 truncate text-[11px] text-[var(--zc-text-secondary)]" title={details}>{details}</span>
             ) : null}

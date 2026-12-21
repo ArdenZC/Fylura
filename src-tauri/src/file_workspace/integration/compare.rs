@@ -1,9 +1,13 @@
 //! Disposable equality checks for live Browse rows. Neither hashes nor paths cross IPC.
 use super::FileWorkspaceRuntime;
+use crate::file_ops::manual_transfer::{BasketEntryDto, BasketPageRequest};
 use crate::file_workspace::{
     browse::BrowseEntryKind,
     preview::{PreviewOperationContext, PreviewReadAccessError},
-    read_gate::VerifiedCopyBounds,
+    read_gate::{
+        MaterializationReadGate, ReadGateConfig, ReadGateSourceResolver, ResolvedContentSource,
+        SourceResolutionError, VerifiedCopyBounds,
+    },
     BrowseEntryRef, EntryRef, PreviewSourceRef,
 };
 use std::{
@@ -57,7 +61,101 @@ impl Drop for Comparison {
 
 pub(crate) const MAX_FILE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 
+// Private to a single comparison. Only rows re-read from the basket can
+// populate the resolver. Its ephemeral refs are never exported to Browse.
+struct BasketPair {
+    session: String,
+    rows: [BasketEntryDto; 2],
+}
+impl ReadGateSourceResolver for BasketPair {
+    fn resolve_source(
+        &self,
+        source: &PreviewSourceRef,
+    ) -> Result<ResolvedContentSource, SourceResolutionError> {
+        if let PreviewSourceRef::Ephemeral {
+            browse_session_id,
+            entry_id,
+        } = source
+        {
+            if browse_session_id == &self.session {
+                if let Some(row) = self.rows.iter().find(|row| &row.id == entry_id) {
+                    return Ok(ResolvedContentSource::from_backend_path(
+                        row.path.clone().into(),
+                    ));
+                }
+            }
+        }
+        Err(SourceResolutionError::Unavailable)
+    }
+}
+
+type Pinned = (PreviewSourceRef, String);
+
 impl FileWorkspaceRuntime {
+    fn basket_pair(&self, ids: &[String; 2]) -> Option<[BasketEntryDto; 2]> {
+        let page = self
+            .basket_page(BasketPageRequest {
+                offset: 0,
+                limit: 3,
+            })
+            .ok()?;
+        if page.total != 2
+            || ids[0] == ids[1]
+            || !page.entries.iter().zip(ids).all(|(row, id)| {
+                &row.id == id
+                    && !row.is_directory
+                    && row.status == "available"
+                    && row.expected_object.is_some()
+            })
+        {
+            return None;
+        }
+        page.entries.try_into().ok()
+    }
+
+    pub(super) fn compare_basket(
+        &self,
+        ids: &[String; 2],
+        stopped: impl Fn() -> bool,
+    ) -> Option<bool> {
+        if stopped() {
+            return None;
+        }
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let pair = Arc::new(BasketPair {
+            session: Self::next_id("basket-compare"),
+            rows: self.basket_pair(ids)?,
+        });
+        let gate =
+            MaterializationReadGate::new(Arc::clone(&pair), ReadGateConfig::default()).ok()?;
+        let pin = |row: &BasketEntryDto| {
+            let (volume, object, modified) = row.expected_object.as_ref()?;
+            let source = PreviewSourceRef::Ephemeral {
+                browse_session_id: pair.session.clone(),
+                entry_id: row.id.clone(),
+            };
+            let version = gate.comparison_version(&source, |identity| {
+                identity.platform_volume_id.as_ref() == Some(volume)
+                    && identity.platform_file_id.as_ref() == Some(object)
+                    && Some(identity.size) == row.size
+                    && identity.modified_ns.map(i128::from) == *modified
+            })?;
+            Some((source, version))
+        };
+        let pins = [pin(&pair.rows[0])?, pin(&pair.rows[1])?];
+        let result = Self::compare_pinned(&gate, &pins, deadline, || {
+            stopped() || self.ensure_live().is_err()
+        })?;
+        let current = self.basket_pair(ids)?;
+        (current.iter().zip(&pair.rows).all(|(now, old)| {
+            now.path == old.path
+                && now.expected_object == old.expected_object
+                && now.size == old.size
+        }) && !stopped()
+            && Instant::now() < deadline)
+            .then_some(result)
+    }
+
     fn comparison_source(&self, entry: &BrowseEntryRef) -> Option<(PreviewSourceRef, String)> {
         self.ensure_live().ok()?;
         let row = self.inner.browse.resolve_current_entry(entry).ok()?;
@@ -82,12 +180,30 @@ impl FileWorkspaceRuntime {
         // Pin both versions before either read. Browse refs can expire on refresh.
         let a = self.comparison_source(left)?;
         let b = self.comparison_source(right)?;
+        let pins = [a, b];
+        let invalid = || {
+            stopped()
+                || [left, right]
+                    .iter()
+                    .any(|entry| self.inner.browse.resolve_entry_generation(entry).is_err())
+        };
+        let same = Self::compare_pinned(&self.inner.read_gate, &pins, deadline, invalid)?;
+        (self.comparison_source(left)? == pins[0]
+            && self.comparison_source(right)? == pins[1]
+            && !invalid()
+            && Instant::now() < deadline)
+            .then_some(same)
+    }
+
+    fn compare_pinned(
+        gate: &MaterializationReadGate,
+        pins: &[Pinned; 2],
+        deadline: Instant,
+        stopped: impl Fn() -> bool,
+    ) -> Option<bool> {
         let recheck = || {
-            [&a, &b].iter().all(|(source, version)| {
-                self.inner
-                    .read_gate
-                    .comparison_access_current(source, version)
-            })
+            pins.iter()
+                .all(|(source, version)| gate.comparison_access_current(source, version))
         };
         if !recheck() {
             return None;
@@ -105,49 +221,33 @@ impl FileWorkspaceRuntime {
             );
             let mut digest = blake3::Hasher::new();
             let checks = std::cell::Cell::new(0_u32);
-            self.inner
-                .read_gate
-                .stream_verified_source_to_writer(
-                    source,
-                    version,
-                    &context,
-                    VerifiedCopyBounds {
-                        max_total_bytes: MAX_FILE_BYTES,
-                        chunk_bytes: 256 * 1024,
-                    },
-                    || {
-                        if stopped() || Instant::now() >= deadline {
-                            return Err(PreviewReadAccessError::LeaseInvalid);
-                        }
-                        // The gate checks the lease both before and after each
-                        // 256 KiB chunk. Refresh both ACLs every ~16 MiB.
-                        checks.set(checks.get() + 1);
-                        if checks.get().is_multiple_of(128) && !recheck() {
-                            return Err(PreviewReadAccessError::LeaseInvalid);
-                        }
-                        // Disposing, refreshing or cancelling either enumeration revokes
-                        // its refs. Check without filesystem calls between chunks.
-                        for entry in [left, right] {
-                            self.inner
-                                .browse
-                                .resolve_entry_generation(entry)
-                                .map_err(|_| PreviewReadAccessError::LeaseInvalid)?;
-                        }
-                        Ok(())
-                    },
-                    &mut digest,
-                )
-                .ok()?;
+            gate.stream_verified_source_to_writer(
+                source,
+                version,
+                &context,
+                VerifiedCopyBounds {
+                    max_total_bytes: MAX_FILE_BYTES,
+                    chunk_bytes: 256 * 1024,
+                },
+                || {
+                    if stopped() || Instant::now() >= deadline {
+                        return Err(PreviewReadAccessError::LeaseInvalid);
+                    }
+                    // The gate checks the lease both before and after each
+                    // 256 KiB chunk. Refresh both ACLs every ~16 MiB.
+                    checks.set(checks.get() + 1);
+                    if checks.get().is_multiple_of(128) && !recheck() {
+                        return Err(PreviewReadAccessError::LeaseInvalid);
+                    }
+                    Ok(())
+                },
+                &mut digest,
+            )
+            .ok()?;
             Some(digest.finalize())
         };
-        let same = hash(&a)? == hash(&b)?;
-        if stopped()
-            || self.comparison_source(left)? != a
-            || self.comparison_source(right)? != b
-            || !recheck()
-            || stopped()
-            || Instant::now() >= deadline
-        {
+        let same = hash(&pins[0])? == hash(&pins[1])?;
+        if stopped() || !recheck() || stopped() || Instant::now() >= deadline {
             return None;
         }
         Some(same)

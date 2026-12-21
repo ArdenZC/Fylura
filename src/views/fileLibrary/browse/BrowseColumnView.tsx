@@ -78,6 +78,7 @@ export function BrowseColumnView({
   // selection or a multi-selection keeps the columns alone; the Inspector
   // still owns the full selection summary.
   const previewEntry = selectedFiles.length === 1 ? selectedFiles[0] : null;
+  const previewVisible = previewEntry !== null;
   const locationLabel = source.breadcrumbs.length > 1
     ? source.breadcrumbs.slice(1).map((crumb) => crumb.label).join(" / ")
     : source.breadcrumbs.at(-1)?.label ?? "";
@@ -91,7 +92,7 @@ export function BrowseColumnView({
       if (node) node.scrollLeft = node.scrollWidth;
     });
     return () => cancelAnimationFrame(frame);
-  }, [source.breadcrumbs.length, lastCrumbKey, previewEntry?.renderKey]);
+  }, [source.breadcrumbs.length, lastCrumbKey, previewVisible]);
 
   return (
     <div

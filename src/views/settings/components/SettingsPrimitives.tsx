@@ -9,8 +9,7 @@ import {
   type CSSProperties,
   type KeyboardEvent,
   type ReactNode,
-  type RefObject,
-  type WheelEvent
+  type RefObject
 } from "react";
 import { createPortal } from "react-dom";
 import { Check, ChevronDown, ChevronRight, FolderSearch, HardDrive, Info, Search, SlidersHorizontal, Sparkles, X, type LucideIcon } from "lucide-react";
@@ -368,6 +367,32 @@ function SettingsSearchResults({
   );
 }
 
+function useSettingsNavScroll() {
+  const navRef = useRef<HTMLElement | null>(null);
+  useEffect(() => {
+    const nav = navRef.current;
+    if (!nav) return;
+    const scrollStrip = (event: WheelEvent) => {
+      // Native horizontal scrolling owns trackpad momentum, including diagonal swipes.
+      if (event.deltaX || !event.deltaY || event.ctrlKey || event.metaKey || event.shiftKey ||
+          event.altKey || !event.cancelable || event.defaultPrevented) return;
+      const width = nav.clientWidth;
+      const limit = nav.scrollWidth - width;
+      if (limit <= 0 || nav.scrollHeight > nav.clientHeight) return;
+      const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? width : 1;
+      const left = nav.scrollLeft;
+      const next = Math.max(0, Math.min(limit, left + event.deltaY * unit));
+      if (next === left) return;
+      event.preventDefault();
+      nav.scrollLeft = next;
+    };
+    nav.addEventListener("wheel", scrollStrip, { passive: false });
+    return () => nav.removeEventListener("wheel", scrollStrip);
+  }, []);
+
+  return navRef;
+}
+
 export function SettingsLayout({
   sections,
   activeSectionId,
@@ -394,6 +419,7 @@ export function SettingsLayout({
   const [pendingFocus, setPendingFocus] = useState<{ targetId: string; nonce: number } | null>(null);
   const focusNonceRef = useRef(0);
   const [counts, setCounts] = useState<Record<string, number>>({});
+  const navRef = useSettingsNavScroll();
   const navButtonRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const sectionKey = sections.map((section) => section.id).join("|");
   const searching = Boolean(query.trim());
@@ -547,6 +573,7 @@ export function SettingsLayout({
     <div data-settings-v340 data-settings-layout>
       <aside data-settings-section-nav-shell>
         <nav
+          ref={navRef}
           aria-label={sectionLabel}
           data-settings-section-nav
           className="settings-v340-nav"
@@ -650,22 +677,13 @@ export function SettingsSectionNav({
   sectionLabel: string;
 }) {
   const buttonRefs = useRef<Array<HTMLButtonElement | null>>([]);
-  const navRef = useRef<HTMLElement | null>(null);
+  const navRef = useSettingsNavScroll();
   const activeIndex = sections.findIndex((section) => section.id === activeSectionId);
 
   useEffect(() => {
     if (activeIndex < 0) return;
     centerSettingsNavItem(navRef.current, buttonRefs.current[activeIndex]);
   }, [activeIndex]);
-
-  function handleWheel(event: WheelEvent<HTMLElement>) {
-    const nav = navRef.current;
-    if (!nav || nav.scrollWidth <= nav.clientWidth) return;
-    const delta = Math.abs(event.deltaX) >= Math.abs(event.deltaY) ? event.deltaX : event.deltaY;
-    if (!delta) return;
-    event.preventDefault();
-    nav.scrollLeft += delta;
-  }
 
   function moveFocus(event: KeyboardEvent<HTMLButtonElement>, index: number) {
     const isNext = event.key === "ArrowRight" || event.key === "ArrowDown";
@@ -688,7 +706,6 @@ export function SettingsSectionNav({
         aria-label={sectionLabel}
         data-settings-section-nav
         className="settings-v340-nav"
-        onWheel={handleWheel}
       >
         {sections.map((section, index) => {
           const active = activeSectionId === section.id;

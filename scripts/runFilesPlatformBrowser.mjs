@@ -59,6 +59,18 @@ try {
       await page.locator('.wb-pathbar:visible button[title="前进"]:enabled').first().waitFor();
       await page.keyboard.press(mac ? "Meta+]" : "Alt+ArrowRight");
       await atPath(desktop + "/mock-folder");
+      if (mac) {
+        await page.locator('[data-file-library-view=columns]').click();
+        const columns = page.locator(".browse-columns");
+        // Constrain this pane like a narrow split view.
+        await columns.evaluate(el => { el.style.maxWidth = "260px"; });
+        await page.locator('.browse-column-list[role=listbox]').hover();
+        await columns.evaluate(el => { el.scrollLeft = el.scrollWidth; });
+        const right = await columns.evaluate(el => el.scrollLeft);
+        assert(right > 45);
+        await page.mouse.wheel(-45, 0);
+        await page.waitForFunction(x => document.querySelector(".browse-columns").scrollLeft < x, right);
+      }
       await page.locator('[data-file-library-view=grid]').click();
       const grid = page.locator("[data-browse-grid]");
       await grid.focus();
@@ -89,6 +101,25 @@ try {
       await page.getByText(/本次操作已结束/).waitFor();
       await atPath("C:/U3/Finder/Documents/Workspace");
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
+      await page.setViewportSize({ width: 580, height: 640 });
+      await page.locator("[data-nav-target=settings]").click();
+      const nav = page.locator("[data-settings-section-nav]");
+      await nav.waitFor();
+      assert(await nav.evaluate(el => el.scrollWidth - el.clientWidth >= 60));
+      await nav.hover();
+      await page.mouse.wheel(30, 0);
+      await page.waitForFunction(() => document.querySelector("[data-settings-section-nav]").scrollLeft === 30);
+      // At 2x, the engines report different CSS deltas for the same physical wheel input.
+      await nav.evaluate(el => {
+        el.addEventListener("wheel", event => { el.dataset.wheel = JSON.stringify({
+          delta: event.deltaY, consumed: event.defaultPrevented, left: el.scrollLeft
+        }); }, { once: true });
+      });
+      await page.mouse.wheel(0, 30);
+      await page.waitForFunction(() => document.querySelector("[data-settings-section-nav]").dataset.wheel);
+      const { delta, consumed, left } = await nav.evaluate(el => JSON.parse(el.dataset.wheel));
+      assert(consumed && delta > 0);
+      assert.equal(left, 30 + delta);
       if (mac) {
         await page.setViewportSize({ width: 820, height: 640 });
         const controls = page.locator('.zc-app-frame[data-platform="macos"] .zc-mac-controls');

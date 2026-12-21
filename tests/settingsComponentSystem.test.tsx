@@ -866,7 +866,26 @@ describe("settings component system", () => {
     expect(HTMLElement.prototype.scrollIntoView).not.toHaveBeenCalled();
 
     await act(async () => nav.dispatchEvent(new WheelEvent("wheel", { deltaY: 30, bubbles: true, cancelable: true })));
-    expect(nav.scrollLeft).toBe(250);
+    // scrollWidth 420 minus clientWidth 180 leaves 240px of travel.
+    expect(nav.scrollLeft).toBe(240);
+    const wheel = (options: WheelEventInit) => {
+      const event = new WheelEvent("wheel", { bubbles: true, cancelable: true, ...options });
+      // happy-dom's WheelEvent extends UIEvent, so it omits MouseEvent modifiers.
+      for (const key of ["ctrlKey", "metaKey", "shiftKey", "altKey"] as const) {
+        Object.defineProperty(event, key, { value: !!options[key] });
+      }
+      return nav.dispatchEvent(event);
+    };
+    expect(wheel({ deltaY: 20 })).toBe(true);
+    expect(wheel({ deltaY: -1, deltaMode: 1 })).toBe(false);
+    expect(nav.scrollLeft).toBe(224);
+    for (const input of [{ deltaX: 8 }, { deltaX: 4, deltaY: 10 }, { ctrlKey: true },
+      { shiftKey: true }, { metaKey: true }, { cancelable: false }]) {
+      expect(wheel({ deltaY: -10, ...input })).toBe(true);
+      expect(nav.scrollLeft).toBe(224);
+    }
+    expect(wheel({ deltaY: -1, deltaMode: 2 })).toBe(false);
+    expect(nav.scrollLeft).toBe(44);
 
     await act(async () => buttons[1].dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true })));
     expect(buttons[0].getAttribute("aria-current")).toBe("location");

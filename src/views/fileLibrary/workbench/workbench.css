@@ -22,6 +22,7 @@
   min-width: 0;
   flex: 1;
   overflow-x: auto;
+  overscroll-behavior-x: contain;
   scrollbar-width: thin;
 }
 .wb-tab {

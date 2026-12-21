@@ -12,6 +12,7 @@
   min-height: 0;
   flex: 1 1 auto;
   overflow-x: auto;
+  overscroll-behavior-x: contain;
   overflow-y: hidden;
   border-radius: var(--zc-radius-row);
   background: var(--zc-surface);
@@ -62,7 +63,8 @@
   min-height: 0;
   flex: 1 1 auto;
   overflow-y: auto;
-  overscroll-behavior: contain;
+  /* Let horizontal gestures reach the column strip under the pointer. */
+  overscroll-behavior-y: contain;
   margin: 0;
   padding: 5px 5px 12px;
   list-style: none;

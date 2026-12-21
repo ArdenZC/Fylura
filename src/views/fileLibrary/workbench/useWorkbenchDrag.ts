@@ -1,3 +1,4 @@
+import { edgeSpeed } from "./trackpad";
 import type { BrowseEntryRef } from "../../../types/fileWorkspace";
 import {
   useCallback,
@@ -161,6 +162,8 @@ export function useWorkbenchDrag({
   const registry = useRef(new WorkbenchPointerSessionRegistry());
   const mounted = useRef(true);
   const [feedback, setFeedback] = useState<InternalDropFeedback | null>(null);
+  const edgeFrame = useRef(0);
+  const edgeClock = useRef({ last: 0, remainder: 0 });
   const suppressedClick = useRef<HTMLElement | null>(null);
   const clickReset = useRef<number | undefined>(undefined);
 
@@ -179,6 +182,7 @@ export function useWorkbenchDrag({
     if (!current || (token && current.token !== token)) return;
     const cancelled = registry.current.cancel(current.pointerId, current.token) as PointerSession | null;
     if (!cancelled) return;
+    cancelAnimationFrame(edgeFrame.current);
     cancelled.observer?.disconnect();
     try {
       if (cancelled.sourceElement.hasPointerCapture(cancelled.pointerId))
@@ -346,31 +350,64 @@ export function useWorkbenchDrag({
         useAppStore.getState().showError(String(cause));
       });
     }
+    cancelAnimationFrame(edgeFrame.current);
     if (nativeDragOut && (event.clientX < -8 || event.clientY < -48 || event.clientX > window.innerWidth + 8 || event.clientY > window.innerHeight + 8)) {
       void startNativeDragOut(session);
       return;
     }
-    const target = resolvePointerPaneTarget(
-      event.clientX,
-      event.clientY,
-      session,
-      workbenchRef.current,
-      model,
-      wide,
-      active,
-    );
-    const next = target.kind === "target-pane" || target.kind === "folder" || target.kind === "browse-path" || target.kind === "saved-place"
-      ? {
-          paneId: target.pane.id,
-          action: (event.shiftKey ? "move" : "copy") as TransferAction,
-          label: target.kind === "folder" || target.kind === "browse-path" || target.kind === "saved-place" ? target.label : target.pane.path.split(/[\\/]/).filter(Boolean).at(-1) ?? target.pane.path,
-        }
-      : null;
-    setFeedback((current) =>
-      current?.paneId === next?.paneId && current?.action === next?.action && current?.label === next?.label
-        ? current
-        : next,
-    );
+    const { clientX, clientY, shiftKey } = event;
+    const refresh = () => {
+      const target = resolvePointerPaneTarget(
+        clientX,
+        clientY,
+        session,
+        workbenchRef.current,
+        model,
+        wide,
+        active,
+      );
+      const next = target.kind === "target-pane" || target.kind === "folder" || target.kind === "browse-path" || target.kind === "saved-place"
+        ? {
+            paneId: target.pane.id,
+            action: (shiftKey ? "move" : "copy") as TransferAction,
+            label: target.kind === "folder" || target.kind === "browse-path" || target.kind === "saved-place" ? target.label : target.pane.path.split(/[\\/]/).filter(Boolean).at(-1) ?? target.pane.path,
+          }
+        : null;
+      setFeedback((current) =>
+        current?.paneId === next?.paneId && current?.action === next?.action && current?.label === next?.label
+          ? current
+          : next,
+      );
+      return target;
+    };
+    const target = refresh();
+    // Keep the captured source row mounted. Scroll only an admitted destination.
+    if ((target.kind !== "target-pane" && target.kind !== "folder") || target.pane.id === session.sourcePaneId) return;
+    const list = document.elementFromPoint(clientX, clientY)?.closest<HTMLElement>("[data-browse-list], [data-browse-grid]");
+    if (!list || !workbenchRef.current?.contains(list)) return;
+    const clock = edgeClock.current;
+    if (performance.now() - clock.last > 80) {
+      clock.last = performance.now();
+      clock.remainder = 0;
+    }
+    const tick = (now: number) => {
+      if (!mounted.current || registry.current.current !== session || session.ended || session.nativeDragOutStarted ||
+          !list.isConnected || !list.contains(document.elementFromPoint(clientX, clientY))) return;
+      const rect = list.getBoundingClientRect();
+      const speed = edgeSpeed(clientY, rect.top, rect.bottom);
+      if (!speed) return;
+      const hit = refresh();
+      if ((hit.kind !== "target-pane" && hit.kind !== "folder") || hit.pane.id !== target.pane.id) return;
+      const top = list.scrollTop;
+      if (speed < 0 ? top <= 0 : top + list.clientHeight >= list.scrollHeight) return;
+      clock.remainder += speed * Math.min(40, Math.max(0, now - clock.last)) / 1000;
+      clock.last = now;
+      const step = Math.trunc(clock.remainder);
+      clock.remainder -= step;
+      if (step) list.scrollTop = top + step;
+      edgeFrame.current = requestAnimationFrame(tick);
+    };
+    edgeFrame.current = requestAnimationFrame(tick);
   }, [active, cancelSession, isCurrent, model, nativeDragOut, startNativeDragOut, t, wide, workbenchRef]);
 
   const completeDrop = useCallback(async (
@@ -431,6 +468,7 @@ export function useWorkbenchDrag({
   const onPointerUp = useCallback((event: ReactPointerEvent<HTMLDivElement>) => {
     const session = registry.current.current as PointerSession | null;
     if (!session || session.pointerId !== event.pointerId) return;
+    cancelAnimationFrame(edgeFrame.current);
     if (session.nativeDragOutStarted) {
       event.preventDefault();
       return;
@@ -506,6 +544,7 @@ export function useWorkbenchDrag({
     };
     window.addEventListener("keydown", escape);
     return () => {
+      cancelAnimationFrame(edgeFrame.current);
       mounted.current = false;
       unsubscribe();
       window.removeEventListener("keydown", escape);

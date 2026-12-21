@@ -791,6 +791,18 @@
   background: transparent;
 }
 
+.zc-preview-image-stage:has(.zc-preview-image-plane) {
+  display: block;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+.zc-preview-image-plane {
+  display: grid;
+  place-items: center;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+}
+
 .zc-preview-image-value {
   display: block;
   max-width: 100%;
@@ -1050,6 +1062,10 @@
 .zc-preview-pdf-page[data-preview-pdf-page-state="rendering"],
 .zc-preview-pdf-page[data-preview-pdf-page-state="loading"] {
   background: color-mix(in srgb, var(--zc-surface-subtle) 55%, transparent);
+}
+
+.zc-preview-pdf-scroll[style*="--pinch-preview"] .zc-preview-pdf-page canvas {
+  transform: scale(var(--pinch-preview));
 }
 
 .zc-preview-pdf-page canvas {

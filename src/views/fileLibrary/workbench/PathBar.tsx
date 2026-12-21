@@ -14,6 +14,7 @@ import {
 import { fileManagementApi } from "../../../api/fileManagementApi";
 import { useFileLibraryExperience } from "../FileLibraryExperienceProvider";
 import { isFileLibraryShortcutExcludedTarget } from "../fileLibraryInteraction";
+import { historySwipe } from "./trackpad";
 import { usePane } from "./PaneContext";
 import { readableError } from "../../../utils/viewHelpers";
 import { isBrowserMockEnabled } from "../../../utils/runtimeMode";
@@ -37,6 +38,7 @@ export function PathBar() {
   const editor = useRef<HTMLFormElement>(null);
   const editButton = useRef<HTMLButtonElement>(null);
   const restoreEditFocus = useRef(false);
+  const swipe = useRef(historySwipe());
   const cancelEditing = () => {
     restoreEditFocus.current = true;
     setEditing(false);
@@ -137,6 +139,24 @@ export function PathBar() {
     window.addEventListener("keydown", shortcut);
     return () => window.removeEventListener("keydown", shortcut);
   }, [pane?.focused, pane?.visible, activePath, platform, busy, controller]);
+  useEffect(() => {
+    const root = pane?.rootRef.current;
+    if (platform !== "darwin" || !root || !pane?.focused || !pane.visible) return;
+    const wheel = (event: WheelEvent) => {
+      const list = event.target instanceof Element
+        ? event.target.closest<HTMLElement>("[data-browse-list], [data-browse-grid]") : null;
+      const direction = swipe.current(event, !!list && !busy && !editing && !event.ctrlKey &&
+        list.scrollWidth <= list.clientWidth && !isFileLibraryShortcutExcludedTarget(event.target) &&
+        !document.querySelector('[aria-modal="true"]'));
+      if (!direction) return;
+      if (direction === "back" ? !canGoBack :
+          state.workspace.session.historyIndex >= state.workspace.session.history.length - 1) return;
+      void navigateHistory(direction);
+    };
+    root.addEventListener("wheel", wheel, { passive: true });
+    return () => root.removeEventListener("wheel", wheel);
+  }, [platform, pane?.rootRef, pane?.focused, pane?.visible, busy, editing, canGoBack, state.workspace.session, controller]);
+
   async function navigate(path: string) {
     if (busy || !path.trim()) return;
     setBusy(true);

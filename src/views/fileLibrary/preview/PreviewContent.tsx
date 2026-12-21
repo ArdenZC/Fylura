@@ -1,3 +1,4 @@
+import { usePreviewPinch } from "./usePreviewPinch";
 import { sampleTint } from "../../../appearance/wallpaper";
 import { PreviewReader } from "./PreviewReader";
 import { File, Folder, LoaderCircle, TriangleAlert } from "lucide-react";
@@ -631,9 +632,18 @@ function ImageRepresentation({
     setAsset({ key: requestKey, status: "ready", url: loadedUrl, failure: undefined });
   };
 
+  const stage = useRef<HTMLDivElement>(null);
+  const [magnification, setMagnification] = useState(1);
+  useLayoutEffect(() => setMagnification(1), [requestKey]);
+  usePreviewPinch(stage, displayedAsset.status === "ready" ? displayedAsset.url : null,
+    magnification, 1, 5, setMagnification);
   const imageElement = displayedAsset.url === null ? null : (
     <img
       className="zc-preview-image-value"
+      style={magnification > 1 ? {
+        maxWidth: 100 / magnification + "%", maxHeight: 100 / magnification + "%",
+        transform: "scale(" + magnification + ")"
+      } : undefined}
       src={displayedAsset.url}
       alt={alt}
       onLoad={event => {
@@ -665,8 +675,11 @@ function ImageRepresentation({
         </div>
       ) : null}
       {displayedAsset.status === "ready" && displayedAsset.url !== null ? (
-        <div className="zc-preview-image-stage">
-          {imageElement}
+        <div ref={stage} className="zc-preview-image-stage"
+          onDoubleClick={() => setMagnification(1)}>
+          <div className="zc-preview-image-plane" style={{ width: magnification * 100 + "%", height: magnification * 100 + "%" }}>
+            {imageElement}
+          </div>
         </div>
       ) : displayedAsset.status === "loading" ? (
         <div className="zc-preview-image-stage" data-preview-image-loading="true">

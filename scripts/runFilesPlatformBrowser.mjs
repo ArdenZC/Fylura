@@ -60,6 +60,13 @@ try {
       await page.keyboard.press(mac ? "Meta+]" : "Alt+ArrowRight");
       await atPath(desktop + "/mock-folder");
       if (mac) {
+        await page.locator('[data-file-library-view=list]').click();
+        await list.hover();
+        await page.mouse.wheel(-145, 0);
+        await atPath(desktop);
+        await page.locator('.wb-pathbar:visible button[title="前进"]:enabled').first().waitFor();
+        await page.keyboard.press("Meta+]");
+        await atPath(desktop + "/mock-folder");
         await page.locator('[data-file-library-view=columns]').click();
         const columns = page.locator(".browse-columns");
         // Constrain this pane like a narrow split view.

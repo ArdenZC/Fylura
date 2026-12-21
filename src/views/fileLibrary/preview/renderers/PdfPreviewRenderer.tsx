@@ -1,3 +1,4 @@
+import { usePreviewPinch } from "../usePreviewPinch";
 import { LoaderCircle, Minus, Plus, RotateCcw } from "lucide-react";
 import {
   useCallback,
@@ -270,6 +271,12 @@ export function PdfPreviewRenderer({
       window.removeEventListener("resize", onScroll);
     };
   }, [updateCurrentPage]);
+
+  usePreviewPinch(scrollRef, status === "ready" && displayedScale !== null ? requestKey : null,
+    displayedScale ?? 1, 0.4, 3, value => {
+      setZoom(clampScale(value));
+      setScaleMode("manual");
+    }, true);
 
   function zoomBy(delta: number) {
     if (displayedScale === null) return;

@@ -377,6 +377,10 @@ export function FileManagementToolbar({ docked = false }: { docked?: boolean } =
   async function releaseUnused(ids: string[]) {
     await releaseTransferTickets(ids);
   }
+  function clipboardFeedback(action: "copy" | "cut", count: number) {
+    return t(action === "cut" ? "fmClipboardMoveReady" : "fmClipboardReady")
+      .replace("{count}", count.toLocaleString());
+  }
   function collect(action: "copy" | "cut" | "basket") {
     const current = currentSurface();
     if (action !== "basket" && current?.directorySelection && (current.count ?? 0) > TRANSFER_BATCH_SIZE) {
@@ -401,8 +405,9 @@ export function FileManagementToolbar({ docked = false }: { docked?: boolean } =
       void run(async () => {
         setNotice("");
         if (useFileManagementStore.getState().transferActive) throw Error("transfer_busy");
-        const written = await writeSystemClipboardForCopy(capturedSelection(), action === "cut");
-        if (written) setNotice(t(action === "cut" ? "fmClipboardMoveReady" : "fmClipboardReady"));
+        const capture = capturedSelection();
+        const written = await writeSystemClipboardForCopy(capture, action === "cut");
+        if (written) setNotice(clipboardFeedback(action, (await capture).length));
       });
       return;
     }
@@ -431,7 +436,7 @@ export function FileManagementToolbar({ docked = false }: { docked?: boolean } =
         useFileManagementStore.setState({ clipboard: { action: action === "cut" ? "move" : "copy", tickets } });
         await releaseUnused(old.clipboard?.tickets.map((ticket) => ticket.id) ?? []);
       }
-      setNotice(t(action === "basket" ? "fmAdded" : action === "cut" ? "fmClipboardMoveReady" : "fmClipboardReady"));
+      setNotice(action === "basket" ? t("fmAdded") : clipboardFeedback(action, tickets.length));
     });
   }
   async function addDirectorySelectionToBasket(current: NonNullable<ReturnType<typeof currentSurface>>) {
@@ -1939,6 +1944,14 @@ export function FileManagementToolbar({ docked = false }: { docked?: boolean } =
       <button className={buttonGhost} disabled={disabled} aria-label={t("fmCut")} title={directorySelectionLimit ? t("fmDirectorySelectionBatchInfo") : t("fmCut")} data-fm-primary-action onClick={() => collect("cut")}><Scissors size={14}/><span className="fm-action-label">{t("fmCut")}</span></button>
       <button className={buttonGhost} disabled={pasteDisabled} aria-label={`${t("fmPaste")}${state.clipboard?.tickets.length ? ` (${state.clipboard.tickets.length})` : ""}`} title={t("fmPaste")} data-fm-primary-action data-fm-group-end onClick={() => paste()}><ClipboardPaste size={14}/><span className="fm-action-label">{t("fmPaste")}</span>{state.clipboard?.tickets.length ? ` (${state.clipboard.tickets.length})` : ""}</button>
   </>;
+  // Keep feedback outside the docked toolbar's flex layout.
+  const feedback = focused && (error || notice) ? (
+    <div className="fm-notice" role={error ? "alert" : "status"} aria-atomic="true">
+      <span>{error || notice}</span>
+      <button type="button" className={buttonGhost} aria-label={t("fmDismiss")} onClick={dismissNotice}><X size={14}/></button>
+    </div>
+  ) : null;
+  const feedbackHost = feedback && docked ? tabCtaSlot?.closest(".wb-workbench") : null;
   return <section className="fm-workflow" aria-label={t("fmActions")} data-file-management data-compact-dock={compactDock || undefined}>
     <div className="fm-toolbar fm-primary-toolbar">
       <span className="fm-selection" data-has-selection={!disabled} aria-live="polite">{t("fmSelection")} <strong>{selected}</strong></span>
@@ -1950,7 +1963,7 @@ export function FileManagementToolbar({ docked = false }: { docked?: boolean } =
       {!!state.results.length && <button className={cn(buttonGhost, "fm-result-trigger fm-op-results-trigger")} aria-expanded={panel === "results"} onClick={(event) => panel === "results" ? closePanel() : openPanel("results", event.currentTarget)}>{state.results.some((log) => log.status !== "success") ? <AlertTriangle size={14}/> : <Check size={14}/>}<span>{resultsSummary}</span></button>}
       {docked && tabCtaSlot && focused ? createPortal(<>{quickActions}{organizeCtaButton}</>, tabCtaSlot) : organizeCtaButton}
     </div>
-    {focused && (error || notice) && <div className="fm-notice" role={error ? "alert" : "status"}>{error || notice}<button className={buttonGhost} aria-label={t("fmDismiss")} onClick={dismissNotice}><X size={14}/></button></div>}
+    {feedbackHost ? createPortal(feedback, feedbackHost) : feedback}
       {focused && !panelOpen && state.activeTransferTask && state.transferRunning && <aside className="fm-task-progress" role="status" aria-live="polite">
       <div className="fm-task-heading"><strong>{liveTaskProgress?.phase ? taskPhaseLabel(liveTaskProgress.phase) : state.activeTransferTask.phase === "preview" ? t("fmPreparing") : liveTaskProgress ? `${liveTaskProgress.processed}/${liveTaskProgress.total} · ${t("fmTaskItems")}` : state.activeTransferTask.phase === "canceling" ? t("fmCancelPending") : t("fmExecuting")}</strong><button className={buttonGhost} disabled={state.activeTransferTask.cancelRequested} onClick={cancelRunningTransfer}>{state.activeTransferTask.cancelRequested ? t("fmCancelPending") : t("fmCancelRunning")}</button></div>
       {taskProgressBar(liveTaskProgress)}

@@ -28,7 +28,29 @@
 .fm-place-link strong, .fm-place-link small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .fm-place-link small { color: var(--zc-text-secondary); font-size: 11px; }
 .fm-notice { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; overflow-wrap: anywhere; }
-.fm-notice button { padding: 2px 5px; min-height: 24px; }
+.fm-notice button { flex: none; padding: 2px 5px; min-height: 24px; }
+.wb-workbench > .fm-notice {
+  position: absolute;
+  z-index: 20;
+  inset-inline: 12px;
+  bottom: 44px;
+  margin-inline: auto;
+  width: fit-content;
+  max-width: min(480px, calc(100% - 24px));
+  max-height: 35%;
+  overflow: auto;
+  padding: 7px 10px 7px 14px;
+  line-height: 1.55;
+  text-wrap: pretty;
+  color: var(--zc-text-primary);
+  background: var(--zc-surface-overlay);
+  border: 1px solid var(--zc-border-strong);
+  border-radius: var(--zc-radius-floating);
+  box-shadow: var(--zc-shadow-menu);
+}
+.wb-workbench > .fm-notice[role="alert"] { color: var(--zc-danger-text); }
+.wb-workbench > .fm-notice[role="status"] { pointer-events: none; }
+.wb-workbench > .fm-notice button { pointer-events: auto; }
 .fm-muted, .fm-path { font-size: 11px; color: var(--zc-text-secondary); }
 .fm-path { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .fm-empty { padding: 24px 0; font-size: 12px; color: var(--zc-text-secondary); text-align: center; }

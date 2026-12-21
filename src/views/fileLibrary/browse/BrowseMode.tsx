@@ -758,7 +758,7 @@ export function BrowseMode({ locationRow, contextOpen }: { locationRow?: ReactNo
               tone="info"
               title={t("browseEnumerationLoading")}
               description={t("fileLibraryBrowseTargetDesc")}
-              primaryAction={<LoaderCircle className="animate-spin" size={18} aria-label={t("browseEnumerationLoading")} />}
+              primaryAction={<LoaderCircle className="animate-spin motion-reduce:animate-none" size={18} aria-hidden="true" />}
             />
           ) : viewMode !== "columns" && source.enumerationState === "complete" && visibleEntries.length === 0 ? (
             <div className="browse-empty" data-browse-empty="true"

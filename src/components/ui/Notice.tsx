@@ -40,7 +40,7 @@ export function NoticeBanner({
     },
     createElement(
       "div",
-      { className: "min-w-0" },
+      { className: "min-w-0 [overflow-wrap:anywhere] text-pretty" },
       title ? createElement("strong", { className: "block text-[var(--zc-text-primary)]" }, title) : null,
       children ? createElement("div", { className: cn(title && "mt-1", "leading-6") }, children) : null
     ),
@@ -98,7 +98,7 @@ export function StateBlock({
     },
     createElement(
       "div",
-      { className: cn("grid max-w-xl justify-items-center", isCompact ? "gap-2" : "gap-2.5") },
+      { className: cn("grid min-w-0 max-w-xl justify-items-center [overflow-wrap:anywhere]", isCompact ? "gap-2" : "gap-2.5") },
       createElement(
         "span",
         {
@@ -110,8 +110,8 @@ export function StateBlock({
       createElement(
         "div",
         null,
-        createElement("strong", { className: cn("block text-[var(--zc-text-primary)]", isCompact ? "text-sm" : "text-base") }, title),
-        description ? createElement("span", { className: cn(isCompact ? quietText : metadataText, "mt-1 block") }, description) : null
+        createElement("strong", { className: cn("block text-balance text-[var(--zc-text-primary)]", isCompact ? "text-sm" : "text-base") }, title),
+        description ? createElement("span", { className: cn(isCompact ? quietText : metadataText, "mt-1 block text-pretty leading-relaxed") }, description) : null
       ),
       primaryAction || secondaryAction
         ? createElement("div", { className: "flex flex-wrap justify-center gap-2" }, primaryAction, secondaryAction)

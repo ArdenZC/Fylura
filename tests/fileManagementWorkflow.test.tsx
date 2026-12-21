@@ -475,6 +475,8 @@ describe("File Library manual management workflow", () => {
     vi.mocked(api.executeTransfer).mockResolvedValueOnce({ batch_id: "batch", logs: result(["success", "success"]).map((log, index) => ({ ...log, operation_type: action, path_after: `${destination}${tickets[index]!.name}` })) });
     await render();
     await click(t(action === "move" ? "fmCut" : "fmCopy"));
+    expect(document.querySelector('.fm-notice[role="status"]')?.textContent)
+      .toContain(t(action === "move" ? "fmClipboardMoveReady" : "fmClipboardReady").replace("{count}", "2"));
     expect(api.captureTransfer).toHaveBeenCalledWith({ refs });
     useFileManagementStore.setState({ surface: () => ({ signature: "empty-destination", count: 0, browse: { sessionId: "target", pathRef: { id: "target" } }, routingHint: destination, refresh, clear }) });
     await render();

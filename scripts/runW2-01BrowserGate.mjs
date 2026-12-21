@@ -99,7 +99,7 @@ async function openDetachedBrowse(page) {
   await openLibrary(page);
   await page.getByRole("tab", { name: "Browse Folder", exact: true }).click();
   await page.waitForSelector('.file-library-workspace[data-mode="browse"][data-detached-browse="true"]', { state: "visible" });
-  await page.getByText("No folder is open. Nothing is being read, indexed, or added to your File Library.", { exact: true }).waitFor({ state: "visible" });
+  await page.locator('.browse-start-heading').getByText("Choose a location to browse. Opening a folder does not automatically index it or add files to your library.", { exact: true }).waitFor({ state: "visible" });
 }
 
 async function openOverview(page) {
@@ -219,7 +219,7 @@ async function runDetached(page, viewport, state) {
   const result = evaluateW201ProjectionGate(measurement, viewport, "detached-browse");
   state.results.projection = result;
   assertGate("detached-browse", viewport, measurement, result, {
-    currentStateCopy: "No folder is open. Nothing is being read, indexed, or added to your File Library."
+    currentStateCopy: "Choose a location to browse. Opening a folder does not automatically index it or add files to your library."
   });
   if (await page.locator('[data-vault-presentation="embedded"]').count() !== 0) {
     throw new GateFailure("detached-browse failed: embedded Vault content was mounted", measurementDiagnostic(

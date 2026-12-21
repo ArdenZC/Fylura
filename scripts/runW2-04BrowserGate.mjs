@@ -51,7 +51,7 @@ async function runScene(viewport) {
     await page.waitForSelector('.file-library-workspace[data-mode="library"]');
     await page.getByRole("tab", { name: "Browse Folder", exact: true }).click();
     await page.waitForSelector('.file-library-workspace[data-mode="browse"][data-detached-browse="true"]');
-    await page.getByText("No folder is open. Nothing is being read, indexed, or added to your File Library.", { exact: true }).waitFor();
+    await page.locator('.browse-start-heading').getByText("Choose a location to browse. Opening a folder does not automatically index it or add files to your library.", { exact: true }).waitFor();
 
     const locations = page.locator('[data-browse-location="true"]');
     await locations.first().waitFor();

@@ -29,6 +29,12 @@
   min-height: 36px;
   align-items: center;
 }
+/* Isolate the scrolling tab strip's rounded shadow from the first WebView2
+   workspace paint. Keep the controls and menu hosts on their existing layers. */
+:root[data-appearance="liquid"] .zc-shell-body[data-sidebar-mode="expanded"]
+  [data-workbench][data-platform="win32"] > .wb-tabs-row > .wb-tabs {
+  transform: translateZ(0);
+}
 :root[data-appearance="liquid"] :where(.wb-workbench:not([data-finder-single="true"])) > .wb-tabs-row > .wb-tabs {
   flex: 0 1 auto;
   min-width: min(80px, 14%);

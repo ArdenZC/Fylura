@@ -6,6 +6,11 @@
 
 #![allow(dead_code)]
 
+mod opening;
+#[cfg(windows)]
+mod sort_metadata;
+use opening::PendingOpen;
+
 use super::{
     BrowseEntryRef, BrowseEnumerationRef, BrowsePathRef, LocationRef, MaterializationState,
 };
@@ -800,6 +805,8 @@ pub(crate) struct BrowseService {
     limits: BrowseLimits,
     #[cfg(test)]
     test_publish_gate: Mutex<Option<Arc<TestPublishGate>>>,
+    #[cfg(test)]
+    test_open_gate: Mutex<Option<Arc<TestPublishGate>>>,
 }
 
 impl Default for BrowseService {
@@ -815,6 +822,8 @@ impl BrowseService {
             limits: limits.validate()?,
             #[cfg(test)]
             test_publish_gate: Mutex::new(None),
+            #[cfg(test)]
+            test_open_gate: Mutex::new(None),
         })
     }
 
@@ -851,7 +860,7 @@ impl BrowseService {
         }
 
         self.verify_session_root(browse_session_id)?;
-        let mut sessions = self
+        let sessions = self
             .sessions
             .lock()
             .map_err(|_| BrowseError::StateUnavailable)?;
@@ -868,7 +877,18 @@ impl BrowseService {
             .path
             .clone();
         let root_identity = source.root_identity.clone();
+        drop(sessions);
         validate_directory_path(&path)?;
+        let mut sessions = self
+            .sessions
+            .lock()
+            .map_err(|_| BrowseError::StateUnavailable)?;
+        if !sessions
+            .get(browse_session_id)
+            .is_some_and(|source| source.location_id == *location_id)
+        {
+            return Err(BrowseError::InvalidLocationRef);
+        }
         self.start_session_locked(
             &mut sessions,
             BackendResolvedDirectory { path },
@@ -919,6 +939,7 @@ impl BrowseService {
                 paths,
                 entries: HashMap::new(),
                 selection_snapshot: None,
+                opening: None,
                 active: None,
             },
         );
@@ -958,10 +979,7 @@ impl BrowseService {
         };
         validate_directory_path(&path)?;
         let current = capture_browse_identity(&path).map_err(map_browse_identity_error)?;
-        if expected.physical_key.is_none()
-            || current.physical_key != expected.physical_key
-            || current.created_ns != expected.created_ns
-        {
+        if !same_directory_object(&expected, &current) {
             return Err(BrowseError::DirectoryUnavailable);
         }
         Ok(())
@@ -989,7 +1007,20 @@ impl BrowseService {
             .ok_or(BrowseError::InvalidPathRef)?
             .path
             .clone();
+        drop(sessions);
         validate_directory_path(&path)?;
+        let sessions = self
+            .sessions
+            .lock()
+            .map_err(|_| BrowseError::StateUnavailable)?;
+        if !sessions
+            .get(session_id)
+            .ok_or(BrowseError::SessionNotFound)?
+            .paths
+            .contains_key(&path_ref.id)
+        {
+            return Err(BrowseError::InvalidPathRef);
+        }
         Ok(BackendResolvedDirectory { path })
     }
 
@@ -1055,51 +1086,7 @@ impl BrowseService {
         self.validate_request_id(&request_id)?;
         let page_size = self.limits.page_size(page_size)?;
         let query = query.normalized()?;
-        self.verify_session_root(session_id)?;
-
-        #[cfg(all(test, feature = "performance-test-tauri"))]
-        stage_trace::mark(1);
-        let enumeration = {
-            let mut sessions = self
-                .sessions
-                .lock()
-                .map_err(|_| BrowseError::StateUnavailable)?;
-            #[cfg(all(test, feature = "performance-test-tauri"))]
-            stage_trace::mark(2);
-            let session = sessions
-                .get_mut(session_id)
-                .ok_or(BrowseError::SessionNotFound)?;
-            session.selection_snapshot = None;
-            let stored_path = session
-                .paths
-                .get_mut(&path_ref.id)
-                .ok_or(BrowseError::InvalidPathRef)?;
-            stored_path.pinned = true;
-            let path = stored_path.path.clone();
-            validate_directory_path(&path)?;
-            let source = fs::read_dir(&path).map_err(map_directory_error)?;
-
-            #[cfg(all(test, feature = "performance-test-tauri"))]
-            stage_trace::mark(3);
-            if let Some(previous) = session.active.take() {
-                invalidate_entries_for_enumeration(session, &previous.identity.enumeration_id);
-                previous.cancel(CancelReason::Superseded);
-            }
-
-            #[cfg(all(test, feature = "performance-test-tauri"))]
-            stage_trace::mark(4);
-            let enumeration = Arc::new(EnumerationState::new_with_query(
-                BrowseEnumerationRef {
-                    session_id: session_id.to_string(),
-                    request_id,
-                    enumeration_id: opaque_id(),
-                },
-                source,
-                query,
-            ));
-            session.active = Some(Arc::clone(&enumeration));
-            enumeration
-        };
+        let enumeration = self.open_enumeration(session_id, request_id, path_ref, query)?;
 
         #[cfg(all(test, feature = "performance-test-tauri"))]
         stage_trace::mark(5);
@@ -1160,10 +1147,12 @@ impl BrowseService {
         enumeration.cancel(CancelReason::Explicit);
         invalidate_entries_for_enumeration(session, &enumeration.identity.enumeration_id);
         session.active = None;
+        // The last Arc may close a remote directory or drop a large sort buffer.
+        drop(sessions);
         Ok(())
     }
 
-    /// Cancel the active enumeration by its caller-owned request id. This is
+    /// Cancel the opening or active enumeration by its caller-owned request id. This is
     /// the cancellation seam for a start request whose opaque enumeration ref
     /// has not been published yet; BrowseService still validates the active
     /// identity and owns the cancellation token.
@@ -1179,6 +1168,13 @@ impl BrowseService {
         let session = sessions
             .get_mut(session_id)
             .ok_or(BrowseError::SessionNotFound)?;
+        if let Some(pending) = session
+            .opening
+            .take_if(|pending| pending.request_id == request_id)
+        {
+            pending.cancel();
+            return Ok(());
+        }
         let enumeration = session
             .active
             .clone()
@@ -1187,6 +1183,7 @@ impl BrowseService {
         enumeration.cancel(CancelReason::Explicit);
         invalidate_entries_for_enumeration(session, &enumeration.identity.enumeration_id);
         session.active = None;
+        drop(sessions);
         Ok(())
     }
 
@@ -1198,9 +1195,11 @@ impl BrowseService {
         let session = sessions
             .get_mut(session_id)
             .ok_or(BrowseError::SessionNotFound)?;
+        session.opening = None;
         if let Some(enumeration) = session.active.take() {
             invalidate_entries_for_enumeration(session, &enumeration.identity.enumeration_id);
             enumeration.cancel(CancelReason::Invalidated);
+            drop(sessions);
         }
         Ok(())
     }
@@ -1262,6 +1261,13 @@ impl BrowseService {
         }
         if path_ref.id == session.root_path_ref.id {
             return Ok(());
+        }
+        if session
+            .opening
+            .as_ref()
+            .is_some_and(|pending| pending.path_ref_id == path_ref.id)
+        {
+            session.opening = None;
         }
         {
             let path = session
@@ -1939,14 +1945,15 @@ impl BrowseService {
 
         #[cfg(all(test, feature = "performance-test-tauri"))]
         stage_trace::mark(6);
-        let (pending_entries, complete) = match read_entries(&enumeration, page_size) {
-            Ok(result) => result,
-            Err(error) => {
-                enumeration.fail();
-                self.revoke_if_current(session_id, &enumeration)?;
-                return Err(error);
-            }
-        };
+        let (pending_entries, complete) =
+            match read_entries(&enumeration, page_size, ReadPurpose::Listing) {
+                Ok(result) => result,
+                Err(error) => {
+                    enumeration.fail();
+                    self.revoke_if_current(session_id, &enumeration)?;
+                    return Err(error);
+                }
+            };
 
         #[cfg(all(test, feature = "performance-test-tauri"))]
         stage_trace::mark(5);
@@ -2145,6 +2152,7 @@ struct BrowseSessionState {
     paths: HashMap<String, StoredPath>,
     entries: HashMap<String, StoredEntry>,
     selection_snapshot: Option<BrowseSelectionSnapshot>,
+    opening: Option<Arc<PendingOpen>>,
     active: Option<Arc<EnumerationState>>,
 }
 
@@ -2348,6 +2356,8 @@ impl CancelReason {
 
 #[derive(Debug)]
 struct PendingEntry {
+    #[cfg(windows)]
+    from_directory_record: bool,
     path: PathBuf,
     name: String,
     display_path: String,
@@ -2361,9 +2371,26 @@ struct PendingEntry {
     directory_identity: Option<PhysicalFileIdentity>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReadPurpose {
+    Listing,
+    DirectorySelection,
+}
+
+impl ReadPurpose {
+    fn read_sort_entry(self, entry: DirEntry) -> Result<PendingEntry, BrowseError> {
+        #[cfg(windows)]
+        if self == Self::Listing {
+            return sort_metadata::observe(entry);
+        }
+        read_entry(entry)
+    }
+}
+
 fn read_entries(
     enumeration: &EnumerationState,
     page_size: usize,
+    purpose: ReadPurpose,
 ) -> Result<(Vec<PendingEntry>, bool), BrowseError> {
     let mut source = enumeration
         .source
@@ -2382,7 +2409,8 @@ fn read_entries(
                 if source.sort_scanned > MAX_SORT_ENTRIES {
                     return Err(BrowseError::SortCapacityExceeded);
                 }
-                match read_entry(entry) {
+                let observed = purpose.read_sort_entry(entry);
+                match observed {
                     Ok(entry) if entry_matches_query(&entry, &enumeration.query) => {
                         source.buffered.push_back(entry)
                     }
@@ -2403,7 +2431,16 @@ fn read_entries(
             source.sort_ready = true;
         }
         let count = page_size.min(source.buffered.len());
-        let entries = source.buffered.drain(..count).collect();
+        let mut entries = Vec::with_capacity(count);
+        for entry in source.buffered.drain(..count) {
+            ensure_not_cancelled(enumeration)?;
+            #[cfg(windows)]
+            if entry.from_directory_record && !sort_metadata::still_current(&entry)? {
+                enumeration.skipped_entries.fetch_add(1, Ordering::AcqRel);
+                continue;
+            }
+            entries.push(entry);
+        }
         return Ok((entries, source.buffered.is_empty()));
     }
     let mut entries = Vec::with_capacity(page_size);
@@ -2456,7 +2493,7 @@ fn read_selection_directory(
     );
     let mut entries = Vec::new();
     loop {
-        let (page, complete) = read_entries(&enumeration, 256)?;
+        let (page, complete) = read_entries(&enumeration, 256, ReadPurpose::DirectorySelection)?;
         for entry in page {
             if !include_hidden && entry.is_hidden {
                 continue;
@@ -2567,6 +2604,14 @@ fn next_dir_entry(source: &mut EnumerationSource) -> Result<Option<DirEntry>, Br
 fn read_entry(entry: DirEntry) -> Result<PendingEntry, BrowseError> {
     let path = entry.path();
     let metadata = fs::symlink_metadata(&path).map_err(map_entry_error)?;
+    project_entry(entry, path, metadata)
+}
+
+fn project_entry(
+    entry: DirEntry,
+    path: PathBuf,
+    metadata: fs::Metadata,
+) -> Result<PendingEntry, BrowseError> {
     if matches!(
         classify_link_like(&path, &metadata),
         LinkLike::Unsafe | LinkLike::Unknown
@@ -2589,6 +2634,8 @@ fn read_entry(entry: DirEntry) -> Result<PendingEntry, BrowseError> {
         None
     };
     Ok(PendingEntry {
+        #[cfg(windows)]
+        from_directory_record: false,
         materialization: super::source_availability::from_metadata(&path, &metadata),
         is_hidden: is_hidden_entry(&name, &metadata),
         name,
@@ -2895,7 +2942,7 @@ pub(crate) mod stage_trace {
     use std::{cell::RefCell, time::Instant};
 
     pub const CAPACITY: usize = 40;
-    pub const STAGES: usize = 9;
+    pub const STAGES: usize = 10;
     // Stages partition the inner call; lock-held totals are supplementary,
     // overlapping envelopes (2+3+4 and 8), never added to the partition.
     // They include guard release/observer overhead; they are not exact native
@@ -2903,13 +2950,14 @@ pub(crate) mod stage_trace {
     pub const NAMES: [&str; STAGES] = [
         "request_validation",
         "open_sessions_lock_wait",
-        "lookup_directory_validation_open_lock_held",
+        "lookup_and_open_reservation_lock_held",
         "previous_enumeration_ref_invalidation_lock_held",
         "install_enumeration_lock_release_envelope",
         "current_check_cursor_and_envelope_mixed",
         "read_entries_metadata_source_lock_error_cleanup_mixed",
         "publication_sessions_lock_wait",
         "publication_refs_cursor_lock_release_envelope",
+        "directory_validation_open_and_cleanup_unlocked",
     ];
 
     #[derive(Clone, Copy, Debug, Default)]
@@ -3201,6 +3249,10 @@ pub(crate) mod stage_trace {
 
 #[cfg(test)]
 mod tests {
+    mod opening_races;
+    #[cfg(windows)]
+    mod sorted_listing;
+
     use super::*;
     use crate::file_workspace::EntryRef;
     use serde_json::json;
@@ -5161,7 +5213,8 @@ mod tests {
             },
             source,
         );
-        let (entries, complete) = read_entries(&enumeration, 8).expect("read siblings");
+        let (entries, complete) =
+            read_entries(&enumeration, 8, ReadPurpose::Listing).expect("read siblings");
         assert!(complete);
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].name, "visible.txt");

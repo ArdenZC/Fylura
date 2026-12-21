@@ -173,7 +173,7 @@ export async function scanNextBrowsePages({
   isCurrent,
   isPageAcceptable = () => true
 }: {
-  loadPage: () => Promise<BrowsePage | null>;
+  loadPage: (moreInBatch: boolean) => Promise<BrowsePage | null>;
   scanEmptyPages: boolean;
   isCurrent: () => boolean;
   isPageAcceptable?: (page: BrowsePage) => boolean;
@@ -183,7 +183,7 @@ export async function scanNextBrowsePages({
   const maxPages = scanEmptyPages ? QUERY_SCAN_PAGE_BATCH : 1;
   for (let turn = 0; turn < maxPages; turn += 1) {
     if (!isCurrent()) return { pages, entries, stale: true, failed: false };
-    const page = await loadPage();
+    const page = await loadPage(turn + 1 < maxPages);
     if (!isCurrent()) return { pages, entries, stale: true, failed: false };
     if (page === null) return { pages, entries, stale: false, failed: true };
     if (!isPageAcceptable(page)) return { pages, entries, stale: true, failed: false };
@@ -802,7 +802,9 @@ export function useBrowseSourceOwner({
     setEnumerationState("loading_more");
     try {
       const scan = await scanNextBrowsePages({
-        loadPage: () => controller.workspace.nextPage(BROWSE_PAGE_SIZE),
+        loadPage: (moreInBatch) => controller.workspace.nextPage(BROWSE_PAGE_SIZE, {
+          deferEmptyProgress: moreInBatch && query.sort !== undefined
+        }),
         scanEmptyPages: scanEmptyQueryPages,
         isCurrent: () => generationRef.current === generation
           && isExpectedBrowseTarget(expectedTargetKey, expectedSessionId),
@@ -836,7 +838,7 @@ export function useBrowseSourceOwner({
       }
       return [];
     }
-  }, [activePage, controller.workspace, enumerationState, isExpectedBrowseTarget, isQueryActive, mergePage, recordNetworkBrowseFailure, recordNetworkBrowseResult, sessionId, targetKey]);
+  }, [activePage, controller.workspace, enumerationState, isExpectedBrowseTarget, isQueryActive, mergePage, query.sort, recordNetworkBrowseFailure, recordNetworkBrowseResult, sessionId, targetKey]);
 
   const loadNextPage = useCallback(async () => {
     await loadNextPageEntries(isQueryActive);

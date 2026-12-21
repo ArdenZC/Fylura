@@ -258,6 +258,44 @@ describe("W1-10 File Workspace integration", () => {
     expect(requests).toEqual([{ query: { text: "sentinel", entryKind: "directory" } }]);
   });
 
+  it("coalesces only empty sort progress and keeps cursor ownership, omissions and EOF visible", async () => {
+    const empty: BrowsePage = {
+      sessionId: "session", requestId: "sort", enumerationId: "enum",
+      entries: [], completion: "partial", nextCursor: "1", skippedEntries: 0
+    };
+    const pages: BrowsePage[] = [
+      { ...empty, nextCursor: "2" },
+      { ...empty, nextCursor: "3", skippedEntries: 1 },
+      { ...empty, nextCursor: "4", skippedEntries: 1 },
+      { ...empty, nextCursor: undefined, skippedEntries: 1, completion: "complete", knownCount: 0 }
+    ];
+    const cursors: string[] = [];
+    const release = vi.fn(async () => undefined);
+    const controller = new FileWorkspaceController(fakeApi({
+      browseStartEnumeration: async () => empty,
+      browseNextPage: async ({ cursor }) => {
+        cursors.push(cursor);
+        return pages[cursors.length - 1];
+      },
+      browseReleasePage: release
+    }));
+    await controller.openBrowse({ platform: "windows", routingHint: "C:/sorted" });
+    await controller.startEnumeration(undefined, "sort", 32);
+    const seen: Array<BrowsePage | null> = [];
+    const unsubscribe = controller.subscribe(({ page }) => seen.push(page));
+    await controller.nextPage(32, { deferEmptyProgress: true });
+    expect(controller.getState().page).toBe(pages[0]);
+    expect(seen).toEqual([empty]);
+    await controller.nextPage(32, { deferEmptyProgress: true });
+    await controller.nextPage(32); // End of the bounded turn must notify, even if empty.
+    await controller.nextPage(32, { deferEmptyProgress: true });
+    expect(cursors).toEqual(["1", "2", "3", "4"]);
+    expect(seen).toEqual([empty, pages[1], pages[2], pages[3]]);
+    unsubscribe();
+    await controller.dispose();
+    expect(release).toHaveBeenCalledTimes(5);
+  });
+
   it("retains every published page batch until target teardown", async () => {
     const page1: BrowsePage = {
       sessionId: "session",

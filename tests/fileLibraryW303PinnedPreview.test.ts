@@ -13,7 +13,7 @@ import type {
   PreviewSnapshot,
   PreviewSourceRef
 } from "../src/types/fileWorkspace";
-import { scanNextBrowsePages } from "../src/views/fileLibrary/browse/browseSourceOwner";
+import { QUERY_SCAN_PAGE_BATCH, scanNextBrowsePages } from "../src/views/fileLibrary/browse/browseSourceOwner";
 import {
   PreviewExperienceController,
   type PreviewPinnedHandoff
@@ -418,6 +418,23 @@ describe("W3-03 pinned Preview and bounded sibling navigation", () => {
     expect(result.stale).toBe(false);
     expect(result.failed).toBe(false);
     expect(result.entries.map((item) => item.ref.entryId)).toEqual(["visible-b"]);
+  });
+
+  it("yields an empty query scan at the batch boundary with a published cursor", async () => {
+    const flags: boolean[] = [];
+    const scan = await scanNextBrowsePages({
+      scanEmptyPages: true,
+      isCurrent: () => true,
+      loadPage: async (moreInBatch) => {
+        flags.push(moreInBatch);
+        return {
+          sessionId: "session", requestId: "sort", enumerationId: "enum",
+          entries: [], completion: "partial", nextCursor: String(flags.length)
+        };
+      }
+    });
+    expect(scan.pages).toHaveLength(QUERY_SCAN_PAGE_BATCH);
+    expect(flags).toEqual([...Array(QUERY_SCAN_PAGE_BATCH - 1).fill(true), false]);
   });
 
   it("fails closed when Browse query Next loses generation during the scan", async () => {

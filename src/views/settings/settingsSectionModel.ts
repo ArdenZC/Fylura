@@ -24,7 +24,8 @@ const progressiveSectionIds = new Set<string>(PROGRESSIVE_SETTINGS_SECTION_IDS);
 
 /** Workbench sections keep their original IDs for Settings search and deep links. */
 export const SETTINGS_SECTION_GROUPS = [
-  { id: "settings-general", label: "settingsNavGeneral", members: ["settings-general", "settings-search"] },
+  { id: "settings-general", label: "settingsNavGeneral", members: ["settings-general"] },
+  { id: "settings-search", label: "settingsNavShortcuts", members: ["settings-search"] },
   { id: "settings-files", label: "settingsNavFiles", members: ["settings-files-scan", "settings-global-index", "settings-managed-scopes"] },
   { id: "settings-ai", label: "settingsNavAI", members: ["settings-ai", "settings-automation", "settings-privacy"] },
   { id: "settings-storage", label: "settingsNavStorage", members: ["settings-storage"] },

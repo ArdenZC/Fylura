@@ -1178,7 +1178,7 @@
 
 /* ---- 8.1 Zero-Jump Silky Sidebar (dx=0, dy=0 across all 7 icons) --------- */
 .zc-shell-body {
-  grid-template-columns: 208px minmax(0, 1fr);
+  grid-template-columns: clamp(174px, 14vw, var(--zc-sidebar-width)) minmax(0, 1fr);
   transition:
     grid-template-columns 230ms cubic-bezier(0.32, 0.72, 0, 1),
     gap 230ms cubic-bezier(0.32, 0.72, 0, 1);

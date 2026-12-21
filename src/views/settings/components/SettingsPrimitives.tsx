@@ -21,6 +21,7 @@ import "../settingsV340.css";
 
 const sectionIcons: Partial<Record<string, LucideIcon>> = {
   "settings-general": SlidersHorizontal,
+  "settings-search": Search,
   "settings-files": FolderSearch,
   "settings-ai": Sparkles,
   "settings-storage": HardDrive,

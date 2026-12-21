@@ -463,12 +463,13 @@ describe("settings view behavior", () => {
       expect(container.querySelector('[data-settings-search-target="settings-search-copyShortcut"]')).toBeTruthy();
     }
     const result = container.querySelector<HTMLButtonElement>('[data-settings-search-target="settings-search-copyShortcut"]');
-    expect(result?.dataset.settingsSearchResult).toBe("settings-general");
+    expect(result?.dataset.settingsSearchResult).toBe("settings-search");
     const frames: FrameRequestCallback[] = [];
     vi.mocked(window.requestAnimationFrame).mockImplementation(callback => frames.push(callback));
     await act(async () => result!.click());
     await act(async () => frames.splice(0).forEach(callback => callback(0)));
     expect(input.value).toBe("");
+    expect(container.querySelector('[data-settings-section="settings-search"]')?.getAttribute("aria-current")).toBe("location");
     expect(document.activeElement?.id).toBe("settings-search-copyShortcut");
     expect(document.activeElement?.getAttribute("aria-pressed")).toBe("false");
   });

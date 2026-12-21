@@ -54,6 +54,7 @@ export function OnboardingDialog() {
   const [searchError, setSearchError] = useState("");
   const [searchEnabled, setSearchEnabled] = useState(false);
   const [reopenedFromAbout, setReopenedFromAbout] = useState(false);
+  const sceneRef = useRef<HTMLDivElement | null>(null);
   const primaryRef = useRef<HTMLButtonElement | null>(null);
   const readinessEpoch = useRef(0);
   const sourcesEpoch = useRef(0);
@@ -200,6 +201,12 @@ export function OnboardingDialog() {
     }
   }
 
+  useEffect(() => {
+    if (!openDialog) return;
+    if (sceneRef.current) sceneRef.current.scrollTop = 0;
+    primaryRef.current?.focus({ preventScroll: true });
+  }, [openDialog, step]);
+
   if (!openDialog) return null;
 
   const stepLabel = t("onboardingIntroStep").replace("{step}", String(step + 1)).replace("{total}", String(SCENE_COUNT));
@@ -237,6 +244,7 @@ export function OnboardingDialog() {
                 className={cn("grid h-8 w-8 place-items-center rounded-md text-[var(--zc-text-tertiary)] hover:bg-[var(--zc-surface-hover)] hover:text-[var(--zc-text-primary)]", focusVisibleState)}
                 aria-label={t("onboardingSkipIntro")}
                 data-onboarding-close
+                data-onboarding-skip={step === 0 ? true : undefined}
                 onClick={leaveIntro}
               >
                 <X size={16} aria-hidden="true" />
@@ -244,7 +252,7 @@ export function OnboardingDialog() {
             </div>
           </header>
 
-          <div id={descriptionId} className="min-h-0 overflow-y-auto overscroll-contain pr-1" data-onboarding-step={step + 1}>
+          <div ref={sceneRef} id={descriptionId} className="min-h-0 overflow-y-auto overscroll-contain pr-1" data-onboarding-step={step + 1}>
             {isBrowserMockEnabled() ? (
               <p
                 className="mb-3 inline-flex items-center rounded-[var(--zc-radius-control)] border border-[var(--zc-divider)] bg-[var(--zc-surface-subtle)] px-2.5 py-1 text-xs leading-5 text-[var(--zc-text-secondary)]"
@@ -274,10 +282,12 @@ export function OnboardingDialog() {
           </div>
 
           <footer className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--zc-divider)] pt-3.5">
-            <button type="button" className={buttonGhost} data-onboarding-skip onClick={leaveIntro}>
-              {t("onboardingSkipIntro")}
-            </button>
-            <div className="flex flex-wrap justify-end gap-2">
+            {step > 0 && (
+              <button type="button" className={buttonGhost} data-onboarding-skip onClick={leaveIntro}>
+                {t("onboardingSkipIntro")}
+              </button>
+            )}
+            <div className="ml-auto flex flex-wrap justify-end gap-2">
               {step > 0 ? (
                 <button type="button" className={buttonSecondary} data-onboarding-back onClick={() => setStep((current) => Math.max(0, current - 1))}>
                   {t("onboardingBack")}
@@ -285,11 +295,11 @@ export function OnboardingDialog() {
               ) : null}
               {step === 0 ? (
                 <>
-                  <button type="button" className={buttonSecondary} data-onboarding-start onClick={leaveIntro}>
-                    {t("onboardingStartUsing")}
+                  <button type="button" className={buttonSecondary} data-onboarding-next onClick={() => setStep(1)}>
+                    {t("onboardingExplore")}
                   </button>
-                  <button ref={primaryRef} type="button" className={buttonPrimary} data-onboarding-next onClick={() => setStep(1)}>
-                    {t("onboardingNext")}
+                  <button ref={primaryRef} type="button" className={buttonPrimary} data-onboarding-start onClick={leaveIntro}>
+                    {t("onboardingStartUsing")}
                   </button>
                 </>
               ) : step < SCENE_COUNT - 1 ? (
@@ -390,13 +400,18 @@ function FilesScene({ t }: { t: Translator }) {
     <div className="grid gap-3">
       <SceneHeading icon={<Layers size={18} aria-hidden="true" />} title={t("onboardingFilesTitle")} lead={t("onboardingFilesLead")} />
       <FilesShowcase t={t} />
-      <ScenePoints points={[
-        t("onboardingFilesPointBrowse"),
-        t("onboardingFilesPointPanes"),
-        t("onboardingFilesPointBasket"),
-        t("onboardingFilesPointPreview"),
-        t("onboardingFilesPointHistory")
-      ]} />
+      <details>
+        <summary className={cn("cursor-pointer rounded-md py-1 text-sm text-[var(--zc-primary-text)]", focusVisibleState)}>
+          {t("onboardingFileFeatures")}
+        </summary>
+        <ScenePoints points={[
+          t("onboardingFilesPointBrowse"),
+          t("onboardingFilesPointPanes"),
+          t("onboardingFilesPointBasket"),
+          t("onboardingFilesPointPreview"),
+          t("onboardingFilesPointHistory")
+        ]} />
+      </details>
       <p className="text-xs leading-5 text-[var(--zc-text-tertiary)]">{t("onboardingFilesNoConfig")}</p>
     </div>
   );

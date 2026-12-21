@@ -793,6 +793,13 @@ html.dark [data-settings-v340] .settings-v340-scroll::-webkit-scrollbar-thumb,
   padding: 10px 12px;
 }
 
+/* Keep more room for controls between the stacked and full-width layouts. */
+@media (min-width: 841px) and (max-width: 1413px) {
+  [data-settings-v340] {
+    grid-template-columns: clamp(184px, 15vw, 212px) minmax(0, 1fr);
+  }
+}
+
 @media (max-width: 840px) {
   [data-settings-v340] {
     grid-template-columns: minmax(0, 1fr);

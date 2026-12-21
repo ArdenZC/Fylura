@@ -62,6 +62,7 @@ import { cn, focusVisibleState, statusToast, toastTone } from "../utils/tw";
 import { libraryScopeLabel, readableError } from "../utils/viewHelpers";
 import { projectAcceptedFileLibraryActivation } from "../utils/fileLibraryActivation";
 import { useSearchNavigationHandoff } from "../hooks/useSearchNavigationHandoff";
+import type { SearchContinuation } from "../api/windowApi";
 import { FileLibraryExperienceProvider, useFileLibraryExperience } from "../views/fileLibrary/FileLibraryExperienceProvider";
 import { ScannerView } from "../views/scanner/ScannerView";
 import { PageHeader, pageFrame, softPanel, viewStage } from "../views/shared/ui";
@@ -164,6 +165,12 @@ export function AppShell() {
   const { isCloseChoiceOpen, onCancelCloseChoice, requestClose, resolveCloseChoice } = useWindowContext();
   const { view, setView } = useNavigationContext();
   const [hasOpenedLibrary, setHasOpenedLibrary] = useState(view === "library");
+  const [continuation, setContinuation] = useState<SearchContinuation>();
+  useLayoutEffect(() => { if (!isCommandOpen) setContinuation(undefined); }, [isCommandOpen]);
+  const continueSearch = useCallback((seed: SearchContinuation) => {
+    setContinuation(seed);
+    setIsCommandOpen(true);
+  }, [setIsCommandOpen]);
   useEffect(() => { if (view === "library") setHasOpenedLibrary(true); }, [view]);
   // The spotlight is not a ModalPortal, so it participates in the same main
   // depth counter explicitly.
@@ -241,7 +248,7 @@ export function AppShell() {
 
   return (
     <FileLibraryExperienceProvider active={!isSearchMode && (view === "library" || hasOpenedLibrary)} prepareLocations>
-      {!isSearchMode && <SearchLibraryHandoff />}
+      {!isSearchMode && <SearchLibraryHandoff continueSearch={continueSearch} />}
       {isSearchMode ? <SearchWindow /> : (
         <div className={appRoot} data-density={density} data-platform={platform === "darwin" ? "macos" : platform}>
           <AppearanceLayer
@@ -350,7 +357,7 @@ export function AppShell() {
                 </main>
               </div>
             </div>
-            {isCommandOpen && <CommandLauncher restoreFocusRef={spotlightTriggerRef} />}
+            {isCommandOpen && <CommandLauncher continuation={continuation} restoreFocusRef={spotlightTriggerRef} />}
             {isCloseChoiceOpen && (
               <CloseChoiceDialog t={t} onCancel={onCancelCloseChoice} onChoose={resolveCloseChoice} />
             )}
@@ -438,8 +445,10 @@ function SearchWindow() {
 
 function CommandLauncher({
   standalone = false,
+  continuation,
   restoreFocusRef
 }: {
+  continuation?: SearchContinuation;
   standalone?: boolean;
   restoreFocusRef?: React.RefObject<HTMLElement | null>;
 }) {
@@ -528,6 +537,7 @@ function CommandLauncher({
 
   return (
     <CommandModal
+      continuation={continuation}
       inputRef={commandInputRef}
       setView={setView}
       setSelectedFileId={setSelectedFileId}
@@ -1184,7 +1194,7 @@ function useOpenSearchParent() {
   }, [controller, platform]);
 }
 
-function SearchLibraryHandoff() {
+function SearchLibraryHandoff({ continueSearch }: { continueSearch: (seed: SearchContinuation) => void }) {
   const setView = useAppStore((state) => state.setView);
   const showError = useAppStore((state) => state.showError);
   const openGlobalEntry = useOpenSearchParent();
@@ -1192,6 +1202,6 @@ function SearchLibraryHandoff() {
     setExplicitSelection: useFileLibrarySelectionStore.getState().setExplicit,
     loadDetail: useFileLibraryInspectorStore.getState().loadDetail
   }), []);
-  useSearchNavigationHandoff(false, setView, activateFile, showError, openGlobalEntry);
+  useSearchNavigationHandoff(false, setView, activateFile, showError, openGlobalEntry, continueSearch);
   return null;
 }

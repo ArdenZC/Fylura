@@ -2,6 +2,7 @@ import { usePane } from "../workbench/PaneContext";
 import { AlertTriangle, FileText, Folder, FolderOpen, LoaderCircle } from "lucide-react";
 import { memo, useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
+import { useVisibleAliases } from "../context/useMarkTargets";
 import type { Language } from "../../../i18n";
 import type { FileWorkspaceController } from "../../../fileWorkspace";
 import type { ThumbnailRequest, ThumbnailVariant } from "../../../types/fileWorkspace";
@@ -144,6 +145,9 @@ export function SharedFileGrid({
     overscan: GRID_OVERSCAN
   });
   const virtualRows = rowVirtualizer.getVirtualItems();
+  const aliases = useVisibleAliases(virtualRows.flatMap(({ index }) =>
+    Array.from({ length: gridCellsInRow(index, columns, interaction.rowCount) }, (_, column) =>
+      interaction.entryAt(index * columns + column)).filter((entry): entry is BrowsePresentationEntry => entry?.source === "browse")));
   const lastVisibleRow = virtualRows.at(-1)?.index ?? -1;
   const focusedRow = interaction.focusedIndex < 0 ? -1 : Math.floor(interaction.focusedIndex / columns);
   const focusedIsMounted = focusedRow >= 0 && virtualRows.some((row) => row.index === focusedRow);
@@ -333,6 +337,7 @@ export function SharedFileGrid({
                     <SharedFileGridCell
                       key={entry.renderKey}
                       entry={entry}
+                      alias={aliases.get(entry.renderKey)}
                       index={index}
                       selected={isGridEntrySelected(interaction, entry)}
                       focused={isGridEntryFocused(interaction, entry)}
@@ -379,6 +384,7 @@ export function SharedFileGrid({
 
 const SharedFileGridCell = memo(function SharedFileGridCell({
   entry,
+  alias,
   index,
   selected,
   focused,
@@ -393,6 +399,7 @@ const SharedFileGridCell = memo(function SharedFileGridCell({
   onActivate
 }: {
   entry: PresentationEntry;
+  alias?: string;
   index: number;
   selected: boolean;
   focused: boolean;
@@ -438,7 +445,7 @@ const SharedFileGridCell = memo(function SharedFileGridCell({
       tabIndex={-1}
       aria-selected={selected}
       aria-colindex={columnIndex + 1}
-      aria-label={`${entry.displayName}, ${kindLabel}${statusLabel ? `, ${statusLabel}` : ""}`}
+      aria-label={`${entry.displayName}, ${kindLabel}${statusLabel ? `, ${statusLabel}` : ""}${alias ? `, ${t("inspectorAlias")} ${alias}` : ""}`}
       data-grid-cell="true"
       data-grid-cell-index={index}
       data-grid-cell-status={isDirectory ? "directory" : thumbnail.kind}
@@ -469,7 +476,8 @@ const SharedFileGridCell = memo(function SharedFileGridCell({
         {isDirectory && entry.source === "browse" ? <FolderOpen className="shared-file-grid-folder-hint" size={14} /> : null}
       </div>
       <div className="shared-file-grid-name" title={entry.displayName}>{entry.displayName}</div>
-      {details ? <div className={cn("shared-file-grid-details", missingLabel && "shared-file-grid-warning")} title={details}>{details}</div> : null}
+      {details || alias ? <div className={cn("shared-file-grid-details", missingLabel && "shared-file-grid-warning")}
+        title={[alias, details].filter(Boolean).join(" · ")}>{alias && <bdi>{t("inspectorAlias")} {alias}{details ? " · " : ""}</bdi>}{details}</div> : null}
     </div>
   );
 });

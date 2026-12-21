@@ -21,7 +21,8 @@ export const searchRuntimeApi = {
     fileId: string | null,
     snapshot?: Pick<SearchWindowSnapshot, "sessionId" | "revision">,
     settingsTarget?: SearchSettingsTarget | null,
-    globalEntryId?: string
+    globalEntryId?: string,
+    continuationId?: string
   ): Promise<void> {
     return invokeCommand<void>("activate_search_result", {
       request: {
@@ -30,7 +31,8 @@ export const searchRuntimeApi = {
         view,
         fileId,
         settingsTarget: settingsTarget ?? null,
-        ...(globalEntryId === undefined ? {} : { globalEntryId })
+        ...(globalEntryId === undefined ? {} : { globalEntryId }),
+        ...(continuationId === undefined ? {} : { continuationId })
       }
     });
   },

@@ -46,6 +46,8 @@ function MarkEditor({ target, t, onOpenPreview }: {
   const starred = mark?.starred ?? false;
   const tagIds = mark?.tagIds ?? [];
   const [noteDraft, setNoteDraft] = useState(mark?.note ?? "");
+  const [alias, setAlias] = useState(mark?.alias ?? "");
+  useEffect(() => setAlias(mark?.alias ?? ""), [mark?.alias]);
   const [noteSavedFlash, setNoteSavedFlash] = useState(false);
   const [tagPickerOpen, setTagPickerOpen] = useState(false);
   const [customTagInput, setCustomTagInput] = useState("");
@@ -81,6 +83,10 @@ function MarkEditor({ target, t, onOpenPreview }: {
     window.setTimeout(() => setNoteSavedFlash(false), 1600);
   }
 
+  function saveAlias() {
+    if (update(() => ({ alias }))) setAlias(alias.trim());
+  }
+
   return (
     <div className="zc-browse-personal-marks" data-browse-personal-marks="true">
       {error && <p role="alert">{t("markSaveError")}</p>}
@@ -97,6 +103,25 @@ function MarkEditor({ target, t, onOpenPreview }: {
         </button>
       </div>
 
+      <div className="grid min-w-0 gap-1 text-xs">
+        <label className="grid min-w-0 gap-1">
+          <span className="zc-personal-label">{t("inspectorAlias")}</span>
+          <input className={cn("min-w-0 rounded-md bg-[var(--zc-surface)] p-2", focusVisibleState)}
+            maxLength={80} value={alias} onChange={event => setAlias(event.target.value)}
+            onKeyDown={event => {
+              if (event.key === "Enter" && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229) {
+                event.preventDefault();
+                event.stopPropagation();
+                saveAlias();
+              }
+            }} />
+        </label>
+        <span className="text-[var(--zc-text-secondary)]">{t("inspectorAliasHint")}</span>
+        <button className={cn("zc-personal-link-btn justify-self-start", focusVisibleState)} type="button"
+          disabled={alias === (mark?.alias ?? "")} onClick={saveAlias}>
+          {t("inspectorSaveAlias")}
+        </button>
+      </div>
       <div className="zc-personal-tags-block">
         <div className="zc-personal-row">
           <span className="zc-personal-label">{t("inspectorTagsLabel")}</span>

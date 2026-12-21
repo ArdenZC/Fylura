@@ -30,6 +30,7 @@ export interface SearchNavigatePayload {
   revision?: unknown;
   settingsTarget?: unknown;
   globalEntryId?: unknown;
+  continuationId?: unknown;
   expiresAt?: unknown;
 }
 
@@ -81,6 +82,12 @@ function isValidSearchNavigatePayload(payload: SearchNavigatePayload) {
   if (payload.settingsTarget !== undefined
     && payload.settingsTarget !== null
     && !isSearchSettingsTarget(payload.settingsTarget)) return false;
+  if (payload.continuationId != null) {
+    return view === "library" && payload.fileId == null && payload.globalEntryId == null && payload.settingsTarget == null
+      && payload.sessionId != null && payload.revision != null
+      && typeof payload.continuationId === "string" && /^[a-f0-9-]{36}$/.test(payload.continuationId)
+      && typeof payload.expiresAt === "number" && Number.isSafeInteger(payload.expiresAt) && Date.now() + 100 < payload.expiresAt;
+  }
   if (payload.globalEntryId != null) {
     return view === "library" && payload.fileId == null && payload.settingsTarget == null
       && typeof payload.globalEntryId === "string" && payload.globalEntryId.length > 0
@@ -132,7 +139,7 @@ export function applySearchNavigation(
   requestSettingsSection?: (sectionId: string) => void,
   activateFileLibraryFile?: (id: string) => void
 ) {
-  if (!isValidSearchNavigatePayload(payload) || payload.globalEntryId != null) return false;
+  if (!isValidSearchNavigatePayload(payload) || payload.globalEntryId != null || payload.continuationId != null) return false;
   const view = normalizeViewInput(payload.view);
   if (!view) return false;
   setView(view);

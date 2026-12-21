@@ -41,16 +41,15 @@ static SEARCH: Lane = Lane::new();
 #[tauri::command]
 pub async fn search_global_entries<R: Runtime>(
     window: WebviewWindow<R>,
+    lifecycle: State<'_, crate::app_control::SearchWindowLifecycleState>,
     db: State<'_, Database>,
     coordinator: State<'_, GlobalIndexCoordinator>,
     request: GlobalSearchRequest,
 ) -> Result<GlobalSearchResponse, String> {
     let (request_id, normalized_query, offset) = validate_global_search_request(&request)?;
-    let lane = if window.label() == crate::window_auth::SEARCH_WINDOW_LABEL {
-        &SEARCH
-    } else {
-        &MAIN
-    };
+    let standalone = window.label() == crate::window_auth::SEARCH_WINDOW_LABEL;
+    let session = standalone.then(|| lifecycle.begin_query());
+    let lane = if standalone { &SEARCH } else { &MAIN };
     let ticket = lane
         .generation
         .fetch_add(1, Ordering::AcqRel)
@@ -66,7 +65,8 @@ pub async fn search_global_entries<R: Runtime>(
     }
     let db = db.inner().clone();
     let coordinator = coordinator.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || {
+    let filters = standalone.then(|| request.filters.clone());
+    let mut page = tauri::async_runtime::spawn_blocking(move || {
         let _permit = permit;
         if superseded() {
             return Err("global_search_superseded".into());
@@ -82,7 +82,12 @@ pub async fn search_global_entries<R: Runtime>(
         )
     })
     .await
-    .map_err(|_| "global_search_worker_failed".to_string())?
+    .map_err(|_| "global_search_worker_failed".to_string())??;
+    if let (Some(session), Some(filters)) = (session, filters) {
+        page.continuation_id =
+            lifecycle.remember_query(session, page.normalized_query.clone(), filters, superseded);
+    }
+    Ok(page)
 }
 
 fn readable(row: &mut GlobalSearchResult) -> bool {
@@ -293,6 +298,7 @@ fn search_page(
         )
     };
     Ok(GlobalSearchResponse {
+        continuation_id: None,
         version: 2,
         request_id,
         normalized_query,
@@ -792,6 +798,9 @@ fn open_path(path: &str) -> Result<(), String> {
         Err("global_search_open_unsupported".to_string())
     }
 }
+
+#[cfg(all(test, any(windows, target_os = "macos")))]
+mod search_focus_tests;
 
 #[cfg(test)]
 mod tests {

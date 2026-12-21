@@ -68,6 +68,16 @@ pub struct BrowseOpenRequest {
     pub global_entry_id: Option<String>,
 }
 
+#[derive(serde::Deserialize)]
+#[serde(untagged, deny_unknown_fields, rename_all_fields = "camelCase")]
+pub enum BrowseAdmission {
+    Open(BrowseOpenRequest),
+    Branch {
+        session_id: String,
+        path_ref: crate::file_workspace::BrowsePathRef,
+    },
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct BrowseOpenResponse {
@@ -253,9 +263,27 @@ pub enum BrowseEntryKindDto {
     Directory,
 }
 
+/// An optional, display-only result for the current search navigation. The
+/// renderer can echo this on page release, but it is never an input to Browse.
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(tag = "state", rename_all = "snake_case", deny_unknown_fields)]
+pub enum BrowseSearchFocus {
+    Pending,
+    Found {
+        #[serde(rename = "entryRef")]
+        entry_ref: BrowseEntryRef,
+    },
+    Unverified,
+    Filtered,
+    Changed,
+    Unavailable,
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct BrowsePageDto {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub search_focus: Option<BrowseSearchFocus>,
     pub session_id: String,
     pub request_id: String,
     pub enumeration_id: String,
@@ -549,6 +577,7 @@ pub enum PreviewSessionStateDto {
 impl BrowsePageDto {
     pub(crate) fn from_internal(page: BrowsePage) -> Self {
         Self {
+            search_focus: None,
             session_id: page.session_id,
             request_id: page.request_id,
             enumeration_id: page.enumeration_id,
@@ -719,9 +748,15 @@ pub struct CancelCompareRequest {
 }
 
 #[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-pub struct CompareContentRequest {
-    pub request_id: String,
-    pub left: crate::file_workspace::BrowseEntryRef,
-    pub right: crate::file_workspace::BrowseEntryRef,
+#[serde(deny_unknown_fields, untagged, rename_all_fields = "camelCase")]
+pub enum CompareContentRequest {
+    Browse {
+        request_id: String,
+        left: crate::file_workspace::BrowseEntryRef,
+        right: crate::file_workspace::BrowseEntryRef,
+    },
+    Basket {
+        request_id: String,
+        basket_entry_ids: [String; 2],
+    },
 }

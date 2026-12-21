@@ -1,6 +1,7 @@
 import { useEffect } from "react";
 import { flushSync } from "react-dom";
 import { tauriApi } from "../api/tauriApi";
+import type { SearchContinuation } from "../api/windowApi";
 import { useAppStore } from "../store/useAppStore";
 import { useFileLibraryStore } from "../store/useFileLibraryStore";
 import { useFileLibrarySelectionStore } from "../store/useFileLibraryV2Store";
@@ -16,12 +17,13 @@ export function useSearchNavigationHandoff(
   setView: (view: View) => void,
   activateFileLibraryFile: (id: string) => void,
   showError: (error: string) => void,
-  openGlobalEntry?: (id: string, accept: () => boolean | Promise<boolean>) => Promise<boolean>
+  openGlobalEntry?: (id: string, accept: () => boolean | Promise<boolean>) => Promise<boolean>,
+  continueSearch?: (seed: SearchContinuation) => void
 ) {
   useEffect(() => {
     if (isSearchMode) return;
     let disposed = false;
-    let pending: PendingSearchNavigation | null = null;
+    let pending: (PendingSearchNavigation & { seed: Promise<SearchContinuation | null> }) | null = null;
     let lastReadyNonce = 0;
     let disposeNavigation: (() => void) | undefined;
     let disposeReadiness: (() => void) | undefined;
@@ -46,7 +48,7 @@ export function useSearchNavigationHandoff(
             })) {
               // Zustand writes are synchronous; flushSync also commits the mounted
               // Main surface before the positive ACK can permit native Search hide.
-              if (typeof payload.globalEntryId === "string") {
+              if (typeof payload.globalEntryId === "string" || typeof payload.continuationId === "string") {
                 const accept = async () => {
                   const snapshot = payload.sessionId == null ? null : await tauriApi.getSearchWindowState();
                   return (snapshot === null || (snapshot.sessionId === payload.sessionId
@@ -58,8 +60,17 @@ export function useSearchNavigationHandoff(
                       libraryFocusedId: useFileLibrarySelectionStore.getState().focusedId
                     });
                 };
-                applied = await openGlobalEntry?.(payload.globalEntryId, accept) ?? false;
-                if (applied) flushSync(() => setView("library"));
+                if (typeof payload.globalEntryId === "string") {
+                  applied = await openGlobalEntry?.(payload.globalEntryId, accept) ?? false;
+                  if (applied) flushSync(() => setView("library"));
+                } else {
+                  const seed = await context.seed;
+                  if (seed && seed.id === payload.continuationId && continueSearch && await accept()
+                    && !document.querySelector('[aria-modal="true"], [data-command-modal]')) {
+                    flushSync(() => continueSearch(seed));
+                    applied = document.querySelector<HTMLElement>("[data-command-modal]")?.dataset.continuationId === seed.id;
+                  }
+                }
               } else applied = flushSync(() => applySearchNavigation(payload, setView,
                 useFileLibraryStore.getState().setSelectedFileId,
                 requestSettingsSection,
@@ -80,13 +91,13 @@ export function useSearchNavigationHandoff(
             || !Number.isSafeInteger(nonce) || nonce <= lastReadyNonce) return;
           lastReadyNonce = nonce;
           pending = {
+            seed: tauriApi.acknowledgeMainWindowReady(nonce).catch(error => { report(error); return null; }),
             generation, nonce, sessionId, revision,
             view: useAppStore.getState().view,
             selectedFileId: useFileLibraryStore.getState().selectedFileId,
             librarySelection: useFileLibrarySelectionStore.getState().selection,
             libraryFocusedId: useFileLibrarySelectionStore.getState().focusedId
           };
-          void tauriApi.acknowledgeMainWindowReady(nonce).catch(report);
         }),
         () => tauriApi.markMainWindowReady(true),
         () => disposed
@@ -101,5 +112,5 @@ export function useSearchNavigationHandoff(
       disposeReadiness?.();
       void tauriApi.markMainWindowReady(false).catch(() => undefined);
     };
-  }, [activateFileLibraryFile, isSearchMode, openGlobalEntry, setView, showError]);
+  }, [activateFileLibraryFile, continueSearch, isSearchMode, openGlobalEntry, setView, showError]);
 }

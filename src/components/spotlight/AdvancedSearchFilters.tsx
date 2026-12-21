@@ -11,7 +11,7 @@ const examples: Record<Mode, string> = {
   wildcard: "report-*.pdf",
   regex: "^report-[0-9]+",
   boolean: "report OR invoice NOT draft",
-  pinyin: "baogao",
+  pinyin: "baogao / baog / b告",
   initials: "bg"
 };
 

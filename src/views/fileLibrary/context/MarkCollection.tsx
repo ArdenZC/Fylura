@@ -97,6 +97,7 @@ function LocalMarks({ initial, t, openPlace, onClose }: Props) {
         const folder = path.slice(0, cut + 1);
         return <li key={key} className="grid min-w-0 grid-cols-1 justify-items-start gap-1 break-all border-b border-[var(--zc-divider)] pb-3">
           <strong>{mark.starred ? "★ " : ""}{path.slice(cut + 1)}</strong>
+          {mark.alias && <p className="break-words">{t("inspectorAlias")} · <bdi>{mark.alias}</bdi></p>}
           <p className="text-xs text-[var(--zc-text-secondary)]">{!mark.displayPath ? t("markLegacy") : mark.replaced ? t("markReplaced") : t("markPath")} · {path}</p>
           <p>{tags.filter(tag => mark.tagIds.includes(tag.id)).map(tag => resolveBrowseTagLabel(tag, t)).join(" · ")}</p>
           {mark.note && <p className="whitespace-pre-wrap">{mark.note}</p>}

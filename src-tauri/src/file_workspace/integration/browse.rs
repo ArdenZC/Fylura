@@ -89,6 +89,32 @@ impl FileWorkspaceRuntime {
         Ok(entry.path)
     }
 
+    /// A hover preview must not replace the source pane's enumeration.
+    pub(crate) fn branch_browse(
+        &self,
+        session_id: &str,
+        path_ref: &crate::file_workspace::BrowsePathRef,
+    ) -> Result<BrowseOpenResponse, String> {
+        self.ensure_live()?;
+        let directory = self
+            .inner
+            .browse
+            .resolve_watch_target(session_id, path_ref)
+            .map_err(map_browse_error)?;
+        let label = directory
+            .as_path()
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        let info = self
+            .inner
+            .browse
+            .start_session(directory)
+            .map_err(map_browse_error)?;
+        self.publish_browse_admission(info, label, LocationRuntimeEvidence::browse_admitted())
+    }
+
     pub(crate) fn open_browse(
         &self,
         request: BrowseOpenRequest,
@@ -124,13 +150,9 @@ impl FileWorkspaceRuntime {
         platform: WorkspacePlatform,
     ) -> Result<BrowseOpenResponse, String> {
         use crate::file_workspace::browse::BrowseQuerySpecV1;
-        use crate::fs_safety::capture_source_object_identity;
-        use crate::global_index::commands::revalidated_global_entry;
-        let entry = revalidated_global_entry(&self.inner.database, entry_id)?;
-        let path = PathBuf::from(&entry.path);
-        let evidence = capture_source_object_identity(&path)
-            .map_err(|_| "global_search_result_identity_changed".to_string())?;
-        let parent = path
+        let target = super::search_focus::SearchTarget::capture(self, entry_id)?;
+        let parent = target
+            .path
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
             .ok_or_else(|| "global_search_parent_unavailable".to_string())?;
@@ -159,29 +181,7 @@ impl FileWorkspaceRuntime {
                     BrowseQuerySpecV1::default(),
                 )
                 .map_err(map_browse_error)?;
-            let current = revalidated_global_entry(&self.inner.database, entry_id)?;
-            let actual = capture_source_object_identity(&path)
-                .map_err(|_| "global_search_result_identity_changed".to_string())?;
-            if current.path != entry.path
-                || current.platform_file_id != entry.platform_file_id
-                || actual.physical_key.is_none()
-                || actual != evidence
-            {
-                return Err("global_search_result_identity_changed".to_string());
-            }
-            // A path-only index identity cannot prove the indexed object is the
-            // same object. Parent-only navigation is intentional in that case.
-            if !entry.platform_file_id.starts_with("path:") {
-                response.focus_entry_ref = page.entries.iter().find_map(|candidate| {
-                    let resolved = self.inner.browse.resolve_entry(&candidate.entry_ref).ok()?;
-                    if resolved.path != path {
-                        return None;
-                    }
-                    let fresh = capture_source_object_identity(&resolved.path).ok()?;
-                    (fresh == evidence).then(|| candidate.entry_ref.clone())
-                });
-            }
-            response.initial_page = Some(BrowsePageDto::from_internal(page));
+            self.admit_search_target(&mut response, page, target)?;
             Ok(())
         })();
         if let Err(error) = admitted {
@@ -220,6 +220,7 @@ impl FileWorkspaceRuntime {
         request: BrowseStartEnumerationRequest,
     ) -> Result<BrowsePageDto, String> {
         self.ensure_live()?;
+        let target = self.take_search_restart(&request);
         let page = self
             .inner
             .browse
@@ -231,7 +232,7 @@ impl FileWorkspaceRuntime {
                 request.query,
             )
             .map_err(map_browse_error)?;
-        Ok(BrowsePageDto::from_internal(page))
+        Ok(self.search_page(page, target))
     }
 
     pub(crate) fn next_page(
@@ -244,7 +245,8 @@ impl FileWorkspaceRuntime {
             .browse
             .next_page(&request.session_id, &request.cursor, request.page_size)
             .map_err(map_browse_error)?;
-        Ok(BrowsePageDto::from_internal(page))
+        let target = self.take_search_continuation(&page);
+        Ok(self.search_page(page, target))
     }
 
     pub(crate) fn create_selection_snapshot(
@@ -451,7 +453,14 @@ impl FileWorkspaceRuntime {
             location: descriptor,
             root_path_ref: info.root_path_ref.clone(),
         };
-        sessions.insert(session_id, BrowseRecord { info, display_name });
+        sessions.insert(
+            session_id,
+            BrowseRecord {
+                info,
+                display_name,
+                search_handoff: None,
+            },
+        );
         Ok(response)
     }
 }

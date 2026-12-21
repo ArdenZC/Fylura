@@ -20,6 +20,8 @@ import { formatCount } from "../../../i18n";
 import { groupOperationLogs, isSystemTrashOperation, operationTypeLabel, operationBatchUndoEligibility, type OperationHistoryBatch } from "../../history/historyModel";
 import { buttonGhost, buttonPrimary, buttonSecondary, cn } from "../../../utils/tw";
 import { formatBytes } from "../../../utils/format";
+import { BasketComparison, BasketMetadata } from "./BasketComparison";
+import { observeTransfer } from "./operationTiming";
 import { localizedStableError, normalizePathLike, readableError } from "../../../utils/viewHelpers";
 import { isBrowserMockEnabled } from "../../../utils/runtimeMode";
 import { ModalPortal } from "../../../components/modal/ModalPortal";
@@ -782,7 +784,14 @@ export function FileManagementToolbar({ docked = false }: { docked?: boolean } =
     }
     if (intent.destinationPaneId) {
       const target = store.surfaces[intent.destinationPaneId]?.read();
-      if (!target || transferDestinationContextKey(target, intent.destinationEntry, intent.destinationBrowse?.syncSource ? intent.destinationBrowse : undefined) !== intent.destinationContextKey) return false;
+      if (!target) return false;
+      // A tree or drag destination carries its own path ref. Normal paste
+      // captures just the pane location and derives the same ref from it.
+      const destination = intent.destinationBrowse;
+      const isPane = !destination || (!destination.syncSource && destination.sessionId === target.browse?.sessionId
+        && destination.pathRef.id === target.browse.pathRef.id);
+      if (transferDestinationContextKey(target, intent.destinationEntry, destination) !== intent.destinationContextKey
+        && (!isPane || transferDestinationContextKey(target, intent.destinationEntry) !== intent.destinationContextKey)) return false;
     }
     return true;
   }
@@ -815,6 +824,7 @@ export function FileManagementToolbar({ docked = false }: { docked?: boolean } =
       return true;
     };
     const executionPreview = { current: null as TransferPreview | null };
+    const timing = observeTransfer(intent.action);
     try {
       const outcome = await orchestrateTransfer({
         tickets: intent.tickets,
@@ -844,7 +854,10 @@ export function FileManagementToolbar({ docked = false }: { docked?: boolean } =
             activeTransferTask: task?.id === intent.id ? {...task, executionId: acceptedPlan.id} : task,
           }));
           const request = { previewId: acceptedPlan.id, confirmed: true };
-          return useFileManagementStore.getState().transferPriority ? api.executeTransfer(request, undefined, true) : api.executeTransfer(request);
+          timing.emit("execute");
+          const result = await (useFileManagementStore.getState().transferPriority ? api.executeTransfer(request, undefined, true) : api.executeTransfer(request));
+          timing.complete();
+          return result;
         },
       });
       if (outcome.kind === "conflicts") {
@@ -995,7 +1008,10 @@ export function FileManagementToolbar({ docked = false }: { docked?: boolean } =
       if (!directoryBulk && !basketBulk && intent.tickets.length > 0 && (!intent.sourceContextKey || transferSourceContextKey(affectedSurface) === intent.sourceContextKey)) affectedSurface?.clear();
       clearTransferState(intent);
       try {
-        if (!directoryBulk && !basketBulk) {
+        // Both projections depend on the committed operation. A slow or failed
+        // Browse refresh must not hold back History (or hide its error).
+        const refresh = async () => {
+          if (directoryBulk || basketBulk) return;
           const directories = [acceptedPlan.destinationDirectory, ...intent.tickets.map((ticket) => parentPath(ticket.path))].filter(Boolean);
           // A child Browse location can have a display hint different from the
           // canonical Journal path. Only invalidate the captured destination.
@@ -1005,8 +1021,14 @@ export function FileManagementToolbar({ docked = false }: { docked?: boolean } =
             if (!directories.includes(destination.routingHint)) directories.push(destination.routingHint);
           }
           if (pane) await pane.afterMutation(directories); else await affectedSurface?.refresh();
-        }
-        await useOperationQueueStore.getState().refreshOperationLogs();
+          timing.emit("refreshed");
+        };
+        const updates = await Promise.allSettled([
+          refresh(),
+          useOperationQueueStore.getState().refreshOperationLogs().then(() => timing.emit("history"))
+        ]);
+        const failure = updates.find(update => update.status === "rejected");
+        if (failure) throw failure.reason;
       } catch (value) { setError(`${t("fmRefreshFailed")} ${readableError(value)}`); }
       if (directoryBulk || basketBulk) await releaseBulkTickets();
       else if (intent.origin === "selection" || intent.origin === "external" || intent.origin === "basket") releaseTransient(intent);
@@ -1055,6 +1077,7 @@ export function FileManagementToolbar({ docked = false }: { docked?: boolean } =
         } catch { /* The uncertain execution result remains visible above. */ }
       }
     } finally {
+      timing.finish();
       if (useOperationQueueStore.getState().activeOperationKind === "execute") {
         useOperationQueueStore.setState({ activeOperationKind: null, isOperationCanceling: false, operationProgress: null });
       }
@@ -2080,8 +2103,9 @@ export function FileManagementToolbar({ docked = false }: { docked?: boolean } =
       {state.basketOpen && <>
         <div className="fm-toolbar"><button className={buttonSecondary} disabled={busy || state.transferActive || !state.basketTotal} onClick={() => beginBasketTransfer("copy")}>{t("fmCopyBasket")}</button><button className={buttonSecondary} disabled={busy || state.transferActive || !state.basketTotal} onClick={() => beginBasketTransfer("move")}>{t("fmMoveBasket")}</button><button className={buttonGhost} disabled={busy || state.transferActive || !state.basketTotal} onClick={() => void run(async () => { await api.basketClear(); setBasketPage(0); await refreshBasket(0); })}>{t("fmClearBasket")}</button><button className={buttonGhost} disabled={busy || state.transferActive || !state.basket.some((entry) => entry.status !== "available")} onClick={() => void run(async () => { const invalid = state.basket.filter((entry) => entry.status !== "available"); await api.basketRemove({ entryIds: invalid.map((entry) => entry.id) }); await refreshBasket(basketPage); })}>{t("fmRemoveUnavailable")}</button></div>
         <p className="fm-muted">{t("fmBasketPersistent")}</p>
+        {state.basketTotal === 2 && <BasketComparison entries={state.basket} disabled={busy || state.transferActive} t={t} />}
         {!state.basketTotal && <p className="fm-empty">{t("fmEmptyBasket")}</p>}
-        <ul className="fm-basket">{state.basket.map((entry) => <li key={entry.id}><File size={16}/><div className="min-w-0"><strong>{entry.name}</strong><p className="fm-path" title={entry.path}>{entry.path}</p><p className="fm-item-status">{entry.status === "available" ? t("fmBasketStatusAvailable") : entry.status === "changed" ? t("fmBasketStatusChanged") : entry.status === "offline" ? t("fmBasketStatusOffline") : t("fmBasketStatusUnavailable")}</p></div><button className={buttonGhost} disabled={busy || state.transferActive} aria-label={`${t("fmRemove")} ${entry.name}`} onClick={() => void run(async () => { await api.basketRemove({ entryIds: [entry.id] }); await refreshBasket(basketPage); })}><X size={14}/></button></li>)}</ul>
+        <ul className="fm-basket">{state.basket.map((entry) => <li key={entry.id}><File size={16}/><div className="min-w-0"><strong>{entry.name}</strong><p className="fm-path" title={entry.path}>{entry.path}</p><BasketMetadata entry={entry}/><p className="fm-item-status">{entry.status === "available" ? t("fmBasketStatusAvailable") : entry.status === "changed" ? t("fmBasketStatusChanged") : entry.status === "offline" ? t("fmBasketStatusOffline") : t("fmBasketStatusUnavailable")}</p></div><button className={buttonGhost} disabled={busy || state.transferActive} aria-label={`${t("fmRemove")} ${entry.name}`} onClick={() => void run(async () => { await api.basketRemove({ entryIds: [entry.id] }); await refreshBasket(basketPage); })}><X size={14}/></button></li>)}</ul>
         {pageControls(state.basketTotal, basketPage, setBasketPage)}
       </>}
       {panel === "results" && <>

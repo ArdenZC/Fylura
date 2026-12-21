@@ -295,7 +295,12 @@ export interface BrowseEntry {
   materialization: MaterializationState;
 }
 
+export type BrowseSearchFocus =
+  | { state: "pending" | "unverified" | "filtered" | "changed" | "unavailable" }
+  | { state: "found"; entryRef: BrowseEntryRef };
+
 export interface BrowsePage {
+  searchFocus?: BrowseSearchFocus;
   skippedEntries?: number;
   sessionId: string;
   requestId: string;

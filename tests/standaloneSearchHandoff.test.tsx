@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
-import { act } from "react";
+import { act, useState } from "react";
+import type { SearchContinuation } from "../src/api/windowApi";
 import { createRoot, type Root } from "react-dom/client";
 import { makeTranslator } from "../src/i18n";
 import { beforeEach, afterEach, describe, it, expect, vi } from "vitest";
@@ -49,13 +50,16 @@ const reportError = vi.fn();
 const openGlobalEntry = vi.fn(async (_id: string, accept: () => boolean | Promise<boolean>) => await accept());
 function Main() {
   const view = useAppStore((state) => state.view);
-  useSearchNavigationHandoff(false, useAppStore.getState().setView, activateFile, reportError, openGlobalEntry);
-  return <main data-view={view}>{view === "automation" ? <AutomationWorkspace /> : <div>{view}</div>}</main>;
+  const [seed, setSeed] = useState<SearchContinuation>();
+  useSearchNavigationHandoff(false, useAppStore.getState().setView, activateFile, reportError, openGlobalEntry, setSeed);
+  return <main data-view={view}>{seed && <div data-command-modal data-continuation-id={seed.id}>{seed.query}</div>}
+    {view === "automation" ? <AutomationWorkspace /> : <div>{view}</div>}</main>;
 }
 
 describe("standalone Search to mounted Main commit handoff", () => {
   let root: Root;
   let searchVisible: boolean;
+  let continuation: SearchContinuation | undefined;
   let nonce: number;
   let readyAck: ReturnType<typeof deferred<void>>;
   let navigationAck: ReturnType<typeof deferred<SearchNavigationAcknowledgement>>;
@@ -89,7 +93,7 @@ describe("standalone Search to mounted Main commit handoff", () => {
         }
         return;
       }
-      if (command === "acknowledge_main_window_ready") { readyAck.resolve(); return; }
+      if (command === "acknowledge_main_window_ready") { readyAck.resolve(); return continuation; }
       if (command === "acknowledge_search_navigation") {
         observedAck = args.request;
         expect(args.request).toMatchObject({ generation: 7, nonce, sessionId: 4, revision: 9 });
@@ -112,7 +116,7 @@ describe("standalone Search to mounted Main commit handoff", () => {
         transport.listeners.get("search-main-ready-request")! (binding);
         await readyAck.promise;
         afterReady();
-        transport.listeners.get("search-navigate")! ({ ...binding, view: request.view, fileId: request.fileId, settingsTarget: request.settingsTarget, globalEntryId: request.globalEntryId, expiresAt: Date.now() + 3000 });
+        transport.listeners.get("search-navigate")! ({ ...binding, view: request.view, fileId: request.fileId, settingsTarget: request.settingsTarget, globalEntryId: request.globalEntryId, continuationId: request.continuationId, expiresAt: Date.now() + 3000 });
         const ack = await navigationAck.promise;
         if (!ack.applied) throw new Error("search_navigation_rejected");
         searchVisible = false;
@@ -125,7 +129,31 @@ describe("standalone Search to mounted Main commit handoff", () => {
     });
     await act(async () => { root.render(<Main />); });
   });
-  afterEach(() => { act(() => root.unmount()); vi.restoreAllMocks(); });
+  afterEach(() => { continuation = undefined; act(() => root.unmount()); vi.restoreAllMocks(); });
+
+  it("mounts a matching continuation before acknowledging", async () => {
+    continuation = { id: crypto.randomUUID(), query: "private", filters: { mode: "pinyin" } };
+    let activation!: Promise<void>;
+    await act(async () => {
+      activation = searchRuntimeApi.activateSearchResult("library", null, snapshot, null, undefined, continuation!.id);
+    });
+    expect(document.querySelector("[data-command-modal]")?.textContent).toBe("private");
+    expect(observedAck?.applied).toBe(true);
+    expect(searchVisible).toBe(true);
+    releaseCommit.resolve(); await activation;
+    expect(searchVisible).toBe(false);
+  });
+
+  it("keeps standalone visible if its token does not match the latest query", async () => {
+    continuation = { id: crypto.randomUUID(), query: "private", filters: {} };
+    let activation!: Promise<void>;
+    await act(async () => {
+      activation = searchRuntimeApi.activateSearchResult("library", null, snapshot, null, undefined, crypto.randomUUID());
+    });
+    expect(observedAck?.applied).toBe(false);
+    releaseCommit.resolve(); await expect(activation).rejects.toThrow("search_navigation_rejected");
+    expect(searchVisible).toBe(true);
+  });
 
   it("routes a global result by ID and ACKs only after Browse admission", async () => {
     let resolve!: (value: boolean) => void;

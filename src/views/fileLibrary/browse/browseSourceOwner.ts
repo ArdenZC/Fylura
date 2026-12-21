@@ -28,6 +28,7 @@ import type {
 } from "../presentation/contracts";
 import { mountedLocations, networkAvailabilityFromBrowseError } from "../navigation/mountedLocations";
 import { filteredSelection, invertLoadedSelection, mergeMarqueeSelection } from "./browseSelection";
+import { useBrowseSearchFocus, type SearchFocusState } from "./useBrowseSearchFocus";
 
 export const BROWSE_PAGE_SIZE = 32;
 export const QUERY_SCAN_PAGE_BATCH = 8;
@@ -84,6 +85,7 @@ export interface BrowseSourceOwner {
     excludedEntryIds: ReadonlySet<string>;
   }) | null;
   readonly focusedId: string | null;
+  readonly searchFocus: SearchFocusState | null;
   readonly selectedCount: number;
   readonly pendingChange: FileLibraryExperienceState["workspace"]["pendingChange"];
   readonly canWatch: boolean;
@@ -165,16 +167,18 @@ export interface BrowseNextPageScanResult {
 
 /**
  * Advances the owning Browse enumeration only far enough to find the next
- * visible query page. It deliberately retains no sibling window of its own.
+ * visible query page or the end of a bounded search lookup batch.
  */
 export async function scanNextBrowsePages({
   loadPage,
   scanEmptyPages,
+  continueAfterPage,
   isCurrent,
   isPageAcceptable = () => true
 }: {
-  loadPage: () => Promise<BrowsePage | null>;
+  loadPage: (moreInBatch: boolean) => Promise<BrowsePage | null>;
   scanEmptyPages: boolean;
+  continueAfterPage?: (page: BrowsePage, rows: number, pages: number) => boolean;
   isCurrent: () => boolean;
   isPageAcceptable?: (page: BrowsePage) => boolean;
 }): Promise<BrowseNextPageScanResult> {
@@ -183,13 +187,14 @@ export async function scanNextBrowsePages({
   const maxPages = scanEmptyPages ? QUERY_SCAN_PAGE_BATCH : 1;
   for (let turn = 0; turn < maxPages; turn += 1) {
     if (!isCurrent()) return { pages, entries, stale: true, failed: false };
-    const page = await loadPage();
+    const page = await loadPage(turn + 1 < maxPages);
     if (!isCurrent()) return { pages, entries, stale: true, failed: false };
     if (page === null) return { pages, entries, stale: false, failed: true };
     if (!isPageAcceptable(page)) return { pages, entries, stale: true, failed: false };
     pages.push(page);
     entries.push(...page.entries);
-    if (!scanEmptyPages || page.entries.length > 0 || page.completion === "complete") break;
+    if (!scanEmptyPages || page.completion === "complete") break;
+    if (continueAfterPage ? !continueAfterPage(page, entries.length, pages.length) : page.entries.length > 0) break;
   }
   return { pages, entries, stale: false, failed: false };
 }
@@ -250,7 +255,13 @@ export function useBrowseSourceOwner({
   }) | null>(null);
   const directorySelectionRef = useRef<typeof directorySelection>(null);
   directorySelectionRef.current = directorySelection;
-  const [focusedId, setFocusedId] = useState<string | null>(null);
+  const [focusedId, publishFocus] = useState<string | null>(null);
+  const { state: searchFocus, begin: beginSearch, pageSize: searchPageSize, observe: observeSearch, finish: stopSearch } = useBrowseSearchFocus();
+  const setFocusedId = useCallback((id: string | null) => {
+    stopSearch();
+    publishFocus(id);
+  }, [stopSearch]);
+  const loadingPageRef = useRef<BrowsePage | null>(null);
   const [changeState, setChangeState] = useState<BrowseChangeState>("unavailable");
   const [changeError, setChangeError] = useState(false);
   const generationRef = useRef(0);
@@ -472,10 +483,16 @@ export function useBrowseSourceOwner({
       selectionAnchorRef.current = first;
       setFocusedId(first);
     }
+    const located = observeSearch(page, generation, showHidden);
+    if (located) {
+      setSelectedIds(new Set([located]));
+      publishFocus(located);
+      selectionAnchorRef.current = located;
+    }
     setEnumerationState(browseEnumerationStateForPage(page));
     setEnumerationError(false);
     return merged.added;
-  }, [isExpectedBrowseTarget]);
+  }, [isExpectedBrowseTarget, observeSearch, setFocusedId, showHidden]);
 
   const recordNetworkBrowseResult = useCallback((expectedSessionId: string | null, availability: VolumeAvailability) => {
     // Bind the projection update to the currently admitted Browse session.
@@ -492,7 +509,7 @@ export function useBrowseSourceOwner({
     if (availability !== null) recordNetworkBrowseResult(expectedSessionId, availability);
   }, [recordNetworkBrowseResult]);
 
-  const prepareEnumerationPublication = useCallback(() => {
+  const prepareEnumerationPublication = useCallback((admission?: BrowseOpenResponse) => {
     const generation = generationRef.current + 1;
     generationRef.current = generation;
     setEnumerationState("loading");
@@ -501,23 +518,26 @@ export function useBrowseSourceOwner({
     clearEntries();
     setSelectedIds(new Set());
     clearDirectorySelection();
-    setFocusedId(null);
+    publishFocus(null);
+    beginSearch(generation, admission);
     selectionAnchorRef.current = null;
     return generation;
-  }, [clearDirectorySelection, clearEntries]);
+  }, [beginSearch, clearDirectorySelection, clearEntries]);
 
   const invalidateEnumerationRequests = useCallback(() => {
+    stopSearch();
     generationRef.current += 1;
     manualRefreshRef.current += 1;
     clearDirectorySelection();
-  }, [clearDirectorySelection]);
+  }, [clearDirectorySelection, stopSearch]);
 
   const beginEnumeration = useCallback(async (
     pathRef: BrowsePathRef,
     expectedTargetKey: string,
-    expectedQuery: BrowseQuerySpecV1
+    expectedQuery: BrowseQuerySpecV1,
+    admission?: BrowseOpenResponse
   ) => {
-    const generation = prepareEnumerationPublication();
+    const generation = prepareEnumerationPublication(admission);
     const pending = filterSelectionRef.current;
     if (pending?.query === expectedQuery && pending.target === expectedTargetKey) {
       pending.generation = generation;
@@ -574,7 +594,7 @@ export function useBrowseSourceOwner({
     if (!breadcrumbChainsRef.current.has(rootKey)) {
       breadcrumbChainsRef.current.set(rootKey, [rootBreadcrumb]);
     }
-  }, [browse, clearDirectorySelection, clearEntries, queryTargetKey, sessionId, state.mode, target, targetKey]);
+  }, [browse, clearDirectorySelection, clearEntries, queryTargetKey, sessionId, setFocusedId, state.mode, target, targetKey]);
 
   useEffect(() => {
     if (state.workspace.suspended) {
@@ -582,6 +602,7 @@ export function useBrowseSourceOwner({
       // Forget its key and invalidate late publications so visibility resume
       // starts a fresh request instead of treating the canceled one as active.
       activeEnumerationKeyRef.current = null;
+      stopSearch();
       generationRef.current++;
       return;
     }
@@ -595,26 +616,20 @@ export function useBrowseSourceOwner({
     if (activeEnumerationKeyRef.current === enumerationKey) return;
     activeEnumerationKeyRef.current = enumerationKey;
     const initial = browse.initialPage;
-    if (initial && consumedAdmissionPageRef.current !== initial && state.workspace.page === initial
-      && currentPathRef.id === browse.rootPathRef.id
-      && !query.text && query.entryKind === "all" && !query.sort) {
+    const admission = initial && consumedAdmissionPageRef.current !== initial && state.workspace.page === initial
+      && currentPathRef.id === browse.rootPathRef.id ? browse : undefined;
+    if (admission && initial) {
       consumedAdmissionPageRef.current = initial;
-      const generation = prepareEnumerationPublication();
-      if (mergePage(initial, generation, targetKey, sessionId)) {
-        recordNetworkBrowseResult(sessionId, "available");
+      if (!query.text && query.entryKind === "all" && !query.sort) {
+        const generation = prepareEnumerationPublication(admission);
+        if (mergePage(initial, generation, targetKey, sessionId)) {
+          recordNetworkBrowseResult(sessionId, "available");
+        }
+        return;
       }
-      const focus = browse.focusEntryRef;
-      const targetEntry = focus && initial.entries.find((entry) =>
-        entry.ref.browseSessionId === focus.browseSessionId && entry.ref.entryId === focus.entryId);
-      if (targetEntry) {
-        setSelectedIds(new Set([targetEntry.ref.entryId]));
-        setFocusedId(targetEntry.ref.entryId);
-        selectionAnchorRef.current = targetEntry.ref.entryId;
-      }
-      return;
     }
-    void beginEnumeration(currentPathRef, targetKey, query);
-  }, [beginEnumeration, browse, currentPathRef, mergePage, prepareEnumerationPublication, query, queryTargetKey, recordNetworkBrowseResult, sessionId, state.mode, state.workspace.page, state.workspace.suspended, target, targetKey, visible]);
+    void beginEnumeration(currentPathRef, targetKey, query, admission);
+  }, [beginEnumeration, browse, currentPathRef, mergePage, prepareEnumerationPublication, query, queryTargetKey, recordNetworkBrowseResult, sessionId, state.mode, state.workspace.page, state.workspace.suspended, stopSearch, target, targetKey, visible]);
 
   useEffect(() => {
     if (!visible) { activeChangeTargetKeyRef.current = null; return; }
@@ -670,7 +685,7 @@ export function useBrowseSourceOwner({
     setQuery({ text: null, entryKind: "all" });
     selectionAnchorRef.current = null;
     if (state.mode === "browse") setShowLocationPicker(true);
-  }, [clearEntries, state.mode, targetKey]);
+  }, [clearEntries, setFocusedId, state.mode, targetKey]);
 
   const beginChangeRefresh = useCallback(async (
     expectedTargetKey: string,
@@ -712,6 +727,7 @@ export function useBrowseSourceOwner({
 
   const refreshEnumeration = useCallback(async () => {
     if (currentPathRef === null || targetKey === null) return;
+    stopSearch();
     const expectedTargetKey = targetKey;
     const expectedPathRef = currentPathRef;
     const refreshRequest = ++manualRefreshRef.current;
@@ -749,7 +765,7 @@ export function useBrowseSourceOwner({
       setChangeError(true);
       await beginEnumeration(expectedPathRef, expectedTargetKey, query);
     }
-  }, [beginChangeRefresh, beginEnumeration, canWatch, controller.workspace, currentPathRef, isExpectedBrowseTarget, query, sessionId, state.workspace.change, targetKey]);
+  }, [beginChangeRefresh, beginEnumeration, canWatch, controller.workspace, currentPathRef, isExpectedBrowseTarget, query, sessionId, state.workspace.change, stopSearch, targetKey]);
 
   // Check the native monitor after returning from Explorer/Finder. A quiet
   // monitor must preserve the loaded pages, scroll position and selection.
@@ -798,12 +814,24 @@ export function useBrowseSourceOwner({
     const expectedTargetKey = targetKey;
     const expectedEnumerationId = activePage.enumerationId;
     const expectedSessionId = activePage.sessionId;
-    if (expectedTargetKey === null) return [];
+    if (expectedTargetKey === null || loadingPageRef.current === activePage) return [];
+    let locateSize = searchPageSize(generation);
+    if (searchFocus === "pending" && !locateSize) {
+      stopSearch("limit");
+      return [];
+    }
+    loadingPageRef.current = activePage;
     setEnumerationState("loading_more");
     try {
       const scan = await scanNextBrowsePages({
-        loadPage: () => controller.workspace.nextPage(BROWSE_PAGE_SIZE),
-        scanEmptyPages: scanEmptyQueryPages,
+        loadPage: (moreInBatch) => controller.workspace.nextPage(locateSize || BROWSE_PAGE_SIZE, {
+          deferEmptyProgress: moreInBatch && query.sort !== undefined
+        }),
+        scanEmptyPages: !!locateSize || scanEmptyQueryPages,
+        continueAfterPage: locateSize ? (page, rows, pages) => {
+          locateSize = searchPageSize(generation, rows, pages);
+          return page.searchFocus?.state === "pending" && !!page.nextCursor && locateSize > 0;
+        } : undefined,
         isCurrent: () => generationRef.current === generation
           && isExpectedBrowseTarget(expectedTargetKey, expectedSessionId),
         isPageAcceptable: (page) => page.enumerationId === expectedEnumerationId
@@ -835,8 +863,10 @@ export function useBrowseSourceOwner({
         recordNetworkBrowseFailure(expectedSessionId, error);
       }
       return [];
+    } finally {
+      if (loadingPageRef.current === activePage) loadingPageRef.current = null;
     }
-  }, [activePage, controller.workspace, enumerationState, isExpectedBrowseTarget, isQueryActive, mergePage, recordNetworkBrowseFailure, recordNetworkBrowseResult, sessionId, targetKey]);
+  }, [activePage, controller.workspace, enumerationState, isExpectedBrowseTarget, isQueryActive, mergePage, query.sort, recordNetworkBrowseFailure, recordNetworkBrowseResult, searchFocus, searchPageSize, sessionId, stopSearch, targetKey]);
 
   const loadNextPage = useCallback(async () => {
     await loadNextPageEntries(isQueryActive);
@@ -880,14 +910,17 @@ export function useBrowseSourceOwner({
     if (next === undefined || next.entryRef.browseSessionId !== sessionId) return false;
     setFocusedId(next.entryRef.entryId);
     return true;
-  }, [isQueryActive, loadNextPageEntries, sessionId]);
+  }, [isQueryActive, loadNextPageEntries, sessionId, setFocusedId]);
 
   useEffect(() => {
-    const emptyPartialQuery = isQueryActive
+    const continueScan = (searchFocus === "pending" || (isQueryActive && entries.length === 0))
       && enumerationState === "partial"
-      && entries.length === 0
       && activePage?.nextCursor !== undefined;
-    if (!visible || state.mode !== "browse" || !emptyPartialQuery) return;
+    if (!visible || state.mode !== "browse") {
+      if (searchFocus === "pending") stopSearch();
+      return;
+    }
+    if (!continueScan) return;
 
     let timer: number | null = window.setTimeout(() => {
       timer = null;
@@ -896,7 +929,7 @@ export function useBrowseSourceOwner({
     return () => {
       if (timer !== null) window.clearTimeout(timer);
     };
-  }, [visible, activePage?.nextCursor, entries.length, enumerationState, isQueryActive, loadNextQueryPage, state.mode]);
+  }, [visible, activePage?.nextCursor, entries.length, enumerationState, isQueryActive, loadNextQueryPage, searchFocus, state.mode, stopSearch]);
 
   const navigateInto = useCallback((entry: BrowsePresentationEntry, from?: BrowseBreadcrumb) => {
     if (entry.entryKind !== "directory" || entry.pathRef === undefined || target === null || sessionId === null) return false;
@@ -1001,7 +1034,7 @@ export function useBrowseSourceOwner({
     });
     setFocusedId(entryId);
     if (intent !== "range") selectionAnchorRef.current = entryId;
-  }, [clearDirectorySelection, directorySelection, entries, sessionId]);
+  }, [clearDirectorySelection, directorySelection, entries, sessionId, setFocusedId]);
 
   const currentPageIds = useMemo(
     () => (activePage?.entries ?? [])
@@ -1019,7 +1052,7 @@ export function useBrowseSourceOwner({
     setSelectedIds(new Set(loaded));
     setFocusedId(loaded[0] ?? null);
     selectionAnchorRef.current = loaded[0] ?? null;
-  }, [clearDirectorySelection, entries, sessionId, showHidden]);
+  }, [clearDirectorySelection, entries, sessionId, setFocusedId, showHidden]);
 
   const selectCurrentPage = useCallback(() => {
     if (sessionId === null) return;
@@ -1031,10 +1064,11 @@ export function useBrowseSourceOwner({
     setSelectedIds(new Set(page));
     setFocusedId(page[0] ?? null);
     selectionAnchorRef.current = page[0] ?? null;
-  }, [clearDirectorySelection, currentPageIds, entries, sessionId, showHidden]);
+  }, [clearDirectorySelection, currentPageIds, entries, sessionId, setFocusedId, showHidden]);
 
   const selectAllDirectory = useCallback(() => {
     if (!sessionId || !currentPathRef) return;
+    stopSearch();
     if (!fileWorkspaceApi.browseSelectionSnapshotCreate) {
       useAppStore.getState().showError(t("browseSelectionSnapshotFailed").replace("{error}", "browse_selection_snapshot_unavailable"));
       return;
@@ -1083,7 +1117,7 @@ export function useBrowseSourceOwner({
         useAppStore.getState().showError(t("browseSelectionSnapshotFailed").replace("{error}", String(error)));
       }
     })();
-  }, [clearDirectorySelection, currentPathRef, entries, query, queryTargetKey, sessionId, showHidden, t, targetKey]);
+  }, [clearDirectorySelection, currentPathRef, entries, query, queryTargetKey, sessionId, setFocusedId, showHidden, stopSearch, t, targetKey]);
 
   const clearSelection = useCallback(() => {
     filterSelectionRef.current = null;
@@ -1091,7 +1125,7 @@ export function useBrowseSourceOwner({
     setSelectedIds(new Set());
     setFocusedId(null);
     selectionAnchorRef.current = null;
-  }, [clearDirectorySelection]);
+  }, [clearDirectorySelection, setFocusedId]);
 
   const invertSelection = useCallback(() => {
     if (sessionId === null) return;
@@ -1106,7 +1140,7 @@ export function useBrowseSourceOwner({
     setSelectedIds(next);
     setFocusedId(next.values().next().value ?? null);
     selectionAnchorRef.current = next.values().next().value ?? null;
-  }, [clearDirectorySelection, directorySelection, entries, selectedIds, sessionId, showHidden]);
+  }, [clearDirectorySelection, directorySelection, entries, selectedIds, sessionId, setFocusedId, showHidden]);
 
   const collection = useMemo(
     () => activePage === null ? null : adaptBrowsePageCollection(activePage),
@@ -1167,6 +1201,7 @@ export function useBrowseSourceOwner({
     queryRef.current = next; setQuery(next); controller.setBrowseQuery(next);
   }, [controller, invalidateEnumerationRequests]);
   const selectIds = useCallback((ids: readonly string[], intent: "replace" | "add" = "replace") => {
+    stopSearch();
     const live = new Set(entries.map((e) => e.entryRef.entryId));
     const matching = ids.filter((id) => live.has(id));
     if (directorySelection && intent === "add") {
@@ -1186,7 +1221,7 @@ export function useBrowseSourceOwner({
     const focusId = matching.at(-1) ?? null;
     if (focusId !== null) setFocusedId(focusId);
     if (matching.length) selectionAnchorRef.current = matching[0];
-  }, [clearDirectorySelection, directorySelection, entries]);
+  }, [clearDirectorySelection, directorySelection, entries, setFocusedId, stopSearch]);
 
   return {
     locations,
@@ -1222,6 +1257,7 @@ export function useBrowseSourceOwner({
     selectedEntryRefs,
     directorySelection,
     focusedId,
+    searchFocus: enumerationError ? null : searchFocus,
     selectedCount: directorySelection
       ? Math.max(0, directorySelection.count - directorySelection.excludedEntryIds.size)
       : selectedIds.size,

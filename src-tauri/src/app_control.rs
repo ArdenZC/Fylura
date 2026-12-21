@@ -134,6 +134,8 @@ pub struct SearchNavigatePayload {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub global_entry_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub continuation_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<u64>,
 }
 
@@ -287,6 +289,7 @@ pub struct SearchWindowSnapshot {
 
 #[derive(Debug)]
 pub struct SearchWindowLifecycleState {
+    continuation: Mutex<Option<(u64, SearchContinuation)>>,
     snapshot: Mutex<SearchWindowSnapshot>,
     // Every native window side effect must be performed while holding this
     // owner. A CAS check followed by a later native call is not sufficient:
@@ -313,7 +316,7 @@ pub struct SearchWindowResizeRequest {
 }
 
 #[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ActivateSearchResultRequest {
     pub session_id: Option<u64>,
     pub expected_revision: Option<u64>,
@@ -321,6 +324,22 @@ pub struct ActivateSearchResultRequest {
     pub file_id: Option<String>,
     pub settings_target: Option<SearchSettingsTarget>,
     pub global_entry_id: Option<String>,
+    pub continuation_id: Option<String>,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchContinuation {
+    id: String,
+    query: String,
+    filters: crate::global_index::SearchFilters,
+}
+
+// Query text and filters may include private names. Keep them out of traces.
+impl std::fmt::Debug for SearchContinuation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SearchContinuation").finish_non_exhaustive()
+    }
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -345,6 +364,7 @@ pub struct SearchNavigationAcknowledgement {
 
 #[derive(Debug, Default)]
 struct MainWindowReadiness {
+    continuation_id: Option<String>,
     generation: u64,
     ready: bool,
     next_nonce: u64,
@@ -384,6 +404,7 @@ impl SearchNavigatePayload {
             revision: None,
             settings_target: None,
             global_entry_id: None,
+            continuation_id: None,
             expires_at: None,
         }
     }
@@ -416,6 +437,7 @@ impl GlobalHotkeyStatusState {
 impl Default for SearchWindowLifecycleState {
     fn default() -> Self {
         Self {
+            continuation: Mutex::new(None),
             snapshot: Mutex::new(SearchWindowSnapshot {
                 session_id: 0,
                 revision: 1,
@@ -428,6 +450,57 @@ impl Default for SearchWindowLifecycleState {
 }
 
 impl SearchWindowLifecycleState {
+    pub(crate) fn begin_query(&self) -> u64 {
+        let session = self.get().session_id;
+        if let Ok(mut last) = self.continuation.lock() {
+            *last = None;
+        }
+        session
+    }
+
+    pub(crate) fn remember_query(
+        &self,
+        session: u64,
+        query: String,
+        filters: crate::global_index::SearchFilters,
+        superseded: impl FnOnce() -> bool,
+    ) -> Option<String> {
+        let visible = self.snapshot.lock().ok()?;
+        let mut last = self.continuation.lock().ok()?;
+        if visible.session_id != session
+            || !matches!(
+                visible.phase,
+                SearchWindowPhase::VisibleExpanded | SearchWindowPhase::VisibleCollapsed
+            )
+            || superseded()
+        {
+            return None;
+        }
+        let id = uuid::Uuid::new_v4().to_string();
+        *last = Some((
+            session,
+            SearchContinuation {
+                id: id.clone(),
+                query,
+                filters,
+            },
+        ));
+        Some(id)
+    }
+
+    fn current_query(&self, id: &str) -> Option<SearchContinuation> {
+        let visible = self.snapshot.lock().ok()?;
+        let last = self.continuation.lock().ok()?;
+        let (session, query) = last.as_ref()?;
+        (visible.session_id == *session
+            && query.id == id
+            && matches!(
+                visible.phase,
+                SearchWindowPhase::VisibleExpanded | SearchWindowPhase::VisibleCollapsed
+            ))
+        .then(|| query.clone())
+    }
+
     #[cfg(feature = "desktop-runtime")]
     fn record_creation_start(&self, session_id: u64) {
         if let Ok(mut started) = self.creation_started.lock() {
@@ -601,6 +674,11 @@ impl SearchWindowLifecycleState {
         }
         state.revision = state.revision.saturating_add(1);
         state.phase = next;
+        if next == SearchWindowPhase::Hidden {
+            if let Ok(mut last) = self.continuation.lock() {
+                *last = None;
+            }
+        }
         Ok(state.clone())
     }
 
@@ -763,7 +841,16 @@ impl MainWindowReadinessState {
         Ok(())
     }
 
+    #[cfg(test)]
     fn begin_request(&self, timeout: Duration) -> Result<(u64, u64), String> {
+        self.begin_request_for(timeout, None)
+    }
+
+    fn begin_request_for(
+        &self,
+        timeout: Duration,
+        continuation_id: Option<String>,
+    ) -> Result<(u64, u64), String> {
         let deadline = Instant::now() + timeout;
         let mut state = self
             .readiness
@@ -786,10 +873,16 @@ impl MainWindowReadinessState {
         state.navigation = None;
         state.navigation_outcome = None;
         state.next_nonce = state.next_nonce.saturating_add(1);
+        state.continuation_id = continuation_id;
         Ok((state.generation, state.next_nonce))
     }
 
+    #[cfg(test)]
     fn acknowledge(&self, generation: u64, nonce: u64) -> Result<(), String> {
+        self.acknowledge_ready(generation, nonce).map(|_| ())
+    }
+
+    fn acknowledge_ready(&self, generation: u64, nonce: u64) -> Result<Option<String>, String> {
         let mut state = self
             .readiness
             .lock()
@@ -802,7 +895,7 @@ impl MainWindowReadinessState {
         }
         state.acknowledged_nonce = nonce;
         self.changed.notify_all();
-        Ok(())
+        Ok(state.continuation_id.take())
     }
 
     fn wait_for_ack(&self, generation: u64, nonce: u64, timeout: Duration) -> Result<(), String> {
@@ -968,7 +1061,8 @@ fn handoff_search_navigation(
     if let Some(request) = &original {
         validate_active_search(&lifecycle.get(), request)?;
     }
-    let (generation, nonce) = readiness.begin_request(timeout)?;
+    let (generation, nonce) =
+        readiness.begin_request_for(timeout, payload.continuation_id.clone())?;
     payload.generation = generation;
     payload.nonce = nonce;
     emit_ready(MainWindowReadyRequest {
@@ -993,8 +1087,15 @@ fn handoff_search_navigation(
         if let Some(request) = &original {
             validate_active_search(&lifecycle.snapshot_locked()?, request)?;
         }
+        if payload
+            .continuation_id
+            .as_ref()
+            .is_some_and(|id| lifecycle.current_query(id).is_none())
+        {
+            return Err("search_continuation_stale".into());
+        }
         readiness.begin_navigation(binding.clone())?;
-        if payload.global_entry_id.is_some() {
+        if payload.global_entry_id.is_some() || payload.continuation_id.is_some() {
             payload.expires_at = Some(
                 std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
@@ -1361,6 +1462,17 @@ pub async fn activate_search_result<R: Runtime>(
     } else {
         require_main_window(&window)?;
     }
+    if let Some(id) = &request.continuation_id {
+        if window.label() != SEARCH_WINDOW_LABEL
+            || request.view != SearchView::Library
+            || request.file_id.is_some()
+            || request.settings_target.is_some()
+            || request.global_entry_id.is_some()
+            || lifecycle.current_query(id).is_none()
+        {
+            return Err("search_continuation_invalid".into());
+        }
+    }
     if let Some(entry_id) = &request.global_entry_id {
         if request.view != SearchView::Library
             || request.file_id.is_some()
@@ -1385,6 +1497,7 @@ pub async fn activate_search_result<R: Runtime>(
             request.settings_target,
         );
     payload.global_entry_id = request.global_entry_id;
+    payload.continuation_id = request.continuation_id;
     // Renderer ACKs must be deliverable while this bounded handshake waits.
     tauri::async_runtime::spawn_blocking(move || {
         activate_search_result_payload(
@@ -1516,11 +1629,13 @@ pub fn mark_main_window_ready<R: Runtime>(
 pub fn acknowledge_main_window_ready<R: Runtime>(
     window: WebviewWindow<R>,
     readiness: State<'_, MainWindowReadinessState>,
+    lifecycle: State<'_, SearchWindowLifecycleState>,
     nonce: u64,
-) -> Result<(), String> {
+) -> Result<Option<SearchContinuation>, String> {
     require_main_window(&window)?;
     let generation = crate::file_workspace::integration::main_generation_from_window(&window)?;
-    readiness.acknowledge(generation, nonce)
+    let id = readiness.acknowledge_ready(generation, nonce)?;
+    Ok(id.and_then(|id| lifecycle.current_query(&id)))
 }
 
 #[tauri::command]
@@ -2794,6 +2909,70 @@ mod tests {
             revision: payload.revision,
             applied,
         }
+    }
+
+    #[test]
+    fn handoff_continuation_is_bound_to_ready_nonce_and_visible_search() {
+        let (search, main, original, mut payload) = handoff_fixture();
+        payload.view = SearchView::Library;
+        let filters = crate::global_index::SearchFilters {
+            mode: Some("pinyin".into()),
+            ..Default::default()
+        };
+        let id = search
+            .remember_query(
+                search.begin_query(),
+                "confidential".into(),
+                filters.clone(),
+                || false,
+            )
+            .unwrap();
+        payload.continuation_id = Some(id.clone());
+        let encoded = serde_json::to_string(&payload).unwrap();
+        assert!(!encoded.contains("confidential") && !encoded.contains("pinyin"));
+        handoff_search_navigation(
+            &search,
+            &main,
+            payload,
+            Duration::from_secs(1),
+            |ready| {
+                assert!(main
+                    .acknowledge_ready(ready.generation, ready.nonce + 1)
+                    .is_err());
+                let token = main
+                    .acknowledge_ready(ready.generation, ready.nonce)?
+                    .unwrap();
+                assert_eq!(token, id);
+                assert_eq!(search.current_query(&token).unwrap().filters, filters);
+                assert!(main
+                    .acknowledge_ready(ready.generation, ready.nonce)?
+                    .is_none());
+                Ok(())
+            },
+            |nav| {
+                assert!(nav.expires_at.is_some());
+                main.acknowledge_navigation(applied_ack(nav, true))
+            },
+            |_| Ok(()),
+        )
+        .unwrap();
+        search.begin_query();
+        assert!(search.current_query(&id).is_none());
+        assert!(search
+            .remember_query(original.session_id, "old".into(), filters.clone(), || true)
+            .is_none());
+        let id = search
+            .remember_query(original.session_id, "new".into(), filters, || false)
+            .unwrap();
+        let hiding = search.begin_hide(None).unwrap();
+        search
+            .complete_hide(hiding.session_id, hiding.revision)
+            .unwrap();
+        assert!(search.current_query(&id).is_none());
+        assert!(serde_json::from_value::<ActivateSearchResultRequest>(
+            serde_json::json!({"view":"library","query":"untrusted"})
+        )
+        .is_err());
     }
 
     #[test]

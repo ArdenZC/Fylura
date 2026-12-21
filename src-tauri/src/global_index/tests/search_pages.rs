@@ -196,6 +196,8 @@ fn million_professional_search() {
     );
     for (mode, query, expected) in [
         ("pinyin", "chongqingLAB", 1),
+        ("pinyin", "ChongqLAB", 1),
+        ("pinyin", "c庆LAB", 1),
         ("initials", "zqlab", 1),
         ("initials", "jxlAB", 9),
         ("regex", r"^重庆Lab-final\.pdf$", 1),

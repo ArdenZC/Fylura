@@ -68,7 +68,7 @@ export function BrowseMode({ locationRow, contextOpen }: { locationRow?: ReactNo
     try { return window.localStorage.getItem("fylura.files.showHidden") === "true"; }
     catch { return false; }
   });
-  const { platform } = useCommandContext();
+  const { platform, isCommandOpen } = useCommandContext();
   const pathPlatform = fileLibraryPathPlatform(platform);
   const source = useBrowseSourceOwner({ controller, state, t, platform, showHidden });
   const currentPath = useMemo(() => state.detachedBrowse ? ""
@@ -273,6 +273,27 @@ export function BrowseMode({ locationRow, contextOpen }: { locationRow?: ReactNo
     handleRowContextMenu
   } = useBrowseContextMenu({ source, restoreFocus: restoreBrowseFocus });
   const viewMode = state.workspace.session.presentation.viewMode ?? (platform === "darwin" ? "columns" : "list");
+  const lastSearchFocus = useRef<string | null>(null);
+  useEffect(() => {
+    if (isCommandOpen || source.searchFocus !== "found" || !source.focusedId || focused === false
+      || lastSearchFocus.current === source.focusedId) return;
+    // ModalPortal releases inert during effect cleanup. Handle both an early
+    // hit waiting for that cleanup and a later page arriving after restoration.
+    const focusResult = () => {
+      const control = query('[data-shared-file-list-source="browse"], [data-shared-file-grid-source="browse"], .browse-column-row.is-focused');
+      if (!control) return;
+      lastSearchFocus.current = source.focusedId;
+      const active = document.activeElement;
+      if (active && active !== control && active !== document.body && !active.matches(".zc-titlebar-search")
+        && active !== pane?.rootRef.current) return;
+      control.focus({ preventScroll: true });
+      if (viewMode === "columns") control.scrollIntoView({ block: "nearest", inline: "nearest" });
+    };
+    focusResult();
+    if (lastSearchFocus.current === source.focusedId) return;
+    const frame = requestAnimationFrame(focusResult);
+    return () => cancelAnimationFrame(frame);
+  }, [focused, isCommandOpen, pane?.rootRef, query, source.focusedId, source.searchFocus, viewMode]);
   const paneLetter = ["A", "B", "C", "D"][pane?.paneIndex ?? 0] ?? "A";
   const currentShortFolder = source.breadcrumbs.at(-1)?.label
     || currentPath.replaceAll("\\", "/").split("/").filter(Boolean).at(-1)
@@ -464,6 +485,15 @@ export function BrowseMode({ locationRow, contextOpen }: { locationRow?: ReactNo
       : source.changeState === "failed" && source.changeError
         ? t("browseChangeFailed")
         : null;
+  const searchStatusText = source.searchFocus && source.searchFocus !== "found" ? t(({
+    pending: "browseLocatePending",
+    unverified: "browseLocateUnverified",
+    changed: "browseLocateChanged",
+    unavailable: "browseLocateUnavailable",
+    filtered: "browseLocateFiltered",
+    hidden: "browseLocateHidden",
+    limit: "browseLocateLimit"
+  } as const)[source.searchFocus]) : null;
   const selectionText = source.selectedCount === 0
     ? t("browseSelectionNone")
     : source.directorySelection
@@ -913,6 +943,7 @@ export function BrowseMode({ locationRow, contextOpen }: { locationRow?: ReactNo
       data-browse-change-pending={source.pendingChange === null ? "false" : "true"}
       data-browse-selection-authority="browse-source-local"
       data-browse-selection-count={source.selectedCount}
+      data-browse-search-focus={source.searchFocus ?? undefined}
       data-browse-query={source.queryText || undefined}
       data-browse-query-kind={source.queryEntryKind}
       data-browse-search-state={source.isQueryActive ? source.enumerationState : "inactive"}
@@ -957,6 +988,11 @@ export function BrowseMode({ locationRow, contextOpen }: { locationRow?: ReactNo
           /> : null}
         </div>
       </div>
+      {searchStatusText && (
+        <p role="status" aria-live="polite" className="shrink-0 px-3 py-1 text-xs text-[var(--zc-text-secondary)]">
+          {searchStatusText}
+        </p>
+      )}
       {(() => {
         const capacityRoots = mounted.locations.filter((location) => location.kind === "volume" || location.kind === "cloud_provider");
         const currentVolume = currentPath ? mostSpecificFileLibraryRoot(currentPath, capacityRoots, pathPlatform) : null;
@@ -979,7 +1015,7 @@ export function BrowseMode({ locationRow, contextOpen }: { locationRow?: ReactNo
             finderBreadcrumbs={source.breadcrumbs.map((crumb, idx) => idx === 0 && crumb.label === "Finder" ? "Macintosh HD" : crumb.label)}
             availableBytes={freeBytes}
             language={language}
-            statusText={[changeStatusText ?? statusText].filter(Boolean).join(" · ")}
+            statusText={changeStatusText ?? (searchStatusText ? null : statusText)}
             sourceText={`● ${locName} · ${source.enumerationError ? t("browseReadFailed") : source.enumerationState === "loading" ? t("browseEnumerationLoading") : completion === "complete" ? t("browseEnumerationCompleteShort") : t("browseEnumerationPartialShort")}${freeSuffix}`}
             live
             t={t}

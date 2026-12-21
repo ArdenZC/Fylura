@@ -530,6 +530,16 @@ impl MaterializationReadGate {
             && open_authoritative_file(&current.path, &current.identity).is_ok()
     }
 
+    pub(crate) fn comparison_version(
+        &self,
+        source: &PreviewSourceRef,
+        matches: impl FnOnce(&PhysicalFileIdentity) -> bool,
+    ) -> Option<String> {
+        self.ensure_usable_source(source).ok()?;
+        let current = self.resolve_eligible(source).ok()?;
+        matches(&current.identity).then_some(current.source_version)
+    }
+
     /// Return only a backend-derived leaf name for adapters that need to keep
     /// a safe extension while staging already-authorized bytes.  The path is
     /// resolved and consumed entirely inside the read-gate authority; no path

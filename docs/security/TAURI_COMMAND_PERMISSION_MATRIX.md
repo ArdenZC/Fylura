@@ -25,7 +25,7 @@ existing Main-only capture/preview/confirm/execute permission boundary.
 | `remove_files_by_paths` | `main_state_mutation` | main | Remove index rows | default | yes | command permission contract |
 | `upsert_files_by_paths` | `main_state_mutation` | main | Write index rows | default | yes | command permission contract |
 | `search_files` | `read_only` | main | Read File Library index | default | no | capability allow-list |
-| `search_global_entries` | `read_only` | main/search | Read the independent global metadata index with typed filters and opaque continuation tokens | default/search-window | no | global index isolation tests |
+| `search_global_entries` | `read_only` | main/search | Read the independent global metadata index with typed filters and opaque cursors. Standalone Search can receive an in-memory continuation ID | default/search-window | no | global index isolation tests |
 | `get_global_index_status` | `read_only` | main | Read global index status | default | no | global index status tests |
 | `list_global_index_sources` | `read_only` | main | Read discovered index sources | default | no | global index source tests |
 | `start_global_index` | `main_state_mutation` | main | Start global indexing | default | yes | command permission contract |
@@ -72,7 +72,7 @@ existing Main-only capture/preview/confirm/execute permission boundary.
 | `file_workspace_browse_reveal` | `main_state_mutation` | main | Resolve a live opaque Browse entry for read-only OS Reveal; no renderer path or execution | default | yes | U4 Browse reveal ownership tests |
 | `file_workspace_browse_launch` | `main_state_mutation` | main | Explicit OS Open/Open with for a current opaque Browse ref; native association/app chooser, live identity revalidation, no renderer paths or app arguments | default | yes | Browse launch ownership/type/staleness and permission tests |
 | `file_workspace_browse_shell_menu` | `main_state_mutation` | main | Opens an isolated Windows Shell menu for current same-folder BrowseEntryRefs only; backend checks live physical identities and protected paths before handing paths over versioned stdin IPC; no renderer paths or executable commands; Shell operations remain outside Fylura Journal/Restore | default | yes | Browse Shell-menu ownership, selection and Windows helper IPC tests |
-| `file_workspace_browse_open` | `main_state_mutation` | main | Admit one user-intent Browse location, or a backend-revalidated Global Index result parent, into fresh opaque session refs | default | yes | W1-10 integration tests |
+| `file_workspace_browse_open` | `main_state_mutation` | main | Admit one user-intent Browse location, a backend-revalidated Global Index result parent or an existing session’s directory ref into fresh opaque session refs | default | yes | W1-10 integration tests |
 | `file_workspace_browse_restore` | `main_state_mutation` | main | Re-resolve a non-authoritative Browse restore locator into fresh opaque refs | default | yes | W1-10 integration tests |
 | `file_workspace_location_browse` | `main_state_mutation` | main | Re-admit one backend-owned LocationRef into a fresh Browse session without renderer path authority | default | yes | W2-R3 integration tests |
 | `file_workspace_browse_start_enumeration` | `main_state_mutation` | main | Start one bounded ephemeral Browse enumeration by opaque path ref | default | yes | W1-10 integration tests |
@@ -90,7 +90,7 @@ existing Main-only capture/preview/confirm/execute permission boundary.
 | `file_workspace_change_pending` | `read_only` | main | Read one coalesced ephemeral Browse refresh hint | default | yes | W1-10 integration tests |
 | `file_workspace_change_refresh` | `main_state_mutation` | main | Consume a bounded change hint through the existing BrowseService | default | yes | W1-10 integration tests |
 | `file_workspace_change_dispose` | `main_state_mutation` | main | Dispose one ephemeral change monitor | default | yes | W1-10 integration tests |
-| `file_workspace_compare_content` | `read_only` | main | Compare two current Browse file refs through bounded local reads, returning equality only | default | yes | compare_content integration tests |
+| `file_workspace_compare_content` | `read_only` | main | Compare two current Browse file refs or the two verified basket IDs through bounded local reads, returning equality only | default | yes | compare_content integration tests |
 | `file_workspace_cancel_compare` | `read_only` | main | Interrupt an active main-window comparison by request ID | default | yes | compare_content integration tests |
 | `file_workspace_read_eligibility` | `read_only` | main | Project current W1-07 content-read eligibility for an opaque source ref | default | yes | W1-10 integration tests |
 | `file_workspace_thumbnail_request` | `main_state_mutation` | main | Request a shared W1-08 thumbnail artifact from an opaque EntryRef | default | yes | W1-10 integration tests |
@@ -197,13 +197,13 @@ compatibility contract.
 | `analyze_cleanup_candidates_with_ai` | `main_state_mutation` | main | Write cleanup suggestions | default | yes | command permission contract |
 | `quit_app` | `window_internal` | main | Quit application | default | yes | command permission contract |
 | `enter_background` | `window_internal` | main | Save the small last-view session, dispose Main-owned FileWorkspace resources, and destroy Main while the resident process remains active | default | yes | window lifecycle and owner teardown tests |
-| `activate_search_result` | `window_internal` | search | Navigate main window with fixed view/file/settings target | default/search-window | no | capability allow-list + navigation DTO tests |
+| `activate_search_result` | `window_internal` | search | Navigate main with a fixed target, global entry ID or the current Search session’s opaque continuation ID | default/search-window | no | capability allow-list + navigation DTO tests |
 | `get_search_window_state` | `read_only` | main/search | Hydrate the Rust-owned search-window lifecycle projection | default/search-window | no | lifecycle CAS tests |
 | `search_window_ready` | `window_internal` | search | Complete the current showing transition with session/revision CAS | search-window | no | lifecycle CAS tests |
 | `resize_search_window` | `window_internal` | search | Serialize session/revision CAS, native resize/center, and revision commit under one Rust operation owner | default/search-window | no | lifecycle CAS/race tests |
 | `hide_search_window_command` | `window_internal` | search | Hide search window with session/revision CAS and retryable native-failure rollback | search-window | no | lifecycle CAS/failure tests |
 | `mark_main_window_ready` | `window_internal` | main | Publish main renderer readiness | default | yes | navigation readiness tests |
-| `acknowledge_main_window_ready` | `window_internal` | main | Acknowledge a Rust-issued navigation readiness nonce | default | yes | navigation readiness tests |
+| `acknowledge_main_window_ready` | `window_internal` | main | Acknowledge a Rust-issued nonce. Only an armed continuation can return the current in-memory query and filters once to that Main generation | default | yes | navigation readiness tests |
 | `acknowledge_search_navigation` | `window_internal` | main | Confirm applied/rejected navigation with fixed generation/nonce/Search session/revision/outcome DTO; caller generation and armed Rust request must match; no view/path/SQL or execution authority | default | yes | shared Rust handoff and mounted commit tests |
 | `get_global_hotkey_status` | `read_only` | main | Read hotkey status | default | no | command permission contract |
 | `register_global_search_hotkey` | `main_state_mutation` | main | Register global shortcut | default | yes | command permission contract |
@@ -275,18 +275,35 @@ The search capability intentionally contains no settings save, credential, rule 
 
 The browser mock validates the same target field but performs no native window or navigation mutation. Search-window resize/show/hide native side effects are serialized by one Rust lifecycle operation owner, and a native failure restores the prior durable phase for retry.
 
+### Continue a standalone search in Main
+
+Only a visible Search session receives a `continuationId` for its latest
+accepted query. A new query or hiding Search clears that in-memory record.
+`activate_search_result` accepts the ID on the Library route with no file,
+global entry or Settings target. Neither activation nor navigation events
+carry query text, filter values or paths. Only the matching Main generation
+can receive the query and filters once via its armed readiness nonce. Main
+checks the session, revision, nonce, deadline and token before mounting
+Spotlight. Main starts a fresh first page under current source permissions.
+Search remains open if Main cannot commit. Browser mocks reject this native
+handoff. The window capability lists are unchanged.
+
 ### U1-S1 Global Search parent handoff
 
 `activate_search_result` accepts an optional `globalEntryId` only with the
 Library route and no managed `fileId` or Settings target. The existing
 session/revision/generation/nonce handshake and three-second commit ACK remain
-in force; Search has no Browse permission. Main resolves the ID through
-`file_workspace_browse_open` with optional `globalEntryId`; renderer routing and
+in force. Search has no Browse permission. Main resolves the ID through
+`file_workspace_browse_open` with optional `globalEntryId`. Renderer routing and
 display hints are ignored for this intent. The backend reuses Global Index
 open/reveal revalidation and BrowseService admission/enumeration. Only fresh
-opaque refs and an optional matching native-object focus ref are returned.
-Main checks the original visible Search revision and expiry before publication;
-rejected or timed-out admission disposes the candidate session. No scan, index,
+opaque refs and a display-only search focus result are returned. The initial
+root query or its first sorted/filtered replacement may continue that lookup
+on its existing cursor. A match requires fresh source and native object checks
+and a ref on the current page. Path-only hits open the parent without selection.
+Page release ignores the echoed focus result.
+Main checks the original visible Search revision and expiry before publication.
+Rejected or timed-out admission disposes the candidate session. No scan, index,
 managed identity or mutation authority is granted. Standalone query edits pause
 while this bounded handoff is pending; Escape still cancels the Search session.
 

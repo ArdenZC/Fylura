@@ -2181,8 +2181,13 @@
   padding-top: 11px;
   border-top: 1px solid var(--zc-divider);
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(144px, 100%), 1fr));
   gap: 7px;
+}
+.zc-inspector-bottom-actions > button > span {
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 .zc-inspector-bottom-actions > button {
   display: inline-flex;
@@ -2864,7 +2869,7 @@
   padding-top: 9px !important;
 }
 .zc-inspector-bottom-actions > button {
-  height: 29px !important;
+  height: auto !important;
   min-height: 29px !important;
   background: var(--zc-surface) !important;
 }

@@ -869,9 +869,10 @@ export async function mockInvokeCommand<T>(command: string, args?: Record<string
     case "set_global_index_source_enabled":
     case "authorize_global_index_source":
     case "mark_main_window_ready":
-    case "acknowledge_main_window_ready":
     case "acknowledge_search_navigation":
       return undefined as T;
+    case "acknowledge_main_window_ready":
+      return null as T;
     case "activate_search_result":
       return mockActivateSearchResult(args?.request as Record<string, unknown> | undefined) as T;
     case "get_search_window_state":
@@ -3531,6 +3532,7 @@ function searchMockFiles(query: string, limit: number): FileRecord[] {
 }
 
 function mockActivateSearchResult(request?: Record<string, unknown>) {
+  if (request?.continuationId != null) throw Error("search_continuation_invalid");
   // Browser preview accepts the same wire DTO but deliberately does not
   // pretend to show/hide a native search window or mutate native navigation.
   const settingsTarget = request?.settingsTarget;

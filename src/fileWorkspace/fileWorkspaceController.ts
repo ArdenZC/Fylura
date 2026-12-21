@@ -379,7 +379,7 @@ export class FileWorkspaceController {
     }
   }
 
-  async nextPage(pageSize = 100): Promise<BrowsePage | null> {
+  async nextPage(pageSize = 100, options?: { deferEmptyProgress?: boolean }): Promise<BrowsePage | null> {
     if (this.suspendedValue || this.session.disposed) return null;
     const browseTarget = this.currentBrowseTarget();
     const currentPage = this.currentPage;
@@ -410,7 +410,15 @@ export class FileWorkspaceController {
         await this.releasePageLater(page);
         return null;
       }
-      this.publishPage(page);
+      // A bounded sort scan may advance several empty cursors in one turn.
+      // Retain every page immediately, but avoid notifying the whole workbench
+      // for an intermediate cursor-only change. Never hide omissions or EOF.
+      const cursorOnly = options?.deferEmptyProgress
+        && page.enumerationId === currentPage.enumerationId && page.sessionId === currentPage.sessionId
+        && page.entries.length === 0 && currentPage.entries.length === 0
+        && page.completion === "partial" && page.nextCursor !== undefined
+        && page.skippedEntries === currentPage.skippedEntries;
+      this.publishPage(page, !cursorOnly);
       return page;
     } finally {
       this.pendingEnumerations.delete(pendingKey);
@@ -850,7 +858,7 @@ export class FileWorkspaceController {
     return target?.kind === "browse" ? target : null;
   }
 
-  private publishPage(page: BrowsePage) {
+  private publishPage(page: BrowsePage, notify = true) {
     const owner = this.ownedBrowseSessions.get(page.sessionId);
     if (owner === undefined) {
       this.releasePageLater(page);
@@ -867,7 +875,7 @@ export class FileWorkspaceController {
       if (entry.pathRef !== undefined) owner.pathRefs.set(entry.pathRef.id, entry.pathRef);
     }
     this.currentPage = page;
-    this.emit();
+    if (notify) this.emit();
   }
 
   private releasePageLater(page: BrowsePage) {

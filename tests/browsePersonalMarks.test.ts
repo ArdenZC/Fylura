@@ -31,6 +31,21 @@ it("retains legacy records, edits tags in batches and tracks identity through re
   expect(read()[b.key]).toBeUndefined();
 });
 
+it("keeps a display-only alias on the physical item, never a replacement", () => {
+  const target = { key: "object:v1:alias", displayPath: "C:/real.txt" };
+  const read = () => JSON.parse(localStorage.getItem("fylura:browse-personal-marks-v1")!);
+  updateBrowseMarks([target], () => ({ alias: "  review  " }));
+  expect(read()[target.key]).toMatchObject({ alias: "review", displayPath: "C:/real.txt" });
+  expect(() => updateBrowseMarks([target], () => ({ alias: "bad\u202eexe" }))).toThrow();
+  expect(() => updateBrowseMarks([target], () => ({ alias: "a".repeat(81) }))).toThrow();
+  observeTargets([{ ...target, displayPath: "C:/new.txt" }]);
+  observeTargets([{ key: "object:v1:new", displayPath: "C:/new.txt" }]);
+  expect(read()[target.key]).toMatchObject({ alias: "review", displayPath: "C:/new.txt", replaced: true });
+  expect(read()["object:v1:new"]).toBeUndefined();
+  updateBrowseMarks([target], () => ({ alias: " " }));
+  expect(read()[target.key]).toBeUndefined();
+});
+
 it("projects keys only for live opaque Browse refs and caps each request", async () => {
   const opened = await mockFileWorkspaceInvoke<BrowseOpenResponse>("file_workspace_browse_open", { request: { platform: "windows", routingHint: "C:/U1/Source" } });
   const page = await mockFileWorkspaceInvoke<BrowsePage>("file_workspace_browse_start_enumeration", { request: {

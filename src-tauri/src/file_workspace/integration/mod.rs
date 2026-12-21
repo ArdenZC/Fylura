@@ -19,6 +19,7 @@ pub(crate) mod places;
 mod preview;
 mod runtime;
 mod runtime_owner;
+mod search_focus;
 #[cfg(target_os = "windows")]
 mod shell_menu;
 pub(crate) mod storage;

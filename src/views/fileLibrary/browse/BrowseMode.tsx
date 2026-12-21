@@ -43,7 +43,7 @@ import { folderDirectFileSize } from "./folderSizeSemantics";
 import { currentWorkbenchBrowsePath } from "../workbench/workbenchModel";
 import { isFileLibraryFocusTarget } from "../fileLibraryInteraction";
 import { useBrowseContextMenu } from "./useBrowseContextMenu";
-import { useFileManagementStore } from "../management/fileManagementStore";
+import { TRANSFER_BATCH_SIZE, useFileManagementStore } from "../management/fileManagementStore";
 import { useBrowseManagementSurface } from "../management/useManagementSurfaces";
 import { useAppStore } from "../../../store/useAppStore";
 import "./browseMode.css";
@@ -540,18 +540,67 @@ export function BrowseMode({ locationRow, contextOpen }: { locationRow?: ReactNo
       foldersFirst: source.query.sort?.foldersFirst ?? true });
   }
 
+  const multipleEntries = source.selectedCount > 1;
   const browseContextItems = contextMenu === null ? [] : [
-    { label: t("browseSystemOpen"), action: () => {
-      closeContextMenu(contextMenu.entry.entryKind === "directory" ? "source-change" : "action");
-      activateEntry(contextMenu.entry);
+    ...(multipleEntries ? [] : [
+      { label: t("browseSystemOpen"), action: () => {
+        closeContextMenu(contextMenu.entry.entryKind === "directory" ? "source-change" : "action");
+        activateEntry(contextMenu.entry);
+      } },
+    ]),
+    ...(["copy", "cut", "paste"] as const).map((action, index) => ({
+      label: t(action === "copy" ? "fmCopy" : action === "cut" ? "fmCut" : "fmPaste"),
+      dividerBefore: !multipleEntries && index === 0,
+      shortcut: fileLibraryMenuShortcut(action, platform),
+      ariaKeyShortcuts: fileLibraryMenuAriaKeyShortcuts(action, platform),
+      action: () => { closeContextMenu(action === "paste" ? "dialog-handoff" : "action"); useFileManagementStore.getState().requestAction(action); }
+    })),
+    ...(multipleEntries ? [] : [
+      {
+        label: t("fmRename"),
+        shortcut: fileLibraryMenuShortcut("rename", platform),
+        ariaKeyShortcuts: fileLibraryMenuAriaKeyShortcuts("rename", platform),
+        action: () => {
+          source.selectEntry(contextMenu.entry.entryRef.entryId, "replace");
+          closeContextMenu("dialog-handoff");
+          // The menu unmounts before the name dialog captures its return target.
+          restoreBrowseFocus(null);
+          requestAnimationFrame(() => useFileManagementStore.getState().requestAction("rename"));
+        }
+      },
+    ]),
+    { label: t("fmMove"), action: () => {
+      closeContextMenu("dialog-handoff");
+      useFileManagementStore.getState().requestAction("move");
     } },
-    ...(contextMenu.entry.entryKind === "file" ? [{ label: t("browseOpenWith"), action: () => {
+    { label: t("fmAddBasket"), action: () => {
       closeContextMenu("action");
-      setRevealError(null);
-      void launchBrowseEntry(contextMenu.entry.entryRef, "open_with").catch(() => setRevealError(t("browseLaunchUnavailable")));
+      useFileManagementStore.getState().requestAction("basket");
+    } },
+    { label: t("fmCompressSelection"), dividerBefore: true,
+      disabled: Boolean(source.directorySelection && source.selectedCount > TRANSFER_BATCH_SIZE),
+      action: () => {
+        closeContextMenu("dialog-handoff");
+        requestAnimationFrame(() => useFileManagementStore.getState().requestAction("zip_create"));
+      }
+    },
+    ...(source.selectedCount === 1 && contextMenu.entry.entryKind === "file" && /\.zip$/i.test(contextMenu.entry.displayName) ? [{ label: t("fmExtractZip"), action: () => {
+      source.selectEntry(contextMenu.entry.entryRef.entryId, "replace");
+      closeContextMenu("dialog-handoff");
+      requestAnimationFrame(() => useFileManagementStore.getState().requestAction("zip_extract"));
     } }] : []),
+    ...(multipleEntries ? [] : [
+      ...(contextMenu.entry.entryKind === "file" ? [{ label: t("browseOpenWith"), action: () => {
+        closeContextMenu("action");
+        setRevealError(null);
+        void launchBrowseEntry(contextMenu.entry.entryRef, "open_with").catch(() => setRevealError(t("browseLaunchUnavailable")));
+      } }] : []),
+      ...(contextMenu.entry.displayPath ? [{ label: t("fmCopyPath"), dividerBefore: true, action: () => { const path = contextMenu.entry.displayPath; closeContextMenu("action"); if (path) void copyTextToClipboard(path, "fmPathCopied"); } }] : []),
+      { label: t("fmCopyName"), dividerBefore: !contextMenu.entry.displayPath, action: () => { const name = contextMenu.entry.displayName; closeContextMenu("action"); void copyTextToClipboard(name, "fmNameCopied"); } },
+    ]),
     ...(platform === "win32" ? [{
       label: t("browseWindowsSystemMenu"),
+      dividerBefore: multipleEntries,
       disabled: source.directorySelection !== null
         || source.selectedCount > source.selectedEntryRefs.length
         || source.selectedCount > 256,
@@ -562,43 +611,14 @@ export function BrowseMode({ locationRow, contextOpen }: { locationRow?: ReactNo
         : undefined,
       action: () => openWindowsSystemMenu(contextMenu.entry),
     }] : []),
-    { label: t("browseReveal"), action: () => {
-      closeContextMenu("action");
-      setRevealError(null);
-      void revealBrowseEntry(contextMenu.entry.entryRef).catch(() => setRevealError(t("u4RevealUnavailable")));
-    } },
-    ...(contextMenu.entry.displayPath ? [{ label: t("fmCopyPath"), dividerBefore: true, action: () => { const path = contextMenu.entry.displayPath; closeContextMenu("action"); if (path) void copyTextToClipboard(path, "fmPathCopied"); } }] : []),
-    { label: t("fmCopyName"), dividerBefore: !contextMenu.entry.displayPath, action: () => { const name = contextMenu.entry.displayName; closeContextMenu("action"); void copyTextToClipboard(name, "fmNameCopied"); } },
-    { label: t("fmProperties"), action: () => { closeContextMenu("action"); controller.setContextOpen(true); } },
-    ...(["copy", "cut", "paste", "move", "basket"] as const).map((action, index) => ({
-      label: t(action === "basket" ? "fmAddBasket" : action === "copy" ? "fmCopy" : action === "cut" ? "fmCut" : action === "paste" ? "fmPaste" : "fmMove"),
-      dividerBefore: index === 0,
-      shortcut: action === "copy" || action === "cut" || action === "paste" ? fileLibraryMenuShortcut(action, platform) : undefined,
-      ariaKeyShortcuts: action === "copy" || action === "cut" || action === "paste" ? fileLibraryMenuAriaKeyShortcuts(action, platform) : undefined,
-      action: () => { closeContextMenu(action === "paste" || action === "move" ? "dialog-handoff" : "action"); useFileManagementStore.getState().requestAction(action); }
-    })),
-    { label: t("fmCompressSelection"), dividerBefore: true, action: () => {
-      source.selectEntry(contextMenu.entry.entryRef.entryId, "replace");
-      closeContextMenu("dialog-handoff");
-      requestAnimationFrame(() => useFileManagementStore.getState().requestAction("zip_create"));
-    } },
-    ...(contextMenu.entry.entryKind === "file" && /\.zip$/i.test(contextMenu.entry.displayName) ? [{ label: t("fmExtractZip"), action: () => {
-      source.selectEntry(contextMenu.entry.entryRef.entryId, "replace");
-      closeContextMenu("dialog-handoff");
-      requestAnimationFrame(() => useFileManagementStore.getState().requestAction("zip_extract"));
-    } }] : []),
-    {
-      label: t("fmRename"),
-      shortcut: fileLibraryMenuShortcut("rename", platform),
-      ariaKeyShortcuts: fileLibraryMenuAriaKeyShortcuts("rename", platform),
-      action: () => {
-        source.selectEntry(contextMenu.entry.entryRef.entryId, "replace");
-        closeContextMenu("dialog-handoff");
-        // The menu unmounts before the name dialog captures its return target.
-        restoreBrowseFocus(null);
-        requestAnimationFrame(() => useFileManagementStore.getState().requestAction("rename"));
-      }
-    },
+    ...(multipleEntries ? [] : [
+      { label: t("browseReveal"), action: () => {
+        closeContextMenu("action");
+        setRevealError(null);
+        void revealBrowseEntry(contextMenu.entry.entryRef).catch(() => setRevealError(t("u4RevealUnavailable")));
+      } },
+      { label: t("fmProperties"), action: () => { closeContextMenu("action"); controller.setContextOpen(true); } },
+    ]),
     {
       label: t("fmSafeDelete"),
       dividerBefore: true,
@@ -618,15 +638,8 @@ export function BrowseMode({ locationRow, contextOpen }: { locationRow?: ReactNo
       }
     },
     {
-      label: t("fileLibraryContextOpen"),
-      dividerBefore: true,
-      action: () => {
-        closeContextMenu("action");
-        controller.setContextOpen(true);
-      }
-    },
-    {
       label: t("libraryClearSelection"),
+      dividerBefore: true,
       action: () => {
         source.clearSelection();
         closeContextMenu("action");
@@ -908,7 +921,7 @@ export function BrowseMode({ locationRow, contextOpen }: { locationRow?: ReactNo
             <FileLibraryContextMenu
               x={contextMenu.x}
               y={contextMenu.y}
-              title={contextMenu.entry.displayName}
+              title={multipleEntries ? t("statusSelectedDirectory").replace("{count}", source.selectedCount.toLocaleString()) : contextMenu.entry.displayName}
               ariaLabel={t("browseContextMenu")}
               items={browseContextItems}
               closing={contextClosing}

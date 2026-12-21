@@ -404,7 +404,7 @@
   font-size: 12.5px;
 }
 
-.shared-file-list-shell.is-compact .shared-file-list-name-copy > span {
+.shared-file-list-shell.is-compact .shared-file-list-name-copy > span:not(.zc-list-name-inline) {
   display: none;
 }
 

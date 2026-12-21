@@ -8,6 +8,8 @@ import { usePane } from "../workbench/PaneContext";
 import type { BrowseSourceOwner } from "../browse/browseSourceOwner";
 import type { BrowseSelectionSnapshotInfo } from "../../../types/fileWorkspace";
 
+export const TRANSFER_BATCH_SIZE = 1000;
+
 export interface ManagementSurface {
   browseSource?: BrowseSourceOwner;
   folderFilterRef?: { readonly current: HTMLInputElement | null };

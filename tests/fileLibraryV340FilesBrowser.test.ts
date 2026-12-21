@@ -17,6 +17,11 @@ describe("v3.40 Files browser surfaces", () => {
     expect(listRowHeight("default")).toBe(46);
     expect(listRowHeight("compact")).toBe(36);
     expect(listRowHeight(undefined)).toBe(46);
+    for (const liquid of [false, true]) {
+      expect(listRowHeight("default", liquid, true)).toBe(38);
+      expect(listRowHeight("compact", liquid, true)).toBe(32);
+    }
+    expect(listRowHeight("default", true)).toBe(44);
 
     // v3.40 columns are name / type / modified / size. Type survives while a
     // wide window keeps its Inspector open (≈700px list), then modified gives

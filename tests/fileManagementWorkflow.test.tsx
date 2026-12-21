@@ -96,6 +96,25 @@ beforeEach(() => {
 });
 afterEach(async () => { vi.useRealTimers(); await act(async () => root.unmount()); vi.restoreAllMocks(); document.body.innerHTML=""; });
 describe("File Library manual management workflow", () => {
+  it("exposes docked clipboard actions without offering single rename for a multi-selection", async () => {
+    const slot = document.createElement("div");
+    slot.dataset.wbTabCta = "";
+    document.body.appendChild(slot);
+    useFileManagementStore.setState({ surface: () => ({
+      signature: "multi", count: 2, browse: { sessionId: "source", pathRef: { id: "dir" } },
+      routingHint: "C:/Source", refresh, clear
+    }) });
+    await act(async () => root.render(<FileManagementToolbar docked />));
+    await settle();
+    const actions = [...slot.querySelectorAll<HTMLButtonElement>(".fm-quick-actions button")];
+    expect(actions.map(button => button.getAttribute("aria-label"))).toEqual([
+      t("fmCopy"), t("fmCut"), t("fmPaste"), t("fmRename")
+    ]);
+    expect(actions[0].disabled).toBe(false);
+    expect(actions[3].disabled).toBe(true);
+    expect(actions[0].getAttribute("aria-keyshortcuts")).toBe("Control+C");
+  });
+
   it("submits B and C independently while A executes and cancels only C", async () => {
     const finish: (()=>void)[] = [];
     const previews: string[] = [];

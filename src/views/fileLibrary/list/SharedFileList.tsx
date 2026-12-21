@@ -141,7 +141,8 @@ export function loadedSelectionState(interaction: PresentationInteractionProject
   return { selected, all, some: selected > 0 && !all };
 }
 
-export function listRowHeight(density: string | undefined, liquid = false) {
+export function listRowHeight(density: string | undefined, liquid = false, browse = false) {
+  if (browse) return density === "compact" ? 32 : 38;
   if (liquid) return density === "compact" ? 34 : 44;
   return density === "compact" ? ROW_HEIGHT_COMPACT : ROW_HEIGHT_DEFAULT;
 }
@@ -259,7 +260,7 @@ export function SharedFileList({
   const typeAheadRef = useRef({ text: "", time: 0 });
   const density = useAppStore((state) => state.density);
   const liquid = useAppearance(s => s.value.style === "liquid");
-  const rowHeight = listRowHeight(pane?.wideMultiPane ? "compact" : density, liquid);
+  const rowHeight = listRowHeight(pane?.wideMultiPane ? "compact" : density, liquid, interaction.source === "browse");
   const shellRef = useRef<HTMLDivElement | null>(null);
   const [containerWidth, setContainerWidth] = useState(0);
   const rowVirtualizer = useVirtualizer({
@@ -693,17 +694,15 @@ const SharedFileRow = memo(function SharedFileRow({
   const missingLabel = entry.source === "library" && entry.availability === "missing"
     ? t("libraryFileNotFound")
     : undefined;
-  /* v5：行内第二行给「所在目录」，和原型的 Documents / Workspace 一致；
-     没有目录上下文（搜索、资料库）才退回类型与物化状态。 */
-  const locationHint = entry.source === "browse" ? formatBrowseParentSubtitle(pane?.routingHint) : undefined;
   const kindToken = fileKindToken(entry, isDirectory);
-  const details = locationHint
-    ? [locationHint, missingLabel].filter(Boolean).join(" · ")
-    : [
-      missingLabel,
-      entry.typeHint,
-      entry.materialization === undefined || entry.source === "browse" && entry.materialization === "unknown" ? undefined : materializationLabel(entry.materialization, t)
-    ].filter(Boolean).join(" · ");
+  // Browse rows share one parent, already visible in the address bar.
+  // Keep availability and cloud status visible even in compact layouts.
+  const details = [
+    missingLabel,
+    entry.source === "library" ? entry.typeHint : undefined,
+    entry.materialization === undefined || entry.source === "browse" && entry.materialization === "unknown"
+      ? undefined : materializationLabel(entry.materialization, t)
+  ].filter(Boolean).join(" · ");
 
   return (
     <div
@@ -724,6 +723,7 @@ const SharedFileRow = memo(function SharedFileRow({
       data-virtual-row-index={index}
       data-library-row={entry.source === "library" ? entry.entryRef.fileId : undefined}
       data-library-availability={entry.source === "library" ? entry.availability : undefined}
+      aria-description={entry.source === "browse" && details ? details : undefined}
       data-browse-entry={entry.source === "browse" ? "true" : undefined}
       data-browse-session-id={entry.source === "browse" ? entry.entryRef.browseSessionId : undefined}
       data-browse-entry-id={entry.source === "browse" ? entry.entryRef.entryId : undefined}
@@ -745,6 +745,9 @@ const SharedFileRow = memo(function SharedFileRow({
         <span className="shared-file-list-name-copy">
           <span className="zc-list-name-inline">
             <strong title={entry.displayName}>{entry.displayName}</strong>
+            {entry.source === "browse" && details ? (
+              <span className="max-w-[45%] shrink-0 truncate text-[11px] text-[var(--zc-text-secondary)]" title={details}>{details}</span>
+            ) : null}
             {(() => {
               if (!mark) return null;
               const tags = mark.tagIds.length > 0 ? getAllBrowseTags().filter((tg) => mark.tagIds.includes(tg.id)) : [];
@@ -757,7 +760,7 @@ const SharedFileRow = memo(function SharedFileRow({
               );
             })()}
           </span>
-          {details ? <span className={cn(missingLabel && "shared-file-list-warning")} title={details}>{details}</span> : null}
+          {entry.source === "library" && details ? <span className={cn(missingLabel && "shared-file-list-warning")} title={details}>{details}</span> : null}
         </span>
       </span>
       {showType ? <span className="shared-file-list-kind">{isDirectory ? kindLabel : entryTypeLabel(entry, kindLabel, t)}</span> : null}

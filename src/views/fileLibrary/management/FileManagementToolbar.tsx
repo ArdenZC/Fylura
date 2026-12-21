@@ -28,7 +28,8 @@ import { CountBadge } from "../../../components/motion/CountBadge";
 import { useFileLibraryExperience } from "../FileLibraryExperienceProvider";
 import { isFileLibraryShortcutExcludedTarget } from "../fileLibraryInteraction";
 import { usePreviewExperience } from "../preview/PreviewExperienceProvider";
-import { transferDestinationContextKey, transferSourceContextKey, useFileManagementStore, type ManagementSurface, type ManagementTransferIntent } from "./fileManagementStore";
+import { fileLibraryMenuAriaKeyShortcuts, fileLibraryMenuShortcut } from "../library/LibraryContextMenu";
+import { TRANSFER_BATCH_SIZE, transferDestinationContextKey, transferSourceContextKey, useFileManagementStore, type ManagementSurface, type ManagementTransferIntent } from "./fileManagementStore";
 import { releaseTransferTickets } from "./transferTicketOwnership";
 import { ScheduledTransfers } from "./ScheduledTransfers";
 import { TransferQueue } from "./TransferQueue";
@@ -38,7 +39,6 @@ import { isBrowseBatchRenameSelectionEligible, renameRanges } from "../library/b
 import "./fileManagement.css";
 
 const PAGE_SIZE = 40;
-const TRANSFER_BATCH_SIZE = 1000;
 type TransferOrigin = "selection" | "clipboard" | "basket" | "external";
 type ZipExtractTarget = "here" | "same_name_folder" | "chosen_directory";
 interface DirectoryBulkTransfer {
@@ -1898,6 +1898,27 @@ export function FileManagementToolbar({ docked = false }: { docked?: boolean } =
   }, [focused, selectedBrowseEntries.length]);
 
   const taskBadgeCount = state.transferReview.length + state.backgroundCount + state.queuedTickets.length + (taskAttentionCount > 0 ? taskAttentionCount : operationTaskBatches.length);
+  const quickActions = compactDock && surface?.browse && (
+    <div className="fm-quick-actions" role="group" aria-label={t("fmActions")}>
+      {(["copy", "cut", "paste", "rename"] as const).map(action => {
+        const label = t(({ copy: "fmCopy", cut: "fmCut", paste: "fmPaste", rename: "fmRename" } as const)[action]);
+        const Icon = { copy: Copy, cut: Scissors, paste: ClipboardPaste, rename: Pencil }[action];
+        const unavailable = action === "paste" ? pasteDisabled
+          : action === "rename" ? boundedSelectionActionDisabled || surface.count !== 1 : disabled;
+        return <button key={action} type="button" className={buttonGhost}
+          disabled={unavailable} aria-label={label}
+          aria-keyshortcuts={fileLibraryMenuAriaKeyShortcuts(action, platform)}
+          title={`${label} · ${fileLibraryMenuShortcut(action, platform)}`}
+          onClick={() => {
+            if (action === "rename") renameSelection();
+            else if (action === "paste") paste();
+            else collect(action);
+          }}>
+          <Icon size={15} aria-hidden="true" />
+        </button>;
+      })}
+    </div>
+  );
   const organizeCtaButton = (
     <button type="button" className="fm-organize-cta" data-fm-primary-organize disabled={needsFileSelection} title={needsFileSelection ? t("fmOrganizePickHint") : undefined} onClick={() => openOrganizeFromWorkspace(true)}>
       {(!compactDock || platform === "darwin") && <Sparkles size={13} aria-hidden="true" />}
@@ -1927,7 +1948,7 @@ export function FileManagementToolbar({ docked = false }: { docked?: boolean } =
       <button ref={tasksTriggerRef} className={cn(buttonGhost, "fm-result-trigger fm-tasks-trigger")} aria-label={t("fmTasks")} aria-expanded={panel === "tasks"} onClick={(event) => panel === "tasks" ? closePanel() : openPanel("tasks", event.currentTarget)}><Clock3 size={13.5}/><span>{t("fmTasks")}</span>{(compactDock || taskBadgeCount > 0) && <CountBadge className="fm-count fm-soft-badge" value={taskBadgeCount} />}</button>
       {compactDock && moreSlot && focused ? createPortal(moreTriggerButton, moreSlot) : moreTriggerButton}
       {!!state.results.length && <button className={cn(buttonGhost, "fm-result-trigger fm-op-results-trigger")} aria-expanded={panel === "results"} onClick={(event) => panel === "results" ? closePanel() : openPanel("results", event.currentTarget)}>{state.results.some((log) => log.status !== "success") ? <AlertTriangle size={14}/> : <Check size={14}/>}<span>{resultsSummary}</span></button>}
-      {docked && tabCtaSlot && focused ? createPortal(organizeCtaButton, tabCtaSlot) : organizeCtaButton}
+      {docked && tabCtaSlot && focused ? createPortal(<>{quickActions}{organizeCtaButton}</>, tabCtaSlot) : organizeCtaButton}
     </div>
     {focused && (error || notice) && <div className="fm-notice" role={error ? "alert" : "status"}>{error || notice}<button className={buttonGhost} aria-label={t("fmDismiss")} onClick={dismissNotice}><X size={14}/></button></div>}
       {focused && !panelOpen && state.activeTransferTask && state.transferRunning && <aside className="fm-task-progress" role="status" aria-live="polite">

@@ -132,3 +132,32 @@
 .fm-panel .fm-task-heading { flex-wrap: wrap; }
 .fm-panel .fm-transfer-queue .fm-muted { white-space: normal; }
 .fm-panel .fm-transfer-queue label { display: flex; align-items: center; gap: 6px; }
+
+/* Keep the tab strip stable across selection changes. The overflow menu
+   remains available in narrow workspaces and Finder's single-row layout. */
+.fm-quick-actions { display: none; }
+@media (min-width: 960px) {
+  .wb-workbench:not([data-finder-single="true"]) .wb-tab-cta .fm-quick-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 1px;
+    margin-inline: 2px 6px;
+  }
+  .fm-quick-actions > button {
+    width: 29px;
+    min-width: 29px;
+    height: 28px;
+    min-height: 28px;
+    padding: 0;
+    border-radius: 14px;
+    color: var(--zc-text-secondary);
+  }
+  .fm-quick-actions > button:enabled:hover {
+    background: var(--zc-primary-soft);
+    color: var(--zc-primary-text);
+  }
+  .fm-quick-actions > button:focus-visible {
+    outline: 2px solid var(--zc-focus);
+    outline-offset: -2px;
+  }
+}

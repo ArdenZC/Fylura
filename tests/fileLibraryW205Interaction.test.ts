@@ -5,6 +5,7 @@ import { resolve } from "node:path";
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { useAppStore } from "../src/store/useAppStore";
 import { useAppearance } from "../src/appearance/preferences";
 import { makeTranslator } from "../src/i18n";
 import type { FileLibrarySummary } from "../src/types/domain";
@@ -238,12 +239,19 @@ describe("W2-05 interaction convergence", () => {
   });
 
   it.each([
-    ["classic", "browse-2"],
-    ["liquid", "browse-3"]
-  ] as const)("defines bounded no-focus keyboard destinations for %s", async (style, pageTarget) => {
+    ["classic", "default", 38, "browse-3"],
+    ["liquid", "default", 38, "browse-3"],
+    ["classic", "compact", 32, "browse-4"],
+    ["liquid", "compact", 32, "browse-4"]
+  ] as const)("defines bounded no-focus keyboard destinations for %s / %s", async (style, density, height, pageTarget) => {
     const previous = useAppearance.getState().value;
+    const previousDensity = useAppStore.getState().density;
     useAppearance.setState({ value: { ...previous, style } });
-    onTestFinished(() => { useAppearance.setState({ value: previous }); });
+    useAppStore.setState({ density });
+    onTestFinished(() => {
+      useAppearance.setState({ value: previous });
+      useAppStore.setState({ density: previousDensity });
+    });
     const entries = Array.from({ length: 8 }, (_, index) =>
       adaptBrowseEntry(browseEntry(`browse-${index}`))
     );
@@ -256,7 +264,9 @@ describe("W2-05 interaction convergence", () => {
     expect(nextNavigationIndex("Home", -1, 8, list)).toBe(0);
     expect(nextNavigationIndex("End", -1, 8, list)).toBe(7);
     expect(nextNavigationIndex("PageUp", -1, 8, list)).toBe(0);
-    // The helper defaults to Classic. The mounted list passes its effective row height.
+    // The 176px viewport contains four default or five compact rows. Keep one row of overlap.
+    expect(list.closest("[data-list-row-height]")?.getAttribute("data-list-row-height")).toBe(String(height));
+    // The standalone helper still defaults to the managed Classic list height.
     expect(nextNavigationIndex("PageDown", -1, 8, list)).toBe(2);
     expect(nextNavigationIndex("ArrowUp", 0, 8, list)).toBe(0);
     expect(nextNavigationIndex("ArrowDown", 7, 8, list)).toBe(7);

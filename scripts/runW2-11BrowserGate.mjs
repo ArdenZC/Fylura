@@ -319,9 +319,8 @@ async function openLibrary(page) {
   await page.getByRole("button", { name: "Files", exact: true }).click();
   await page.waitForSelector('.file-library-workspace[data-mode="library"]');
   const allIndexedFiles = page.getByRole("button", { name: "View all indexed files", exact: true });
-  if (await allIndexedFiles.count() > 0 && await allIndexedFiles.first().isVisible()) {
-    await allIndexedFiles.first().click();
-  }
+  await page.getByText("No current scan folder yet", { exact: true }).waitFor({ state: "visible" });
+  await allIndexedFiles.click();
   const search = page.locator('[data-file-library-command-search="true"] [data-file-library-local-search="true"]');
   await search.waitFor({ state: "visible" });
   const list = page.locator('[data-shared-file-list="true"][data-shared-file-list-source="library"]');
@@ -376,14 +375,25 @@ async function warmUpInteractionSurface(page, search, list) {
   await waitForLibraryCount(page, LIBRARY_TOTAL);
 
   const navigationToggle = page.locator('[data-file-library-nav-toggle="true"]');
-  const compactNavigation = await page.evaluate(() => window.innerWidth < 1120);
-  if (compactNavigation && await navigationToggle.count() > 0 && await navigationToggle.isVisible()) {
+  const viewport = page.viewportSize();
+  if (viewport.width < 1120) {
+    const inline = page.locator('.file-library-workspace[data-tree-inline="true"]');
+    await inline.waitFor();
+    await navigationToggle.click();
+    await inline.waitFor({ state: "detached" });
+    await navigationToggle.click();
+    await inline.waitFor();
+    await page.setViewportSize({ ...viewport, width: 720 });
+    await inline.waitFor({ state: "detached" });
     await navigationToggle.click();
     await page.waitForFunction(() => document.querySelector('[data-file-library-nav-toggle="true"]')
       ?.getAttribute("aria-expanded") === "true");
+    await page.locator('[data-side-sheet="true"]').waitFor();
     await page.keyboard.press("Escape");
     await page.waitForFunction(() => document.querySelector('[data-file-library-nav-toggle="true"]')
       ?.getAttribute("aria-expanded") === "false");
+    await page.setViewportSize(viewport);
+    await inline.waitFor();
   }
 
   const libraryContextToggle = page.locator('[data-file-library-context-toggle="true"]');
@@ -582,7 +592,7 @@ async function qualifyBrowseTransition(page) {
   await search.fill('');
   const samples = [];
   for (let index = 0; index < 23; index++) {
-    const rootCrumb = page.locator('[data-browse-breadcrumbs="true"] button').first();
+    const rootCrumb = page.locator('[data-browse-breadcrumbs="true"] button.browse-breadcrumb').first();
     if (await rootCrumb.isEnabled()) await rootCrumb.click();
     const child = list.locator('[role="option"]').filter({ hasText: 'w2-11-child-folder' }).first();
     await child.waitFor({ state: 'visible' });
@@ -612,7 +622,7 @@ async function qualifyBrowseTransition(page) {
   const p95 = field => samples.map(sample => sample[field]).sort((a, b) => a - b)[Math.ceil((samples.length - 1) * 0.95)];
   // Restore the existing plateau scenario's root/query before its independent
   // resource lifecycle checks; timing setup is not part of that workload.
-  await page.locator('[data-browse-breadcrumbs="true"] button').first().click();
+  await page.locator('[data-browse-breadcrumbs="true"] button.browse-breadcrumb').first().click();
   await search.fill('slow-b');
   await page.getByText(/slow-b-\d+\.txt/).first().waitFor({ state: 'visible' });
   return { measurementBoundary: 'browser_accepted_dblclick_to_visible_target_and_mock_entry_batch',
@@ -839,11 +849,11 @@ async function runIntegratedScene(viewport, deviceScaleFactor) {
       `Browse Grid mounted too many cells: ${browseGridCells}`);
     const childFolder = page.getByRole("gridcell", { name: /w2-11-child-folder/ }).first();
     await childFolder.dblclick();
-    await page.waitForFunction(() => document.querySelectorAll('[data-browse-breadcrumbs="true"] button').length >= 2);
+    await page.waitForFunction(() => document.querySelectorAll('[data-browse-breadcrumbs="true"] button.browse-breadcrumb').length >= 2);
     await page.waitForSelector('[data-browse-known-count="8"]');
     const childKnownCount = await page.locator('[data-browse-known-count]').getAttribute("data-browse-known-count").catch(() => null);
     assert(childKnownCount === "8", `Browse child did not restore exact known count: ${childKnownCount}`);
-    const breadcrumbs = page.locator('[data-browse-breadcrumbs="true"] button');
+    const breadcrumbs = page.locator('[data-browse-breadcrumbs="true"] button.browse-breadcrumb');
     await breadcrumbs.first().click();
     await page.waitForFunction(() => document.querySelector('[data-browse-enumeration-completion]')?.getAttribute("data-browse-enumeration-completion") === "partial");
 

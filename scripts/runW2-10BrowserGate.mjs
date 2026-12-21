@@ -45,7 +45,8 @@ async function waitForLibrary(page) {
   await page.getByRole("button", { name: "Files", exact: true }).click();
   await page.waitForSelector('.file-library-workspace[data-mode="library"]');
   const allIndexedFiles = page.getByRole("button", { name: "View all indexed files", exact: true });
-  if (await allIndexedFiles.count() > 0 && await allIndexedFiles.first().isVisible()) await allIndexedFiles.first().click();
+  await page.getByText("No current scan folder yet", { exact: true }).waitFor({ state: "visible" });
+  await allIndexedFiles.click();
   const commandSearch = page.locator('[data-file-library-command-search="true"] [data-file-library-local-search="true"]');
   await commandSearch.waitFor({ state: "visible" });
   assert(await commandSearch.count() === 1, "File Library did not expose exactly one command-bar search input");
@@ -203,12 +204,23 @@ async function exerciseLibrary(page, viewport) {
     await page.keyboard.press("Escape");
     await page.waitForFunction(() => document.querySelector('.file-library-workspace')?.getAttribute("data-context-open") === "false");
     await page.waitForFunction(() => document.activeElement?.matches('[data-file-library-context-toggle="true"]') === true);
+    // The 980px layout now docks the tree. Exercise both it and the narrow sheet.
+    const inline = page.locator('.file-library-workspace[data-tree-inline="true"]');
+    await inline.waitFor();
+    await navigationToggle.click();
+    await inline.waitFor({ state: "detached" });
+    await navigationToggle.click();
+    await inline.waitFor();
+    await page.setViewportSize({ ...viewport, width: 720 });
+    await inline.waitFor({ state: "detached" });
     await navigationToggle.click();
     await page.waitForFunction(() => document.querySelector('[data-file-library-nav-toggle="true"]')?.getAttribute("aria-expanded") === "true");
     assert(await page.locator('[data-side-sheet="true"]').count() === 1, "Compact Navigation did not own the single modal overlay");
     await page.keyboard.press("Escape");
     await page.waitForFunction(() => document.querySelector('[data-file-library-nav-toggle="true"]')?.getAttribute("aria-expanded") === "false");
     await page.waitForFunction(() => document.activeElement?.matches('[data-file-library-nav-toggle="true"]') === true);
+    await page.setViewportSize(viewport);
+    await inline.waitFor();
     await contextToggle.click();
     await page.waitForFunction(() => document.querySelector('.file-library-workspace')?.getAttribute("data-context-open") === "true");
     assert(await page.locator('[data-side-sheet="true"]').count() === 1, "Compact Context did not replace Navigation as the single modal overlay");

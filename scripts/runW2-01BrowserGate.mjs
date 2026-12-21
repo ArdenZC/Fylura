@@ -72,22 +72,11 @@ async function waitForApp(page) {
 
 async function openLibrary(page) {
   await page.getByRole("button", { name: "Files", exact: true }).click();
-  await page.waitForSelector(".file-library-workspace", { state: "visible" });
-  await page.waitForFunction(() => {
-    const listbox = document.querySelector('[role="listbox"][data-file-library-scroll-owner="tanstack-virtualizer"]');
-    const allIndexedFiles = [...document.querySelectorAll("button")].some((button) => {
-      const rect = button.getBoundingClientRect();
-      return button.textContent?.trim() === "View all indexed files"
-        && rect.width > 0
-        && rect.height > 0
-        && getComputedStyle(button).visibility !== "hidden";
-    });
-    return Boolean(listbox?.clientHeight > 0 || allIndexedFiles);
-  }, undefined, { timeout: 20_000 });
-  const allIndexedFiles = page.getByRole("button", { name: "View all indexed files", exact: true });
-  if (await allIndexedFiles.count() > 0 && await allIndexedFiles.first().isVisible()) {
-    await allIndexedFiles.first().click();
-  }
+  await page.waitForSelector('[data-workbench-ready="true"] .file-library-workspace', { state: "visible" });
+  // The fresh virtualized fixture has no current scan. Wait for scope
+  // hydration before switching to all files so it cannot undo the click.
+  await page.getByText("No current scan folder yet", { exact: true }).waitFor({ state: "visible" });
+  await page.getByRole("button", { name: "View all indexed files", exact: true }).click();
   await page.waitForFunction(() => {
     const listbox = document.querySelector('[role="listbox"][data-file-library-scroll-owner="tanstack-virtualizer"]');
     return Boolean(listbox && listbox.clientHeight > 0 && listbox.scrollHeight > listbox.clientHeight);

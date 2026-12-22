@@ -439,7 +439,7 @@ export function ScannerView() {
   const hour = new Date().getHours();
   const greeting = t(hour < 11 ? "overviewGreetingMorning" : hour < 18 ? "overviewGreetingAfternoon" : "overviewGreetingEvening");
   return (
-    <div className={cn(pageSurface, "v340-page pb-8")}>
+    <div className={cn(pageSurface, "v340-page pb-8 pl-1")}>
       <OverviewPriorityTask
         task={priorityTask}
         t={t}

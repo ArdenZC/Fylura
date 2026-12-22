@@ -246,6 +246,20 @@ describe("tauriApi", () => {
     expect(apiMocks.listen).toHaveBeenCalledWith("ai-classification-progress", expect.any(Function));
   });
 
+  it("subscribes to a main-only search request without invoking a window command", async () => {
+    const open = vi.fn();
+    const stop = vi.fn();
+    apiMocks.listen.mockResolvedValueOnce(stop);
+    const unlisten = await tauriApi.onMainSearchRequested(open);
+    expect(apiMocks.listen).toHaveBeenCalledWith("main-search-requested", expect.any(Function));
+    const event = { event: "main-search-requested", id: 1, payload: null };
+    apiMocks.listen.mock.calls[0][1](event);
+    expect(open).toHaveBeenCalledExactlyOnceWith(null, event);
+    expect(apiMocks.invoke).not.toHaveBeenCalled();
+    unlisten();
+    expect(stop).toHaveBeenCalledOnce();
+  });
+
   it("reads and refreshes global hotkey registration status", async () => {
     await tauriApi.getGlobalHotkeyStatus();
     await tauriApi.registerGlobalSearchHotkey("Alt+Space");

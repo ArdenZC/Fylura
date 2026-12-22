@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { tauriApi } from "../api/tauriApi";
 import type { Language } from "../i18n";
 import type { ThemeMode } from "../types/ui";
 import { formatHotkeyLabel, matchesAcceleratorEvent } from "../utils/hotkeys";
@@ -61,18 +62,43 @@ export function useAppChrome({ theme, setTheme, setLanguage, searchHotkey }: Use
   }, [setLanguage, setTheme]);
 
   useEffect(() => {
+    if (IS_SEARCH_MODE) return;
+    let disposed = false;
+    let composing = false;
+    const startComposition = () => { composing = true; };
+    const endComposition = () => { composing = false; };
+    // The OS can consume the accelerator before keydown reaches the WebView.
+    // Both paths open the same launcher, so a second delivery never toggles it shut.
+    const openSearch = () => {
+      if (disposed || composing || document.querySelector('[data-search-hotkey-recording], [aria-modal="true"]:not([data-command-modal])')) return;
+      setIsCommandOpen(true);
+      commandInputRef.current?.focus({ preventScroll: true });
+    };
+    const unlisten = tauriApi.onMainSearchRequested(openSearch).catch((error) => {
+      if (!disposed) console.error("Main search shortcut listener failed", error);
+    });
     const handler = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
       if (matchesAcceleratorEvent(event, searchHotkey, platform)) {
         event.preventDefault();
-        setIsCommandOpen(true);
+        openSearch();
       }
       // The command modal owns Escape while it is mounted so its 130ms exit
       // and ModalPortal focus restoration can complete.
       if (event.key === "Escape" && !document.querySelector("[data-command-modal]")) setIsCommandOpen(false);
     };
+    window.addEventListener("compositionstart", startComposition, true);
+    window.addEventListener("compositionend", endComposition, true);
+    window.addEventListener("blur", endComposition);
     window.addEventListener("keydown", handler);
-    return () => window.removeEventListener("keydown", handler);
+    return () => {
+      disposed = true;
+      void unlisten.then((remove) => remove?.());
+      window.removeEventListener("compositionstart", startComposition, true);
+      window.removeEventListener("compositionend", endComposition, true);
+      window.removeEventListener("blur", endComposition);
+      window.removeEventListener("keydown", handler);
+    };
   }, [platform, searchHotkey]);
 
   useEffect(() => {

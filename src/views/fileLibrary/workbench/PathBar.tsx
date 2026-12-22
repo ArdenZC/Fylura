@@ -25,7 +25,40 @@ export function pathCrumbs(path: string, platform?: string) {
   const inferredPlatform = platform ?? (/^(?:[A-Za-z]:[\\/]|\\\\)/.test(path) ? "win32" : "darwin");
   return fileLibraryPathCrumbs(path, fileLibraryPathPlatform(inferredPlatform));
 }
-export function PathBar() {
+
+// A wide workbench mounts the shared path bar only for the focused pane.
+// Resolve each visible pane's destination here so switching focus cannot
+// discard a pending Places response for a different pane.
+export function usePaneLocation() {
+  const pane = usePane();
+  const { controller, state } = useFileLibraryExperience();
+  const [error, setError] = useState("");
+  const visible = pane?.visible ?? true;
+  const updateLocation = pane?.updateLocation;
+  const target = state.workspace.session.currentTarget;
+  const targetKey = workbenchTargetKey(target);
+  useEffect(() => {
+    if (!visible || !updateLocation) return;
+    if (pane?.pathTargetKey !== targetKey) updateLocation("", targetKey);
+    setError("");
+    if (target?.kind !== "browse" || target.location.kind !== "ephemeral") return;
+    let cancelled = false;
+    const isCurrent = () => !cancelled &&
+      workbenchTargetKey(controller.getState().workspace.session.currentTarget) === targetKey;
+    void fileManagementApi.fileLibraryPlaces({
+      sessionId: target.location.browseSessionId,
+      pathRef: target.pathRef,
+    }).then((places) => {
+      if (isCurrent()) updateLocation(places.find((place) => place.current)?.routingHint ?? "", targetKey);
+    }).catch((cause) => {
+      if (isCurrent()) setError(readableError(cause));
+    });
+    return () => { cancelled = true; };
+  }, [controller, visible, targetKey, updateLocation]);
+  return error;
+}
+
+export function PathBar({ locationError }: { locationError: string }) {
   const pane = usePane();
   const { controller, state } = useFileLibraryExperience();
   const { platform } = useChromeContext();
@@ -62,39 +95,11 @@ export function PathBar() {
     visibleRef.current = pane?.visible ?? true;
     return () => { visibleRef.current = false; };
   }, []);
-  const updateLocation = pane?.updateLocation;
   const target = state.workspace.session.currentTarget;
   const activePath = state.detachedBrowse ? "" : pane?.routingHint ?? "";
   const canGoBack = state.workspace.session.historyIndex > 0 || (state.detachedBrowse && target !== null);
   const targetKey = workbenchTargetKey(target);
-  const sessionId =
-    target?.kind === "browse" && target.location.kind === "ephemeral"
-      ? target.location.browseSessionId
-      : undefined;
-  const pathId = target?.kind === "browse" ? target.pathRef.id : undefined;
-  useEffect(() => {
-    let cancelled = false;
-    // The shared bar remounts on focus changes. Keep the current pane path
-    // while the same location is being re-read, including during transfer preview.
-    if (pane?.pathTargetKey !== targetKey) updateLocation?.("", targetKey);
-    setError("");
-    if (sessionId && target?.kind === "browse")
-      void fileManagementApi
-        .fileLibraryPlaces({ sessionId, pathRef: target.pathRef })
-        .then((places) => {
-          if (!cancelled)
-            updateLocation?.(
-              places.find((place) => place.current)?.routingHint ?? "",
-              targetKey,
-            );
-        })
-        .catch((cause) => {
-          if (!cancelled) setError(readableError(cause));
-        });
-    return () => {
-      cancelled = true;
-    };
-  }, [sessionId, pathId, targetKey, updateLocation]);
+  useEffect(() => { setError(""); }, [targetKey]);
   useEffect(() => {
     if (!editing && restoreEditFocus.current) {
       restoreEditFocus.current = false;
@@ -334,9 +339,9 @@ export function PathBar() {
           </>
         )}
       </div>
-      {error && (
+      {(error || locationError) && (
         <p className="wb-path-error" role="alert">
-          {error}
+          {error || locationError}
         </p>
       )}
     </div>

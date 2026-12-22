@@ -258,19 +258,26 @@ try {
   await dialog.waitFor({ state: "hidden" });
   await openComparison();
   await compare.getByRole("table").waitFor();
-  await toolbar.getByRole("button", { name: "Operation results · 1/1", exact: true }).click();
-  const results = toolbar.locator(".fm-panel");
+  const singleSuccess = toolbar.getByRole("button", { name: "Operation results · 1/1", exact: true });
+  const results = toolbar.locator('[data-fm-panel][data-panel-kind="results"]');
+  async function clearOperationResults() {
+    // The header only hides the panel. Clear the batch from the footer so the
+    // next Move cannot match the previous 1/1 before the transfer even starts.
+    await results.locator(".fm-toolbar").getByRole("button", { name: "Dismiss", exact: true }).click();
+    await singleSuccess.waitFor({ state: "detached" });
+  }
+  await singleSuccess.click();
   assert.match(await results.innerText(), /Document-003 \(2\)\.txt/);
   assert.equal(await results.getByRole("button", { name: "History / Restore", exact: true }).count(), 1);
   await screenshot("06-operation-results.png");
-  await results.getByRole("button", { name: "Dismiss", exact: true }).first().click();
+  await clearOperationResults();
   checks.push("Filtered selection → Basket → conflict-only dialog blocks execution → Keep both + Skip → fresh preview auto-executes → result");
   // A deliberate one-sided Move has no conflict and should execute without confirmation.
   await openComparison();
   await compare.getByRole("button", { name: /Visible only on left/u }).click();
   await compare.getByRole("checkbox", { name: "Left pane: Document-001.txt", exact: true }).check();
   await actions.first().getByRole("button", { name: "Move to other pane", exact: true }).click();
-  await toolbar.getByRole("button", { name: "Operation results · 1/1", exact: true }).waitFor();
+  await singleSuccess.waitFor();
   assert.equal(await page.getByRole("dialog").count(), 0);
   // Move closes comparison. The toolbar reflows as transfer actions unlock.
   // Verify the closed state and reopen from the keyboard without targeting
@@ -283,8 +290,9 @@ try {
   assert.equal(await page.locator(".fm-notice[role=alert]")
     .filter({ hasText: "The source selection or destination changed." }).count(), 0);
   checks.push("Explicit no-conflict Move auto-executes without a confirmation dialog and refreshes comparison");
-  await toolbar.getByRole("button", { name: "Operation results · 1/1", exact: true }).click();
-  await toolbar.locator(".fm-panel").getByRole("button", { name: "Dismiss", exact: true }).last().click();
+  await singleSuccess.click();
+  await results.getByText("C:/U3/Right/Document-001.txt", { exact: true }).waitFor();
+  await clearOperationResults();
   // Directory eligibility remains a backend-preview decision.
   await openComparison();
   await compare.getByRole("button", { name: "Subfolder · not compared 1", exact: true }).click();
@@ -322,7 +330,7 @@ try {
   await openComparison();
   await compare.getByRole("checkbox", { name: "Left pane: MoveFolder", exact: true }).check();
   await actions.first().getByRole("button", { name: "Move to other pane", exact: true }).click();
-  await toolbar.getByRole("button", { name: "Operation results · 1/1", exact: true }).waitFor();
+  await singleSuccess.waitFor();
   await toolbar.locator("button.fm-result-trigger").filter({ hasText: "Tasks" }).click();
   const taskCenter = toolbar.locator(".fm-panel");
   await toolbar.getByRole("region", { name: "Tasks", exact: true }).waitFor();

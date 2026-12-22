@@ -1,6 +1,6 @@
 import { matchesFileShortcut } from "../../utils/hotkeys";
 import { FileLibraryWorkbench } from "./workbench/FileLibraryWorkbench";
-import { PathBar } from "./workbench/PathBar";
+import { PathBar, usePaneLocation } from "./workbench/PathBar";
 import { usePane, usePaneQuerySelector } from "./workbench/PaneContext";
 import { usePreviewExperience } from "./preview/PreviewExperienceProvider";
 import { ArrowDownWideNarrow, ArrowLeft, ArrowRight, ChevronDown, ChevronRight, Columns3, Filter, Grid2X2, List, PanelLeftClose, PanelLeftOpen, PanelRightClose, PanelRightOpen } from "lucide-react";
@@ -108,6 +108,7 @@ function FileLibraryPane() {
   const ownsMultiToolbar = Boolean(pane?.wideMultiPane && pane?.focused && multiToolbarSlot);
   const query = usePaneQuerySelector();
   const { controller, state } = useFileLibraryExperience();
+  const locationError = usePaneLocation();
   const { t } = useI18nContext();
   const { platform } = useChromeContext();
   const { settings } = useSettingsContext();
@@ -346,7 +347,7 @@ function FileLibraryPane() {
 
   const locationRowNode = (
     <div className={`file-library-location-row${pane?.wideMultiPane ? " is-shared-multi" : ""}${finderSingleSlot ? " is-finder-inline" : ""}`} data-toolbar-pane={pane?.id}>
-      <PathBar />
+      <PathBar locationError={locationError} />
       <WorkspaceCommandBar
         fixtureControls={isManagedLibraryBrowserFixture() && <div className="file-library-mode-switch" role="tablist" aria-label="Managed Library compatibility fixture">
         {(["library", "browse"] as const).map((mode) => <button className="file-library-mode-button" key={mode} role="tab" aria-selected={state.mode === mode} data-file-library-mode={mode} onClick={() => void controller.switchMode(mode)}>{mode === "library" ? t("fileLibraryModeLibrary") : t("fileLibraryModeBrowse")}</button>)}

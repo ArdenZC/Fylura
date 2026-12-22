@@ -92,6 +92,24 @@ body {
   color: var(--ink);
 }
 
+/* Clip the native canvas and its portalled backdrops together. The outer
+   curve follows the inset panels without changing their layout or hit areas. */
+:root[data-main-windowed],
+:root[data-main-windowed] body {
+  background: transparent;
+}
+
+:root[data-main-windowed] body {
+  --frame-inset: var(--zc-shell-padding);
+  clip-path: inset(0 round calc(var(--frame-inset) + var(--glass-surface-radius, var(--zc-radius-window))));
+}
+
+@media (max-width: 900px) {
+  :root[data-main-windowed] body {
+    --frame-inset: 8px;
+  }
+}
+
 html.search-window-root,
 html.search-window-root body,
 html.search-window-root #root {

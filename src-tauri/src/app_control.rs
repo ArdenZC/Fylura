@@ -113,6 +113,8 @@ const SEARCH_WINDOW_EXPANDED_HEIGHT: f64 = 660.0;
 #[cfg(feature = "desktop-runtime")]
 const SEARCH_NAVIGATE_EVENT: &str = "search-navigate";
 #[cfg(feature = "desktop-runtime")]
+const MAIN_SEARCH_REQUESTED_EVENT: &str = "main-search-requested";
+#[cfg(feature = "desktop-runtime")]
 const GLOBAL_HOTKEY_REGISTRATION_FAILED_EVENT: &str = "global-hotkey-registration-failed";
 #[cfg(feature = "desktop-runtime")]
 const SEARCH_WINDOW_STATE_EVENT: &str = "search-window-state";
@@ -1305,6 +1307,9 @@ fn ensure_main_window_locked<R: Runtime>(
         .transparent(true)
         .decorations(false)
         .visible(false);
+    // The Windows shadow adds its own opaque border outside our transparent corners.
+    #[cfg(target_os = "windows")]
+    let builder = builder.shadow(false);
     // Windows WebView2 uses a separate user-data directory from the SQLite app-data root.
     // This is QA-only; never change installed-user browser storage in production builds.
     #[cfg(all(target_os = "windows", feature = "native-qa"))]
@@ -2068,9 +2073,43 @@ fn resize_search_window_for_state<R: Runtime>(
 }
 
 #[cfg(feature = "desktop-runtime")]
+fn main_window_is_foreground<R: Runtime>(app: &AppHandle<R>) -> bool {
+    let Some(main) = app.get_webview_window(MAIN_WINDOW_LABEL) else {
+        return false;
+    };
+    if !main.is_visible().unwrap_or(false) || main.is_minimized().unwrap_or(true) {
+        return false;
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        // WebView2 can hold keyboard focus in a child HWND. Compare the top-level
+        // foreground window instead of relying on the host's WM_SETFOCUS state.
+        let Ok(handle) = main.hwnd() else {
+            return false;
+        };
+        // SAFETY: GetForegroundWindow has no arguments. Only compare the borrowed handle.
+        unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() == handle }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        main.is_focused().unwrap_or(false)
+    }
+}
+
+#[cfg(feature = "desktop-runtime")]
 pub fn toggle_search_window<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
     let lifecycle = app.state::<SearchWindowLifecycleState>();
-    match search_window_action(lifecycle.get().phase) {
+    let phase = lifecycle.get().phase;
+    match search_window_action(phase, main_window_is_foreground(app)) {
+        SearchWindowAction::OpenInMain => {
+            // A just-blurred standalone window may still be awaiting its hide request.
+            if phase != SearchWindowPhase::Hidden {
+                hide_search_window_with_state(app, &lifecycle, None)?;
+            }
+            app.emit_to(MAIN_WINDOW_LABEL, MAIN_SEARCH_REQUESTED_EVENT, ())
+                .map_err(|error| error.to_string())?;
+        }
         SearchWindowAction::ShowStandalone => show_search_window(app, &lifecycle)?,
         SearchWindowAction::HideStandalone => {
             hide_search_window_with_state(app, &lifecycle, None)?;
@@ -2082,12 +2121,16 @@ pub fn toggle_search_window<R: Runtime>(app: &AppHandle<R>) -> Result<(), String
 #[cfg(any(feature = "desktop-runtime", test))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SearchWindowAction {
+    OpenInMain,
     ShowStandalone,
     HideStandalone,
 }
 
 #[cfg(any(feature = "desktop-runtime", test))]
-fn search_window_action(phase: SearchWindowPhase) -> SearchWindowAction {
+fn search_window_action(phase: SearchWindowPhase, main_foreground: bool) -> SearchWindowAction {
+    if main_foreground {
+        return SearchWindowAction::OpenInMain;
+    }
     match phase {
         SearchWindowPhase::Hidden => SearchWindowAction::ShowStandalone,
         SearchWindowPhase::Showing
@@ -2465,19 +2508,38 @@ mod tests {
     }
 
     #[test]
-    fn search_window_action_is_owned_by_the_durable_phase() {
+    fn global_search_uses_the_foreground_main_window_even_before_standalone_blur_settles() {
+        for phase in [
+            SearchWindowPhase::Hidden,
+            SearchWindowPhase::Showing,
+            SearchWindowPhase::VisibleCollapsed,
+            SearchWindowPhase::VisibleExpanded,
+            SearchWindowPhase::Hiding,
+        ] {
+            assert_eq!(
+                search_window_action(phase, true),
+                SearchWindowAction::OpenInMain
+            );
+        }
+    }
+
+    #[test]
+    fn background_search_toggle_is_owned_by_the_standalone_phase() {
         assert_eq!(
-            search_window_action(SearchWindowPhase::Hidden),
+            search_window_action(SearchWindowPhase::Hidden, false),
             SearchWindowAction::ShowStandalone
         );
-        assert_eq!(
-            search_window_action(SearchWindowPhase::Showing),
-            SearchWindowAction::HideStandalone
-        );
-        assert_eq!(
-            search_window_action(SearchWindowPhase::VisibleCollapsed),
-            SearchWindowAction::HideStandalone
-        );
+        for phase in [
+            SearchWindowPhase::Showing,
+            SearchWindowPhase::VisibleCollapsed,
+            SearchWindowPhase::VisibleExpanded,
+            SearchWindowPhase::Hiding,
+        ] {
+            assert_eq!(
+                search_window_action(phase, false),
+                SearchWindowAction::HideStandalone
+            );
+        }
     }
 
     #[test]

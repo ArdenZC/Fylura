@@ -1,4 +1,5 @@
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { isTauri } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { tauriApi } from "../api/tauriApi";
 import type { CloseBehavior, View } from "../types/ui";
@@ -66,12 +67,49 @@ export async function performWindowAction(
   }
 }
 
+// Main window only. A native resize also covers OS shortcuts and titlebar double-clicks.
+export function observeMainWindowFrame() {
+  if (!isTauri()) return;
+  const win = getCurrentWindow();
+  const root = document.documentElement;
+  let revision = 0;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+
+  async function sync(request: number) {
+    let windowed = false;
+    try {
+      const [maximized, fullscreen] = await Promise.all([win.isMaximized(), win.isFullscreen()]);
+      windowed = !maximized && !fullscreen;
+    } catch {
+      // Keep the entire viewport painted when native window state is unavailable.
+    }
+    if (request === revision) root.toggleAttribute("data-main-windowed", windowed);
+  }
+
+  function onResize() {
+    // Invalidate pending reads immediately and avoid IPC on every step of a drag.
+    const request = ++revision;
+    clearTimeout(timer);
+    timer = setTimeout(() => void sync(request), 50);
+  }
+
+  window.addEventListener("resize", onResize);
+  void sync(revision);
+  return () => {
+    revision++;
+    clearTimeout(timer);
+    window.removeEventListener("resize", onResize);
+    root.removeAttribute("data-main-windowed");
+  };
+}
+
 export function useWindowBehavior({
   closeBehavior,
   setCloseBehavior: persistCloseBehavior,
   lastView,
   onError
 }: UseWindowBehaviorOptions) {
+  useEffect(observeMainWindowFrame, []);
   const [isCloseChoiceOpen, setIsCloseChoiceOpen] = useState(false);
   const closeBehaviorRef = useRef(closeBehavior);
 

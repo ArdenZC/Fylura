@@ -85,6 +85,9 @@ export const windowApi = {
   onGlobalHotkeyRegistrationFailed(handler: EventHandler<GlobalHotkeyErrorPayload>): Promise<UnlistenFn> {
     return listenTo("global-hotkey-registration-failed", handler);
   },
+  onMainSearchRequested(handler: EventHandler<void>): Promise<UnlistenFn> {
+    return listenTo("main-search-requested", handler);
+  },
   onMainWindowCloseRequested(handler: EventHandler<void>): Promise<UnlistenFn> {
     return listenTo("main-window-close-requested", handler);
   }

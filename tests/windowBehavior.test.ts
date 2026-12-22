@@ -1,5 +1,5 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
-import { performCloseBehavior, performWindowAction } from "../src/hooks/useWindowBehavior";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { observeMainWindowFrame, performCloseBehavior, performWindowAction } from "../src/hooks/useWindowBehavior";
 
 const tauriWindowMock = vi.hoisted(() => {
   const currentWindow = {
@@ -8,6 +8,7 @@ const tauriWindowMock = vi.hoisted(() => {
     maximize: vi.fn(async () => undefined),
     unmaximize: vi.fn(async () => undefined),
     isMaximized: vi.fn(async () => false),
+    isFullscreen: vi.fn(async () => false),
     close: vi.fn(async () => undefined)
   };
   return {
@@ -17,6 +18,7 @@ const tauriWindowMock = vi.hoisted(() => {
 });
 
 const tauriCoreMock = vi.hoisted(() => ({
+  isTauri: vi.fn(() => true),
   invoke: vi.fn(async () => undefined)
 }));
 
@@ -25,6 +27,7 @@ vi.mock("@tauri-apps/api/window", () => ({
 }));
 
 vi.mock("@tauri-apps/api/core", () => ({
+  isTauri: tauriCoreMock.isTauri,
   invoke: tauriCoreMock.invoke
 }));
 
@@ -100,5 +103,62 @@ describe("close behavior state machine", () => {
 
     expect(onError).toHaveBeenCalledWith(error);
     expect(requestClose).not.toHaveBeenCalled();
+  });
+});
+
+describe("native main window corners", () => {
+  const root = { toggleAttribute: vi.fn(), removeAttribute: vi.fn() };
+  const win = tauriWindowMock.currentWindow;
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.useFakeTimers();
+    vi.stubGlobal("window", new EventTarget());
+    vi.stubGlobal("document", { documentElement: root });
+    win.isMaximized.mockResolvedValue(false);
+    win.isFullscreen.mockResolvedValue(false);
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it("leaves the browser canvas alone", () => {
+    tauriCoreMock.isTauri.mockReturnValueOnce(false);
+    expect(observeMainWindowFrame()).toBeUndefined();
+    expect(tauriWindowMock.getCurrentWindow).not.toHaveBeenCalled();
+  });
+
+  it("rounds restored windows only and coalesces native resize bursts", async () => {
+    const stop = observeMainWindowFrame();
+    await vi.runAllTimersAsync();
+    expect(root.toggleAttribute).toHaveBeenCalledWith("data-main-windowed", true);
+    for (const [maximized, fullscreen, rounded] of [[true, false, false], [false, true, false], [false, false, true]] as const) {
+      win.isMaximized.mockResolvedValue(maximized);
+      win.isFullscreen.mockResolvedValue(fullscreen);
+      window.dispatchEvent(new Event("resize"));
+      window.dispatchEvent(new Event("resize"));
+      await vi.runAllTimersAsync();
+      expect(root.toggleAttribute).toHaveBeenLastCalledWith("data-main-windowed", rounded);
+    }
+    expect(win.isMaximized).toHaveBeenCalledTimes(4);
+    stop?.();
+    expect(root.removeAttribute).toHaveBeenCalledWith("data-main-windowed");
+  });
+
+  it("ignores obsolete reads and keeps square edges when native state is unavailable", async () => {
+    let resolveFirst!: (maximized: boolean) => void;
+    win.isMaximized.mockReturnValueOnce(new Promise<boolean>((resolve) => { resolveFirst = resolve; }));
+    const stop = observeMainWindowFrame();
+    win.isFullscreen.mockRejectedValueOnce(new Error("unavailable"));
+    window.dispatchEvent(new Event("resize"));
+    await vi.runAllTimersAsync();
+    resolveFirst(false);
+    await vi.runAllTimersAsync();
+    expect(root.toggleAttribute).toHaveBeenCalledExactlyOnceWith("data-main-windowed", false);
+    window.dispatchEvent(new Event("resize"));
+    stop?.();
+    window.dispatchEvent(new Event("resize"));
+    await vi.runAllTimersAsync();
+    expect(win.isMaximized).toHaveBeenCalledTimes(2);
   });
 });

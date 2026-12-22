@@ -85,7 +85,7 @@ export function GlobalSearchSettingsSection({
       </SettingsRow>
       {isRecordingHotkey ? (
         <SettingsInlineMessage role="status">
-          <div onBlur={onCancelRecording} ref={hotkeyCaptureRef} className={cn("mt-2 grid gap-2 rounded-xl border border-[var(--zc-info-border)] bg-[var(--zc-info-soft)] px-3 py-3", focusVisibleState)} tabIndex={0}>
+          <div data-search-hotkey-recording="" onBlur={onCancelRecording} ref={hotkeyCaptureRef} className={cn("mt-2 grid gap-2 rounded-xl border border-[var(--zc-info-border)] bg-[var(--zc-info-soft)] px-3 py-3", focusVisibleState)} tabIndex={0}>
             <span>{t("recordingHotkey")}</span>
             <span className={quietText}>{t("hotkeyCaptureCurrent")}: {recordingHotkeyPreview || hotkey}</span>
             <span className={quietText}>{t("settingsEscapeKey")}: {t("cancel")}</span>

@@ -1238,6 +1238,10 @@ fn run_scan_run<R: Runtime>(
     }
 
     let path_filter = ManagedPathFilter::new(&root);
+    #[cfg(windows)]
+    let pace = crate::resource_governor::scan_io::ScanPacer::for_class(scan_work_class(legacy));
+    #[cfg(windows)]
+    let filter_pace = pace.clone();
     let walker = WalkDir::new(&root)
         .parallelism(scan_walk_parallelism(&resource_lease))
         .skip_hidden(true)
@@ -1248,18 +1252,23 @@ fn run_scan_run<R: Runtime>(
                 children.clear();
                 return;
             }
-            children.retain(|entry_result| match entry_result {
-                Ok(entry)
-                    if path_filter.excludes(&entry.path(), entry.file_type().is_dir())
-                        || entry.file_type().is_dir()
-                            && entry
-                                .metadata()
-                                .is_ok_and(|metadata| metadata_is_link_or_reparse(&metadata)) =>
-                {
-                    skipped_for_filter.fetch_add(1, Ordering::Relaxed);
-                    false
+            // jwalk filters a whole directory before yielding its first child.
+            children.retain(|entry_result| {
+                #[cfg(windows)]
+                filter_pace.checkpoint();
+                match entry_result {
+                    Ok(entry)
+                        if path_filter.excludes(&entry.path(), entry.file_type().is_dir())
+                            || entry.file_type().is_dir()
+                                && entry.metadata().is_ok_and(|metadata| {
+                                    metadata_is_link_or_reparse(&metadata)
+                                }) =>
+                    {
+                        skipped_for_filter.fetch_add(1, Ordering::Relaxed);
+                        false
+                    }
+                    _ => true,
                 }
-                _ => true,
             });
         });
 
@@ -1267,6 +1276,8 @@ fn run_scan_run<R: Runtime>(
         if is_scan_cancelled(&cancel_flag) {
             break;
         }
+        #[cfg(windows)]
+        pace.checkpoint();
 
         match entry_result {
             Ok(entry) => match entry_to_payload(&entry) {

@@ -3,10 +3,11 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  assertSingleShellHelper,
   cleanWindowsNsisTemplate,
   prepareWindowsNsisTemplate,
 } from "./prepareWindowsNsisLifecycleTemplate.mjs";
-import { assertGeneratedPreviewResourcePathFile } from "./verifyWindowsNsisPreviewResource.mjs";
+import { assertGeneratedPreviewResourcePathFile, resolveGeneratedNsisInstallerPath } from "./verifyWindowsNsisPreviewResource.mjs";
 import { windowsReleaseFeatures } from "./windowsReleaseFeatures.mjs";
 
 const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -53,7 +54,9 @@ try {
     // CLI 2.11.2 blob, applies reviewed lifecycle call-site changes, and then
     // routes generated metadata/delete failures to the same synchronous owner.
     run(process.execPath, [nativeBuildScript]);
-    run(process.execPath, [shellHelperBuildScript, "--release"]);
+    // Tauri builds Cargo's [[bin]] targets together and bundles the helper.
+    // Staging a second externalBin would overwrite the same installed file.
+    run(process.execPath, [shellHelperBuildScript, "--check-target"]);
     if (!fs.existsSync(packageResourcePath)) {
       throw new Error(`Expected package staging DLL is missing: ${packageResourcePath}`);
     }
@@ -79,6 +82,7 @@ try {
     // the generated resource invocation accountable to the canonical NSIS
     // backslash destination and to the servicing macro's actual File command.
     assertGeneratedPreviewResourcePathFile();
+    assertSingleShellHelper(fs.readFileSync(resolveGeneratedNsisInstallerPath(), "utf8"));
   }
 } finally {
   if (generatedNsisTemplate) {

@@ -11,6 +11,9 @@ use crate::{
 };
 use std::sync::Arc;
 
+#[cfg(windows)]
+pub(crate) mod scan_io;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WindowsPowerSnapshot {
     /// `None` means Windows could not provide a trustworthy Battery Saver fact.

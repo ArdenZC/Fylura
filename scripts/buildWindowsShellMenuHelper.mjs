@@ -28,14 +28,10 @@ if (!target?.startsWith("x86_64-pc-windows-")) {
   throw new Error(`The Windows Shell helper is qualified for x64 Windows; got ${target ?? "unknown target"}.`);
 }
 
+if (process.argv.includes("--check-target")) process.exit(0);
+
 run("cargo", ["build", "--locked", "--manifest-path", "src-tauri/Cargo.toml", ...(release ? ["--release"] : []), "--bin", "fylura-shell-menu-helper"]);
 const metadata = JSON.parse(execFileSync("cargo", ["metadata", "--no-deps", "--format-version", "1", "--manifest-path", "src-tauri/Cargo.toml"], { cwd: root, encoding: "utf8" }));
 const profileDir = release ? "release" : "debug";
 const executable = path.join(metadata.target_directory, profileDir, "fylura-shell-menu-helper.exe");
 if (!fs.existsSync(executable)) throw new Error(`The Shell helper build output is missing: ${executable}`);
-
-if (release) {
-  const staged = path.join(root, "src-tauri", "binaries", `fylura-shell-menu-helper-${target}.exe`);
-  fs.mkdirSync(path.dirname(staged), { recursive: true });
-  fs.copyFileSync(executable, staged);
-}

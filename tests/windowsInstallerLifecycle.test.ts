@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import {
+  assertSingleShellHelper,
   buildFyluraNsisTemplate,
   TAURI_NSIS_UPSTREAM_BLOB_SHA,
 } from "../scripts/prepareWindowsNsisLifecycleTemplate.mjs";
@@ -492,15 +493,26 @@ describe("W4-04 package NSIS lifecycle", () => {
     const packageConfig = JSON.parse(
       fs.readFileSync(path.join(repositoryRoot, "src-tauri", "tauri.windows.package.conf.json"), "utf8"),
     );
-    expect(packageConfig.bundle.externalBin).toContain("binaries/fylura-shell-menu-helper");
-    expect(fs.readFileSync(path.join(repositoryRoot, "scripts", "buildWindowsShellMenuHelper.mjs"), "utf8"))
-      .toContain("fylura-shell-menu-helper-${target}.exe");
+    expect(packageConfig.bundle.externalBin ?? []).not.toContain("binaries/fylura-shell-menu-helper");
+    const cargo = fs.readFileSync(path.join(repositoryRoot, "src-tauri", "Cargo.toml"), "utf8");
+    expect(cargo).toMatch(/\[\[bin\]\]\s+name = "fylura-shell-menu-helper"/u);
     expect(packageConfig.bundle.windows.nsis.installerHooks).toBe(
       "windows/installer-lifecycle-wrapper.nsh",
     );
     expect(packageConfig.bundle.windows.nsis.template).toBe(
       "windows/.generated/fylura-installer.nsi",
     );
+  });
+
+  it("requires exactly one Shell helper from the Cargo binary in the rendered installer", () => {
+    const helper = "fylura-shell-menu-helper.exe";
+    const copy = '    File /a "/oname=fylura-shell-menu-helper.exe" ';
+    const cargo = copy + '"C:\\build\\target\\release\\' + helper + '"';
+    const sidecar = copy + '"C:\\build\\binaries\\fylura-shell-menu-helper-x86_64-pc-windows-msvc.exe"';
+    expect(() => assertSingleShellHelper(cargo)).not.toThrow();
+    for (const script of ["", sidecar, [cargo, sidecar].join("\r\n"), [cargo, cargo].join("\n")]) {
+      expect(() => assertSingleShellHelper(script)).toThrow("exactly one");
+    }
   });
 
   it("probes the installed Shell helper through the runtime resolver paths", () => {

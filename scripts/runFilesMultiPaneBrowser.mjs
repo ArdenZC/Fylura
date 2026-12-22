@@ -77,6 +77,30 @@ async function setDestinationPane(page, paneId) {
   // same menu applies to it; choosing that action dismisses the menu.
   await menu.getByRole('combobox', { name: 'Transfer destination pane', exact: true }).selectOption(paneId);
 }
+// Delay the real browser-mock response until the shared path bar has moved
+// to another pane. Do not supply a path or change any transfer result.
+async function holdPaneLocation(page, path) {
+  return page.evaluateHandle(async (path) => {
+    const { fileManagementApi } = await import('/src/api/fileManagementApi.ts');
+    const read = fileManagementApi.fileLibraryPlaces;
+    const gate = { waiting: false };
+    const held = new Promise(resolve => {
+      gate.release = () => {
+        fileManagementApi.fileLibraryPlaces = read;
+        resolve();
+      };
+    });
+    fileManagementApi.fileLibraryPlaces = async (request) => {
+      const places = await read(request);
+      if (request?.sessionId && places.some(place => place.current && place.routingHint === path)) {
+        gate.waiting = true;
+        await held;
+      }
+      return places;
+    };
+    return gate;
+  }, path);
+}
 async function navigatePane(page, pane, path) {
   if (await pane.locator(".wb-subpane-head").count()) await pane.locator(".wb-subpane-head").click();
   await page.getByRole('button', { name: 'Edit path (Ctrl/Cmd+L)', exact: true }).click();
@@ -274,16 +298,21 @@ try {
     assert.ok(!rightNames.includes('Document-002.md'), 'context Cut must remove the source from C:/U3/Right');
 
     await setPaneCount(page, 4);
-    for (let i = 0; i < 4; i++) {
-        const pane = panes.nth(i);
-        await pane.locator(".wb-subpane-head").click();
-        await page.getByRole('button', { name: 'Edit path (Ctrl/Cmd+L)', exact: true }).click();
-        await page.getByRole('textbox', { name: 'Folder path', exact: true }).fill(i === 0 ? 'C:/U3/Left' : i === 1 ? 'C:/U3/Right' : `C:/Pane${i + 1}`);
-        await page.getByRole('textbox', { name: 'Folder path', exact: true }).press('Enter');
-        await pane.locator('[data-file-entry-kind]').first().waitFor();
+    await navigatePane(page, panes.nth(0), 'C:/U3/Left');
+    await navigatePane(page, panes.nth(1), 'C:/U3/Right');
+    await navigatePane(page, panes.nth(2), 'C:/Pane3');
+    const locationGate = await holdPaneLocation(page, 'C:/Pane4');
+    try {
+        await navigatePane(page, panes.nth(3), 'C:/Pane4');
+        await panes.nth(3).locator('[data-file-entry-name="notes.md"]').waitFor();
+        await page.waitForFunction(gate => gate.waiting, locationGate);
+        assert.equal(await panes.count(), 4);
+        await panes.first().locator(".wb-subpane-head").click();
+        await panes.first().and(page.locator('[data-focused="true"]')).waitFor();
+    } finally {
+        await locationGate.evaluate(gate => gate.release());
+        await locationGate.dispose();
     }
-    assert.equal(await panes.count(), 4);
-    await panes.first().locator(".wb-subpane-head").click();
     const sharedToolbar = page.locator("[data-wb-multi-bar-slot]");
     await sharedToolbar.locator('[data-file-library-query-menu] > summary').click();
     await sharedToolbar.locator('[data-browse-sort]').selectOption('size');
@@ -294,6 +323,8 @@ try {
     await selectedNotes.waitFor();
     assert.equal(await panes.nth(2).locator('[aria-selected="true"]').count(), 1);
     await setDestinationPane(page, await panes.nth(3).getAttribute('data-pane-id'));
+    await page.getByRole('combobox', { name: 'Transfer destination pane', exact: true })
+        .locator('option:checked').filter({ hasText: /^Pane 4: C:\/Pane4$/ }).waitFor({ state: 'attached' });
     await page.getByRole('button', { name: 'Copy to other pane', exact: true }).click();
     // The preceding paste also shows 1/1. Wait for this copy and its source
     // selection reset before selecting the file we expect to survive resizing.

@@ -99,6 +99,14 @@ struct MetadataProvider(AtomicUsize);
 impl AIProvider for MetadataProvider {
     fn chat_json(&self, request: AIChatRequest) -> Result<String, AIProviderError> {
         self.0.fetch_add(1, Ordering::SeqCst);
+        let system = &request.messages[0].content;
+        assert!(!system.contains("relative targetTemplate"));
+        let example: serde_json::Value =
+            serde_json::from_str(system.lines().last().unwrap()).unwrap();
+        assert!(example["targetTemplate"]
+            .as_str()
+            .is_some_and(|s| !s.is_empty()));
+        assert!(example.get("relativeTargetTemplate").is_none());
         let facts: serde_json::Value = serde_json::from_str(&request.messages[1].content).unwrap();
         assert_eq!(facts.as_object().unwrap().len(), 6);
         assert!(facts.get("path").is_none());

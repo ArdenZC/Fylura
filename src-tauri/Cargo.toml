@@ -193,3 +193,5 @@ tauri-build = { version = "2", features = [] }
 r2d2_sqlite = { path = "vendor/r2d2_sqlite" }
 # Preserve NSURL directory semantics for Finder when exporting directory drags.
 drag = { path = "vendor/drag" }
+# Linux D-Bus dependency until upstream accepts zbus 6.9+ (RUSTSEC-2026-0724).
+tauri-plugin-single-instance = { path = "vendor/tauri-plugin-single-instance" }

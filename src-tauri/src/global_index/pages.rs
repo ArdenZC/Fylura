@@ -1,7 +1,7 @@
 //! Continuations are ephemeral seek positions, never result sets. The renderer
 //! only gets a nonce, including when the last examined row failed its live ACL.
 use super::{conditions::Matcher, models::*, search};
-use rusqlite::{params_from_iter, types::Value, Connection};
+use rusqlite::{functions::FunctionFlags, params_from_iter, types::Value, Connection};
 use std::collections::VecDeque;
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
@@ -70,21 +70,37 @@ impl Position {
         let name = row.name.to_lowercase();
         let ext = row.extension.to_lowercase();
         let q = &q.to_lowercase();
-        self.tier = if name == *q {
-            0
-        } else if name.starts_with(q) {
-            1
-        } else if ext == search::extension_key(q) {
-            2
-        } else if ext.starts_with(q) {
-            3
-        } else if self.bm25 {
-            4
-        } else {
-            fuzzy_tier(&name, &ext, q)
-        };
+        self.tier = fast_tier(&name, &ext, q).unwrap_or_else(|| {
+            if self.bm25 {
+                4
+            } else {
+                fuzzy_tier(&name, &ext, q)
+            }
+        });
         self.advance(row);
     }
+}
+
+fn fast_tier(name: &str, ext: &str, q: &str) -> Option<u8> {
+    if name == q {
+        Some(0)
+    } else if name.starts_with(q) {
+        Some(1)
+    } else if ext == search::extension_key(q) {
+        Some(2)
+    } else if ext.starts_with(q) {
+        Some(3)
+    } else {
+        None
+    }
+}
+
+fn location_key(path: &str) -> String {
+    path.to_lowercase().replace('\\', "/")
+}
+
+fn location_matches(path: &str, needle: &str) -> bool {
+    location_key(path).contains(needle)
 }
 
 fn fuzzy_tier(name: &str, extension: &str, q: &str) -> u8 {
@@ -191,8 +207,8 @@ impl Plan<'_> {
         }
         if let Some(path) = &f.path {
             clauses.push(format!(
-                "instr(replace(ge.path_normalized,char(92),'/'),{})>0",
-                bind(path.to_lowercase().replace('\\', "/").into())
+                "fylura_location_matches(ge.path,{})",
+                bind(location_key(path).into())
             ))
         }
         if let Some(source) = &f.source_id {
@@ -252,7 +268,7 @@ impl Plan<'_> {
                         "ge.extension NOT GLOB {prefix} AND ge.extension<>{ext}"
                     ));
                     from="global_entries_fts CROSS JOIN global_entries ge CROSS JOIN global_volumes gv";
-                    let phrase = format!("\"{}\"", q.replace('"', "\"\""));
+                    let phrase = search::fts_phrase(self.query);
                     clauses.push(format!(
                         "global_entries_fts MATCH {} AND ge.rowid=global_entries_fts.rowid",
                         bind(phrase.into())
@@ -349,26 +365,14 @@ impl Plan<'_> {
             || f.extension
                 .as_ref()
                 .is_some_and(|e| e.trim_start_matches('.').to_lowercase() != ext)
-            || f.path.as_ref().is_some_and(|p| {
-                !row.path
-                    .to_lowercase()
-                    .replace('\\', "/")
-                    .contains(&p.to_lowercase().replace('\\', "/"))
-            })
         {
             return false;
         }
         if !self.ranked() {
             return true;
         }
-        let actual = if name == q {
-            0
-        } else if name.starts_with(q) {
-            1
-        } else if ext == search::extension_key(q) {
-            2
-        } else if ext.starts_with(q) {
-            3
+        let actual = if let Some(tier) = fast_tier(&name, &ext, q) {
+            tier
         } else if name.contains(q) || ext.contains(q) {
             fuzzy_tier(&name, &ext, q)
         } else if row
@@ -418,6 +422,25 @@ impl Plan<'_> {
             6
         };
         let normalized = self.query.to_lowercase();
+        // path_normalized is a platform identity key, not a Unicode search
+        // key. Filter before SQL LIMIT without retaining user input on the pool.
+        let location = self.filters.path.as_deref().map(location_key);
+        if location.is_some() {
+            conn.create_scalar_function(
+                "fylura_location_matches",
+                2,
+                FunctionFlags::SQLITE_UTF8
+                    | FunctionFlags::SQLITE_DETERMINISTIC
+                    | FunctionFlags::SQLITE_DIRECTONLY,
+                |ctx| {
+                    Ok(location_matches(
+                        ctx.get_raw(0).as_str()?,
+                        ctx.get_raw(1).as_str()?,
+                    ))
+                },
+            )
+            .map_err(|_| "global_search_page_failed")?;
+        }
         while pos.tier <= last {
             if cancelled() {
                 return Err("global_search_superseded".into());
@@ -447,7 +470,8 @@ impl Plan<'_> {
                     return Err("global_search_superseded".into());
                 }
                 let matches = if in_memory {
-                    self.overlay_match(&row, &normalized, pos.tier)
+                    location.as_deref().is_none_or(|p| location_matches(&row.path, p))
+                        && self.overlay_match(&row, &normalized, pos.tier)
                         && self.matcher.matches(&row.name)
                         && !conn.prepare_cached("SELECT EXISTS(SELECT 1 FROM global_entries ge JOIN global_volumes gv ON gv.id=ge.volume_id WHERE ge.id=?1 AND ge.is_stale=0 AND gv.fts_bulk_build=0)")
                             .and_then(|mut stmt| stmt.query_row([&row.id], |r| r.get::<_,bool>(0)))

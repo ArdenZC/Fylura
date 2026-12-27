@@ -264,7 +264,9 @@ fn search_global_entries_candidates_on_connection(
         return Ok(Vec::new());
     }
     let target = target.min(MAX_TIER_CANDIDATES);
-    let (mut results, mut seen) = search_fast_tiers(conn, query, target)?;
+    // SQLite lower() only folds ASCII. Use the same key as the persisted
+    // name, cursor and continuation before separating exact and prefix hits.
+    let (mut results, mut seen) = search_fast_tiers(conn, &query.to_lowercase(), target)?;
 
     if results.len() < target as usize && query.chars().count() >= 3 {
         if query
@@ -495,7 +497,14 @@ fn filename_match_class(name: &str, query: &str) -> u8 {
 pub(super) fn extension_key(query: &str) -> &str {
     query
         .strip_prefix('.')
-        .filter(|suffix| !suffix.is_empty() && suffix.chars().all(char::is_alphanumeric))
+        .filter(|suffix| {
+            // U+0130 lowercases to i plus a combining dot. Treat that pair
+            // as one letter without accepting punctuation or stripping marks.
+            !suffix.is_empty()
+                && suffix
+                    .split("i\u{307}")
+                    .all(|part| part.chars().all(char::is_alphanumeric))
+        })
         .unwrap_or(query)
 }
 
@@ -1292,6 +1301,12 @@ fn extension_prefix_upper_bound(query: &str) -> Option<String> {
     String::from_utf8(bytes).ok()
 }
 
+// Let the trigram tokenizer perform its own case folding. Rust lowercasing
+// can change the number of code points and thus the indexed trigrams.
+pub(super) fn fts_phrase(query: &str) -> String {
+    format!("\"{}\"", query.replace('"', "\"\""))
+}
+
 fn search_fts(
     conn: &Connection,
     query: &str,
@@ -1319,8 +1334,7 @@ fn search_fts(
 
     let sql = key_only_fts_sql();
     let mut statement = conn.prepare(&sql)?;
-    let fts_query = format!("\"{}\"", query.replace('"', "\"\""));
-    collect_candidates(&mut statement, params![fts_query, limit])
+    collect_candidates(&mut statement, params![fts_phrase(query), limit])
 }
 
 /// Test-only access to the exact production FTS query for the staged latency

@@ -166,7 +166,19 @@ async function runScene(viewport) {
     await page.waitForSelector('[data-browse-grid-entry="true"]');
     if (await browseGrid.locator('[data-grid-cell-status="directory"]').count() !== 1) throw new Error("Browse directory placeholder was not rendered");
     await page.waitForFunction(() => document.querySelectorAll('[data-shared-file-grid-source="browse"] [data-grid-cell-status="ready"]').length > 0);
-    await page.getByRole("gridcell", { name: /mock-folder/ }).dblclick();
+    // The first click must not resize the grid under the second one.
+    const directory = page.getByRole("gridcell", { name: /mock-folder/ });
+    await directory.evaluate((cell) => {
+      const grid = cell.closest('[role="grid"]');
+      grid.addEventListener("click", () => {
+        window.__zcW206GridWidth = grid.clientWidth;
+      }, { capture: true, once: true });
+      grid.addEventListener("dblclick", () => {
+        window.__zcW206GridStable = window.__zcW206GridWidth === grid.clientWidth;
+      }, { capture: true, once: true });
+    });
+    await directory.dblclick();
+    if (!await page.evaluate(() => window.__zcW206GridStable)) throw new Error("Grid resized during folder activation");
     await waitForBrowseFolder(page, "mock-folder");
     // The child folder is a new target-specific history entry; explicitly
     // choose Grid there before checking source/target restoration.

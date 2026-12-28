@@ -10,7 +10,6 @@ import { useCommandContext, useI18nContext } from "../../../contexts/AppContexts
 import type { BrowseSortSpec, LocationDescriptor } from "../../../types/fileWorkspace";
 import type { BrowsePresentationEntry } from "../presentation/contracts";
 import { launchBrowseEntry, openBrowseWindowsShellMenu, revealBrowseEntry } from "../../../api/fileWorkspaceApi";
-import { cn } from "../../../utils/tw";
 import { formatBytes } from "../../../utils/format";
 import { currentAvailableVolumeBytes, useMountedLocations } from "../navigation/mountedLocations";
 import { useFileLibraryExperience } from "../FileLibraryExperienceProvider";
@@ -939,10 +938,11 @@ export function BrowseMode({ locationRow, contextOpen, navigationHint }: { locat
         {breadcrumbNavigation}
         <span className="browse-selection-summary">{selectionText}</span>
       </div>}
-      <div className={cn("browse-mode-body", contextOpen && contextProjection.kind !== "none" && "has-context")}>
+      <div className="browse-mode-body">
         <div className="file-library-browse-context-layout">
           {hasLocalLocationRow ? <div className="browse-folder-with-location-row">{locationRow}{folderContent}</div> : folderContent}
           <ContextPanel
+            idleGridFolder={viewMode === "grid" ? currentShortFolder : undefined}
             projection={contextProjection}
             open={contextOpen && (pane?.visible ?? true)}
             onClose={closeContextPanel}

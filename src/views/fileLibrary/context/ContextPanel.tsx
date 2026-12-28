@@ -34,11 +34,13 @@ function useInlineContextWidth() {
 }
 
 export function ContextPanel({
+  idleGridFolder,
   projection,
   open,
   onClose,
   restoreFocus
 }: {
+  idleGridFolder?: string;
   projection: ContextPanelProjection;
   open: boolean;
   onClose: () => void;
@@ -51,7 +53,11 @@ export function ContextPanel({
   // inspector; the 980px minimum, compact layouts and pane overlays keep the
   // modal sheet.
   const inline = layout === "large" || (layout === "medium" && wideEnoughForInline && !paneOverlay);
-  if (!open || projection.kind === "none") return null;
+  // Reflowing the grid between the first and second clicks can move a
+  // folder out from under the pointer. Keep an open dock the same width.
+  const showFolder = projection.kind === "none" && projection.source === "browse"
+    && inline && !usePaneOverlay && Boolean(idleGridFolder);
+  if (!open || (projection.kind === "none" && !showFolder)) return null;
 
   const title = contextTitle(projection);
   const description = contextDescription(projection);
@@ -71,11 +77,24 @@ export function ContextPanel({
   );
 
   const content = (
-    <div className="file-library-context-panel-content" data-file-library-context-content={projection.kind}>
+    <div className="file-library-context-panel-content" data-file-library-context-content={showFolder ? "current-folder" : projection.kind}>
       {projection.source === "browse" && projection.actionError ? <p role="alert" className="p-3 text-sm text-[var(--zc-danger-text)]">{projection.actionError}</p> : null}
       {projection.source === "library"
         ? <>{previewActions}<FileLibraryInspector {...projection.inspector} showPrimaryFileActions={false} /></>
-        : <BrowseContextContent projection={projection} actions={previewActions} />}
+        : showFolder ? (
+          <section className="file-library-context-content-inner">
+            <div className="file-library-context-preview" data-kind="directory" aria-hidden="true">
+              <Folder size={46} strokeWidth={1.25} />
+            </div>
+            <div className="file-library-context-entry-heading">
+              <div className="min-w-0">
+                <h2 className="break-words text-base font-semibold text-[var(--zc-text-primary)]">{idleGridFolder}</h2>
+                <p className="mt-1 text-xs text-[var(--zc-text-secondary)]">{projection.t("browseCurrentFolder")}</p>
+              </div>
+            </div>
+            <p className="text-xs text-[var(--zc-text-secondary)]">{projection.t("browseInspectorDescription")}</p>
+          </section>
+        ) : <BrowseContextContent projection={projection} actions={previewActions} />}
     </div>
   );
 

@@ -295,7 +295,7 @@
   overflow: hidden;
 }
 
-.file-library-workspace[data-layout="large"] .browse-mode-body.has-context .file-library-browse-context-layout {
+.file-library-workspace[data-layout="large"] .file-library-browse-context-layout:has(> .file-library-context-panel-inline) {
   grid-template-columns: minmax(0, 1fr) minmax(260px, var(--zc-inspector-width));
 }
 
@@ -574,7 +574,7 @@
 
 /* Medium windows keep the prototype's split Inspector; compact windows use
  * the sheet. Multi-pane overlays stay scoped to their pane. */
-.file-library-workspace[data-layout="medium"] .browse-mode-body.has-context .file-library-browse-context-layout {
+.file-library-workspace[data-layout="medium"] .file-library-browse-context-layout:has(> .file-library-context-panel-inline) {
   grid-template-columns: minmax(0, 1fr) minmax(240px, 260px);
 }
 

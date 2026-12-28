@@ -736,6 +736,7 @@ fn main() {
             fylura_tauri::file_workspace::integration::commands::file_workspace_preview_cancel,
             fylura_tauri::file_workspace::integration::commands::file_workspace_preview_dispose,
             fylura_tauri::file_workspace::integration::commands::file_workspace_preview_switch_source,
+            fylura_tauri::file_workspace::integration::commands::file_workspace_preview_open_external,
             fylura_tauri::file_workspace::integration::commands::file_workspace_preview_asset_request,
             fylura_tauri::file_ops::execute_moves,
             fylura_tauri::file_ops::materialize_provider_preview,

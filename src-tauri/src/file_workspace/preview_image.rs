@@ -94,7 +94,10 @@ impl ImagePreviewProvider {
             descriptor: PreviewProviderDescriptor::new(
                 IMAGE_PROVIDER_ID,
                 IMAGE_PROVIDER_PRIORITY,
-                PreviewCapabilities::default(),
+                PreviewCapabilities {
+                    can_open_external: true,
+                    ..PreviewCapabilities::default()
+                },
                 ZEN_HOSTS.to_vec(),
                 true,
             ),

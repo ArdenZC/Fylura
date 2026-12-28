@@ -82,13 +82,15 @@ impl SourceResolver for WorkspacePreviewResolver {
             materialization,
             read_eligibility: eligibility,
         };
-        let capabilities = project_source_capabilities(
+        let mut capabilities = project_source_capabilities(
             &source,
             resolved.entry_kind,
             eligibility,
             materialization,
             true,
         );
+        capabilities.can_open_external &= resolved.entry_kind == PreviewSourceEntryKind::File
+            && super::launch::supports_preview_open(&resolved.path);
         Ok(
             PreviewSourceSnapshot::new(source, source_version, metadata, capabilities)
                 .with_entry_kind(match resolved.entry_kind {

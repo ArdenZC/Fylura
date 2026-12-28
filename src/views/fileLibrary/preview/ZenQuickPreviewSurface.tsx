@@ -1,6 +1,8 @@
+import { PreviewFailureAction, PreviewOpenExternal } from "./PreviewOpenExternal";
 import { ReaderActionSlot } from "./PreviewReader";
-import { useImageTurn } from "./useImageTurn";
-import { Archive, File, FileText, Film, Folder, Image as ImageIcon, Info, Music, Pin, Table, X } from "lucide-react";
+import { usePreviewTurn } from "./usePreviewTurn";
+import { Info, Pin, X } from "lucide-react";
+import { previewIcons, previewLayout } from "./previewLayout";
 import { useCallback, useEffect, useId, useState, type RefObject } from "react";
 import { tauriApi } from "../../../api/tauriApi";
 import { useI18nContext } from "../../../contexts/AppContexts";
@@ -48,7 +50,8 @@ export function ZenQuickPreviewSurface({
   );
   const imagePresentation = usePreviewImagePresentation(state.snapshot, state.source);
   const pdfPresentation = usePreviewPdfPresentation(state.snapshot, state.source);
-  const turn = useImageTurn(state, imagePresentation.state);
+  const turn = usePreviewTurn(state, imagePresentation.state);
+  const layout = turn.previousLayout ?? previewLayout(state.source);
   const holding = turn.previousTitle !== null;
   const [readerSlot, setReaderSlot] = useState<HTMLSpanElement | null>(null);
   const presentation = previewPresentationState(state.phase, state.snapshot, imagePresentation.state, pdfPresentation.state);
@@ -95,7 +98,7 @@ export function ZenQuickPreviewSurface({
       data-preview-card="true"
       data-density={density}
       data-preview-surface-mode={mode}
-      data-preview-docx={(mode === "floating" && /(?:^|\.)docx$/i.test(source?.extension ?? title)) || undefined}
+      data-preview-size={mode === "floating" ? layout : undefined}
       data-preview-details-open={detailsOpen ? "true" : "false"}
       data-preview-state={state.phase}
       data-preview-content-state={presentation}
@@ -120,13 +123,13 @@ export function ZenQuickPreviewSurface({
           }
         }
         const direction = previewArrowDirection(event.nativeEvent);
-        if (direction && state.navigation && !event.defaultPrevented) {
+        if (direction && (state.navigation || state.navigationBusy) && !event.defaultPrevented) {
           event.preventDefault();
           event.stopPropagation();
-          if (!state.navigationBusy && (direction === "next" ? state.navigation.nextAvailable : state.navigation.previousAvailable)) {
+          if (state.navigationBusy || (direction === "next" ? state.navigation?.nextAvailable : state.navigation?.previousAvailable)) {
             event.currentTarget.focus({ preventScroll: true });
             turn.capture(navigationLabel);
-            void controller.moveSibling(direction);
+            void controller.moveSibling(direction).catch(() => false);
           }
           return;
         }
@@ -152,7 +155,7 @@ export function ZenQuickPreviewSurface({
         setReaderSlot={setReaderSlot}
         mode={mode}
         title={turn.previousTitle ?? title}
-        typeIcon={holding ? ImageIcon : previewTypeIcon(source?.extension, fileType, source?.entryKind)}
+        typeIcon={previewIcons[layout]}
         navigationLabel={holding ? turn.previousPosition : navigationLabel}
         holding={holding}
         capture={() => turn.capture(navigationLabel)}
@@ -179,6 +182,7 @@ export function ZenQuickPreviewSurface({
         <QuickPreviewViewport
           holding={holding}
           frameRef={turn.canvas}
+          heldText={turn.heldText}
           onDetailsToggle={() => controller.setDetailsOpen(!detailsOpen)}
           detailsOpen={detailsOpen}
           source={source}
@@ -225,7 +229,7 @@ function QuickPreviewHeader({
   holding: boolean;
   capture: () => void;
   /** File-type glyph for the left-aligned identity block. */
-  typeIcon: typeof File;
+  typeIcon: typeof previewIcons.file;
   navigationLabel: string;
   titleId: string;
   descriptionId: string;
@@ -298,6 +302,7 @@ function QuickPreviewHeader({
 function QuickPreviewViewport({
   holding,
   frameRef,
+  heldText,
   onDetailsToggle,
   detailsOpen,
   source,
@@ -317,6 +322,7 @@ function QuickPreviewViewport({
   onReveal
 }: {
   holding: boolean;
+  heldText: string | null;
   frameRef: RefObject<HTMLCanvasElement | null>;
   detailsOpen: boolean;
   onDetailsToggle: () => void;
@@ -351,31 +357,38 @@ function QuickPreviewViewport({
           ? state.snapshot?.representation?.representation.family ?? "state"
           : "state"}
       >
-        {renderPreviewBody(
-          state.phase,
-          source,
-          metadata,
-          language,
-          t,
-          state.snapshot,
-          requestPreviewAsset,
-          updateNativePreviewGeometry,
-          imagePresentation.publish,
-          pdfPresentation.publish,
-          {
-            icon: previewTypeIcon(source?.extension, fileType, source?.entryKind),
-            action: (
-              <button type="button" className={buttonSecondary}
-                aria-expanded={detailsOpen} aria-controls={detailsOpen ? "quick-preview-details" : undefined}
-                onClick={onDetailsToggle} data-preview-fallback-details="true">
-                <Info size={15} aria-hidden="true" />
-                {detailsOpen ? t("previewHideDetails") : t("previewShowDetails")}
-              </button>
-            )
-          }
-        )}
+        <PreviewFailureAction.Provider value={<PreviewOpenExternal state={state} />}>
+          {renderPreviewBody(
+            state.phase,
+            source,
+            metadata,
+            language,
+            t,
+            state.snapshot,
+            requestPreviewAsset,
+            updateNativePreviewGeometry,
+            imagePresentation.publish,
+            pdfPresentation.publish,
+            {
+              icon: previewTypeIcon(source?.extension, fileType, source?.entryKind),
+              action: (
+                <button type="button" className={buttonSecondary}
+                  aria-expanded={detailsOpen} aria-controls={detailsOpen ? "quick-preview-details" : undefined}
+                  onClick={onDetailsToggle} data-preview-fallback-details="true">
+                  <Info size={15} aria-hidden="true" />
+                  {detailsOpen ? t("previewHideDetails") : t("previewShowDetails")}
+                </button>
+              )
+            }
+          )}
+        </PreviewFailureAction.Provider>
       </div>
-      <canvas ref={frameRef} className="zc-preview-turn-frame" aria-hidden="true" hidden={!holding} />
+      <canvas ref={frameRef} className="zc-preview-turn-frame" aria-hidden="true" hidden={!holding || heldText !== null} />
+      {heldText !== null && (
+        <div aria-hidden="true" inert className="zc-quick-preview-content zc-preview-turn-text">
+          <pre className="zc-preview-text-value">{heldText}</pre>
+        </div>
+      )}
       {detailsOpen ? (
         <aside id="quick-preview-details" className="zc-quick-preview-inspector" aria-label={t("previewFileInfo")}>
           <h3>{t("previewFileInfo")}</h3>
@@ -411,14 +424,5 @@ export function previewTypeIcon(
   mediaType: string | undefined,
   entryKind: "file" | "directory" | undefined
 ) {
-  if (entryKind === "directory") return Folder;
-  const ext = (extension ?? "").toLocaleLowerCase();
-  const type = (mediaType ?? "").toLocaleLowerCase();
-  if (type.startsWith("image/") || ["png", "jpg", "jpeg", "gif", "webp", "svg", "heic", "heif", "avif", "bmp", "tiff", "tif"].includes(ext)) return ImageIcon;
-  if (type.startsWith("video/") || ["mp4", "m4v", "mov", "mkv", "webm", "avi"].includes(ext)) return Film;
-  if (type.startsWith("audio/") || ["mp3", "wav", "wave", "flac", "m4a", "aac", "ogg", "opus", "oga", "weba"].includes(ext)) return Music;
-  if (["zip", "gz", "tgz", "tar", "7z", "rar", "dmg"].includes(ext)) return Archive;
-  if (["xls", "xlsx", "xlsm", "xlt", "xltm", "xltx", "ods", "csv", "tsv", "numbers"].includes(ext)) return Table;
-  if (["pdf", "doc", "docx", "docm", "dot", "dotm", "dotx", "md", "txt", "rtf", "html", "htm", "xhtml", "epub", "odt", "odp", "ppt", "pptx", "pptm", "pps", "ppsm", "ppsx", "pot", "potm", "potx", "key"].includes(ext)) return FileText;
-  return File;
+  return previewIcons[previewLayout({ extension, typeHint: mediaType, entryKind: entryKind ?? "file", displayName: "" })];
 }

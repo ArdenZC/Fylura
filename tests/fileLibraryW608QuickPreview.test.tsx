@@ -276,7 +276,7 @@ describe("W6-08 Quick Preview experience state and bounded content", () => {
       makeTranslator("en"),
       unsupportedSnapshot
     ));
-    expect(englishFallback).toContain("trusted metadata remains visible");
+    expect(englishFallback).toContain("You can still view the file information.");
 
     const directUnsupported = renderToStaticMarkup(renderPreviewBody(
       "unsupported_representation",
@@ -286,8 +286,8 @@ describe("W6-08 Quick Preview experience state and bounded content", () => {
       makeTranslator("en"),
       unsupportedSnapshot
     ));
-    expect(directUnsupported).toContain("No safe content representation is available for this item.");
-    expect(directUnsupported).not.toContain("trusted metadata remains visible");
+    expect(directUnsupported).toContain("No built-in preview is available for this file.");
+    expect(directUnsupported).not.toContain("You can still view the file information.");
 
     const directUnsupportedZh = renderToStaticMarkup(renderPreviewBody(
       "unsupported_representation",
@@ -297,8 +297,8 @@ describe("W6-08 Quick Preview experience state and bounded content", () => {
       makeTranslator("zh"),
       unsupportedSnapshot
     ));
-    expect(directUnsupportedZh).toContain("此项目没有可用的安全内容表示。");
-    expect(directUnsupportedZh).not.toContain("仍显示可信元数据");
+    expect(directUnsupportedZh).toContain("没有适用于此文件的内置预览方式。");
+    expect(directUnsupportedZh).not.toContain("仍可以查看文件信息");
 
     const unknownRepresentation = { family: "future_representation" } as unknown as PreviewRepresentation;
     const unknown = renderToStaticMarkup(renderPreviewBody(
@@ -309,8 +309,8 @@ describe("W6-08 Quick Preview experience state and bounded content", () => {
       makeTranslator("en"),
       snapshot(unknownRepresentation)
     ));
-    expect(unknown).toContain("No safe content representation is available for this item.");
-    expect(unknown).not.toContain("trusted metadata remains visible");
+    expect(unknown).toContain("No built-in preview is available for this file.");
+    expect(unknown).not.toContain("You can still view the file information.");
   });
 
   it("keeps image asset lifecycle state truthful and publishes it to the host", async () => {

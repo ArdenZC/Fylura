@@ -3,7 +3,7 @@
   inset: 0;
   display: grid;
   place-items: center;
-  padding: 1rem;
+  padding: min(1rem, 2vw, 2vh);
   background: transparent;
 }
 
@@ -23,6 +23,7 @@
 }
 
 .zc-quick-preview-card {
+  --zc-preview-video-canvas: #0d0f13;
   position: relative;
   isolation: isolate;
   display: grid;
@@ -35,6 +36,53 @@
   border-radius: 18px;
   background: var(--zc-surface-overlay);
   box-shadow: var(--zc-shadow-float);
+}
+
+/* The host stays mounted across turns. Keep dimensions independent of
+   provider latency and leave the user's pinned panel untouched. */
+.zc-quick-preview-backdrop > .zc-quick-preview-card[data-preview-size] {
+  --preview-width: 960px;
+  --preview-height: 680px;
+  --preview-inspector: 0px;
+  --preview-margin: clamp(16px, 4vw, 56px);
+  width: min(calc(var(--preview-width) + var(--preview-inspector)), 100%, calc(100vw - var(--preview-margin)));
+  height: min(var(--preview-height), 100%, calc(100vh - var(--preview-margin)));
+  min-width: 0;
+  min-height: 0;
+}
+.zc-quick-preview-backdrop > .zc-quick-preview-card[data-preview-size="audio"] {
+  --preview-width: 540px;
+  --preview-height: 510px;
+}
+.zc-quick-preview-backdrop > .zc-quick-preview-card[data-preview-size="folder"] {
+  --preview-width: 680px;
+  --preview-height: 640px;
+}
+.zc-quick-preview-backdrop > .zc-quick-preview-card[data-preview-size="archive"] {
+  --preview-width: 850px;
+}
+.zc-quick-preview-backdrop > .zc-quick-preview-card[data-preview-size="pages"] {
+  --preview-width: 980px;
+  --preview-height: 1240px;
+}
+.zc-quick-preview-backdrop > .zc-quick-preview-card[data-preview-size="sheet"] {
+  --preview-width: 1400px;
+  --preview-height: 930px;
+}
+.zc-quick-preview-backdrop > .zc-quick-preview-card:is([data-preview-size="image"], [data-preview-size="video"], [data-preview-size="slides"]) {
+  --preview-width: 1180px;
+  --preview-height: 790px;
+}
+@media (min-width: 721px) and (prefers-reduced-motion: no-preference) {
+  /* Avoid repeated page measurement and PDF rasterization during a resize. */
+  .zc-quick-preview-backdrop > .zc-quick-preview-card[data-preview-size]:not([data-preview-size="pages"]) {
+    transition: width 140ms ease-out, height 140ms ease-out;
+  }
+}
+@media (min-width: 721px) {
+  .zc-quick-preview-backdrop > .zc-quick-preview-card[data-preview-details-open="true"] {
+    --preview-inspector: 240px;
+  }
 }
 
 .zc-quick-preview-card:focus {
@@ -887,6 +935,23 @@
   text-align: center;
 }
 
+.zc-preview-fallback-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: flex-start;
+  gap: 10px;
+}
+.zc-preview-external {
+  display: grid;
+  justify-items: center;
+  gap: 8px;
+}
+.zc-preview-external [role="alert"] {
+  max-width: 36ch;
+  font-size: .85rem;
+}
+
 .zc-quick-preview-entry-icon {
   display: grid;
   min-height: 3rem;
@@ -1182,6 +1247,10 @@
     display: none;
   }
 
+  .zc-quick-preview-body[data-preview-details-open="true"] {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr) minmax(0, min(32%, 150px));
+  }
   .zc-quick-preview-body[data-preview-details-open="true"] .zc-quick-preview-inspector {
     display: block;
     border-top: 1px solid var(--zc-divider);
@@ -1381,9 +1450,19 @@
   visibility: hidden;
 }
 
-.zc-quick-preview-body:has(> .zc-preview-turn-frame:not([hidden])) {
+.zc-quick-preview-card[data-preview-size="video"][data-preview-defer-progress] .zc-quick-preview-content {
+  background: var(--zc-preview-video-canvas);
+}
+.zc-quick-preview-body:has(> .zc-preview-turn-frame:not([hidden]), > .zc-preview-turn-text) {
   position: relative;
 }
+.zc-preview-turn-text {
+  overflow: hidden;
+}
+.zc-preview-turn-text > pre {
+  width: min(100%, 56rem);
+}
+.zc-preview-turn-text,
 .zc-preview-turn-frame:not([hidden]) {
   position: absolute;
   inset: 0;

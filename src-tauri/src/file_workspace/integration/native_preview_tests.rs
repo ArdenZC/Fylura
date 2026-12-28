@@ -1422,6 +1422,106 @@ fn preview_format_corpus() {
 }
 
 #[test]
+fn preview_external_open_requires_a_current_managed_preview() {
+    let fixture = Fixture::new("managed-preview-open");
+    let runtime = fixture.runtime();
+    let db = &runtime.inner.database;
+    let path = fixture.root.join("native.pdf");
+    crate::db::upsert_files_by_paths_for_db(db, &[path.to_string_lossy().into_owned()]).unwrap();
+    let file_id = db.get_paged_files(Some(1), Some(0), None).unwrap().files[0]
+        .id
+        .clone();
+    let preview_id = create_preview(&runtime, "managed", PreviewSourceRef::Managed { file_id });
+    let request = PreviewSessionRequest {
+        preview_id: preview_id.clone(),
+        native_presentation: None,
+    };
+    let snapshot = runtime.start_preview(request.clone()).unwrap();
+    let open = super::types::PreviewOpenExternalRequest {
+        preview_id,
+        request_id: snapshot.request_id,
+        source_version: snapshot.source_version.unwrap(),
+    };
+    assert_eq!(
+        runtime
+            .resolve_preview_launch_path(&open)
+            .unwrap()
+            .canonicalize()
+            .unwrap(),
+        path.canonicalize().unwrap()
+    );
+    runtime.dispose_preview(request).unwrap();
+    assert!(runtime.resolve_preview_launch_path(&open).is_err());
+}
+
+#[test]
+fn preview_external_open_rechecks_the_live_source_without_launching_an_app() {
+    use super::types::PreviewOpenExternalRequest;
+    let fixture = Fixture::new("external-open");
+    let runtime = fixture.runtime();
+    let path = fixture.root.join("sample.WMV");
+    fs::write(&path, b"unsupported codec").unwrap();
+    let (_, next, _, source) = open_with_document(&runtime, &fixture, "sample.WMV");
+    let id = create_preview(&runtime, "first", source);
+    let snapshot = runtime
+        .start_preview(PreviewSessionRequest {
+            preview_id: id.clone(),
+            native_presentation: None,
+        })
+        .unwrap();
+    let request = PreviewOpenExternalRequest {
+        preview_id: id.clone(),
+        request_id: "first".into(),
+        source_version: snapshot.source_version.unwrap(),
+    };
+    assert_eq!(
+        runtime
+            .resolve_preview_launch_path(&request)
+            .unwrap()
+            .canonicalize()
+            .unwrap(),
+        path.canonicalize().unwrap()
+    );
+    for bad in [
+        PreviewOpenExternalRequest {
+            request_id: "wrong".into(),
+            ..request.clone()
+        },
+        PreviewOpenExternalRequest {
+            source_version: "wrong".into(),
+            ..request.clone()
+        },
+    ] {
+        assert!(runtime.resolve_preview_launch_path(&bad).is_err());
+    }
+    let mut forged = serde_json::to_value(&request).unwrap();
+    forged["path"] = "another.mp4".into();
+    assert!(serde_json::from_value::<PreviewOpenExternalRequest>(forged).is_err());
+    for name in [
+        "track.mp4.exe",
+        "x.lnk",
+        "app.command",
+        "y.url",
+        "x.cmd",
+        "no-extension",
+    ] {
+        assert!(!super::launch::supports_preview_open(
+            &fixture.root.join(name)
+        ));
+    }
+    fs::write(path, b"changed on disk").unwrap();
+    assert!(runtime.resolve_preview_launch_path(&request).is_err());
+    runtime
+        .switch_preview_source(PreviewSwitchSourceRequest {
+            preview_id: id,
+            request_id: "next".into(),
+            source: next,
+        })
+        .unwrap();
+    assert!(runtime.resolve_preview_launch_path(&request).is_err());
+}
+
+#[test]
 fn streaming_preview_seeks_and_revokes_after_switch() {
     use crate::file_workspace::preview::PreviewRepresentation;
     use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
@@ -1454,6 +1554,12 @@ fn streaming_preview_seeks_and_revokes_after_switch() {
     else {
         panic!("not media")
     };
+    let open = super::types::PreviewOpenExternalRequest {
+        preview_id: preview_id.clone(),
+        request_id: snap.request_id.clone(),
+        source_version: snap.source_version.clone().unwrap(),
+    };
+    assert!(runtime.resolve_preview_launch_path(&open).is_ok());
     let make = |id: &str, range: &str| {
         let token=URL_SAFE_NO_PAD.encode(serde_json::to_vec(&serde_json::json!({
             "previewId":preview_id,"requestId":id,"assetToken":asset_token,"sourceVersion":snap.source_version
@@ -1494,6 +1600,7 @@ fn streaming_preview_seeks_and_revokes_after_switch() {
             source: next,
         })
         .unwrap();
+    assert!(runtime.resolve_preview_launch_path(&open).is_err());
     assert!(read(id, "bytes=0-1").is_none());
     assert!(compatible(id, "bytes=0-3").is_none());
     runtime.dispose_preview(request).unwrap();

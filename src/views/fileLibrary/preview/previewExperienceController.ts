@@ -97,10 +97,18 @@ export type PreviewOpenPreparation = () => void;
 
 export interface PreviewSpaceEvent {
   readonly altKey: boolean;
+  readonly ctrlKey?: boolean;
+  readonly metaKey?: boolean;
+  readonly shiftKey?: boolean;
+  readonly keyCode?: number;
   readonly defaultPrevented?: boolean;
   readonly isComposing?: boolean;
   readonly repeat?: boolean;
   readonly target: EventTarget | null;
+}
+
+interface SiblingMove {
+  queued?: { direction: PreviewSiblingDirection; deadline: number };
 }
 
 const CLOSED_STATE: PreviewExperienceState = {
@@ -143,7 +151,15 @@ export class PreviewExperienceController {
   private disposedValue = false;
   private nextRequest = 0;
   private siblingNavigationValue: PreviewSiblingNavigationProjection | null = null;
-  private navigationBusyValue = false;
+  private moving: SiblingMove | null = null;
+  private pendingTurn: {
+    direction: PreviewSiblingDirection;
+    deadline: number;
+    expectedIndex: number;
+    previousKey: string;
+    generation: string;
+    epoch: number;
+  } | null = null;
   private pinnedSiblingObservationPending = false;
   private pinHandoffPromise: Promise<boolean> | null = null;
   private previewObservationValue: PendingPreviewSnapshotObservation | null = null;
@@ -269,28 +285,66 @@ export class PreviewExperienceController {
   }
 
   async moveSibling(direction: PreviewSiblingDirection) {
+    // Coalesce key repeats while an owner is fetching a page. Never replay
+    // the whole keyboard backlog after a slow disk or directory responds.
+    if (this.moving) {
+      this.moving.queued = { direction, deadline: performance.now() + 400 };
+      return false;
+    }
     const navigation = this.siblingNavigationValue;
     const state = this.stateWithNavigation();
-    if (navigation === null || state.navigation === null || this.navigationBusyValue) return false;
-    const available = direction === "previous"
-      ? state.navigation.previousAvailable
-      : state.navigation.nextAvailable;
-    if (!available) return false;
+    if (!navigation || !state.navigation) return false;
+    const next = direction === "next";
+    if (!(next ? state.navigation.nextAvailable : state.navigation.previousAvailable)) return false;
 
-    this.navigationBusyValue = true;
-    if (this.stateValue.host === "pinned") this.pinnedSiblingObservationPending = true;
+    const move: SiblingMove = {};
+    this.pendingTurn = null;
+    this.moving = move;
+    if (state.host === "pinned") this.pinnedSiblingObservationPending = true;
     this.emit();
+    let moved = false;
     try {
-      const moved = await navigation.move(direction);
-      if (!moved) this.pinnedSiblingObservationPending = false;
+      moved = await navigation.move(direction);
       return moved;
-    } catch (error) {
-      this.pinnedSiblingObservationPending = false;
-      throw error;
     } finally {
-      this.navigationBusyValue = false;
-      this.emit();
+      if (this.moving === move) {
+        this.moving = null;
+        if (!moved) this.pinnedSiblingObservationPending = false;
+        if (moved && move.queued) {
+          this.pendingTurn = {
+            ...move.queued,
+            expectedIndex: navigation.currentIndex + (next ? 1 : -1),
+            previousKey: navigation.currentKey,
+            generation: navigation.generation,
+            epoch: state.frontendEpoch + 1
+          };
+        }
+        this.emit();
+      }
     }
+  }
+
+  private resumeTurn() {
+    // Focus and the matching projection can be published in either order.
+    const pending = this.pendingTurn;
+    if (!pending) return;
+    const { source, frontendEpoch, navigation } = this.stateWithNavigation();
+    if (performance.now() > pending.deadline || source?.generation !== pending.generation
+      || frontendEpoch > pending.epoch) {
+      this.pendingTurn = null;
+      return;
+    }
+    if (!navigation || frontendEpoch !== pending.epoch) return;
+    this.pendingTurn = null;
+    if (navigation.currentIndex === pending.expectedIndex && navigation.currentKey !== pending.previousKey) {
+      void this.moveSibling(pending.direction).catch(() => false);
+    }
+  }
+
+  private resetNavigation() {
+    this.moving = null;
+    this.pendingTurn = null;
+    this.pinnedSiblingObservationPending = false;
   }
 
   setDetailsOpen(detailsOpen: boolean) {
@@ -358,6 +412,7 @@ export class PreviewExperienceController {
     }
 
     const nextEpoch = captured.frontendEpoch + 1;
+    this.resetNavigation();
     this.stateValue = {
       ...captured,
       host: "pinned",
@@ -385,7 +440,7 @@ export class PreviewExperienceController {
     const source = captured.source;
     if (source === null) return false;
     const nextEpoch = captured.frontendEpoch + 1;
-    this.pinnedSiblingObservationPending = false;
+    this.resetNavigation();
     this.stopPreviewObservation();
     this.stateValue = {
       ...captured,
@@ -406,7 +461,7 @@ export class PreviewExperienceController {
     this.stopPreviewObservation();
     if (!this.stateValue.visible) return false;
     const previewId = this.stateValue.previewId;
-    this.pinnedSiblingObservationPending = false;
+    this.resetNavigation();
     this.siblingNavigationValue = null;
     this.stateValue = {
       ...CLOSED_STATE,
@@ -679,25 +734,31 @@ export class PreviewExperienceController {
   private emit() {
     const state = this.stateWithNavigation();
     for (const listener of this.listeners) listener(state);
+    if (this.pendingTurn) queueMicrotask(() => this.resumeTurn());
   }
 
   private stateWithNavigation(): PreviewExperienceState {
     return {
       ...this.stateValue,
       navigation: previewSiblingNavigationState(this.siblingNavigationValue, this.stateValue.source),
-      navigationBusy: this.navigationBusyValue
+      navigationBusy: this.moving !== null
     };
   }
+}
+
+function plainSpace(event: PreviewSpaceEvent) {
+  return !event.defaultPrevented && !event.isComposing && event.keyCode !== 229
+    && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.repeat;
 }
 
 export function isPreviewWorkspaceSpaceEligible(
   event: PreviewSpaceEvent
 ) {
-  if (event.defaultPrevented === true || event.isComposing === true || event.altKey || event.repeat === true) return false;
-  const target = event.target instanceof HTMLElement ? event.target : null;
+  if (!plainSpace(event)) return false;
+  const target = event.target instanceof Element ? event.target : null;
   if (target === null) return true;
   return target.closest(
-    "input, textarea, select, [contenteditable='true'], [role='textbox'], [role='menu'], [role='dialog'], [aria-modal='true']"
+    "input, textarea, select, [contenteditable]:not([contenteditable='false']), [role='textbox'], [role='menu'], [role='dialog'], [aria-modal='true']"
   ) === null;
 }
 
@@ -705,7 +766,7 @@ const FLOATING_PREVIEW_INTERACTIVE_SELECTOR = [
   "input",
   "textarea",
   "select",
-  "[contenteditable='true']",
+  "[contenteditable]:not([contenteditable='false'])",
   "[role='textbox']",
   "button",
   "a[href]",
@@ -716,14 +777,18 @@ const FLOATING_PREVIEW_INTERACTIVE_SELECTOR = [
   "[role='radio']",
   "[role='switch']",
   "[role='tab']",
-  "[role='link']"
+  "[role='link']",
+  "[role='slider']",
+  "[data-preview-editing='true']",
+  "audio[controls]",
+  "video[controls]"
 ].join(", ");
 
 export function isFloatingPreviewCloseSpaceEligible(
   event: PreviewSpaceEvent
 ) {
-  if (event.defaultPrevented === true || event.isComposing === true || event.altKey || event.repeat === true) return false;
-  const target = event.target instanceof HTMLElement ? event.target : null;
+  if (!plainSpace(event)) return false;
+  const target = event.target instanceof Element ? event.target : null;
   if (target === null) return true;
   return target.closest(FLOATING_PREVIEW_INTERACTIVE_SELECTOR) === null;
 }

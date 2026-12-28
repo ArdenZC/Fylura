@@ -212,6 +212,12 @@ export const fileWorkspaceApi: FileWorkspaceApi & {
   )
 };
 
+export function openPreviewExternal(
+  request: Pick<PreviewAssetRequest, "previewId" | "requestId" | "sourceVersion">
+): Promise<void> {
+  return command("file_workspace_preview_open_external", request);
+}
+
 export function browseMarkKeys(entryRefs: import("../types/fileWorkspace").BrowseEntryRef[]): Promise<(string | null)[]> {
   return invokeCommand("file_workspace_browse_mark_keys", { request: { entryRefs } });
 }

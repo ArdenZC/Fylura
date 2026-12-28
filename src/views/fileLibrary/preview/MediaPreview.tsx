@@ -1,3 +1,4 @@
+import { OpenCurrentPreview } from "./PreviewOpenExternal";
 import { Music2 } from "lucide-react";
 import { MediaControls } from "./MediaControls";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
@@ -48,7 +49,7 @@ export function MediaPreview({ media, title, previewId, requestId, sourceVersion
   const [rotation, setRotation] = useState(0);
   const [full, setFull] = useState(false);
   const [notice, setNotice] = useState("");
-  const [error, setError] = useState<"previewMediaUnavailable" | "previewMediaUnsupported" | null>(null);
+  const [error, setError] = useState<"previewMediaUnavailable" | "previewMediaUnsupported" | "previewMediaLargeUnsupported" | "previewMediaTimeout" | null>(null);
   const { assetToken, lengthBytes, mediaType, tags } = media;
 
   useLayoutEffect(() => {
@@ -60,6 +61,9 @@ export function MediaPreview({ media, title, previewId, requestId, sourceVersion
     let url = "";
     let artwork = "";
     let small: Blob | undefined;
+    const readMedia = () => mediaBlob(
+      { family: "media", lengthBytes, mediaType, assetToken }, binding, request, signal
+    );
     let lease: number | undefined;
     let checking = false;
     let startup: number | undefined;
@@ -69,7 +73,7 @@ export function MediaPreview({ media, title, previewId, requestId, sourceVersion
       // unsupported container. Bound startup without timing out paused media.
       startup = window.setTimeout(
         () => {
-          if (!signal.aborted && !el.readyState) failed();
+          if (!signal.aborted && !el.readyState) failed("timeout");
         },
         lengthBytes <= 16 * CHUNK ? 4500 : 15000
       );
@@ -82,17 +86,14 @@ export function MediaPreview({ media, title, previewId, requestId, sourceVersion
     let pcmRequested = false;
     const fail = () => {
       if (signal.aborted) return;
+      window.clearInterval(lease);
+      window.clearTimeout(startup);
       el.pause();
       setError("previewMediaUnavailable");
     };
     const inline = async () => {
       triedBlob = true;
-      small = await mediaBlob(
-        { family: "media", lengthBytes, mediaType, assetToken },
-        binding,
-        request,
-        signal
-      );
+      small = await readMedia();
       if (signal.aborted) return;
       url = URL.createObjectURL(small);
       setSource(url);
@@ -112,7 +113,7 @@ export function MediaPreview({ media, title, previewId, requestId, sourceVersion
           });
       }, 20000);
     };
-    const failed = () => {
+    const failed = (cause?: Event | "timeout") => {
       if (signal.aborted || converting) return;
       window.clearInterval(lease);
       window.clearTimeout(startup);
@@ -179,25 +180,36 @@ export function MediaPreview({ media, title, previewId, requestId, sourceVersion
           });
       } else {
         el.pause();
-        setError(el.error?.code === 2 ? "previewMediaUnavailable" : "previewMediaUnsupported");
+        setError(cause === "timeout" ? "previewMediaTimeout"
+          : el.error?.code === 2 ? "previewMediaUnavailable"
+          : lengthBytes > 16 * CHUNK ? "previewMediaLargeUnsupported" : "previewMediaUnsupported");
       }
+    };
+    // Browsing past a track must not pull its entire contents just to draw
+    // a waveform. Reuse inline data or defer that bounded work until play.
+    let drawing = false;
+    const drawWave = () => {
+      if (drawing || video || signal.aborted || typeof OfflineAudioContext !== "function"
+        || !(el.duration > 0 && el.duration <= 600) || (!small && lengthBytes > 8 * CHUNK)) return;
+      drawing = true;
+      void (small ? Promise.resolve(small) : readMedia())
+        .then((blob) => signal.aborted ? "" : waveform(blob, el.duration, signal))
+        .then((path) => { if (!signal.aborted) setWave(path); })
+        .catch(() => undefined)
+        .finally(() => { drawing = false; });
     };
     const metadata = () => {
       window.clearTimeout(startup);
       setWaiting(false);
-      if (!video && small) {
-        void waveform(small, el.duration, signal)
-          .then((path) => {
-            if (!signal.aborted) setWave(path);
-          })
-          .catch(() => undefined);
-      }
+      if (small) drawWave();
     };
+    const onPlaying = () => { if (!small) drawWave(); };
     const onFull = () => setFull(document.fullscreenElement === host.current);
     document.addEventListener("fullscreenchange", onFull);
     el.addEventListener("error", failed);
     el.addEventListener("loadedmetadata", metadata);
-    if (lengthBytes <= (video ? CHUNK : 8 * CHUNK)) {
+    el.addEventListener("playing", onPlaying, { once: true });
+    if (lengthBytes <= CHUNK) {
       void inline().catch(fail);
     } else {
       try {
@@ -223,6 +235,7 @@ export function MediaPreview({ media, title, previewId, requestId, sourceVersion
       document.removeEventListener("fullscreenchange", onFull);
       el.removeEventListener("error", failed);
       el.removeEventListener("loadedmetadata", metadata);
+      el.removeEventListener("playing", onPlaying);
       el.pause();
       el.removeAttribute("src");
       el.load();
@@ -313,8 +326,9 @@ export function MediaPreview({ media, title, previewId, requestId, sourceVersion
         ) : null}
       </div>
       {error ? (
-        <div role="alert" className="zc-media-alert">
-          {t(error)}
+        <div className="zc-media-alert">
+          <span role="alert">{t(error)}</span>
+          {error !== "previewMediaUnavailable" && <OpenCurrentPreview />}
         </div>
       ) : null}
       {!error && (

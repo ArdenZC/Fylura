@@ -12,7 +12,7 @@ export function PreviewNavigation({ compact = false, beforeMove }: { compact?: b
     // Move focus before the browser can drop it onto the document body.
     button.closest<HTMLElement>("[data-preview-card]")?.focus({ preventScroll: true });
     beforeMove?.();
-    void controller.moveSibling(direction);
+    void controller.moveSibling(direction).catch(() => false);
   };
   return (
     <div className={cn("zc-quick-preview-navigation", compact && "zc-quick-preview-navigation-compact")} aria-label={t("previewSiblingNavigationLabel")}>

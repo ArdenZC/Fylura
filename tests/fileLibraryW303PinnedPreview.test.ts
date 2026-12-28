@@ -563,6 +563,46 @@ describe("W3-03 pinned Preview and bounded sibling navigation", () => {
     expect(previewSiblingNavigationState({ ...projection, currentIndex: 2, loadedCount: 3, hasMore: true }, current)?.nextAvailable).toBe(true);
   });
 
+  it.each(["advance", "changed-generation", "close", "declined", "expired"] as const)(
+    "coalesces repeated direction keys only for the adjacent live projection (%s)", async (mode) => {
+      const fixture = makePreviewApi();
+      const controller = new PreviewExperienceController(new FileWorkspaceController(fixture.api));
+      const first = source("turn-a");
+      const second = { ...source("turn-b"),
+        generation: mode === "changed-generation" ? "another" : first.generation };
+      const move = deferred<boolean>();
+      const nextMove = vi.fn(() => true);
+      const nav = createPreviewSiblingNavigation({
+        source: first.source, currentKey: first.key, generation: first.generation,
+        currentIndex: 0, loadedCount: 3, hasMore: true, move: () => move.promise
+      });
+      const now = vi.spyOn(performance, "now").mockReturnValue(1000);
+      try {
+        controller.open(first, null);
+        await flush();
+        controller.setSiblingNavigation(nav);
+        const moving = controller.moveSibling("next");
+        for (let i = 0; i < 5; i++) await controller.moveSibling("next");
+        await controller.moveSibling("previous");
+        expect(nextMove).not.toHaveBeenCalled();
+        if (mode === "close") controller.close();
+        if (mode === "expired") now.mockReturnValue(1600);
+        move.resolve(mode !== "declined");
+        await moving;
+        // A list owner may publish focus and neighbors after its promise settles.
+        controller.observeSource(second);
+        controller.setSiblingNavigation({ ...nav, currentKey: second.key, currentIndex: 1,
+          generation: second.generation, move: nextMove });
+        await flush();
+        expect(nextMove.mock.calls).toEqual(mode === "advance" ? [["previous"]] : []);
+        expect(controller.getState().navigationBusy).toBe(false);
+      } finally {
+        now.mockRestore();
+        controller.close();
+      }
+    }
+  );
+
   it("delegates navigation to the owner and serializes the busy state", async () => {
     const fixture = makePreviewApi();
     const workspace = new FileWorkspaceController(fixture.api);

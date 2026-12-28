@@ -41,6 +41,10 @@ function handleHostKeyDown(
   handleFloatingPreviewSpace({
     key: event.key,
     altKey: event.altKey,
+    ctrlKey: event.ctrlKey,
+    metaKey: event.metaKey,
+    shiftKey: event.shiftKey,
+    keyCode: event.nativeEvent.keyCode,
     defaultPrevented: event.defaultPrevented,
     isComposing: event.nativeEvent.isComposing,
     repeat: event.repeat,

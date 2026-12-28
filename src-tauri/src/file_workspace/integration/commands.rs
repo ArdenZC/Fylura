@@ -653,6 +653,22 @@ pub async fn file_workspace_preview_switch_source<R: Runtime>(
 }
 
 #[tauri::command]
+pub async fn file_workspace_preview_open_external<R: Runtime>(
+    window: WebviewWindow<R>,
+    runtime: State<'_, FileWorkspaceRuntimeOwner>,
+    request: super::types::PreviewOpenExternalRequest,
+) -> Result<(), String> {
+    require_main_window(&window)?;
+    let runtime = runtime.acquire_for_window(&window)?;
+    spawn_runtime(
+        runtime.clone(),
+        "workspace_preview_open_external",
+        move |runtime| runtime.launch_preview_external(request),
+    )
+    .await
+}
+
+#[tauri::command]
 pub async fn file_workspace_preview_asset_request<R: Runtime>(
     window: WebviewWindow<R>,
     runtime: State<'_, FileWorkspaceRuntimeOwner>,

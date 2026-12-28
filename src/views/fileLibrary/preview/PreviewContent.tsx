@@ -1,3 +1,4 @@
+import { OpenCurrentPreview } from "./PreviewOpenExternal";
 import { PageReader } from "./PageReader";
 import { MediaPreview } from "./MediaPreview";
 import { OfficeReadingView } from "./OfficeReadingView";
@@ -370,7 +371,10 @@ export function renderPreviewBody(
         <strong>{fallbackTitle}</strong>
         <span>{fallbackDescription}</span>
       </div>
-      {fallback?.action}
+      <div className="zc-preview-fallback-actions">
+        <OpenCurrentPreview />
+        {fallback?.action}
+      </div>
     </div>
   );
 }
@@ -516,6 +520,7 @@ function PreviewStatus({
         <strong>{title}</strong>
         <span>{description}</span>
       </div>
+      {!dataPayloadInvalid && <OpenCurrentPreview />}
     </div>
   );
 }
@@ -729,6 +734,7 @@ function ImageFailureState({
         <strong>{copy.title}</strong>
         <span>{copy.description}</span>
       </div>
+      {failure !== "unavailable" && <OpenCurrentPreview />}
     </div>
   );
 }

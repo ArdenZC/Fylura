@@ -73,6 +73,7 @@ impl MediaProvider {
             275,
             PreviewCapabilities {
                 can_playback: true,
+                can_open_external: true,
                 can_navigate_siblings: true,
                 ..Default::default()
             },

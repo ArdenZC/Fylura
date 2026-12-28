@@ -1,11 +1,88 @@
-//! Explicit OS launch adapter. Browse remains the sole path authority; this
-//! module neither reads content nor admits indexing or filesystem operations.
-use super::{runtime::FileWorkspaceRuntime, types::BrowseLaunchRequest};
+//! Explicit OS launch adapter. Only backend-resolved local entries may be opened.
+use super::{
+    runtime::FileWorkspaceRuntime,
+    types::{BrowseLaunchAction, BrowseLaunchRequest, PreviewOpenExternalRequest},
+};
 use crate::file_workspace::browse::BrowseEntryKind;
+use crate::file_workspace::{BrowseEntryRef, PreviewSourceRef};
 use crate::fs_safety::{capture_browse_identity, PhysicalFileIdentity};
 use std::path::PathBuf;
 
+// Never turn a generic metadata fallback into an executable, link or script launcher.
+// This narrows the source capability and is checked again on the actual path.
+pub(super) fn supports_preview_open(path: &std::path::Path) -> bool {
+    const TYPES: &str = "mp4 m4v mov webm mkv avi wmv flv mpg mpeg ogv mts m2ts 3gp \
+        mp3 wav wave flac ogg oga opus m4a aac weba aif aiff wma alac m4b \
+        jpg jpeg jpe png webp gif heic heif avif bmp tiff tif ico svg \
+        doc docx docm xls xlsx xlsm ppt pptx pptm odt ods odp rtf pdf epub txt csv tsv \
+        zip rar 7z tar gz bz2 xz";
+    path.extension()
+        .and_then(|s| s.to_str())
+        .is_some_and(|ext| {
+            TYPES
+                .split_ascii_whitespace()
+                .any(|e| e.eq_ignore_ascii_case(ext))
+        })
+}
+
 impl FileWorkspaceRuntime {
+    pub(super) fn resolve_preview_launch_path(
+        &self,
+        request: &PreviewOpenExternalRequest,
+    ) -> Result<PathBuf, String> {
+        self.ensure_live()?;
+        let session = self
+            .inner
+            .preview_sessions
+            .lock()
+            .map_err(|_| "workspace_preview_state_unavailable")?
+            .get(&request.preview_id)
+            .cloned()
+            .ok_or("preview_session_not_found")?;
+        let source = session
+            .external_open_source(&request.request_id, &request.source_version)
+            .ok_or("preview_open_unavailable")?;
+        let path = self
+            .inner
+            .read_gate
+            .preview_external_path(&source, &request.source_version)
+            .filter(|path| path.is_absolute() && supports_preview_open(path))
+            .ok_or("preview_open_unavailable")?;
+        match source {
+            PreviewSourceRef::Ephemeral {
+                browse_session_id,
+                entry_id,
+            } => {
+                let (current, _) = self.resolve_browse_launch_path(&BrowseLaunchRequest {
+                    entry_ref: BrowseEntryRef::Ephemeral {
+                        browse_session_id,
+                        entry_id,
+                    },
+                    action: BrowseLaunchAction::Open,
+                })?;
+                if current != path {
+                    return Err("workspace_launch_entry_changed".into());
+                }
+            }
+            PreviewSourceRef::Managed { .. } => {}
+            PreviewSourceRef::HostProvided { .. } => return Err("preview_open_unavailable".into()),
+        }
+        Ok(path)
+    }
+
+    pub(crate) fn launch_preview_external(
+        &self,
+        request: PreviewOpenExternalRequest,
+    ) -> Result<(), String> {
+        let path = self.resolve_preview_launch_path(&request)?;
+        native::launch(&path, BrowseLaunchAction::Open, || {
+            if self.resolve_preview_launch_path(&request)? != path {
+                return Err("workspace_launch_entry_changed".into());
+            }
+            Ok(())
+        })
+    }
+
     pub(crate) fn resolve_browse_launch_path(
         &self,
         request: &BrowseLaunchRequest,

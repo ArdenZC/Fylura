@@ -1563,6 +1563,30 @@ impl PreviewSession {
         lock(&self.inner).effective_capabilities
     }
 
+    /// Match the published item under one lock, without cloning its payload.
+    pub(super) fn external_open_source(
+        &self,
+        request_id: &str,
+        version: &str,
+    ) -> Option<PreviewSourceRef> {
+        let inner = lock(&self.inner);
+        let source = inner.source_snapshot.as_ref()?;
+        let envelope = inner.representation.as_ref()?;
+        (matches!(
+            inner.state,
+            PreviewSessionState::Ready | PreviewSessionState::Failed
+        ) && !self.authority.disposed.load(Ordering::Acquire)
+            && inner.request.request_id == request_id
+            && inner.request.source == source.source
+            && source.entry_kind == PreviewEntryKind::File
+            && source.source_version == version
+            && envelope.source_version == version
+            && source.capabilities.can_open_external
+            && inner.effective_capabilities.can_open_external
+            && envelope.capabilities.can_open_external)
+            .then(|| source.source.clone())
+    }
+
     pub fn snapshot(&self) -> PreviewSessionSnapshot {
         let inner = lock(&self.inner);
         PreviewSessionSnapshot {

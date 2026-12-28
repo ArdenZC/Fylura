@@ -512,6 +512,21 @@ impl MaterializationReadGate {
         Ok(self.resolve_eligible(source)?.source_version)
     }
 
+    /// Resolve only a live, readable file of the exact version the user saw.
+    pub(super) fn preview_external_path(
+        &self,
+        source: &PreviewSourceRef,
+        version: &str,
+    ) -> Option<PathBuf> {
+        self.ensure_usable_source(source).ok()?;
+        let current = self.resolve_eligible(source).ok()?;
+        if current.source_version != version {
+            return None;
+        }
+        open_authoritative_file(&current.path, &current.identity).ok()?;
+        Some(current.path)
+    }
+
     /// Reopen through the same platform authority. An already-open handle
     /// can remain readable after an ACL change during a long comparison.
     pub(crate) fn comparison_access_current(

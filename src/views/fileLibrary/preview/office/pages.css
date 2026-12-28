@@ -49,11 +49,6 @@ button.zc-office-mode:hover,
   width: auto;
   background: var(--zc-surface-subtle);
 }
-@media (min-height: 840px) {
-  .zc-quick-preview-card[data-preview-docx] {
-    height: min(1240px, calc(100vh - 56px));
-  }
-}
 .zc-quick-preview-card .zc-quick-preview-content:has(.zc-office-reading) {
   padding: 10px 12px;
 }

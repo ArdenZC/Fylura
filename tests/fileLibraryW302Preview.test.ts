@@ -1554,6 +1554,10 @@ describe("W3-02 Zen floating quick preview", () => {
       event(content, { repeat: true }),
       event(content, { isComposing: true }),
       event(content, { altKey: true }),
+      event(content, { ctrlKey: true }),
+      event(content, { metaKey: true }),
+      event(content, { shiftKey: true }),
+      event(content, { keyCode: 229 }),
       event(dialog.appendChild(document.createElement("input"))),
       event(dialog.appendChild(document.createElement("textarea"))),
       event(textbox),
@@ -1563,7 +1567,7 @@ describe("W3-02 Zen floating quick preview", () => {
       expect(handleFloatingPreviewSpace(guarded, close)).toBe(false);
     }
 
-    for (const [tag, role] of [["button", undefined], ["a", undefined], ["div", "button"], ["div", "menuitem"], ["div", "option"]] as const) {
+    for (const [tag, role] of [["button", undefined], ["a", undefined], ["div", "button"], ["div", "menuitem"], ["div", "option"], ["div", "slider"]] as const) {
       const target = dialog.appendChild(document.createElement(tag));
       if (tag === "a") target.setAttribute("href", "#");
       if (role !== undefined) target.setAttribute("role", role);

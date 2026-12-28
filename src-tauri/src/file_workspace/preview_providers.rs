@@ -71,6 +71,7 @@ impl PdfPreviewProvider {
                 PDF_PREVIEW_PROVIDER_PRIORITY,
                 PreviewCapabilities {
                     can_zoom: true,
+                    can_open_external: true,
                     ..PreviewCapabilities::default()
                 },
                 ZEN_HOSTS.to_vec(),

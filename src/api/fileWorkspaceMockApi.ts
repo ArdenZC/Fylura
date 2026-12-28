@@ -72,6 +72,7 @@ const FILE_WORKSPACE_COMMANDS = new Set([
   "file_workspace_preview_cancel",
   "file_workspace_preview_dispose",
   "file_workspace_preview_switch_source",
+  "file_workspace_preview_open_external",
   "file_workspace_preview_asset_request"
 ]);
 
@@ -638,6 +639,8 @@ export async function mockFileWorkspaceInvoke<T>(
       return true as T;
     case "file_workspace_preview_switch_source":
       return switchPreviewSource(request) as T;
+    case "file_workspace_preview_open_external":
+      throw new Error("browser_mock_launch_unavailable");
     case "file_workspace_preview_asset_request":
       return encodePreviewAssetIpcResponse(await previewAssetRequest(request as unknown as PreviewAssetRequest)) as T;
     default:
@@ -2768,7 +2771,7 @@ function metadataCapabilities() {
     canSelectText: false,
     canNavigateInternal: false,
     canNavigateSiblings: false,
-    canOpenExternal: true,
+    canOpenExternal: false,
     canReveal: true,
     canRequestMaterialization: false
   };

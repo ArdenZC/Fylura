@@ -1,9 +1,12 @@
+import { previewLayout, type PreviewLayout } from "./previewLayout";
 import { useLayoutEffect, useRef, useState } from "react";
 import type { PreviewExperienceState, PreviewImagePresentationState } from "./previewExperienceController";
 
-// Only a short, non-interactive paint of the pixels already visible when the
-// user requested a sibling. No asset token, URL, hidden image or read lease.
+// Only a brief, inert paint of the visible image or short plain text.
+// Never retain markup, asset tokens, playback, controls or a read lease.
 interface LastFrame {
+  layout: PreviewLayout;
+  text: string | null;
   generation: string;
   key: string;
   title: string;
@@ -13,7 +16,7 @@ interface LastFrame {
   epoch: number;
 }
 
-export function useImageTurn(state: PreviewExperienceState, image: PreviewImagePresentationState | null) {
+export function usePreviewTurn(state: PreviewExperienceState, image: PreviewImagePresentationState | null) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const [frame, setFrame] = useState<LastFrame | null>(null);
   const resolving = state.phase === "resolving" || state.phase === "loading";
@@ -26,13 +29,30 @@ export function useImageTurn(state: PreviewExperienceState, image: PreviewImageP
   function capture(position = "") {
     const node = canvas.current;
     const card = node?.closest("[data-preview-card]");
-    const img = card?.querySelector<HTMLImageElement>(".zc-preview-image-value");
+    // Stop sound on the input event, even when the next folder page is
+    // still loading. The media component releases its resources at unmount.
+    card?.querySelector<HTMLMediaElement>(".zc-media audio, .zc-media video")?.pause();
     const source = state.source;
-    if (!node || !source || !state.previewId || !img?.complete || !img.naturalWidth
-      || state.detailsOpen || state.phase !== "content" || image !== "ready" || frame) return;
-    const stage = img.closest(".zc-preview-image-stage");
+    if (!node || !source || !state.previewId || state.detailsOpen || state.phase !== "content" || frame) return;
+    const previous = { key: source.key, title: source.displayName, position, host: state.host,
+      generation: source.generation, session: state.previewId, epoch: state.frontendEpoch,
+      layout: previewLayout(source) };
+    const text = card?.querySelector<HTMLElement>(".zc-preview-text .zc-preview-text-value");
     const area = card?.querySelector(".zc-quick-preview-content")?.getBoundingClientRect();
-    if (!stage || !area || !area.width || !area.height) return;
+    if (!area || !area.width || !area.height) return;
+    if (text) {
+      const value = text.textContent;
+      if (value && value.length <= 16384 && !text.childElementCount
+        && text.offsetHeight <= area.height - 56 && !card?.querySelector(".zc-preview-reader-tools:not([hidden])")
+        && Number(text.parentElement?.style.zoom || 1) === 1) {
+        setFrame({ ...previous, text: value });
+      }
+      return;
+    }
+    const img = card?.querySelector<HTMLImageElement>(".zc-preview-image-value");
+    if (!img?.complete || !img.naturalWidth || image !== "ready") return;
+    const stage = img.closest(".zc-preview-image-stage");
+    if (!stage) return;
 
     const clip = stage.getBoundingClientRect();
     const rect = img.getBoundingClientRect();
@@ -47,8 +67,7 @@ export function useImageTurn(state: PreviewExperienceState, image: PreviewImageP
       context.rect(clip.x - area.x, clip.y - area.y, clip.width, clip.height);
       context.clip();
       context.drawImage(img, rect.x - area.x, rect.y - area.y, rect.width, rect.height);
-      setFrame({ key: source.key, title: source.displayName, position, host: state.host,
-        generation: source.generation, session: state.previewId, epoch: state.frontendEpoch });
+      setFrame({ ...previous, text: null });
     } catch {
       node.width = node.height = 0;
     }
@@ -68,9 +87,14 @@ export function useImageTurn(state: PreviewExperienceState, image: PreviewImageP
   useLayoutEffect(() => {
     if (!frame) return;
     const waitingForOwner = valid && state.frontendEpoch === frame.epoch && state.source?.key === frame.key
-      && state.phase === "content" && image === "ready";
+      && state.phase === "content" && (frame.text !== null || image === "ready");
     if (!holding && !waitingForOwner) setFrame(null);
   }, [holding, valid, state.source, state.phase, state.frontendEpoch, frame, image]);
 
-  return { capture, canvas, previousTitle: holding ? frame.title : null, previousPosition: holding ? frame.position : "" };
+  return {
+    capture, canvas, heldText: holding ? frame.text : null,
+    previousLayout: holding ? frame.layout : null,
+    previousTitle: holding ? frame.title : null,
+    previousPosition: holding ? frame.position : ""
+  };
 }

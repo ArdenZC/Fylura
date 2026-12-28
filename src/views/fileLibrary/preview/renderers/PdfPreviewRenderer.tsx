@@ -1,3 +1,4 @@
+import { OpenCurrentPreview } from "../PreviewOpenExternal";
 import { usePreviewPinch } from "../usePreviewPinch";
 import { LoaderCircle, Minus, Plus, RotateCcw } from "lucide-react";
 import {
@@ -634,6 +635,7 @@ function PdfStatusMessage({ status, t }: { status: PdfStatus; t: ReturnType<type
     <div className="zc-quick-preview-status is-terminal" data-preview-pdf-message={status}>
       <strong>{title}</strong>
       <span>{description}</span>
+      {(status === "encrypted" || status === "corrupt" || status === "failed") && <OpenCurrentPreview />}
     </div>
   );
 }

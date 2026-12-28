@@ -34,6 +34,9 @@ vi.mock("../src/components/modal/ModalPortal", () => ({
   ModalPortal: ({ children }: { children: ReactNode }) => children
 }));
 
+const openPreviewExternal = vi.hoisted(() => vi.fn(async (_: unknown) => {}));
+vi.mock("../src/api/fileWorkspaceApi", () => ({ openPreviewExternal }));
+
 import { ZenFloatingQuickPreview } from "../src/views/fileLibrary/preview/ZenFloatingQuickPreview";
 import { ZenPinnedPreview } from "../src/views/fileLibrary/preview/ZenPinnedPreview";
 
@@ -113,6 +116,135 @@ async function settle() {
 }
 
 describe("W6-08 Quick Preview image host projection", () => {
+  it("pauses streaming audio before the next page resolves and releases it on switching", async () => {
+    const container = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(container);
+    const requestPreviewAsset = vi.fn();
+    const moveSibling = vi.fn(async () => true);
+    const api = { convertFileSrc: vi.fn(() => "https://fylura-media.localhost/opaque") };
+    vi.stubGlobal("__TAURI_INTERNALS__", api);
+    const caps = { ...capabilities, canPlayback: true };
+    const snapshot = imageSnapshot("zen_floating");
+    const state: PreviewExperienceState = {
+      ...previewState("floating"),
+      source: { ...source, displayName: "track.flac", extension: "flac" },
+      navigation: { source: source.source, generation: source.generation, currentKey: source.key,
+        currentIndex: 0, loadedCount: 2, previousAvailable: false, nextAvailable: true, hasMore: false },
+      snapshot: { ...snapshot, effectiveCapabilities: caps, representation: {
+        ...snapshot.representation!, capabilities: caps, representation: {
+          family: "media", mediaType: "audio/flac", lengthBytes: 2 * 1024 * 1024, assetToken: "track"
+        }
+      }}
+    };
+    const controller = { requestPreviewAsset, moveSibling };
+    try {
+      hostHarness.value = { controller, state };
+      act(() => root.render(createElement(ZenFloatingQuickPreview)));
+      const player = container.querySelector("audio")!;
+      expect(api.convertFileSrc).toHaveBeenCalledWith(expect.any(String), "fylura-media");
+      expect(requestPreviewAsset).not.toHaveBeenCalled();
+      const pause = vi.spyOn(player, "pause");
+      const card = container.querySelector("[data-preview-card]")!;
+      const press = (key: string) => act(() => {
+        card.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
+      });
+      press("ArrowLeft");
+      expect(pause).not.toHaveBeenCalled();
+      press("ArrowRight");
+      expect(pause).toHaveBeenCalledOnce();
+      expect(moveSibling).toHaveBeenCalledWith("next");
+      hostHarness.value = { controller, state: { ...state, frontendEpoch: 2, phase: "resolving", snapshot: null } };
+      act(() => root.render(createElement(ZenFloatingQuickPreview)));
+      expect(player.hasAttribute("src")).toBe(false);
+      expect(container.querySelector("audio")).toBeNull();
+    } finally {
+      act(() => root.unmount());
+      vi.unstubAllGlobals();
+      container.remove();
+      hostHarness.value = null;
+    }
+  });
+
+  it("offers only a current, authorized system action and keeps launch errors local", async () => {
+    const container = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(container);
+    hostHarness.t = makeTranslator("en");
+    const caps = { ...capabilities, canOpenExternal: true };
+    const snapshot = imageSnapshot("zen_floating");
+    const state: PreviewExperienceState = {
+      ...previewState("floating"), phase: "metadata_fallback",
+      snapshot: { ...snapshot, effectiveCapabilities: caps, representation: {
+        ...snapshot.representation!, capabilities: caps, representation: {
+          family: "metadata", metadata: {
+            displayName: source.displayName, mediaType: null, extension: "png", sizeBytes: 32,
+            modifiedAtEpochMs: null, materialization: "boundary_readable", readEligibility: "eligible"
+          }
+        }
+      }}
+    };
+    const render = (next: PreviewExperienceState) => {
+      hostHarness.value = { controller: {}, state: next };
+      act(() => root.render(createElement(ZenFloatingQuickPreview)));
+    };
+    const current = () => container.querySelector<HTMLButtonElement>("[data-preview-open-external]");
+    try {
+      render(state);
+      expect(current()?.textContent).toContain("Open in default app");
+      expect(openPreviewExternal).not.toHaveBeenCalled();
+      render({ ...state, navigationBusy: true });
+      expect(current()?.disabled).toBe(true);
+      render(state);
+      openPreviewExternal.mockRejectedValueOnce(new Error("private OS error"));
+      await act(async () => current()!.click());
+      expect(openPreviewExternal).toHaveBeenCalledWith({
+        previewId: snapshot.previewId, requestId: snapshot.requestId, sourceVersion: snapshot.sourceVersion
+      });
+      expect(container.querySelector('[role="alert"]')?.textContent).toContain("a default app");
+      expect(container.textContent).not.toContain("private OS error");
+      for (const overrides of [
+        { effectiveCapabilities: capabilities }, { sourceVersion: "changed" }, { state: "cancelled" as const },
+        { previewId: "other" }, { representation: { ...state.snapshot!.representation!, capabilities } }
+      ]) {
+        render({ ...state, snapshot: { ...state.snapshot!, ...overrides } });
+        expect(current()).toBeNull();
+      }
+      render({ ...state, frontendEpoch: 2, source: { ...source, entryKind: "directory" } });
+      expect(current()).toBeNull();
+    } finally {
+      act(() => root.unmount());
+      container.remove();
+      hostHarness.value = null;
+    }
+  });
+
+  it("sizes floating previews before loading and never resizes pinned panels", () => {
+    const container = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(container);
+    hostHarness.t = makeTranslator("en");
+    const state = { ...previewState("floating"), phase: "resolving" as const, snapshot: null };
+    try {
+      for (const [name, layout] of Object.entries({
+        "a.mp3": "audio", "a.MOV": "video", "a.Doc": "pages", "a.docx": "pages", "a.xls": "sheet",
+        "a.ods": "sheet", "a.ppt": "slides", "a.html": "text", "a.7z": "archive", "a.heic": "image",
+        "a.unknown": "file", "folder.wav": "folder"
+      })) {
+        hostHarness.value = { controller: {}, state: { ...state,
+          source: { ...source, displayName: name, entryKind: layout === "folder" ? "directory" : "file", extension: undefined }
+        }};
+        act(() => root.render(createElement(ZenFloatingQuickPreview)));
+        expect(container.querySelector<HTMLElement>("[data-preview-card]")?.dataset.previewSize).toBe(layout);
+      }
+      hostHarness.value = { controller: {}, state: { ...state, host: "pinned" } };
+      act(() => root.render(createElement(ZenPinnedPreview)));
+      expect(container.querySelector("[data-preview-card]")).not.toBeNull();
+      expect(container.querySelector("[data-preview-size]")).toBeNull();
+    } finally {
+      act(() => root.unmount());
+      container.remove();
+      hostHarness.value = null;
+    }
+  });
+
   it("keeps short text separate from collapsed find and skips transient progress on a fast turn", () => {
     vi.useFakeTimers();
     const container = document.body.appendChild(document.createElement("div"));

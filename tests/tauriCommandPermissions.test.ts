@@ -244,6 +244,7 @@ const explicitContracts: CommandContract[] = [
       "file_workspace_preview_cancel",
       "file_workspace_preview_dispose",
       "file_workspace_preview_switch_source",
+      "file_workspace_preview_open_external",
       "file_workspace_preview_asset_request",
     ],
   ),
@@ -745,6 +746,7 @@ describe("Tauri command permission contract", () => {
       "file_workspace_preview_cancel",
       "file_workspace_preview_dispose",
       "file_workspace_preview_switch_source",
+      "file_workspace_preview_open_external",
       "file_workspace_preview_asset_request",
     ] as const;
     // Pure read-only projections own no runtime state and must not be routed
@@ -761,7 +763,7 @@ describe("Tauri command permission contract", () => {
       "file_workspace_preview_dispose",
     ]);
 
-    expect(commands).toHaveLength(53);
+    expect(commands).toHaveLength(54);
     for (const command of commands) {
       const parsed = functionBody(fileWorkspaceCommandsSource, command);
       expect(parsed, `${command} function body`).not.toBeNull();

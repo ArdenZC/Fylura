@@ -11,6 +11,7 @@ import { formatCount } from "../i18n";
 import { globalIndexStatusText } from "../utils/globalIndexStatus";
 import { cn, focusVisibleState, selectedFocusSurface } from "../utils/tw";
 import { compactPath, formatDisplayPath, readableError } from "../utils/viewHelpers";
+import { recentFolderLabel } from "../utils/recentFileLocation";
 import { IconButton } from "./ui/Button";
 import { StateBlock } from "./ui/Notice";
 import { quietText } from "./ui/surfaces";
@@ -1213,20 +1214,6 @@ function spotlightExtToken(extension: string): string {
   return "doc";
 }
 
-function parentFolderDisplay(filePath: string): string {
-  const normalized = formatDisplayPath(filePath).replaceAll("\\", "/");
-  const slashIndex = normalized.lastIndexOf("/");
-  const folder = slashIndex > 0 ? normalized.slice(0, slashIndex) : normalized;
-  const cleaned = folder
-    .replace(/^[A-Za-z]:\/U3\/Finder\//i, "")
-    .replace(/^[A-Za-z]:\/U[0-9]+\//i, "")
-    .replace(/^\/mock\/home\//i, "")
-    .replace(/^[A-Za-z]:\/Users\/[^/]+\//i, "")
-    .replace(/^\/Users\/[^/]+\//i, "");
-  const parts = cleaned.split("/").filter(Boolean);
-  return parts.length > 0 ? compactPath(parts.join(" / "), 44) : compactPath(folder, 44);
-}
-
 function CommandIdleGroups({
   t,
   platform,
@@ -1289,7 +1276,7 @@ function CommandIdleGroups({
                   </span>
                   <span className="min-w-0 truncate font-medium text-[var(--zc-text-primary)]">{file.name}</span>
                   <small className="zc-spot-idle-meta ml-auto flex shrink-0 items-center gap-1 truncate text-[11.5px] text-[var(--zc-text-tertiary)]">
-                    <span className="max-w-52 truncate">{parentFolderDisplay(file.path)}</span>
+                    <span className="max-w-52 truncate">{recentFolderLabel(file.path, 44)}</span>
                     {file.managed !== false ? <span>· {isEn ? "Managed" : "已纳管"}</span> : null}
                   </small>
                 </button>

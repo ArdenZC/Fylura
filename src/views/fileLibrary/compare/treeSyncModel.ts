@@ -12,7 +12,10 @@ export function planSteps(items: TreeSyncItem[], direction: Direction, overwrite
   for (const [index, item] of items.entries()) {
     const { path, state, present, directory } = item;
     const parent = path.substring(0, path.lastIndexOf("/"));
-    if (blocked.has(parent) || excluded.has(path) || !["first", "changedLeft", "changedRight", "deletedLeft", "deletedRight"].includes(state)) {
+    // Mirror never creates folders, and the backend verifies every parent on both sides.
+    const missingMirrorParent = mirror && directory && (!present[0] || !present[1]);
+    if (missingMirrorParent || blocked.has(parent) || excluded.has(path) ||
+        !["first", "changedLeft", "changedRight", "deletedLeft", "deletedRight"].includes(state)) {
       if (directory) blocked.add(path);
       continue;
     }

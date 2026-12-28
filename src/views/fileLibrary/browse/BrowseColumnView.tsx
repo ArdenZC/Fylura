@@ -9,6 +9,7 @@ import type { BrowseInteractionProjection } from "../list/interactionContracts";
 import { entryClickIntent } from "../list/interactionAdapters";
 import { FileSelectionToggle } from "../list/FileSelectionToggle";
 import type { BrowseBreadcrumb, BrowseSourceOwner } from "./browseSourceOwner";
+import { displayPathWithoutNamespace } from "../../../utils/viewHelpers";
 import { cn } from "../../../utils/tw";
 import "./browseColumnView.css";
 import { useVisibleAliases } from "../context/useMarkTargets";
@@ -83,8 +84,8 @@ export function BrowseColumnView({
   const previewEntry = selectedFiles.length === 1 ? selectedFiles[0] : null;
   const previewVisible = previewEntry !== null;
   const locationLabel = source.breadcrumbs.length > 1
-    ? source.breadcrumbs.slice(1).map((crumb) => crumb.label).join(" / ")
-    : source.breadcrumbs.at(-1)?.label ?? "";
+    ? source.breadcrumbs.slice(1).map((crumb) => displayPathWithoutNamespace(crumb.label)).join(" / ")
+    : displayPathWithoutNamespace(source.breadcrumbs.at(-1)?.label ?? "");
   const lastCrumbKey = source.breadcrumbs.at(-1)?.pathRef.id ?? "";
 
   useEffect(() => {
@@ -101,6 +102,9 @@ export function BrowseColumnView({
     <div
       ref={scrollRef}
       className="browse-columns"
+      onClick={event => {
+        if (event.target === event.currentTarget && event.button === 0 && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey) source.clearSelection();
+      }}
       data-browse-columns="true"
       data-browse-column-count={columns.length}
       data-browse-column-preview={previewEntry ? "true" : "false"}
@@ -299,7 +303,14 @@ function BrowseColumn({
   return (
     <section
       className="browse-column"
-      aria-label={crumb.label}
+      onClick={isCurrent ? event => {
+        if (event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.defaultPrevented) return;
+        if (event.target instanceof Element && (event.target === event.currentTarget ||
+          event.target === listRef.current || event.target.classList.contains("browse-column-empty"))) {
+          interaction.actions.clearSelection();
+        }
+      } : undefined}
+      aria-label={displayPathWithoutNamespace(crumb.label)}
       data-browse-column-current={isCurrent ? "true" : undefined}
       data-browse-column-ancestor={isCurrent ? undefined : "true"}
     >
@@ -307,10 +318,10 @@ function BrowseColumn({
         <button
           type="button"
           className="browse-column-title"
-          title={crumb.label}
+          title={displayPathWithoutNamespace(crumb.label)}
           onClick={() => onNavigateCrumb(index)}
         >
-          {index === 0 && crumb.label === "Finder" ? "Macintosh HD" : crumb.label}
+          {index === 0 && crumb.label === "Finder" ? "Macintosh HD" : displayPathWithoutNamespace(crumb.label)}
         </button>
         {isCurrent ? (
           <span className="browse-column-count" title={countTitle} data-browse-column-count-label="true">
@@ -342,7 +353,7 @@ function BrowseColumn({
             ref={listRef}
             className="browse-column-list"
             role={isCurrent ? "listbox" : undefined}
-            aria-label={crumb.label}
+            aria-label={displayPathWithoutNamespace(crumb.label)}
             aria-multiselectable={isCurrent ? "true" : undefined}
             onKeyDown={isCurrent ? handleKeyDown : undefined}
           >

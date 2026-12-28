@@ -2322,6 +2322,10 @@ function w307Representation(source: PreviewSnapshot["source"]):
   if (definition === null) return null;
   const sample = definition.total === 0
     ? []
+    : definition.total === 100_000
+    ? Array.from({ length: 32 }, (_, i) => ({
+      name: "Project " + (i + 1), kind: "directory", extension: null, sizeBytes: null
+    }))
     : [
       { name: "README.md", kind: "file", extension: "md", sizeBytes: 1_024 },
       { name: "src", kind: "directory", extension: null, sizeBytes: null },

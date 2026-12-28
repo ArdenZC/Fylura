@@ -339,8 +339,8 @@ describe("W2-07 Context Panel projection and visibility contracts", () => {
     expect(libraryMode).not.toContain("InspectorLayout");
     expect(libraryMode).toContain("ContextPanel");
     expect(browseMode).toContain("ContextPanel");
-    expect(panel).toContain('value={friendlyLocation(selected.displayPath)} title={selected.displayPath}');
-    expect(panel).toContain('label={t("fileLibraryContextAbsolutePath")} value={selected.displayPath}');
+    expect(panel).toContain('value={parentDisplayLocation(selected.displayPath)} title={formatDisplayPath(selected.displayPath)}');
+    expect(panel).toContain('label={t("fileLibraryContextAbsolutePath")} value={formatDisplayPath(selected.displayPath)}');
     expect(panel).not.toContain("Preview Core");
   });
 });

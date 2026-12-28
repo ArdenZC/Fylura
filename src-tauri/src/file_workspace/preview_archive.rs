@@ -7,6 +7,8 @@
 //! `zip` crate.  The provider never calls an entry payload `Read` method and
 //! never creates an extraction target.
 
+mod formats;
+
 use super::{
     contracts::{ContentReadEligibility, PreviewHostKind, PreviewSourceRef},
     preview::{
@@ -133,11 +135,13 @@ impl PreviewProvider for ArchiveZipPreviewProvider {
             source: snapshot.source.clone(),
             source_version: snapshot.source_version.clone(),
             source_size,
+            format: formats::hint(snapshot).unwrap_or("zip"),
         }))
     }
 }
 
 struct PreparedArchiveZipPreview {
+    format: &'static str,
     source: PreviewSourceRef,
     source_version: String,
     source_size: u64,
@@ -167,6 +171,13 @@ impl PreparedPreview for PreparedArchiveZipPreview {
             Arc::clone(&read_state),
         );
 
+        if self.format != "zip" {
+            let result = formats::list(self.format, &mut reader, context);
+            if let Some(error) = read_state_snapshot(&read_state).failure {
+                return Err(error);
+            }
+            return result;
+        }
         let preflight = match preflight_zip(&mut reader) {
             Ok(preflight) => preflight,
             Err(error) => {
@@ -221,7 +232,10 @@ impl PreparedPreview for PreparedArchiveZipPreview {
         let config = Config {
             archive_offset: ArchiveOffset::Known(preflight.archive_offset),
         };
-        let mut archive = match ZipArchive::with_config(config, reader) {
+        // Coalesce short central-directory reads just as the OOXML viewer does.
+        // The parser never opens an entry stream or seeks to its payload.
+        let directory = DocumentReader(io::BufReader::with_capacity(4096, reader));
+        let archive = match ZipArchive::with_config(config, directory) {
             Ok(archive) => archive,
             Err(_error) => {
                 let state = read_state_snapshot(&read_state);
@@ -281,7 +295,7 @@ impl PreparedPreview for PreparedArchiveZipPreview {
                 Err(error) => return Err(map_context_error(error)),
             }
 
-            let metadata = match archive.by_index_raw(index) {
+            let metadata = match archive.by_index_data(index) {
                 Ok(file) => ArchiveEntryMetadata {
                     name: file
                         .name()
@@ -376,10 +390,11 @@ impl PreparedPreview for PreparedArchiveZipPreview {
 
 fn source_can_render_archive(snapshot: &PreviewSourceSnapshot) -> bool {
     snapshot.metadata.read_eligibility == ContentReadEligibility::Eligible
-        && is_zip_hint(
-            snapshot.metadata.extension.as_deref(),
-            snapshot.metadata.media_type.as_deref(),
-        )
+        && (formats::hint(snapshot).is_some()
+            || is_zip_hint(
+                snapshot.metadata.extension.as_deref(),
+                snapshot.metadata.media_type.as_deref(),
+            ))
 }
 
 fn is_zip_hint(extension: Option<&str>, media_type: Option<&str>) -> bool {
@@ -927,8 +942,18 @@ impl ArchiveNode {
             kind: ArchiveNodeKind::File,
             name: name.into(),
             children: Vec::new(),
-            compressed_size: safe_json_size(metadata.compressed_size),
-            uncompressed_size_declared: safe_json_size(metadata.uncompressed_size),
+            compressed_size: if metadata.compression_method == "gzip"
+                || (metadata.compressed_size == 0 && metadata.uncompressed_size > 0)
+            {
+                None
+            } else {
+                safe_json_size(metadata.compressed_size)
+            },
+            uncompressed_size_declared: if metadata.compression_method == "gzip" {
+                None
+            } else {
+                safe_json_size(metadata.uncompressed_size)
+            },
             compression_method: Some(metadata.compression_method.clone()),
             encrypted: metadata.encrypted,
             unsafe_name,
@@ -1094,13 +1119,20 @@ impl ArchiveTreeBuilder {
         }
     }
 
-    fn encode(mut self, complete: bool) -> Result<String, PreviewProviderError> {
+    fn encode(self, complete: bool) -> Result<String, PreviewProviderError> {
+        self.encode_as("zip", complete)
+    }
+    fn encode_as(
+        mut self,
+        format: &'static str,
+        complete: bool,
+    ) -> Result<String, PreviewProviderError> {
         if !complete && self.limit_reason.is_none() {
             self.set_limit(ArchiveLimitReason::MetadataLimit);
         }
         let payload = ArchiveTreePayload {
             version: 1,
-            format: "zip",
+            format,
             progress: ArchiveProgress {
                 inspected_entries: self.inspected_entries,
                 state: if complete {

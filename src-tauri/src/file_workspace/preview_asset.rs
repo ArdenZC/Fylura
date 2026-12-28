@@ -350,6 +350,12 @@ impl PreviewAssetRegistry {
         {
             return Err(PreviewAssetReadError::InvalidOrStale);
         }
+        // Only an authorized successful range may renew the idle timeout.
+        if super::preview_providers::media::is_media(&media_type) {
+            if let Some(current) = state.records.get_mut(&request.asset_token) {
+                current.expires_at = Instant::now() + PREVIEW_ASSET_TTL;
+            }
+        }
         Ok(PreviewAssetArtifact {
             media_type,
             bytes: read.bytes,
@@ -512,7 +518,12 @@ impl PreviewAssetPublisher for PreviewAssetRegistry {
         if source_version.is_empty() || context.source_version() != Some(source_version) {
             return Err(PreviewAssetError::StalePublication);
         }
-        if length_bytes > MAX_PREVIEW_RANGE_SOURCE_BYTES {
+        let maximum = if super::preview_providers::media::is_media(media_type) {
+            super::preview_providers::media::MAX_MEDIA_BYTES
+        } else {
+            MAX_PREVIEW_RANGE_SOURCE_BYTES
+        };
+        if length_bytes > maximum {
             return Err(PreviewAssetError::OutputTooLarge);
         }
 

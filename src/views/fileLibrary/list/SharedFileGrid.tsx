@@ -309,6 +309,7 @@ export function SharedFileGrid({
         data-file-library-grid-has-more={interaction.hasMore ? "true" : "false"}
         data-browse-grid={interaction.source === "browse" ? "true" : undefined}
         onKeyDown={handleKeyDown}
+        onClick={marquee.onBackgroundClick}
         onPointerDown={marquee.onPointerDown}
         onPointerMove={marquee.onPointerMove}
         onPointerUp={marquee.onPointerUp}

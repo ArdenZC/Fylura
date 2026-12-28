@@ -1334,6 +1334,26 @@ describe("W3-02 Zen floating quick preview", () => {
     expect(workspace.getState().previews["preview-1"]?.source).toEqual(second.previewSource);
   });
 
+  it("skips redundant IPC for a fast media turn but still observes a slow preview", async () => {
+    vi.useFakeTimers();
+    const fixture = makePreviewApi({ deferSnapshots: true });
+    const controller = new PreviewExperienceController(new FileWorkspaceController(fixture.api));
+    const trigger = document.body.appendChild(document.createElement("button"));
+    controller.open({ ...source("clip")!, extension: "mp4", materialization: "local" }, trigger);
+    await flush();
+    expect(fixture.starts).toHaveLength(1);
+    fixture.resolveStart(fixture.starts[0]!);
+    await flush();
+    vi.advanceTimersByTime(500);
+    expect(fixture.snapshots).toHaveLength(0);
+    controller.open({ ...source("deck")!, extension: "pptx", materialization: "boundary_readable" }, trigger);
+    await flush();
+    expect(fixture.starts).toHaveLength(2);
+    vi.advanceTimersByTime(100);
+    expect(fixture.snapshots).toHaveLength(1);
+    await controller.dispose();
+  });
+
   it("publishes bounded progressive snapshots before start settles and ignores stale A observation", async () => {
     vi.useFakeTimers();
     const progressiveApi = makePreviewApi({ deferSnapshots: true });

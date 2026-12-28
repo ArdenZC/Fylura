@@ -417,7 +417,7 @@ export interface PreviewAssetRequest {
   requestId: string;
   sourceVersion: string;
   assetToken: string;
-  /** Range requests are used only by range-backed local PDF previews. */
+  /** Bounded range for a local PDF or media stream. */
   offsetBytes?: number;
   maxBytes?: number;
 }
@@ -511,6 +511,14 @@ export type PreviewRepresentation =
       family: "media";
       assetToken: string;
       mediaType: string;
+      lengthBytes: number;
+      tags?: {
+        title: string | null;
+        artist: string | null;
+        album: string | null;
+        artwork: string | null;
+        artworkMime: string | null;
+      };
     }
   | {
       family: "folder_summary";

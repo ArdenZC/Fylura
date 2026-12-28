@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { compactPath, displayPathWithoutNamespace, formatDisplayPath } from "../src/utils/viewHelpers";
+import { compactPath, displayPathWithoutNamespace, formatDisplayPath, parentDisplayLocation } from "../src/utils/viewHelpers";
 
 describe("path display helpers", () => {
   it("shows ordinary drive and UNC roots for Windows extended path hints", () => {
@@ -12,6 +12,15 @@ describe("path display helpers", () => {
     expect(displayPathWithoutNamespace("\\\\.\\device")).toBe("\\\\.\\device");
     expect(displayPathWithoutNamespace("/Users/Name/?/Docs")).toBe("/Users/Name/?/Docs");
     expect(displayPathWithoutNamespace("C:/U3/Finder/Docs")).toBe("C:/U3/Finder/Docs");
+  });
+
+  it("keeps root paths usable in Browse information without the Windows namespace", () => {
+    expect(parentDisplayLocation("\\\\?\\C:\\OwnerQualification")).toBe("C:\\");
+    expect(parentDisplayLocation("//?/F:/资料/测试.txt")).toBe("F:\\资料");
+    expect(parentDisplayLocation("\\\\?\\UNC\\nas\\docs\\report")).toBe("nas / docs");
+    expect(parentDisplayLocation("//?/UNC/nas/docs/")).toBe("\\\\nas\\docs");
+    expect(parentDisplayLocation("/Users/Name/?/Docs")).toBe("/Users/Name/?");
+    expect(parentDisplayLocation("/Applications")).toBe("/");
   });
 
   it("formats Windows drive paths with backslashes", () => {

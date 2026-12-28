@@ -7,6 +7,7 @@ interface LastFrame {
   generation: string;
   key: string;
   title: string;
+  position: string;
   host: PreviewExperienceState["host"];
   session: string;
   epoch: number;
@@ -22,7 +23,7 @@ export function useImageTurn(state: PreviewExperienceState, image: PreviewImageP
     && state.source?.generation === frame.generation && !state.detailsOpen;
   const holding = valid && state.source?.key !== frame.key && (resolving || loadingImage);
 
-  function capture() {
+  function capture(position = "") {
     const node = canvas.current;
     const card = node?.closest("[data-preview-card]");
     const img = card?.querySelector<HTMLImageElement>(".zc-preview-image-value");
@@ -46,7 +47,7 @@ export function useImageTurn(state: PreviewExperienceState, image: PreviewImageP
       context.rect(clip.x - area.x, clip.y - area.y, clip.width, clip.height);
       context.clip();
       context.drawImage(img, rect.x - area.x, rect.y - area.y, rect.width, rect.height);
-      setFrame({ key: source.key, title: source.displayName, host: state.host,
+      setFrame({ key: source.key, title: source.displayName, position, host: state.host,
         generation: source.generation, session: state.previewId, epoch: state.frontendEpoch });
     } catch {
       node.width = node.height = 0;
@@ -71,5 +72,5 @@ export function useImageTurn(state: PreviewExperienceState, image: PreviewImageP
     if (!holding && !waitingForOwner) setFrame(null);
   }, [holding, valid, state.source, state.phase, state.frontendEpoch, frame, image]);
 
-  return { capture, canvas, previousTitle: holding ? frame.title : null };
+  return { capture, canvas, previousTitle: holding ? frame.title : null, previousPosition: holding ? frame.position : "" };
 }

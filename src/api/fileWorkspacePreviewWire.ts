@@ -125,13 +125,33 @@ function parseRepresentation(value: unknown, hostKind: PreviewHostKind): Preview
       }
       return { family, assetToken, mediaType, originalSize: [size[0], size[1]] };
     }
-    case "media":
-      exactKeys(record, ["family", "assetToken", "mediaType"]);
-      return {
-        family,
-        assetToken: opaqueToken(record.assetToken, "preview_asset_token_invalid"),
-        mediaType: boundedText(record.mediaType, "preview_media_type_invalid")
+    case "media": {
+      exactKeys(record, ["family", "assetToken", "mediaType", "lengthBytes"], ["tags"]);
+      const mediaType = parseEnum(record.mediaType, [
+        "video/mp4", "video/quicktime", "video/webm", "video/x-matroska", "video/x-msvideo",
+        "audio/mpeg", "audio/mp4", "audio/wav", "audio/flac", "audio/ogg", "audio/aac", "audio/webm"
+      ], "preview_media_type_invalid");
+      const lengthBytes = record.lengthBytes;
+      const error = "preview_media_invalid";
+      if (typeof lengthBytes !== "number" || !Number.isSafeInteger(lengthBytes)
+        || lengthBytes < 8 || lengthBytes > 128 * 1024 ** 3) throw new Error(error);
+      const assetToken = opaqueToken(record.assetToken, "preview_asset_token_invalid");
+      if (record.tags === undefined) return { family, mediaType, lengthBytes, assetToken };
+      if (!mediaType.startsWith("audio/")) throw new Error(error);
+      const tags = asRecord(record.tags, error);
+      exactKeys(tags, ["title", "artist", "album", "artwork", "artworkMime"]);
+      const field = (value: unknown) => {
+        const name = nullableText(value, error);
+        if (name && name.length > 512) throw new Error(error);
+        return name;
       };
+      const artwork = tags.artwork === null ? null : opaqueToken(tags.artwork, error);
+      const artworkMime = tags.artworkMime === null ? null : parseEnum(tags.artworkMime, ["image/png","image/jpeg"], error);
+      if ((artwork === null) !== (artworkMime === null)) throw new Error(error);
+      return { family, assetToken, mediaType, lengthBytes, tags: {
+        title: field(tags.title), artist: field(tags.artist), album: field(tags.album), artwork, artworkMime
+      } };
+    }
     case "pdf":
       exactKeys(record, ["family", "assetToken", "mediaType", "lengthBytes"]);
       const mediaType = boundedText(record.mediaType, "preview_media_type_invalid");

@@ -585,6 +585,7 @@ export function SharedFileList({
         data-browse-list={interaction.source === "browse" ? "true" : undefined}
         data-browse-logical-count={interaction.source === "browse" ? interaction.rowCount : undefined}
         onKeyDown={handleKeyDown}
+        onClick={marquee.onBackgroundClick}
         onPointerDown={marquee.onPointerDown}
         onPointerMove={marquee.onPointerMove}
         onPointerUp={marquee.onPointerUp}
@@ -919,7 +920,7 @@ export function formatBrowseParentSubtitle(rawPath: string | undefined): string 
   } else if (parts.length > 2 && /^u3$/i.test(parts[0] ?? "") && /^finder$/i.test(parts[1] ?? "")) {
     parts = parts.slice(2);
   }
-  return parts.length > 0 ? parts.join(" / ") : rawPath;
+  return parts.length > 0 ? parts.join(" / ") : displayPathWithoutNamespace(rawPath);
 }
 
 function renderFileKindIcon(kindToken: string, isDirectory: boolean) {

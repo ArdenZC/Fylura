@@ -75,7 +75,9 @@ export function useBrowseMarqueeSelection(
       } catch {
         // A browser may release pointer capture before pointerup is delivered.
       }
-      if (commit && active.moved) {
+      if (commit && !active.moved && !active.additive) {
+        interactionRef.current.actions.clearSelection();
+      } else if (commit && active.moved) {
         const bounds = root.getBoundingClientRect();
         const rect = measureDrag(root, active, bounds);
         const content = selectionRectToContent(rect, bounds, root.scrollLeft, root.scrollTop);
@@ -111,13 +113,15 @@ export function useBrowseMarqueeSelection(
 
   const onPointerDown = useCallback((event: ReactPointerEvent<HTMLElement>) => {
     const current = interactionRef.current;
-    if (current.source !== "browse" || !current.actions.selectIds || event.button !== 0 || !event.isPrimary) return;
+    if (current.source !== "browse" || !current.actions.selectIds || event.button !== 0 || event.altKey || event.defaultPrevented || !event.isPrimary) return;
     const target = event.target;
     if (!(target instanceof Element) || target.closest("[data-file-entry-kind],button,input,select,textarea,a,[role=button],[role=menuitem]")) return;
     if (!event.currentTarget.contains(target)) return;
     const root = rootRef.current;
     if (!root || activeRef.current) return;
     const viewport = root.getBoundingClientRect();
+    if (event.clientX >= viewport.left + root.clientLeft + root.clientWidth ||
+        event.clientY >= viewport.top + root.clientTop + root.clientHeight) return;
     const active: ActiveMarquee = {
       pointerId: event.pointerId,
       startX: event.clientX,
@@ -159,7 +163,8 @@ export function useBrowseMarqueeSelection(
     if (!active || active.pointerId !== event.pointerId) return;
     active.x = event.clientX;
     active.y = event.clientY;
-    if (Math.hypot(active.x - active.startX, active.y - active.startY) >= MIN_DRAG_DISTANCE) event.preventDefault();
+    active.moved ||= Math.hypot(active.x - active.startX, active.y - active.startY) >= MIN_DRAG_DISTANCE;
+    if (active.moved) event.preventDefault();
   }, []);
 
   const onPointerUp = useCallback((event: ReactPointerEvent<HTMLElement>) => stop(true, event.pointerId, event.clientX, event.clientY), [stop]);
@@ -178,6 +183,15 @@ export function useBrowseMarqueeSelection(
         width: rectangle.right - rectangle.left, height: rectangle.bottom - rectangle.top
       }
     }), document.body) : null,
+    // Managed Library does not use Browse's pointer capture or marquee.
+    onBackgroundClick: interaction.source === "library" ? (event: import("react").MouseEvent<HTMLElement>) => {
+      if (event.button || event.ctrlKey || event.shiftKey || event.metaKey || event.altKey || event.defaultPrevented) return;
+      const target = event.target;
+      if (target instanceof Element && event.currentTarget.contains(target)
+        && !target.closest("[data-file-entry-kind],button,input,select,textarea,a,[role=button],[role=menuitem]")) {
+        interaction.actions.clearSelection();
+      }
+    } : undefined,
     onPointerDown,
     onPointerMove,
     onPointerUp,

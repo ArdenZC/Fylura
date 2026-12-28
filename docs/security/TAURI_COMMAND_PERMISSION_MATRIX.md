@@ -101,9 +101,16 @@ existing Main-only capture/preview/confirm/execute permission boundary.
 | `file_workspace_preview_cancel` | `main_state_mutation` | main | Cancel one disposable W1 Preview operation | default | yes | W1-10 integration tests |
 | `file_workspace_preview_dispose` | `main_state_mutation` | main | Dispose one headless W1 Preview session | default | yes | W1-10 integration tests |
 | `file_workspace_preview_switch_source` | `main_state_mutation` | main | Switch one disposable W1 Preview session to a new opaque source ref | default | yes | W1-10 integration tests |
-| `file_workspace_preview_asset_request` | `main_state_mutation` | main | Read one bounded Preview asset by exact session/request/sourceVersion-bound opaque token, including a live backend-issued PPTX selector for one validated slide layout or one internal picture (PNG, JPEG, static GIF first frame or supported raw TIFF, both latter formats returned as PNG) without ranges | default | yes | W3-01 asset transport tests |
+| `file_workspace_preview_asset_request` | `main_state_mutation` | main | Read one bounded Preview asset by exact session/request/sourceVersion-bound opaque token, including audio/video ranges up to 1 MiB or a live backend-issued PPTX selector for one validated slide layout or one internal picture (PNG, JPEG, static GIF first frame or supported raw TIFF, both latter formats returned as PNG) without ranges | default | yes | W3-01 asset transport tests |
 | `list_user_tags` | `read_only` | main | Read durable File Library user tags | default | no | File Library V2 tag tests |
 | `create_user_tag` | `main_state_mutation` | main | Create a durable File Library user tag | default | yes | File Library V2 tag tests |
+
+The `fylura-media` URI handler is an alternate transport for the main window's
+active playback asset. It accepts only GET and HEAD with an encoded preview ID,
+request ID, source version and asset token. It accepts no filesystem path. Each
+GET uses the existing preview asset gate and reads a single range of at most
+1 MiB. Switching the active source or closing the preview invalidates the old
+binding. The search window has no access to this handler.
 
 The Windows Shell menu uses the classic `IContextMenu` family and forwards
 `IContextMenu2/3` menu messages inside a short-lived same-user helper process.

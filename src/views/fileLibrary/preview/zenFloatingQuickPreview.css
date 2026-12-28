@@ -643,9 +643,27 @@
   text-align: center;
 }
 
+/* A long summary must start inside the scrollport, even after progressive
+   updates and in a short pinned preview. Center only on the horizontal axis. */
+.zc-quick-preview-content[data-preview-content-mode="folder_summary"] {
+  display: block;
+  overflow: auto;
+  overflow-anchor: none;
+  scrollbar-gutter: stable;
+}
 .zc-preview-folder-summary {
   min-width: 0;
-  overflow: hidden;
+  width: min(100%, 880px);
+  margin-inline: auto;
+  container-type: inline-size;
+}
+.zc-preview-folder-sample li > span:last-child {
+  flex: none;
+}
+@container (width < 520px) {
+  .zc-preview-folder-summary .zc-preview-folder-sections {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 .zc-preview-folder-progress {
@@ -1259,8 +1277,38 @@
   min-height: 26px;
 }
 
+/* Only the document sits in the middle. Extra height belongs to the
+   margins, so an overflowing document always starts at its first line. */
+.zc-quick-preview-content[data-preview-content-mode="text"]:has(> .zc-preview-text) {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  overflow-anchor: none;
+}
+
+.zc-quick-preview-reader-action {
+  display: contents;
+}
+
 .zc-preview-text {
+  display: flex;
+  flex-direction: column;
   width: min(100%, 56rem);
+  min-height: 100%;
+  text-align: start;
+}
+
+.zc-preview-text > :is(.zc-preview-reader-body, .zc-preview-text-value) {
+  margin-block: auto;
+  flex: none;
+}
+
+.zc-preview-reader-tools[hidden] {
+  display: none;
+}
+
+.zc-preview-text > .zc-preview-reader-tools {
+  flex: none;
 }
 
 .zc-preview-reader-tools,
@@ -1323,18 +1371,14 @@
   background: Highlight;
 }
 
-/* When there is no prior image to hold (e.g. after a failed decode), the
-   loading message must be visible immediately. Delay only the spinner. */
-@keyframes zc-preview-pending {
-  from { opacity: 0; }
-  to { opacity: 1; }
-}
-
-@media (prefers-reduced-motion: no-preference) {
-  .zc-quick-preview-card [data-preview-progress="true"] > svg,
-  .zc-quick-preview-card [data-preview-image-loading="true"] > .zc-quick-preview-status > svg {
-    animation: zc-preview-pending 1ms step-end 160ms backwards, spin 1s linear 160ms infinite;
-  }
+/* Give fast turns no intermediate label or spinner. Slow requests get
+   feedback at the same time for visual and screen-reader users. */
+.zc-quick-preview-card[data-preview-defer-progress="true"] :is(
+  [data-preview-progress="true"],
+  [data-preview-image-loading="true"] > .zc-quick-preview-status,
+  [data-preview-pdf-message="loading"]
+) {
+  visibility: hidden;
 }
 
 .zc-quick-preview-body:has(> .zc-preview-turn-frame:not([hidden])) {

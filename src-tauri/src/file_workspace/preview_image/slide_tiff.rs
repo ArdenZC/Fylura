@@ -216,7 +216,10 @@ mod tests {
         assert_eq!(image.get_pixel(0, 1).0, [0; 4]);
         assert_eq!(image.get_pixel(1, 1).0, [1, 2, 3, 255]);
         assert!(slide_thumbnail(&input, "image/gif", &test_context(), &decoder).is_none());
-        assert_eq!(hinted_format(Some("tiff"), Some("image/tiff")), None);
+        assert_eq!(
+            hinted_format(Some("tiff"), Some("image/tiff")),
+            Some(super::super::RasterFormat::Tiff)
+        );
     }
 
     #[test]

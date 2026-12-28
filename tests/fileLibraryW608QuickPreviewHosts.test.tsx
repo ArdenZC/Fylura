@@ -113,6 +113,65 @@ async function settle() {
 }
 
 describe("W6-08 Quick Preview image host projection", () => {
+  it("keeps short text separate from collapsed find and skips transient progress on a fast turn", () => {
+    vi.useFakeTimers();
+    const container = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(container);
+    const caps = { ...capabilities, canSearch: true, canZoom: true, canSelectText: true };
+    const snapshot = imageSnapshot("zen_floating");
+    const state: PreviewExperienceState = {
+      ...previewState("floating"),
+      source: { ...source, extension: "ini", displayName: "config.ini" },
+      snapshot: { ...snapshot, effectiveCapabilities: caps, representation: {
+        ...snapshot.representation!, capabilities: caps, representation: { family: "text", text: "[General]", language: null }
+      } }
+    };
+    const close = vi.fn();
+    const show = (next: PreviewExperienceState) => {
+      hostHarness.value = { controller: { close }, state: next };
+      act(() => root.render(createElement(ZenFloatingQuickPreview)));
+    };
+    try {
+      hostHarness.t = makeTranslator("en");
+      show(state);
+      const card = container.querySelector<HTMLElement>("[data-preview-card]")!;
+      const tools = () => card.querySelector<HTMLElement>(".zc-preview-reader-tools")!;
+      const button = card.querySelector<HTMLButtonElement>("header [data-reader-find]")!;
+      expect(card.querySelector(".zc-preview-representation-meta")).toBeNull();
+      expect(card.querySelector("pre")?.textContent).toBe("[General]");
+      expect(tools().hidden).toBe(true);
+      for (const keys of [{ ctrlKey: true }, { metaKey: true }]) {
+        act(() => { card.dispatchEvent(new KeyboardEvent("keydown", { key: "f", ...keys, bubbles: true })); });
+        expect(tools().hidden).toBe(false);
+        const input = tools().querySelector("input")!;
+        expect(document.activeElement).toBe(input);
+        act(() => { input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
+        expect(tools().hidden).toBe(true);
+        expect(document.activeElement).toBe(button);
+        expect(close).not.toHaveBeenCalled();
+      }
+      act(() => button.click());
+      const switching = { ...state, snapshot: null, frontendEpoch: 2, phase: "resolving" as const };
+      show(switching);
+      expect(card.dataset.previewDeferProgress).toBe("true");
+      expect(card.querySelector("pre")).toBeNull();
+      act(() => vi.advanceTimersByTime(100));
+      show({ ...state, frontendEpoch: 2 });
+      expect(tools().hidden).toBe(true);
+      show({ ...switching, frontendEpoch: 3 });
+      act(() => vi.advanceTimersByTime(100));
+      expect(card.dataset.previewDeferProgress).toBe("true");
+      act(() => vi.advanceTimersByTime(100));
+      expect(card.dataset.previewDeferProgress).toBeUndefined();
+      expect(card.querySelector("[data-preview-progress]")).not.toBeNull();
+    } finally {
+      act(() => root.unmount());
+      container.remove();
+      hostHarness.value = null;
+      vi.useRealTimers();
+    }
+  });
+
   it("keeps keyboard navigation working after a mouse press disables both sibling buttons", async () => {
     const moveSibling = vi.fn(async () => true);
     const container = document.body.appendChild(document.createElement("div"));

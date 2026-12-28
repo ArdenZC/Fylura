@@ -1,5 +1,6 @@
-import { ChevronDown, ChevronUp, Minus, Plus } from "lucide-react";
-import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { ChevronDown, ChevronUp, Minus, Plus, Search, ZoomIn } from "lucide-react";
+import { createPortal } from "react-dom";
+import { createContext, useContext, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type { Translator } from "../../../types/ui";
 
 const labels = {
@@ -31,6 +32,32 @@ function findMatches(root: HTMLElement, query: string) {
     }
   }
   return { groups, count, query };
+}
+
+// The plain-text reader shares the host header with navigation. Its tools
+// belong to the current request so they close automatically on a file change.
+export const ReaderActionSlot = createContext<HTMLElement | null>(null);
+
+export function TextPreviewReader(props: Omit<React.ComponentProps<typeof PreviewReader>, "compact">) {
+  const slot = useContext(ReaderActionSlot);
+  const [open, setOpen] = useState(false);
+  const toggle = useRef<HTMLButtonElement>(null);
+  const dismiss = () => {
+    setOpen(false);
+    toggle.current?.focus({ preventScroll: true });
+  };
+  const Icon = props.canSearch ? Search : ZoomIn;
+  const label = props.canSearch ? labels[props.zh ? "zh" : "en"].find : props.t("previewPdfZoomIn");
+  const button = <button type="button" className="zc-quick-preview-action" ref={toggle}
+    data-preview-reader-toggle="true" data-reader-find={props.canSearch || undefined}
+    aria-keyshortcuts={props.canSearch ? "Control+f Meta+f" : undefined}
+    aria-label={label} title={label} aria-expanded={open} onClick={() => setOpen(value => !value)}>
+    <Icon size={15} aria-hidden="true" />
+  </button>;
+  return <>
+    {slot ? createPortal(button, slot) : button}
+    <PreviewReader {...props} compact={{ open, dismiss }} />
+  </>;
 }
 
 export function PreviewReader({ children, canSearch, canZoom, zh, t, compact }: {
@@ -87,7 +114,7 @@ export function PreviewReader({ children, canSearch, canZoom, zh, t, compact }: 
 
   const open = compact?.open;
   useLayoutEffect(() => {
-    if (open) { input.current?.focus(); input.current?.select(); }
+    if (open) { input.current?.focus({ preventScroll: true }); input.current?.select(); }
     else if (open === false) setQuery("");
   }, [open]);
 

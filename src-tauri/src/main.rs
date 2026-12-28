@@ -137,6 +137,7 @@ fn main() {
     let startup_aborted = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let abort_on_setup = startup_aborted.clone();
     let application = tauri::Builder::default()
+        .register_asynchronous_uri_scheme_protocol("fylura-media", fylura_tauri::file_workspace::integration::media::respond)
         .manage(fylura_tauri::exit_intent::ExitIntentState::default())
         .manage(FolderInbox::new(&launch_args))
         .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {

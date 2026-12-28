@@ -1,6 +1,7 @@
+import { ReaderActionSlot } from "./PreviewReader";
 import { useImageTurn } from "./useImageTurn";
 import { Archive, File, FileText, Film, Folder, Image as ImageIcon, Info, Music, Pin, Table, X } from "lucide-react";
-import { useCallback, useId, type RefObject } from "react";
+import { useCallback, useEffect, useId, useState, type RefObject } from "react";
 import { tauriApi } from "../../../api/tauriApi";
 import { useI18nContext } from "../../../contexts/AppContexts";
 import { useAppStore } from "../../../store/useAppStore";
@@ -49,6 +50,16 @@ export function ZenQuickPreviewSurface({
   const pdfPresentation = usePreviewPdfPresentation(state.snapshot, state.source);
   const turn = useImageTurn(state, imagePresentation.state);
   const holding = turn.previousTitle !== null;
+  const [readerSlot, setReaderSlot] = useState<HTMLSpanElement | null>(null);
+  const presentation = previewPresentationState(state.phase, state.snapshot, imagePresentation.state, pdfPresentation.state);
+  const pending = state.visible && (presentation === "resolving" || presentation === "loading");
+  const [slowEpoch, setSlowEpoch] = useState<number | null>(null);
+  useEffect(() => {
+    if (!pending) return;
+    const timer = window.setTimeout(() => setSlowEpoch(state.frontendEpoch), 180);
+    return () => window.clearTimeout(timer);
+  }, [pending, state.frontendEpoch]);
+  const deferProgress = pending && slowEpoch !== state.frontendEpoch;
 
   if (!state.visible || state.host !== mode) return null;
 
@@ -87,7 +98,8 @@ export function ZenQuickPreviewSurface({
       data-preview-docx={(mode === "floating" && /(?:^|\.)docx$/i.test(source?.extension ?? title)) || undefined}
       data-preview-details-open={detailsOpen ? "true" : "false"}
       data-preview-state={state.phase}
-      data-preview-content-state={previewPresentationState(state.phase, state.snapshot, imagePresentation.state, pdfPresentation.state)}
+      data-preview-content-state={presentation}
+      data-preview-defer-progress={deferProgress || undefined}
       data-preview-epoch={state.frontendEpoch}
       data-preview-source={source?.source ?? "none"}
       data-preview-identity={source?.previewSource.kind === "managed"
@@ -97,20 +109,30 @@ export function ZenQuickPreviewSurface({
           : "none"}
       ref={surfaceRef}
       onKeyDown={(event) => {
+        if (event.key === "Escape" && !event.defaultPrevented && !event.nativeEvent.isComposing) {
+          const button = readerSlot?.querySelector<HTMLButtonElement>('[aria-expanded="true"]');
+          if (button) {
+            event.preventDefault();
+            event.stopPropagation();
+            button.click();
+            button.focus({ preventScroll: true });
+            return;
+          }
+        }
         const direction = previewArrowDirection(event.nativeEvent);
         if (direction && state.navigation && !event.defaultPrevented) {
           event.preventDefault();
           event.stopPropagation();
           if (!state.navigationBusy && (direction === "next" ? state.navigation.nextAvailable : state.navigation.previousAvailable)) {
             event.currentTarget.focus({ preventScroll: true });
-            turn.capture();
+            turn.capture(navigationLabel);
             void controller.moveSibling(direction);
           }
           return;
         }
         if (event.defaultPrevented || event.nativeEvent.isComposing || event.altKey || event.shiftKey
           || !(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== "f") return;
-        const tools = event.currentTarget.querySelector<HTMLButtonElement>("[data-office-find]");
+        const tools = event.currentTarget.querySelector<HTMLButtonElement>("[data-office-find], [data-reader-find]");
         if (tools?.getAttribute("aria-expanded") === "false") {
           event.preventDefault();
           event.stopPropagation();
@@ -127,12 +149,13 @@ export function ZenQuickPreviewSurface({
       tabIndex={-1}
     >
       <QuickPreviewHeader
+        setReaderSlot={setReaderSlot}
         mode={mode}
         title={turn.previousTitle ?? title}
         typeIcon={holding ? ImageIcon : previewTypeIcon(source?.extension, fileType, source?.entryKind)}
-        navigationLabel={holding ? t("previewLoading") : navigationLabel}
+        navigationLabel={holding ? turn.previousPosition : navigationLabel}
         holding={holding}
-        capture={turn.capture}
+        capture={() => turn.capture(navigationLabel)}
         titleId={titleId}
         descriptionId={descriptionId}
         detailsOpen={detailsOpen}
@@ -146,37 +169,41 @@ export function ZenQuickPreviewSurface({
         className="sr-only"
         role="status"
         aria-live="polite"
+        aria-busy={deferProgress}
         aria-atomic="true"
         data-preview-state-announcement="true"
       >
         {previewStateAnnouncement(state.phase, t, state.snapshot, imagePresentation.state, pdfPresentation.state)}
       </div>
-      <QuickPreviewViewport
-        holding={holding}
-        frameRef={turn.canvas}
-        onDetailsToggle={() => controller.setDetailsOpen(!detailsOpen)}
-        detailsOpen={detailsOpen}
-        source={source}
-        metadata={metadata}
-        language={language}
-        t={t}
-        state={state}
-        requestPreviewAsset={requestPreviewAsset}
-        updateNativePreviewGeometry={updateNativePreviewGeometry}
-        imagePresentation={imagePresentation}
-        pdfPresentation={pdfPresentation}
-        fileType={fileType}
-        fileSize={fileSize}
-        modifiedAt={modifiedAt}
-        materialization={materialization}
-        canReveal={canReveal}
-        onReveal={() => void revealCurrentFile()}
-      />
+      <ReaderActionSlot.Provider value={readerSlot}>
+        <QuickPreviewViewport
+          holding={holding}
+          frameRef={turn.canvas}
+          onDetailsToggle={() => controller.setDetailsOpen(!detailsOpen)}
+          detailsOpen={detailsOpen}
+          source={source}
+          metadata={metadata}
+          language={language}
+          t={t}
+          state={state}
+          requestPreviewAsset={requestPreviewAsset}
+          updateNativePreviewGeometry={updateNativePreviewGeometry}
+          imagePresentation={imagePresentation}
+          pdfPresentation={pdfPresentation}
+          fileType={fileType}
+          fileSize={fileSize}
+          modifiedAt={modifiedAt}
+          materialization={materialization}
+          canReveal={canReveal}
+          onReveal={() => void revealCurrentFile()}
+        />
+      </ReaderActionSlot.Provider>
     </section>
   );
 }
 
 function QuickPreviewHeader({
+  setReaderSlot,
   holding,
   capture,
   mode,
@@ -194,6 +221,7 @@ function QuickPreviewHeader({
 }: {
   mode: "floating" | "pinned";
   title: string;
+  setReaderSlot: (slot: HTMLSpanElement | null) => void;
   holding: boolean;
   capture: () => void;
   /** File-type glyph for the left-aligned identity block. */
@@ -224,6 +252,7 @@ function QuickPreviewHeader({
         <PreviewNavigation compact beforeMove={capture} />
       </div>
       <div className="zc-quick-preview-header-actions">
+        <span ref={setReaderSlot} className="zc-quick-preview-reader-action" />
         <button
           type="button"
           className="zc-quick-preview-action"
@@ -314,6 +343,7 @@ function QuickPreviewViewport({
       data-preview-details-open={detailsOpen ? "true" : "false"}
     >
       <div
+        key={state.frontendEpoch}
         className="zc-quick-preview-content"
         aria-hidden={holding || undefined}
         inert={holding || undefined}
@@ -384,11 +414,11 @@ export function previewTypeIcon(
   if (entryKind === "directory") return Folder;
   const ext = (extension ?? "").toLocaleLowerCase();
   const type = (mediaType ?? "").toLocaleLowerCase();
-  if (type.startsWith("image/") || ["png", "jpg", "jpeg", "gif", "webp", "svg", "heic", "avif"].includes(ext)) return ImageIcon;
-  if (type.startsWith("video/") || ["mp4", "mov", "mkv", "webm", "avi"].includes(ext)) return Film;
-  if (type.startsWith("audio/") || ["mp3", "wav", "flac", "m4a", "aac", "ogg"].includes(ext)) return Music;
-  if (["zip", "gz", "tar", "7z", "rar", "dmg"].includes(ext)) return Archive;
-  if (["xls", "xlsx", "csv", "tsv", "numbers"].includes(ext)) return Table;
-  if (["pdf", "doc", "docx", "md", "txt", "rtf", "ppt", "pptx", "key"].includes(ext)) return FileText;
+  if (type.startsWith("image/") || ["png", "jpg", "jpeg", "gif", "webp", "svg", "heic", "heif", "avif", "bmp", "tiff", "tif"].includes(ext)) return ImageIcon;
+  if (type.startsWith("video/") || ["mp4", "m4v", "mov", "mkv", "webm", "avi"].includes(ext)) return Film;
+  if (type.startsWith("audio/") || ["mp3", "wav", "wave", "flac", "m4a", "aac", "ogg", "opus", "oga", "weba"].includes(ext)) return Music;
+  if (["zip", "gz", "tgz", "tar", "7z", "rar", "dmg"].includes(ext)) return Archive;
+  if (["xls", "xlsx", "xlsm", "xlt", "xltm", "xltx", "csv", "tsv", "numbers"].includes(ext)) return Table;
+  if (["pdf", "doc", "docx", "docm", "dot", "dotm", "dotx", "md", "txt", "rtf", "ppt", "pptx", "pptm", "pps", "ppsm", "ppsx", "pot", "potm", "potx", "key"].includes(ext)) return FileText;
   return File;
 }

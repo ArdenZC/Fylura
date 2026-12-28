@@ -619,6 +619,12 @@ fn windows_real_documents_use_preview_core_and_bound_office_fallback() {
         "docx",
         "xlsx",
         "pptx",
+        "docm",
+        "xlsm",
+        "pptm",
+        "invalid.doc",
+        "invalid.xls",
+        "invalid.ppt",
         "corrupt.docx",
         "oversize.xlsx",
         "invalid.txt",
@@ -627,14 +633,21 @@ fn windows_real_documents_use_preview_core_and_bound_office_fallback() {
         let name = format!("sample.{ext}");
         let path = fixture.root.join(&name);
         match ext {
-            "corrupt.docx" => fs::write(&path, b"wrong format").unwrap(),
+            "invalid.doc" | "invalid.xls" | "invalid.ppt" | "corrupt.docx" => {
+                fs::write(&path, b"wrong format").unwrap()
+            }
             "oversize.xlsx" => fs::write(&path, vec![0; 2 * 1024 * 1024 + 1]).unwrap(),
             "invalid.txt" => fs::write(&path, [0xff, 0xfe, 0xff]).unwrap(),
             _ => {
                 fs::copy(
                     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
                         .join("tests/fixtures/content-s07")
-                        .join(&name),
+                        .join(match ext {
+                            "docm" => "sample.docx",
+                            "xlsm" => "sample.xlsx",
+                            "pptm" => "sample.pptx",
+                            _ => &name,
+                        }),
                     &path,
                 )
                 .unwrap();
@@ -669,7 +682,8 @@ fn windows_real_documents_use_preview_core_and_bound_office_fallback() {
             match ext {
                 "md" => "safe_html",
                 "pdf" => "pdf_range",
-                "corrupt.docx" | "oversize.xlsx" | "invalid.txt" => "metadata",
+                "invalid.doc" | "invalid.xls" | "invalid.ppt" | "corrupt.docx"
+                | "oversize.xlsx" | "invalid.txt" => "metadata",
                 _ => "text",
             },
             "{ext}"
@@ -1277,4 +1291,159 @@ fn windows_office_word_segments_keep_tables_whole_and_revoke_late_images() {
     assert!(rt.request_preview_asset(asset(&key)).is_err());
     rt.dispose_preview(req()).unwrap();
     assert!(rt.dispose());
+}
+
+// Opt-in only. The directory must contain purpose-built fixtures, never personal files.
+#[test]
+#[ignore = "requires the local generated preview format corpus"]
+fn preview_format_corpus() {
+    use crate::file_workspace::preview::PreviewRepresentation as Rep;
+    let root = PathBuf::from(std::env::var_os("FYLURA_PREVIEW_FORMAT_SAMPLES").unwrap());
+    let mut failures = vec![];
+    let mut checked = 0;
+    for item in fs::read_dir(root).unwrap() {
+        let item = item.unwrap();
+        let name = item.file_name().to_str().unwrap().to_owned();
+        let extension = name.rsplit('.').next().unwrap();
+        let expected = match extension {
+            "xls" | "doc" | "ppt" | "docm" | "pptm" | "xlsm" => "office",
+            "rar" | "7z" | "tar" | "gz" | "tgz" | "zip" => "archive",
+            "mp4" | "mkv" | "webm" | "mov" | "avi" | "ogg" | "mp3" | "m4a" | "aac" | "flac"
+            | "wav" => "media",
+            "png" | "jpg" | "tiff" | "bmp" | "heic" | "webp" | "avif" | "gif" | "svg" => "image",
+            _ => continue,
+        };
+        checked += 1;
+        let fixture = Fixture::new("format-corpus");
+        fs::copy(item.path(), fixture.root.join(&name)).unwrap();
+        let runtime = fixture.runtime();
+        let (_, _, _, source) = open_with_document(&runtime, &fixture, &name);
+        let id = create_preview(&runtime, "corpus", source);
+        let request = PreviewSessionRequest {
+            preview_id: id.clone(),
+            native_presentation: None,
+        };
+        let start = std::time::Instant::now();
+        let snap = runtime.start_preview(request.clone()).unwrap();
+        let artifact = |token: &str, max_bytes: Option<u32>| {
+            runtime
+                .request_preview_asset(super::types::PreviewAssetRequestDto {
+                    preview_id: id.clone(),
+                    request_id: snap.request_id.clone(),
+                    source_version: snap.source_version.clone().unwrap(),
+                    asset_token: token.into(),
+                    offset_bytes: max_bytes.map(|_| 0),
+                    max_bytes,
+                })
+                .unwrap()
+        };
+        let actual = match snap.representation.as_ref().map(|e| &e.representation) {
+            Some(Rep::Text { text, .. })
+                if text.contains("FyluraSample") && !text.contains("INERT_PREVIEW_MARKER") =>
+            {
+                "office"
+            }
+            Some(Rep::ArchiveTree { encoded_tree })
+                if encoded_tree.contains("\"kind\":\"file\"") =>
+            {
+                "archive"
+            }
+            Some(Rep::Image {
+                asset_token,
+                media_type,
+                ..
+            }) => {
+                let bytes = artifact(asset_token, None).bytes;
+                if extension == "gif" {
+                    assert_eq!(media_type, "image/gif");
+                    let mut frames = gif::DecodeOptions::new().read_info(&bytes[..]).unwrap();
+                    for _ in 0..2 {
+                        assert!(frames.read_next_frame().unwrap().is_some());
+                    }
+                } else {
+                    assert!(image::load_from_memory(&bytes).is_ok());
+                }
+                "image"
+            }
+            Some(Rep::Media {
+                asset_token, tags, ..
+            }) => {
+                if extension == "mp3" {
+                    let tags = tags.as_ref().unwrap();
+                    assert_eq!(tags.title.as_deref(), Some("Signal Study"));
+                    assert!(tags.artwork.is_some());
+                }
+                assert_eq!(
+                    artifact(asset_token, Some(64)).bytes,
+                    fs::read(item.path()).unwrap()[..64]
+                );
+                "media"
+            }
+            _ => "missing",
+        };
+        println!("CORPUS {name} {actual} {}ms", start.elapsed().as_millis());
+        if actual != expected {
+            failures.push(name);
+        }
+        runtime.dispose_preview(request).unwrap();
+        assert!(runtime.dispose());
+    }
+    assert!(checked > 0, "no preview fixtures found");
+    assert!(failures.is_empty(), "{failures:?}");
+}
+
+#[test]
+fn streaming_preview_seeks_and_revokes_after_switch() {
+    use crate::file_workspace::preview::PreviewRepresentation;
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+    use tauri::http::Request;
+    let fixture = Fixture::new("local-media");
+    let mut bytes = vec![0; 2 * 1024 * 1024];
+    bytes[..12].copy_from_slice(b"RIFFabcdWAVE");
+    bytes[2 * 1024 * 1024 - 1] = 97;
+    fs::write(fixture.root.join("track.wav"), bytes).unwrap();
+    let runtime = fixture.runtime();
+    let (_, next, _, source) = open_with_document(&runtime, &fixture, "track.wav");
+    let preview_id = create_preview(&runtime, "media", source);
+    let request = PreviewSessionRequest {
+        preview_id: preview_id.clone(),
+        native_presentation: None,
+    };
+    let snap = runtime.start_preview(request.clone()).unwrap();
+    let PreviewRepresentation::Media { asset_token, .. } =
+        snap.representation.unwrap().representation
+    else {
+        panic!("not media")
+    };
+    let make = |id: &str, range: &str| {
+        let token=URL_SAFE_NO_PAD.encode(serde_json::to_vec(&serde_json::json!({
+            "previewId":preview_id,"requestId":id,"assetToken":asset_token,"sourceVersion":snap.source_version
+        })).unwrap());
+        Request::builder()
+            .uri(format!("/{token}"))
+            .header("Range", range)
+            .body(Vec::new())
+            .unwrap()
+    };
+    let read = |id: &str, r: &str| super::media::serve(&runtime, &make(id, r));
+    assert!(read("other", "bytes=0-1").is_none());
+    let id = &snap.request_id;
+    assert_eq!(read(id, "bytes=0-").unwrap().body().len(), 1024 * 1024);
+    assert_eq!(read(id, "bytes=2097152-").unwrap().status(), 416);
+    let last = read(id, "bytes=-1").unwrap();
+    assert_eq!(last.body(), &vec![97]);
+    assert_eq!(
+        last.headers()["content-range"],
+        "bytes 2097151-2097151/2097152"
+    );
+    runtime
+        .switch_preview_source(PreviewSwitchSourceRequest {
+            preview_id: preview_id.clone(),
+            request_id: "next".into(),
+            source: next,
+        })
+        .unwrap();
+    assert!(read(id, "bytes=0-1").is_none());
+    runtime.dispose_preview(request).unwrap();
+    assert!(runtime.dispose());
 }

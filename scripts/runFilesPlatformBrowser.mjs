@@ -49,6 +49,27 @@ try {
         await entry.locator("[data-row-select-toggle]").click();
         assert.equal(await entry.getAttribute("aria-selected"), String(selected));
       };
+      const checkBackgroundClick = async (surface, entry, target) => {
+        await entry.locator(target).click();
+        assert.equal(await entry.getAttribute("aria-selected"), "true");
+        const blank = await surface.evaluate(node => {
+          const bounds = node.getBoundingClientRect();
+          for (let y = bounds.bottom - 16; y > bounds.top + 50; y -= 15) {
+            const x = bounds.left + node.clientWidth / 2;
+            const hit = document.elementFromPoint(x, y);
+            if (node.contains(hit) && !hit.closest("[role=gridcell],[role=option],button,input,a")) return { x, y };
+          }
+        });
+        assert(blank, "expected blank space below the folder");
+        await page.keyboard.down("Shift");
+        await page.mouse.click(blank.x, blank.y);
+        await page.keyboard.up("Shift");
+        assert.equal(await entry.getAttribute("aria-selected"), "true", "modified background click preserves selection");
+        await page.mouse.click(blank.x, blank.y);
+        assert.equal(await entry.getAttribute("aria-selected"), "false", "background click clears selection");
+        assert.equal(await surface.locator('[aria-selected="true"]').count(), 0);
+        assert.equal(await page.locator(".fm-inline-rename").count(), 0);
+      };
       await toggle(folder, true);
       assert.equal(await row.getAttribute("aria-selected"), "true", "checking a folder keeps other selections");
       await toggle(folder, false);
@@ -56,6 +77,8 @@ try {
       assert.equal(await folder.getAttribute("aria-selected"), "true");
       assert.equal(await row.getAttribute("aria-selected"), "false", "a plain click selects only the folder");
       assert.equal(await folder.locator(".shared-file-list-checkbox svg").count(), 0);
+      await checkBackgroundClick(list, folder, ".shared-file-list-icon");
+      await folder.locator(".shared-file-list-icon").click();
       await list.focus();
       await page.keyboard.press(mac ? "Meta+ArrowDown" : "Enter");
       const atPath = async path => {
@@ -116,6 +139,7 @@ try {
       const tile = grid.getByRole("gridcell", {name:/^mock-folder, 文件夹/});
       await toggle(tile, true);
       await toggle(tile, false);
+      await checkBackgroundClick(grid, tile, ".shared-file-grid-name");
       await openFolder(tile, ".shared-file-grid-name");
       await atPath(desktop + "/mock-folder");
       await page.keyboard.press(mac ? "Meta+[" : "Alt+ArrowLeft");
@@ -125,6 +149,7 @@ try {
         const current = page.locator('[data-browse-column-current] [title="mock-folder"][role=option]');
         await toggle(current, true);
         await toggle(current, false);
+        await checkBackgroundClick(page.locator("[data-browse-column-current]"), current, ".browse-column-name");
         await openFolder(current, ".browse-column-name");
         await atPath(desktop + "/mock-folder");
         await page.keyboard.press("Meta+[");

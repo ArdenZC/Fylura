@@ -194,6 +194,16 @@ pub enum PreviewRepresentationFamily {
     NativeOpaque,
 }
 
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AudioTags {
+    pub title: Option<String>,
+    pub artist: Option<String>,
+    pub album: Option<String>,
+    pub artwork: Option<String>,
+    pub artwork_mime: Option<String>,
+}
+
 /// Host-neutral representations. NativeOpaque is the only host-bound family
 /// and carries an opaque token that is meaningful only to the declared host.
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
@@ -248,6 +258,10 @@ pub enum PreviewRepresentation {
         asset_token: String,
         #[serde(rename = "mediaType")]
         media_type: String,
+        #[serde(rename = "lengthBytes")]
+        length_bytes: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tags: Option<Box<AudioTags>>,
     },
     FolderSummary {
         #[serde(rename = "encodedSummary")]
@@ -4165,6 +4179,8 @@ mod tests {
             PreviewRepresentation::Media {
                 asset_token: "preview-asset-media".to_string(),
                 media_type: "audio/mpeg".to_string(),
+                length_bytes: 123,
+                tags: None,
             },
             PreviewRepresentation::FolderSummary {
                 encoded_summary: "{}".to_string(),

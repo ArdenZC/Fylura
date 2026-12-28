@@ -5,6 +5,9 @@
 //! context and the narrow Preview read adapter. The existing read gate remains
 //! the only authority that resolves and opens bytes.
 
+mod legacy;
+pub(crate) mod media;
+
 use super::preview_asset::MAX_PREVIEW_RANGE_SOURCE_BYTES;
 use super::{
     contracts::{ContentReadEligibility, PreviewHostKind, PreviewSourceRef},
@@ -44,6 +47,7 @@ pub(crate) fn production_preview_providers() -> Vec<std::sync::Arc<dyn PreviewPr
         std::sync::Arc::new(
             crate::file_workspace::preview_archive::ArchiveZipPreviewProvider::new(),
         ),
+        std::sync::Arc::new(media::MediaProvider::new()),
         std::sync::Arc::new(SourceCodePreviewProvider::new()),
         std::sync::Arc::new(PlainTextPreviewProvider::new()),
     ];
@@ -374,7 +378,7 @@ impl PreviewProvider for PlainTextPreviewProvider {
         Ok(Box::new(PreparedTextPreview {
             source: snapshot.source.clone(),
             source_version: snapshot.source_version.clone(),
-            language: office_family(&snapshot.metadata),
+            language: office_family(&snapshot.metadata).map(legacy::reading_view),
             office: office_family(&snapshot.metadata).zip(snapshot.metadata.size_bytes),
         }))
     }
@@ -385,18 +389,29 @@ const OFFICE_INPUT_BYTES: u64 = 64 * 1024 * 1024;
 
 fn office_family(metadata: &PreviewMetadata) -> Option<&'static str> {
     let extension = metadata.extension.as_deref()?.trim_start_matches('.');
-    ["docx", "xlsx", "pptx"]
-        .into_iter()
-        .find(|family| extension.eq_ignore_ascii_case(family))
+    match extension.to_ascii_lowercase().as_str() {
+        "docx" | "docm" | "dotx" | "dotm" => Some("docx"),
+        "xlsx" | "xlsm" | "xltx" | "xltm" => Some("xlsx"),
+        "pptx" | "pptm" | "ppsx" | "ppsm" | "potx" | "potm" => Some("pptx"),
+        "doc" | "dot" => Some("doc"),
+        "xls" | "xlt" => Some("xls"),
+        "ppt" | "pps" | "pot" => Some("ppt"),
+        _ => None,
+    }
 }
 
 fn supports_text_preview(snapshot: &PreviewSourceSnapshot) -> bool {
-    if office_family(&snapshot.metadata).is_some() {
+    if let Some(family) = office_family(&snapshot.metadata) {
+        let limit = if legacy::binary(family) {
+            legacy::MAX_INPUT
+        } else {
+            OFFICE_INPUT_BYTES
+        };
         return snapshot.entry_kind == PreviewEntryKind::File
             && snapshot
                 .metadata
                 .size_bytes
-                .is_some_and(|size| size > 0 && size <= OFFICE_INPUT_BYTES);
+                .is_some_and(|size| size > 0 && size <= limit);
     }
     is_plain_text_hint(&snapshot.metadata)
 }
@@ -427,7 +442,8 @@ impl PreparedPreview for PreparedTextPreview {
                     (family == "pptx").then(|| start.elapsed()),
                 )
             };
-            let (text, truncated, layout) = if size > OFFICE_INLINE_BYTES {
+            let (text, truncated, layout) = if size > OFFICE_INLINE_BYTES && !legacy::binary(family)
+            {
                 super::preview_archive::with_document_reader(
                     &bounded,
                     environment,
@@ -464,13 +480,17 @@ impl PreparedPreview for PreparedTextPreview {
                         return Err(PreviewProviderError::IdentityChanged);
                     }
                 }
-                crate::content::office_preview(
-                    family,
-                    std::io::Cursor::new(bytes),
-                    &active,
-                    &mut publish,
-                )
-                .ok_or(PreviewProviderError::CorruptSource)?
+                if legacy::binary(family) {
+                    (legacy::read(family, bytes, &bounded)?, true, None)
+                } else {
+                    crate::content::office_preview(
+                        family,
+                        std::io::Cursor::new(bytes),
+                        &active,
+                        &mut publish,
+                    )
+                    .ok_or(PreviewProviderError::CorruptSource)?
+                }
             };
             bounded.ensure_active().map_err(map_context_error)?;
             office = layout;
@@ -802,6 +822,7 @@ mod tests {
                 "builtin.markdown".to_string(),
                 "builtin.folder".to_string(),
                 "builtin.image".to_string(),
+                "builtin.media".to_string(),
                 "builtin.archive-zip".to_string(),
                 "builtin.structured-json".to_string(),
                 "builtin.structured-yaml".to_string(),

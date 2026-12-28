@@ -550,7 +550,19 @@ export class PreviewExperienceController {
       timer: null
     };
     this.previewObservationValue = observation;
-    this.requestPreviewObservation(observation);
+    // startPreview returns the final snapshot itself. Avoid a racing second
+    // IPC and duplicate renders on fast turns, especially large Office trees.
+    // Progressive folder summaries and unknown/remote sources keep their
+    // immediate observation. No source authorization depends on this hint.
+    if (source.entryKind === "file"
+        && (source.materialization === "local" || source.materialization === "boundary_readable")) {
+      observation.timer = setTimeout(() => {
+        observation.timer = null;
+        this.requestPreviewObservation(observation);
+      }, 80);
+    } else {
+      this.requestPreviewObservation(observation);
+    }
   }
 
   private requestPreviewObservation(observation: PendingPreviewSnapshotObservation) {
@@ -836,7 +848,7 @@ function phaseForSnapshot(snapshot: PreviewSnapshot): PreviewExperiencePhase {
 
   const representation = snapshot.representation?.representation;
   if (representation === undefined) return "metadata_fallback";
-  if (["text", "safe_html", "structured_tree", "table", "image", "pdf", "folder_summary", "archive_tree", "native_opaque"].includes(representation.family)) return "content";
+  if (["text", "safe_html", "structured_tree", "table", "image", "media", "pdf", "folder_summary", "archive_tree", "native_opaque"].includes(representation.family)) return "content";
   if (representation.family !== "metadata") return "unsupported_representation";
   return phaseForEligibility(representation.metadata.readEligibility);
 }

@@ -58,7 +58,7 @@ export interface ArchiveNodeV1 {
 
 export interface ArchiveTreePayloadV1 {
   version: typeof ARCHIVE_TREE_SCHEMA_VERSION;
-  format: "zip";
+  format: "zip" | "rar" | "7z" | "tar" | "tgz" | "gz";
   progress: {
     inspectedEntries: number;
     state: ArchiveProgressStateV1;
@@ -142,7 +142,7 @@ export function parseArchiveTreePayload(encodedTree: string): ArchiveTreePayload
   const record = asRecord(value, "preview_archive_invalid");
   exactKeys(record, ["version", "format", "progress", "totals", "root", "warnings"]);
   if (record.version !== ARCHIVE_TREE_SCHEMA_VERSION) throw new Error("preview_archive_schema_invalid");
-  if (record.format !== "zip") throw new Error("preview_archive_format_invalid");
+  const format = enumValue(record.format, ["zip", "rar", "7z", "tar", "tgz", "gz"], "preview_archive_format_invalid") as ArchiveTreePayloadV1["format"];
 
   const progressRecord = asRecord(record.progress, "preview_archive_progress_invalid");
   exactKeys(progressRecord, ["inspectedEntries", "state", "limitReason"]);
@@ -200,7 +200,7 @@ export function parseArchiveTreePayload(encodedTree: string): ArchiveTreePayload
   );
   return {
     version: ARCHIVE_TREE_SCHEMA_VERSION,
-    format: "zip",
+    format,
     progress: { inspectedEntries, state, limitReason },
     totals,
     root,

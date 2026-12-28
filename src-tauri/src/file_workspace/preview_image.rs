@@ -23,6 +23,7 @@ use std::{
 };
 
 mod export;
+mod formats;
 mod slide_gif;
 mod slide_tiff;
 pub(crate) use export::{read_original, RasterEdit};
@@ -45,20 +46,28 @@ pub(crate) const MAX_IMAGE_ASSET_BYTES: usize = 12 * 1024 * 1024;
 enum RasterFormat {
     Png,
     Jpeg,
+    Bmp,
+    Webp,
+    Tiff,
+    Svg,
+    Heic,
+    Avif,
+    Gif,
 }
 
 impl RasterFormat {
     fn image_format(self) -> ImageFormat {
         match self {
-            Self::Png => ImageFormat::Png,
             Self::Jpeg => ImageFormat::Jpeg,
+            _ => ImageFormat::Png,
         }
     }
 
     fn media_type(self) -> &'static str {
         match self {
-            Self::Png => "image/png",
             Self::Jpeg => "image/jpeg",
+            Self::Gif => "image/gif",
+            _ => "image/png",
         }
     }
 }
@@ -151,6 +160,41 @@ impl PreparedPreview for PreparedImagePreview {
         let source = read_source_bounded(&self.source, &self.source_version, context, reader)?;
         context.ensure_active().map_err(map_context_error)?;
 
+        if matches!(
+            self.expected_format,
+            RasterFormat::Svg | RasterFormat::Heic | RasterFormat::Avif | RasterFormat::Gif
+        ) {
+            if !source.complete {
+                return Err(PreviewProviderError::Failed);
+            }
+            let _lease = decoder_admission
+                .try_acquire(
+                    context.request_id(),
+                    context.session_id(),
+                    context.scheduler_cancellation(),
+                )
+                .map_err(map_decoder_acquire_error)?;
+            let (bytes, partial) = formats::render(&source.bytes, self.expected_format, context)?;
+            context.ensure_active().map_err(map_context_error)?;
+            let mime = self.expected_format.media_type();
+            let asset_token = publisher
+                .publish_asset(context, mime, bytes)
+                .map_err(map_asset_error)?;
+            return Ok(PreviewProviderResult {
+                representation: PreviewRepresentation::Image {
+                    original_size: None,
+                    source_digest: None,
+                    asset_token,
+                    media_type: mime.into(),
+                },
+                completeness: if partial {
+                    PreviewCompleteness::Partial
+                } else {
+                    PreviewCompleteness::Complete
+                },
+                warnings: Vec::new(),
+            });
+        }
         // try_acquire is deliberately non-blocking: a full scheduler is a
         // provider-local fallback rather than an unbounded Preview worker
         // wait. The adapter's blocking acquire remains available to the
@@ -163,14 +207,21 @@ impl PreparedPreview for PreparedImagePreview {
         )?;
 
         // A single-frame PNG copy cannot preserve an animated source.
-        let still = self.expected_format != RasterFormat::Png
-            || image::codecs::png::PngDecoder::new(Cursor::new(&source.bytes))
-                .and_then(|png| png.is_apng())
-                .is_ok_and(|animated| !animated);
+        let still = self.expected_format == RasterFormat::Jpeg
+            || (self.expected_format == RasterFormat::Png
+                && image::codecs::png::PngDecoder::new(Cursor::new(&source.bytes))
+                    .and_then(|png| png.is_apng())
+                    .is_ok_and(|animated| !animated));
         let original_size =
             (source.complete && still).then_some([decoded.width(), decoded.height()]);
         let normalized = encode_normalized_image(decoded, self.expected_format)?;
-        let completeness = if source.complete && !normalized.reduced {
+        let completeness = if source.complete
+            && !normalized.reduced
+            && !matches!(self.expected_format, RasterFormat::Tiff)
+            && !(self.expected_format == RasterFormat::Webp
+                && source.bytes.get(12..16) == Some(b"VP8X")
+                && source.bytes.get(20).is_some_and(|v| v & 2 != 0))
+        {
             PreviewCompleteness::Complete
         } else {
             PreviewCompleteness::Partial
@@ -235,6 +286,13 @@ fn format_from_extension(extension: &str) -> Option<RasterFormat> {
         .as_str()
     {
         "png" => Some(RasterFormat::Png),
+        "bmp" => Some(RasterFormat::Bmp),
+        "webp" => Some(RasterFormat::Webp),
+        "tif" | "tiff" => Some(RasterFormat::Tiff),
+        "heic" | "heif" => Some(RasterFormat::Heic),
+        "avif" => Some(RasterFormat::Avif),
+        "gif" => Some(RasterFormat::Gif),
+        "svg" => Some(RasterFormat::Svg),
         "jpg" | "jpeg" => Some(RasterFormat::Jpeg),
         _ => None,
     }
@@ -243,6 +301,13 @@ fn format_from_extension(extension: &str) -> Option<RasterFormat> {
 fn format_from_media_type(media_type: &str) -> Option<RasterFormat> {
     match media_type.trim().to_ascii_lowercase().as_str() {
         "image/png" => Some(RasterFormat::Png),
+        "image/bmp" | "image/x-ms-bmp" => Some(RasterFormat::Bmp),
+        "image/webp" => Some(RasterFormat::Webp),
+        "image/tiff" => Some(RasterFormat::Tiff),
+        "image/heic" | "image/heif" => Some(RasterFormat::Heic),
+        "image/avif" => Some(RasterFormat::Avif),
+        "image/gif" => Some(RasterFormat::Gif),
+        "image/svg+xml" => Some(RasterFormat::Svg),
         "image/jpeg" | "image/jpg" => Some(RasterFormat::Jpeg),
         _ => None,
     }
@@ -300,11 +365,19 @@ fn decode_normalized_image(
     context: &PreviewOperationContext,
     decoder_admission: &PreviewDecoderResourceLeaseAdapter,
 ) -> Result<(image::DynamicImage, Option<ResourceLease>), PreviewProviderError> {
-    let reader = ImageReader::new(Cursor::new(source))
+    let mut reader = ImageReader::new(Cursor::new(source))
         .with_guessed_format()
         .map_err(|_| PreviewProviderError::CorruptSource)?;
+    let mut initial = Limits::default();
+    initial.max_alloc = Some(MAX_IMAGE_DECODE_BYTES);
+    initial.max_image_width = Some(MAX_IMAGE_SOURCE_WIDTH);
+    initial.max_image_height = Some(MAX_IMAGE_SOURCE_HEIGHT);
+    reader.limits(initial);
     let actual_format = match reader.format() {
         Some(ImageFormat::Png) => RasterFormat::Png,
+        Some(ImageFormat::Bmp) => RasterFormat::Bmp,
+        Some(ImageFormat::WebP) => RasterFormat::Webp,
+        Some(ImageFormat::Tiff) => RasterFormat::Tiff,
         Some(ImageFormat::Jpeg) => RasterFormat::Jpeg,
         _ => return Err(PreviewProviderError::Unsupported),
     };
@@ -312,9 +385,10 @@ fn decode_normalized_image(
         return Err(PreviewProviderError::CorruptSource);
     }
 
-    let mut decoder = reader
-        .into_decoder()
-        .map_err(|_| PreviewProviderError::CorruptSource)?;
+    let mut decoder = reader.into_decoder().map_err(|error| match error {
+        image::ImageError::Limits(_) => PreviewProviderError::Failed,
+        _ => PreviewProviderError::CorruptSource,
+    })?;
     let (width, height) = decoder.dimensions();
     let pixels = u64::from(width).saturating_mul(u64::from(height));
     if width == 0
@@ -579,9 +653,23 @@ fn encode_normalized_image(
         image
     };
     let mut writer = LimitedImageWriter::new(MAX_IMAGE_ASSET_BYTES);
-    image
-        .write_to(&mut writer, format.image_format())
-        .map_err(|_| PreviewProviderError::Failed)?;
+    if format == RasterFormat::Jpeg {
+        image
+            .write_to(&mut writer, format.image_format())
+            .map_err(|_| PreviewProviderError::Failed)?;
+    } else {
+        use image::codecs::png::{CompressionType, FilterType, PngEncoder};
+        use image::ImageEncoder;
+        let pixels = image.into_rgba8();
+        PngEncoder::new_with_quality(&mut writer, CompressionType::Fast, FilterType::Sub)
+            .write_image(
+                &pixels,
+                output_width,
+                output_height,
+                image::ExtendedColorType::Rgba8,
+            )
+            .map_err(|_| PreviewProviderError::Failed)?;
+    }
     Ok(NormalizedImage {
         bytes: writer.into_bytes(),
         reduced,
@@ -743,7 +831,7 @@ mod tests {
     }
 
     #[test]
-    fn image_hints_require_consistent_png_or_jpeg_metadata() {
+    fn image_hints_require_consistent_image_metadata() {
         assert_eq!(
             hinted_format(Some("png"), Some("image/png")),
             Some(RasterFormat::Png)
@@ -754,7 +842,10 @@ mod tests {
         );
         assert_eq!(hinted_format(Some("png"), Some("image/jpeg")), None);
         assert_eq!(hinted_format(Some("txt"), Some("image/png")), None);
-        assert_eq!(hinted_format(Some("svg"), Some("image/svg+xml")), None);
+        assert_eq!(
+            hinted_format(Some("svg"), Some("image/svg+xml")),
+            Some(RasterFormat::Svg)
+        );
     }
 
     #[test]

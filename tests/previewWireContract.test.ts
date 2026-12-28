@@ -32,7 +32,7 @@ const representations: PreviewRepresentation[] = [
   { family: "table", encodedTable: "[]" },
   { family: "image", assetToken: "preview-asset-image", mediaType: "image/png" },
   { family: "pdf", assetToken: "preview-asset-pdf", mediaType: "application/pdf", lengthBytes: 2 * 1024 * 1024 },
-  { family: "media", assetToken: "preview-asset-media", mediaType: "audio/mpeg" },
+  { family: "media", assetToken: "preview-asset-media", mediaType: "audio/mpeg", lengthBytes: 300 },
   { family: "folder_summary", encodedSummary: "{}" },
   { family: "archive_tree", encodedTree: "{}" },
   { family: "native_opaque", host: "zen_floating", token: "native-token" }
@@ -101,6 +101,21 @@ describe("W3-01 strict Preview wire", () => {
       effectiveCapabilities: capabilities,
       path: "C:\\secret"
     })).toThrow("preview_wire_unknown_or_missing_field");
+  });
+
+  it("limits media to local range assets and validated cover pairs", () => {
+    const audio = { family: "media" as const, assetToken: "track-token", mediaType: "audio/mpeg", lengthBytes: 1024 };
+    const tags = { title: "Test", artist: null, album: null, artwork: "art-token", artworkMime: "image/png" as const };
+    const parse = (changes: Record<string, unknown>) => parsePreviewRepresentationEnvelope(
+      { ...envelope(audio), representation: { ...audio, ...changes } }, "zen_floating"
+    ).representation;
+    expect(parse({ tags })).toEqual({ ...audio, tags });
+    expect(parse({ lengthBytes: 2 ** 34 })).toEqual({ ...audio, lengthBytes: 2 ** 34 });
+    for (const fields of [
+      { lengthBytes: 0 }, { lengthBytes: 2 ** 37 + 1 }, { mediaType: "text/html" },
+      { path: "external" }, { tags, mediaType: "video/mp4" }, { tags: { ...tags, artwork: null } },
+      { tags: { ...tags, artworkMime: "image/svg+xml" } }, { tags: { ...tags, title: "X".repeat(513) } }
+    ]) expect(() => parse(fields)).toThrow();
   });
 
   it("requires a positive PDF length within the frozen range policy", () => {

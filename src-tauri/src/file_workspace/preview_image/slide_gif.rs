@@ -71,7 +71,10 @@ mod tests {
         assert_eq!(image.get_pixel(0, 0)[3], 0);
         assert_eq!(image.get_pixel(1, 0)[3], 0);
         assert_eq!(image.get_pixel(2, 0).0, [255, 0, 0, 255]);
-        assert_eq!(hinted_format(Some("gif"), Some("image/gif")), None);
+        assert_eq!(
+            hinted_format(Some("gif"), Some("image/gif")),
+            Some(super::super::RasterFormat::Gif)
+        );
         assert!(first_frame(&bytes, 3).is_none());
     }
 

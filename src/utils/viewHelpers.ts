@@ -74,6 +74,20 @@ export function formatDisplayPath(path: string, platform?: "windows" | "unix") {
   return shouldUseWindowsSeparators ? display.replace(/\//g, "\\") : display.replace(/\\/g, "/");
 }
 
+/** For the information panel only. Keep drive roots and UNC shares intact. */
+export function parentDisplayLocation(path: string) {
+  const display = formatDisplayPath(path);
+  const separator = display.includes("\\") ? "\\" : "/";
+  const trimmed = display.replace(/[\\/]+$/, "");
+  if (!trimmed || /^[A-Za-z]:$/.test(trimmed)) return display;
+  if (/^\\\\[^\\]+\\[^\\]+$/.test(trimmed)) return trimmed;
+  const cut = trimmed.lastIndexOf(separator);
+  if (cut < 0) return trimmed;
+  const parent = trimmed.slice(0, cut);
+  if (cut === 0 || /^[A-Za-z]:$/.test(parent)) return parent + separator;
+  return parent.startsWith("\\\\") ? parent.slice(2).split("\\").join(" / ") : parent;
+}
+
 export function libraryScopeLabel(scope: LibraryScope, allLabel: string, emptyLabel: string, maxLength = 64) {
   if (scope.kind === "all") return allLabel;
   if (!scope.roots.length) return emptyLabel;

@@ -15,6 +15,7 @@ mod folder;
 mod known_locations;
 mod launch;
 mod location;
+pub mod media;
 pub(crate) mod places;
 mod preview;
 mod runtime;

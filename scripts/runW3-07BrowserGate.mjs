@@ -14,7 +14,7 @@ if (EXPECTED_CHECKOUT_SHA) assertCheckoutEvidence(EXPECTED_CHECKOUT_SHA, ACTUAL_
 
 const TASK_TEMP_DIR = path.resolve(".tmp-tests/w3-07-browser-runtime");
 const ARTIFACT_DIR = path.resolve(".tmp-tests/w3-07-browser-gate");
-const FIXTURE_QUERY = "w3-07-browser-fixture=folders&w3-02-browser-fixture=preview&w3-03-browser-fixture=pinned";
+const FIXTURE_QUERY = "finder-fixture=1&w3-07-browser-fixture=folders&w3-02-browser-fixture=preview&w3-03-browser-fixture=pinned";
 
 process.env.TEMP = TASK_TEMP_DIR;
 process.env.TMP = TASK_TEMP_DIR;
@@ -51,7 +51,7 @@ async function assertPageIdentity(page, label) {
     bodyTextLength: document.body.textContent?.trim().length ?? 0,
     frameworkOverlay: Boolean(document.querySelector("vite-error-overlay, .vite-error-overlay"))
   }));
-  assert(identity.title.includes("Zen"), `${label}: unexpected page title ${identity.title}`);
+  assert(identity.title === "Fylura", `${label}: unexpected page title ${identity.title}`);
   assert(identity.bodyTextLength > 0, `${label}: blank application DOM`);
   assert(!identity.frameworkOverlay, `${label}: framework error overlay mounted`);
 }
@@ -84,18 +84,15 @@ async function choose(page, surface, text, role = "option", domClick = false) {
 }
 
 async function openBrowse(page) {
-  if (await page.getByRole("tab", { name: "Browse Folder", exact: true }).count() === 0) {
-    await page.getByRole("button", { name: "Files", exact: true }).click();
+  if (!await page.locator('[data-workbench-ready="true"]').count()) {
+    await page.locator("[data-nav-target=library]").click();
   }
-  await page.getByRole("tab", { name: "Browse Folder", exact: true }).click();
   await page.waitForSelector('.file-library-workspace[data-mode="browse"]');
-  if (await page.locator('[data-browse-state="current-folder"]').count() === 0) {
-    const openable = page.locator('[data-browse-location-openable="true"] [data-browse-location-action="open"]');
-    await openable.first().waitFor({ state: "visible" });
-    await openable.first().click();
+  if (!await page.locator('[data-browse-state="current-folder"]').count()) {
+    await page.getByRole("button", { name: /^Desktop,? Available$/i }).first().click();
   }
   await page.locator('[data-browse-state="current-folder"]').waitFor({ state: "visible" });
-  await page.locator('[data-browse-query-controls="true"]').waitFor({ state: "visible" });
+  await page.locator('[data-file-library-local-search="true"]').waitFor({ state: "visible" });
   const list = page.locator('[data-shared-file-list="true"][data-shared-file-list-source="browse"]');
   await list.locator('[role="option"]').first().waitFor({ state: "visible" });
   return list;
@@ -203,6 +200,11 @@ async function assertFolder(page, label, host = "zen-floating", state = null) {
   assert((await representation.textContent())?.includes("Inspected") === true, `${label}: progress label missing`);
   assert((await representation.textContent())?.includes("Accepted children") === true, `${label}: accepted count missing`);
   assert((await representation.textContent())?.includes("C:\\") !== true, `${label}: path-like content rendered`);
+  const visibleTop = await representation.evaluate(article => {
+    const viewport = article.closest(".zc-quick-preview-content");
+    return viewport && article.getBoundingClientRect().top >= viewport.getBoundingClientRect().top - 1;
+  });
+  assert(visibleTop, label + ": folder heading starts above the scrollable viewport");
   assert(await representation.locator("a").count() === 0, `${label}: FolderSummary rendered navigation links`);
   return representation;
 }
@@ -300,7 +302,13 @@ async function exerciseViewport(viewport) {
       await assertPageIdentity(page, "100k folder reload");
       list = await chooseFolder(page, "w3-07-100000-folder");
       await openFloating(page, list, "100k folder Floating");
-      await assertFolder(page, "100k folder Complete", "zen-floating", "complete");
+      const long = await assertFolder(page, "100k folder Complete", "zen-floating", "complete");
+      const items = long.locator("[data-preview-folder-sample] li");
+      assert(await items.count() === 32, "expected a full folder sample");
+      assert(!(await items.first().innerText()).includes("directory"), "raw file kind leaked through");
+      await items.last().scrollIntoViewIfNeeded();
+      assert(await items.last().evaluate(row => row.getBoundingClientRect().bottom <=
+        row.closest(".zc-quick-preview-content").getBoundingClientRect().bottom + 1), "last folder child unreachable");
       await closeFloating(page, "100k folder Close");
       list = await chooseFolder(page, "w3-07-100001-folder");
       await openFloating(page, list, "100001 folder Floating");

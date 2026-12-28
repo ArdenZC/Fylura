@@ -11,13 +11,13 @@ export const CHUNK = 1024 * 1024;
 
 // Never build a file:// URL or expose a source path to a decoder. A media URL
 // is just the same session-bound request sent over the streaming transport.
-export function previewStreamUrl(binding: PreviewAssetRequest) {
+export function previewStreamUrl(binding: PreviewAssetRequest, pcm = false) {
   const bytes = new TextEncoder().encode(JSON.stringify(binding));
   const key = btoa(String.fromCharCode(...bytes))
     .replaceAll("+", "-")
     .replaceAll("/", "_")
     .replace(/=+$/, "");
-  return convertFileSrc(key, "fylura-media");
+  return convertFileSrc(pcm ? "pcm-" + key : key, "fylura-media");
 }
 
 export async function mediaBlob(
@@ -82,4 +82,32 @@ export function waveformOutline(channel: Float32Array) {
     .map(([x, y]) => x + "," + (24 - y))
     .concat(outline.reverse().map(([x, y]) => x + "," + (24 + y)))
     .join(" ");
+}
+
+// A request without a range on the current playback token can yield a
+// bounded PCM rendition. It cannot return the original stream or a new URL.
+export async function compatibleWave(
+  binding: PreviewAssetRequest,
+  request: RequestAsset,
+  signal: AbortSignal
+) {
+  signal.throwIfAborted();
+  const asset = await request(binding);
+  signal.throwIfAborted();
+  const b = asset.bytes;
+  if (
+    asset.mediaType !== "audio/wav" ||
+    b.length <= 44 ||
+    b.length > 16 * CHUNK ||
+    b[0] !== 82 ||
+    b[1] !== 73 ||
+    b[2] !== 70 ||
+    b[3] !== 70 ||
+    b[8] !== 87 ||
+    b[9] !== 65 ||
+    b[10] !== 86 ||
+    b[11] !== 69
+  )
+    throw new Error("preview_audio_decode_failed");
+  return Uint8Array.from(b);
 }

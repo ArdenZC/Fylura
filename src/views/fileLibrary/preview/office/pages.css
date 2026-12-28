@@ -145,6 +145,18 @@ button.zc-office-mode:hover,
   width: 100%;
   height: 100%;
 }
+/* WebKit can resolve a percentage height to zero inside an inline box
+   whose height comes from aspect-ratio. Fill the reserved Word frame
+   directly, including when a narrow column scales its width down. */
+.zc-word-picture {
+  position: relative;
+}
+.zc-word-picture > .zc-office-picture {
+  position: absolute;
+  inset: 0;
+  width: auto;
+  height: auto;
+}
 .zc-office-picture :is(img, svg) {
   display: block;
   position: absolute;

@@ -56,6 +56,7 @@ mod eligibility;
 mod extractors;
 mod office_layout;
 mod office_visual;
+pub(crate) use office_visual::portable;
 pub use office_visual::OfficeLayout;
 pub(crate) use office_visual::{OfficeAsset, OfficePage};
 mod policy;

@@ -83,6 +83,7 @@ struct AssetRecord {
     source_version: String,
     media_type: String,
     backing: AssetBacking,
+    pcm: Option<Arc<Vec<u8>>>,
     expires_at: Instant,
 }
 
@@ -242,6 +243,42 @@ impl PreviewAssetRegistry {
             }),
             AssetBacking::Range { .. } => Err(PreviewAssetReadError::InvalidOrStale),
         }
+    }
+
+    /// A compatibility rendition shares the original range token's lifetime
+    /// and the same byte budget as images. The caller revalidates the range
+    /// before every use, including cache hits.
+    pub(crate) fn pcm(
+        &self,
+        request: &PreviewAssetRequest,
+        decoded: Option<Vec<u8>>,
+    ) -> Option<Arc<Vec<u8>>> {
+        let mut state = lock(&self.state);
+        if state.disposed {
+            return None;
+        }
+        prune_expired(&mut state);
+        let total = state.total_bytes;
+        let record = state.records.get_mut(&request.asset_token)?;
+        if record.session_id != request.session_id
+            || record.request_id != request.request_id
+            || record.source_version != request.source_version
+            || !matches!(record.backing, AssetBacking::Range { .. })
+        {
+            return None;
+        }
+        if let Some(data) = &record.pcm {
+            return Some(data.clone());
+        }
+        let data = decoded?;
+        let new_total = total.checked_add(data.len())?;
+        if data.len() > MAX_PREVIEW_ASSET_BYTES || new_total > MAX_PREVIEW_ASSET_TOTAL_BYTES {
+            return None;
+        }
+        let data = Arc::new(data);
+        record.pcm = Some(data.clone());
+        state.total_bytes = new_total;
+        Some(data)
     }
 
     /// Read one exact, bounded range from an opaque range-backed asset. The
@@ -495,6 +532,7 @@ impl PreviewAssetPublisher for PreviewAssetRegistry {
                 request_id: context.request_id().to_string(),
                 source_version,
                 media_type: media_type.to_string(),
+                pcm: None,
                 backing: AssetBacking::Bytes(bytes),
                 expires_at: Instant::now() + PREVIEW_ASSET_TTL,
             },
@@ -544,6 +582,7 @@ impl PreviewAssetPublisher for PreviewAssetRegistry {
                 request_id: context.request_id().to_string(),
                 source_version: source_version.to_string(),
                 media_type: media_type.to_string(),
+                pcm: None,
                 backing: AssetBacking::Range {
                     source: source.clone(),
                     cancellation: context.cancellation(),
@@ -621,7 +660,7 @@ where
         if let Some(record) = state.records.remove(&token) {
             let bytes = match record.backing {
                 AssetBacking::Bytes(bytes) => bytes.len(),
-                AssetBacking::Range { .. } => 0,
+                AssetBacking::Range { .. } => record.pcm.as_ref().map_or(0, |pcm| pcm.len()),
             };
             state.total_bytes = state.total_bytes.saturating_sub(bytes);
         }

@@ -2,7 +2,15 @@ import { Music2 } from "lucide-react";
 import { MediaControls } from "./MediaControls";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { Translator } from "../../../types/ui";
-import { CHUNK, mediaBlob, previewStreamUrl, waveform, type Media, type RequestAsset } from "./mediaSource";
+import {
+  CHUNK,
+  compatibleWave,
+  mediaBlob,
+  previewStreamUrl,
+  waveform,
+  type Media,
+  type RequestAsset
+} from "./mediaSource";
 import "./mediaPreview.css";
 
 interface Props {
@@ -70,6 +78,8 @@ export function MediaPreview({ media, title, previewId, requestId, sourceVersion
     let triedStream = false;
     let triedBlob = false;
     let repacked = false;
+    let converting = false;
+    let pcmRequested = false;
     const fail = () => {
       if (signal.aborted) return;
       el.pause();
@@ -87,9 +97,9 @@ export function MediaPreview({ media, title, previewId, requestId, sourceVersion
       url = URL.createObjectURL(small);
       setSource(url);
     };
-    const stream = () => {
+    const stream = (pcm = false) => {
       triedStream = true;
-      setSource(previewStreamUrl(binding));
+      setSource(previewStreamUrl(binding, pcm));
       // Keep a paused stream usable while the preview is open. The same
       // one-byte gate re-checks access, current identity and idle expiry.
       lease = window.setInterval(() => {
@@ -103,7 +113,7 @@ export function MediaPreview({ media, title, previewId, requestId, sourceVersion
       }, 20000);
     };
     const failed = () => {
-      if (signal.aborted) return;
+      if (signal.aborted || converting) return;
       window.clearInterval(lease);
       window.clearTimeout(startup);
       // Some WebKit decoders accept a typed range response but reject
@@ -116,20 +126,51 @@ export function MediaPreview({ media, title, previewId, requestId, sourceVersion
           // Non-native hosts may not have a protocol handler.
         }
       }
+      if (
+        !video &&
+        !pcmRequested &&
+        lengthBytes <= 16 * CHUNK &&
+        ["audio/flac", "audio/ogg", "audio/mp4", "audio/webm", "audio/aac", "audio/wav"].includes(mediaType)
+      ) {
+        pcmRequested = true;
+        try {
+          stream(true);
+          return;
+        } catch {
+          /* Web-only hosts may have no native protocol. */
+        }
+      }
       if (!triedBlob && lengthBytes <= 16 * CHUNK) {
         void inline().catch(fail);
       } else if (
         !repacked &&
         small &&
-        ["video/x-msvideo", "video/x-matroska", "video/quicktime"].includes(mediaType)
+        [
+          "video/x-msvideo",
+          "video/x-matroska",
+          "video/quicktime",
+          "video/webm",
+          "audio/flac",
+          "audio/ogg",
+          "audio/wav",
+          "audio/mp4",
+          "audio/webm",
+          "audio/aac"
+        ].includes(mediaType)
       ) {
         repacked = true;
+        converting = true;
         const input = small;
-        void import("./mediaRemux")
-          .then(({ remux }) => remux(input, signal))
+        const pcm = () => compatibleWave(binding, request, signal);
+        const converted = video
+          ? import("./mediaRemux").then(({ remux }) => remux(input, signal, pcm))
+          : pcm().then((bytes) => new Blob([bytes], { type: "audio/wav" }));
+        void converted
           .then((result) => {
             if (signal.aborted) return;
-            URL.revokeObjectURL(url);
+            converting = false;
+            if (url) URL.revokeObjectURL(url);
+            if (!video) small = result;
             url = URL.createObjectURL(result);
             setSource(url);
           })

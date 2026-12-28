@@ -418,7 +418,7 @@ export function previewTypeIcon(
   if (type.startsWith("video/") || ["mp4", "m4v", "mov", "mkv", "webm", "avi"].includes(ext)) return Film;
   if (type.startsWith("audio/") || ["mp3", "wav", "wave", "flac", "m4a", "aac", "ogg", "opus", "oga", "weba"].includes(ext)) return Music;
   if (["zip", "gz", "tgz", "tar", "7z", "rar", "dmg"].includes(ext)) return Archive;
-  if (["xls", "xlsx", "xlsm", "xlt", "xltm", "xltx", "csv", "tsv", "numbers"].includes(ext)) return Table;
-  if (["pdf", "doc", "docx", "docm", "dot", "dotm", "dotx", "md", "txt", "rtf", "ppt", "pptx", "pptm", "pps", "ppsm", "ppsx", "pot", "potm", "potx", "key"].includes(ext)) return FileText;
+  if (["xls", "xlsx", "xlsm", "xlt", "xltm", "xltx", "ods", "csv", "tsv", "numbers"].includes(ext)) return Table;
+  if (["pdf", "doc", "docx", "docm", "dot", "dotm", "dotx", "md", "txt", "rtf", "html", "htm", "xhtml", "epub", "odt", "odp", "ppt", "pptx", "pptm", "pps", "ppsm", "ppsx", "pot", "potm", "potx", "key"].includes(ext)) return FileText;
   return File;
 }

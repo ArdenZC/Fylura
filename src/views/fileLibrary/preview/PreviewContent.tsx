@@ -1,3 +1,4 @@
+import { PageReader } from "./PageReader";
 import { MediaPreview } from "./MediaPreview";
 import { OfficeReadingView } from "./OfficeReadingView";
 import { PreviewImageViewer } from "./PreviewImageViewer";
@@ -176,6 +177,25 @@ export function renderPreviewBody(
           assets={{previewId:snapshot.previewId,requestId:snapshot.requestId,sourceVersion:snapshot.sourceVersion ?? envelope.sourceVersion,request:requestPreviewAsset}} completeness={envelope.completeness}
           selectable={envelope.capabilities.canSelectText && snapshot.effectiveCapabilities.canSelectText}
           canSearch={canSearch} canZoom={canZoom} zh={zh} t={t} />;
+      }
+      if (representation.family === "text" &&
+          (representation.language === "html" || representation.language === "epub")) {
+        return (
+          <PageReader
+            key={JSON.stringify([snapshot.previewId, snapshot.requestId, envelope.sourceVersion])}
+            assets={{
+              previewId: snapshot.previewId,
+              requestId: snapshot.requestId,
+              sourceVersion: snapshot.sourceVersion ?? envelope.sourceVersion,
+              request: requestPreviewAsset
+            }}
+            book={representation.language === "epub"}
+            text={representation.text}
+            partial={envelope.completeness !== "complete"}
+            selectable={envelope.capabilities.canSelectText && snapshot.effectiveCapabilities.canSelectText}
+            canSearch={canSearch} canZoom={canZoom} zh={zh} t={t}
+          />
+        );
       }
       const markdown = representation.family === "safe_html";
       const body = representation.family === "text"

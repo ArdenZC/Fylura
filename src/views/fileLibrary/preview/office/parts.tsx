@@ -43,9 +43,8 @@ export function OfficeAssets({
     [request, previewId, requestId, sourceVersion]
   );
   useEffect(() => () => slides?.clear(), [slides]);
-  const [images, setImages] = useState<ReadonlyMap<string, string | null>>(() => new Map());
-  useEffect(() => {
-    if (!layout || !request || !previewId || !requestId || !sourceVersion) return;
+  const assets = useMemo(() => {
+    if (!layout) return new Map<string, string>();
     const assets = new Map<string, string>();
     for (const page of [...layout.pages, ...layout.styles]) {
       for (const { a } of all(page, "blip")) {
@@ -57,33 +56,9 @@ export function OfficeAssets({
           assets.set(a.token, a.mime);
       }
     }
-    if (!assets.size) return;
-    const urls = new Map<string, string | null>();
-    const pending = assets.entries();
-    let live = true;
-    const consume = async () => {
-      for (const [assetToken, mime] of pending) {
-        if (!live) return;
-        try {
-          const asset = await request({ previewId, requestId, sourceVersion, assetToken });
-          if (!live) return;
-          if (asset.mediaType !== mime) throw new Error("preview_office_media_mismatch");
-          urls.set(assetToken, URL.createObjectURL(new Blob([Uint8Array.from(asset.bytes)], { type: mime })));
-        } catch {
-          if (!live) return;
-          urls.set(assetToken, null);
-        }
-        setImages(new Map(urls));
-      }
-    };
-    // Limit concurrent binary responses while prioritizing the opening page.
-    void consume();
-    void consume();
-    return () => {
-      live = false;
-      for (const url of urls.values()) if (url) URL.revokeObjectURL(url);
-    };
-  }, [layout, request, previewId, requestId, sourceVersion]);
+    return assets;
+  }, [layout]);
+  const images = useDocumentPictures(value, assets);
   return (
     <SlideAssets.Provider value={slides}>
       <Assets.Provider value={images}>{children}</Assets.Provider>
@@ -201,4 +176,39 @@ export function Paper({ width, height, children }: { width: number; height?: num
       {children}
     </div>
   );
+}
+
+export function useDocumentPictures(value: AssetSource | undefined, assets: ReadonlyMap<string, string>) {
+  const { request, previewId, requestId, sourceVersion } = value ?? {};
+  const [images, setImages] = useState<ReadonlyMap<string, string | null>>(() => new Map());
+  useEffect(() => {
+    if (!request || !previewId || !requestId || !sourceVersion) return;
+    if (!assets.size) return;
+    const urls = new Map<string, string | null>();
+    const pending = assets.entries();
+    let live = true;
+    const consume = async () => {
+      for (const [assetToken, mime] of pending) {
+        if (!live) return;
+        try {
+          const asset = await request({ previewId, requestId, sourceVersion, assetToken });
+          if (!live) return;
+          if (asset.mediaType !== mime) throw new Error("preview_office_media_mismatch");
+          urls.set(assetToken, URL.createObjectURL(new Blob([Uint8Array.from(asset.bytes)], { type: mime })));
+        } catch {
+          if (!live) return;
+          urls.set(assetToken, null);
+        }
+        setImages(new Map(urls));
+      }
+    };
+    // Limit concurrent binary responses while prioritizing the opening page.
+    void consume();
+    void consume();
+    return () => {
+      live = false;
+      for (const url of urls.values()) if (url) URL.revokeObjectURL(url);
+    };
+  }, [assets, request, previewId, requestId, sourceVersion]);
+  return images;
 }

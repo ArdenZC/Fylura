@@ -1306,7 +1306,9 @@ fn preview_format_corpus() {
         let name = item.file_name().to_str().unwrap().to_owned();
         let extension = name.rsplit('.').next().unwrap();
         let expected = match extension {
-            "xls" | "doc" | "ppt" | "docm" | "pptm" | "xlsm" => "office",
+            "xls" | "doc" | "ppt" | "docx" | "pptx" | "xlsx" | "docm" | "pptm" | "xlsm" | "odt"
+            | "ods" | "odp" | "rtf" => "office",
+            "html" | "htm" | "epub" => "reading",
             "rar" | "7z" | "tar" | "gz" | "tgz" | "zip" => "archive",
             "mp4" | "mkv" | "webm" | "mov" | "avi" | "ogg" | "mp3" | "m4a" | "aac" | "flac"
             | "wav" => "media",
@@ -1338,9 +1340,31 @@ fn preview_format_corpus() {
                 .unwrap()
         };
         let actual = match snap.representation.as_ref().map(|e| &e.representation) {
-            Some(Rep::Text { text, .. })
+            Some(Rep::Text {
+                text,
+                language: Some(language),
+                ..
+            }) if matches!(language.as_str(), "html" | "epub") && text.contains("FyluraSample") => {
+                "reading"
+            }
+            Some(Rep::Text { text, office, .. })
                 if text.contains("FyluraSample") && !text.contains("INERT_PREVIEW_MARKER") =>
             {
+                if matches!(
+                    extension,
+                    "doc"
+                        | "xls"
+                        | "ppt"
+                        | "docx"
+                        | "pptx"
+                        | "xlsx"
+                        | "odt"
+                        | "ods"
+                        | "odp"
+                        | "rtf"
+                ) {
+                    assert!(office.is_some(), "expected layout for {name}");
+                }
                 "office"
             }
             Some(Rep::ArchiveTree { encoded_tree })
@@ -1368,6 +1392,11 @@ fn preview_format_corpus() {
             Some(Rep::Media {
                 asset_token, tags, ..
             }) => {
+                if matches!(name.as_str(), "sample.ogg" | "sample.flac" | "sample.mkv") {
+                    let wav = artifact(asset_token, None);
+                    assert_eq!(wav.media_type, "audio/wav");
+                    assert!(wav.bytes.starts_with(b"RIFF") && wav.bytes.len() > 44);
+                }
                 if extension == "mp3" {
                     let tags = tags.as_ref().unwrap();
                     assert_eq!(tags.title.as_deref(), Some("Signal Study"));
@@ -1399,7 +1428,17 @@ fn streaming_preview_seeks_and_revokes_after_switch() {
     use tauri::http::Request;
     let fixture = Fixture::new("local-media");
     let mut bytes = vec![0; 2 * 1024 * 1024];
-    bytes[..12].copy_from_slice(b"RIFFabcdWAVE");
+    let size = bytes.len() as u32;
+    bytes[..4].copy_from_slice(b"RIFF");
+    bytes[4..8].copy_from_slice(&(size - 8).to_le_bytes());
+    bytes[8..16].copy_from_slice(b"WAVEfmt ");
+    bytes[16..20].copy_from_slice(&16u32.to_le_bytes());
+    bytes[20..24].copy_from_slice(&[1, 0, 1, 0]);
+    bytes[24..28].copy_from_slice(&44100u32.to_le_bytes());
+    bytes[28..32].copy_from_slice(&88200u32.to_le_bytes());
+    bytes[32..36].copy_from_slice(&[2, 0, 16, 0]);
+    bytes[36..40].copy_from_slice(b"data");
+    bytes[40..44].copy_from_slice(&(size - 44).to_le_bytes());
     bytes[2 * 1024 * 1024 - 1] = 97;
     fs::write(fixture.root.join("track.wav"), bytes).unwrap();
     let runtime = fixture.runtime();
@@ -1426,8 +1465,20 @@ fn streaming_preview_seeks_and_revokes_after_switch() {
             .unwrap()
     };
     let read = |id: &str, r: &str| super::media::serve(&runtime, &make(id, r));
+    let compatible = |id: &str, r: &str| {
+        let mut req = make(id, r);
+        *req.uri_mut() = format!("/pcm-{}", req.uri().path().trim_start_matches('/'))
+            .parse()
+            .unwrap();
+        super::media::serve(&runtime, &req)
+    };
+    assert!(compatible("other", "bytes=0-1").is_none());
     assert!(read("other", "bytes=0-1").is_none());
     let id = &snap.request_id;
+    let converted = compatible(id, "bytes=0-3").unwrap();
+    assert_eq!(converted.status(), 206);
+    assert_eq!(converted.body(), b"RIFF");
+    assert_eq!(compatible(id, "bytes=-1").unwrap().body(), &vec![97]);
     assert_eq!(read(id, "bytes=0-").unwrap().body().len(), 1024 * 1024);
     assert_eq!(read(id, "bytes=2097152-").unwrap().status(), 416);
     let last = read(id, "bytes=-1").unwrap();
@@ -1444,6 +1495,7 @@ fn streaming_preview_seeks_and_revokes_after_switch() {
         })
         .unwrap();
     assert!(read(id, "bytes=0-1").is_none());
+    assert!(compatible(id, "bytes=0-3").is_none());
     runtime.dispose_preview(request).unwrap();
     assert!(runtime.dispose());
 }

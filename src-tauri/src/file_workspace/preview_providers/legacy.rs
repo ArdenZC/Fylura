@@ -1,12 +1,9 @@
-//! Legacy Office uses the existing read-only paged reader without pretending
-//! that extracted text is a page-faithful rendering. Never open a file path,
+//! Keep bounded text when legacy layout is unavailable. Never open a file path,
 //! dispatch Office, supply a password or hand macros or markup to the webview.
 use super::*;
 use office_oxide::{options::ParseOptions, ppt::TextType, Document, DocumentFormat};
-use std::fmt::Write;
 pub(super) const MAX_INPUT: u64 = 16 * 1024 * 1024;
 const MAX_TEXT: usize = 1024 * 1024;
-const MAX_CELLS: usize = 20_000;
 const MAX_PAGES: usize = 512;
 
 pub(super) fn binary(family: &str) -> bool {
@@ -14,9 +11,9 @@ pub(super) fn binary(family: &str) -> bool {
 }
 pub(super) fn reading_view(family: &'static str) -> &'static str {
     match family {
-        "doc" => "docx",
-        "xls" => "xlsx",
-        "ppt" => "pptx",
+        "doc" | "odt" | "rtf" => "docx",
+        "xls" | "ods" => "xlsx",
+        "ppt" | "odp" => "pptx",
         other => other,
     }
 }
@@ -25,7 +22,8 @@ pub(super) fn read(
     family: &str,
     bytes: Vec<u8>,
     context: &PreviewOperationContext,
-) -> Result<String, PreviewProviderError> {
+    publish: &mut portable::Publish<'_>,
+) -> Result<portable::Output, PreviewProviderError> {
     let invalid = PreviewProviderError::CorruptSource;
     if !bytes.starts_with(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1") || bytes.len() as u64 > MAX_INPUT {
         return Err(invalid);
@@ -47,43 +45,17 @@ pub(super) fn read(
     options.include_hidden_text = false;
     options.include_deleted_text = false;
     options.lazy_pictures = true;
-    let document = Document::from_reader_with(std::io::Cursor::new(bytes), kind, &options)
+    let bytes = std::sync::Arc::<[u8]>::from(bytes);
+    let document = Document::from_reader_with(std::io::Cursor::new(bytes.clone()), kind, &options)
         .map_err(|_| invalid)?;
     let active = || context.ensure_active().map_err(map_context_error);
     active()?;
+    if let Some(view) = portable::legacy_layout(&document, &bytes, &|| active().is_ok(), publish) {
+        active()?;
+        return Ok(view);
+    }
     let mut out = String::new();
-    if let Some(book) = document.as_xls() {
-        let mut cells = 0;
-        'sheets: for sheet in book.sheets.iter().filter(|s| !s.hidden).take(MAX_PAGES) {
-            active()?;
-            if !out.is_empty() {
-                out.push('\x0c');
-            }
-            let _ = writeln!(out, "[{}]", line(&sheet.name));
-            for (r, row) in sheet.rows.iter().enumerate() {
-                if r % 128 == 0 {
-                    active()?;
-                }
-                for c in 0..row.len().min(256) {
-                    let Some(value) = sheet.display_text(r, c) else {
-                        continue;
-                    };
-                    if value.is_empty() {
-                        continue;
-                    }
-                    cells += 1;
-                    if cells > MAX_CELLS || out.len() + value.len() + 32 > MAX_TEXT {
-                        break 'sheets;
-                    }
-                    if c >= 26 {
-                        out.push((b'A' + (c / 26 - 1) as u8) as char);
-                    }
-                    out.push((b'A' + (c % 26) as u8) as char);
-                    let _ = writeln!(out, "{}\t{}", r + 1, line(&value));
-                }
-            }
-        }
-    } else if let Some(deck) = document.as_ppt() {
+    if let Some(deck) = document.as_ppt() {
         for (index, slide) in deck
             .slides
             .iter()
@@ -135,7 +107,7 @@ pub(super) fn read(
     if out.trim().is_empty() {
         return Err(PreviewProviderError::Unsupported);
     }
-    Ok(out)
+    Ok((out, true, None))
 }
 
 fn line(text: &str) -> String {

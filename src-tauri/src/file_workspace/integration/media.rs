@@ -87,6 +87,8 @@ pub(super) fn serve(
     if path.len() > 4096 {
         return None;
     }
+    let decoded = path.strip_prefix("pcm-");
+    let path = decoded.unwrap_or(path);
     let mut binding: PreviewAssetRequestDto =
         serde_json::from_slice(&URL_SAFE_NO_PAD.decode(path).ok()?).ok()?;
     if binding.offset_bytes.is_some() || binding.max_bytes.is_some() {
@@ -121,6 +123,25 @@ pub(super) fn serve(
     {
         return None;
     }
+    let compatible = if decoded.is_some() && media_type.starts_with("audio/") {
+        Some(runtime.compatible_audio(
+            &crate::file_workspace::preview_asset::PreviewAssetRequest {
+                session_id: binding.preview_id.clone(),
+                request_id: binding.request_id.clone(),
+                source_version: binding.source_version.clone(),
+                asset_token: binding.asset_token.clone(),
+            },
+        )?)
+    } else if decoded.is_some() {
+        return None;
+    } else {
+        None
+    };
+    let (len, media_type) = if let Some(data) = &compatible {
+        (data.len() as u64, "audio/wav".to_string())
+    } else {
+        (len, media_type)
+    };
     let mut response = Response::builder()
         .header("Accept-Ranges", "bytes")
         .header("Content-Type", &media_type)
@@ -144,19 +165,21 @@ pub(super) fn serve(
     let size = end - start + 1;
     binding.offset_bytes = Some(start);
     binding.max_bytes = Some(size as u32);
-    let asset = runtime.request_preview_asset(binding).ok()?;
-    if asset.media_type != media_type || asset.bytes.len() as u64 != size {
-        return None;
-    }
+    let bytes = if let Some(data) = compatible {
+        data.get(start as usize..=end as usize)?.to_vec()
+    } else {
+        let asset = runtime.request_preview_asset(binding).ok()?;
+        if asset.media_type != media_type || asset.bytes.len() as u64 != size {
+            return None;
+        }
+        asset.bytes
+    };
     if requested.is_some() || size < len {
         response = response
             .status(206)
             .header("Content-Range", format!("bytes {start}-{end}/{len}"));
     }
-    response
-        .header("Content-Length", size)
-        .body(asset.bytes)
-        .ok()
+    response.header("Content-Length", size).body(bytes).ok()
 }
 #[cfg(test)]
 mod tests {

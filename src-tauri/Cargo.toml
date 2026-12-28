@@ -76,6 +76,9 @@ gif = { version = "0.14.2", default-features = false, features = ["std"] }
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "bmp", "webp", "tiff"] }
 heifer = { version = "1.11", default-features = false, features = ["heic", "avif"] }
 resvg = { version = "0.51", default-features = false, features = ["text", "system-fonts"] }
+roxmltree = "0.21.3"
+encoding_rs = "0.8.35"
+symphonia = { version = "0.5.5", default-features = false, features = ["flac", "ogg", "vorbis", "alac", "isomp4", "mkv", "aac", "pcm", "wav"] }
 office_oxide = { version = "0.1.17", default-features = false }
 rar-reader = "0.1"
 sevenz-rust2 = { version = "0.30", default-features = false }

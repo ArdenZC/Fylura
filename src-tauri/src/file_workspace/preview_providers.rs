@@ -6,6 +6,7 @@
 //! the only authority that resolves and opens bytes.
 
 mod legacy;
+use crate::content::portable;
 pub(crate) mod media;
 
 use super::preview_asset::MAX_PREVIEW_RANGE_SOURCE_BYTES;
@@ -393,6 +394,11 @@ fn office_family(metadata: &PreviewMetadata) -> Option<&'static str> {
         "docx" | "docm" | "dotx" | "dotm" => Some("docx"),
         "xlsx" | "xlsm" | "xltx" | "xltm" => Some("xlsx"),
         "pptx" | "pptm" | "ppsx" | "ppsm" | "potx" | "potm" => Some("pptx"),
+        "rtf" => Some("rtf"),
+        "odt" => Some("odt"),
+        "ods" => Some("ods"),
+        "odp" => Some("odp"),
+        "epub" => Some("epub"),
         "doc" | "dot" => Some("doc"),
         "xls" | "xlt" => Some("xls"),
         "ppt" | "pps" | "pot" => Some("ppt"),
@@ -402,7 +408,9 @@ fn office_family(metadata: &PreviewMetadata) -> Option<&'static str> {
 
 fn supports_text_preview(snapshot: &PreviewSourceSnapshot) -> bool {
     if let Some(family) = office_family(&snapshot.metadata) {
-        let limit = if legacy::binary(family) {
+        let limit = if family == "rtf" {
+            portable::RTF_BYTES
+        } else if legacy::binary(family) {
             legacy::MAX_INPUT
         } else {
             OFFICE_INPUT_BYTES
@@ -442,8 +450,16 @@ impl PreparedPreview for PreparedTextPreview {
                     (family == "pptx").then(|| start.elapsed()),
                 )
             };
-            let (text, truncated, layout) = if size > OFFICE_INLINE_BYTES && !legacy::binary(family)
-            {
+            let (text, truncated, layout) = if matches!(family, "odt" | "ods" | "odp" | "epub") {
+                super::preview_archive::with_document_reader(
+                    &bounded,
+                    environment,
+                    &self.source,
+                    &self.source_version,
+                    size,
+                    |reader| portable::package(family, reader, &active, &mut publish),
+                )?
+            } else if size > OFFICE_INLINE_BYTES && !legacy::binary(family) && family != "rtf" {
                 super::preview_archive::with_document_reader(
                     &bounded,
                     environment,
@@ -481,7 +497,10 @@ impl PreparedPreview for PreparedTextPreview {
                     }
                 }
                 if legacy::binary(family) {
-                    (legacy::read(family, bytes, &bounded)?, true, None)
+                    legacy::read(family, bytes, &bounded, &mut publish)?
+                } else if family == "rtf" {
+                    portable::rtf(&bytes, &active, &mut publish)
+                        .ok_or(PreviewProviderError::CorruptSource)?
                 } else {
                     crate::content::office_preview(
                         family,
@@ -503,12 +522,17 @@ impl PreparedPreview for PreparedTextPreview {
                 },
             )
         } else {
-            decode_text(read_source_prefix(
+            let read = read_source_prefix(
                 &self.source,
                 &self.source_version,
                 context,
                 environment.preview_read,
-            )?)?
+            )?;
+            if self.language == Some("html") {
+                decode_html(read)?
+            } else {
+                decode_text(read)?
+            }
         };
         Ok(PreviewProviderResult {
             representation: PreviewRepresentation::Text {
@@ -600,6 +624,42 @@ fn map_context_error(error: super::preview::PreviewContextError) -> PreviewProvi
         | super::preview::PreviewContextError::StalePublication => PreviewProviderError::Cancelled,
         super::preview::PreviewContextError::TimedOut => PreviewProviderError::Timeout,
     }
+}
+
+// Legacy HTML can declare its original code page. Never resolve a link,
+// stylesheet or other resource during decoding.
+fn decode_html(
+    mut read: BoundedContentRead,
+) -> Result<(String, PreviewCompleteness), PreviewProviderError> {
+    let head =
+        String::from_utf8_lossy(&read.bytes[..read.bytes.len().min(2048)]).to_ascii_lowercase();
+    let declared = head
+        .split("<meta")
+        .skip(1)
+        .filter_map(|tag| {
+            let (_, s) = tag.split('>').next()?.split_once("charset")?;
+            let label = s
+                .trim_start()
+                .strip_prefix('=')?
+                .trim_start_matches([' ', '\'', '"'])
+                .split(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_')
+                .next()?;
+            encoding_rs::Encoding::for_label(label.as_bytes())
+        })
+        .next();
+    if let Some(encoding) = encoding_rs::Encoding::for_bom(&read.bytes)
+        .map(|x| x.0)
+        .or(declared)
+    {
+        if encoding != encoding_rs::UTF_8 {
+            let (text, _, errors) = encoding.decode(&read.bytes);
+            if errors && read.complete {
+                return Err(PreviewProviderError::CorruptSource);
+            }
+            read.bytes = text.into_owned().into_bytes();
+        }
+    }
+    decode_text(read)
 }
 
 fn decode_text(
@@ -882,6 +942,20 @@ mod tests {
             provider.prepare(&missing_size, &context()),
             Err(PreviewProviderError::Unsupported)
         ));
+    }
+
+    #[test]
+    fn html_preserves_source_and_reads_legacy_chinese_code_pages() {
+        let mut bytes = br#"<meta charset="gb2312"><p>"#.to_vec();
+        bytes.extend_from_slice(&[0xd6, 0xd0, 0xce, 0xc4]);
+        bytes.extend_from_slice(b"</p>");
+        let (text, status) = decode_html(BoundedContentRead {
+            bytes,
+            complete: true,
+        })
+        .unwrap();
+        assert_eq!(status, PreviewCompleteness::Complete);
+        assert!(text.ends_with("<p>中文</p>"));
     }
 
     #[test]

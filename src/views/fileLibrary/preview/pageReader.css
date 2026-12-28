@@ -1,0 +1,117 @@
+.zc-quick-preview-content:has(> .zc-page-reader) {
+  display: block;
+  padding: 0;
+  overflow: hidden;
+}
+.zc-page-reader {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.zc-page-bar {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  color: var(--zc-text-secondary);
+  font-size: 12px;
+}
+.zc-page-bar :is(button, select) {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+  min-height: 28px;
+  padding: 0 10px;
+  border-radius: var(--zc-radius-control);
+  background: var(--zc-surface);
+  color: var(--zc-text-primary);
+}
+.zc-page-bar select {
+  max-width: min(58%, 440px);
+}
+.zc-page-bar button:disabled {
+  opacity: 0.45;
+}
+.zc-page-bar :is(button, select):enabled:hover {
+  background: var(--zc-surface-hover);
+}
+.zc-page-bar :focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 1px;
+}
+.zc-page-scroll {
+  flex: 1;
+  overflow: auto;
+  padding: 0 clamp(10px, 3vw, 36px) 24px;
+  overflow-anchor: none;
+}
+.zc-page-reader > .zc-page-scroll:first-child {
+  padding-top: 16px;
+}
+.zc-page-paper {
+  width: min(100%, 1080px);
+  margin: 0 auto;
+  padding: clamp(16px, 3vw, 40px);
+  box-shadow: var(--zc-shadow-subtle);
+  border-radius: var(--zc-radius-control);
+  background: #fff;
+  color: #222;
+  font-size: 16px;
+  line-height: 1.6;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  contain: layout paint;
+}
+.zc-page-reader[data-page-kind="epub"] .zc-page-paper {
+  width: min(100%, 45rem);
+  font-family: Georgia, "Songti SC", "SimSun", serif;
+  line-height: 1.85;
+  background: var(--zc-surface);
+  color: var(--zc-text-primary);
+}
+.zc-page-paper :where(p, ul, ol, dl, pre, blockquote, figure, table) {
+  margin-block: 0.8em;
+}
+.zc-page-paper :where(h1, h2, h3, h4, h5, h6) {
+  font-weight: 650;
+  line-height: 1.3;
+  margin-block: 0.75em 0.5em;
+}
+.zc-page-paper h1 {
+  font-size: 2em;
+}
+.zc-page-paper h2 {
+  font-size: 1.5em;
+}
+.zc-page-paper h3 {
+  font-size: 1.2em;
+}
+.zc-page-paper :is(ul, ol) {
+  padding-inline-start: 1.6em;
+}
+.zc-page-paper ol {
+  list-style: decimal;
+}
+.zc-page-paper ul {
+  list-style: disc;
+}
+.zc-page-paper table {
+  border-collapse: collapse;
+}
+.zc-page-paper :where(td, th) {
+  padding: 0.3em 0.65em;
+  border: 1px solid var(--zc-divider);
+}
+.zc-page-paper img {
+  max-width: 100%;
+  height: auto;
+}
+.zc-page-paper pre {
+  white-space: pre-wrap;
+}
+.zc-page-reader[data-preview-selectable="false"] .zc-page-scroll {
+  user-select: none;
+}

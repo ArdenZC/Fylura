@@ -3,7 +3,8 @@
 import {
   BlobSource,
   BufferTarget,
-  Conversion,
+  EncodedPacketSink,
+  WEBM,
   EncodedAudioPacketSource,
   EncodedPacket,
   EncodedVideoPacketSource,
@@ -131,31 +132,99 @@ async function avi(blob: Blob, signal: AbortSignal) {
   }
 }
 
-export async function remux(blob: Blob, signal: AbortSignal) {
+// Direct packet transfer avoids depending on WebCodecs encoder support on
+// WKWebView. A Vorbis track may use a session-validated PCM replacement.
+export async function remux(blob: Blob, signal: AbortSignal, audioFallback?: () => Promise<Uint8Array>) {
   if (blob.size > 16 * 1024 * 1024) throw invalid();
   if (blob.type === "video/x-msvideo") return avi(blob, signal);
-  if (blob.type !== "video/x-matroska" && blob.type !== "video/quicktime") throw invalid();
-  const formats = blob.type === "video/quicktime" ? [QTFF, MP4] : [MATROSKA];
+  if (!["video/x-matroska", "video/quicktime", "video/webm"].includes(blob.type)) throw invalid();
+  const formats = blob.type === "video/quicktime" ? [QTFF, MP4] : [MATROSKA, WEBM];
   const input = new Input({ source: new BlobSource(blob), formats });
   const target = new BufferTarget();
   const output = new Output({ format: new Mp4OutputFormat(), target });
+  let started = false;
   try {
     const track = await input.getPrimaryVideoTrack();
-    if (!track || !["avc", "hevc"].includes((await track.getCodec()) ?? "")) throw invalid();
-    const audio = await input.getPrimaryAudioTrack();
-    if (audio && !["mp3", "aac"].includes((await audio.getCodec()) ?? "")) throw invalid();
-    const job = await Conversion.init({ input, output, showWarnings: false });
-    if (!job.isValid || job.discardedTracks.length) throw invalid();
-    signal.throwIfAborted();
-    const cancel = () => void job.cancel().catch(() => undefined);
-    signal.addEventListener("abort", cancel, { once: true });
-    try {
-      await job.execute();
-    } finally {
-      signal.removeEventListener("abort", cancel);
+    const codec = await track?.getCodec();
+    if (!track || !codec || !["avc", "hevc", "vp9", "av1"].includes(codec)) throw invalid();
+    const config = await track.getDecoderConfig();
+    if (!config || (config.codedWidth ?? 0) > 8192 || (config.codedHeight ?? 0) > 8192) throw invalid();
+    const video = new EncodedVideoPacketSource(codec);
+    output.addVideoTrack(video, { rotation: await track.getRotation() });
+    const sound = await input.getPrimaryAudioTrack();
+    let count = 0;
+    const check = async () => {
+      signal.throwIfAborted();
+      if (++count > 60000) throw invalid();
+      if (count % 128 === 0) await new Promise((resolve) => setTimeout(resolve, 0));
+    };
+    let copySound: undefined | (() => Promise<void>);
+    if (sound) {
+      const type = await sound.getCodec();
+      if (!type) throw invalid();
+      const pcm = type === "vorbis" || type === "flac";
+      const audio = new EncodedAudioPacketSource(pcm ? "pcm-s16" : type);
+      output.addAudioTrack(audio);
+      if (pcm) {
+        const data = await audioFallback?.();
+        if (!data) throw invalid();
+        const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+        const channels = view.getUint16(22, true),
+          rate = view.getUint32(24, true),
+          stride = channels * 2;
+        if (!channels || channels > 8 || !rate || rate > 192000 || (data.length - 44) % stride !== 0)
+          throw invalid();
+        copySound = async () => {
+          for (let start = 44; start < data.length; start += stride * 2048) {
+            await check();
+            const bytes = data.subarray(start, start + stride * 2048);
+            await audio.add(
+              new EncodedPacket(bytes, "key", (start - 44) / stride / rate, bytes.length / stride / rate),
+              start === 44
+                ? {
+                    decoderConfig: { codec: "pcm-s16", sampleRate: rate, numberOfChannels: channels }
+                  }
+                : undefined
+            );
+          }
+          audio.close();
+        };
+      } else {
+        const config = await sound.getDecoderConfig();
+        if (!config) throw invalid();
+        copySound = async () => {
+          let first = true;
+          for await (const packet of new EncodedPacketSink(sound).packets()) {
+            await check();
+            await audio.add(packet, first ? { decoderConfig: config } : undefined);
+            first = false;
+          }
+          audio.close();
+        };
+      }
     }
+    signal.throwIfAborted();
+    await output.start();
+    started = true;
+    const copyVideo = async () => {
+      let first = true;
+      for await (const packet of new EncodedPacketSink(track).packets()) {
+        await check();
+        await video.add(packet, first ? { decoderConfig: config } : undefined);
+        first = false;
+      }
+      if (first) throw invalid();
+      video.close();
+    };
+    await Promise.all([copyVideo(), copySound?.()]);
+    signal.throwIfAborted();
+    await output.finalize();
+    started = false;
     if (!target.buffer) throw invalid();
     return new Blob([target.buffer], { type: "video/mp4" });
+  } catch (e) {
+    if (started) await output.cancel().catch(() => undefined);
+    throw e;
   } finally {
     input.dispose();
   }

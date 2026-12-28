@@ -7,6 +7,7 @@ mod numbering;
 mod paging;
 pub(crate) use paging::{OfficeAsset, OfficePage};
 mod pictures;
+pub(crate) mod portable;
 mod presentation;
 mod vector;
 mod word;

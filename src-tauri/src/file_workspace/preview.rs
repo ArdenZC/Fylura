@@ -1725,6 +1725,61 @@ impl PreviewSession {
     // A selector is meaningful only inside the exact ready representation.
     // Acquire the member and generation atomically, then release the session
     // lock before any I/O. A switch or disposal invalidates this context.
+    /// A compatibility decode can only consume the active playback token.
+    /// It confers no new authority to read a file or to select another track.
+    pub(super) fn audio_asset_request(
+        &self,
+        request: &super::preview_asset::PreviewAssetRequest,
+    ) -> Option<(PreviewOperationContext, u64, String)> {
+        let inner = lock(&self.inner);
+        let source = inner.source_snapshot.as_ref()?;
+        let view = inner.representation.as_ref()?;
+        let PreviewRepresentation::Media {
+            asset_token,
+            media_type,
+            length_bytes,
+            ..
+        } = &view.representation
+        else {
+            return None;
+        };
+        if inner.state != PreviewSessionState::Ready
+            || inner.session_id != request.session_id
+            || inner.request.request_id != request.request_id
+            || source.source_version != request.source_version
+            || view.source_version != request.source_version
+            || !view.capabilities.can_playback
+            || !source.capabilities.can_playback
+            || asset_token != &request.asset_token
+            || *length_bytes > 16 * 1024 * 1024
+            || !matches!(
+                media_type.as_str(),
+                "audio/ogg"
+                    | "audio/flac"
+                    | "audio/wav"
+                    | "audio/mp4"
+                    | "audio/aac"
+                    | "video/x-matroska"
+                    | "video/quicktime"
+                    | "video/webm"
+                    | "audio/webm"
+            )
+        {
+            return None;
+        }
+        let context = PreviewOperationContext {
+            session_id: inner.session_id.clone(),
+            request_id: inner.request.request_id.clone(),
+            source_version: Some(source.source_version.clone()),
+            host: inner.host.kind,
+            cancellation: inner.cancellation.clone(),
+            publication: self.token_for(&inner, Some(source.source_version.clone())),
+            deadline: Instant::now() + Duration::from_secs(6),
+        };
+        context.ensure_active().ok()?;
+        Some((context, *length_bytes, media_type.clone()))
+    }
+
     pub(super) fn office_asset_request(
         &self,
         request: &super::preview_asset::PreviewAssetRequest,

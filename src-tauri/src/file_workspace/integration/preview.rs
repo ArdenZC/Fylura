@@ -720,11 +720,17 @@ impl FileWorkspaceRuntime {
                 .ok_or_else(|| "preview_asset_unavailable".into());
         }
         let artifact = match (request.offset_bytes, request.max_bytes) {
-            (None, None) => self
-                .inner
-                .preview_assets
-                .read(&asset_request)
-                .map_err(|error| format!("preview_asset_{error}"))?,
+            (None, None) => match self.inner.preview_assets.read(&asset_request) {
+                Ok(asset) => asset,
+                Err(error) => crate::file_workspace::preview_asset::PreviewAssetArtifact {
+                    media_type: "audio/wav".into(),
+                    bytes: self
+                        .compatible_audio(&asset_request)
+                        .ok_or_else(|| format!("preview_asset_{error}"))?
+                        .as_ref()
+                        .clone(),
+                },
+            },
             (Some(offset_bytes), Some(max_bytes)) => self
                 .inner
                 .preview_assets

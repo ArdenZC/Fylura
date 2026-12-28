@@ -512,6 +512,33 @@ impl MaterializationReadGate {
         Ok(self.resolve_eligible(source)?.source_version)
     }
 
+    /// Resolve a sibling without exposing paths or bypassing lease checks on
+    /// the actual read. Check the location before probing file availability.
+    pub(super) fn preview_neighbor(
+        &self,
+        current: &PreviewSourceRef,
+        version: &str,
+        neighbor: &PreviewSourceRef,
+        allowed: impl FnOnce(&Path) -> bool,
+    ) -> Option<(String, u64)> {
+        self.ensure_usable_source(current).ok()?;
+        self.ensure_usable_source(neighbor).ok()?;
+        let origin = self.resolver.resolve_source(current).ok()?.path;
+        let target = self.resolver.resolve_source(neighbor).ok()?.path;
+        if origin.parent()? != target.parent()? || origin == target || !allowed(&target) {
+            return None;
+        }
+        let active = self.resolve_eligible(current).ok()?;
+        if active.path != origin || active.source_version != version {
+            return None;
+        }
+        let candidate = self.resolve_eligible(neighbor).ok()?;
+        (candidate.path == target
+            && candidate.identity.size > 0
+            && candidate.identity.physical_key != active.identity.physical_key)
+            .then_some((candidate.source_version, candidate.identity.size))
+    }
+
     /// Resolve only a live, readable file of the exact version the user saw.
     pub(super) fn preview_external_path(
         &self,

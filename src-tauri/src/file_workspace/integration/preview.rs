@@ -488,8 +488,10 @@ impl FileWorkspaceRuntime {
             .cloned()
             .ok_or_else(|| "preview_session_not_found".to_string())?;
         #[cfg(target_os = "macos")]
-        let superseded =
-            PreviewSnapshotDto::from_internal(request.preview_id.clone(), session.snapshot());
+        let superseded = PreviewSnapshotDto::from_internal(
+            request.preview_id.clone(),
+            session.revocation_snapshot(),
+        );
         let cancelled = session.cancel();
         #[cfg(target_os = "macos")]
         let detach_error = self
@@ -522,8 +524,10 @@ impl FileWorkspaceRuntime {
             .cloned()
             .ok_or_else(|| "preview_session_not_found".to_string())?;
         #[cfg(target_os = "macos")]
-        let superseded =
-            PreviewSnapshotDto::from_internal(request.preview_id.clone(), session.snapshot());
+        let superseded = PreviewSnapshotDto::from_internal(
+            request.preview_id.clone(),
+            session.revocation_snapshot(),
+        );
         let disposed = session.dispose();
         #[cfg(target_os = "macos")]
         let detach_error = self
@@ -567,7 +571,7 @@ impl FileWorkspaceRuntime {
             .get(&request.preview_id)
             .cloned()
             .ok_or_else(|| "preview_session_not_found".to_string())?;
-        let superseded_session = session.snapshot();
+        let superseded_session = session.revocation_snapshot();
         #[cfg(target_os = "macos")]
         let superseded = PreviewSnapshotDto::from_internal(
             request.preview_id.clone(),

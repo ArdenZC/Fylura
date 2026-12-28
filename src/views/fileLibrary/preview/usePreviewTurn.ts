@@ -1,12 +1,14 @@
+import { copyVisiblePages, paintPreviewFrame } from "./previewTurnFrame";
+import type { PreviewSiblingDirection } from "./previewSiblingNavigation";
 import { previewLayout, type PreviewLayout } from "./previewLayout";
 import { useLayoutEffect, useRef, useState } from "react";
 import type { PreviewExperienceState, PreviewImagePresentationState } from "./previewExperienceController";
 
-// Only a brief, inert paint of the visible image or short plain text.
-// Never retain markup, asset tokens, playback, controls or a read lease.
+// Keep only a bounded, inert visual. Never retain an asset URL, token, player or read lease.
 interface LastFrame {
   layout: PreviewLayout;
   text: string | null;
+  pages?: boolean;
   generation: string;
   key: string;
   title: string;
@@ -16,24 +18,33 @@ interface LastFrame {
   epoch: number;
 }
 
-export function usePreviewTurn(state: PreviewExperienceState, image: PreviewImagePresentationState | null) {
+export function usePreviewTurn(
+  state: PreviewExperienceState, image: PreviewImagePresentationState | null, pdf: PreviewImagePresentationState | null
+) {
+  const pages = useRef<HTMLDivElement>(null);
+  const motion = useRef<{ direction: PreviewSiblingDirection; epoch: number; generation: string; session: string } | null>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const [frame, setFrame] = useState<LastFrame | null>(null);
   const resolving = state.phase === "resolving" || state.phase === "loading";
-  const loadingImage = state.phase === "content"
-    && state.snapshot?.representation?.representation.family === "image" && (!image || image === "loading");
+  const family = state.snapshot?.representation?.representation.family;
+  const waiting = state.phase === "content" && (
+    (family === "image" && (!image || image === "loading")) ||
+    (family === "pdf" && (!pdf || pdf === "loading"))
+  );
   const valid = frame && state.visible && frame.host === state.host && frame.session === state.previewId
     && state.source?.generation === frame.generation && !state.detailsOpen;
-  const holding = valid && state.source?.key !== frame.key && (resolving || loadingImage);
+  const holding = valid && state.source?.key !== frame.key && (resolving || waiting);
 
-  function capture(position = "") {
+  function capture(direction: PreviewSiblingDirection, position = "") {
     const node = canvas.current;
     const card = node?.closest("[data-preview-card]");
     // Stop sound on the input event, even when the next folder page is
     // still loading. The media component releases its resources at unmount.
     card?.querySelector<HTMLMediaElement>(".zc-media audio, .zc-media video")?.pause();
     const source = state.source;
-    if (!node || !source || !state.previewId || state.detailsOpen || state.phase !== "content" || frame) return;
+    if (!node || !card || !source || !state.previewId || state.detailsOpen) return;
+    motion.current = { direction, epoch: state.frontendEpoch, session: state.previewId, generation: source.generation };
+    if (state.phase !== "content" || frame) return;
     const previous = { key: source.key, title: source.displayName, position, host: state.host,
       generation: source.generation, session: state.previewId, epoch: state.frontendEpoch,
       layout: previewLayout(source) };
@@ -49,50 +60,63 @@ export function usePreviewTurn(state: PreviewExperienceState, image: PreviewImag
       }
       return;
     }
-    const img = card?.querySelector<HTMLImageElement>(".zc-preview-image-value");
-    if (!img?.complete || !img.naturalWidth || image !== "ready") return;
-    const stage = img.closest(".zc-preview-image-stage");
-    if (!stage) return;
-
-    const clip = stage.getBoundingClientRect();
-    const rect = img.getBoundingClientRect();
-    const ratio = Math.min(window.devicePixelRatio || 1, 1600 / Math.max(area.width, area.height));
-    node.width = Math.ceil(area.width * ratio);
-    node.height = Math.ceil(area.height * ratio);
-    try {
-      const context = node.getContext("2d");
-      if (!context) {node.width = node.height = 0; return;}
-      context.scale(ratio, ratio);
-      context.beginPath();
-      context.rect(clip.x - area.x, clip.y - area.y, clip.width, clip.height);
-      context.clip();
-      context.drawImage(img, rect.x - area.x, rect.y - area.y, rect.width, rect.height);
+    if (pages.current && family === "text" && copyVisiblePages(card, area, pages.current)) {
+      setFrame({ ...previous, pages: true, text: null });
+      return;
+    }
+    const pdfScroll = pdf === "ready" && card.querySelector(".zc-preview-pdf-scroll");
+    if (pdfScroll) {
+      const visible = pdfScroll.querySelectorAll<HTMLCanvasElement>('[data-preview-pdf-page-state="rendered"] canvas');
+      if (paintPreviewFrame(node, area, pdfScroll, visible)) setFrame({ ...previous, text: null });
+      return;
+    }
+    const img = card.querySelector<HTMLImageElement>(".zc-preview-image-value");
+    const stage = img?.closest(".zc-preview-image-stage");
+    if (img?.complete && img.naturalWidth && image === "ready" && stage && paintPreviewFrame(node, area, stage, [img])) {
       setFrame({ ...previous, text: null });
-    } catch {
-      node.width = node.height = 0;
     }
   }
 
+  // A short directional settle on an accepted sibling only. Never fade to
+  // blank, restart on inspector/zoom updates, or delay the next keystroke.
+  useLayoutEffect(() => {
+    const turn = motion.current;
+    if (!turn) return;
+    if (!state.visible || state.detailsOpen || state.previewId !== turn.session
+      || state.source?.generation !== turn.generation || state.frontendEpoch > turn.epoch + 1) {
+      motion.current = null;
+      return;
+    }
+    if (turn.epoch === state.frontendEpoch || resolving || waiting) return;
+    motion.current = null;
+    if (state.phase !== "content" || window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
+    const body = canvas.current?.parentElement?.querySelector(".zc-quick-preview-content");
+    body?.animate?.([{ translate: (turn.direction === "next" ? 4 : -4) + "px 0" }, { translate: "0 0" }],
+      { duration: 115, easing: "ease-out" });
+  }, [state, resolving, waiting]);
+
   useLayoutEffect(() => {
     const node = canvas.current;
+    const layer = pages.current;
     if (!frame || !node) return;
     // Never extend the deadline on repeated input, even under slow I/O.
     const timer = window.setTimeout(() => setFrame(null), 350);
     return () => {
       window.clearTimeout(timer);
       node.width = node.height = 0;
+      layer?.replaceChildren();
     };
   }, [frame]);
 
   useLayoutEffect(() => {
     if (!frame) return;
     const waitingForOwner = valid && state.frontendEpoch === frame.epoch && state.source?.key === frame.key
-      && state.phase === "content" && (frame.text !== null || image === "ready");
+      && state.phase === "content" && (frame.pages || frame.text !== null || image === "ready" || pdf === "ready");
     if (!holding && !waitingForOwner) setFrame(null);
-  }, [holding, valid, state.source, state.phase, state.frontendEpoch, frame, image]);
+  }, [holding, valid, state.source, state.phase, state.frontendEpoch, frame, image, pdf]);
 
   return {
-    capture, canvas, heldText: holding ? frame.text : null,
+    capture, canvas, pages, holdingPages: !!(holding && frame.pages), heldText: holding ? frame.text : null,
     previousLayout: holding ? frame.layout : null,
     previousTitle: holding ? frame.title : null,
     previousPosition: holding ? frame.position : ""

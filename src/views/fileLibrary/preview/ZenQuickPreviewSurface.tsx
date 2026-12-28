@@ -50,7 +50,7 @@ export function ZenQuickPreviewSurface({
   );
   const imagePresentation = usePreviewImagePresentation(state.snapshot, state.source);
   const pdfPresentation = usePreviewPdfPresentation(state.snapshot, state.source);
-  const turn = usePreviewTurn(state, imagePresentation.state);
+  const turn = usePreviewTurn(state, imagePresentation.state, pdfPresentation.state);
   const layout = turn.previousLayout ?? previewLayout(state.source);
   const holding = turn.previousTitle !== null;
   const [readerSlot, setReaderSlot] = useState<HTMLSpanElement | null>(null);
@@ -128,7 +128,7 @@ export function ZenQuickPreviewSurface({
           event.stopPropagation();
           if (state.navigationBusy || (direction === "next" ? state.navigation?.nextAvailable : state.navigation?.previousAvailable)) {
             event.currentTarget.focus({ preventScroll: true });
-            turn.capture(navigationLabel);
+            turn.capture(direction, navigationLabel);
             void controller.moveSibling(direction).catch(() => false);
           }
           return;
@@ -158,7 +158,7 @@ export function ZenQuickPreviewSurface({
         typeIcon={previewIcons[layout]}
         navigationLabel={holding ? turn.previousPosition : navigationLabel}
         holding={holding}
-        capture={() => turn.capture(navigationLabel)}
+        capture={(direction) => turn.capture(direction, navigationLabel)}
         titleId={titleId}
         descriptionId={descriptionId}
         detailsOpen={detailsOpen}
@@ -182,6 +182,8 @@ export function ZenQuickPreviewSurface({
         <QuickPreviewViewport
           holding={holding}
           frameRef={turn.canvas}
+          pageRef={turn.pages}
+          holdingPages={turn.holdingPages}
           heldText={turn.heldText}
           onDetailsToggle={() => controller.setDetailsOpen(!detailsOpen)}
           detailsOpen={detailsOpen}
@@ -227,7 +229,7 @@ function QuickPreviewHeader({
   title: string;
   setReaderSlot: (slot: HTMLSpanElement | null) => void;
   holding: boolean;
-  capture: () => void;
+  capture: (direction: "previous" | "next") => void;
   /** File-type glyph for the left-aligned identity block. */
   typeIcon: typeof previewIcons.file;
   navigationLabel: string;
@@ -302,6 +304,8 @@ function QuickPreviewHeader({
 function QuickPreviewViewport({
   holding,
   frameRef,
+  pageRef,
+  holdingPages,
   heldText,
   onDetailsToggle,
   detailsOpen,
@@ -324,6 +328,8 @@ function QuickPreviewViewport({
   holding: boolean;
   heldText: string | null;
   frameRef: RefObject<HTMLCanvasElement | null>;
+  pageRef: RefObject<HTMLDivElement | null>;
+  holdingPages: boolean;
   detailsOpen: boolean;
   onDetailsToggle: () => void;
   source: ReturnType<typeof usePreviewExperience>["state"]["source"];
@@ -383,7 +389,8 @@ function QuickPreviewViewport({
           )}
         </PreviewFailureAction.Provider>
       </div>
-      <canvas ref={frameRef} className="zc-preview-turn-frame" aria-hidden="true" hidden={!holding || heldText !== null} />
+      <div ref={pageRef} inert className="zc-preview-turn-frame" aria-hidden="true" hidden={!holdingPages} />
+      <canvas ref={frameRef} className="zc-preview-turn-frame" aria-hidden="true" hidden={!holding || holdingPages || heldText !== null} />
       {heldText !== null && (
         <div aria-hidden="true" inert className="zc-quick-preview-content zc-preview-turn-text">
           <pre className="zc-preview-text-value">{heldText}</pre>

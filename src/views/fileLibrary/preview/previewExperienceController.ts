@@ -10,6 +10,7 @@ import type {
   PreviewTerminalCondition,
   PreviewWarning
 } from "../../../types/fileWorkspace";
+import { PreviewReadAhead } from "./previewReadAhead";
 import type { FileWorkspaceController } from "../../../fileWorkspace";
 import type { PreviewSourceProjection } from "./previewSource";
 import {
@@ -151,6 +152,7 @@ export class PreviewExperienceController {
   private disposedValue = false;
   private nextRequest = 0;
   private siblingNavigationValue: PreviewSiblingNavigationProjection | null = null;
+  private readonly readAhead = new PreviewReadAhead();
   private moving: SiblingMove | null = null;
   private pendingTurn: {
     direction: PreviewSiblingDirection;
@@ -309,7 +311,8 @@ export class PreviewExperienceController {
     } finally {
       if (this.moving === move) {
         this.moving = null;
-        if (!moved) this.pinnedSiblingObservationPending = false;
+        if (moved) this.readAhead.direction = direction;
+        else this.pinnedSiblingObservationPending = false;
         if (moved && move.queued) {
           this.pendingTurn = {
             ...move.queued,
@@ -342,6 +345,7 @@ export class PreviewExperienceController {
   }
 
   private resetNavigation() {
+    this.readAhead.direction = "next";
     this.moving = null;
     this.pendingTurn = null;
     this.pinnedSiblingObservationPending = false;
@@ -636,6 +640,13 @@ export class PreviewExperienceController {
           this.stopPreviewObservationIfCurrent(observation.epoch, observation.source, observation.previewId);
           return;
         }
+        // A ready Office layout is already on its way from startPreview.
+        // Publishing the poll copy would paginate the same opening twice.
+        const view = snapshot.representation?.representation;
+        if (snapshot.state === "ready" && view?.family === "text" && view.office) {
+          this.stopPreviewObservation();
+          return;
+        }
         this.publishSnapshot(observation.epoch, observation.source, snapshot);
         if (!this.isPreviewObservationCurrent(observation)) return;
         continueObservation = snapshotNeedsObservation(snapshot);
@@ -733,6 +744,7 @@ export class PreviewExperienceController {
 
   private emit() {
     const state = this.stateWithNavigation();
+    this.readAhead.update(state, this.siblingNavigationValue);
     for (const listener of this.listeners) listener(state);
     if (this.pendingTurn) queueMicrotask(() => this.resumeTurn());
   }

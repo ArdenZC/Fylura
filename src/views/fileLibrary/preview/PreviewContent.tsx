@@ -5,7 +5,7 @@ import { OfficeReadingView } from "./OfficeReadingView";
 import { PreviewImageViewer } from "./PreviewImageViewer";
 import { TextPreviewReader } from "./PreviewReader";
 import { File, Folder, LoaderCircle, TriangleAlert } from "lucide-react";
-import { Children, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { Children, memo, type ComponentProps, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type { PreviewMetadata, PreviewSnapshot } from "../../../types/fileWorkspace";
 import type {
   PreviewAssetArtifact,
@@ -131,6 +131,15 @@ export function usePreviewPdfPresentation(
   };
 }
 
+// Navigation state and the inspector change independently of the document.
+// Keep the asset identity as primitives so an unchanged layout can skip React work.
+type DocumentProps = ComponentProps<typeof OfficeReadingView>;
+const OfficePreview = memo(function OfficePreview({
+  previewId, requestId, sourceVersion, request, ...props
+}: Omit<DocumentProps, "assets"> & NonNullable<DocumentProps["assets"]>) {
+  return <OfficeReadingView {...props} assets={{ previewId, requestId, sourceVersion, request }} />;
+});
+
 export function renderPreviewBody(
   phase: PreviewExperiencePhase,
   source: PreviewExperienceState["source"],
@@ -173,9 +182,11 @@ export function renderPreviewBody(
       const canZoom = envelope.capabilities.canZoom && snapshot.effectiveCapabilities.canZoom;
       if (representation.family === "text"
         && (representation.language === "docx" || representation.language === "xlsx" || representation.language === "pptx")) {
-        return <OfficeReadingView key={JSON.stringify([snapshot.previewId, snapshot.requestId, envelope.sourceVersion])}
+        return <OfficePreview key={JSON.stringify([snapshot.previewId, snapshot.requestId, envelope.sourceVersion])}
           format={representation.language} text={representation.text} layout={representation.office}
-          assets={{previewId:snapshot.previewId,requestId:snapshot.requestId,sourceVersion:snapshot.sourceVersion ?? envelope.sourceVersion,request:requestPreviewAsset}} completeness={envelope.completeness}
+          previewId={snapshot.previewId} requestId={snapshot.requestId}
+          sourceVersion={snapshot.sourceVersion ?? envelope.sourceVersion} request={requestPreviewAsset}
+          completeness={envelope.completeness}
           selectable={envelope.capabilities.canSelectText && snapshot.effectiveCapabilities.canSelectText}
           canSearch={canSearch} canZoom={canZoom} zh={zh} t={t} />;
       }

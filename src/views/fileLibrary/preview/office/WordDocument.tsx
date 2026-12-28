@@ -66,6 +66,7 @@ function inline(n: N, i: number): ReactNode {
     case "inline":
       return <WordPicture key={i} node={n} />;
     case "r":
+      if (n.c?.length === 1 && n.c[0].k === "t") return n.c[0].t;
       return (
         <span key={i} style={runStyle(child(n, "rPr"))}>
           {n.c?.map(inline)}
@@ -92,13 +93,19 @@ function makeRenderer(styles: N[], before?: ListChanges, counts?: Map<string, nu
       ...paragraphStyle(child(s, "pPr")),
     };
   };
+  const paragraphStyles = new Map<string, CSSProperties>();
   const markerFor = wordNumbering(styles, styleMap, before, counts);
   function block(n: N, i: number, inCell = false): ReactNode {
     if (n.k === "p") {
       const props = child(n, "pPr"),
         id = val(props, "pStyle") ?? "Normal";
       const marker = markerFor(props, id);
-      const style = { ...base, ...resolve(id), ...paragraphStyle(props) };
+      let inherited = paragraphStyles.get(id);
+      if (!inherited) {
+        inherited = { ...base, ...resolve(id) };
+        paragraphStyles.set(id, inherited);
+      }
+      const style = { ...inherited, ...paragraphStyle(props) };
       // Keep the float and its measured height together across automatic page breaks.
       if (all(n, "anchor").some((a) => a.c?.some((v) => v.k.startsWith("wrap") && v.k !== "wrapNone")))
         style.display = "flow-root";

@@ -244,6 +244,7 @@ const explicitContracts: CommandContract[] = [
       "file_workspace_preview_cancel",
       "file_workspace_preview_dispose",
       "file_workspace_preview_switch_source",
+      "file_workspace_preview_preload",
       "file_workspace_preview_open_external",
       "file_workspace_preview_asset_request",
     ],
@@ -746,6 +747,7 @@ describe("Tauri command permission contract", () => {
       "file_workspace_preview_cancel",
       "file_workspace_preview_dispose",
       "file_workspace_preview_switch_source",
+      "file_workspace_preview_preload",
       "file_workspace_preview_open_external",
       "file_workspace_preview_asset_request",
     ] as const;
@@ -763,7 +765,7 @@ describe("Tauri command permission contract", () => {
       "file_workspace_preview_dispose",
     ]);
 
-    expect(commands).toHaveLength(54);
+    expect(commands).toHaveLength(55);
     for (const command of commands) {
       const parsed = functionBody(fileWorkspaceCommandsSource, command);
       expect(parsed, `${command} function body`).not.toBeNull();

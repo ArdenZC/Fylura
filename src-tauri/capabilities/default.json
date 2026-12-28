@@ -219,6 +219,7 @@
     "allow-file-workspace-preview-cancel",
     "allow-file-workspace-preview-dispose",
     "allow-file-workspace-preview-switch-source",
+    "allow-file-workspace-preview-preload",
     "allow-file-workspace-preview-open-external",
     "allow-file-workspace-preview-asset-request",
     "allow-execute-moves",

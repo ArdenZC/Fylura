@@ -18,6 +18,8 @@ export interface PreviewSiblingNavigationProjection {
   readonly loadedCount: number;
   readonly partial?: boolean;
   readonly hasMore: boolean;
+  /** Read-only lookup. Never changes focus, extends a selection or fetches another page. */
+  readonly neighbor?: (direction: PreviewSiblingDirection) => PreviewSourceProjection | null;
   readonly move: (direction: PreviewSiblingDirection) => boolean | Promise<boolean>;
 }
 

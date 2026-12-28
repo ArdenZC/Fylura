@@ -33,6 +33,7 @@ export function useSelectedPreview(controller: Pick<PreviewExperienceController,
     const install = (position: number) => {
       const item = snapshot[position];
       controller.setSiblingNavigation({ source: item.source, generation: item.generation, currentKey: item.key, currentIndex: position, loadedCount: snapshot.length, hasMore: false, partial,
+        neighbor: (direction) => valid() ? snapshot[position + (direction === "next" ? 1 : -1)] ?? null : null,
         move: (direction) => {
           const next = position + (direction === "next" ? 1 : -1);
           if (!valid() || !snapshot[next]) return false;

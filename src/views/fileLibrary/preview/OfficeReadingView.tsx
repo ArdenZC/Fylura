@@ -1,6 +1,6 @@
 import {GraphicText} from "./office/graphicText";
 import { createPortal } from "react-dom";
-import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { memo, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { OfficeLayout, OfficeNode } from "../../../types/fileWorkspace";
 import { OfficePage, OfficeAssets, type AssetSource } from "./office/OfficePage";
 import { ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, ImageOff, Search } from "lucide-react";
@@ -146,6 +146,23 @@ function layoutNote(page: OfficeNode, segmented: boolean, t: Translator) {
   return { text: notes.join(" ") || t("previewOfficeMissing"), missing };
 }
 
+// Building hundreds of fallback paragraphs or spreadsheet cells is wasted
+// work when the graphical layout succeeds. Only mount this tree on demand.
+const OfficeText = memo(function OfficeText({ lines, format, t }: { lines: string[]; format: OfficeFormat; t: Translator }) {
+  if (!lines.length) return <p>{t("previewOfficeEmpty")}</p>;
+  if (format === "xlsx") return sheetBody(lines, t);
+  if (format === "pptx")
+    return (
+      <div className="zc-office-slide">
+        <h2>{lines[0]}</h2>
+        {lines.slice(1).map((line, i) => (
+          <p key={i}>{line}</p>
+        ))}
+      </div>
+    );
+  return <div className="zc-office-document">{documentBody(lines)}</div>;
+});
+
 export function OfficeReadingView({
   format,
   text,
@@ -209,20 +226,7 @@ export function OfficeReadingView({
   const available = current?.pages[position];
   const hasLayout = available && !((slides || wordParts) && available.a?.type === "textOnly");
   const visual = !plain && hasLayout && current;
-  const content = useMemo(() => {
-    if (!lines.length) return <p>{t("previewOfficeEmpty")}</p>;
-    if (sheets) return sheetBody(lines, t);
-    if (slides)
-      return (
-        <div className="zc-office-slide">
-          <h2>{lines[0]}</h2>
-          {lines.slice(1).map((line, i) => (
-            <p key={i}>{line}</p>
-          ))}
-        </div>
-      );
-    return <div className="zc-office-document">{documentBody(lines)}</div>;
-  }, [lines, sheets, slides, t]);
+  const content = <OfficeText lines={lines} format={format} t={t} />;
 
   const mode = visual
     ? t("previewOfficeLayout")

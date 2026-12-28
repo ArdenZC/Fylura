@@ -1606,3 +1606,210 @@ fn streaming_preview_seeks_and_revokes_after_switch() {
     runtime.dispose_preview(request).unwrap();
     assert!(runtime.dispose());
 }
+
+#[cfg(windows)]
+#[test]
+fn switching_away_from_a_large_word_preview_drops_the_old_layout() {
+    use crate::file_workspace::preview::PreviewRepresentation;
+    use std::io::Write;
+    use zip::{write::SimpleFileOptions, ZipWriter};
+    let fixture = Fixture::new("word-turn");
+    let name = "large.docx";
+    let mut zip = ZipWriter::new(fs::File::create(fixture.root.join(name)).unwrap());
+    zip.start_file(
+        "word/document.xml",
+        SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored),
+    )
+    .unwrap();
+    let paragraph = "<w:p><w:r><w:t>Long document with multiple pages and runs. </w:t></w:r><w:r><w:t>A second run.</w:t></w:r></w:p>";
+    write!(
+        zip,
+        "<w:document><w:body>{}</w:body></w:document>",
+        paragraph.repeat(3000)
+    )
+    .unwrap();
+    zip.finish().unwrap();
+    let rt = fixture.runtime();
+    let (_, _, next, source) = open_with_document(&rt, &fixture, name);
+    let preview_id = create_preview(&rt, "large", source);
+    let req = PreviewSessionRequest {
+        preview_id: preview_id.clone(),
+        native_presentation: None,
+    };
+    let snap = rt.start_preview(req.clone()).unwrap();
+    let session = rt
+        .inner
+        .preview_sessions
+        .lock()
+        .unwrap()
+        .get(&preview_id)
+        .cloned()
+        .unwrap();
+    let revoked = session.revocation_snapshot();
+    assert!(revoked.representation.is_none());
+    assert_eq!(revoked.source_version, snap.source_version);
+    assert_eq!(revoked.request_id, snap.request_id);
+    assert!(matches!(
+        snap.representation.unwrap().representation,
+        PreviewRepresentation::Text {
+            office: Some(_),
+            ..
+        }
+    ));
+    let switched = rt
+        .switch_preview_source(PreviewSwitchSourceRequest {
+            preview_id,
+            request_id: "after".into(),
+            source: next.clone(),
+        })
+        .unwrap();
+    assert_eq!(switched.source, next);
+    assert!(switched.representation.is_none());
+    assert!(rt.dispose_preview(req).unwrap());
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+#[test]
+fn preview_neighbor_reads_once_and_keeps_no_lease_or_session() {
+    use super::types::PreviewPreloadRequest;
+    let fixture = Fixture::new("preload");
+    let runtime = fixture.runtime();
+    let (_, alpha, beta, _) = open_sources(&runtime, &fixture);
+    let preview_id = create_preview(&runtime, "first", beta);
+    let req = PreviewSessionRequest {
+        preview_id: preview_id.clone(),
+        native_presentation: None,
+    };
+    let snap = runtime.start_preview(req.clone()).unwrap();
+    let read = PreviewPreloadRequest {
+        preview_id: preview_id.clone(),
+        request_id: snap.request_id.clone(),
+        source_version: snap.source_version.clone().unwrap(),
+        source: alpha.clone(),
+    };
+    for stale in [
+        PreviewPreloadRequest {
+            request_id: "stale".into(),
+            ..read.clone()
+        },
+        PreviewPreloadRequest {
+            source_version: "stale".into(),
+            ..read.clone()
+        },
+    ] {
+        assert!(!runtime.preload_preview_neighbor(stale).unwrap());
+    }
+    let leases = runtime.inner.read_gate.active_lease_count();
+    assert!(runtime.preload_preview_neighbor(read.clone()).unwrap());
+    assert!(!runtime.preload_preview_neighbor(read.clone()).unwrap());
+    assert_eq!(runtime.inner.read_gate.active_lease_count(), leases);
+    assert_eq!(runtime.inner.preview_sessions.lock().unwrap().len(), 1);
+    assert_eq!(
+        runtime.snapshot_preview(req.clone()).unwrap().source,
+        snap.source
+    );
+    runtime
+        .switch_preview_source(PreviewSwitchSourceRequest {
+            preview_id,
+            request_id: "second".into(),
+            source: alpha,
+        })
+        .unwrap();
+    assert!(!runtime.preload_preview_neighbor(read.clone()).unwrap());
+    assert!(runtime.dispose_preview(req).unwrap());
+    assert!(!runtime.preload_preview_neighbor(read).unwrap());
+}
+
+#[test]
+fn preview_neighbor_rejects_other_enumerations_and_nonlocal_files() {
+    use super::types::PreviewPreloadRequest;
+    use crate::file_workspace::contracts::ContentReadEligibility;
+    let fixture = Fixture::new("preload-boundary");
+    let runtime = fixture.runtime();
+    let (_, alpha, beta, _) = open_sources(&runtime, &fixture);
+    let (_, other, _, _) = open_sources(&runtime, &fixture);
+    for (n, source) in [other, beta.clone(), alpha].into_iter().enumerate() {
+        let preview_id = create_preview(&runtime, &format!("turn-{n}"), beta.clone());
+        let req = PreviewSessionRequest {
+            preview_id: preview_id.clone(),
+            native_presentation: None,
+        };
+        let snap = runtime.start_preview(req.clone()).unwrap();
+        let read = PreviewPreloadRequest {
+            preview_id,
+            request_id: snap.request_id,
+            source_version: snap.source_version.unwrap(),
+            source,
+        };
+        if n == 2 {
+            runtime
+                .inner
+                .read_gate
+                .set_test_eligibility(Some(ContentReadEligibility::MaterializationRequired));
+        }
+        assert!(!runtime.preload_preview_neighbor(read).unwrap());
+        runtime.inner.read_gate.set_test_eligibility(None);
+        runtime.dispose_preview(req).unwrap();
+        assert_eq!(runtime.inner.read_gate.active_lease_count(), 0);
+    }
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+#[test]
+fn preview_neighbor_managed_stays_in_directory_and_cancels_with_owner() {
+    use super::types::PreviewPreloadRequest;
+    let fixture = Fixture::new("preload-library");
+    let runtime = fixture.runtime();
+    let db = &runtime.inner.database;
+    fs::create_dir(fixture.root.join("nested")).unwrap();
+    fs::write(fixture.root.join("nested/other.txt"), "other").unwrap();
+    let paths = ["alpha.txt", "beta.txt", "nested/other.txt"]
+        .map(|name| fixture.root.join(name).to_string_lossy().into_owned());
+    crate::db::upsert_files_by_paths_for_db(db, &paths).unwrap();
+    let rows = db.get_paged_files(Some(10), Some(0), None).unwrap().files;
+    let file = |name: &str| PreviewSourceRef::Managed {
+        file_id: rows.iter().find(|row| row.name == name).unwrap().id.clone(),
+    };
+    for (name, allow) in [("other.txt", false), ("alpha.txt", true)] {
+        let preview_id = create_preview(&runtime, "managed-neighbor", file("beta.txt"));
+        let req = PreviewSessionRequest {
+            preview_id: preview_id.clone(),
+            native_presentation: None,
+        };
+        let snap = runtime.start_preview(req.clone()).unwrap();
+        let read = PreviewPreloadRequest {
+            preview_id,
+            request_id: snap.request_id,
+            source_version: snap.source_version.unwrap(),
+            source: file(name),
+        };
+        assert_eq!(runtime.preload_preview_neighbor(read).unwrap(), allow);
+        runtime.dispose_preview(req).unwrap();
+    }
+    let preview_id = create_preview(&runtime, "cancellable", file("beta.txt"));
+    let req = PreviewSessionRequest {
+        preview_id: preview_id.clone(),
+        native_presentation: None,
+    };
+    let snap = runtime.start_preview(req).unwrap();
+    let session = runtime
+        .inner
+        .preview_sessions
+        .lock()
+        .unwrap()
+        .get(&preview_id)
+        .cloned()
+        .unwrap();
+    let (_, cancel) = session
+        .claim_neighbor_read(&snap.request_id, snap.source_version.as_deref().unwrap())
+        .unwrap();
+    assert!(!cancel.is_cancelled());
+    runtime
+        .switch_preview_source(PreviewSwitchSourceRequest {
+            preview_id,
+            request_id: "later".into(),
+            source: file("alpha.txt"),
+        })
+        .unwrap();
+    assert!(cancel.is_cancelled());
+}

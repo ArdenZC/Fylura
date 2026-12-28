@@ -18,6 +18,10 @@ export function PageValue({ kind }: { kind: "pageNumber" | "pageCount" }) {
 
 // Word can put a saved pagination hint or an explicit page break midway
 // through a run. Keep both the run and paragraph styles on each side.
+function isPageBreak(item: N) {
+  return item.k === "lastRenderedPageBreak" || (item.k === "br" && item.a?.type === "page");
+}
+
 function splitPages(blocks: N[]) {
   const pages: N[][] = [[]];
   const next = () => {
@@ -32,6 +36,12 @@ function splitPages(blocks: N[]) {
     const props = child(block, "pPr");
     if (child(props, "pageBreakBefore") && !["0", "false", "off"].includes(val(props, "pageBreakBefore") ?? ""))
       next();
+    // Most paragraphs have no page break. Keep their original runs instead
+    // of allocating a second set of nodes that will be thrown away.
+    if (!block.c?.some((run) => run.k === "r" && run.c?.some(isPageBreak))) {
+      pages.at(-1)!.push(block);
+      continue;
+    }
     let runs: N[] = [],
       split = false;
     let continued = false;
@@ -60,7 +70,7 @@ function splitPages(blocks: N[]) {
         items = [];
       };
       for (const item of run.c ?? []) {
-        if (item.k === "lastRenderedPageBreak" || (item.k === "br" && item.a?.type === "page")) {
+        if (isPageBreak(item)) {
           commit();
           flush();
           next();

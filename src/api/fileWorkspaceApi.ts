@@ -212,6 +212,12 @@ export const fileWorkspaceApi: FileWorkspaceApi & {
   )
 };
 
+export function preloadPreviewNeighbor(
+  request: Pick<PreviewAssetRequest, "previewId" | "requestId" | "sourceVersion"> & { source: PreviewSwitchSourceRequest["source"] }
+): Promise<boolean> {
+  return command("file_workspace_preview_preload", request);
+}
+
 export function openPreviewExternal(
   request: Pick<PreviewAssetRequest, "previewId" | "requestId" | "sourceVersion">
 ): Promise<void> {

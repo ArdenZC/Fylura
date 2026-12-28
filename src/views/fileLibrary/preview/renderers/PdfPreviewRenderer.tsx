@@ -113,6 +113,7 @@ export function PdfPreviewRenderer({
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const [status, setStatus] = useState<PdfStatus>("loading");
   const [documentProxy, setDocumentProxy] = useState<PDFDocumentProxy | null>(null);
+  const [firstPaint, setFirstPaint] = useState<"ready" | "failed" | null>(null);
   const [currentPage, setCurrentPage] = useState(1);
   const [scaleMode, setScaleMode] = useState<PdfScaleMode>("fit-width");
   const [zoom, setZoom] = useState(1);
@@ -126,6 +127,7 @@ export function PdfPreviewRenderer({
     let loadingTask: PDFDocumentLoadingTask | null = null;
     let rangeTransport: PreviewPdfRangeTransport | null = null;
     setStatus("loading");
+    setFirstPaint(null);
     setDocumentProxy(null);
     setCurrentPage(1);
     setScaleMode("fit-width");
@@ -229,12 +231,12 @@ export function PdfPreviewRenderer({
   useEffect(() => {
     if (requestKey === null || onPdfPresentationState === undefined) return;
     const state: PreviewImagePresentationState = status === "ready" && documentProxy !== null
-      ? "ready"
-      : status === "failed" || status === "corrupt" || status === "encrypted"
+      ? firstPaint ?? "loading"
+      : status === "failed" || status === "corrupt" || status === "encrypted" || status === "cancelled"
         ? "failed"
         : "loading";
     onPdfPresentationState(requestKey, state);
-  }, [documentProxy, onPdfPresentationState, requestKey, status]);
+  }, [documentProxy, firstPaint, onPdfPresentationState, requestKey, status]);
 
   const pixelRatio = useSyncExternalStore(watchPdfResolution, pdfPixelRatio, () => 1);
   const pageNumbers = useMemo(() => pdfPageNumbers(totalPages), [totalPages]);
@@ -364,6 +366,7 @@ export function PdfPreviewRenderer({
           <PdfPageCanvas
             key={requestKey + "-" + pageNumber}
             documentProxy={documentProxy}
+            onPaint={pageNumber === 1 ? setFirstPaint : undefined}
             pageNumber={pageNumber}
             pixelRatio={pixelRatio}
             scaleMode={scaleMode}
@@ -381,6 +384,7 @@ export function PdfPreviewRenderer({
 
 function PdfPageCanvas({
   documentProxy,
+  onPaint,
   pixelRatio,
   pageNumber,
   scaleMode,
@@ -391,6 +395,7 @@ function PdfPageCanvas({
   pageErrorLabel
 }: {
   documentProxy: PDFDocumentProxy;
+  onPaint?: (state: "ready" | "failed") => void;
   pixelRatio: number;
   pageNumber: number;
   scaleMode: PdfScaleMode;
@@ -588,6 +593,11 @@ function PdfPageCanvas({
     : !nearViewport
       ? "deferred"
       : renderState;
+  // A loaded PDF catalog is not a visible page. Keep the previous frame
+  // until a page (or its error) can actually replace it.
+  useLayoutEffect(() => {
+    if (pageState === "rendered" || pageState === "failed") onPaint?.(pageState === "rendered" ? "ready" : "failed");
+  }, [pageState, onPaint]);
   const shouldRenderCanvas = nearViewport
     || page !== null
     || renderState === "loading"

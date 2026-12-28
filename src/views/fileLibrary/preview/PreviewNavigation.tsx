@@ -3,7 +3,7 @@ import { useI18nContext } from "../../../contexts/AppContexts";
 import { buttonSubtle, cn } from "../../../utils/tw";
 import { usePreviewExperience } from "./PreviewExperienceProvider";
 
-export function PreviewNavigation({ compact = false, beforeMove }: { compact?: boolean; beforeMove?: () => void }) {
+export function PreviewNavigation({ compact = false, beforeMove }: { compact?: boolean; beforeMove?: (direction: "previous" | "next") => void }) {
   const { controller, state } = usePreviewExperience();
   const { t } = useI18nContext();
   if (state.navigation === null) return null;
@@ -11,7 +11,7 @@ export function PreviewNavigation({ compact = false, beforeMove }: { compact?: b
     // Both buttons become disabled while the owner advances its cursor.
     // Move focus before the browser can drop it onto the document body.
     button.closest<HTMLElement>("[data-preview-card]")?.focus({ preventScroll: true });
-    beforeMove?.();
+    beforeMove?.(direction);
     void controller.moveSibling(direction).catch(() => false);
   };
   return (

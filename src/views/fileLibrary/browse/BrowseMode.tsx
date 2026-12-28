@@ -262,9 +262,13 @@ export function BrowseMode({ locationRow, contextOpen, navigationHint }: { locat
       currentIndex,
       loadedCount: visibleEntries.length,
       hasMore: source.hasMore,
+      neighbor: (direction) => {
+        const entry = visibleEntries[currentIndex + (direction === "next" ? 1 : -1)];
+        return entry?.isHidden ? null : previewSourceFromEntry(entry, visibleCollection);
+      },
       move: source.moveFocus
     });
-  }, [focusedPreviewSource, visibleEntries, source.focusedId, source.hasMore, source.moveFocus]);
+  }, [focusedPreviewSource, visibleEntries, visibleCollection, source.focusedId, source.hasMore, source.moveFocus]);
 
   useEffect(() => {
     previewController.observeSource(focusedPreviewSource);

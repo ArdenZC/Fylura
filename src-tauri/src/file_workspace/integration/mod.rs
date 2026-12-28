@@ -19,6 +19,7 @@ mod location;
 pub mod media;
 pub(crate) mod places;
 mod preview;
+mod preview_preload;
 mod runtime;
 mod runtime_owner;
 mod search_focus;

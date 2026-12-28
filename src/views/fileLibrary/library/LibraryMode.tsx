@@ -165,9 +165,13 @@ export function LibraryMode() {
     const currentIndex = source.files.findIndex((file) => file.id === source.focusedId);
     return focusedPreviewSource === null || currentIndex < 0 ? null : createPreviewSiblingNavigation({
       source: "library", generation: focusedPreviewSource.generation, currentKey: focusedPreviewSource.key,
-      currentIndex, loadedCount: source.files.length, hasMore: source.hasMore, move: source.moveFocus
+      currentIndex, loadedCount: source.files.length, hasMore: source.hasMore, move: source.moveFocus,
+      neighbor: (direction) => {
+        const file = source.files[currentIndex + (direction === "next" ? 1 : -1)];
+        return file && !file.isStale ? previewSourceFromEntry(adaptLibrarySummary(file), source.collection) : null;
+      }
     });
-  }, [focusedPreviewSource, source.files, source.focusedId, source.hasMore, source.moveFocus]);
+  }, [focusedPreviewSource, source.files, source.collection, source.focusedId, source.hasMore, source.moveFocus]);
 
   useEffect(() => {
     previewController.observeSource(focusedPreviewSource);

@@ -1424,6 +1424,7 @@ struct SessionInner {
     state: PreviewSessionState,
     cancellation: PreviewCancellation,
     running: bool,
+    preload_claimed: bool,
     source_snapshot: Option<PreviewSourceSnapshot>,
     representation: Option<PreviewRepresentationEnvelope>,
     publication_sequence: PublicationSequence,
@@ -1525,6 +1526,7 @@ impl PreviewSession {
                 state: PreviewSessionState::Idle,
                 cancellation,
                 running: false,
+                preload_claimed: false,
                 source_snapshot: None,
                 representation: None,
                 publication_sequence: PublicationSequence::default(),
@@ -1587,7 +1589,41 @@ impl PreviewSession {
             .then(|| source.source.clone())
     }
 
+    // One speculative read per settled source, cancelled by the same operation
+    // as the foreground preview. No second provider or publication is started.
+    pub(super) fn claim_neighbor_read(
+        &self,
+        request_id: &str,
+        version: &str,
+    ) -> Option<(PreviewSourceRef, PreviewCancellation)> {
+        let mut inner = lock(&self.inner);
+        let current = inner.source_snapshot.as_ref()?;
+        if inner.preload_claimed
+            || inner.state != PreviewSessionState::Ready
+            || inner.cancellation.is_cancelled()
+            || !inner.host.capabilities.can_navigate_siblings
+            || inner.request.request_id != request_id
+            || current.source_version != version
+            || current.metadata.read_eligibility != ContentReadEligibility::Eligible
+            || current.entry_kind != PreviewEntryKind::File
+        {
+            return None;
+        }
+        inner.preload_claimed = true;
+        Some((inner.request.source.clone(), inner.cancellation.clone()))
+    }
+
     pub fn snapshot(&self) -> PreviewSessionSnapshot {
+        self.snapshot_with_content(true)
+    }
+
+    // Cleanup needs the old request/version and, on macOS, the native token.
+    // Avoid duplicating large document trees while holding the session lock.
+    pub(super) fn revocation_snapshot(&self) -> PreviewSessionSnapshot {
+        self.snapshot_with_content(false)
+    }
+
+    fn snapshot_with_content(&self, include_content: bool) -> PreviewSessionSnapshot {
         let inner = lock(&self.inner);
         PreviewSessionSnapshot {
             session_id: inner.session_id.clone(),
@@ -1599,7 +1635,17 @@ impl PreviewSession {
                 .source_snapshot
                 .as_ref()
                 .map(|snapshot| snapshot.source_version.clone()),
-            representation: inner.representation.clone(),
+            representation: inner
+                .representation
+                .as_ref()
+                .filter(|view| {
+                    include_content
+                        || matches!(
+                            view.representation,
+                            PreviewRepresentation::NativeOpaque { .. }
+                        )
+                })
+                .cloned(),
             effective_capabilities: inner.effective_capabilities,
             active_provider_id: inner
                 .active_provider
@@ -1623,6 +1669,7 @@ impl PreviewSession {
         self.authority.generation.fetch_add(1, Ordering::AcqRel);
         inner.cancellation = PreviewCancellation::default();
         inner.request = request;
+        inner.preload_claimed = false;
         inner.state = PreviewSessionState::Resolving;
         inner.running = false;
         inner.source_snapshot = None;

@@ -227,6 +227,7 @@ describe("W2-07 Context Panel projection and visibility contracts", () => {
     const projection = createBrowseContextProjection({
       entries: [browseEntry()],
       selectedIds: new Set(),
+      directorySelectionCount: null,
       locationLabel: "Documents",
       language: "en",
       t

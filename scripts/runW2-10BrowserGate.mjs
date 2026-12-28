@@ -1,3 +1,4 @@
+import { captureBrowseParent, waitForBrowseFolder } from "./browseBreadcrumbs.mjs";
 import { mkdir, rm } from "node:fs/promises";
 import { execFileSync } from "node:child_process";
 import path from "node:path";
@@ -292,14 +293,10 @@ async function exerciseBrowse(page) {
   if (!(await page.locator("[data-file-library-query-menu]").evaluate((menu) => menu.open))) await page.locator("[data-file-library-query-menu] > summary").click();
   await page.locator('select[data-browse-query-kind]').selectOption("all");
   await page.waitForFunction(() => document.querySelector('[data-browse-query]') === null && document.querySelector('[data-browse-query-kind="all"]') !== null);
-  await page.locator('[data-browse-entry-kind="directory"] button').first().waitFor({ state: "visible" });
-  await page.locator('[data-browse-entry-kind="directory"] button').first().click();
-  const breadcrumbs = page.locator('[data-browse-breadcrumbs]');
-  await breadcrumbs.waitFor({ state: "visible" });
-  await page.waitForFunction(() => document.querySelectorAll('[data-browse-breadcrumbs] .browse-breadcrumb').length > 0);
-  const parent = breadcrumbs.locator('button:not([disabled])').first();
-  if (await parent.count() > 0) await parent.click();
-  await page.waitForTimeout(100);
+  const returnToParent = await captureBrowseParent(page);
+  await page.getByRole("button", { name: "Open folder: mock-folder", exact: true }).click();
+  await waitForBrowseFolder(page, "mock-folder");
+  await returnToParent();
   await browseSearch.fill("notes");
   if (!(await page.locator("[data-file-library-query-menu]").evaluate((menu) => menu.open))) await page.locator("[data-file-library-query-menu] > summary").click();
   await page.locator('select[data-browse-query-kind]').selectOption("file");

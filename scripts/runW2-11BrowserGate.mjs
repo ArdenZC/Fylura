@@ -1,3 +1,4 @@
+import { captureBrowseParent, waitForBrowseFolder } from "./browseBreadcrumbs.mjs";
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import { execFileSync } from "node:child_process";
 import path from "node:path";
@@ -591,9 +592,9 @@ async function qualifyBrowseTransition(page) {
   const search = page.locator('[data-file-library-local-search="true"]');
   await search.fill('');
   const samples = [];
+  const returnToParent = await captureBrowseParent(page);
   for (let index = 0; index < 23; index++) {
-    const rootCrumb = page.locator('[data-browse-breadcrumbs="true"] button.browse-breadcrumb').first();
-    if (await rootCrumb.isEnabled()) await rootCrumb.click();
+    if (index > 0) await returnToParent();
     const child = list.locator('[role="option"]').filter({ hasText: 'w2-11-child-folder' }).first();
     await child.waitFor({ state: 'visible' });
     await page.evaluate(() => {
@@ -622,7 +623,7 @@ async function qualifyBrowseTransition(page) {
   const p95 = field => samples.map(sample => sample[field]).sort((a, b) => a - b)[Math.ceil((samples.length - 1) * 0.95)];
   // Restore the existing plateau scenario's root/query before its independent
   // resource lifecycle checks; timing setup is not part of that workload.
-  await page.locator('[data-browse-breadcrumbs="true"] button.browse-breadcrumb').first().click();
+  await returnToParent();
   await search.fill('slow-b');
   await page.getByText(/slow-b-\d+\.txt/).first().waitFor({ state: 'visible' });
   return { measurementBoundary: 'browser_accepted_dblclick_to_visible_target_and_mock_entry_batch',
@@ -848,13 +849,13 @@ async function runIntegratedScene(viewport, deviceScaleFactor) {
     assert(browseGridCells > 0 && browseGridCells < MAX_MOUNTED_CELLS,
       `Browse Grid mounted too many cells: ${browseGridCells}`);
     const childFolder = page.getByRole("gridcell", { name: /w2-11-child-folder/ }).first();
+    const returnToParent = await captureBrowseParent(page);
     await childFolder.dblclick();
-    await page.waitForFunction(() => document.querySelectorAll('[data-browse-breadcrumbs="true"] button.browse-breadcrumb').length >= 2);
+    await waitForBrowseFolder(page, "w2-11-child-folder");
     await page.waitForSelector('[data-browse-known-count="8"]');
     const childKnownCount = await page.locator('[data-browse-known-count]').getAttribute("data-browse-known-count").catch(() => null);
     assert(childKnownCount === "8", `Browse child did not restore exact known count: ${childKnownCount}`);
-    const breadcrumbs = page.locator('[data-browse-breadcrumbs="true"] button.browse-breadcrumb');
-    await breadcrumbs.first().click();
+    await returnToParent();
     await page.waitForFunction(() => document.querySelector('[data-browse-enumeration-completion]')?.getAttribute("data-browse-enumeration-completion") === "partial");
 
     await switchView(page, "list");

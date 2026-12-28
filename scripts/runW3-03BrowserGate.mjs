@@ -14,7 +14,7 @@ if (EXPECTED_CHECKOUT_SHA) assertCheckoutEvidence(EXPECTED_CHECKOUT_SHA, ACTUAL_
 
 const TASK_TEMP_DIR = path.resolve(".tmp-tests/w3-03-browser-runtime");
 const ARTIFACT_DIR = path.resolve(".tmp-tests/w3-03-browser-gate");
-const FIXTURE_QUERY = "w3-02-browser-fixture=preview&w3-03-browser-fixture=pinned&w2-04-browser-fixture=source-owner&w2-05-browser-fixture=interaction&w2-09-browser-fixture=platform";
+const FIXTURE_QUERY = "managed-library-test=1&w3-02-browser-fixture=preview&w3-03-browser-fixture=pinned&w2-04-browser-fixture=source-owner&w2-05-browser-fixture=interaction&w2-09-browser-fixture=platform";
 
 process.env.TEMP = TASK_TEMP_DIR;
 process.env.TMP = TASK_TEMP_DIR;
@@ -51,7 +51,7 @@ async function assertPageIdentity(page, label) {
     bodyTextLength: document.body.textContent?.trim().length ?? 0,
     frameworkOverlay: Boolean(document.querySelector("vite-error-overlay, .vite-error-overlay"))
   }));
-  assert(identity.title.includes("Zen"), `${label}: unexpected page title ${identity.title}`);
+  assert(identity.title.includes("Fylura"), `${label}: unexpected page title ${identity.title}`);
   assert(identity.bodyTextLength > 0, `${label}: blank application DOM`);
   assert(!identity.frameworkOverlay, `${label}: framework error overlay mounted`);
 }
@@ -70,11 +70,15 @@ async function assertNoHorizontalOverflow(page, label) {
 
 async function waitForLibrary(page) {
   await page.getByRole("button", { name: "Files", exact: true }).click();
+  const mode = page.locator('[data-file-library-mode="library"]:visible');
+  await mode.waitFor();
+  if (await mode.getAttribute("aria-selected") !== "true") await mode.click();
   await page.waitForSelector('.file-library-workspace[data-mode="library"]');
   const allIndexedFiles = page.getByRole("button", { name: "View all indexed files", exact: true });
   if (await allIndexedFiles.count() > 0 && await allIndexedFiles.first().isVisible()) await allIndexedFiles.first().click();
   const list = page.locator('[data-shared-file-list="true"][data-shared-file-list-source="library"]');
   await list.waitFor({ state: "visible" });
+  await list.locator('[role="option"]').first().waitFor({ state: "visible" });
   return list;
 }
 

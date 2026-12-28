@@ -29,6 +29,7 @@ import { useRailMotion } from "./motion/useRailMotion";
 import { useAppearance } from "../appearance/preferences";
 import { lazy, memo, Suspense, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { tauriApi } from "../api/tauriApi";
+import { useOpenRecentFile } from "../hooks/useOpenRecentFile";
 import { CommandModal, type SpotlightRecentFileItem } from "./CommandModal";
 import { OnboardingDialog } from "./OnboardingDialog";
 import { requestOnboardingReopen } from "./onboardingReopen";
@@ -455,7 +456,7 @@ function CommandLauncher({
   const { commandInputRef, setIsCommandOpen, platform } = useCommandContext();
   const { view, setView, onError } = useNavigationContext();
   const { t } = useI18nContext();
-  const { controller } = useFileLibraryExperience();
+  const openRecentFile = useOpenRecentFile();
   const activeSurface = useFileManagementStore(state => !standalone && view === "library" ? state.surface : null);
   const folder = activeSurface?.();
   const filterCurrentFolder = folder?.visible && folder.browse && folder.folderFilterRef?.current ? (text: string) => {
@@ -521,19 +522,10 @@ function CommandLauncher({
     void playOverlayExit(dialog, "modal").then(finish);
   }
 
-  const revealRecentInBrowse = useCallback((file: SpotlightRecentFileItem) => {
-    const slash = Math.max(file.path.lastIndexOf("/"), file.path.lastIndexOf("\\"));
-    const folderPath = slash > 0 ? file.path.slice(0, slash) : file.path;
-    setSelectedFileId(file.id);
-    activateFileLibraryFile(file.id);
-    setView("library");
-    void controller.openBrowse({
-      platform: platform === "darwin" ? "macos" : "windows",
-      routingHint: folderPath
-    }).catch(() => undefined);
+  function revealRecentInBrowse(file: SpotlightRecentFileItem) {
+    void openRecentFile(file);
     closeCommand();
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activateFileLibraryFile, controller, platform, setSelectedFileId, setView]);
+  }
 
   return (
     <CommandModal

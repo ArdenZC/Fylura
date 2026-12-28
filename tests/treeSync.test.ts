@@ -28,6 +28,40 @@ it("uses the changed side and requires a distinct one-way mirror review", () => 
   expect(planSteps(rows, "both", true, true, new Set()).size).toBe(0);
 });
 
+it.each([0, 1] as const)("skips mirror removals below folders missing on side %i", source => {
+  const deleted = source === 0 ? "deletedLeft" : "deletedRight";
+  const present: TreeSyncItem["present"] = [source === 1, source === 0];
+  const rows = [
+    row("missing", deleted, present, true),
+    row("missing/file", deleted, present),
+    row("missing/nested", "first", present, true),
+    row("missing/nested/file", deleted, present),
+    // Shared parents are absent from the scan's differences.
+    row("missing-other/file", deleted, present),
+    row("root-file", deleted, present),
+  ];
+  expect([...planSteps(rows, source, false, true, new Set()).keys()]).toEqual([4, 5]);
+  // Normal sync can create the missing parents before copying the files.
+  const reverse = source === 0 ? 1 : 0;
+  expect([...planSteps(rows, reverse, false, false, new Set()).values()].map(step => step.action))
+    .toEqual(["create_directory", "copy", "create_directory", "copy", "copy", "copy"]);
+});
+
+it("keeps impossible removals out of preview and retry but retains genuine failures", async () => {
+  const rows = [
+    row("folder", "first", [false, true], true),
+    row("folder/file", "deletedLeft", [false, true]),
+    row("other/file", "deletedLeft", [false, true]),
+  ];
+  const preview = vi.spyOn(api, "previewTreeStep").mockRejectedValue(Error("stale"));
+  const execute = vi.spyOn(api, "executeTransfer");
+  const steps = [...planSteps(rows, 0, false, true, new Set()).values()];
+  const result = await executeSteps("run", steps, () => false, vi.fn());
+  expect(preview.mock.calls).toEqual([["run", 2, 0, true]]);
+  expect(execute).not.toHaveBeenCalled();
+  expect(result.retry).toEqual([{ index: 2, source: 0, action: "move_to_trash" }]);
+});
+
 it("does not resubmit successes after partial completion and cancellation", async () => {
   const preview = vi.spyOn(api, "previewTreeStep").mockImplementation(async (_, index) => ({
     id: String(index), rows: [{ preview: { operation_type: "copy" } }],

@@ -3,10 +3,14 @@
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { fileWorkspaceApi } from "../src/api/fileWorkspaceApi";
 import { ChromeProvider, type ChromeContextValue } from "../src/contexts/AppContexts";
 import { makeTranslator } from "../src/i18n";
 import { useBackgroundIndexerStore } from "../src/store/useBackgroundIndexerStore";
 import { useFileLibraryStore } from "../src/store/useFileLibraryStore";
+import { useFileLibraryInspectorStore, useFileLibrarySelectionStore } from "../src/store/useFileLibraryV2Store";
+import { FileLibraryExperienceController } from "../src/views/fileLibrary/fileLibraryExperience";
+import { FileLibraryExperienceProvider } from "../src/views/fileLibrary/FileLibraryExperienceProvider";
 import { useOperationQueueStore } from "../src/store/useOperationQueueStore";
 import { useOrganizationPlanStore } from "../src/store/useOrganizationPlanStore";
 import { useScanManagerStore } from "../src/store/useScanManagerStore";
@@ -14,6 +18,7 @@ import type { AnalysisRun, ContentScopePolicy, DashboardStats, OrganizationPlan 
 import { ScannerView } from "../src/views/scanner/ScannerView";
 
 const apiMocks = vi.hoisted(() => ({
+  getPagedFiles: vi.fn(),
   getGlobalIndexStatus: vi.fn(),
   listScanRoots: vi.fn(),
   listManagedScopes: vi.fn(),
@@ -219,12 +224,16 @@ async function flush(useFakeTimers = false) {
   }
 }
 
-async function renderOverview(context: ChromeContextValue = chrome, useFakeTimers = false) {
+async function renderOverview(context: ChromeContextValue = chrome, useFakeTimers = false, controller?: FileLibraryExperienceController) {
   container = document.createElement("div");
   document.body.appendChild(container);
   root = createRoot(container);
   await act(async () => {
-    root.render(createElement(ChromeProvider, { value: context, children: createElement(ScannerView) }));
+    const scanner = createElement(ScannerView);
+    const children = controller
+      ? createElement(FileLibraryExperienceProvider, { active: false, controller, children: scanner })
+      : scanner;
+    root.render(createElement(ChromeProvider, { value: context, children }));
   });
   await flush(useFakeTimers);
 }
@@ -278,6 +287,53 @@ describe("Overview durable health integration", () => {
     } else {
       Reflect.deleteProperty(document, "visibilityState");
     }
+  });
+
+  it.each([
+    ["win32", "windows", "D:\\note.txt", "D:\\"],
+    ["darwin", "macos", "/note.txt", "/"]
+  ] as const)("opens the recent file's root on %s and selects only after admission", async (platform, runtime, path, parent) => {
+    configureHealth({});
+    apiMocks.getPagedFiles.mockResolvedValueOnce({
+      files: [{ id: "root-note", name: "note.txt", path, extension: "txt", file_type: "Document", size: 1, modified_at: "2026-12-01" }]
+    });
+    const controller = new FileLibraryExperienceController();
+    const onError = vi.fn();
+    const open = vi.spyOn(fileWorkspaceApi, "browseOpen").mockRejectedValueOnce(new Error("private path"));
+    vi.spyOn(fileWorkspaceApi, "browseDispose").mockResolvedValue(undefined);
+    const select = vi.spyOn(useFileLibraryStore.getState(), "setSelectedFileId").mockImplementation(() => {});
+    const explicit = vi.spyOn(useFileLibrarySelectionStore.getState(), "setExplicit").mockImplementation(() => {});
+    const detail = vi.spyOn(useFileLibraryInspectorStore.getState(), "loadDetail")
+      .mockResolvedValue({ status: "superseded", requestEpoch: 1 });
+    await renderOverview({ ...chrome, platform, onError }, false, controller);
+    const button = container.querySelector<HTMLButtonElement>('[data-overview-recent-files] button[title="note.txt"]')!;
+    await act(async () => { button.click(); });
+    expect(open).toHaveBeenCalledWith({ platform: runtime, routingHint: parent });
+    expect(controller.workspace.getState().suspended).toBe(false);
+    expect(button.querySelector(".overview-file-name > span")?.textContent).toBe(parent);
+    expect(onError).toHaveBeenCalledWith(t("wbNavigationFailed"));
+    expect(select).not.toHaveBeenCalled();
+    expect(explicit).not.toHaveBeenCalled();
+    expect(detail).not.toHaveBeenCalled();
+
+    open.mockResolvedValueOnce({
+      sessionId: "recent-root",
+      rootPathRef: { id: "root" },
+      location: {
+        ref: { kind: "ephemeral", browseSessionId: "recent-root", locationId: "folder" },
+        displayName: parent, kind: "local", availability: "available", freshness: "current",
+        capabilities: {
+          canBrowse: true, canReadMetadata: true, canPreview: false,
+          canWatch: false, canRequestMaterialization: false, canAddToLibrary: false
+        }
+      }
+    });
+    await act(async () => { button.click(); });
+    expect(controller.getState().workspace.session.currentTarget).toMatchObject({ kind: "browse", pathRef: { id: "root" } });
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(select).toHaveBeenCalledWith("root-note");
+    expect(explicit).toHaveBeenCalledWith(["root-note"], "root-note", -1);
+    expect(detail).toHaveBeenCalledWith("root-note");
   });
 
   it("shows search settings for Global Index no_source", async () => {

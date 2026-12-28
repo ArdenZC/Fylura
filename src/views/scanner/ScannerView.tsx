@@ -3,20 +3,18 @@ import { useEffect, useState } from "react";
 import { useAppearance } from "../../appearance/preferences";
 import { tauriApi, type ManagedScanEvent, type ScanRootDto } from "../../api/tauriApi";
 import { requestSettingsSection } from "../../components/spotlight/commandRegistry";
-import { useCommandContext, useI18nContext, useNavigationContext } from "../../contexts/AppContexts";
+import { useI18nContext, useNavigationContext } from "../../contexts/AppContexts";
+import { useOpenRecentFile } from "../../hooks/useOpenRecentFile";
 import { useBackgroundIndexerStore } from "../../store/useBackgroundIndexerStore";
 import { useFileLibraryStore } from "../../store/useFileLibraryStore";
-import { useFileLibraryInspectorStore, useFileLibrarySelectionStore } from "../../store/useFileLibraryV2Store";
 import { organizationPlanReviewCount, selectReviewableOrganizationPlan, useOrganizationPlanStore } from "../../store/useOrganizationPlanStore";
 import { useOperationQueueStore } from "../../store/useOperationQueueStore";
 import { useScanManagerStore } from "../../store/useScanManagerStore";
-import { projectAcceptedFileLibraryActivation } from "../../utils/fileLibraryActivation";
 import { formatBytes } from "../../utils/format";
 import { resolveReclaimableBytes } from "../../utils/reclaimableBytes";
 import { buttonSecondary, cn } from "../../utils/tw";
 import { summarizeWatcherHealth, watcherHealthAttentionCount } from "../../utils/watcherPresentation";
 import type { AnalysisRun, FileRecord } from "../../types/domain";
-import { useOptionalFileLibraryExperience } from "../fileLibrary/FileLibraryExperienceProvider";
 import { pageSurface } from "../shared/ui";
 import { OverviewPriorityTask } from "../overview/OverviewPriorityTask";
 import { requestOnboardingReopen } from "../../components/onboardingReopen";
@@ -60,9 +58,7 @@ export function ScannerView() {
   const liquid = useAppearance(state => state.value.style === "liquid");
   const { t, language } = useI18nContext();
   const { setView } = useNavigationContext();
-  const { platform } = useCommandContext();
-  const fileLibraryExperience = useOptionalFileLibraryExperience();
-  const setSelectedFileId = useFileLibraryStore((state) => state.setSelectedFileId);
+  const openRecentFile = useOpenRecentFile();
   const [isCancelDialogOpen, setIsCancelDialogOpen] = useState(false);
   const [recentFiles, setRecentFiles] = useState<FileRecord[]>([]);
   const scope = useFileLibraryStore((state) => state.scope);
@@ -406,23 +402,6 @@ export function ScannerView() {
   async function confirmCancelScan() {
     await cancelScan();
     setIsCancelDialogOpen(false);
-  }
-
-  function openRecentFile(file: FileRecord) {
-    const slash = Math.max(file.path.lastIndexOf("/"), file.path.lastIndexOf("\\"));
-    const folderPath = slash > 0 ? file.path.slice(0, slash) : file.path;
-    setSelectedFileId(file.id);
-    projectAcceptedFileLibraryActivation(file.id, {
-      setExplicitSelection: useFileLibrarySelectionStore.getState().setExplicit,
-      loadDetail: useFileLibraryInspectorStore.getState().loadDetail
-    });
-    setView("library");
-    if (fileLibraryExperience?.controller) {
-      void fileLibraryExperience.controller.openBrowse({
-        platform: platform === "darwin" ? "macos" : "windows",
-        routingHint: folderPath
-      }).catch(() => undefined);
-    }
   }
 
   const actions = <OverviewQuickActions actions={quickActions} t={t} />;

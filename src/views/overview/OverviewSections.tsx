@@ -6,6 +6,7 @@ import type { Translator } from "../../types/ui";
 import { formatBytes, formatBytesCompact, formatDate, formatRelativeDate } from "../../utils/format";
 import { buttonGhost, cn, focusVisibleState } from "../../utils/tw";
 import { compactPath, formatDisplayPath } from "../../utils/viewHelpers";
+import { recentFolderLabel } from "../../utils/recentFileLocation";
 import { fileKindToken } from "../fileLibrary/presentation/fileKind";
 import type { PresentationEntry } from "../fileLibrary/presentation/contracts";
 import { globalIndexStatusTranslationKey } from "../../utils/globalIndexStatus";
@@ -114,20 +115,6 @@ export function OverviewQuickActions({ actions, t }: { actions: readonly Overvie
   );
 }
 
-function recentParentDir(filePath: string): string {
-  const display = formatDisplayPath(filePath).replaceAll("\\", "/");
-  const idx = display.lastIndexOf("/");
-  const folder = idx > 0 ? display.slice(0, idx) : display;
-  const cleaned = folder
-    .replace(/^[A-Za-z]:\/U3\/Finder\//i, "")
-    .replace(/^[A-Za-z]:\/U[0-9]+\//i, "")
-    .replace(/^\/mock\/home\//i, "")
-    .replace(/^[A-Za-z]:\/Users\/[^/]+\//i, "")
-    .replace(/^\/Users\/[^/]+\//i, "");
-  const parts = cleaned.split("/").filter(Boolean);
-  return parts.length > 0 ? compactPath(parts.join(" / "), 56) : compactPath(folder, 56);
-}
-
 export function OverviewRecentFilesList({
   files,
   t,
@@ -171,7 +158,7 @@ export function OverviewRecentFilesList({
               </span>
               <span className="overview-file-name min-w-0 flex-1">
                 <strong className="block truncate text-[13px] font-medium text-[var(--zc-text-primary)]">{file.name}</strong>
-                <span className="block truncate text-xs text-[var(--zc-text-tertiary)] [overflow-wrap:anywhere]">{recentParentDir(file.path)}</span>
+                <span className="block truncate text-xs text-[var(--zc-text-tertiary)] [overflow-wrap:anywhere]">{recentFolderLabel(file.path, 56)}</span>
               </span>
               <time className="shrink-0 text-xs tabular-nums text-[var(--zc-text-tertiary)]" dateTime={file.modified_at}>
                 {formatRelativeDate(file.modified_at, language).replace(/^(今天|Today)\s+/, "")}

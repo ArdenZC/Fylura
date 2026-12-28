@@ -76,6 +76,7 @@ it("keeps visible Excel addresses, theme styles and in-cell lines across hidden 
     )
   );
   const cells = Array.from(host.querySelectorAll("td"));
+  expect(host.querySelector("table")?.dataset.gridLines).toBe("false");
   expect(cells.map((e) => e.textContent)).toEqual(["费用\n清单", "131.00%", "总计"]);
   expect(cells[2].colSpan).toBe(2);
   expect(host.querySelector("tbody tr")?.hasAttribute("data-frozen")).toBe(true);
@@ -85,6 +86,24 @@ it("keeps visible Excel addresses, theme styles and in-cell lines across hidden 
   expect(cells[0].style.verticalAlign).toBe("middle");
   expect(cells[0].style.borderBottom).toContain("dashed");
   expect(cells[1].style.textAlign).toBe("right");
+});
+
+it("shares grid defaults without applying a merged edge or numeric alignment to the next cell", () => {
+  const data = layout([
+    node("row", { r: "1" }, [node("c", { r: "B1", s: "1" })]),
+    node("mergeCell", { ref: "A1:B1" }),
+  ], [
+    node("borders", {}, [node("border"), node("border", {}, [node("right", { style: "dashed" })])]),
+    node("cellXfs", {}, [node("xf"), node("xf", { borderId: "1" })]),
+  ]);
+  act(() => root.render(<Sheet {...data} lines={["A1\t21", "C1\t34", "D1\tNote"]} />));
+  const [merged, number, label] = host.querySelectorAll("td");
+  expect(host.querySelector("table")?.dataset.gridLines).toBe("true");
+  expect(merged.colSpan).toBe(2);
+  expect(merged.style.borderRight).toContain("dashed");
+  expect(number.style.borderRight).toBe("");
+  expect(number.style.textAlign).toBe("right");
+  expect(label.style.textAlign).toBe("left");
 });
 
 it("shows populated Excel cells even under conflicting merges and bounds sparse worksheets", () => {

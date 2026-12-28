@@ -237,6 +237,20 @@ button.zc-office-mode:hover,
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* Keep default cells cheap, including empty gaps in sparse worksheets. */
+.zc-layout-sheet table[data-grid-lines] > tbody > tr > td {
+  font-size: 11pt;
+  font-weight: 400;
+  font-style: normal;
+  vertical-align: bottom;
+  white-space: pre;
+  overflow-wrap: normal;
+  border: none;
+}
+.zc-layout-sheet table[data-grid-lines="true"] > tbody > tr > td {
+  border-right: 1px solid #dce2e9;
+  border-bottom: 1px solid #dce2e9;
+}
 .zc-office-page .zc-layout-sheet tr:hover td {
   background-color: #f2f6fa;
 }
@@ -331,13 +345,18 @@ button.zc-office-mode:hover,
   width: fit-content;
   max-width: 100%;
   max-height: 100%;
-  margin: 0;
+  margin: 0 auto;
+  scrollbar-gutter: stable;
   color-scheme: light;
   background: white;
   position: relative;
   isolation: isolate;
   font-family: Calibri, "Microsoft YaHei", "PingFang SC", sans-serif;
   line-height: 1.24;
+}
+@supports not (scrollbar-gutter: stable) {
+  .zc-office-page .zc-layout-sheet { width: 100%; }
+  .zc-office-page .zc-layout-sheet > div { margin-inline: auto; }
 }
 .zc-layout-sheet .zc-sheet-picture {
   position: absolute;

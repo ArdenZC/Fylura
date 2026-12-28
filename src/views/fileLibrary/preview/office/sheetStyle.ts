@@ -3,18 +3,20 @@ import type { OfficeNode as N } from "../../../../types/fileWorkspace";
 import { child, num } from "./parts";
 import { officeColors, fontName } from "./officeColors";
 
-export function sheetStyle(styles: N[], grid: boolean) {
+export function sheetStyle(styles: N[]) {
   const { sheet } = officeColors(styles);
   const fonts = styles.find((n) => n.k === "fonts")?.c ?? [];
   const fills = styles.find((n) => n.k === "fills")?.c ?? [];
   const borders = styles.find((n) => n.k === "borders")?.c ?? [];
   const xfs = styles.find((n) => n.k === "cellXfs")?.c ?? [];
-  const cache = new Map<number, CSSProperties>();
+  // Cache workbook overrides only. Grid lines and ordinary cell defaults
+  // are shared by the table, instead of being written to thousands of nodes.
+  type Alignment = "left" | "right" | "center" | "justify";
+  const cache = new Map<number, Partial<Record<Alignment, CSSProperties>>>();
   function side(n: N | undefined, axis: string) {
     const edge = child(n, axis),
       kind = edge?.a?.style;
-    if (!kind || kind === "none")
-      return grid && (axis === "right" || axis === "bottom") ? "1px solid #dce2e9" : "none";
+    if (!kind || kind === "none") return undefined;
     const w = kind === "thick" || kind === "double" ? 3 : kind.startsWith("medium") ? 2 : 1;
     const stroke =
       kind === "double"
@@ -30,8 +32,20 @@ export function sheetStyle(styles: N[], grid: boolean) {
     const idx = num(a?.s);
     const xf = xfs[idx],
       align = child(xf, "alignment")?.a;
-    let base = cache.get(idx);
-    if (!base) {
+    const horizontal = align?.horizontal;
+    const numeric = !!value && (!a?.t || a.t === "n") && Number.isFinite(Number(value));
+    const textAlign: Alignment = horizontal === "center" || horizontal === "centerContinuous"
+      ? "center"
+      : horizontal === "right" || horizontal === "left" || horizontal === "justify"
+        ? horizontal
+        : a?.t === "b" || a?.t === "e" ? "center" : numeric ? "right" : "left";
+    let variants = cache.get(idx);
+    if (!variants) {
+      variants = {};
+      cache.set(idx, variants);
+    }
+    let style = variants[textAlign];
+    if (!style) {
       const font = fonts[num(xf?.a?.fontId)],
         fill = child(fills[num(xf?.a?.fillId)], "patternFill");
       const face = fontName(child(font, "name")?.a?.val);
@@ -40,18 +54,20 @@ export function sheetStyle(styles: N[], grid: boolean) {
       const vertical = align?.vertical;
       const wrapped = ["true", "1"].includes(align?.wrapText ?? "");
       const indent = num(align?.indent, 0, 0, 16);
-      base = {
+      const size = num(child(font, "sz")?.a?.val, 11, 6, 72);
+      const overrides: CSSProperties = {
+        textAlign,
         backgroundColor: fill?.a?.patternType === "none" ? undefined : sheet(child(fill, "fgColor")),
         color: sheet(child(font, "color")),
         fontFamily: face ? face + ', "Microsoft YaHei", "PingFang SC", sans-serif' : undefined,
-        fontSize: num(child(font, "sz")?.a?.val, 11, 6, 72) + "pt",
-        fontWeight: on("b") ? 700 : 400,
-        fontStyle: on("i") ? "italic" : "normal",
+        fontSize: size === 11 ? undefined : size + "pt",
+        fontWeight: on("b") ? 700 : undefined,
+        fontStyle: on("i") ? "italic" : undefined,
         textDecoration:
           [on("u") ? "underline" : "", on("strike") ? "line-through" : ""].join(" ").trim() || undefined,
-        whiteSpace: wrapped ? "pre-wrap" : "pre",
-        overflowWrap: wrapped ? "anywhere" : "normal",
-        verticalAlign: vertical === "center" ? "middle" : vertical === "top" ? "top" : "bottom",
+        whiteSpace: wrapped ? "pre-wrap" : undefined,
+        overflowWrap: wrapped ? "anywhere" : undefined,
+        verticalAlign: vertical === "center" ? "middle" : vertical === "top" ? "top" : undefined,
         ...(indent
           ? { [align?.horizontal === "right" ? "paddingRight" : "paddingLeft"]: indent + 0.2 + "em" }
           : {}),
@@ -60,30 +76,17 @@ export function sheetStyle(styles: N[], grid: boolean) {
         borderTop: side(border, "top"),
         borderBottom: side(border, "bottom"),
       };
-      cache.set(idx, base);
+      style = Object.fromEntries(Object.entries(overrides).filter(([, val]) => val !== undefined));
+      variants[textAlign] = style;
     }
-    const last = mergedEnd && borders[num(xfs[num(mergedEnd.s)]?.a?.borderId)];
-    const horizontal = align?.horizontal;
-    const numeric = !!value && (!a?.t || a.t === "n") && Number.isFinite(Number(value));
-    const style: CSSProperties = {
-      ...base,
-      textAlign:
-        horizontal === "center" || horizontal === "centerContinuous"
-          ? "center"
-          : horizontal === "right"
-            ? "right"
-            : horizontal === "left"
-              ? "left"
-              : horizontal === "justify"
-                ? "justify"
-                : a?.t === "b" || a?.t === "e"
-                  ? "center"
-                  : numeric
-                    ? "right"
-                    : "left",
+    if (!mergedEnd) return style;
+    const last = borders[num(xfs[num(mergedEnd.s)]?.a?.borderId)];
+    // A merged rectangle can inherit the far corner's borders. Leave the
+    // shared style immutable for subsequent cells with the same xf.
+    return {
+      ...style,
+      ...(child(last, "right")?.a?.style && { borderRight: side(last, "right") }),
+      ...(child(last, "bottom")?.a?.style && { borderBottom: side(last, "bottom") }),
     };
-    if (child(last, "right")?.a?.style) style.borderRight = side(last, "right");
-    if (child(last, "bottom")?.a?.style) style.borderBottom = side(last, "bottom");
-    return style;
   };
 }

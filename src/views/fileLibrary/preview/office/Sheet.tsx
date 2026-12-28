@@ -50,7 +50,7 @@ export function Sheet({
   const frozen = pane?.state === "frozen" || pane?.state === "frozenSplit";
   const freezeX = frozen ? Math.trunc(num(pane?.xSplit, 0, 0, 52)) : 0;
   const freezeY = frozen ? Math.trunc(num(pane?.ySplit, 0, 0, 1000)) : 0;
-  const format = sheetStyle(styles, grid);
+  const format = sheetStyle(styles);
   const formats = new Map<string, N>();
   const custom = new Map(styles.filter((s) => s.k === "numFmt").map((s) => [s.a?.numFmtId, s.a?.formatCode]));
   const epoch1904 = ["1", "true"].includes(styles.find((s) => s.k === "workbookPr")?.a?.date1904 ?? "");
@@ -141,7 +141,7 @@ export function Sheet({
       freezeX={freezeX}
       freezeY={freezeY}
     >
-      <table style={{ width: sum(widths, cols) + 44 }}>
+      <table data-grid-lines={grid} style={{ width: sum(widths, cols) + 44 }}>
         <colgroup>
           <col style={{ width: 44 }} />
           {visible.map((i) => (

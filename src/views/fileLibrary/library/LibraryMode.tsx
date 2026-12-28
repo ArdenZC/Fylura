@@ -1,5 +1,4 @@
 import { useLibrarySortMenu } from "../../vault/components/useLibrarySortMenu";
-import { usePreviewShortcut } from "../preview/usePreviewShortcut";
 import { isFileLibraryFocusTarget } from "../fileLibraryInteraction";
 import { usePaneQuerySelector, usePane } from "../workbench/PaneContext";
 import { Bookmark, ChevronDown, FolderSearch, Layers, SlidersHorizontal, Tag } from "lucide-react";
@@ -32,7 +31,7 @@ import { PersonalFiles } from "../context/FilePersonalMetadata";
 import { ContextPanel } from "../context/ContextPanel";
 import { createLibraryContextProjection } from "../context/contextPanelProjection";
 import { usePreviewExperience } from "../preview/PreviewExperienceProvider";
-import { SELECTED_PREVIEW_LIMIT, useSelectedPreview } from "../preview/useSelectedPreview";
+import { selectedWindow, useWorkspacePreview } from "../preview/useSelectedPreview";
 import { previewSourceFromEntry } from "../preview/previewSource";
 import { createPreviewSiblingNavigation } from "../preview/previewSiblingNavigation";
 import { adaptLibrarySummary } from "../presentation/adapters";
@@ -176,11 +175,13 @@ export function LibraryMode() {
 
   useEffect(() => { previewController.setSiblingNavigation(siblingNavigation); return () => previewController.setSiblingNavigation(null); }, [previewController, siblingNavigation]);
 
-  const previewSelected = useSelectedPreview(previewController, source.selectedFiles.slice(0, SELECTED_PREVIEW_LIMIT).filter((file) => !file.isStale).flatMap((file) => {
+  const selectedPreviewFiles = useMemo(() => selectedWindow(
+    source.selectedFiles.filter(file => !file.isStale), file => file.id === source.focusedId
+  ), [source.selectedFiles, source.focusedId]);
+  const { previewSelected, handleSpace } = useWorkspacePreview(previewController, focusedPreviewSource, siblingNavigation, selectedPreviewFiles.flatMap((file) => {
     const projected = previewSourceFromEntry(adaptLibrarySummary(file), source.collection);
     return projected ? [projected] : [];
-  }));
-  usePreviewShortcut(previewSelected);
+  }), source.selectedIds.size > selectedPreviewFiles.length || source.selection?.kind === "all_matching");
 
   const openLibraryPreview = useCallback((fileId: string, trigger: HTMLElement | null) => {
     const file = source.files.find((item) => item.id === fileId) ?? (source.detail?.id === fileId ? { ...source.detail, displayDirectory: source.detail.directory, tagCount: source.detail.tags.length } : undefined);
@@ -192,12 +193,12 @@ export function LibraryMode() {
 
   const handleLibraryPreviewKey = useCallback((entry: PresentationEntry, trigger: HTMLElement, event: ReactKeyboardEvent<HTMLDivElement>) => {
     if (entry.source !== "library") return false;
-    return previewController.handleSpace(
+    return handleSpace(
       previewSourceFromEntry(entry, source.collection),
       trigger,
       event
     );
-  }, [previewController, source.collection]);
+  }, [handleSpace, source.collection]);
 
   function activateLibraryEntry(entry: LibraryPresentationEntry, trigger: HTMLElement) {
     if (entry.source === "library") openLibraryPreview(entry.entryRef.fileId, trigger);
@@ -330,7 +331,7 @@ export function LibraryMode() {
     error: source.inspectorError,
     language,
     t,
-    onPreviewSelection: (id, trigger) => { previewSelected(source.selectedFiles.slice(0, SELECTED_PREVIEW_LIMIT).filter((file) => !file.isStale).findIndex((file) => file.id === id), query("[data-file-library-context-toggle]") ?? trigger); },
+    onPreviewSelection: (id, trigger) => { previewSelected(selectedPreviewFiles.findIndex((file) => file.id === id), query("[data-file-library-context-toggle]") ?? trigger); },
     onPreview: (event, file) => { openLibraryPreview(file.id, query("[data-file-library-context-toggle]") ?? event.currentTarget); },
     onReveal: (fileId) => void revealFile(fileId).catch(() => undefined),
     onViewSuggestions: () => setView("organize"),

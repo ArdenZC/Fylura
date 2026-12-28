@@ -37,6 +37,7 @@ import {
 export interface FileWorkspaceControllerState {
   session: WorkspaceSessionSnapshot;
   suspended: boolean;
+  restoringBrowse: boolean;
   browse: BrowseOpenResponse | null;
   page: BrowsePage | null;
   change: ChangeStartResponse | null;
@@ -104,6 +105,7 @@ export class FileWorkspaceController {
   private listeners = new Set<FileWorkspaceStateListener>();
   private browseResponse: BrowseOpenResponse | null = null;
   private liveHistoryEpoch: number | null = null;
+  private restoringBrowseEpoch: number | null = null;
   private currentPage: BrowsePage | null = null;
   private changeResponse: ChangeStartResponse | null = null;
   private pendingChangeValue: ChangePendingResponse | null = null;
@@ -155,6 +157,7 @@ export class FileWorkspaceController {
     return {
       session: this.session.getState(),
       suspended: this.suspendedValue,
+      restoringBrowse: this.restoringBrowseEpoch === this.session.requestEpoch && this.browseResponse === null,
       browse: this.browseResponse,
       page: this.currentPage,
       change: this.changeResponse,
@@ -281,40 +284,39 @@ export class FileWorkspaceController {
 
   async back(): Promise<BrowseOpenResponse | null> {
     if (this.suspendedValue || !this.session.back()) return null;
-    const epoch = this.session.requestEpoch;
-    this.updateBrowseHistoryOwnership();
-    const cleanup = this.teardownCurrentTargetWork();
-    this.clearPublishedState();
-    this.emit();
-    await cleanup;
-    if (!this.session.isEpochCurrent(epoch)) return null;
-    this.finalizeBrowseHistoryOwnership();
-    const live = this.publishLiveBrowseTargetIfAvailable();
-    if (live !== null) {
-      this.liveHistoryEpoch = epoch;
-      this.emit();
-      return live;
-    }
-    return this.restoreCurrentHistoryBrowse();
+    return this.activateHistoryTarget();
   }
 
   async forward(): Promise<BrowseOpenResponse | null> {
     if (this.suspendedValue || !this.session.forward()) return null;
+    return this.activateHistoryTarget();
+  }
+
+  private async activateHistoryTarget(): Promise<BrowseOpenResponse | null> {
     const epoch = this.session.requestEpoch;
+    // While a history root is being re-admitted there is no usable folder,
+    // but the user has not navigated to the location picker either.
+    this.restoringBrowseEpoch = this.currentBrowseTarget() ? epoch : null;
     this.updateBrowseHistoryOwnership();
     const cleanup = this.teardownCurrentTargetWork();
     this.clearPublishedState();
     this.emit();
-    await cleanup;
-    if (!this.session.isEpochCurrent(epoch)) return null;
-    this.finalizeBrowseHistoryOwnership();
-    const live = this.publishLiveBrowseTargetIfAvailable();
-    if (live !== null) {
-      this.liveHistoryEpoch = epoch;
-      this.emit();
-      return live;
+    try {
+      await cleanup;
+      if (!this.session.isEpochCurrent(epoch)) return null;
+      this.finalizeBrowseHistoryOwnership();
+      const live = this.publishLiveBrowseTargetIfAvailable();
+      if (live !== null) {
+        this.liveHistoryEpoch = epoch;
+        return live;
+      }
+      return await this.restoreCurrentHistoryBrowse();
+    } finally {
+      if (this.restoringBrowseEpoch === epoch) {
+        this.restoringBrowseEpoch = null;
+        if (this.session.isEpochCurrent(epoch)) this.emit();
+      }
     }
-    return this.restoreCurrentHistoryBrowse();
   }
 
   async startEnumeration(

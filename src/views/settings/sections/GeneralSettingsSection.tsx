@@ -1,4 +1,5 @@
 import { AppearanceControls } from "../../../appearance/AppearanceControls";
+import { WindowsFileManagerSetting } from "./WindowsFileManagerSetting";
 import type { AISettings, CloseBehavior, FolderNamingLanguage, SearchScopeMode } from "../../../types/domain";
 import type { Language } from "../../../i18n";
 import type { Density, ThemeMode } from "../../../types/ui";
@@ -15,6 +16,7 @@ import {
 } from "../components/SettingsPrimitives";
 
 export interface GeneralSettingsSectionProps {
+  windows?: boolean;
   t: Translator;
   closeBehavior: CloseBehavior;
   onCloseBehavior: (value: CloseBehavior) => void;
@@ -56,6 +58,7 @@ function ShortcutKeycaps({ label }: { label: string }) {
 }
 
 export function GeneralSettingsSection({
+  windows,
   t,
   closeBehavior,
   onCloseBehavior,
@@ -179,6 +182,7 @@ export function GeneralSettingsSection({
 
       <SettingsControlGroup className="zc-settings-workspace-group" title={t("settingsFilesWorkspace")} description={t("settingsFilesWorkspaceDesc")}>
         <span className="sr-only">{t("settingsStartup")}</span>
+        {windows && <WindowsFileManagerSetting t={t} />}
         <SettingsRow label={t("quickPreviewSetting")} description={t("quickPreviewSettingDesc")}>
           <span data-settings-capability-status className={quietText}>{t("quickPreviewSettingStatus")}</span>
         </SettingsRow>

@@ -19,7 +19,7 @@ export const dangerFocusVisibleState = "zc-danger-focus-visible focus-visible:ou
 export const warningFocusVisibleState = "zc-warning-focus-visible focus-visible:outline-none";
 
 export const focusWithinSurface =
-  "zc-focus-within focus-within:border-[var(--zc-primary)] focus-within:bg-[var(--zc-surface)] focus-within:shadow-none";
+  "zc-focus-within focus-within:border-[var(--zc-focus)] focus-within:bg-[var(--zc-surface)] focus-within:shadow-none";
 
 export const focusSurface =
   "zc-focus-active-surface bg-[var(--zc-focus-soft)] text-[var(--zc-focus)]";
@@ -152,7 +152,7 @@ export const buttonPill = cn(
 );
 
 export const inputSurface =
-  "min-h-10 rounded-[var(--zc-radius-field)] border border-[var(--zc-control-border)] bg-[var(--zc-surface)] px-3 text-sm text-[var(--zc-text-primary)] outline-none transition-[background,border-color,box-shadow] duration-[var(--zc-duration-fast)] ease-[var(--zc-ease-standard)] placeholder:text-[var(--zc-text-tertiary)] hover:border-[var(--zc-control-border-hover)] focus:border-[var(--zc-primary)] focus:bg-[var(--zc-surface)] focus:shadow-none focus-visible:outline-none";
+  "min-h-10 rounded-[var(--zc-radius-field)] border border-[var(--zc-control-border)] bg-[var(--zc-surface)] px-3 text-sm text-[var(--zc-text-primary)] outline-none transition-[background,border-color,box-shadow] duration-[var(--zc-duration-fast)] ease-[var(--zc-ease-standard)] placeholder:text-[var(--zc-text-tertiary)] hover:border-[var(--zc-control-border-hover)] focus:border-[var(--zc-focus)] focus:bg-[var(--zc-surface)] focus:shadow-none focus-visible:outline-none";
 
 export const selectSurface = cn(inputSurface, "appearance-none pr-8");
 

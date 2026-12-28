@@ -389,7 +389,7 @@ export function buildFyluraNsisTemplate(upstream) {
       "    Call un.ZCRemoveFyluraStartup",
       "    ${If} $ZC_UNINSTALL_STARTUP_CLEAN != 1",
       "      Call un.ZCRecoverUninstallReversible",
-      '      MessageBox MB_ICONSTOP|MB_OK "Fylura startup entries could not be verified as removed. The program files were preserved." /SD IDOK',
+      '      MessageBox MB_ICONSTOP|MB_OK "Fylura startup or folder settings could not be verified as restored. The program files were preserved." /SD IDOK',
       "      SetErrorLevel 2",
       "      Quit",
       "    ${EndIf}",

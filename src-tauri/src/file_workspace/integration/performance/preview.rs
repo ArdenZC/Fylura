@@ -1665,6 +1665,7 @@ impl DeferredRepresentationFamily {
     fn representation(self, source_version: &str) -> PreviewRepresentation {
         match self {
             Self::Text => PreviewRepresentation::Text {
+                office: None,
                 text: source_version.to_string(),
                 language: None,
             },
@@ -1678,6 +1679,8 @@ impl DeferredRepresentationFamily {
                 encoded_table: format!(r#"{{"version":1,"source":"{source_version}"}}"#),
             },
             Self::Image => PreviewRepresentation::Image {
+                original_size: None,
+                source_digest: None,
                 asset_token: format!("asset-{source_version}"),
                 media_type: "image/png".to_string(),
             },
@@ -1872,6 +1875,7 @@ fn preview_rapid_switch_100_deferred_correctness() {
     assert_eq!(
         outcome.envelope.representation,
         PreviewRepresentation::Text {
+            office: None,
             text: "rapid-request-000".to_string(),
             language: None,
         }

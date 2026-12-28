@@ -717,9 +717,34 @@ fn windows_illustrated_office_profile() {
                     .unwrap();
                 let elapsed = start.elapsed().as_micros();
                 let envelope = snapshot.representation.unwrap();
-                let PreviewRepresentation::Text { text, .. } = envelope.representation else {
+                let PreviewRepresentation::Text { text, office, .. } = envelope.representation
+                else {
                     panic!("no text for {name}")
                 };
+                let layout = office.unwrap_or_else(|| panic!("no layout for {name}"));
+                let tokens = layout.picture_tokens();
+                assert_eq!(
+                    tokens.len(),
+                    if mode == "illustrated" { 2 } else { 0 },
+                    "{name}"
+                );
+                for token in tokens {
+                    let picture = runtime
+                        .request_preview_asset(super::types::PreviewAssetRequestDto {
+                            preview_id: preview_id.clone(),
+                            request_id: snapshot.request_id.clone(),
+                            source_version: snapshot.source_version.clone().unwrap(),
+                            asset_token: token.to_string(),
+                            offset_bytes: None,
+                            max_bytes: None,
+                        })
+                        .unwrap();
+                    assert_eq!(picture.media_type, "image/png");
+                    assert_eq!(
+                        image::guess_format(&picture.bytes).unwrap(),
+                        image::ImageFormat::Png
+                    );
+                }
                 assert!(
                     text.contains("FyluraSample") && text.contains("report 3"),
                     "{name}"
@@ -752,4 +777,504 @@ fn windows_illustrated_office_profile() {
             assert!(runtime.dispose());
         }
     }
+}
+
+#[cfg(windows)]
+#[test]
+fn image_copy_preserves_original_resolution_and_revalidates_before_commit() {
+    use crate::file_ops::manual_transfer::{image_copy::confirm_fixture, TransferPreviewIntent};
+    use crate::file_workspace::preview::PreviewRepresentation;
+    use image::{Rgba, RgbaImage};
+    let f = Fixture::new("image-copy");
+    let file = f.root.join("source.png");
+    let mut img = RgbaImage::from_pixel(5100, 300, Rgba([0, 0, 0, 0]));
+    img.put_pixel(92, 123, Rgba([4, 51, 200, 255]));
+    img.save(&file).unwrap();
+    let original = fs::read(&file).unwrap();
+    let rt = f.runtime();
+    let (_, _, _, source) = open_with_document(&rt, &f, "source.png");
+    let preview_id = create_preview(&rt, "image-edit", source);
+    let snap = rt
+        .start_preview(PreviewSessionRequest {
+            preview_id: preview_id.clone(),
+            native_presentation: None,
+        })
+        .unwrap();
+    let env = snap.representation.unwrap();
+    let PreviewRepresentation::Image {
+        asset_token,
+        original_size,
+        ..
+    } = env.representation
+    else {
+        panic!("missing original image")
+    };
+    assert_eq!(original_size, Some([5100, 300]));
+    let prepare = |name: &str| {
+        let request: TransferPreviewIntent = serde_json::from_value(serde_json::json!({
+            "imageCopy": {
+                "previewId": preview_id, "requestId": snap.request_id,
+                "sourceVersion": snap.source_version, "assetToken": asset_token, "name": name,
+                "edit": {"turns": 1, "crop": [0,0,300,5100], "marks": null}
+            }
+        }))
+        .unwrap();
+        request.prepare(&rt)
+    };
+    let saved = f.root.join("result.png");
+    // Metadata alone can miss an in-place rewrite with a restored timestamp.
+    let modified = fs::metadata(&file).unwrap().modified().unwrap();
+    let mut different = original.clone();
+    different[40] ^= 1;
+    let replace = |bytes: &[u8]| {
+        fs::write(&file, bytes).unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&file)
+            .unwrap()
+            .set_modified(modified)
+            .unwrap();
+    };
+    replace(&different);
+    assert!(prepare("different.png").is_err());
+    replace(&original);
+    assert!(prepare("../unsafe.png").is_err());
+    assert!(prepare("bad.txt").is_err());
+    assert!(prepare("source.png").is_err());
+    let pending = prepare("result.png").unwrap();
+    assert!(!saved.exists());
+    assert!(confirm_fixture(&rt, pending.id.clone(), false).is_err());
+    assert!(!saved.exists());
+    confirm_fixture(&rt, pending.id.clone(), true).unwrap();
+    assert!(confirm_fixture(&rt, pending.id, true).is_err());
+    let result = image::open(&saved).unwrap().into_rgba8();
+    assert_eq!(result.dimensions(), (300, 5100));
+    assert_eq!(result.get_pixel(176, 92).0, [4, 51, 200, 255]);
+    assert_eq!(result.get_pixel(0, 0).0, [0, 0, 0, 0]);
+    assert_eq!(fs::read(&file).unwrap(), original);
+    let conflict = prepare("other.png").unwrap();
+    fs::write(f.root.join("other.png"), b"untouched").unwrap();
+    assert!(confirm_fixture(&rt, conflict.id, true).is_err());
+    assert_eq!(fs::read(f.root.join("other.png")).unwrap(), b"untouched");
+    let changed = prepare("unchanged.png").unwrap();
+    fs::write(&file, b"updated").unwrap();
+    assert!(confirm_fixture(&rt, changed.id, true).is_err());
+    assert!(!f.root.join("unchanged.png").exists());
+    assert!(rt.dispose());
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_large_office_preview_reads_only_selected_parts_through_the_gate() {
+    use crate::file_workspace::preview::PreviewRepresentation;
+    use std::io::Write;
+    use zip::{write::SimpleFileOptions, CompressionMethod, ZipWriter};
+    let fixture = Fixture::new("large-office");
+    let name = "illustrated.docx";
+    let path = fixture.root.join(name);
+    let mut archive = ZipWriter::new(fs::File::create(&path).unwrap());
+    let stored = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+    archive.start_file("word/document.xml", stored).unwrap();
+    archive
+        .write_all(
+            br#"<w:document><w:body><w:p><w:r><w:t>Preview across ranges</w:t>
+      <w:drawing><wp:inline><a:blip r:embed="picture"/></wp:inline></w:drawing></w:r></w:p>
+      </w:body></w:document>"#,
+        )
+        .unwrap();
+    // A real deck also has hundreds of tiny relationship and style parts.
+    // Seeking through these with large read-ahead windows used to exhaust
+    // the entire 12 MiB budget before the first visible image was read.
+    for i in 0..390 {
+        archive
+            .start_file(format!("word/unused/style{i}.xml"), stored)
+            .unwrap();
+        archive.write_all(b"<style/>").unwrap();
+    }
+    // Unreferenced media alone exceeds the total ZIP read budget (12 MiB).
+    archive.start_file("word/media/unused.bin", stored).unwrap();
+    for _ in 0..208 {
+        archive.write_all(&[0x35; 65536]).unwrap();
+    }
+    archive
+        .start_file("word/_rels/document.xml.rels", stored)
+        .unwrap();
+    archive
+        .write_all(
+            br#"<Relationships><Relationship Id="picture" Type="office/image"
+      Target="media/logo.png"/></Relationships>"#,
+        )
+        .unwrap();
+    archive.start_file("word/media/logo.png", stored).unwrap();
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::RgbaImage::from_pixel(9, 7, image::Rgba([91, 21, 8, 255]))
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    archive.write_all(&png.into_inner()).unwrap();
+    drop(archive.finish().unwrap());
+    assert!(fs::metadata(&path).unwrap().len() > 12 * 1024 * 1024);
+    let runtime = fixture.runtime();
+    let (_, _, _, source) = open_with_document(&runtime, &fixture, name);
+    let preview_id = create_preview(&runtime, "large-office", source);
+    let request = || PreviewSessionRequest {
+        preview_id: preview_id.clone(),
+        native_presentation: None,
+    };
+    let snap = runtime.start_preview(request()).unwrap();
+    let PreviewRepresentation::Text {
+        text,
+        office: Some(view),
+        ..
+    } = snap.representation.unwrap().representation
+    else {
+        panic!("expected a layout for a document above the whole-file limit");
+    };
+    assert!(text.contains("Preview across ranges"));
+    let tokens = view.picture_tokens();
+    assert_eq!(tokens.len(), 1);
+    let asset = || super::types::PreviewAssetRequestDto {
+        preview_id: preview_id.clone(),
+        request_id: snap.request_id.clone(),
+        source_version: snap.source_version.clone().unwrap(),
+        asset_token: tokens[0].to_owned(),
+        offset_bytes: None,
+        max_bytes: None,
+    };
+    let bytes = runtime.request_preview_asset(asset()).unwrap().bytes;
+    assert_eq!(
+        image::load_from_memory(&bytes)
+            .unwrap()
+            .into_rgba8()
+            .get_pixel(0, 0)
+            .0,
+        [91, 21, 8, 255]
+    );
+    runtime.dispose_preview(request()).unwrap();
+    assert!(runtime.request_preview_asset(asset()).is_err());
+    assert_native_empty(&runtime);
+    assert!(runtime.dispose());
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_office_slide_pictures_are_lazy_bound_and_revocable() {
+    use crate::file_workspace::preview::PreviewRepresentation;
+    use std::io::Write;
+    use zip::{write::SimpleFileOptions, CompressionMethod, ZipWriter};
+    let fixture = Fixture::new("page-art");
+    let name = "slides.pptx";
+    let path = fixture.root.join(name);
+    let mut zip = ZipWriter::new(fs::File::create(&path).unwrap());
+    let options = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+    for i in 1..=2 {
+        zip.start_file(format!("ppt/slides/slide{i}.xml"), options)
+            .unwrap();
+        zip.write_all(br#"<p:sld><p:cSld><p:spTree><a:p><a:t>A slide</a:t></a:p><p:pic><a:blip r:embed="p"/></p:pic><p:pic><a:blip r:embed="external"/></p:pic></p:spTree></p:cSld></p:sld>"#).unwrap();
+        zip.start_file(format!("ppt/slides/_rels/slide{i}.xml.rels"), options)
+            .unwrap();
+        zip.write_all(br#"<Relationships><Relationship Id="p" Type="office/image" Target="../media/logo.png"/><Relationship Id="external" Type="office/image" TargetMode="External" Target="https://example.invalid/no.png"/></Relationships>"#).unwrap();
+    }
+    zip.start_file("ppt/media/logo.png", options).unwrap();
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::RgbaImage::from_pixel(3, 2, image::Rgba([19, 80, 71, 255]))
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    zip.write_all(&png.into_inner()).unwrap();
+    zip.finish().unwrap();
+    let rt = fixture.runtime();
+    let (_, alpha, _, source) = open_with_document(&rt, &fixture, name);
+    let preview_id = create_preview(&rt, "lazy", source.clone());
+    let req = || PreviewSessionRequest {
+        preview_id: preview_id.clone(),
+        native_presentation: None,
+    };
+    let snap = rt.start_preview(req()).unwrap();
+    let PreviewRepresentation::Text {
+        office: Some(view), ..
+    } = snap.representation.unwrap().representation
+    else {
+        panic!("expected slide layout")
+    };
+    let json = serde_json::to_string(&view).unwrap();
+    assert!(!json.contains("logo.png") && !json.contains("example.invalid"));
+    let tokens = view.picture_tokens();
+    assert_eq!(tokens.len(), 2);
+    assert_eq!(tokens[0], tokens[1]);
+    assert!(tokens[0].starts_with("preview-asset-slide-"));
+    let asset = || super::types::PreviewAssetRequestDto {
+        preview_id: preview_id.clone(),
+        request_id: snap.request_id.clone(),
+        source_version: snap.source_version.clone().unwrap(),
+        asset_token: tokens[0].into(),
+        offset_bytes: None,
+        max_bytes: None,
+    };
+    let mut wrong = asset();
+    wrong.source_version.push('x');
+    assert!(rt.request_preview_asset(wrong).is_err());
+    let mut wrong = asset();
+    wrong.asset_token.push('x');
+    assert!(rt.request_preview_asset(wrong).is_err());
+    let mut range = asset();
+    range.offset_bytes = Some(1);
+    range.max_bytes = Some(8);
+    assert!(rt.request_preview_asset(range).is_err());
+    let img = rt.request_preview_asset(asset()).unwrap();
+    assert_eq!(
+        image::load_from_memory(&img.bytes)
+            .unwrap()
+            .into_rgba8()
+            .get_pixel(0, 0)
+            .0,
+        [19, 80, 71, 255]
+    );
+    let other_id = create_preview(&rt, "second", source);
+    let other = || PreviewSessionRequest {
+        preview_id: other_id.clone(),
+        native_presentation: None,
+    };
+    let next = rt.start_preview(other()).unwrap();
+    let PreviewRepresentation::Text {
+        office: Some(other_view),
+        ..
+    } = next.representation.unwrap().representation
+    else {
+        panic!()
+    };
+    let mut other_asset = asset();
+    other_asset.preview_id = other_id.clone();
+    other_asset.request_id = next.request_id;
+    assert!(rt.request_preview_asset(other_asset).is_err());
+    rt.switch_preview_source(PreviewSwitchSourceRequest {
+        preview_id: preview_id.clone(),
+        request_id: "switched".into(),
+        source: alpha,
+    })
+    .unwrap();
+    assert!(rt.request_preview_asset(asset()).is_err());
+    let mut changed = asset();
+    changed.preview_id = other_id.clone();
+    changed.request_id = "second".into();
+    changed.asset_token = other_view.picture_tokens()[0].into();
+    assert!(rt.request_preview_asset(changed.clone()).is_ok());
+    fs::write(&path, b"replaced").unwrap();
+    assert!(rt.request_preview_asset(changed).is_err());
+    rt.dispose_preview(other()).unwrap();
+    rt.dispose_preview(req()).unwrap();
+    assert!(rt.dispose());
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_office_slide_directory_is_lazy_bound_and_survives_an_invalid_middle_slide() {
+    use crate::file_workspace::preview::PreviewRepresentation;
+    use std::io::Write;
+    use zip::{write::SimpleFileOptions, ZipWriter};
+    let fixture = Fixture::new("slide-layout");
+    let name = "large.pptx";
+    let path = fixture.root.join(name);
+    let mut zip = ZipWriter::new(fs::File::create(&path).unwrap());
+    let options = SimpleFileOptions::default();
+    for i in 1..=130 {
+        zip.start_file(format!("ppt/slides/slide{i}.xml"), options)
+            .unwrap();
+        if i == 30 {
+            zip.write_all(b"<broken>").unwrap();
+            continue;
+        }
+        write!(
+            zip,
+            r#"<sld><p><t>Slide {i}</t></p><pic><blip r:embed="im"/></pic></sld>"#
+        )
+        .unwrap();
+        if i >= 129 {
+            zip.start_file(format!("ppt/slides/_rels/slide{i}.xml.rels"), options)
+                .unwrap();
+            zip.write_all(br#"<Relationships><Relationship Id="im" Type="office/image" Target="../media/late.png"/></Relationships>"#).unwrap();
+        }
+    }
+    zip.start_file("ppt/media/late.png", options).unwrap();
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::RgbaImage::from_pixel(2, 2, image::Rgba([1, 2, 3, 255]))
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    zip.write_all(&png.into_inner()).unwrap();
+    zip.finish().unwrap();
+    let rt = fixture.runtime();
+    let (_, alpha, _, source) = open_with_document(&rt, &fixture, name);
+    let preview_id = create_preview(&rt, "paging", source);
+    let req = || PreviewSessionRequest {
+        preview_id: preview_id.clone(),
+        native_presentation: None,
+    };
+    let snap = rt.start_preview(req()).unwrap();
+    let PreviewRepresentation::Text {
+        text,
+        office: Some(view),
+        ..
+    } = snap.representation.unwrap().representation
+    else {
+        panic!("missing layout")
+    };
+    assert_eq!(text.trim(), "Slide 1");
+    assert_eq!(view.slide_tokens.len(), 130);
+    assert!(view.picture_tokens().is_empty());
+    let asset = |token: &str| super::types::PreviewAssetRequestDto {
+        preview_id: preview_id.clone(),
+        request_id: snap.request_id.clone(),
+        source_version: snap.source_version.clone().unwrap(),
+        asset_token: token.into(),
+        offset_bytes: None,
+        max_bytes: None,
+    };
+    let last = || asset(&view.slide_tokens[129]);
+    let mut wrong = last();
+    wrong.request_id.push('x');
+    assert!(rt.request_preview_asset(wrong).is_err());
+    let mut wrong = last();
+    wrong.source_version.push('x');
+    assert!(rt.request_preview_asset(wrong).is_err());
+    let mut range = last();
+    range.offset_bytes = Some(0);
+    assert!(rt.request_preview_asset(range).is_err());
+    assert!(rt
+        .request_preview_asset(asset("preview-asset-page-130"))
+        .is_err());
+    assert!(rt
+        .request_preview_asset(asset(&view.slide_tokens[29]))
+        .is_err());
+    let load = |i: usize| {
+        let res = rt
+            .request_preview_asset(asset(&view.slide_tokens[i - 1]))
+            .unwrap();
+        assert_eq!(res.media_type, "application/vnd.fylura.slide+json");
+        let doc: serde_json::Value = serde_json::from_slice(&res.bytes).unwrap();
+        assert_eq!(doc["text"].as_str().unwrap().trim(), format!("Slide {i}"));
+        assert!(!doc.to_string().contains("ppt/"));
+        assert!(doc["office"].get("slideTokens").is_none());
+        let layout: crate::content::OfficeLayout =
+            serde_json::from_value(doc["office"].clone()).unwrap();
+        let key = layout.picture_tokens()[0].to_owned();
+        key
+    };
+    let picture = load(130);
+    assert_eq!(picture, load(129));
+    assert_eq!(
+        rt.request_preview_asset(asset(&picture))
+            .unwrap()
+            .media_type,
+        "image/png"
+    );
+    rt.switch_preview_source(PreviewSwitchSourceRequest {
+        preview_id: preview_id.clone(),
+        request_id: "switched".into(),
+        source: alpha,
+    })
+    .unwrap();
+    assert!(rt.request_preview_asset(asset(&picture)).is_err());
+    assert!(rt.request_preview_asset(last()).is_err());
+    rt.dispose_preview(req()).unwrap();
+    assert!(rt.dispose());
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_office_word_segments_keep_tables_whole_and_revoke_late_images() {
+    use crate::file_workspace::preview::PreviewRepresentation;
+    use std::io::Write;
+    use zip::{write::SimpleFileOptions, CompressionMethod, ZipWriter};
+    let fixture = Fixture::new("word-parts");
+    let name = "guide.docx";
+    let mut zip = ZipWriter::new(fs::File::create(fixture.root.join(name)).unwrap());
+    let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+    zip.start_file("word/document.xml", opts).unwrap();
+    let paragraph = "Paragraph ".repeat(1900);
+    write!(zip,r#"<w:document><w:body>
+      <w:p><w:r><w:t>First {paragraph}</w:t></w:r></w:p>
+      <w:tbl><w:tr><w:tc><w:p><w:r><w:t>Table start {paragraph}</w:t></w:r></w:p></w:tc>
+      <w:tc><w:p><w:r><w:t>Table end</w:t></w:r><w:r><w:rPr><w:vanish/></w:rPr><w:t>secret</w:t></w:r>
+      <w:r><w:drawing><wp:inline><a:blip r:embed="photo"/></wp:inline></w:drawing></w:r></w:p></w:tc></w:tr></w:tbl>
+      <w:p><w:r><w:t>Last {paragraph}</w:t></w:r></w:p><w:sectPr><w:pgSz w:w="12345" w:h="23456"/></w:sectPr>
+      </w:body></w:document>"#).unwrap();
+    zip.start_file("word/_rels/document.xml.rels", opts)
+        .unwrap();
+    zip.write_all(br#"<Relationships><Relationship Id="photo" Type="o/image" Target="media/late.png"/></Relationships>"#).unwrap();
+    zip.start_file("word/media/late.png", opts).unwrap();
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::RgbaImage::from_pixel(2, 2, image::Rgba([2, 4, 6, 255]))
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    zip.write_all(&png.into_inner()).unwrap();
+    zip.finish().unwrap();
+    let rt = fixture.runtime();
+    let (_, alpha, _, source) = open_with_document(&rt, &fixture, name);
+    let preview_id = create_preview(&rt, "word", source);
+    let req = || PreviewSessionRequest {
+        preview_id: preview_id.clone(),
+        native_presentation: None,
+    };
+    let snap = rt.start_preview(req()).unwrap();
+    let PreviewRepresentation::Text {
+        text,
+        office: Some(view),
+        ..
+    } = snap.representation.unwrap().representation
+    else {
+        panic!("missing Word layout")
+    };
+    assert!(text.contains("First") && !text.contains("Table"));
+    assert_eq!(view.word_tokens.len(), 3);
+    assert!(view.slide_tokens.is_empty() && view.picture_tokens().is_empty());
+    assert!(serde_json::to_string(&view).unwrap().contains("12345"));
+    let asset = |key: &str| super::types::PreviewAssetRequestDto {
+        preview_id: preview_id.clone(),
+        request_id: snap.request_id.clone(),
+        source_version: snap.source_version.clone().unwrap(),
+        asset_token: key.into(),
+        offset_bytes: None,
+        max_bytes: None,
+    };
+    let page = || asset(&view.word_tokens[1]);
+    let mut wrong = page();
+    wrong.source_version.push('x');
+    assert!(rt.request_preview_asset(wrong).is_err());
+    let mut wrong = page();
+    wrong.request_id.push('x');
+    assert!(rt.request_preview_asset(wrong).is_err());
+    assert!(rt
+        .request_preview_asset(asset("preview-asset-page-2"))
+        .is_err());
+    let load = || {
+        let result = rt.request_preview_asset(page()).unwrap();
+        assert_eq!(result.media_type, "application/vnd.fylura.word+json");
+        let part: serde_json::Value = serde_json::from_slice(&result.bytes).unwrap();
+        let text = part["text"].as_str().unwrap();
+        assert!(
+            text.contains("Table start")
+                && text.contains("Table end")
+                && !text.contains("First")
+                && !text.contains("Last")
+        );
+        assert!(!part.to_string().contains("secret") && !part.to_string().contains("late.png"));
+        assert!(part["office"].get("wordTokens").is_none());
+        let layout: crate::content::OfficeLayout =
+            serde_json::from_value(part["office"].clone()).unwrap();
+        layout.picture_tokens()[0].to_owned()
+    };
+    let key = load();
+    assert_eq!(key, load());
+    assert_eq!(
+        rt.request_preview_asset(asset(&key)).unwrap().media_type,
+        "image/png"
+    );
+    rt.switch_preview_source(PreviewSwitchSourceRequest {
+        preview_id: preview_id.clone(),
+        request_id: "next".into(),
+        source: alpha,
+    })
+    .unwrap();
+    assert!(rt.request_preview_asset(page()).is_err());
+    assert!(rt.request_preview_asset(asset(&key)).is_err());
+    rt.dispose_preview(req()).unwrap();
+    assert!(rt.dispose());
 }

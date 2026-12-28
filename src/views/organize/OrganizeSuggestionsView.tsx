@@ -34,6 +34,7 @@ import {
   pageFrame
 } from "../shared/ui";
 import { AIReadinessNotice, organizationPlanReadiness } from "../shared/AIReadinessNotice";
+import { DelayedProgress } from "../shared/DelayedStatus";
 
 const GROUP_ROW_HEIGHT = 150;
 const GROUP_PAGE_SIZE = 100;
@@ -718,7 +719,7 @@ export function OrganizeSuggestionsView() {
       {!plan && (planListState === "idle" || planListState === "loading") ? (
         <section className="grid min-h-0 flex-1 place-items-center">
           <div className="w-full max-w-xl">
-            <DurableTaskStatus state="running" title={t("organizePlanListLoading")} description={t("organizePlanListLoadingDesc")} />
+            <DelayedProgress><DurableTaskStatus state="running" title={t("organizePlanListLoading")} description={t("organizePlanListLoadingDesc")} /></DelayedProgress>
           </div>
         </section>
       ) : null}
@@ -915,7 +916,7 @@ export function OrganizeSuggestionsView() {
                 data-organize-groups
                 data-organize-empty={!isLoading && visibleGroups.length === 0 ? "true" : "false"}
               >
-                {isLoading && !groups.length ? <DurableTaskStatus state="running" title={t("organizeGroupLoading")} description={t("organizeLoadingSuggestionsDesc")} density="compact" /> : null}
+                {isLoading && !groups.length ? <DelayedProgress><DurableTaskStatus state="running" title={t("organizeGroupLoading")} description={t("organizeLoadingSuggestionsDesc")} density="compact" /></DelayedProgress> : null}
                 {!isLoading && !visibleGroups.length && groupHasMore && groupNextCursor ? <StateBlock tone="info" title={t("organizeGroupLoading")} description={t("organizeLoadingSuggestionsDesc")} primaryAction={<Button variant="secondary" size="compact" onClick={() => void loadNextGroupPage().catch(() => undefined)}>{t("organizeGroupLoadMore")}</Button>} density="compact" /> : null}
                 {!isLoading && !visibleGroups.length && (!groupHasMore || !groupNextCursor) ? <StateBlock tone={activeTab === "blocked" ? "info" : "neutral"} title={emptyTabTitle(activeTab, t)} description={emptyTabDescription(activeTab, t)} density="compact" /> : null}
                 {visibleGroups.length ? (

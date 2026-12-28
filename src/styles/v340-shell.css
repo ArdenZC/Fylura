@@ -367,7 +367,9 @@
  * interpolate. `display:none` snapped the frame and made text jump. */
 .zc-shell-body[data-sidebar-mode="hidden"] > .zc-sidebar {
   overflow: hidden;
-  padding: 0;
+  /* The compact theme's padding would otherwise survive a zero-width track. */
+  padding: 0 !important;
+  border-width: 0 !important;
   border-radius: 0;
   opacity: 0;
   pointer-events: none;

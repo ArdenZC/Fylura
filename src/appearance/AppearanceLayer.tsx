@@ -25,13 +25,26 @@ export function readingFloor(p: Appearance, floor: number) {
   return floor + (.98 - floor) * .6 * sharpness;
 }
 
+// Preserve the existing materials through the default setting. Above it the
+// user can fade the entire fill, including contrast floors, down to zero.
+export function panelStrength(clarity: number, solid: boolean) {
+  if (solid || clarity <= defaults.clarity) return 1;
+  return Math.max(0, (100 - clarity) / (100 - defaults.clarity));
+}
+
+/** Choose foreground contrast independently of the theme once the panel is clear. */
+export function darkWallpaper(name: ReturnType<typeof wallpaperName>, color: string) {
+  if (name === "photo" || name === "solid") return readabilityBoost(color, false) > .19;
+  return name === "deep_ocean" || name === "midnight_aurora" || name === "graphite_studio" || name === "nebula_dusk";
+}
+
 export function AppearanceLayer({ dark, prepareRaster }: { dark: boolean; prepareRaster?: boolean }) {
   const wallpaper = useRef<HTMLDivElement>(null);
   const firstShellPaint = useRef(true);
   const p = useAppearance(s => s.value);
   const [transparencyQuery] = useState(() => globalThis.matchMedia?.("(prefers-reduced-transparency: reduce)"));
   const [systemSolid, setSystemSolid] = useState(transparencyQuery?.matches ?? false);
-  const solid = p.reduceTransparency || (p.style === "liquid" && systemSolid);
+  const solid = p.reduceTransparency || systemSolid;
   useLayoutEffect(() => {
     if (!transparencyQuery) return;
     const sync = () => setSystemSolid(transparencyQuery.matches);
@@ -64,6 +77,11 @@ export function AppearanceLayer({ dark, prepareRaster }: { dark: boolean; prepar
     root.dataset.glassMotion = p.motion;
     root.dataset.glassTint = p.tint;
     root.toggleAttribute("data-solid-glass", solid);
+    const strength = panelStrength(p.clarity, solid);
+    root.toggleAttribute("data-clear-glass", strength === 0);
+    root.toggleAttribute("data-wallpaper-ink", strength < .4);
+    root.toggleAttribute("data-dark-wallpaper", darkWallpaper(name, name === "photo" ? tint : p.color));
+    root.style.setProperty("--glass-strength", String(strength));
     root.toggleAttribute("data-custom-glass", p.clarity !== defaults.clarity || p.background !== "default");
     root.style.setProperty("--glass-adjust", String((defaults.clarity - p.clarity) * 0.0024));
     const boost = name === "photo" || name === "solid"
@@ -132,11 +150,13 @@ export function AppearanceLayer({ dark, prepareRaster }: { dark: boolean; prepar
 
 export function WallpaperImage({ p, dark, photo }: { p: Appearance; dark: boolean; photo: string }) {
   const name = wallpaperName(p, dark);
-  const blur = name === "photo" ? p.photoBlur : p.blur;
+  const blur = name === "photo" ? p.photoBlur : name === "solid" ? 0 : p.blur;
   const sharedBlur = p.style === "liquid" && name !== "photo" && name !== "solid" && blur > 0;
   const background = name === "photo" && !photo ? (dark ? "deep_ocean" : "glacier_dawn") : name;
   return (
     <div data-wallpaper={background} style={{
+      // Give the blur enough pixels outside the clip to avoid a bright rim.
+      inset: p.fit === "cover" && blur > 0 ? -blur * 3 : undefined,
       backgroundImage: background === "photo" ? `url("${photo}")` : undefined,
       backgroundColor: background === "solid" ? p.color : undefined,
       backgroundSize: p.fit === "center" ? "auto" : p.fit,

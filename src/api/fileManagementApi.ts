@@ -2,6 +2,11 @@ import { invokeCommand } from "./core";
 import type { EntryRef, BrowseEntryRef, BrowsePathRef } from "../types/fileWorkspace";
 import type { LibrarySelectionV1, OperationPreview, ExecuteOperationResult } from "../types/domain";
 export type TransferAction = "copy" | "move" | "duplicate" | "rename" | "trash" | "system_trash" | "create_directory" | "create_file";
+export interface ImageCopyInput {
+  previewId:string; requestId:string; sourceVersion:string; assetToken:string;
+  name:string;
+  edit:{turns:number;crop:[number,number,number,number];marks:string|null};
+}
 export interface TransferTicket { id: string; name: string; path: string; isDirectory: boolean; relativePath?: string }
 export interface PersistentBasketEntry {
   id: string; name: string; path: string; isDirectory: boolean;
@@ -89,6 +94,9 @@ export const fileManagementApi = {
   },
   captureTransferSelectionPage(request: { sessionId: string; snapshotId: string; offset: number; excludedEntryIds?: string[]; advanceSnapshot?: boolean }): Promise<TransferTicket[]> {
     return invokeCommand("file_workspace_transfer_capture_selection_page", { request });
+  },
+  previewImageCopy(imageCopy:ImageCopyInput):Promise<TransferPreview>{
+    return invokeCommand("file_workspace_transfer_preview", {request:{imageCopy}});
   },
   previewTransfer(request: { ticketIds: string[]; action: TransferAction; destinationDirectory: string; destinationEntry?: BrowseEntryRef; destinationBrowse?: TransferBrowseDestination; newName?: string; newNames?: Record<string, string>; keepBoth?: string[]; overwrite?: string[]; skip?: string[] }): Promise<TransferPreview> {
     return invokeCommand("file_workspace_transfer_preview", { request });

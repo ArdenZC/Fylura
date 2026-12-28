@@ -49,6 +49,7 @@ try {
       "/V4",
       `/DZC_SMOKE_OUTFILE=${executablePath}`,
       `/DZC_REGISTRY_AUTHORITY_FILE=${authorityPath}`,
+      `/DZC_SIZE_FILE=${path.join(path.dirname(authorityPath), "installed-payload-size.nsh")}`,
       fixturePath,
     ],
     { cwd: repositoryRoot, encoding: "utf8" },
@@ -63,6 +64,19 @@ try {
     throw new Error("Registry-authority smoke compilation produced no executable.");
   }
 
+  // Exercise the actual repair calculation without touching an installed app.
+  const installed = path.join(tempRoot, "previous build");
+  fs.mkdirSync(path.join(installed, "native"), { recursive: true });
+  for (const [name, bytes] of [
+    ["fylura.exe", 4100],
+    ["fylura-shell-menu-helper.exe", 1790],
+    ["native/fylura_windows_preview_handler.dll", 1720],
+    ["Uninstall Fylura Data.command", 560],
+    ["uninstall.exe", 179280],
+    ["unrelated.dat", 20480],
+  ]) {
+    fs.writeFileSync(path.join(installed, name), Buffer.alloc(bytes), { flag: "wx" });
+  }
   const run = spawnSync(executablePath, [], {
     cwd: tempRoot,
     encoding: "utf8",

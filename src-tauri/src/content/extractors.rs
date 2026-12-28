@@ -958,13 +958,46 @@ pub(super) fn office_xml_bounded(
     xml_limit: u64,
     active: &dyn Fn() -> bool,
 ) -> Result<Extraction, DbError> {
+    read_office_xml(
+        family,
+        Cursor::new(bytes),
+        policy,
+        names,
+        xml_limit,
+        active,
+        None,
+    )
+}
+
+pub(super) fn read_office_xml(
+    family: &str,
+    input: impl Read + std::io::Seek,
+    policy: &ContentScopePolicyDto,
+    names: &[&str],
+    xml_limit: u64,
+    active: &dyn Fn() -> bool,
+    projection: Option<(&mut office_visual::Projection<'_>, Option<OfficePage>)>,
+) -> Result<Extraction, DbError> {
+    let layout = projection.is_some();
+    let mut xmls = Vec::new();
     let deadline = Instant::now() + Duration::from_secs(2);
     let running = || active() && Instant::now() < deadline;
     if !running() {
         return Err(DbError::Validation("content_extractor_cancelled".into()));
     }
-    let mut archive = ZipArchive::new(Cursor::new(bytes))
-        .map_err(|_| DbError::Validation("content_office_container_invalid".into()))?;
+    // OOXML packages start at zero. Detecting prepended executables would
+    // search unrelated media in a large file and exhaust the range budget.
+    let mut archive = if layout {
+        ZipArchive::with_config(
+            zip::read::Config {
+                archive_offset: zip::read::ArchiveOffset::Known(0),
+            },
+            input,
+        )
+    } else {
+        ZipArchive::new(input)
+    }
+    .map_err(|_| DbError::Validation("content_office_container_invalid".into()))?;
     if archive.len() > 1_000 {
         return Ok(Extraction {
             family: family.into(),
@@ -988,12 +1021,20 @@ pub(super) fn office_xml_bounded(
     // zip 9 indexes by raw filename bytes. Keep decoded-name lookup semantics
     // for Office discovery, after the existing duplicate-name validation.
     let mut member_indices = HashMap::new();
+    let mut picture_sizes = HashMap::new();
     for index in 0..archive.len() {
         if !running() {
             return Err(DbError::Validation("content_extractor_cancelled".into()));
         }
+        // Preview checks every central record, then opens only selected
+        // members. Preserve the indexer's full local-header validation.
+        if !layout {
+            archive
+                .by_index(index)
+                .map_err(|_| DbError::Validation("content_office_container_invalid".into()))?;
+        }
         let entry = archive
-            .by_index(index)
+            .by_index_data(index)
             .map_err(|_| DbError::Validation("content_office_container_invalid".into()))?;
         let name = entry
             .name()
@@ -1007,6 +1048,12 @@ pub(super) fn office_xml_bounded(
                 status: "blocked",
                 reason: Some(content_error_code(&error)),
             });
+        }
+        if layout
+            && (family == "pptx" && name.starts_with("ppt/media/")
+                || family == "docx" && name.starts_with("word/media/"))
+        {
+            picture_sizes.insert(name.to_string(), entry.size());
         }
         member_indices.insert(name.into_owned(), index);
         if entry.encrypted() {
@@ -1023,24 +1070,23 @@ pub(super) fn office_xml_bounded(
     let mut document_unit_count = 0_usize;
     if family == "xlsx" || family == "pptx" {
         let mut discovered = Vec::new();
-        for index in 0..archive.len() {
+        for name in member_indices.keys() {
             if !running() {
                 return Err(DbError::Validation("content_extractor_cancelled".into()));
             }
-            let entry = archive
-                .by_index(index)
-                .map_err(|_| DbError::Validation("content_office_container_invalid".into()))?;
-            let name = entry
-                .name()
-                .map_err(|_| DbError::Validation("content_office_container_invalid".into()))?
-                .into_owned();
             let prefix = if family == "xlsx" {
                 "xl/worksheets/sheet"
             } else {
                 "ppt/slides/slide"
             };
-            if name.starts_with(prefix) && name.ends_with(".xml") {
-                discovered.push(name);
+            // Preview can also draw chart-only sheets. Indexing still uses
+            // the original set of worksheet parts.
+            let other_sheet = layout
+                && family == "xlsx"
+                && (name.starts_with("xl/chartsheets/sheet")
+                    || name.starts_with("xl/worksheets/Sheet"));
+            if (name.starts_with(prefix) || other_sheet) && name.ends_with(".xml") {
+                discovered.push(name.clone());
             }
         }
         discovered.sort();
@@ -1049,7 +1095,11 @@ pub(super) fn office_xml_bounded(
     }
     target_names.sort();
     target_names.dedup();
-    if (family == "xlsx" || family == "pptx") && document_unit_count as i64 > policy.max_pages {
+    // The content extractor and spreadsheets keep the document-wide limit.
+    // The paged viewer reads a single slide under this budget per request.
+    if (family == "xlsx" || !layout && family == "pptx")
+        && document_unit_count as i64 > policy.max_pages
+    {
         return Ok(Extraction {
             family: family.into(),
             text: String::new(),
@@ -1060,6 +1110,34 @@ pub(super) fn office_xml_bounded(
         });
     }
     let mut decompressed_bytes = 0_u64;
+    let labels = if layout {
+        office_layout::ordered_parts(
+            family,
+            &mut target_names,
+            |name| {
+                let Some(&index) = member_indices.get(name) else {
+                    return Ok(None);
+                };
+                let mut entry = archive
+                    .by_index(index)
+                    .map_err(|_| DbError::Validation("content_office_container_invalid".into()))?;
+                let cap =
+                    xml_limit.min((policy.max_bytes as u64).saturating_sub(decompressed_bytes));
+                if entry.size() > cap || entry.size() > entry.compressed_size().saturating_mul(100)
+                {
+                    return Err(DbError::Validation(
+                        "content_archive_entry_limit_exceeded".into(),
+                    ));
+                }
+                let xml = read_active_xml(&mut entry, cap, deadline, active)?;
+                decompressed_bytes += xml.len() as u64;
+                Ok(Some(xml))
+            },
+            &running,
+        )?
+    } else {
+        HashMap::new()
+    };
     let shared_strings = if family == "xlsx" {
         if let Some(&index) = member_indices.get("xl/sharedStrings.xml") {
             let mut entry = archive
@@ -1072,7 +1150,12 @@ pub(super) fn office_xml_bounded(
                     "content_archive_entry_limit_exceeded".into(),
                 ));
             }
-            let xml = match read_active_xml(&mut entry, xml_limit, deadline, active) {
+            let xml = match read_active_xml(
+                &mut entry,
+                xml_limit.min((policy.max_bytes as u64).saturating_sub(decompressed_bytes)),
+                deadline,
+                active,
+            ) {
                 Ok(xml) => xml,
                 Err(error) => {
                     let code = content_error_code(&error);
@@ -1090,7 +1173,7 @@ pub(super) fn office_xml_bounded(
                     });
                 }
             };
-            decompressed_bytes = xml.len() as u64;
+            decompressed_bytes += xml.len() as u64;
             match parse_xlsx_shared_strings(&xml, &running) {
                 Ok(values) => values,
                 Err(_) => {
@@ -1112,7 +1195,19 @@ pub(super) fn office_xml_bounded(
     };
     let mut text = String::new();
     let mut total_rows = 0_i64;
-    for name in &target_names {
+    let mut more_parts = false;
+    let requested = projection.as_ref().and_then(|(_, page)| *page);
+    let mut page = if layout && family == "pptx" {
+        let bytes = target_names
+            .iter()
+            .filter_map(|name| member_indices.get(name))
+            .filter_map(|&index| archive.by_index_data(index).ok().map(|e| e.size()))
+            .fold(0u64, u64::saturating_add);
+        OfficePage::select(&mut target_names, bytes, requested)?
+    } else {
+        None
+    };
+    for (part_index, name) in target_names.iter().enumerate() {
         if Instant::now() > deadline {
             return Ok(Extraction {
                 family: family.into(),
@@ -1182,8 +1277,19 @@ pub(super) fn office_xml_bounded(
                 reason: Some("content_decompressed_byte_limit_exceeded".into()),
             });
         }
+        // Charge the complete, bounded XML member before choosing a segment.
+        // The indexer still consumes the original document as one unit.
+        let mut xml = xml;
+        if layout && family == "docx" {
+            page = OfficePage::word_segment(&mut xml, requested, &running)?;
+        }
         let parsed = if family == "xlsx" && name.starts_with("xl/worksheets/") {
-            parse_sheet_active(&xml, &shared_strings, policy.max_rows, &running)
+            parse_sheet_active(&xml, &shared_strings, policy.max_rows, &running, layout)
+        } else if layout && family == "xlsx" && name.starts_with("xl/chartsheets/") {
+            // Headers and other sheet metadata are not cell values.
+            Ok((String::new(), 0))
+        } else if layout {
+            office_layout::paragraphs(&xml, &running).map(|text| (text, 0))
         } else {
             parse_xml_active(&xml, &running).map(|text| (text, 0))
         };
@@ -1211,13 +1317,81 @@ pub(super) fn office_xml_bounded(
                 reason: Some("content_row_limit_exceeded".into()),
             });
         }
+        if layout {
+            xmls.push(xml);
+            if part_index > 0 {
+                text.push('\u{c}');
+            }
+            if let Some(label) = labels.get(name) {
+                text.push('[');
+                text.push_str(label);
+                text.push(']');
+                text.push('\n');
+            }
+        }
         text.push_str(&part_text);
         text.push('\n');
         if text.chars().count() >= policy.max_chars as usize {
+            more_parts = layout && part_index + 1 < target_names.len();
             break;
         }
     }
-    if text.trim().is_empty() {
+    let mut has_visual = false;
+    if let Some((view, _)) = projection {
+        if (!more_parts || family == "pptx") && text.chars().count() <= policy.max_chars as usize {
+            view.data = view.collect_sized(
+                (family, &picture_sizes, page.is_some()),
+                target_names.get(..xmls.len()).unwrap_or_default(),
+                &xmls,
+                &text,
+                |name| {
+                    if !running() {
+                        return None;
+                    }
+                    // Some exporters capitalize Worksheet parts but use a
+                    // lowercase relationship filename. Only match when neither
+                    // an exact link nor a second worksheet of that name exists.
+                    let index = member_indices.get(name).or_else(|| {
+                        let suffix = name.strip_prefix("xl/worksheets/_rels/Sheet")?;
+                        let digits = suffix.strip_suffix(".xml.rels")?;
+                        if digits.is_empty()
+                            || !digits.bytes().all(|v| v.is_ascii_digit())
+                            || member_indices.contains_key(&format!("xl/worksheets/sheet{digits}.xml"))
+                        {
+                            return None;
+                        }
+                        member_indices.get(&format!("xl/worksheets/_rels/sheet{suffix}"))
+                    })?;
+                    let mut member = archive.by_index(*index).ok()?;
+                    // Binary media is charged against the same overall 4 MiB
+                    // expansion budget. XML retains its own 2 MiB part limit.
+                    let remaining = (policy.max_bytes as u64).saturating_sub(decompressed_bytes);
+                    let limit = if matches!(name.split_once('/'), Some(("word"|"xl"|"ppt", rest)) if rest.starts_with("media/")) {
+                        remaining
+                    } else {
+                        xml_limit.min(remaining)
+                    };
+                    if member.size() > limit
+                        || member.size() > member.compressed_size().saturating_mul(100)
+                    {
+                        return None;
+                    }
+                    let bytes = read_active_xml(&mut member, limit, deadline, active).ok()?;
+                    decompressed_bytes += bytes.len() as u64;
+                    Some(bytes)
+                },
+                &running,
+            );
+        }
+        if let Some(first) = page.filter(|_| requested.is_none()) {
+            first.directory(&mut view.data);
+        }
+        if let Some(projection) = view.data.as_mut().filter(|_| more_parts) {
+            projection.mark_partial();
+        }
+        has_visual = view.data.as_ref().is_some_and(|layout| layout.has_visual());
+    }
+    if text.trim().is_empty() && !has_visual && page.is_none() {
         return Ok(Extraction {
             family: family.into(),
             text: String::new(),
@@ -1232,7 +1406,7 @@ pub(super) fn office_xml_bounded(
         family: family.into(),
         text,
         source_hash: String::new(),
-        truncated,
+        truncated: truncated || more_parts,
         status: "completed",
         reason: None,
     })
@@ -1247,7 +1421,7 @@ pub(super) fn read_zip_entry_bounded<R: Read>(
     read_active_xml(reader, max_bytes, deadline, &|| true)
 }
 
-fn read_active_xml<R: Read>(
+pub(super) fn read_active_xml<R: Read>(
     reader: &mut R,
     max_bytes: u64,
     deadline: Instant,
@@ -1468,13 +1642,14 @@ pub(super) fn parse_xlsx_sheet_text(
     shared_strings: &[String],
     max_rows: i64,
 ) -> Result<(String, i64), DbError> {
-    parse_sheet_active(xml, shared_strings, max_rows, &|| true)
+    parse_sheet_active(xml, shared_strings, max_rows, &|| true, false)
 }
 fn parse_sheet_active(
     xml: &[u8],
     shared_strings: &[String],
     max_rows: i64,
     active: &dyn Fn() -> bool,
+    layout: bool,
 ) -> Result<(String, i64), DbError> {
     let mut reader = XmlReader::from_reader(Cursor::new(xml));
     reader.config_mut().trim_text(false);
@@ -1482,6 +1657,7 @@ fn parse_sheet_active(
     let mut text = String::new();
     let mut rows = 0_i64;
     let mut in_cell = false;
+    let mut address = String::new();
     let mut cell_type = String::new();
     let mut cell_value = String::new();
     let mut in_value = false;
@@ -1503,9 +1679,17 @@ fn parse_sheet_active(
             Ok(Event::Start(event)) if event.local_name().as_ref() == b"c" => {
                 enter_office_xml_depth(&mut depth)?;
                 in_cell = true;
+                address.clear();
                 cell_type.clear();
                 cell_value.clear();
                 for attribute in event.attributes().flatten() {
+                    if layout
+                        && attribute.key.as_ref() == b"r"
+                        && attribute.value.len() <= 10
+                        && attribute.value.iter().all(u8::is_ascii_alphanumeric)
+                    {
+                        address = String::from_utf8_lossy(&attribute.value).into_owned();
+                    }
                     if attribute.key.as_ref() == b"t" {
                         cell_type = String::from_utf8_lossy(&attribute.value).into_owned();
                     }
@@ -1545,8 +1729,25 @@ fn parse_sheet_active(
                         cell_value.as_str()
                     };
                     if !value.is_empty() {
-                        append_office_text(&mut text, value.trim())?;
-                        append_office_text(&mut text, "\t")?;
+                        if layout {
+                            if !address.is_empty() {
+                                append_office_text(&mut text, &address)?;
+                                append_office_text(&mut text, "\t")?;
+                            }
+                            append_office_text(
+                                &mut text,
+                                // Keep in-cell line breaks separate from the record delimiter.
+                                &value
+                                    .trim()
+                                    .replace("\r\n", "\n")
+                                    .replace(['\r', '\n'], "\u{2028}")
+                                    .replace(['\t', '\u{c}'], " "),
+                            )?;
+                            append_office_text(&mut text, "\n")?;
+                        } else {
+                            append_office_text(&mut text, value.trim())?;
+                            append_office_text(&mut text, "\t")?;
+                        }
                     }
                 }
                 in_cell = false;
@@ -1559,7 +1760,7 @@ fn parse_sheet_active(
                 }
                 depth -= 1;
             }
-            Ok(Event::Text(value)) if in_cell => {
+            Ok(Event::Text(value)) if in_cell && (!layout || in_value) => {
                 let value = value
                     .xml10_content()
                     .map_err(|_| DbError::Validation("content_office_xml_invalid".into()))?;
@@ -1570,7 +1771,7 @@ fn parse_sheet_active(
             Ok(Event::CData(value)) if in_cell && in_value => {
                 append_office_text(&mut cell_value, &String::from_utf8_lossy(&value))?;
             }
-            Ok(Event::GeneralRef(value)) if in_cell => {
+            Ok(Event::GeneralRef(value)) if in_cell && (!layout || in_value) => {
                 let reference = format!(
                     "&{};",
                     value

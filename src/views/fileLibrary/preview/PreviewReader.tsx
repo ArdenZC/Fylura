@@ -21,6 +21,8 @@ function findMatches(root: HTMLElement, query: string) {
     const pattern = new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "giu");
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
     for (let node = walker.nextNode() as Text | null; node; node = walker.nextNode() as Text | null) {
+      // SVG metadata powers screen readers and tooltips, not visible matches.
+      if (node.parentElement?.closest("svg title, svg desc, svg defs")) continue;
       const offsets: number[] = [];
       let match;
       while ((match = pattern.exec(node.data)) !== null) offsets.push(match.index);
@@ -31,7 +33,8 @@ function findMatches(root: HTMLElement, query: string) {
   return { groups, count, query };
 }
 
-export function PreviewReader({ children, canSearch, canZoom, zh, t }: {
+export function PreviewReader({ children, canSearch, canZoom, zh, t, compact }: {
+  compact?: { open: boolean; dismiss: () => void };
   children: ReactNode;
   canSearch: boolean;
   canZoom: boolean;
@@ -43,6 +46,7 @@ export function PreviewReader({ children, canSearch, canZoom, zh, t }: {
   // stable across host updates so they cannot interrupt an active match.
   const [content] = useState(children);
   const body = useRef<HTMLDivElement>(null);
+  const input = useRef<HTMLInputElement>(null);
   const [query, setQuery] = useState("");
   const [index, setIndex] = useState(0);
   const [zoom, setZoom] = useState(100);
@@ -60,7 +64,15 @@ export function PreviewReader({ children, canSearch, canZoom, zh, t }: {
     const { node, offsets, start } = group;
     const offset = offsets[index - start];
     // Only one mark, even for a prefix with thousands of identical characters.
-    const mark = document.createElement("mark");
+    const svg = node.parentElement?.namespaceURI === "http://www.w3.org/2000/svg";
+    const mark = svg ? document.createElementNS("http://www.w3.org/2000/svg", "tspan") : document.createElement("mark");
+    if (svg) {
+      mark.setAttribute("fill", "#141e2a");
+      mark.setAttribute("stroke", "#ffde86");
+      mark.setAttribute("stroke-width", "4");
+      mark.setAttribute("paint-order", "stroke");
+      mark.setAttribute("data-preview-match", "true");
+    }
     const tail = node.splitText(offset + query.length);
     const hit = node.splitText(offset);
     hit.replaceWith(mark);
@@ -73,32 +85,71 @@ export function PreviewReader({ children, canSearch, canZoom, zh, t }: {
     };
   }, [canSearch, matches, index, query, zoom]);
 
+  const open = compact?.open;
+  useLayoutEffect(() => {
+    if (open) { input.current?.focus(); input.current?.select(); }
+    else if (open === false) setQuery("");
+  }, [open]);
+
   const move = (step: number) => {
     if (matches.count) setIndex((current) => (current + step + matches.count) % matches.count);
   };
 
   return <>
-    <div className="zc-preview-reader-tools">
+    <ReaderTools {...{ compact, canSearch, canZoom, input, query, setQuery, move, zoom, setZoom, zh, t }}
+      navigable={!!matches.count}
+      status={query && (matches.count ? `${index + 1} / ${matches.count}` : copy.empty)} />
+    <div ref={body} className="zc-preview-reader-body" style={{ zoom: canZoom ? zoom / 100 : 1 }}>{content}</div>
+  </>;
+}
+
+export function ReaderTools({
+  compact, canSearch, canZoom, input, query, setQuery, move, zoom, setZoom, zh, t, navigable, status, findLabel, composing
+}: {
+  compact?: { open: boolean; dismiss: () => void };
+  canSearch: boolean;
+  canZoom: boolean;
+  input: React.RefObject<HTMLInputElement | null>;
+  query: string;
+  setQuery: (value: string) => void;
+  move: (step: number) => void;
+  zoom: number;
+  setZoom: (value: number) => void;
+  zh: boolean;
+  t: Translator;
+  navigable: boolean;
+  status: ReactNode;
+  findLabel?: string;
+  composing?: (active: boolean) => void;
+}) {
+  const copy = labels[zh ? "zh" : "en"];
+  return (
+    <div className="zc-preview-reader-tools" hidden={compact?.open === false} onKeyDown={event=>{
+      if (compact && event.key==="Escape" && !event.nativeEvent.isComposing) {
+        event.preventDefault(); event.stopPropagation(); compact.dismiss();
+      }
+    }}>
       {canSearch && <>
-        <input type="search" placeholder={copy.find} aria-label={copy.find} maxLength={256}
+        <input ref={input} type="search" placeholder={findLabel ?? copy.find} aria-label={findLabel ?? copy.find} maxLength={256}
           aria-keyshortcuts="Control+f Meta+f" value={query}
           onChange={(event) => setQuery(event.currentTarget.value)}
+          onCompositionStart={() => composing?.(true)} onCompositionEnd={() => composing?.(false)}
           onKeyDown={(event) => {
             if (event.nativeEvent.isComposing || event.key !== "Enter") return;
             event.preventDefault();
             event.stopPropagation();
             move(event.shiftKey ? -1 : 1);
           }} />
-        <span role="status">{query && (matches.count ? `${index + 1} / ${matches.count}` : copy.empty)}</span>
-        <button type="button" disabled={!matches.count} aria-label={copy.previous} title={copy.previous + " (Shift+Enter)"} onClick={() => move(-1)}><ChevronUp size={15} /></button>
-        <button type="button" disabled={!matches.count} aria-label={copy.next} title={copy.next + " (Enter)"} onClick={() => move(1)}><ChevronDown size={15} /></button>
+        <span role="status">{status}</span>
+        <button type="button" disabled={!navigable} aria-label={copy.previous} title={copy.previous + " (Shift+Enter)"} onClick={() => move(-1)}><ChevronUp size={15} /></button>
+        <button type="button" disabled={!navigable} aria-label={copy.next} title={copy.next + " (Enter)"} onClick={() => move(1)}><ChevronDown size={15} /></button>
       </>}
       {canZoom && <div>
         <button type="button" disabled={zoom <= 70} aria-label={t("previewPdfZoomOut")} onClick={() => setZoom(zoom - 10)}><Minus size={14} /></button>
         <button type="button" title={copy.reset} aria-label={copy.reset + " " + zoom + "%"} onClick={() => setZoom(100)}>{zoom}%</button>
         <button type="button" disabled={zoom >= 200} aria-label={t("previewPdfZoomIn")} onClick={() => setZoom(zoom + 10)}><Plus size={14} /></button>
       </div>}
+      {compact && <button type="button" onClick={compact.dismiss} aria-label={zh ? "收起工具" : "Hide tools"}>×</button>}
     </div>
-    <div ref={body} className="zc-preview-reader-body" style={{ zoom: canZoom ? zoom / 100 : 1 }}>{content}</div>
-  </>;
+  );
 }

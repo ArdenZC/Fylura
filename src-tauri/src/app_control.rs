@@ -178,12 +178,15 @@ pub struct SecondInstanceClassification {
 }
 
 /// The official single-instance plugin forwards the second process argv, including argv[0].
-/// Only the ordinary no-argument launch activates Main; the explicit autostart flag stays
-/// resident, and unrecognized command-line payloads never gain a new routing capability.
+/// Activate Main for an ordinary launch or a validated Windows Browse request.
+/// Autostart stays resident and arbitrary arguments never gain a routing capability.
 pub fn second_instance_action(args: &[String]) -> SecondInstanceAction {
     match args.get(1..).unwrap_or_default() {
         [] => SecondInstanceAction::ActivateMain,
         [argument] if argument == "--background" => SecondInstanceAction::IgnoreBackground,
+        _ if crate::windows_file_manager::parse_launch(args).is_some() => {
+            SecondInstanceAction::ActivateMain
+        }
         _ => SecondInstanceAction::IgnoreUnsupportedArguments,
     }
 }

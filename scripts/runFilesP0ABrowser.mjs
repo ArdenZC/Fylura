@@ -102,8 +102,34 @@ try {
   await menu.press("Escape");
   assert.equal(await list.evaluate((el) => el === document.activeElement), true);
   const folder = pane.locator('[data-browse-entry][data-file-entry-kind="directory"]').first();
+  const check = folder.locator("[data-row-select-toggle]");
+  await check.dblclick();
+  assert.equal(await folder.getAttribute("aria-selected"), "false", "two checkbox clicks must not open a folder");
+  await folder.dragTo(row);
+  assert.equal(await folder.isVisible(), true, "releasing a drag must not open the source folder");
+  await folder.locator("[data-entry-name]").click();
+  assert.equal(await folder.getAttribute("aria-selected"), "true");
+  assert.equal(await folder.locator(".shared-file-list-checkbox svg").count(), 0);
+  assert.equal(await pane.locator(".shared-file-list-select-all:visible").first().evaluate(el => el.checked || el.indeterminate), false);
+  await check.click();
+  assert.equal(await folder.getAttribute("aria-selected"), "true");
+  assert.equal(await folder.locator(".shared-file-list-checkbox svg").count(), 1);
+  await check.click();
+  assert.equal(await folder.getAttribute("aria-selected"), "false");
+  // Observe the actual checkmark even if navigation unmounts the row immediately.
+  const selection = await folder.evaluateHandle(element => {
+    const changes = [];
+    const observer = new MutationObserver(records => changes.push(...records.filter(r => r.addedNodes.length)));
+    observer.observe(element.querySelector(".shared-file-list-checkbox"), { childList: true });
+    return { observer, changes };
+  });
   await folder.dblclick();
   await pane.locator('[data-file-entry-name="nested"]').waitFor();
+  assert.equal(await selection.evaluate(({ observer, changes }) => {
+    observer.disconnect();
+    return changes.length;
+  }), 0, "entering a folder must not flash a checkmark first");
+  await selection.dispose();
 
   // The existing Finder fixture supplies a long file title. Exercise all four
   // viewport corners and short-height scrolling against the rendered menu.
@@ -158,6 +184,17 @@ try {
   }
 
   await page.setViewportSize({ width: 900, height: 280 });
+  // The focused virtual row must remain reachable after ResizeObserver has
+  // applied the new height, before sending a contextmenu to that row.
+  await page.waitForFunction((name) => {
+    const list = document.querySelector('[data-shared-file-list-source="browse"]');
+    const id = list?.getAttribute("aria-activedescendant");
+    const row = id && document.getElementById(id);
+    if (!list || !row || row.getAttribute("data-file-entry-name") !== name) return false;
+    const box = list.getBoundingClientRect();
+    const entry = row.getBoundingClientRect();
+    return box.height > 0 && box.bottom <= innerHeight + 1 && entry.top < box.bottom && entry.bottom > box.top;
+  }, longName);
   const scrollingMenu = await openAt(899, 279);
   const scrollMetrics = await scrollingMenu.evaluate((element) => ({
     clientHeight: element.clientHeight,
@@ -220,6 +257,90 @@ try {
   assert.equal(await page.evaluate(() => Boolean(document.elementFromPoint(innerWidth / 2, innerHeight / 2)?.closest('[role="dialog"]'))), true);
   await renameDialog.getByRole("button", { name: "Cancel", exact: true }).click();
   await renameDialog.waitFor({ state: "detached" });
+  // A typed path starts a new session, so its parent is outside that
+  // session's breadcrumb chain. Exercise the same pane, not just its label.
+  const enterPath = async (value) => {
+    await page.keyboard.press("Control+l");
+    await pathInput.fill(value);
+    await pathInput.press("Enter");
+    await pathInput.waitFor({ state: "hidden" });
+  };
+  const up = pane.getByRole("button", { name: "Up one level", exact: true });
+  const atPath = (value) => pane.locator(".wb-pathbar[title=" + JSON.stringify(value) + "]").waitFor();
+  await enterPath("C:/U3/Left/MoveFolder/nested");
+  await pane.locator('[data-file-entry-name="payload.txt"]').waitFor();
+  await page.keyboard.press("Alt+ArrowUp");
+  await pane.locator('[data-file-entry-name="nested"]').waitFor();
+  await page.keyboard.press("Alt+ArrowLeft");
+  await pane.locator('[data-file-entry-name="payload.txt"]').waitFor();
+  await page.keyboard.press("Alt+ArrowRight");
+  await pane.locator('[data-file-entry-name="nested"]').waitFor();
+  await page.setViewportSize({ width: 960, height: 720 });
+  const deep = "C:/U3/" + "Long directory name/".repeat(9);
+  await enterPath("//?/" + deep + "leaf");
+  await atPath(deep + "leaf");
+  assert.equal(await up.isEnabled(), true);
+  assert.equal(await up.evaluate(button => {
+    const rect = button.getBoundingClientRect();
+    return button.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
+  }), true, "Up must stay inside the path bar while the leaf is visible");
+  await up.click();
+  await atPath(deep.slice(0, -1));
+  const ancestors = pane.locator(".browse-crumb-overflow");
+  await ancestors.waitFor();
+  assert.equal(await ancestors.locator("option").nth(2).innerText(), "C:\\U3");
+  await ancestors.selectOption({ index: 2 });
+  await atPath("C:/U3");
+  await enterPath("//?/UNC/nas/Share/leaf");
+  await atPath("\\\\nas\\Share\\leaf");
+  await up.click();
+  await atPath("\\\\nas\\Share\\");
+  assert.equal(await up.isDisabled(), true, "do not traverse above a share");
+  await page.screenshot({ path: path.join(output, "same-pane-up.png") });
+
+  // Hold a cold route at the network boundary. Neither the header nor the
+  // contents may switch to a placeholder and a newer click must win.
+  let releaseSettings;
+  const blocked = new Promise((resolve) => { releaseSettings = resolve; });
+  await page.route("**/views/settings/SettingsView.tsx*", async (route) => {
+    await blocked;
+    await route.continue();
+  }, { times: 1 });
+  const nav = (id) => page.locator(`.zc-nav-item[data-nav-target="${id}"]`);
+  try {
+    await nav("settings").click();
+    const previous = page.locator('.zc-app-workspace[aria-busy=true] main[data-workspace-view=library][inert]');
+    await previous.waitFor({ timeout: 5000 });
+    assert.equal(await nav("library").getAttribute("aria-current"), "page");
+    await previous.locator('[data-pane-id]').first().waitFor({ state: "visible" });
+    assert.equal(await previous.locator(".zc-delayed-loading:visible").count(), 0);
+    await nav("scanner").click();
+    await page.locator('main[data-workspace-view=scanner]:not([inert])').waitFor();
+  } finally {
+    releaseSettings();
+  }
+  await nav("settings").click();
+  await page.locator('main[data-workspace-view=settings]:not([inert]) [data-settings-search] input').waitFor();
+  await nav("library").click();
+  await atPath("\\\\nas\\Share\\");
+  assert.equal(await page.locator("[data-workspace-stage]").evaluate((stage) =>
+    stage.getAnimations().some((animation) => animation.effect.getKeyframes().some((frame) => Number(frame.opacity) < 1))
+  ), false, "returning to Files must not play a page fade");
+  await enterPath("C:/U3/Left");
+  const original = pane.locator('[data-file-entry-name="Document-003.txt"] [data-entry-name]');
+  await original.click();
+  await page.waitForTimeout(550);
+  await original.click();
+  const inline = page.locator(".fm-inline-rename");
+  await inline.waitFor({ timeout: 3000 });
+  assert.equal(await inline.evaluate(el => el.value.slice(el.selectionStart, el.selectionEnd)), "Document-003");
+  await page.screenshot({ path: path.join(output, "inline-rename.png") });
+  // Keep the renamed file inside the first virtual page in name order.
+  await inline.fill("Document-003 renamed.txt");
+  await inline.press("Enter");
+  await pane.locator('[data-file-entry-name="Document-003 renamed.txt"]').waitFor({ timeout: 5000 });
+  assert.equal(await original.count(), 0);
+
   assert.deepEqual(errors, []);
   console.log("PASS: P0-A, narrow and corner bounds, long filename, scroll, outside/Escape focus, Arrow/Home/End/Enter, page switch, dialog layering, light/dark theme and Windows browser profile. Native Windows/macOS GUI and macOS platform rendering UNVERIFIED.");
 } finally {

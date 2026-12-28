@@ -292,10 +292,6 @@
   white-space: nowrap;
 }
 
-.browse-column-row.is-focused {
-  box-shadow: inset 0 0 0 1px var(--zc-focus);
-}
-
 /* Ancestor file rows are inert: the pane's selection belongs to the current
  * directory, so acting here would target the wrong folder. */
 .browse-column-row.is-static {

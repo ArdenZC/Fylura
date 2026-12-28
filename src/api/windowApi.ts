@@ -19,7 +19,22 @@ export interface SearchNavigationAcknowledgement {
   applied: boolean;
 }
 
+export type WindowsFileManagerStatus = "unavailable" | "disabled" | "enabled" | "conflict" | "partial";
+export type WindowsFolderRequest = { path: string | null };
+
 export const windowApi = {
+  getWindowsFileManagerStatus(): Promise<WindowsFileManagerStatus> {
+    return invokeCommand("get_windows_file_manager_status");
+  },
+  setWindowsFileManager(enabled: boolean): Promise<WindowsFileManagerStatus> {
+    return invokeCommand("set_windows_file_manager", { enabled });
+  },
+  takeWindowsFolderRequest(): Promise<WindowsFolderRequest | null> {
+    return invokeCommand("take_windows_folder_request");
+  },
+  onWindowsFolderAvailable(handler: EventHandler<null>): Promise<UnlistenFn> {
+    return listenTo("windows-folder-available", handler);
+  },
   getGlobalHotkeyStatus(): Promise<GlobalHotkeyStatus | null> {
     return invokeCommand<GlobalHotkeyStatus | null>("get_global_hotkey_status");
   },

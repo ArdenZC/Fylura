@@ -2015,6 +2015,7 @@ mod tests {
                 });
             let provider_result = read_result.clone().map(|read| PreviewProviderResult {
                 representation: PreviewRepresentation::Text {
+                    office: None,
                     text: String::from_utf8_lossy(&read.bytes).into_owned(),
                     language: None,
                 },
@@ -2401,6 +2402,7 @@ mod tests {
             PreviewRepresentation::Image {
                 asset_token,
                 media_type,
+                ..
             } => {
                 assert_eq!(media_type, "image/png");
                 asset_token
@@ -2681,6 +2683,7 @@ mod tests {
         assert_eq!(
             outcome.envelope.representation,
             PreviewRepresentation::Text {
+                office: None,
                 text: "hello provider\n世界".to_string(),
                 language: None,
             }

@@ -139,6 +139,16 @@ impl WorkspacePreviewResolver {
         Ok(directory)
     }
 
+    pub(crate) fn image_parent(&self, source: &PreviewSourceRef) -> Result<PathBuf, String> {
+        let file = self
+            .resolve_metadata(source)
+            .map_err(|_| "image_source_changed")?;
+        file.path
+            .parent()
+            .map(Path::to_path_buf)
+            .ok_or_else(|| "image_source_changed".into())
+    }
+
     fn resolve_metadata(
         &self,
         source: &PreviewSourceRef,
@@ -594,6 +604,98 @@ impl FileWorkspaceRuntime {
         ))
     }
 
+    fn request_office_asset(
+        &self,
+        request: &crate::file_workspace::preview_asset::PreviewAssetRequest,
+    ) -> Option<PreviewAssetArtifactDto> {
+        use crate::file_workspace::{
+            preview::PreviewProviderEnvironment, preview_archive, preview_image,
+        };
+        use crate::scheduler::adapters::{
+            PreviewArchiveResourceLeaseAdapter, PreviewDecoderResourceLeaseAdapter,
+        };
+        let session = self
+            .inner
+            .preview_sessions
+            .lock()
+            .ok()?
+            .get(&request.session_id)?
+            .clone();
+        let (context, source, size, asset) = session.office_asset_request(request)?;
+        let archive = PreviewArchiveResourceLeaseAdapter::new(Arc::clone(&self.inner.scheduler));
+        let decoder = PreviewDecoderResourceLeaseAdapter::new(Arc::clone(&self.inner.scheduler));
+        let env = PreviewProviderEnvironment {
+            preview_read: Some(self.inner.preview_read.as_ref()),
+            archive_admission: Some(&archive),
+            content_read: None,
+            folder_enumeration: None,
+            publication: None,
+            asset_publisher: None,
+            decoder_admission: None,
+        };
+        let active = || context.ensure_active().is_ok();
+        let (media_type, bytes) = match asset {
+            crate::content::OfficeAsset::Page(page) => {
+                let (text, partial, mut office) = preview_archive::with_document_reader(
+                    &context,
+                    env,
+                    &source,
+                    &request.source_version,
+                    size,
+                    |reader| crate::content::preview_office_page(reader, &active, page),
+                )
+                .ok()?;
+                if let Some(layout) = office.as_deref_mut() {
+                    session.register_page_pictures(context.publication(), layout)?;
+                }
+                #[derive(serde::Serialize)]
+                struct Slide {
+                    text: String,
+                    partial: bool,
+                    office: Option<Box<crate::content::OfficeLayout>>,
+                }
+                let bytes = serde_json::to_vec(&Slide {
+                    text,
+                    partial,
+                    office,
+                })
+                .ok()?;
+                if bytes.len() > 2 * 1024 * 1024 {
+                    return None;
+                }
+                let mime = if page.word {
+                    "application/vnd.fylura.word+json"
+                } else {
+                    "application/vnd.fylura.slide+json"
+                };
+                (mime, bytes)
+            }
+            crate::content::OfficeAsset::Picture(picture) => {
+                let data = preview_archive::with_document_reader(
+                    &context,
+                    env,
+                    &source,
+                    &request.source_version,
+                    size,
+                    |reader| picture.load(reader, &active),
+                )
+                .ok()?;
+                let bytes =
+                    preview_image::slide_thumbnail(&data, picture.mime, &context, &decoder)?;
+                (picture.output_mime(), bytes)
+            }
+        };
+        if !session.can_publish(context.publication()) {
+            return None;
+        }
+        self.ensure_live().ok()?;
+        context.ensure_active().ok()?;
+        Some(PreviewAssetArtifactDto {
+            media_type: media_type.into(),
+            bytes,
+        })
+    }
+
     pub(crate) fn request_preview_asset(
         &self,
         request: PreviewAssetRequestDto,
@@ -605,6 +707,18 @@ impl FileWorkspaceRuntime {
             source_version: request.source_version,
             asset_token: request.asset_token,
         };
+        if asset_request
+            .asset_token
+            .starts_with("preview-asset-slide-")
+            || asset_request.asset_token.starts_with("preview-asset-page-")
+        {
+            if request.offset_bytes.is_some() || request.max_bytes.is_some() {
+                return Err("preview_asset_invalid_range_request".into());
+            }
+            return self
+                .request_office_asset(&asset_request)
+                .ok_or_else(|| "preview_asset_unavailable".into());
+        }
         let artifact = match (request.offset_bytes, request.max_bytes) {
             (None, None) => self
                 .inner

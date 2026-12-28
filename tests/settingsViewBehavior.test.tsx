@@ -427,6 +427,7 @@ describe("settings view behavior", () => {
     mocks.getAISettings.mockResolvedValue({ ...initialAISettings(), enabled: false });
     await act(async () => root.render(<SettingsView />));
     await flushEffects();
+    await act(async () => requestSettingsSection("settings-ai"));
     mocks.publishAIProcessingMode.mockClear();
 
     await chooseAIMode("Using cloud AI");
@@ -598,6 +599,7 @@ describe("settings view behavior", () => {
   });
 
   it("disables AI-dependent controls while off and restores preserved configuration when re-enabled", async () => {
+    await act(async () => requestSettingsSection("settings-ai"));
     const apiKey = container.querySelector<HTMLInputElement>("#settings-ai-api-key")!;
     const baseUrl = container.querySelector<HTMLInputElement>("#settings-ai-base-url")!;
     const model = container.querySelector<HTMLInputElement>("#settings-ai-model")!;
@@ -686,6 +688,7 @@ describe("settings view behavior", () => {
     mocks.getAISettings.mockResolvedValue(saved);
     await act(async () => root.render(null));
     await act(async () => root.render(<SettingsView />));
+    await act(async () => requestSettingsSection("settings-ai"));
     await flushEffects();
 
     const provider = container.querySelector<HTMLSelectElement>("#settings-ai-provider")!;
@@ -719,6 +722,7 @@ describe("settings view behavior", () => {
   });
 
   it("uses explicit key actions, clears the visible secret, and rejects failed read-back", async () => {
+    await act(async () => requestSettingsSection("settings-ai"));
     const apiKey = container.querySelector<HTMLInputElement>("#settings-ai-api-key")!;
     await changeInput(apiKey, secret);
     mocks.saveAISettings.mockImplementation(async (next: AISettings) => ({ ...next, apiKey: "" }));
@@ -735,6 +739,7 @@ describe("settings view behavior", () => {
   });
 
   it("retains a failed AI draft, keeps runtime unchanged, and exposes one redacted retryable alert", async () => {
+    await act(async () => requestSettingsSection("settings-ai"));
     mocks.saveAISettings.mockRejectedValue(new Error(`backend rejected ${secret}`));
     const apiKey = container.querySelector<HTMLInputElement>("#settings-ai-api-key")!;
     await changeInput(apiKey, secret);
@@ -766,6 +771,7 @@ describe("settings view behavior", () => {
   });
 
   it("publishes runtime only after save success and clears the dirty draft", async () => {
+    await act(async () => requestSettingsSection("settings-ai"));
     const saved = { ...initialAISettings(), enabled: false };
     mocks.saveAISettings.mockResolvedValue(saved);
     mocks.getAISettings.mockResolvedValue(saved);
@@ -781,6 +787,45 @@ describe("settings view behavior", () => {
     expect(container.querySelectorAll('[role="alert"]')).toHaveLength(0);
     expect(container.querySelector('[data-ai-status-region] [role="status"]')?.textContent).toContain("AI settings saved");
     expect(container.querySelector("[data-ai-status-region]")?.querySelectorAll('[role="status"]')).toHaveLength(1);
+  });
+
+  it("finds the API key without opening advanced settings and keeps actions outside the scroll area", async () => {
+    const search = container.querySelector<HTMLInputElement>("[data-settings-search-input]")!;
+    expect(container.querySelector("[data-ai-save-bar]")).toBeNull();
+    await changeInput(search, "apikey");
+    const result = container.querySelector<HTMLButtonElement>('[data-settings-search-target="settings-ai-api-key"]')!;
+    expect(result.textContent).toContain("API key");
+    await act(async () => result.click());
+    await flushEffects();
+    const field = container.querySelector<HTMLInputElement>("#settings-ai-api-key")!;
+    expect(field.closest("details")).toBeNull();
+    expect(field.closest("[hidden]")).toBeNull();
+    expect(container.querySelector("#settings-ai details[open]")).toBeNull();
+    expect(field.type).toBe("password");
+    const toggle = container.querySelector<HTMLButtonElement>("[data-settings-secret-toggle]")!;
+    await act(async () => { toggle.focus(); toggle.click(); });
+    expect(field.type).toBe("text");
+    await act(async () => field.focus());
+    expect(field.type).toBe("text");
+    await act(async () => search.focus());
+    expect(field.type).toBe("password");
+    expect(container.querySelector("#settings-ai-model")?.closest("details")).toBeNull();
+    const bar = container.querySelector("[data-ai-save-bar]")!;
+    expect(bar.closest("[data-settings-scroll-container]")).toBeNull();
+    expect(bar.querySelector("button")?.disabled).toBe(true);
+  });
+
+  it("routes API key searches to the mode selector when using Ollama", async () => {
+    await act(async () => requestSettingsSection("settings-ai"));
+    await chooseAIMode("Using a local model");
+    expect(container.querySelector("#settings-ai-api-key")).toBeNull();
+    await changeInput(container.querySelector<HTMLInputElement>("[data-settings-search-input]")!, "apikey");
+    const result = container.querySelector<HTMLButtonElement>('[data-settings-search-target="settings-ai-mode"]')!;
+    await act(async () => result.click());
+    await flushEffects();
+    expect(document.activeElement).toBe(container.querySelector('#settings-ai-mode [aria-checked="true"]'));
+    expect(container.querySelector("#settings-ai-api-key")).toBeNull();
+    expect(mocks.saveAISettings).not.toHaveBeenCalled();
   });
 
   it("has one editable provider and hides a revealed API key on provider, section, mode, advanced, and save transitions", async () => {

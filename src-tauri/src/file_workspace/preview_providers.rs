@@ -374,13 +374,14 @@ impl PreviewProvider for PlainTextPreviewProvider {
         Ok(Box::new(PreparedTextPreview {
             source: snapshot.source.clone(),
             source_version: snapshot.source_version.clone(),
-            language: None,
+            language: office_family(&snapshot.metadata),
             office: office_family(&snapshot.metadata).zip(snapshot.metadata.size_bytes),
         }))
     }
 }
 
-const OFFICE_INPUT_BYTES: u64 = 2 * 1024 * 1024;
+const OFFICE_INLINE_BYTES: u64 = 2 * 1024 * 1024;
+const OFFICE_INPUT_BYTES: u64 = 64 * 1024 * 1024;
 
 fn office_family(metadata: &PreviewMetadata) -> Option<&'static str> {
     let extension = metadata.extension.as_deref()?.trim_start_matches('.');
@@ -413,41 +414,66 @@ impl PreparedPreview for PreparedTextPreview {
         context: &PreviewOperationContext,
         environment: PreviewProviderEnvironment<'_>,
     ) -> Result<PreviewProviderResult, PreviewProviderError> {
+        let mut office = None;
         let (text, completeness) = if let Some((family, size)) = self.office {
-            let bounded = context
-                .with_deadline(std::time::Instant::now() + std::time::Duration::from_secs(2));
-            let reader = environment
-                .preview_read
-                .ok_or(PreviewProviderError::Failed)?;
-            let mut bytes = Vec::with_capacity(size as usize);
-            while bytes.len() < size as usize {
-                bounded.ensure_active().map_err(map_context_error)?;
-                let limit =
-                    (size - bytes.len() as u64).min(u64::from(PREVIEW_TEXT_READ_BYTES)) as u32;
-                let read = reader
-                    .read_source_bounded(
-                        &self.source,
-                        &self.source_version,
-                        BoundedContentReadRequest {
-                            offset_bytes: bytes.len() as u64,
-                            max_bytes: limit,
-                        },
-                        &bounded,
-                    )
-                    .map_err(map_content_read_error)?;
-                if read.bytes.is_empty() || read.bytes.len() > limit as usize {
-                    return Err(PreviewProviderError::Failed);
+            let start = std::time::Instant::now();
+            let bounded = context.with_deadline(start + std::time::Duration::from_secs(2));
+            let active = || bounded.ensure_active().is_ok();
+            let mut publish = |data: &[u8]| {
+                super::preview_image::publish_embedded(
+                    data,
+                    &bounded,
+                    environment,
+                    (family == "pptx").then(|| start.elapsed()),
+                )
+            };
+            let (text, truncated, layout) = if size > OFFICE_INLINE_BYTES {
+                super::preview_archive::with_document_reader(
+                    &bounded,
+                    environment,
+                    &self.source,
+                    &self.source_version,
+                    size,
+                    |reader| crate::content::office_preview(family, reader, &active, &mut publish),
+                )?
+            } else {
+                let reader = environment
+                    .preview_read
+                    .ok_or(PreviewProviderError::Failed)?;
+                let mut bytes = Vec::with_capacity(size as usize);
+                while bytes.len() < size as usize {
+                    bounded.ensure_active().map_err(map_context_error)?;
+                    let limit =
+                        (size - bytes.len() as u64).min(u64::from(PREVIEW_TEXT_READ_BYTES)) as u32;
+                    let read = reader
+                        .read_source_bounded(
+                            &self.source,
+                            &self.source_version,
+                            BoundedContentReadRequest {
+                                offset_bytes: bytes.len() as u64,
+                                max_bytes: limit,
+                            },
+                            &bounded,
+                        )
+                        .map_err(map_content_read_error)?;
+                    if read.bytes.is_empty() || read.bytes.len() > limit as usize {
+                        return Err(PreviewProviderError::Failed);
+                    }
+                    bytes.extend_from_slice(&read.bytes);
+                    if read.complete != (bytes.len() == size as usize) {
+                        return Err(PreviewProviderError::IdentityChanged);
+                    }
                 }
-                bytes.extend_from_slice(&read.bytes);
-                if read.complete != (bytes.len() == size as usize) {
-                    return Err(PreviewProviderError::IdentityChanged);
-                }
-            }
-            let result = crate::content::office_preview_text(family, bytes, &|| {
-                bounded.ensure_active().is_ok()
-            });
+                crate::content::office_preview(
+                    family,
+                    std::io::Cursor::new(bytes),
+                    &active,
+                    &mut publish,
+                )
+                .ok_or(PreviewProviderError::CorruptSource)?
+            };
             bounded.ensure_active().map_err(map_context_error)?;
-            let (text, truncated) = result.ok_or(PreviewProviderError::CorruptSource)?;
+            office = layout;
             (
                 text,
                 if truncated {
@@ -466,6 +492,7 @@ impl PreparedPreview for PreparedTextPreview {
         };
         Ok(PreviewProviderResult {
             representation: PreviewRepresentation::Text {
+                office,
                 text,
                 language: self.language.map(str::to_owned),
             },
@@ -707,6 +734,23 @@ mod tests {
         )
     }
 
+    #[test]
+    fn office_preview_requires_an_exact_size_within_the_range_limit() {
+        for extension in ["DOCX", "xlsx", ".pptx"] {
+            let mut fixture = snapshot(Some(extension), None);
+            for (size, allowed) in [
+                (None, false),
+                (Some(0), false),
+                (Some(OFFICE_INLINE_BYTES + 1), true),
+                (Some(OFFICE_INPUT_BYTES), true),
+                (Some(OFFICE_INPUT_BYTES + 1), false),
+            ] {
+                fixture.metadata.size_bytes = size;
+                assert_eq!(supports_text_preview(&fixture), allowed);
+            }
+        }
+    }
+
     fn context() -> PreviewOperationContext {
         PreviewOperationContext::for_backend_content_read(
             "session-1",
@@ -833,6 +877,7 @@ mod tests {
         assert_eq!(
             result.representation,
             PreviewRepresentation::Text {
+                office: None,
                 text: "hello\r\n世界".to_string(),
                 language: None
             }
@@ -876,6 +921,7 @@ mod tests {
         assert_eq!(
             result.representation,
             PreviewRepresentation::Text {
+                office: None,
                 text: "fn main() {}".to_string(),
                 language: Some("rust".to_string())
             }

@@ -221,8 +221,8 @@ describe("settings view UI", () => {
     expect(settingsCss).toContain("grid-template-columns: 212px minmax(0, 1fr)");
     expect(settingsCss).toContain("max-width: 820px");
     expect(settingsCss).toContain("width: 300px");
-    expect(settingsCss).toContain("min-width: 136px");
-    expect(settingsCss).toContain("max-width: 236px");
+    expect(settingsCss).toContain("min-width: min(136px, 100%)");
+    expect(settingsCss).toContain("max-width: min(236px, 100%)");
     expect(settingsCss).toContain("@media (max-width: 760px)");
     expect(settingsPrimitives).toContain("createPortal(");
     expect(settingsPrimitives).toContain("document.body");

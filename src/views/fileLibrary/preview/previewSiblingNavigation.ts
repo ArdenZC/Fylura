@@ -16,6 +16,7 @@ export interface PreviewSiblingNavigationProjection {
   readonly currentKey: string;
   readonly currentIndex: number;
   readonly loadedCount: number;
+  readonly partial?: boolean;
   readonly hasMore: boolean;
   readonly move: (direction: PreviewSiblingDirection) => boolean | Promise<boolean>;
 }
@@ -26,6 +27,7 @@ export interface PreviewSiblingNavigationState {
   readonly currentKey: string;
   readonly currentIndex: number;
   readonly loadedCount: number;
+  readonly hasMore: boolean;
   readonly previousAvailable: boolean;
   readonly nextAvailable: boolean;
 }
@@ -59,7 +61,24 @@ export function previewSiblingNavigationState(
     currentKey: projection.currentKey,
     currentIndex: projection.currentIndex,
     loadedCount: projection.loadedCount,
+    hasMore: projection.hasMore || Boolean(projection.partial),
     previousAvailable: projection.currentIndex > 0,
     nextAvailable: projection.currentIndex + 1 < projection.loadedCount || projection.hasMore
   };
+}
+
+/** Reading controls own their keys. A zoomed image or a wide sheet can pan horizontally. */
+export function previewArrowDirection(event: KeyboardEvent): PreviewSiblingDirection | null {
+  if (event.defaultPrevented || event.isComposing || event.keyCode === 229
+    || event.altKey || event.shiftKey || event.ctrlKey || event.metaKey) return null;
+  if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return null;
+  const target = event.target;
+  if (!(target instanceof Element) || target.closest(
+    "input, textarea, select, [contenteditable]:not([contenteditable=false]), [role=textbox], [role=slider], [role=menu], [role=tablist], audio, video, [data-preview-editing=true]"
+  )) return null;
+  const surface = target.closest("[data-preview-card]");
+  if (surface?.querySelector("[data-preview-editing=true]")) return null;
+  const scroll = target.closest(".zc-preview-reader-body, .zc-preview-pdf-scroll, .zc-preview-image-stage, .zc-preview-sheet");
+  if (scroll && scroll.scrollWidth > scroll.clientWidth + 1) return null;
+  return event.key === "ArrowLeft" ? "previous" : "next";
 }

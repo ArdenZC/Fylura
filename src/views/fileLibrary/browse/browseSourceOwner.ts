@@ -1,6 +1,7 @@
 import { usePane } from "../workbench/PaneContext";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type SetStateAction } from "react";
 import { openFolderDialog } from "../../../utils/openFolderDialog";
+import { displayPathWithoutNamespace } from "../../../utils/viewHelpers";
 import { fileWorkspaceApi } from "../../../api/fileWorkspaceApi";
 import { useAppStore } from "../../../store/useAppStore";
 import type { Translator } from "../../../types/ui";
@@ -20,7 +21,7 @@ import type {
   NavigationTarget,
   WorkspacePlatform
 } from "../../../types/fileWorkspace";
-import type { FileLibraryExperienceController, FileLibraryExperienceState } from "../fileLibraryExperience";
+import { admittedBrowseTarget, type FileLibraryExperienceController, type FileLibraryExperienceState } from "../fileLibraryExperience";
 import { adaptBrowseEntry, adaptBrowsePageCollection } from "../presentation/adapters";
 import type {
   BrowsePresentationCollectionContext,
@@ -75,6 +76,8 @@ export interface BrowseSourceOwner {
   readonly currentPageCount: number;
   readonly currentPageIds: readonly string[];
   readonly selectedIds: ReadonlySet<string>;
+  /** A plain row selection is already actionable. Checking it only changes its presentation. */
+  readonly checkSelectedRow?: () => void;
   readonly selectedEntryRefs: readonly BrowseEntryRef[];
   readonly directorySelection: (BrowseSelectionSnapshotInfo & {
     sessionId: string;
@@ -131,7 +134,7 @@ export function createBrowseBreadcrumb(
   pathRef: BrowsePathRef,
   label: string
 ): BrowseBreadcrumb {
-  return { sessionId, pathRef, label };
+  return { sessionId, pathRef, label: displayPathWithoutNamespace(label) };
 }
 
 export function appendBrowseBreadcrumb(
@@ -216,8 +219,7 @@ export function useBrowseSourceOwner({
   useEffect(() => { void controller.workspace.setObservationActive?.(visible); }, [controller.workspace, visible]);
   const locations = state.workspace.locations;
   const browse = state.workspace.browse;
-  const currentTarget = state.workspace.session.currentTarget;
-  const target = currentTarget?.kind === "browse" ? currentTarget : null;
+  const target = admittedBrowseTarget(state.workspace);
   const sessionId = target?.location.kind === "ephemeral" ? target.location.browseSessionId : null;
   const currentPathRef = target?.pathRef ?? null;
   const targetKey = target === null
@@ -244,7 +246,13 @@ export function useBrowseSourceOwner({
     () => initialBrowseQuery
   );
   const queryRef = useRef(query);
-  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
+  const [{ ids: selectedIds, plain }, setSelection] = useState(() => ({ ids: new Set<string>(), plain: false }));
+  const setSelectedIds = useCallback((update: SetStateAction<Set<string>>, plain = false) => {
+    setSelection(({ ids }) => ({ ids: typeof update === "function" ? update(ids) : update, plain }));
+  }, []);
+  const checkSelectedRow = useCallback(() => {
+    setSelection(current => current.plain ? { ...current, plain: false } : current);
+  }, []);
   const [directorySelection, setDirectorySelection] = useState<(BrowseSelectionSnapshotInfo & {
     sessionId: string;
     pathRefId: string;
@@ -311,11 +319,15 @@ export function useBrowseSourceOwner({
     return currentTargetKey === expectedTargetKey && currentSessionId === expectedSessionId;
   }, [controller.workspace]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
+    // History temporarily withdraws the target while releasing its old page.
+    // Keep the private chain until we know which session was admitted. The
+    // public projection stays empty for the whole interval without a target.
+    if (sessionId === null && state.workspace.restoringBrowse) return;
     if (breadcrumbSessionRef.current === sessionId) return;
     breadcrumbChainsRef.current.clear();
     breadcrumbSessionRef.current = sessionId;
-  }, [sessionId]);
+  }, [sessionId, state.workspace.restoringBrowse]);
 
   const loadLocations = useCallback(async () => {
     setLocationState("loading");
@@ -571,7 +583,8 @@ export function useBrowseSourceOwner({
     }
   }, [controller.workspace, isExpectedBrowseTarget, mergePage, prepareEnumerationPublication, recordNetworkBrowseFailure, recordNetworkBrowseResult, sessionId]);
 
-  useEffect(() => {
+  // Never paint a previous folder’s rows beneath a newly admitted path.
+  useLayoutEffect(() => {
     if (queryTargetKey === targetKey) return;
     filterSelectionRef.current = null;
     setQueryTargetKey(targetKey);
@@ -582,7 +595,10 @@ export function useBrowseSourceOwner({
     setEnumerationState("idle");
     // An admitted target can also arrive from Places, search or navigation.
     // Close the picker only for a new target; opening it on this target stays local.
-    if (targetKey !== null) setShowLocationPicker(false);
+    if (targetKey !== null) {
+      setShowLocationPicker(false);
+      setAdmissionError(false);
+    }
     activeTargetKeyRef.current = targetKey;
     activeEnumerationKeyRef.current = null;
     const restoredQuery = state.workspace.session.presentation.browseQuery ?? { text: null, entryKind: "all" as const };
@@ -881,19 +897,13 @@ export function useBrowseSourceOwner({
     const currentId = focusedIdRef.current;
     const currentIndex = currentEntries.findIndex((entry) => entry.entryRef.entryId === currentId);
     if (currentIndex < 0) return false;
-
-    if (direction === "previous" && currentIndex > 0) {
-      const previous = currentEntries[currentIndex - 1];
-      if (previous === undefined) return false;
-      setFocusedId(previous.entryRef.entryId);
-      return true;
-    }
-
-    if (direction === "next" && currentIndex + 1 < currentEntries.length) {
-      const next = currentEntries[currentIndex + 1];
-      if (next === undefined) return false;
-      setFocusedId(next.entryRef.entryId);
-      return true;
+    const step = direction === "next" ? 1 : -1;
+    for (let i = currentIndex + step; i >= 0 && i < currentEntries.length; i += step) {
+      const entry = currentEntries[i];
+      if (showHidden || !entry.isHidden) {
+        setFocusedId(entry.entryRef.entryId);
+        return true;
+      }
     }
 
     if (direction !== "next" || !hasMoreRef.current) return false;
@@ -906,11 +916,12 @@ export function useBrowseSourceOwner({
       || focusedIdRef.current !== expectedFocusedId) {
       return false;
     }
-    const next = newlyLoaded[0] ?? entriesRef.current[currentIndex + 1];
+    const next = newlyLoaded.find(entry => showHidden || !entry.isHidden)
+      ?? entriesRef.current.slice(currentIndex + 1).find(entry => showHidden || !entry.isHidden);
     if (next === undefined || next.entryRef.browseSessionId !== sessionId) return false;
     setFocusedId(next.entryRef.entryId);
     return true;
-  }, [isQueryActive, loadNextPageEntries, sessionId, setFocusedId]);
+  }, [isQueryActive, loadNextPageEntries, sessionId, setFocusedId, showHidden]);
 
   useEffect(() => {
     const continueScan = (searchFocus === "pending" || (isQueryActive && entries.length === 0))
@@ -1031,7 +1042,7 @@ export function useBrowseSourceOwner({
       const anchorIndex = anchor === null ? index : entries.findIndex((entry) => entry.entryRef.entryId === anchor);
       if (anchorIndex < 0) return new Set([entryId]);
       return new Set(entries.slice(Math.min(anchorIndex, index), Math.max(anchorIndex, index) + 1).map((entry) => entry.entryRef.entryId));
-    });
+    }, intent === "replace");
     setFocusedId(entryId);
     if (intent !== "range") selectionAnchorRef.current = entryId;
   }, [clearDirectorySelection, directorySelection, entries, sessionId, setFocusedId]);
@@ -1254,6 +1265,7 @@ export function useBrowseSourceOwner({
     currentPageCount: currentPageIds.length,
     currentPageIds,
     selectedIds: projectedSelectedIds,
+    checkSelectedRow: plain && !directorySelection ? checkSelectedRow : undefined,
     selectedEntryRefs,
     directorySelection,
     focusedId,

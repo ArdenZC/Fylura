@@ -1,5 +1,5 @@
-import { usePreviewPinch } from "./usePreviewPinch";
-import { sampleTint } from "../../../appearance/wallpaper";
+import { OfficeReadingView } from "./OfficeReadingView";
+import { PreviewImageViewer } from "./PreviewImageViewer";
 import { PreviewReader } from "./PreviewReader";
 import { File, Folder, LoaderCircle, TriangleAlert } from "lucide-react";
 import { Children, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
@@ -168,6 +168,14 @@ export function renderPreviewBody(
       const zh = language === "zh";
       const canSearch = envelope.capabilities.canSearch && snapshot.effectiveCapabilities.canSearch;
       const canZoom = envelope.capabilities.canZoom && snapshot.effectiveCapabilities.canZoom;
+      if (representation.family === "text"
+        && (representation.language === "docx" || representation.language === "xlsx" || representation.language === "pptx")) {
+        return <OfficeReadingView key={JSON.stringify([snapshot.previewId, snapshot.requestId, envelope.sourceVersion])}
+          format={representation.language} text={representation.text} layout={representation.office}
+          assets={{previewId:snapshot.previewId,requestId:snapshot.requestId,sourceVersion:snapshot.sourceVersion ?? envelope.sourceVersion,request:requestPreviewAsset}} completeness={envelope.completeness}
+          selectable={envelope.capabilities.canSelectText && snapshot.effectiveCapabilities.canSelectText}
+          canSearch={canSearch} canZoom={canZoom} zh={zh} t={t} />;
+      }
       const markdown = representation.family === "safe_html";
       const body = representation.family === "text"
         ? <pre className="zc-preview-text-value">{representation.text}</pre>
@@ -632,33 +640,6 @@ function ImageRepresentation({
     setAsset({ key: requestKey, status: "ready", url: loadedUrl, failure: undefined });
   };
 
-  const stage = useRef<HTMLDivElement>(null);
-  const [magnification, setMagnification] = useState(1);
-  useLayoutEffect(() => setMagnification(1), [requestKey]);
-  usePreviewPinch(stage, displayedAsset.status === "ready" ? displayedAsset.url : null,
-    magnification, 1, 5, setMagnification);
-  const imageElement = displayedAsset.url === null ? null : (
-    <img
-      className="zc-preview-image-value"
-      style={magnification > 1 ? {
-        maxWidth: 100 / magnification + "%", maxHeight: 100 / magnification + "%",
-        transform: "scale(" + magnification + ")"
-      } : undefined}
-      src={displayedAsset.url}
-      alt={alt}
-      onLoad={event => {
-        handleImageLoad(displayedAsset.url!);
-        const image = event.currentTarget;
-        if (document.documentElement.dataset.appearance !== "liquid") return;
-        // Only use pixels already granted to the preview. Never re-open a file.
-        try {
-          const tint = sampleTint(image);
-          image.closest<HTMLElement>(".zc-preview-image-stage")?.style.setProperty("--preview-tint", tint);
-        } catch { /* keep the neutral stage when canvas access is unavailable */ }
-      }}
-      onError={() => markImageFailure("failed")}
-    />
-  );
   return (
     <article
       className="zc-preview-representation zc-preview-image"
@@ -675,12 +656,12 @@ function ImageRepresentation({
         </div>
       ) : null}
       {displayedAsset.status === "ready" && displayedAsset.url !== null ? (
-        <div ref={stage} className="zc-preview-image-stage"
-          onDoubleClick={() => setMagnification(1)}>
-          <div className="zc-preview-image-plane" style={{ width: magnification * 100 + "%", height: magnification * 100 + "%" }}>
-            {imageElement}
-          </div>
-        </div>
+        <PreviewImageViewer key={displayedAsset.url} url={displayedAsset.url} alt={alt}
+          original={snapshot && representation.originalSize ? {
+            previewId:snapshot.previewId,requestId:snapshot.requestId,sourceVersion,
+            assetToken:representation.assetToken,size:representation.originalSize,name:source.displayName
+          }:undefined}
+          loaded={handleImageLoad} failed={() => markImageFailure("failed")} t={t} />
       ) : displayedAsset.status === "loading" ? (
         <div className="zc-preview-image-stage" data-preview-image-loading="true">
           <div className="zc-quick-preview-status">

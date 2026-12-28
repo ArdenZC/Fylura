@@ -51,7 +51,7 @@ function liquid() {
   return typeof document !== "undefined" && document.documentElement.dataset.appearance === "liquid";
 }
 
-type ZcAnimationId = "zc-rail-ink" | "zc-rail-light" | "zc-rail-slide" | "zc-page-in" | "zc-pane-in" | "zc-view-swap" | "zc-tree-in";
+type ZcAnimationId = "zc-rail-ink" | "zc-rail-light" | "zc-rail-slide" | "zc-page-in" | "zc-tree-in";
 
 // The page stage is reused. Keep its handle so switching views does not
 // flush the entire incoming layout through Element.getAnimations().
@@ -142,24 +142,6 @@ export function playLibraryEnter(stage: HTMLElement) {
   const timer = window.setTimeout(stop, lightMotion() ? 105 : motionDuration.page);
   observer.observe(stage, { childList: true, subtree: true });
   return () => { stop(); cancel(); };
-}
-
-export function playPaneEnter(element: Element | null | undefined) {
-  return playMotion(
-    element,
-    "zc-pane-in",
-    [{ opacity: liquid() ? .52 : 0, transform: liquid() ? "scale(.993)" : "scale(0.982)" }, { opacity: 1, transform: "scale(1)" }],
-    { duration: cssDuration("--zc-dur-release", motionDuration.release), easing: cssToken("--zc-spring-smooth", motionEasing.smooth) }
-  );
-}
-
-export function playViewSwap(element: Element | null | undefined) {
-  return playMotion(
-    element,
-    "zc-view-swap",
-    [{ opacity: liquid() ? .65 : .45, transform: liquid() ? "translateY(2px)" : "translateY(5px)" }, { opacity: 1, transform: "translateY(0)" }],
-    { duration: cssDuration("--zc-dur-pop", motionDuration.pop), easing: cssToken("--zc-spring-smooth", motionEasing.smooth) }
-  );
 }
 
 type OverlayAnimationId = "zc-menu-in" | "zc-menu-out" | "zc-modal-in" | "zc-modal-out" | "zc-toast-in" | "zc-toast-out" | "zc-badge-pop" | "zc-bar-in";

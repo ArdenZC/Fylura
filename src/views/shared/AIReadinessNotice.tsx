@@ -1,6 +1,7 @@
 import type { AIProductFeatureReadiness, AIReadinessState } from "../../types/domain";
 import type { Translator, View } from "../../types/ui";
 import { Button, NoticeBanner } from "./ui";
+import { DelayedProgress } from "./DelayedStatus";
 import { openSettingsSection } from "../settings/settingsNavigation";
 import { isBrowserMockEnabled } from "../../utils/runtimeMode";
 
@@ -44,7 +45,15 @@ export function AIReadinessNotice({
   onRetry: () => void;
 }) {
   if (loading && !readiness) {
-    return <div data-ai-readiness-feature={feature} data-ai-readiness-source={isBrowserMockEnabled() ? "presentation-fixture" : "backend-authority"}><NoticeBanner tone="info" title={t("aiReadinessLoading")} /><BrowserMockNote t={t} /></div>;
+    return (
+      <div data-ai-readiness-feature={feature} data-ai-readiness-source={isBrowserMockEnabled() ? "presentation-fixture" : "backend-authority"}>
+        <DelayedProgress><NoticeBanner tone="info" title={t("aiReadinessLoading")} /></DelayedProgress>
+        {feature === "organize" && sourceMode === "one_off" && (
+          <p className="text-xs text-[var(--zc-text-secondary)]">{t("organizeOneOffDisclosure")}</p>
+        )}
+        <BrowserMockNote t={t} />
+      </div>
+    );
   }
   if (!readiness) {
     return <div data-ai-readiness-feature={feature} data-ai-readiness-source={isBrowserMockEnabled() ? "presentation-fixture" : "backend-authority"}>

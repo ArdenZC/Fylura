@@ -433,6 +433,8 @@ FunctionEnd
   ${EndIf}
 !macroend
 
+!include "${__FILEDIR__}\installed-payload-size.nsh"
+
 Function DetectZenCanvasPreexistingProduct
   SetRegView 64
   StrCpy $ZC_PREEXISTING_PRODUCT 0
@@ -495,6 +497,10 @@ detect_product_uninstaller_absent:
   !insertmacro ZC_REQUIRE_PRODUCT_UNINSTALL_STRING "$ZC_UNINSTALLER_REGISTRY_KEY"
   !insertmacro ZC_REQUIRE_PRODUCT_DWORD "$ZC_UNINSTALLER_REGISTRY_KEY" "NoModify" 1
   !insertmacro ZC_REQUIRE_PRODUCT_DWORD "$ZC_UNINSTALLER_REGISTRY_KEY" "NoRepair" 1
+  ${If} $ZC_PREEXISTING_PRODUCT_VALID == 1
+  ${AndIf} $ZC_PREEXISTING_UNINSTALLER_PRESENT == 1
+    Call ZCResolveInstalledPayloadSize
+  ${EndIf}
   !insertmacro ZC_REQUIRE_PRODUCT_DWORD "$ZC_UNINSTALLER_REGISTRY_KEY" "EstimatedSize" $ZC_EXPECTED_ESTIMATED_SIZE
   !insertmacro ZC_REQUIRE_OPTIONAL_PRODUCT_STRING "$ZC_UNINSTALLER_REGISTRY_KEY" "URLInfoAbout" "$ZC_EXPECTED_HOMEPAGE"
   !insertmacro ZC_REQUIRE_OPTIONAL_PRODUCT_STRING "$ZC_UNINSTALLER_REGISTRY_KEY" "URLUpdateInfo" "$ZC_EXPECTED_HOMEPAGE"

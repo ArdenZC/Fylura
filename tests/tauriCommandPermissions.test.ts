@@ -66,6 +66,8 @@ function groupedContracts(
 // A command omitted here is a contract failure; it is never treated as read-only
 // by default.
 const explicitContracts: CommandContract[] = [
+  ...groupedContracts("READ_ONLY", "require_main_window", "src-tauri/src/windows_file_manager.rs", ["get_windows_file_manager_status"]),
+  ...groupedContracts("MAIN_WINDOW_MUTATION", "require_main_window", "src-tauri/src/windows_file_manager.rs", ["set_windows_file_manager", "take_windows_folder_request"]),
   ...groupedContracts("READ_ONLY", "require_main_window", "src-tauri/src/file_workspace/integration/commands.rs", ["file_workspace_browse_mark_keys"]),
   ...groupedContracts("MAIN_WINDOW_MUTATION", "require_main_window", "src-tauri/src/global_index/index_scope/command.rs", ["global_index_coverage"]),
   ...groupedContracts("MAIN_WINDOW_MUTATION", "require_main_window", "src-tauri/src/db/automation/commands.rs", ["create_automation_intent", "update_automation_intent", "set_automation_intent_enabled", "archive_automation_intent", "run_automation_intent_manual"]),

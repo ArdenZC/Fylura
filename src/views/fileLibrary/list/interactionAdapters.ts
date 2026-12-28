@@ -1,4 +1,4 @@
-import type { BrowsePresentationEntry, LibraryPresentationEntry } from "../presentation/contracts";
+import type { BrowsePresentationEntry, LibraryPresentationEntry, PresentationEntry } from "../presentation/contracts";
 import { libraryPresentationEntryAt } from "../library/librarySourceOwner";
 import type { LibrarySourceOwner } from "../library/librarySourceOwner";
 import type { BrowseSourceOwner } from "../browse/browseSourceOwner";
@@ -161,4 +161,20 @@ export function selectionIntentFromModifiers(event: Pick<MouseEvent, "shiftKey" 
   if (event.shiftKey) return "range";
   if (event.metaKey || event.ctrlKey) return "toggle";
   return "replace";
+}
+
+/** The first click selects immediately. Leave activation to the native
+ * dblclick event so the OS double-click interval remains authoritative. */
+export function entryClickIntent(
+  entry: PresentationEntry,
+  event: Pick<MouseEvent, "type" | "target" | "detail" | "shiftKey" | "metaKey" | "ctrlKey">
+): PresentationSelectionIntent | "activate" | null {
+  const toggle = event.target instanceof Element && event.target.closest("[data-row-select-toggle]");
+  const selection = selectionIntentFromModifiers(event);
+  if (event.type === "dblclick") {
+    return !toggle && selection === "replace" ? "activate" : null;
+  }
+  if (toggle) return "toggle";
+  if (entry.source === "browse" && selection === "replace" && event.detail > 1) return null;
+  return selection;
 }

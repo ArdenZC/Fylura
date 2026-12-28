@@ -59,7 +59,7 @@ export function scrollSettingsSectionIntoView(
   if (!anchor) return null;
   const target = anchor.closest("[data-settings-select-control]")?.querySelector<HTMLElement>("[data-settings-select-trigger]") ?? anchor;
   const section = target.closest<HTMLElement>("[data-settings-section-content]") ?? target;
-  const disclosure = target.querySelector<HTMLDetailsElement>("details")
+  const disclosure = target.querySelector<HTMLDetailsElement>(":scope > details[data-settings-progressive-disclosure]")
     ?? target.closest<HTMLDetailsElement>("details");
   if (disclosure && (options.revealContent || !disclosure.open)) disclosure.open = true;
   const heading = section.querySelector<HTMLElement>("[data-settings-section-heading]");
@@ -90,7 +90,7 @@ export function centerSettingsNavItem(nav: HTMLElement | null, item: HTMLElement
 const settingsControl = cn(
   "min-h-[var(--zc-control-height-current)] rounded-[var(--zc-radius-control)] border border-[var(--zc-control-border)] bg-[var(--zc-surface)] px-3 text-sm text-[var(--zc-text-primary)]",
   "transition-[background,border-color,box-shadow,color] duration-[var(--zc-duration-fast)] ease-[var(--zc-ease-standard)]",
-  "hover:border-[var(--zc-control-border-hover)] focus:border-[var(--zc-primary)] focus:bg-[var(--zc-surface)] focus:shadow-none",
+  "hover:border-[var(--zc-control-border-hover)] focus:border-[var(--zc-focus)] focus:bg-[var(--zc-surface)] focus:shadow-none",
   focusVisibleState,
   "disabled:cursor-not-allowed disabled:border-[var(--zc-control-border)] disabled:bg-[var(--zc-surface-subtle)] disabled:text-[var(--zc-text-disabled)] disabled:opacity-70"
 );
@@ -398,6 +398,7 @@ export function SettingsLayout({
   activeSectionId,
   onSectionChange,
   scrollRef,
+  sectionActions,
   sectionLabel,
   search,
   children
@@ -406,6 +407,7 @@ export function SettingsLayout({
   activeSectionId: string;
   onSectionChange: (sectionId: string, options?: SectionChangeOptions) => void;
   scrollRef?: RefObject<HTMLDivElement | null>;
+  sectionActions?: ReactNode;
   sectionLabel: string;
   search?: SettingsSearchCopy;
   children: ReactNode;
@@ -503,8 +505,6 @@ export function SettingsLayout({
     if (previous.activeSectionId === activeSectionId && previous.searching === searching) return;
     const container = ownerRef.current;
     if (!container) return;
-    // The shell animates the initial page. Only animate subsequent section changes.
-    if (previous.activeSectionId !== activeSectionId) container.dataset.sectionSwitched = "true";
     container.scrollTop = 0;
   }, [activeSectionId, searching, ownerRef]);
 
@@ -527,9 +527,10 @@ export function SettingsLayout({
       const focusTarget = control?.matches("[data-settings-select-native]")
         ? control.parentElement?.querySelector<HTMLElement>("[data-settings-select-trigger]")
         : control;
+      const section = target.closest<HTMLElement>("[data-settings-section-content]");
       const finalTarget = focusTarget && !focusTarget.matches(":disabled")
-        ? focusTarget
-        : target.closest<HTMLElement>("[data-settings-section-content]")?.querySelector<HTMLElement>("[data-settings-section-heading]");
+        ? focusTarget.querySelector<HTMLElement>('[role="radio"][aria-checked="true"]') ?? focusTarget
+        : section?.querySelector<HTMLElement>("[data-settings-section-heading]");
       finalTarget?.focus({ preventScroll: true });
       const targetRect = target.getBoundingClientRect();
       const containerRect = container.getBoundingClientRect();
@@ -620,6 +621,7 @@ export function SettingsLayout({
             </span>
           </div>
         ) : null}
+        {!searching && sectionActions ? <div className="settings-v340-actions">{sectionActions}</div> : null}
         <div
           ref={ownerRef}
           data-settings-scroll-container
@@ -948,6 +950,7 @@ export function SettingsSegmentedRow<T extends string>({
   id,
   label,
   description,
+  searchKeywords,
   hint,
   value,
   options,
@@ -959,6 +962,7 @@ export function SettingsSegmentedRow<T extends string>({
   id: string;
   label: string;
   description?: string;
+  searchKeywords?: string;
   hint?: string;
   value: T;
   options: Array<{ value: T; label: string }>;
@@ -971,6 +975,7 @@ export function SettingsSegmentedRow<T extends string>({
     <SettingsRow
       label={label}
       description={description}
+      searchKeywords={searchKeywords}
       hint={hint}
       controlWidth={controlWidth}
       className={stacked ? "is-stacked-control" : undefined}

@@ -71,6 +71,7 @@ import { useCleanupAnalysisController } from "./useCleanupAnalysisController";
 import { useCleanupExecutionController } from "./useCleanupExecutionController";
 import { useCleanupSelectionController } from "./useCleanupSelectionController";
 import { AIReadinessNotice, cleanupReadinessText } from "../shared/AIReadinessNotice";
+import { DelayedProgress } from "../shared/DelayedStatus";
 
 import { StorageUsageContent } from "./StorageUsagePanel";
 import { storageCopy } from "./storageUsageCopy";
@@ -1164,7 +1165,7 @@ function StorageCleanupPanel({
         {mutationKind === "preview" ? <DurableTaskStatus state="running" title={t("storageCleanupPreviewLoading")} description={t("storageCleanupPreviewUnavailableDesc")} density="compact" /> : null}
         {mutationKind === "safe_trash" ? <DurableTaskStatus state="running" title={t("storageCleanupExecuting")} description={t("storageCleanupSafetyNoticeDesc")} density="compact" /> : null}
 
-        {loading ? <DurableTaskStatus state="running" title={t("storageCleanupDurableLoading")} description={t("storageCleanupDurableLoadingDesc")} density="compact" /> : null}
+        {loading ? <DelayedProgress><DurableTaskStatus state="running" title={t("storageCleanupDurableLoading")} description={t("storageCleanupDurableLoadingDesc")} density="compact" /></DelayedProgress> : null}
 
         {run ? (
           <section className="grid gap-3" data-analysis-run-id={run.id} data-cleanup-analysis-state={runState}>
@@ -1258,7 +1259,7 @@ function StorageCleanupPanel({
             {groupRead !== null ? <div className="flex items-center justify-between gap-2 text-sm" role="status">{t("cleanupGroupReading").replace("{count}", String(groupRead))}<Button variant="secondary" size="compact" onClick={() => groupAbort.current?.abort()}>{t("cancel")}</Button></div> : null}
             {aiStatus ? <NoticeBanner tone="info" title={t("storageCleanupAIRecheck")}>{aiStatus}</NoticeBanner> : null}
             <section className="v340-panel min-w-0" data-cleanup-findings data-cleanup-findings-virtualized={virtualizeFindings}>
-              {loadingFindings && !findings.length ? <DurableTaskStatus state="running" title={t("storageCleanupFindingsLoading")} description={t("storageCleanupFindingsLoadingDesc")} density="compact" /> : null}
+              {loadingFindings && !findings.length ? <DelayedProgress><DurableTaskStatus state="running" title={t("storageCleanupFindingsLoading")} description={t("storageCleanupFindingsLoadingDesc")} density="compact" /></DelayedProgress> : null}
               {!loadingFindings && !findings.length ? <StateBlock tone={activeTier === "caution" ? "info" : "neutral"} title={t("storageCleanupNoFindingsTitle")} description={t("storageCleanupNoFindingsDesc")} density="compact" /> : null}
               {findings.length ? <div className="flex items-center justify-between gap-3 border-b border-[var(--zc-divider)] px-4 py-2 text-[11.5px] font-medium tracking-[0.01em] text-[var(--zc-text-tertiary)]" data-cleanup-findings-header>
                 <span>{t("storageCleanupFindingsHeaderName")}</span>

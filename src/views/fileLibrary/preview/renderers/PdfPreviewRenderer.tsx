@@ -242,38 +242,46 @@ export function PdfPreviewRenderer({
     const container = scrollRef.current;
     if (container === null || pageNumbers.length === 0) return;
     const containerTop = container.getBoundingClientRect().top + 12;
-    let nearestPage = 1;
-    let nearestDistance = Number.POSITIVE_INFINITY;
-    for (const pageNumber of pageNumbers) {
-      const page = container.querySelector<HTMLElement>(
-        "[data-preview-pdf-page=\"" + pageNumber + "\"]"
-      );
-      if (page === null) continue;
-      const rect = page.getBoundingClientRect();
-      const distance = Math.abs(rect.top - containerTop);
-      if (rect.bottom >= containerTop && distance < nearestDistance) {
-        nearestPage = pageNumber;
-        nearestDistance = distance;
-      }
+    // Children stay in document order. Avoid a query and a layout read for every
+    // page on every scroll tick, especially in large reference manuals.
+    let start = 0, end = container.children.length - 1;
+    if (end < 0) return;
+    while (start < end) {
+      const mid = Math.floor((start + end) / 2);
+      if (container.children[mid].getBoundingClientRect().bottom <= containerTop) start = mid + 1;
+      else end = mid;
     }
-    setCurrentPage((current) => current === nearestPage ? current : nearestPage);
+    setCurrentPage(start + 1);
   }, [pageNumbers]);
 
-  useEffect(() => {
+  const [bounds, setBounds] = useState({width: 0, height: 0});
+  useLayoutEffect(() => {
     const container = scrollRef.current;
-    if (container === null) return undefined;
-    const onScroll = () => updateCurrentPage();
-    container.addEventListener("scroll", onScroll, { passive: true });
-    window.addEventListener("resize", onScroll);
-    onScroll();
-    return () => {
-      container.removeEventListener("scroll", onScroll);
-      window.removeEventListener("resize", onScroll);
+    if (!container || status !== "ready") return;
+    let frame = 0;
+    const onScroll = () => {
+      if (!frame) frame = requestAnimationFrame(() => { frame = 0; updateCurrentPage(); });
     };
-  }, [updateCurrentPage]);
+    const measure = () => {
+      const width = container.clientWidth, height = container.clientHeight;
+      setBounds(previous => previous.width === width && previous.height === height ? previous : {width,height});
+      onScroll();
+    };
+    const observer = typeof ResizeObserver === "function" ? new ResizeObserver(measure) : null;
+    observer?.observe(container);
+    container.addEventListener("scroll", onScroll, { passive: true });
+    window.addEventListener("resize", measure);
+    measure();
+    return () => {
+      cancelAnimationFrame(frame);
+      observer?.disconnect();
+      container.removeEventListener("scroll", onScroll);
+      window.removeEventListener("resize", measure);
+    };
+  }, [status, updateCurrentPage]);
 
   usePreviewPinch(scrollRef, status === "ready" && displayedScale !== null ? requestKey : null,
-    displayedScale ?? 1, 0.4, 3, value => {
+    displayedScale ?? 1, Math.min(displayedScale ?? 1, 0.1), 3, value => {
       setZoom(clampScale(value));
       setScaleMode("manual");
     }, true);
@@ -329,7 +337,7 @@ export function PdfPreviewRenderer({
           </button>
         </div>
         <div className="zc-preview-pdf-toolbar-group">
-          <button type="button" className="zc-preview-pdf-icon-tool" aria-label={t("previewPdfZoomOut")} disabled={displayedScale === null || displayedScale <= 0.4} onClick={() => zoomBy(-0.1)}>
+          <button type="button" className="zc-preview-pdf-icon-tool" aria-label={t("previewPdfZoomOut")} disabled={displayedScale === null || displayedScale <= 0.1} onClick={() => zoomBy(-0.1)}>
             <Minus size={14} aria-hidden="true" />
           </button>
           <span data-preview-pdf-zoom>{displayedScale === null ? "—" : `${Math.round(displayedScale * 100)}%`}</span>
@@ -359,6 +367,7 @@ export function PdfPreviewRenderer({
             pixelRatio={pixelRatio}
             scaleMode={scaleMode}
             zoom={zoom}
+            bounds={bounds}
             onFitScale={pageNumber === currentPage && scaleMode !== "manual" ? setFitScale : undefined}
             scrollContainerRef={scrollRef}
             pageErrorLabel={t("previewPdfPageFailed")}
@@ -375,6 +384,7 @@ function PdfPageCanvas({
   pageNumber,
   scaleMode,
   zoom,
+  bounds,
   onFitScale,
   scrollContainerRef,
   pageErrorLabel
@@ -384,6 +394,7 @@ function PdfPageCanvas({
   pageNumber: number;
   scaleMode: PdfScaleMode;
   zoom: number;
+  bounds: {width: number; height: number};
   onFitScale?: (value: number | null) => void;
   scrollContainerRef: RefObject<HTMLDivElement | null>;
   pageErrorLabel: string;
@@ -392,8 +403,7 @@ function PdfPageCanvas({
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [page, setPage] = useState<PDFPageProxy | null>(null);
   const [baseViewport, setBaseViewport] = useState<PageViewport | null>(null);
-  const [containerWidth, setContainerWidth] = useState(0);
-  const [containerHeight, setContainerHeight] = useState(0);
+  const {width: containerWidth, height: containerHeight} = bounds;
   const [nearViewport, setNearViewport] = useState(false);
   const [failed, setFailed] = useState(false);
   const [renderState, setRenderState] = useState<"deferred" | "loading" | "rendering" | "rendered" | "failed">("deferred");
@@ -506,30 +516,9 @@ function PdfPageCanvas({
     page?.cleanup();
   }, [page]);
 
-  useEffect(() => {
-    const container = scrollContainerRef.current;
-    if (container === null) return undefined;
-    const updateSize = () => {
-      setContainerWidth(container.clientWidth);
-      setContainerHeight(container.clientHeight);
-    };
-    updateSize();
-    if (typeof ResizeObserver !== "function") return undefined;
-    const observer = new ResizeObserver(updateSize);
-    observer.observe(container);
-    return () => observer.disconnect();
-  }, [scrollContainerRef]);
-
-  const scale = baseViewport === null
-    ? 1
-    : scaleMode === "fit-page"
-      ? clampScale(Math.min(
-        (containerWidth - 32) / baseViewport.width,
-        (containerHeight - 32) / baseViewport.height
-      ))
-      : scaleMode === "manual"
-        ? zoom
-        : clampScale((containerWidth - 32) / baseViewport.width);
+  const scale = !baseViewport || scaleMode === "manual"
+    ? zoom
+    : pdfFitScale(baseViewport, bounds, scaleMode);
   const viewport = useMemo(
     () => baseViewport === null || page === null ? null : page.getViewport({ scale }),
     [baseViewport, page, scale]
@@ -543,43 +532,55 @@ function PdfPageCanvas({
     minHeight: viewport?.height ?? PDF_ESTIMATED_PAGE_HEIGHT
   };
 
-  useEffect(() => {
-    const canvas = canvasRef.current;
-    if (page === null || viewport === null || canvas === null) return undefined;
-    const context = canvas.getContext("2d");
-    if (context === null) {
+  // A redraw belongs to this document request and page only. Keep the
+  // committed bitmap visible while PDF.js draws the new scale off screen.
+  useLayoutEffect(() => {
+    const visible = canvasRef.current;
+    if (page === null || viewport === null || visible === null || !containerWidth || !containerHeight) return;
+    const buffer = document.createElement("canvas");
+    const context = buffer.getContext("2d");
+    const target = visible.getContext("2d");
+    const extent = pdfBitmapSize(viewport, pixelRatio);
+    if (!context || !target || !extent) {
+      visible.width = visible.height = 0;
       setFailed(true);
       setRenderState("failed");
-      return undefined;
+      return;
     }
+    visible.style.width = viewport.width + "px";
+    visible.style.height = viewport.height + "px";
+    buffer.width = extent.width;
+    buffer.height = extent.height;
     setFailed(false);
     setRenderState("rendering");
-    canvas.width = Math.max(1, Math.ceil(viewport.width * pixelRatio));
-    canvas.height = Math.max(1, Math.ceil(viewport.height * pixelRatio));
-    canvas.style.width = viewport.width + "px";
-    canvas.style.height = viewport.height + "px";
+    let active = true;
     const renderTask = page.render({
       canvasContext: context, viewport,
-      transform: [canvas.width / viewport.width, 0, 0, canvas.height / viewport.height, 0, 0]
+      transform: [buffer.width / viewport.width, 0, 0, buffer.height / viewport.height, 0, 0]
     });
-    let active = true;
     void renderTask.promise.then(() => {
-      if (active) setRenderState("rendered");
+      if (!active) return;
+      visible.width = buffer.width;
+      visible.height = buffer.height;
+      target.drawImage(buffer, 0, 0);
+      setRenderState("rendered");
     }).catch(() => {
       if (active) {
+        visible.width = visible.height = 0;
         setFailed(true);
         setRenderState("failed");
       }
-    });
+    }).finally(() => { buffer.width = buffer.height = 0; });
     return () => {
       active = false;
       renderTask.cancel();
-      canvas.width = 0;
-      canvas.height = 0;
-      canvas.style.width = "";
-      canvas.style.height = "";
     };
-  }, [page, viewport, pixelRatio]);
+  }, [page, viewport, pixelRatio, !!containerWidth, !!containerHeight]);
+
+  useLayoutEffect(() => {
+    const visible = canvasRef.current;
+    return () => { if (visible) visible.width = visible.height = 0; };
+  }, [page]);
 
   const pageState = failed || renderState === "failed"
     ? "failed"
@@ -639,5 +640,22 @@ function PdfStatusMessage({ status, t }: { status: PdfStatus; t: ReturnType<type
 
 function clampScale(value: number) {
   if (!Number.isFinite(value) || value <= 0) return 1;
-  return Math.min(3, Math.max(0.4, value));
+  return Math.min(3, Math.max(0.1, value));
+}
+
+type PageSize = { width: number; height: number };
+
+export function pdfFitScale(page: PageSize, bounds: PageSize, mode: "fit-width" | "fit-page") {
+  if (page.width <= 0 || page.height <= 0 || !bounds.width || !bounds.height) return 1;
+  const width = Math.max(1, bounds.width - 16) / page.width;
+  const height = Math.max(1, bounds.height - 32) / page.height;
+  // Wide landscape sheets may require less than the manual zoom minimum.
+  return Math.min(3, width, mode === "fit-page" ? height : Infinity);
+}
+
+export function pdfBitmapSize(page: PageSize, ratio: number) {
+  const { width, height } = page;
+  if (!(width > 0 && height > 0 && Number.isFinite(width * height))) return null;
+  const density = Math.min(ratio, 8192 / width, 8192 / height, Math.sqrt(8_000_000 / (width * height)));
+  return {width: Math.max(1, Math.floor(width * density)), height: Math.max(1, Math.floor(height * density))};
 }

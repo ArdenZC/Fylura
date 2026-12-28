@@ -4,7 +4,7 @@ import type { GlobalHotkeyStatus } from "../../../api/tauriApi";
 import type { SearchRootSetting, SearchScopeMode } from "../../../types/domain";
 import type { Translator } from "../../../types/ui";
 import { buttonIconDanger, buttonSecondary, cn, focusVisibleState, buttonDefault, selectedFocusVisibleState, selectedSurface } from "../../../utils/tw";
-import { compactPath } from "../../../utils/viewHelpers";
+import { displayPathWithoutNamespace, compactPath } from "../../../utils/viewHelpers";
 import { formatHotkeyLabel } from "../../../utils/hotkeys";
 import { compactInteractiveRow, quietText } from "../../shared/ui";
 import { SettingsEmptyState, SettingsInlineMessage, SettingsRow, SettingsSection, SettingsSegmentedRow, SettingsSwitchControl } from "../components/SettingsPrimitives";
@@ -141,7 +141,7 @@ export function GlobalSearchSettingsSection({
                 <div className="grid min-w-0 gap-3 min-[841px]:grid-cols-[minmax(0,1fr)_auto] min-[841px]:items-center">
                   <div className="min-w-0 text-left">
                     <label htmlFor={`search-root-${root.id}`} className="block truncate text-sm font-medium text-[var(--zc-text-primary)]">{root.label}</label>
-                    <span className="block truncate text-xs leading-5 text-[var(--zc-text-tertiary)]" title={root.path}>{compactPath(root.path, 72)}</span>
+                    <span className="block truncate text-xs leading-5 text-[var(--zc-text-tertiary)]" title={displayPathWithoutNamespace(root.path)}>{compactPath(root.path, 72)}</span>
                   </div>
                   <div className="flex flex-wrap items-center justify-start gap-2 min-[841px]:justify-end">
                     <SettingsSwitchControl id={`search-root-${root.id}`} checked={root.enabled} label={root.enabled ? t("disableSearchFolder") : t("enableSearchFolder")} onChange={(next) => onSetSearchRootEnabled(root, next)} />

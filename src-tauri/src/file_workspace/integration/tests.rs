@@ -1420,7 +1420,7 @@ fn change_monitor_and_preview_reuse_ephemeral_browse_refs() {
                 .representation
                 .as_ref()
                 .map(|value| &value.representation),
-            Some(crate::file_workspace::PreviewRepresentation::Text { text, language })
+            Some(crate::file_workspace::PreviewRepresentation::Text { text, language, .. })
                 if text == "workspace integration" && language.is_none()
         ));
     } else {

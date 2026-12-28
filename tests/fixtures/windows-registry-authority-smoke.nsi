@@ -12,6 +12,11 @@ OutFile "${ZC_SMOKE_OUTFILE}"
 Name "Zen Canvas Registry Authority Smoke"
 
 !include "${ZC_REGISTRY_AUTHORITY_FILE}"
+!define ESTIMATEDSIZE 46523
+!define ZC_PREVIEW_INSTALLED_DLL "$INSTDIR\native\fylura_windows_preview_handler.dll"
+Var ZC_EXPECTED_ESTIMATED_SIZE
+Var ZC_MAIN_BINARY_FILENAME
+!include "${ZC_SIZE_FILE}"
 
 Var ZC_SMOKE_KEY
 Var ZC_SMOKE_FAILED
@@ -90,7 +95,20 @@ Section
   !insertmacro ZC_REG_ENUM_VALUE_INVALID_HANDLE_STATE
   !insertmacro ZC_SMOKE_REQUIRE "invalid-handle-unknown" $ZC_REG_ENUM_STATE ${ZC_REG_ENUM_UNKNOWN}
 
-  ; 10. The disposable HKCU fixture is removed and absence is re-proven.
+  ; Repair compares the old payload (8170 bytes) plus its uninstaller (175 KiB).
+  StrCpy $INSTDIR "$EXEDIR\previous build"
+  StrCpy $ZC_MAIN_BINARY_FILENAME "fylura.exe"
+  IntOp $ZC_EXPECTED_ESTIMATED_SIZE ${ESTIMATEDSIZE} + 175
+  Call ZCResolveInstalledPayloadSize
+  !insertmacro ZC_SMOKE_REQUIRE "installed-size-not-incoming-size" $ZC_EXPECTED_ESTIMATED_SIZE 182
+  WriteRegDWORD HKCU "$ZC_SMOKE_KEY" "EstimatedSize" 181
+  !insertmacro ZC_REG_QUERY_DWORD_STATE ${ZC_REG_ROOT_HKCU} "$ZC_SMOKE_KEY" "EstimatedSize" $ZC_EXPECTED_ESTIMATED_SIZE
+  !insertmacro ZC_SMOKE_REQUIRE "incorrect-size-rejected" $ZC_REG_VALUE_STATE ${ZC_REG_VALUE_FOREIGN}
+  StrCpy $0 46393
+  Call ZCCheckQ01Uninstaller
+  !insertmacro ZC_SMOKE_REQUIRE "unrelated-uninstaller-same-length" $0 46393
+
+  ; The disposable HKCU fixture is removed and absence is re-proven.
   DeleteRegKey HKCU "$ZC_SMOKE_KEY"
   !insertmacro ZC_REG_QUERY_KEY_STATE ${ZC_REG_ROOT_HKCU} "$ZC_SMOKE_KEY"
   !insertmacro ZC_SMOKE_REQUIRE "fixture-cleanup" $ZC_REG_KEY_STATE ${ZC_REG_KEY_ABSENT}

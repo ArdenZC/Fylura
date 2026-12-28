@@ -504,6 +504,24 @@ describe("W4-04 package NSIS lifecycle", () => {
     );
   });
 
+  it("packages the branded installer and uninstaller art at NSIS bitmap dimensions", () => {
+    const config = JSON.parse(
+      fs.readFileSync(path.join(repositoryRoot, "src-tauri", "tauri.windows.package.conf.json"), "utf8"),
+    );
+    const nsis = config.bundle.windows.nsis;
+    expect(nsis.uninstallerHeaderImage).toBe(nsis.headerImage);
+    for (const [name, width, height] of [
+      [nsis.headerImage, 150, 57],
+      [nsis.sidebarImage, 164, 314],
+    ] as const) {
+      const bmp = fs.readFileSync(path.resolve(repositoryRoot, "src-tauri", name));
+      expect(bmp.toString("ascii", 0, 2)).toBe("BM");
+      expect(bmp.readInt32LE(18)).toBe(width);
+      expect(bmp.readInt32LE(22)).toBe(height);
+      expect(bmp.readUInt16LE(28)).toBe(24);
+    }
+  });
+
   it("requires exactly one Shell helper from the Cargo binary in the rendered installer", () => {
     const helper = "fylura-shell-menu-helper.exe";
     const copy = '    File /a "/oname=fylura-shell-menu-helper.exe" ';
@@ -1817,6 +1835,19 @@ describe("W4-04 package NSIS lifecycle", () => {
     }
   });
 
+  it("uses installed bytes only for repair and keeps the exact size gate", () => {
+    const detect = functionBody(installerHooksSource(), "DetectZenCanvasPreexistingProduct");
+    const select = detect.indexOf("Call ZCResolveInstalledPayloadSize");
+    expect(select).toBeGreaterThan(detect.indexOf("detect_product_uninstaller_absent:"));
+    expect(detect.indexOf('"EstimatedSize" $ZC_EXPECTED_ESTIMATED_SIZE')).toBeGreaterThan(select);
+    const post = functionBody(fs.readFileSync(finalPath, "utf8"), "ZCCheckPostGeneratedProductCoherence");
+    const uninstall = functionBody(fs.readFileSync(synchronousPath, "utf8"), "un.ZCInitializeUninstallLifecycle");
+    for (const body of [post, uninstall]) {
+      expect(body).toContain("IntOp $0 $0 + ${ESTIMATEDSIZE}");
+      expect(body).not.toContain("Call ZCResolveInstalledPayloadSize");
+    }
+  });
+
   it("T111: fresh cleanup keeps URL fields absent-or-exact and blocks foreign or UNKNOWN state", () => {
     const source = installerHooksSource();
     const audit = functionBody(source, "AuditZenCanvasFreshProductMetadata");
@@ -2111,6 +2142,20 @@ describe("W4-04 package NSIS lifecycle", () => {
     expect(final).toContain("StrCpy $ZC_UNINSTALL_FINAL_CLEAN 1");
     expect(registryAuthority).toContain("ZC_REG_KEY_READ_32 0x0209");
     expect(startupCleanup.match(/DeleteRegValue HKCU/g)).toHaveLength(4);
+    expect(startupCleanup).toContain("Call un.ZCRestoreFyluraFolders");
+    const shellHooks = fs.readFileSync(synchronousPath, "utf8");
+    const restore = functionBody(shellHooks, "un.ZCRestoreFyluraFolders");
+    expect(restore).toContain('ZC_RESTORE_FOLDER_VERB "Directory"');
+    expect(restore).toContain('ZC_RESTORE_FOLDER_VERB "Drive"');
+    expect(restore).toContain('--fylura-open-folder "%1."');
+    expect(restore).toContain("--fylura-open-files");
+    expect(restore.indexOf("ZC_REG_VALUE_EXACT")).toBeGreaterThan(restore.indexOf("--fylura-open-files"));
+    expect(restore.indexOf('"DelegateExecute"')).toBeGreaterThan(restore.indexOf("ZC_REG_VALUE_EXACT"));
+    expect(restore).not.toMatch(/DeleteRegKey (?!\/ifempty)/);
+    expect(restore).not.toContain("WriteReg");
+    expect(shellHooks).toContain("52205fd8-5dfb-447d-801a-d0b52f2e83e1");
+    expect(shellHooks).toContain('StrCmpS "$ZC_REG_VALUE_DATA"');
+    expect(restore).toContain("StrCpy $ZC_UNINSTALL_STARTUP_CLEAN 1");
     expect(startupCleanup).toContain("SetRegView 64");
     expect(startupCleanup).toContain("SetRegView 32");
     expect(startupCleanup.match(/ZC_REG_QUERY_STRING_STATE_VIEW/g)).toHaveLength(4);

@@ -38,6 +38,7 @@ pub mod storage_analyzer;
 pub mod uninstall;
 pub mod watcher;
 pub mod window_auth;
+pub mod windows_file_manager;
 
 use db::Database;
 use std::path::PathBuf;

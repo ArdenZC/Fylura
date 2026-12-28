@@ -1,3 +1,4 @@
+import { displayPathWithoutNamespace } from "../../utils/viewHelpers";
 import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { ChevronRight, Folder, RotateCcw, ShieldCheck, SlidersHorizontal, Trash2 } from "lucide-react";
 import { FileTypeIcon } from "../../components/FileTypeIcon";
@@ -14,6 +15,7 @@ import { useFileMutationUnavailableCode } from "../../utils/fileMutationCapabili
 import { buttonGhost, cn, contentPanel, emptyState, focusVisibleState, buttonPrimary, selectedFocusVisibleState, selectedSurface } from "../../utils/tw";
 import { OperationProgressPanel } from "../timeline/TimelineView";
 import { ConfirmDialog, MetricStrip, mutedText, pageSurface } from "../shared/ui";
+import { DelayedStatus } from "../shared/DelayedStatus";
 import { HistoryBatchList, operationDisplayName } from "../history/HistoryBatchList";
 import { CleanupInspector, HistoryInspector, cleanupStatusLabel } from "../history/HistoryInspector";
 import { HistorySearchField } from "../history/HistorySearchField";
@@ -524,15 +526,15 @@ export function RestoreView({ safeTrashOnly = false }: { safeTrashOnly?: boolean
   return (
     <div ref={pageScrollRef} className={cn(pageSurface, "overflow-x-hidden overflow-y-auto")}>
       <div className="mx-auto grid min-h-full max-w-[1600px] content-start gap-4 pb-8" data-history-surface={safeTrashOnly ? "trash" : "timeline"}>
-        {safeTrashOnly && trashReady && <div className="v340-kpi">
+        {safeTrashOnly && <div className="v340-kpi" aria-busy={operationLoadState === "loading" || cleanupLoadState === "loading"}>
           <MetricStrip
             ariaLabel={t("safeTrashNav")}
             density="compact"
             items={[
-              { label: t("safeTrashKpiPendingSpace"), value: formatBytes(totalTrashBytes), tone: "amber" },
-              { label: t("safeTrashKpiItems"), value: (allSafeTrashOpLogs.length + allSafeTrashCleanupItems.length).toLocaleString() },
+              { label: t("safeTrashKpiPendingSpace"), value: trashReady ? formatBytes(totalTrashBytes) : "—", tone: "amber" },
+              { label: t("safeTrashKpiItems"), value: trashReady ? (allSafeTrashOpLogs.length + allSafeTrashCleanupItems.length).toLocaleString() : "—" },
               { label: t("safeTrashKpiRetention"), value: t("safeTrashKpiRetentionValue"), hint: t("safeTrashKpiRetentionHint") },
-              { label: t("safeTrashKpiSelected"), value: selectedCount.toLocaleString(), hint: selectedCount > 0 ? formatBytes(selectedTrashBytes) : t("safeTrashKpiSelectedHint") }
+              { label: t("safeTrashKpiSelected"), value: trashReady ? selectedCount.toLocaleString() : "—", hint: trashReady && selectedCount > 0 ? formatBytes(selectedTrashBytes) : t("safeTrashKpiSelectedHint") }
             ]}
           />
         </div>}
@@ -545,13 +547,13 @@ export function RestoreView({ safeTrashOnly = false }: { safeTrashOnly?: boolean
                 <div className="flex flex-wrap items-center justify-between gap-2.5">
                   <div className="zc-seg" role="group" aria-label={t("safeTrashNav")}>
                     <button type="button" aria-pressed={trashTab === "all"} onClick={() => { setTrashTab("all"); if (showCleanup) changeFilter("all"); }}>
-                      {t("safeTrashFilterAll")} ({allSafeTrashOpLogs.length + allSafeTrashCleanupItems.length})
+                      {t("safeTrashFilterAll")} ({trashReady ? allSafeTrashOpLogs.length + allSafeTrashCleanupItems.length : "—"})
                     </button>
                     <button type="button" aria-pressed={trashTab === "ops"} onClick={() => { setTrashTab("ops"); if (showCleanup) changeFilter("all"); }}>
-                      {t("safeTrashSourceDelete")} ({allSafeTrashOpLogs.length})
+                      {t("safeTrashSourceDelete")} ({trashReady ? allSafeTrashOpLogs.length : "—"})
                     </button>
                     <button type="button" aria-pressed={trashTab === "cleanup"} onClick={() => { setTrashTab("cleanup"); }}>
-                      {t("safeTrashSourceCleanup")} ({allSafeTrashCleanupItems.length})
+                      {t("safeTrashSourceCleanup")} ({trashReady ? allSafeTrashCleanupItems.length : "—"})
                     </button>
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
@@ -575,7 +577,7 @@ export function RestoreView({ safeTrashOnly = false }: { safeTrashOnly?: boolean
                 {(operationLoadState === "failed" || cleanupLoadState === "failed") ? (
                   <div className={emptyState} role="alert">{t("historyLoadFailed")}</div>
                 ) : (operationLoadState === "loading" || cleanupLoadState === "loading") ? (
-                  <div className={cn(emptyState, "gap-2")} role="status" aria-live="polite"><span>{t("historyLoading")}</span></div>
+                  <DelayedStatus className={cn(emptyState, "gap-2")}>{t("historyLoading")}</DelayedStatus>
                 ) : (
                   <UnifiedSafeTrashTable
                     listRef={historyListRef}
@@ -615,14 +617,14 @@ export function RestoreView({ safeTrashOnly = false }: { safeTrashOnly?: boolean
                     <HistorySearchField mode={showCleanup ? "cleanup" : "operation"} value={query} onChange={(event) => setQuery(event.currentTarget.value)} placeholder={t("historySearchPlaceholder")} />
                   </div>
                 </div>
-                {!showCleanup && operationLoadState === "loading" && <div className={cn(emptyState, "gap-2")} role="status" aria-live="polite"><span>{t("historyLoading")}</span></div>}
+                {!showCleanup && operationLoadState === "loading" && <DelayedStatus className={cn(emptyState, "gap-2")}>{t("historyLoading")}</DelayedStatus>}
                 {!showCleanup && operationLoadState === "failed" && <div className={cn(emptyState, "grid gap-3")} role="alert"><span>{t("historyLoadFailed")}</span><button type="button" className={buttonGhost} onClick={() => void loadOperationHistory()}>{t("historyRetryLoad")}</button></div>}
                 {!showCleanup && operationLoadState === "ready" && operationBatches.length > 0 && (
                   <HistoryBatchList listRef={historyListRef} batches={operationBatches} activeBatchId={activeBatch?.id ?? ""}
                     onActiveBatch={(id) => { setActiveBatchId(id); if (isNarrow) setNarrowPane("details"); }} t={t} />
                 )}
                 {!showCleanup && operationLoadState === "ready" && operationBatches.length === 0 && <div className={emptyState}>{query ? t("historyNoMatches") : t("historyNoRecords")}</div>}
-                {showCleanup && cleanupLoadState === "loading" && <div className={cn(emptyState, "gap-2")} role="status" aria-live="polite"><span>{t("historyLoading")}</span></div>}
+                {showCleanup && cleanupLoadState === "loading" && <DelayedStatus className={cn(emptyState, "gap-2")}>{t("historyLoading")}</DelayedStatus>}
                 {showCleanup && cleanupLoadState === "failed" && <div className={cn(emptyState, "grid gap-3")} role="alert"><span>{t("historyLoadFailed")}</span><button type="button" className={buttonGhost} onClick={() => void refreshCleanup()}>{t("historyRetryLoad")}</button></div>}
                 {showCleanup && cleanupLoadState === "ready" && cleanupLoadError && <div className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--zc-radius-control)] border border-[var(--zc-warning-border)] bg-[var(--zc-warning-soft)] px-3 py-2 text-xs text-[var(--zc-warning-text)]" role="status"><span>{t("cleanupPreviewFailed")}</span><button type="button" className={buttonGhost} onClick={() => void refreshCleanup()}>{t("cleanupPreviewRetry")}</button></div>}
                 {showCleanup && cleanupLoadState === "ready" && cleanup.length > 0 && <div ref={cleanupListRef} className="grid gap-2" tabIndex={0}>{cleanup.map((batch) => {
@@ -823,7 +825,7 @@ function UnifiedSafeTrashTable({
                 </span>
                 <div className="min-w-0">
                   <strong className="block truncate text-[13px] font-medium text-[var(--zc-text-primary)]" title={row.name}>{row.name}</strong>
-                  <span className="block truncate text-xs text-[var(--zc-text-tertiary)]" title={row.originalPath}>{row.originalPath}</span>
+                  <span className="block truncate text-xs text-[var(--zc-text-tertiary)]" title={displayPathWithoutNamespace(row.originalPath)}>{displayPathWithoutNamespace(row.originalPath)}</span>
                   {blockedReason ? (
                     <span className="mt-0.5 block truncate text-[11px] font-medium text-[var(--zc-warning-text)]" title={blockedReason}>
                       {blockedReason}

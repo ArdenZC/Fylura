@@ -6,9 +6,7 @@
  * prototype's light / dark ladder; see docs/design for the authority record.
  *
  * Two deliberate deviations from the prototype, both accessibility-driven:
- *  - `--zc-focus` uses the primary blue so the solid ring clears 3:1 against
- *    both `--zc-canvas` and `--zc-surface` (the prototype's #2a95fe is 2.76:1
- *    on canvas). The soft halo keeps the prototype's tint.
+ *  - Neutral focus indicators distinguish keyboard navigation from selection.
  *  - `--zc-control-border` keeps a 3:1 boundary for real form controls while
  *    `--zc-border` carries the prototype's decorative hairline.
  */
@@ -61,12 +59,12 @@
   --zc-primary-border: rgba(16, 113, 220, 0.32);
 
   /* ---- Focus ------------------------------------------------------------- */
-  --zc-focus: #1071dc;
-  --zc-focus-soft: #e6f0fd;
+  --zc-focus: #454b53;
+  --zc-focus-soft: #eaecef;
   --zc-selected-focus: #d4e4f8;
   --zc-primary-focus: #0854a8;
   --zc-selection-mark: #1071dc;
-  --zc-focus-halo: rgba(42, 149, 254, 0.16);
+  --zc-focus-halo: rgba(69, 75, 83, 0.12);
   --zc-focus-ring: var(--zc-focus);
   --zc-focus-ring-soft: var(--zc-focus-soft);
 
@@ -272,12 +270,12 @@
   --zc-primary-border: rgba(102, 176, 255, 0.34);
 
   /* ---- Focus ------------------------------------------------------------- */
-  --zc-focus: #66b0ff;
-  --zc-focus-soft: #1e3247;
+  --zc-focus: #e0e4e9;
+  --zc-focus-soft: #34393f;
   --zc-selected-focus: #37495f;
   --zc-primary-focus: #8cc3ff;
   --zc-selection-mark: #66b0ff;
-  --zc-focus-halo: rgba(102, 176, 255, 0.22);
+  --zc-focus-halo: rgba(224, 228, 233, 0.16);
   --zc-focus-ring: var(--zc-focus);
   --zc-focus-ring-soft: var(--zc-focus-soft);
 

@@ -1,8 +1,8 @@
 import { usePane } from "../workbench/PaneContext";
+import { displayPathWithoutNamespace } from "../../../utils/viewHelpers";
 import { useAppStore } from "../../../store/useAppStore";
 import {
   AlertTriangle,
-  Check,
   FileCode,
   FileSpreadsheet,
   FileText,
@@ -17,9 +17,10 @@ import {
 } from "lucide-react";
 import { useMarkTargets } from "../context/useMarkTargets";
 import { getAllBrowseTags, type BrowsePersonalMark, useBrowsePersonalMarksSnapshot } from "../context/browsePersonalMarksStore";
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent, type PointerEvent as ReactPointerEvent } from "react";
+import { memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent, type PointerEvent as ReactPointerEvent } from "react";
 import { useAppearance } from "../../../appearance/preferences";
 import { useVirtualizer } from "@tanstack/react-virtual";
+import { observeFileViewport } from "./observeFileViewport";
 import type { BrowseSortSpec } from "../../../types/fileWorkspace";
 import type { Language } from "../../../i18n";
 import type { Translator } from "../../../types/ui";
@@ -33,7 +34,8 @@ import type {
 } from "../presentation/contracts";
 import { fileKindToken } from "../presentation/fileKind";
 import type { PresentationInteractionProjection, PresentationSelectionIntent } from "./interactionContracts";
-import { selectionIntentFromModifiers } from "./interactionAdapters";
+import { entryClickIntent } from "./interactionAdapters";
+import { FileSelectionToggle, PlainSelectionContext } from "./FileSelectionToggle";
 import { resolvePresentationContextMenuTarget } from "./contextMenuTarget";
 import { useBrowseMarqueeSelection } from "./useBrowseMarqueeSelection";
 import "./sharedFileList.css";
@@ -266,6 +268,7 @@ export function SharedFileList({
   const rowVirtualizer = useVirtualizer({
     count: interaction.rowCount,
     getScrollElement: () => scrollRef.current,
+    observeElementRect: observeFileViewport,
     estimateSize: () => rowHeight,
     overscan: OVERSCAN
   });
@@ -288,7 +291,9 @@ export function SharedFileList({
     const header = shell?.querySelector<HTMLElement>(".shared-file-list-header");
     if (!shell || !list || !header) return;
     const measure = () => {
-      setContainerWidth(shell.clientWidth);
+      const shellWidth = shell.clientWidth;
+      if (!shellWidth) return;
+      setContainerWidth(shellWidth);
       const css = getComputedStyle(header);
       const width = list.clientWidth - (parseFloat(css.paddingLeft) || 0) - (parseFloat(css.paddingRight) || 0);
       const gap = parseFloat(css.columnGap) || 10;
@@ -452,8 +457,9 @@ export function SharedFileList({
   // files, so "N >= loaded" would wrongly tick the box for a page that has an
   // unselected row in it.
   const loadedSelection = useMemo(() => loadedSelectionState(interaction), [interaction]);
-  const allLoadedSelected = loadedSelection.all;
-  const someSelected = loadedSelection.some;
+  const plainSelection = useContext(PlainSelectionContext);
+  const allLoadedSelected = !plainSelection && loadedSelection.all;
+  const someSelected = !plainSelection && loadedSelection.some;
   const selectAllLabel = interaction.capabilities.selectAll === "all_matching"
     ? t("statusSelectAllMatching").replace("{count}", interaction.rowCount.toLocaleString(language))
     : t("statusSelectAllLoaded").replace("{count}", interaction.loadedRowCount.toLocaleString(language));
@@ -612,20 +618,12 @@ export function SharedFileList({
                   language={language}
                   t={t}
                   style={rowStyle(virtualRow.start, virtualRow.size)}
-                  onClick={(event) => {
-                    scrollRef.current?.focus();
-                    const togglesOnly = event.target instanceof Element
-                      && event.target.closest("[data-row-select-toggle]") !== null;
-                    selectInteractionEntry(
-                      interaction,
-                      entry,
-                      virtualRow.index,
-                      togglesOnly ? "toggle" : selectionIntentFromModifiers(event)
-                    );
-                  }}
-                  onDoubleClick={(event) => {
-                    event.preventDefault();
-                    if (onActivate) void onActivate(entry, event.currentTarget);
+                  onEntryClick={(event) => {
+                    const intent = entryClickIntent(entry, event);
+                    if (!intent) return;
+                    scrollRef.current?.focus({ preventScroll: true });
+                    if (intent === "activate") void onActivate?.(entry, event.currentTarget);
+                    else selectInteractionEntry(interaction, entry, virtualRow.index, intent);
                   }}
                   onContextMenu={(event) => onContextMenu?.(event, entry, virtualRow.index)}
                   onActivate={() => {
@@ -667,8 +665,7 @@ const SharedFileRow = memo(function SharedFileRow({
   language,
   t,
   style,
-  onClick,
-  onDoubleClick,
+  onEntryClick,
   onContextMenu,
   onActivate
 }: {
@@ -683,8 +680,7 @@ const SharedFileRow = memo(function SharedFileRow({
   language: Language;
   t: Translator;
   style: React.CSSProperties;
-  onClick: (event: MouseEvent<HTMLDivElement>) => void;
-  onDoubleClick: (event: MouseEvent<HTMLDivElement>) => void;
+  onEntryClick: (event: MouseEvent<HTMLDivElement>) => void;
   onContextMenu: (event: MouseEvent<HTMLDivElement>) => void;
   onActivate: () => void;
 }) {
@@ -728,15 +724,11 @@ const SharedFileRow = memo(function SharedFileRow({
       data-browse-session-id={entry.source === "browse" ? entry.entryRef.browseSessionId : undefined}
       data-browse-entry-id={entry.source === "browse" ? entry.entryRef.entryId : undefined}
       data-browse-entry-kind={entry.source === "browse" ? entry.entryKind : undefined}
-      onClick={onClick}
-      onDoubleClick={onDoubleClick}
+      onClick={onEntryClick}
+      onDoubleClick={onEntryClick}
       onContextMenu={onContextMenu}
     >
-      <span className="shared-file-list-select-cell" data-row-select-toggle="true" aria-hidden="true">
-        <span className="shared-file-list-checkbox" data-checked={selected ? "true" : "false"}>
-          {selected ? <Check size={9} strokeWidth={3} /> : null}
-        </span>
-      </span>
+      <FileSelectionToggle selected={selected} />
       <span className="shared-file-list-name">
         <span className="shared-file-list-icon" aria-hidden="true" data-file-kind={kindToken}>
           {renderFileKindIcon(kindToken, isDirectory)}
@@ -744,7 +736,7 @@ const SharedFileRow = memo(function SharedFileRow({
         </span>
         <span className="shared-file-list-name-copy">
           <span className="zc-list-name-inline">
-            <strong title={entry.displayName}>{entry.displayName}</strong>
+            <strong data-entry-name title={entry.displayName}>{entry.displayName}</strong>
             {mark?.alias && <bdi className="max-w-[35%] shrink-0 truncate text-xs text-[var(--zc-text-secondary)]"
               title={mark.alias}>{t("inspectorAlias")} · {mark.alias}</bdi>}
             {entry.source === "browse" && details ? (
@@ -776,10 +768,11 @@ const SharedFileRow = memo(function SharedFileRow({
         <button
           className="shared-file-list-open-folder"
           type="button"
+          onDoubleClick={(event) => event.stopPropagation()}
           aria-label={`${t("browseOpenFolder")}: ${entry.displayName}`}
           onClick={(event) => {
             event.stopPropagation();
-            onActivate();
+            if (event.detail <= 1) onActivate();
           }}
         >
           <FolderOpen size={15} aria-hidden="true" />
@@ -919,7 +912,7 @@ function SelectAllCheckbox({
 
 export function formatBrowseParentSubtitle(rawPath: string | undefined): string | undefined {
   if (!rawPath) return undefined;
-  const normalized = rawPath.replace(/\\/g, "/").replace(/^[A-Za-z]:/, "").replace(/^\/+/, "");
+  const normalized = displayPathWithoutNamespace(rawPath).replace(/\\/g, "/").replace(/^[A-Za-z]:/, "").replace(/^\/+/, "");
   let parts = normalized.split("/").filter(Boolean);
   if (parts.length > 2 && /^(users|home)$/i.test(parts[0] ?? "")) {
     parts = parts.slice(2);

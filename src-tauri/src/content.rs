@@ -54,6 +54,10 @@ use zip::ZipArchive;
 mod commands;
 mod eligibility;
 mod extractors;
+mod office_layout;
+mod office_visual;
+pub use office_visual::OfficeLayout;
+pub(crate) use office_visual::{OfficeAsset, OfficePage};
 mod policy;
 mod preview;
 mod repository;
@@ -4079,11 +4083,42 @@ fn extract_candidate_with_pdf_hook(
 
 /// Preview Core authorized this complete buffer via Read Gate. Extraction is
 /// ephemeral and performs no catalog reads, indexing, retention or network I/O.
-pub(crate) fn office_preview_text(
+#[cfg(test)]
+fn office_preview_text(
     family: &str,
     bytes: Vec<u8>,
     active: &dyn Fn() -> bool,
 ) -> Option<(String, bool)> {
+    office_preview(family, Cursor::new(bytes), active, &mut |_| None)
+        .map(|(text, partial, _)| (text, partial))
+}
+
+pub(crate) fn office_preview<'a>(
+    family: &str,
+    input: impl Read + std::io::Seek,
+    active: &dyn Fn() -> bool,
+    publish: &'a mut office_visual::ImagePublisher<'a>,
+) -> Option<(String, bool, Option<Box<OfficeLayout>>)> {
+    project_office(family, input, active, publish, None)
+}
+
+pub(crate) fn preview_office_page(
+    input: impl Read + std::io::Seek,
+    active: &dyn Fn() -> bool,
+    page: OfficePage,
+) -> Option<(String, bool, Option<Box<OfficeLayout>>)> {
+    // Both paged formats use live picture selectors exclusively.
+    let family = if page.word { "docx" } else { "pptx" };
+    project_office(family, input, active, &mut |_| None, Some(page))
+}
+
+fn project_office<'a>(
+    family: &str,
+    input: impl Read + std::io::Seek,
+    active: &dyn Fn() -> bool,
+    publish: &'a mut office_visual::ImagePublisher<'a>,
+    page: Option<OfficePage>,
+) -> Option<(String, bool, Option<Box<OfficeLayout>>)> {
     let parts: &[&str] = match family {
         "docx" => &["word/document.xml"],
         // Discover worksheets and slides. Shared strings are a lookup table
@@ -4093,9 +4128,25 @@ pub(crate) fn office_preview_text(
     };
     let mut limits = default_policy("", 0);
     limits.max_bytes = 4 * 1024 * 1024;
-    let extracted =
-        office_xml_bounded(family, bytes, &limits, parts, 2 * 1024 * 1024, active).ok()?;
-    (extracted.status == "completed").then_some((extracted.text, extracted.truncated))
+    let mut layout = office_visual::Projection {
+        data: None,
+        publish,
+    };
+    let extracted = read_office_xml(
+        family,
+        input,
+        &limits,
+        parts,
+        2 * 1024 * 1024,
+        active,
+        Some((&mut layout, page)),
+    )
+    .ok()?;
+    (extracted.status == "completed").then_some((
+        extracted.text,
+        extracted.truncated,
+        layout.data.map(Box::new),
+    ))
 }
 
 fn should_publish_failed_pdf_extraction(extraction: &Extraction) -> bool {

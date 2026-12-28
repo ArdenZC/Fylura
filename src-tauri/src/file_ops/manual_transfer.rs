@@ -3,6 +3,8 @@
 //! not paths, managed imports, a clipboard filesystem or a second work queue.
 use super::*;
 mod clipboard;
+pub(crate) mod image_copy;
+pub use image_copy::TransferPreviewIntent;
 mod retry;
 pub mod tree_sync;
 use crate::db::{LibrarySelectionV1, OperationPreviewDto};
@@ -51,6 +53,7 @@ struct TreeGuard {
     fingerprint: String,
 }
 struct TransferPlan {
+    image_copy: Option<Arc<image_copy::Plan>>,
     tree_step: Option<tree_sync::Step>,
     sync_binding: Option<TransferPreviewRequest>,
     ticket_ids: Vec<String>,
@@ -1087,6 +1090,7 @@ impl FileWorkspaceRuntime {
             state.previews.insert(
                 id.clone(),
                 TransferPlan {
+                    image_copy: None,
                     tree_step: None,
                     sync_binding: request.sync_binding(),
                     ticket_ids: Vec::new(),
@@ -1521,6 +1525,7 @@ impl FileWorkspaceRuntime {
             state.previews.insert(
                 id.clone(),
                 TransferPlan {
+                    image_copy: None,
                     tree_step: None,
                     sync_binding: request.sync_binding(),
                     ticket_ids: request.ticket_ids,
@@ -1577,6 +1582,9 @@ impl FileWorkspaceRuntime {
                 .collect::<Vec<_>>();
             (plan, selection_sources)
         };
+        if let Some(image) = &plan.image_copy {
+            image.check(self)?;
+        }
         if let Some(step) = &plan.tree_step {
             step.validate(self)?;
         }
@@ -2768,6 +2776,9 @@ pub(crate) fn execute(
         );
     }
     if operation.operation_type == "create_file" {
+        if let Some((runtime, plan)) = context.image_copy {
+            return plan.execute(runtime, operation, context);
+        }
         return create_empty_file_with_safety(
             operation.source_path.clone(),
             operation.new_name.clone(),
@@ -3560,7 +3571,7 @@ pub(crate) async fn execute_registered<R: Runtime>(
     tauri::async_runtime::spawn_blocking(move || {
         admission.acquire(&token)?;
         let cancel_flag = admission.cancel.clone();
-        let (tree_step, ordinary) = runtime
+        let (tree_step, ordinary, image_copy) = runtime
             .inner
             .transfers
             .lock()
@@ -3571,12 +3582,13 @@ pub(crate) async fn execute_registered<R: Runtime>(
                 (
                     p.tree_step.clone(),
                     p.tree_step.is_none() && p.sync_binding.is_none() && p.trees.is_empty(),
+                    p.image_copy.clone(),
                 )
             })
             .ok_or("operation_preview_stale")?;
         #[cfg(not(windows))]
         let _ = ordinary;
-        if duplicate_review.is_some() && tree_step.is_some() {
+        if duplicate_review.is_some() && (tree_step.is_some() || image_copy.is_some()) {
             return Err("sync_comparison_changed".into());
         }
         let (request, selection_sources) = runtime.take_transfer_with_sources(request)?;
@@ -3590,7 +3602,12 @@ pub(crate) async fn execute_registered<R: Runtime>(
         let precondition = duplicate_review
             .as_ref()
             .map(OperationPrecondition::Duplicate)
-            .or_else(|| tree_step.as_ref().map(OperationPrecondition::TreeSync));
+            .or_else(|| tree_step.as_ref().map(OperationPrecondition::TreeSync))
+            .or_else(|| {
+                image_copy
+                    .as_deref()
+                    .map(|plan| OperationPrecondition::ImageCopy(&runtime, plan))
+            });
         #[cfg(windows)]
         let previous = retry::continuation(db, &selection_sources)?;
         #[cfg(windows)]

@@ -45,13 +45,40 @@ try {
       await page.keyboard.press(mac ? "Meta+c" : "Control+c");
       await page.getByText(/已准备复制 1 项/).waitFor();
       const folder = page.getByRole("option", {name:"mock-folder, 文件夹", exact:true});
-      await folder.click();
+      const toggle = async (entry, selected) => {
+        await entry.locator("[data-row-select-toggle]").click();
+        assert.equal(await entry.getAttribute("aria-selected"), String(selected));
+      };
+      await toggle(folder, true);
+      assert.equal(await row.getAttribute("aria-selected"), "true", "checking a folder keeps other selections");
+      await toggle(folder, false);
+      await folder.locator(".shared-file-list-icon").click();
+      assert.equal(await folder.getAttribute("aria-selected"), "true");
+      assert.equal(await row.getAttribute("aria-selected"), "false", "a plain click selects only the folder");
+      assert.equal(await folder.locator(".shared-file-list-checkbox svg").count(), 0);
       await list.focus();
       await page.keyboard.press(mac ? "Meta+ArrowDown" : "Enter");
       const atPath = async path => {
         await page.locator(`.wb-pathbar[title="${path}"]:visible`).first().waitFor();
       };
       const desktop = "/mock/home/Desktop";
+      const openFolder = async (entry, target) => {
+        const body = entry.locator(target);
+        await body.click();
+        await atPath(desktop);
+        assert.equal(await entry.getAttribute("aria-selected"), "true");
+        assert.equal(await entry.locator(".shared-file-list-checkbox").getAttribute("data-checked"), "false");
+        assert(await entry.evaluate(el => el.classList.contains("is-focused") && el.classList.contains("is-selected")));
+        await page.waitForTimeout(550);
+        await body.click();
+        const input = page.locator(".fm-inline-rename");
+        await input.waitFor();
+        assert.equal(await input.inputValue(), "mock-folder");
+        assert.deepEqual(await input.evaluate(el => [el.selectionStart, el.selectionEnd]), [0, 11]);
+        await input.press("Escape");
+        await input.waitFor({ state: "detached" });
+        await body.dblclick();
+      };
       await atPath(desktop + "/mock-folder");
       await page.locator('.wb-pathbar:visible button[title="后退"]:enabled').first().waitFor();
       await page.keyboard.press(mac ? "Meta+[" : "Alt+ArrowLeft");
@@ -83,6 +110,31 @@ try {
       await grid.focus();
       await page.keyboard.press(mac ? "Meta+ArrowUp" : "Alt+ArrowUp");
       await atPath(desktop);
+      // Each location can restore a different view. Folder cells may also
+      // include a thumbnail status in their accessible name.
+      await page.locator('[data-file-library-view=grid]').click();
+      const tile = grid.getByRole("gridcell", {name:/^mock-folder, 文件夹/});
+      await toggle(tile, true);
+      await toggle(tile, false);
+      await openFolder(tile, ".shared-file-grid-name");
+      await atPath(desktop + "/mock-folder");
+      await page.keyboard.press(mac ? "Meta+[" : "Alt+ArrowLeft");
+      await atPath(desktop);
+      if (mac) {
+        await page.locator('[data-file-library-view=columns]').click();
+        const current = page.locator('[data-browse-column-current] [title="mock-folder"][role=option]');
+        await toggle(current, true);
+        await toggle(current, false);
+        await openFolder(current, ".browse-column-name");
+        await atPath(desktop + "/mock-folder");
+        await page.keyboard.press("Meta+[");
+        await atPath(desktop);
+      }
+      await page.locator('[data-file-library-view=list]').click();
+      await openFolder(folder, "[data-entry-name]");
+      await atPath(desktop + "/mock-folder");
+      await page.keyboard.press(mac ? "Meta+[" : "Alt+ArrowLeft");
+      await atPath(desktop);
       await page.keyboard.press(mac ? "Meta+l" : "Control+l");
       const input = page.locator(".wb-pathbar:visible input");
       await input.fill("test directory");
@@ -112,6 +164,14 @@ try {
       await page.locator("[data-nav-target=settings]").click();
       const nav = page.locator("[data-settings-section-nav]");
       await nav.waitFor();
+      const manager = page.locator('[data-settings-search-label="Windows 默认文件管理器"]');
+      if (mac) {
+        assert.equal(await manager.count(), 0);
+      } else {
+        await manager.waitFor();
+        assert.equal(await manager.locator("button").count(), 0, "browser mocks cannot enable system integration");
+        assert(await manager.evaluate(row => row.scrollWidth <= row.clientWidth + 1));
+      }
       assert(await nav.evaluate(el => el.scrollWidth - el.clientWidth >= 60));
       await nav.hover();
       await page.mouse.wheel(30, 0);
@@ -127,6 +187,26 @@ try {
       const { delta, consumed, left } = await nav.evaluate(el => JSON.parse(el.dataset.wheel));
       assert(consumed && delta > 0);
       assert.equal(left, 30 + delta);
+      // The slider controls panel paint, not descendants or the native window.
+      await page.locator("#settings-wallpaper > summary").click();
+      const clarity = page.locator('#settings-wallpaper input[aria-label="玻璃通透度"]');
+      await clarity.press("End");
+      await page.locator("html[data-clear-glass]").waitFor();
+      assert.equal(await clarity.inputValue(), "100");
+      assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem("zc-appearance-v1")).clarity), 100);
+      await page.waitForFunction(() => [".zc-titlebar", ".zc-app-workspace", ".settings-v340-group-rows"].every(selector => {
+        const node = document.querySelector(selector);
+        if (!node) return false;
+        const css = getComputedStyle(node);
+        return css.opacity === "1" && css.backgroundColor === "rgba(0, 0, 0, 0)" &&
+          css.backgroundImage === "none" && (css.backdropFilter || css.webkitBackdropFilter) === "none";
+      }));
+      await page.locator(".appearance-layer [data-wallpaper]").waitFor();
+      assert.equal(await clarity.evaluate(el => getComputedStyle(el).opacity), "1");
+      await clarity.press("ArrowLeft");
+      await page.locator("html:not([data-clear-glass])").waitFor();
+      assert.equal(await clarity.inputValue(), "99");
+      await page.waitForFunction(() => getComputedStyle(document.querySelector(".zc-app-workspace")).backgroundColor !== "rgba(0, 0, 0, 0)");
       if (mac) {
         await page.setViewportSize({ width: 820, height: 640 });
         const controls = page.locator('.zc-app-frame[data-platform="macos"] .zc-mac-controls');
@@ -144,10 +224,11 @@ try {
         assert.equal(await buttons.last().locator("svg").evaluate(el => getComputedStyle(el).opacity), "1");
         await page.evaluate(() => {
           const key = "zc-appearance-v1";
-          localStorage.setItem(key, JSON.stringify({ style: "liquid", reduceTransparency: true }));
+          localStorage.setItem(key, JSON.stringify({ style: "liquid", clarity: 100, reduceTransparency: true }));
           window.dispatchEvent(new StorageEvent("storage", { key }));
         });
         await page.locator("html[data-solid-glass]").waitFor();
+        assert.equal(await page.locator("html[data-clear-glass]").count(), 0);
         assert.equal(await page.locator(".zc-titlebar").evaluate(el => {
           const style = getComputedStyle(el);
           return style.backdropFilter || style.webkitBackdropFilter;

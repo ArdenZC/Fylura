@@ -15,6 +15,7 @@ pub(crate) fn execute_preview_operation(
         operation,
         OperationExecutionContext {
             duplicate_review: None,
+            image_copy: None,
             cancel_flag,
             app_data_dir: None,
             expected_identity: None,
@@ -26,6 +27,7 @@ pub(crate) fn execute_preview_operation(
 }
 
 pub(crate) struct OperationExecutionContext<'a> {
+    pub(crate) image_copy: Option<manual_transfer::image_copy::Binding<'a>>,
     pub(crate) duplicate_review: Option<(&'a Database, &'a crate::dedupe::review::DuplicateReview)>,
     pub(crate) cancel_flag: Option<&'a AtomicBool>,
     pub(crate) app_data_dir: Option<&'a Path>,

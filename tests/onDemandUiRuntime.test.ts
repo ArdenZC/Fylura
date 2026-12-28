@@ -171,7 +171,9 @@ describe("on-demand UI runtime boundaries", () => {
     expect(enterBackground.indexOf("session.set_last_view")).toBeLessThan(enterBackground.indexOf("readiness.set_ready(generation, false)"));
     expect(enterBackground.indexOf("readiness.set_ready(generation, false)")).toBeLessThan(enterBackground.indexOf("workspace.dispose_generation(generation)"));
     expect(enterBackground.indexOf("workspace.dispose_generation(generation)")).toBeLessThan(enterBackground.indexOf("window.destroy()"));
-    expect(main).toContain("if !background_launch {");
+    expect(main).toContain("if !background_launch || app.state::<FolderInbox>().pending() {");
+    expect(main).toContain(".manage(FolderInbox::new(&launch_args))");
+    expect(main).toContain("app.state::<FolderInbox>().receive(&args)");
     expect(main).toContain('.app_name("Fylura")');
     expect(main).toContain('.args(["--background"])');
     expect(main).toContain("tauri_plugin_single_instance::init");

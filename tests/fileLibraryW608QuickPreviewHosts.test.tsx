@@ -113,6 +113,42 @@ async function settle() {
 }
 
 describe("W6-08 Quick Preview image host projection", () => {
+  it("keeps keyboard navigation working after a mouse press disables both sibling buttons", async () => {
+    const moveSibling = vi.fn(async () => true);
+    const container = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(container);
+    const state: PreviewExperienceState = {
+      ...previewState("floating"), phase: "resolving", snapshot: null,
+      navigation: {source: source.source, generation: source.generation, currentKey: source.key,
+        currentIndex: 1, loadedCount: 3, previousAvailable: true, nextAvailable: true, hasMore: true}
+    };
+    hostHarness.t = makeTranslator("zh");
+    const controller = {moveSibling};
+    hostHarness.value = {controller, state};
+    try {
+      await act(async () => root.render(createElement(ZenFloatingQuickPreview)));
+      const next = container.querySelector<HTMLButtonElement>('[data-preview-navigation="next"]')!;
+      const card = container.querySelector("[data-preview-card]");
+      expect(card?.textContent).toContain("已加载 3 项");
+      expect(card?.querySelector(".zc-quick-preview-title-meta")?.textContent).toContain("第 2 项，已加载 3 项");
+      next.focus();
+      next.click();
+      expect(moveSibling).toHaveBeenLastCalledWith("next");
+      hostHarness.value = {controller, state: {...state, navigationBusy: true}};
+      await act(async () => root.render(createElement(ZenFloatingQuickPreview)));
+      expect(next.disabled).toBe(true);
+      expect(document.activeElement).toBe(card);
+      hostHarness.value = {controller, state};
+      await act(async () => root.render(createElement(ZenFloatingQuickPreview)));
+      document.activeElement?.dispatchEvent(new KeyboardEvent("keydown", {key: "ArrowLeft", bubbles: true}));
+      expect(moveSibling).toHaveBeenLastCalledWith("previous");
+    } finally {
+      act(() => root.unmount());
+      container.remove();
+      hostHarness.value = null;
+    }
+  });
+
   it("keeps W3-10 source attributes on the inner Floating and Pinned card", async () => {
     hostHarness.t = makeTranslator("en");
 

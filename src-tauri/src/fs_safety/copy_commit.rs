@@ -134,6 +134,53 @@ struct StagingFile<'a> {
     retained: bool,
 }
 
+/// Publish only an encoder-generated image. The journal, source validation and
+/// final target identity stay with the ordinary create-file operation.
+pub(crate) fn publish_image_copy(
+    parent: &VerifiedDirectory,
+    name: &std::ffi::OsStr,
+    png: &[u8],
+    cancel: Option<&AtomicBool>,
+    source_current: impl FnOnce() -> bool,
+) -> Result<(), AtomicMoveError> {
+    let mut stage = StagingFile::create(parent, name)?;
+    stage
+        .handle
+        .write_all(png)
+        .map_err(|_| AtomicMoveError::CopyVerificationFailed)?;
+    stage
+        .handle
+        .sync_all()
+        .map_err(|_| AtomicMoveError::CopyVerificationFailed)?;
+    let identity = identity::capture_identity_from_handle(&stage.handle, &stage.path, cancel)
+        .map_err(map_identity_error)?;
+    let mut hash = blake3::Hasher::new();
+    hash.update(b"file\0");
+    hash.update(&(png.len() as u64).to_le_bytes());
+    hash.update(png);
+    if identity.size != png.len() as u64
+        || identity.full_hash.as_deref() != Some(hash.finalize().to_hex().as_str())
+    {
+        return Err(AtomicMoveError::CopyVerificationFailed);
+    }
+    stage.verified_identity = Some(identity);
+    stage.verify_path_binding(cancel)?;
+    parent.ensure_unchanged().map_err(map_directory_error)?;
+    if !source_current() {
+        return Err(AtomicMoveError::SourceChanged);
+    }
+    if is_cancelled(cancel) {
+        return Err(AtomicMoveError::Cancelled);
+    }
+    stage.commit_noreplace(name)?;
+    parent
+        .sync()
+        .map_err(|_| AtomicMoveError::TargetCommittedDurabilityUnknown)?;
+    stage
+        .verify_committed(cancel)
+        .map_err(|_| AtomicMoveError::TargetCommittedDurabilityUnknown)
+}
+
 impl<'a> StagingFile<'a> {
     fn create(
         parent: &'a VerifiedDirectory,

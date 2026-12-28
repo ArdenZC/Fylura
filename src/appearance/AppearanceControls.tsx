@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { useId, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Folder, Search, Check, ChevronDown, ImagePlus, X } from "lucide-react";
 import { WallpaperImage, wallpaperName } from "./AppearanceLayer";
@@ -72,6 +72,7 @@ export function AppearanceControls({ t, quick = false }: { t: Translator; quick?
   const photo = usePhoto();
   const [failed, setFailed] = useState(false);
   const upload = useRef<HTMLInputElement>(null);
+  const clarityHint = useId();
   const theme = useAppStore(s => s.theme);
   const density = useAppStore(s => s.density);
   const setTheme = useAppStore(s => s.setTheme);
@@ -81,6 +82,7 @@ export function AppearanceControls({ t, quick = false }: { t: Translator; quick?
     return <label className="ap-range">
       {label}
       <input type="range" min={min} max={max} value={p[key]} aria-label={label}
+        aria-describedby={key === "clarity" ? clarityHint : undefined}
         aria-valuetext={`${p[key]}${key === "blur" || key === "photoBlur" ? " px" : "%"}`}
         style={{ backgroundSize: `${(p[key] - min) / (max - min) * 100}% 4px` }}
         onChange={e => update({ [key]: e.target.valueAsNumber })} />
@@ -159,6 +161,10 @@ export function AppearanceControls({ t, quick = false }: { t: Translator; quick?
       {unsaved && <span role="alert">{t("glassUnsaved")}</span>}
       {range("clarity", t("glassClarity"))}
       {range(p.background === "photo" ? "photoBlur" : "blur", t("glassBlur"), 0, 32)}
+      <small id={clarityHint} className="ap-clarity-hint">
+        <span>{t("glassClearHint")}</span>
+        <span>{t("glassSolidHint")}</span>
+      </small>
       {quick && adjustments}
     </div>
     {quick ? <div className="ap-controls ap-layout">

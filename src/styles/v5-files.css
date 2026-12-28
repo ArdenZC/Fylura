@@ -570,7 +570,7 @@
 }
 
 .file-library-workspace .file-library-pane-head [data-search-field="true"]:focus-within {
-  border-color: var(--zc-primary);
+  border-color: var(--zc-focus);
   background: var(--zc-surface);
 }
 

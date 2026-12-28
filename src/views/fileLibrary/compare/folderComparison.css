@@ -17,7 +17,7 @@
 .u3-folders-first { display:flex; align-items:center; gap:3px; font-size:11px; }
 @media(max-width:1000px) { .u3-batch-actions { grid-template-columns:1fr; } .u3-comparison { max-height:42%; } .u3-compare-table { max-height:min(180px, 26vh); } }
 
-.u3-comparison :is(button, input):focus-visible { outline:2px solid var(--zc-primary); outline-offset:2px; }
+.u3-comparison :is(button, input):focus-visible { outline:2px solid var(--zc-focus); outline-offset:2px; }
 
 .u3-comparison input, .u3-folders-first input { accent-color:var(--zc-primary); }
 .u3-compare-help summary { cursor:pointer; }

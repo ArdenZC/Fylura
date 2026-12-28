@@ -224,6 +224,7 @@ impl PreparedPreview for OneShotAssetPrepared {
         self.gate.first_published(token);
         Ok(PreviewProviderResult {
             representation: PreviewRepresentation::Text {
+                office: None,
                 text: "new preview".to_string(),
                 language: Some("text".to_string()),
             },

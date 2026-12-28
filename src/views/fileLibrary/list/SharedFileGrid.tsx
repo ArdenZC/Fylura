@@ -1,7 +1,8 @@
 import { usePane } from "../workbench/PaneContext";
 import { AlertTriangle, FileText, Folder, FolderOpen, LoaderCircle } from "lucide-react";
-import { memo, useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent } from "react";
+import { memo, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
+import { observeFileViewport } from "./observeFileViewport";
 import { useVisibleAliases } from "../context/useMarkTargets";
 import type { Language } from "../../../i18n";
 import type { FileWorkspaceController } from "../../../fileWorkspace";
@@ -16,7 +17,8 @@ import type {
 } from "../presentation/contracts";
 import { fileKindToken } from "../presentation/fileKind";
 import type { PresentationInteractionProjection, PresentationSelectionIntent } from "./interactionContracts";
-import { selectionIntentFromModifiers } from "./interactionAdapters";
+import { entryClickIntent } from "./interactionAdapters";
+import { FileSelectionToggle } from "./FileSelectionToggle";
 import { resolvePresentationContextMenuTarget } from "./contextMenuTarget";
 import { releaseThumbnailBlobUrl } from "./thumbnailBlobUrl";
 import { useBrowseMarqueeSelection } from "./useBrowseMarqueeSelection";
@@ -141,6 +143,7 @@ export function SharedFileGrid({
   const rowVirtualizer = useVirtualizer({
     count: rowCount,
     getScrollElement: () => gridRef.current,
+    observeElementRect: observeFileViewport,
     estimateSize: () => GRID_ROW_HEIGHT,
     overscan: GRID_OVERSCAN
   });
@@ -158,10 +161,13 @@ export function SharedFileGrid({
     if (interaction.source === "browse" && focusedRow >= 0) rowVirtualizer.scrollToIndex(focusedRow, { align: "auto" });
   }, [interaction.source, focusedRow, rowVirtualizer]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const element = gridRef.current;
     if (!element) return;
-    const updateWidth = () => setWidth(element.clientWidth);
+    const updateWidth = () => {
+      const width = element.clientWidth;
+      if (width > 0) setWidth(width);
+    };
     updateWidth();
     if (typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(updateWidth);
@@ -346,18 +352,14 @@ export function SharedFileGrid({
                       t={t}
                       controller={controller}
                       columnIndex={columnIndex}
-                      onClick={(event) => {
-                        gridRef.current?.focus();
-                        selectGridEntry(interaction, entry, index, selectionIntentFromModifiers(event));
-                      }}
-                      onDoubleClick={(event) => {
-                        event.preventDefault();
-                        if (onActivate) void onActivate(entry, event.currentTarget);
+                      onEntryClick={(event) => {
+                        const intent = entryClickIntent(entry, event);
+                        if (!intent) return;
+                        gridRef.current?.focus({ preventScroll: true });
+                        if (intent === "activate") void onActivate?.(entry, event.currentTarget);
+                        else selectGridEntry(interaction, entry, index, intent);
                       }}
                       onContextMenu={(event) => onContextMenu?.(event, entry, index)}
-                      onActivate={() => {
-                        if (onActivate) void onActivate(entry, gridRef.current ?? document.body);
-                      }}
                     />
                   );
                 })}
@@ -393,10 +395,8 @@ const SharedFileGridCell = memo(function SharedFileGridCell({
   t,
   controller,
   columnIndex,
-  onClick,
-  onDoubleClick,
-  onContextMenu,
-  onActivate
+  onEntryClick,
+  onContextMenu
 }: {
   entry: PresentationEntry;
   alias?: string;
@@ -408,10 +408,8 @@ const SharedFileGridCell = memo(function SharedFileGridCell({
   t: Translator;
   controller: FileWorkspaceController;
   columnIndex: number;
-  onClick: (event: MouseEvent<HTMLDivElement>) => void;
-  onDoubleClick: (event: MouseEvent<HTMLDivElement>) => void;
+  onEntryClick: (event: MouseEvent<HTMLDivElement>) => void;
   onContextMenu: (event: MouseEvent<HTMLDivElement>) => void;
-  onActivate: () => void;
 }) {
   const pane = usePane();
   const devicePixelRatio = typeof window === "undefined" ? 1 : window.devicePixelRatio || 1;
@@ -454,10 +452,11 @@ const SharedFileGridCell = memo(function SharedFileGridCell({
       data-browse-session-id={entry.source === "browse" ? entry.entryRef.browseSessionId : undefined}
       data-browse-grid-entry-id={entry.source === "browse" ? entry.entryRef.entryId : undefined}
       data-browse-grid-entry-kind={entry.source === "browse" ? entry.entryKind : undefined}
-      onClick={onClick}
-      onDoubleClick={onDoubleClick}
+      onClick={onEntryClick}
+      onDoubleClick={onEntryClick}
       onContextMenu={onContextMenu}
     >
+      {entry.source === "browse" && <FileSelectionToggle selected={selected} />}
       <div className="shared-file-grid-thumbnail" data-file-kind={fileKindToken(entry, isDirectory)} aria-hidden="true">
         {thumbnail.kind === "ready" ? (
           <img
@@ -475,7 +474,7 @@ const SharedFileGridCell = memo(function SharedFileGridCell({
         {missingLabel ? <AlertTriangle className="shared-file-grid-warning-icon" size={14} /> : null}
         {isDirectory && entry.source === "browse" ? <FolderOpen className="shared-file-grid-folder-hint" size={14} /> : null}
       </div>
-      <div className="shared-file-grid-name" title={entry.displayName}>{entry.displayName}</div>
+      <div className="shared-file-grid-name" data-entry-name title={entry.displayName}>{entry.displayName}</div>
       {details || alias ? <div className={cn("shared-file-grid-details", missingLabel && "shared-file-grid-warning")}
         title={[alias, details].filter(Boolean).join(" · ")}>{alias && <bdi>{t("inspectorAlias")} {alias}{details ? " · " : ""}</bdi>}{details}</div> : null}
     </div>

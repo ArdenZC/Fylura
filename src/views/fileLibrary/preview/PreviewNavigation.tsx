@@ -3,10 +3,17 @@ import { useI18nContext } from "../../../contexts/AppContexts";
 import { buttonSubtle, cn } from "../../../utils/tw";
 import { usePreviewExperience } from "./PreviewExperienceProvider";
 
-export function PreviewNavigation({ compact = false }: { compact?: boolean }) {
+export function PreviewNavigation({ compact = false, beforeMove }: { compact?: boolean; beforeMove?: () => void }) {
   const { controller, state } = usePreviewExperience();
   const { t } = useI18nContext();
   if (state.navigation === null) return null;
+  const move = (button: HTMLButtonElement, direction: "previous" | "next") => {
+    // Both buttons become disabled while the owner advances its cursor.
+    // Move focus before the browser can drop it onto the document body.
+    button.closest<HTMLElement>("[data-preview-card]")?.focus({ preventScroll: true });
+    beforeMove?.();
+    void controller.moveSibling(direction);
+  };
   return (
     <div className={cn("zc-quick-preview-navigation", compact && "zc-quick-preview-navigation-compact")} aria-label={t("previewSiblingNavigationLabel")}>
       <button
@@ -15,8 +22,9 @@ export function PreviewNavigation({ compact = false }: { compact?: boolean }) {
         aria-label={t("previewPrevious")}
         title={t("previewPrevious")}
         disabled={!state.navigation.previousAvailable || state.navigationBusy}
+        aria-keyshortcuts="ArrowLeft"
         data-preview-navigation="previous"
-        onClick={() => void controller.moveSibling("previous")}
+        onClick={event => move(event.currentTarget, "previous")}
       >
         <ChevronLeft size={16} aria-hidden="true" />
         {compact ? null : <span>{t("previewPrevious")}</span>}
@@ -27,8 +35,9 @@ export function PreviewNavigation({ compact = false }: { compact?: boolean }) {
         aria-label={t("previewNext")}
         title={t("previewNext")}
         disabled={!state.navigation.nextAvailable || state.navigationBusy}
+        aria-keyshortcuts="ArrowRight"
         data-preview-navigation="next"
-        onClick={() => void controller.moveSibling("next")}
+        onClick={event => move(event.currentTarget, "next")}
       >
         {compact ? null : <span>{t("previewNext")}</span>}
         <ChevronRight size={16} aria-hidden="true" />

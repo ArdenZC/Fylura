@@ -125,3 +125,50 @@ describe("W3-01 strict Preview wire", () => {
     )).toThrow("preview_pdf_media_type_invalid");
   });
 });
+
+describe("Office and original image snapshots at the desktop API boundary", () => {
+  const picture = { k: "blip", a: { token: "preview-asset-picture", mime: "image/png" } };
+  const office = { pages: [{ k: "", c: [{ k: "p", c: [{ k: "r", c: [{ k: "t", t: "图文" }, picture] }] }] }], styles: [], incomplete: false };
+  const image = { family: "image" as const, assetToken: "preview-asset-image", mediaType: "image/png", originalSize: [5100, 300] as [number,number] };
+  const snapshot = (value: unknown, hostKind = "zen_floating") => parsePreviewSnapshot({
+    previewId: "preview-1", sessionId: "preview-1", requestId: "request-1",
+    source: { kind: "managed", fileId: "file-1" }, hostKind, state: "ready",
+    effectiveCapabilities: capabilities, sourceVersion: "version-1",
+    representation: envelope(value as PreviewRepresentation)
+  }).representation?.representation;
+
+  it("keeps the source dimensions and document layout on floating and pinned previews", () => {
+    for (const host of ["zen_floating", "zen_pinned"]) {
+      expect(snapshot(image, host)).toEqual(image);
+      for (const language of ["docx", "xlsx", "pptx"]) {
+        const doc = { family: "text", language, text: "图文", office };
+        expect(snapshot(doc, host)).toEqual(doc);
+      }
+    }
+  });
+
+  it("keeps picture dimensions bounded and rejects unexpected representations", () => {
+    for (const originalSize of [null, [0,1], [1,1,1], [1.5,1], [8193,1], [6000,5000], ["100",100]]) {
+      expect(() => snapshot({ ...image, originalSize })).toThrow();
+    }
+    expect(() => snapshot({ ...image, family: "media" })).toThrow();
+    expect(() => snapshot({ ...image, mediaType: "image/svg+xml" })).toThrow();
+    expect(() => snapshot({ ...image, sourceDigest: "not-a-wire-field" })).toThrow();
+    expect(() => snapshot({ family: "text", language: "txt", text: "x", office })).toThrow();
+  });
+
+  it("rejects paths, external content, untrusted fields and unbounded layout recursion", () => {
+    const doc = { family: "text", language: "docx", text: "x" };
+    let deep: unknown = { k:"p" };
+    for (let i = 0; i < 100; i++) deep = { k:"r", c:[deep] };
+    for (const node of [
+      {k:"script",t:"alert(1)"}, {k:"r",a:{src:"file:///x"}}, {k:"t",t:10}, {k:"r", path:"C:\\file"},
+      {k:"blip",a:{token:"https://example.org/test",mime:"image/png"}},
+      {k:"blip",a:{token:"preview-asset-x",mime:"image/svg+xml"}}, {k:"blip",a:{token:"preview-asset-x"}},
+      {k:"r",a:{token:"preview-asset-x",mime:"image/png"}}, deep
+    ]) {
+      expect(() => snapshot({...doc, office:{...office,pages:[{k:"",c:[node]}]}})).toThrow();
+    }
+    expect(() => snapshot({...doc, office:{...office,pages:Array(81).fill({k:""})}})).toThrow();
+  });
+});

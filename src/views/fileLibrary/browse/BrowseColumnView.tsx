@@ -6,6 +6,8 @@ import type { BrowsePresentationEntry } from "../presentation/contracts";
 import { fileKindToken } from "../presentation/fileKind";
 import { formatBytes, formatDate } from "../../../utils/format";
 import type { BrowseInteractionProjection } from "../list/interactionContracts";
+import { entryClickIntent } from "../list/interactionAdapters";
+import { FileSelectionToggle } from "../list/FileSelectionToggle";
 import type { BrowseBreadcrumb, BrowseSourceOwner } from "./browseSourceOwner";
 import { cn } from "../../../utils/tw";
 import "./browseColumnView.css";
@@ -358,8 +360,7 @@ function BrowseColumn({
                 className: cn("browse-column-row", selected && "is-selected", focused && "is-focused", trail && "is-trail"),
                 title: entry.displayName,
                 "data-column-row-index": entryIndex,
-                "data-browse-entry-id": isCurrent && entry.source === "browse" ? entry.entryRef.entryId : undefined,
-                onDoubleClick: () => onActivate(entry, isCurrent ? null : crumb)
+                "data-browse-entry-id": isCurrent && entry.source === "browse" ? entry.entryRef.entryId : undefined
               };
 
               if (!isCurrent && !folder) {
@@ -372,7 +373,6 @@ function BrowseColumn({
                       {...shared}
                       className={cn(shared.className, "is-static")}
                       title={t("browseColumnAncestorFileHint")}
-                      onDoubleClick={undefined}
                     >
                       <span className="browse-column-icon" data-file-kind={fileKindToken(entry, false)} aria-hidden="true">
                         <FileText size={16} />
@@ -383,6 +383,18 @@ function BrowseColumn({
                 );
               }
 
+              const handleEntryClick = (event: MouseEvent<HTMLButtonElement>) => {
+                const intent = entryClickIntent(entry, event);
+                if (!intent) return;
+                // WebKit does not always focus buttons on pointer clicks.
+                event.currentTarget.focus({ preventScroll: true });
+                if (intent === "activate" || (!isCurrent && event.detail === 0)) {
+                  onActivate(entry, isCurrent ? null : crumb);
+                } else if (isCurrent) {
+                  interaction.actions.focus(entry, entryIndex);
+                  interaction.actions.select(entry, entryIndex, intent);
+                }
+              };
               return (
                 <li key={entry.renderKey}>
                   <button
@@ -392,25 +404,17 @@ function BrowseColumn({
                     aria-selected={isCurrent ? selected : undefined}
                     aria-current={trail ? "true" : undefined}
                     aria-label={`${label}, ${folder ? t("browseFolder") : t("browseFile")}`}
-                    onClick={(event) => {
-                      // WebKit does not always focus buttons on pointer clicks.
-                      if (isCurrent) event.currentTarget.focus({ preventScroll: true });
-                      if (folder) {
-                        onActivate(entry, isCurrent ? null : crumb);
-                        return;
-                      }
-                      if (!isCurrent) return;
-                      interaction.actions.focus(entry, entryIndex);
-                      interaction.actions.select(entry, entryIndex, "replace");
-                    }}
+                    onClick={handleEntryClick}
+                    onDoubleClick={handleEntryClick}
                     onContextMenu={(event) => {
                       if (isCurrent) onContextMenu(event, entry);
                     }}
                   >
+                    {isCurrent && <FileSelectionToggle selected={selected} />}
                     <span className="browse-column-icon" data-file-kind={fileKindToken(entry, folder)} aria-hidden="true">
                       {folder ? <Folder size={16} /> : <FileText size={16} />}
                     </span>
-                    <span className="browse-column-name" title={label}>{entry.displayName}
+                    <span className="browse-column-name" data-entry-name title={label}>{entry.displayName}
                       {alias && <bdi> · {t("inspectorAlias")} {alias}</bdi>}</span>
                     {folder ? <span className="browse-column-chevron" aria-hidden="true">›</span> : null}
                   </button>

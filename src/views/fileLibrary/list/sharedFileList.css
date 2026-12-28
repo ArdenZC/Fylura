@@ -7,6 +7,20 @@
  * so nothing here may change a row's measured height.
  */
 
+.fm-inline-rename {
+  position: fixed;
+  z-index: 60;
+  height: 28px;
+  padding: 2px 5px;
+  border: 1px solid var(--zc-text-secondary);
+  border-radius: 5px;
+  background: var(--zc-surface-overlay);
+  color: var(--zc-text-primary);
+  font: inherit;
+  font-size: 13px;
+  box-shadow: var(--zc-shadow-menu);
+}
+
 .shared-file-list-shell {
   display: flex;
   height: 100%;
@@ -150,6 +164,20 @@
   place-items: center;
 }
 
+[data-row-select-toggle] {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  justify-self: center;
+  cursor: pointer;
+}
+
+.shared-file-grid-cell [data-row-select-toggle] {
+  position: absolute;
+  z-index: 1;
+  inset: 6px auto auto 6px;
+}
+
 .shared-file-list-select-all {
   width: 15px;
   height: 15px;
@@ -176,15 +204,18 @@
     border-color var(--zc-duration-fast) var(--zc-ease-standard);
 }
 
-.shared-file-list-row:hover .shared-file-list-checkbox,
-.shared-file-list-row.is-selected .shared-file-list-checkbox {
+:is(.shared-file-list-row, .shared-file-grid-cell, .browse-column-row):is(:hover, .is-focused, .is-selected) .shared-file-list-checkbox {
   opacity: 1;
 }
 
-.shared-file-list-row.is-selected .shared-file-list-checkbox {
+.shared-file-list-checkbox[data-checked="true"] {
   border-color: var(--zc-primary);
   background: var(--zc-primary);
   color: var(--zc-primary-contrast);
+}
+
+.browse-column-row.is-selected .shared-file-list-checkbox {
+  border-color: currentColor;
 }
 
 /* --------------------------------------------------------------- rows */

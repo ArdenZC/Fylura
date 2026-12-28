@@ -1,3 +1,4 @@
+import { useImageTurn } from "./useImageTurn";
 import { Archive, File, FileText, Film, Folder, Image as ImageIcon, Info, Music, Pin, Table, X } from "lucide-react";
 import { useCallback, useId, type RefObject } from "react";
 import { tauriApi } from "../../../api/tauriApi";
@@ -12,6 +13,7 @@ import {
   usePreviewImagePresentation,
   usePreviewPdfPresentation
 } from "./PreviewContent";
+import { previewArrowDirection } from "./previewSiblingNavigation";
 import { PreviewNavigation } from "./PreviewNavigation";
 import { previewPresentationState } from "./previewExperienceController";
 import type { MaterializationState, PreviewAssetRequest, PreviewNativePresentation, PreviewSnapshot } from "../../../types/fileWorkspace";
@@ -45,6 +47,8 @@ export function ZenQuickPreviewSurface({
   );
   const imagePresentation = usePreviewImagePresentation(state.snapshot, state.source);
   const pdfPresentation = usePreviewPdfPresentation(state.snapshot, state.source);
+  const turn = useImageTurn(state, imagePresentation.state);
+  const holding = turn.previousTitle !== null;
 
   if (!state.visible || state.host !== mode) return null;
 
@@ -57,9 +61,12 @@ export function ZenQuickPreviewSurface({
   const modifiedAt = metadata?.modifiedAtEpochMs ?? source?.modifiedAt;
   const materialization = metadata?.materialization ?? source?.materialization;
   const canReveal = source?.previewSource.kind === "managed" && Boolean(state.snapshot?.effectiveCapabilities.canReveal);
-  const navigationLabel = state.navigation === null
+  const { navigation } = state;
+  const navigationLabel = navigation === null
     ? fileType ?? title
-    : (fileType ?? title) + " · " + (state.navigation.currentIndex + 1) + " / " + state.navigation.loadedCount;
+    : t(navigation.hasMore ? "previewSiblingLoadedPosition" : "previewSiblingPosition")
+      .replace("{index}", String(navigation.currentIndex + 1))
+      .replace("{count}", String(navigation.loadedCount)) + (fileType ? " · " + fileType : "");
   const closePreview = onClose ?? (() => controller.close("button"));
 
   async function revealCurrentFile() {
@@ -77,6 +84,7 @@ export function ZenQuickPreviewSurface({
       data-preview-card="true"
       data-density={density}
       data-preview-surface-mode={mode}
+      data-preview-docx={(mode === "floating" && /(?:^|\.)docx$/i.test(source?.extension ?? title)) || undefined}
       data-preview-details-open={detailsOpen ? "true" : "false"}
       data-preview-state={state.phase}
       data-preview-content-state={previewPresentationState(state.phase, state.snapshot, imagePresentation.state, pdfPresentation.state)}
@@ -89,8 +97,26 @@ export function ZenQuickPreviewSurface({
           : "none"}
       ref={surfaceRef}
       onKeyDown={(event) => {
+        const direction = previewArrowDirection(event.nativeEvent);
+        if (direction && state.navigation && !event.defaultPrevented) {
+          event.preventDefault();
+          event.stopPropagation();
+          if (!state.navigationBusy && (direction === "next" ? state.navigation.nextAvailable : state.navigation.previousAvailable)) {
+            event.currentTarget.focus({ preventScroll: true });
+            turn.capture();
+            void controller.moveSibling(direction);
+          }
+          return;
+        }
         if (event.defaultPrevented || event.nativeEvent.isComposing || event.altKey || event.shiftKey
           || !(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== "f") return;
+        const tools = event.currentTarget.querySelector<HTMLButtonElement>("[data-office-find]");
+        if (tools?.getAttribute("aria-expanded") === "false") {
+          event.preventDefault();
+          event.stopPropagation();
+          tools.click();
+          return;
+        }
         const find = event.currentTarget.querySelector<HTMLInputElement>(".zc-preview-reader-tools input");
         if (!find) return;
         event.preventDefault();
@@ -102,9 +128,11 @@ export function ZenQuickPreviewSurface({
     >
       <QuickPreviewHeader
         mode={mode}
-        title={title}
-        typeIcon={previewTypeIcon(source?.extension, fileType, source?.entryKind)}
-        navigationLabel={navigationLabel}
+        title={turn.previousTitle ?? title}
+        typeIcon={holding ? ImageIcon : previewTypeIcon(source?.extension, fileType, source?.entryKind)}
+        navigationLabel={holding ? t("previewLoading") : navigationLabel}
+        holding={holding}
+        capture={turn.capture}
         titleId={titleId}
         descriptionId={descriptionId}
         detailsOpen={detailsOpen}
@@ -124,6 +152,8 @@ export function ZenQuickPreviewSurface({
         {previewStateAnnouncement(state.phase, t, state.snapshot, imagePresentation.state, pdfPresentation.state)}
       </div>
       <QuickPreviewViewport
+        holding={holding}
+        frameRef={turn.canvas}
         onDetailsToggle={() => controller.setDetailsOpen(!detailsOpen)}
         detailsOpen={detailsOpen}
         source={source}
@@ -147,6 +177,8 @@ export function ZenQuickPreviewSurface({
 }
 
 function QuickPreviewHeader({
+  holding,
+  capture,
   mode,
   title,
   typeIcon: TypeIcon,
@@ -162,6 +194,8 @@ function QuickPreviewHeader({
 }: {
   mode: "floating" | "pinned";
   title: string;
+  holding: boolean;
+  capture: () => void;
   /** File-type glyph for the left-aligned identity block. */
   typeIcon: typeof File;
   navigationLabel: string;
@@ -187,7 +221,7 @@ function QuickPreviewHeader({
         </div>
       </div>
       <div className="zc-quick-preview-header-navigation">
-        <PreviewNavigation compact />
+        <PreviewNavigation compact beforeMove={capture} />
       </div>
       <div className="zc-quick-preview-header-actions">
         <button
@@ -197,6 +231,7 @@ function QuickPreviewHeader({
           title={t("previewFileInfo")}
           aria-expanded={detailsOpen}
           aria-controls="quick-preview-details"
+          disabled={holding}
           data-preview-details-toggle="true"
           onClick={onDetailsToggle}
         >
@@ -209,6 +244,7 @@ function QuickPreviewHeader({
           aria-label={mode === "pinned" ? t("previewUnpin") : t("previewPin")}
           title={mode === "pinned" ? t("previewUnpin") : t("previewPin")}
           aria-pressed={mode === "pinned"}
+          disabled={holding}
           data-preview-pin="true"
           data-preview-pin-state={mode}
           onClick={mode === "pinned" ? onUnpin : onPin}
@@ -231,6 +267,8 @@ function QuickPreviewHeader({
 }
 
 function QuickPreviewViewport({
+  holding,
+  frameRef,
   onDetailsToggle,
   detailsOpen,
   source,
@@ -249,6 +287,8 @@ function QuickPreviewViewport({
   canReveal,
   onReveal
 }: {
+  holding: boolean;
+  frameRef: RefObject<HTMLCanvasElement | null>;
   detailsOpen: boolean;
   onDetailsToggle: () => void;
   source: ReturnType<typeof usePreviewExperience>["state"]["source"];
@@ -275,6 +315,8 @@ function QuickPreviewViewport({
     >
       <div
         className="zc-quick-preview-content"
+        aria-hidden={holding || undefined}
+        inert={holding || undefined}
         data-preview-content-mode={state.phase === "content"
           ? state.snapshot?.representation?.representation.family ?? "state"
           : "state"}
@@ -303,6 +345,7 @@ function QuickPreviewViewport({
           }
         )}
       </div>
+      <canvas ref={frameRef} className="zc-preview-turn-frame" aria-hidden="true" hidden={!holding} />
       {detailsOpen ? (
         <aside id="quick-preview-details" className="zc-quick-preview-inspector" aria-label={t("previewFileInfo")}>
           <h3>{t("previewFileInfo")}</h3>

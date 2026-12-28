@@ -1,15 +1,15 @@
 import { matchesFileShortcut } from "../../utils/hotkeys";
+import { displayPathWithoutNamespace } from "../../utils/viewHelpers";
 import { FileLibraryWorkbench } from "./workbench/FileLibraryWorkbench";
 import { PathBar, usePaneLocation } from "./workbench/PathBar";
 import { usePane, usePaneQuerySelector } from "./workbench/PaneContext";
 import { usePreviewExperience } from "./preview/PreviewExperienceProvider";
 import { ArrowDownWideNarrow, ArrowLeft, ArrowRight, ChevronDown, ChevronRight, Columns3, Filter, Grid2X2, List, PanelLeftClose, PanelLeftOpen, PanelRightClose, PanelRightOpen } from "lucide-react";
-import { lazy, startTransition, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
-import { createPortal, flushSync } from "react-dom";
+import { lazy, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
+import { createPortal } from "react-dom";
 import { FILE_SHORTCUTS, matchesAcceleratorEvent } from "../../utils/hotkeys";
 import { useSettingsContext, useChromeContext, useI18nContext } from "../../contexts/AppContexts";
 import type { WorkspaceViewMode } from "../../fileWorkspace";
-import { playViewSwap } from "../../utils/motion";
 import { isBrowserMockEnabled } from "../../utils/runtimeMode";
 import { useFileLibraryExperience } from "./FileLibraryExperienceProvider";
 import { isManagedLibraryBrowserFixture, type FileLibraryMode } from "./fileLibraryExperience";
@@ -87,12 +87,9 @@ function readTreeOpenPreference() {
 
 function formatFriendlySubpanePath(raw: string): string {
   const normalized = raw.replaceAll("\\", "/").replace(/\/+$/, "");
-  const stripped = normalized
-    .replace(/^[A-Za-z]:\/U3\/Finder\//i, "")
-    .replace(/^[A-Za-z]:\/U[0-9]+\//i, "")
-    .replace(/^\/mock\/home\//i, "");
-  if (!stripped) return raw;
-  return stripped.split("/").filter(Boolean).join(" / ");
+  if (!normalized) return raw;
+  if (normalized.startsWith("//")) return raw;
+  return normalized.replaceAll("/", " / ");
 }
 
 export function FileLibraryWorkspace({ active = true }: { active?: boolean }) { return <FileLibraryWorkbench Pane={FileLibraryPane} active={active}/>; }
@@ -108,7 +105,7 @@ function FileLibraryPane() {
   const ownsMultiToolbar = Boolean(pane?.wideMultiPane && pane?.focused && multiToolbarSlot);
   const query = usePaneQuerySelector();
   const { controller, state } = useFileLibraryExperience();
-  const locationError = usePaneLocation();
+  const { error: locationError, places: panePlaces, routingHint } = usePaneLocation();
   const { t } = useI18nContext();
   const { platform } = useChromeContext();
   const { settings } = useSettingsContext();
@@ -138,42 +135,20 @@ function FileLibraryPane() {
     setCommandBarSurface((current) => current?.owner === owner ? null : current);
   }, []);
 
-  // Let the initial ResizeObserver delivery measure the shell after browser layout.
-  // On return only a changed width needs a synchronous update before paint.
-  const lastLayoutWidth = useRef<number | null>(null);
+  // Measure the visible pane before the first paint. A deferred measurement
+  // otherwise shows an empty workspace between the loading and folder views.
   useLayoutEffect(() => {
     const element = workspaceRef.current;
     if (!element || !paneVisible) return;
-    if (typeof ResizeObserver === "undefined") {
-      setWorkspaceWidth(workspaceLayoutWidth(element.clientWidth));
-      return;
-    }
-
-    const measure = (revealing: boolean) => {
+    const measure = () => {
       const width = element.clientWidth;
-      if (!width) return;
-      const next = workspaceLayoutWidth(width);
-      if (lastLayoutWidth.current === next) return;
-      const first = lastLayoutWidth.current === null;
-      lastLayoutWidth.current = next;
-      if (first) startTransition(() => setWorkspaceWidth(next));
-      else if (revealing) flushSync(() => setWorkspaceWidth(next));
-      else setWorkspaceWidth(next);
+      if (width > 0) setWorkspaceWidth(workspaceLayoutWidth(width));
     };
-    const observer = new ResizeObserver(() => measure(false));
-    if (lastLayoutWidth.current === null) {
-      // A synchronous clientWidth read here would force layout during the mount commit.
-      observer.observe(element);
-      return () => observer.disconnect();
-    }
-    const frame = requestAnimationFrame(() => {
-      measure(true);
-      observer.observe(element);
-    });
-    return () => {
-      cancelAnimationFrame(frame);
-      observer.disconnect();
-    };
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    return () => observer.disconnect();
   }, [paneVisible]);
 
   const history = state.workspace.session;
@@ -196,23 +171,19 @@ function FileLibraryPane() {
     ?? (state.mode === "browse" && platform === "darwin" ? "columns" : "list");
   const targetLabel = state.mode === "library"
     ? t("fileLibraryModeLibrary")
-    : state.detachedBrowse ? t("navStart") : state.workspace.browse?.location.displayName ?? t("fileLibraryNoFolderOpen");
+    : state.detachedBrowse ? t("navStart")
+    : state.workspace.restoringBrowse ? t("browseEnumerationLoading")
+    : displayPathWithoutNamespace(state.workspace.browse?.location.displayName ?? t("fileLibraryNoFolderOpen"));
 
   // Finder-style columns are a browsing mode, not a per-folder preference:
   // after navigating into a folder the new history entry starts empty, so the
   // pane re-applies the mode the user last chose.
   const columnModeSticky = useRef(false);
-  const previousViewModeRef = useRef(viewMode);
   const changeViewMode = useCallback((nextViewMode: WorkspaceViewMode) => {
     if (nextViewMode === controller.getState().workspace.session.presentation.viewMode) return;
     columnModeSticky.current = nextViewMode === "columns";
     controller.setViewMode(nextViewMode);
   }, [controller]);
-  useLayoutEffect(() => {
-    if (previousViewModeRef.current === viewMode) return;
-    previousViewModeRef.current = viewMode;
-    playViewSwap(workspaceRef.current?.querySelector(".file-library-content-slot"));
-  }, [viewMode]);
   useEffect(() => {
     if (columnModeSticky.current && history.presentation.viewMode === undefined && viewMode !== "columns") {
       controller.setViewMode("columns");
@@ -291,15 +262,14 @@ function FileLibraryPane() {
   }, [commandBarSurface, pane?.focused, pane?.visible, folderFilterShortcut, platform, settings, controller, history, state.detachedBrowse]);
 
   const paneBadgeLetter = ["A", "B", "C", "D"][pane?.paneIndex ?? 0] ?? "A";
-  const visiblePath = state.detachedBrowse ? "" : pane?.routingHint;
-  const rawSubpanePath = visiblePath || targetLabel;
+  const visiblePath = platform === "win32" ? displayPathWithoutNamespace(routingHint) : routingHint;
   const subpaneDisplayPath = visiblePath ? formatFriendlySubpanePath(visiblePath) : targetLabel;
   const [editingSubpanePath, setEditingSubpanePath] = useState(false);
   const [subpanePathDraft, setSubpanePathDraft] = useState("");
   const subpanePathInputRef = useRef<HTMLInputElement | null>(null);
 
   const openSubpanePathEditor = useCallback(() => {
-    setSubpanePathDraft(visiblePath || "");
+    setSubpanePathDraft(visiblePath);
     setEditingSubpanePath(true);
     requestAnimationFrame(() => {
       subpanePathInputRef.current?.focus();
@@ -309,7 +279,7 @@ function FileLibraryPane() {
 
   const submitSubpanePath = useCallback(async (nextPath: string) => {
     const trimmed = nextPath.trim();
-    if (!trimmed) {
+    if (!trimmed || (nextPath === visiblePath && history.currentTarget?.kind === "browse" && !locationError)) {
       setEditingSubpanePath(false);
       return;
     }
@@ -318,7 +288,6 @@ function FileLibraryPane() {
       return;
     }
     try {
-      await controller.workspace.releaseReadmittableHistorySessions();
       await controller.openBrowse(
         {
           platform: platform === "darwin" ? "macos" : "windows",
@@ -327,13 +296,13 @@ function FileLibraryPane() {
         },
         () => pane?.visible ?? true
       );
-      await controller.workspace.releaseReadmittableHistorySessions();
+      void controller.workspace.releaseReadmittableHistorySessions();
     } catch {
       /* retain previous pane location on invalid path */
     } finally {
       setEditingSubpanePath(false);
     }
-  }, [controller, pane?.visible, platform]);
+  }, [controller, pane?.visible, platform, history.currentTarget?.kind, locationError, visiblePath]);
   const finderSingleSlot = useFinderSingleSlot(platform === "darwin" && state.mode === "browse" && !pane?.wideMultiPane && (pane?.focused ?? true));
   const browseOwnsLocationRow = (platform === "win32" || platform === "darwin") && state.mode === "browse" && layout === "large" && !pane?.wideMultiPane;
   const dockedNavigationSlot = browseOwnsLocationRow && ownsTabActions && tabNavigationSlot && !finderSingleSlot ? tabNavigationSlot : undefined;
@@ -347,7 +316,7 @@ function FileLibraryPane() {
 
   const locationRowNode = (
     <div className={`file-library-location-row${pane?.wideMultiPane ? " is-shared-multi" : ""}${finderSingleSlot ? " is-finder-inline" : ""}`} data-toolbar-pane={pane?.id}>
-      <PathBar locationError={locationError} />
+      <PathBar locationError={locationError} routingHint={routingHint} />
       <WorkspaceCommandBar
         fixtureControls={isManagedLibraryBrowserFixture() && <div className="file-library-mode-switch" role="tablist" aria-label="Managed Library compatibility fixture">
         {(["library", "browse"] as const).map((mode) => <button className="file-library-mode-button" key={mode} role="tab" aria-selected={state.mode === mode} data-file-library-mode={mode} onClick={() => void controller.switchMode(mode)}>{mode === "library" ? t("fileLibraryModeLibrary") : t("fileLibraryModeBrowse")}</button>)}
@@ -442,7 +411,7 @@ function FileLibraryPane() {
                   ) : (
                     <span
                       className="wb-subpane-path wb-subpane-path-trigger"
-                      title={rawSubpanePath}
+                      title={visiblePath || targetLabel}
                       onDoubleClick={openSubpanePathEditor}
                     >
                       {subpaneDisplayPath}
@@ -471,8 +440,8 @@ function FileLibraryPane() {
               </>
             ) : finderSingleSlot ? createPortal(locationRowNode, finderSingleSlot) : browseOwnsLocationRow || measuredWidth === null ? null : locationRowNode}
 
-            {tabActionsSlot === null ? <FileManagementToolbar /> : null}
-            {ownsTabActions && tabActionsSlot ? createPortal(<FileManagementToolbar docked />, tabActionsSlot) : null}
+            {tabActionsSlot === null ? <FileManagementToolbar panePlaces={panePlaces} /> : null}
+            {ownsTabActions && tabActionsSlot ? createPortal(<FileManagementToolbar docked panePlaces={panePlaces} />, tabActionsSlot) : null}
             <ContextPanelPresentationProvider
               layout={layout}
               paneOverlay={pane?.wideMultiPane === true}
@@ -521,7 +490,7 @@ function FileLibraryPane() {
                   <div className="file-library-content-body">
                     {state.mode === "library"
                       ? <LibrarySourceSlot />
-                      : <BrowseMode contextOpen={contextOpen} locationRow={browseOwnsLocationRow && !finderSingleSlot ? locationRowNode : undefined} />}
+                      : <BrowseMode navigationHint={routingHint} contextOpen={contextOpen} locationRow={browseOwnsLocationRow && !finderSingleSlot ? locationRowNode : undefined} />}
                   </div>
                 </main>
 
@@ -547,9 +516,8 @@ function useWorkbenchSlot(selector: string) {
   const [slot, setSlot] = useState<HTMLElement | null>();
   useLayoutEffect(() => {
     const host = document.querySelector<HTMLElement>(selector);
-    // Let the initial toolbar and pane measurements commit together. A sync
-    // update here mounts the full toolbar while the pane is still hidden.
-    startTransition(() => setSlot(host));
+    // Resolve the portal before paint so its buttons don't pop into the next frame.
+    setSlot(host);
   }, [selector]);
   return slot;
 }

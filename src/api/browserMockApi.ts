@@ -1449,6 +1449,11 @@ export async function mockInvokeCommand<T>(command: string, args?: Record<string
       return JSON.stringify(mockAITraces(), null, 2) as T;
     case "debug_ai_classification_once":
       return mockAIDebugClassification(args) as T;
+    case "get_windows_file_manager_status":
+    case "set_windows_file_manager":
+      return "unavailable" as T;
+    case "take_windows_folder_request":
+      return null as T;
     case "get_global_hotkey_status":
     case "register_global_search_hotkey":
       return {

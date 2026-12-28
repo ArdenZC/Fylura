@@ -134,7 +134,9 @@ describe("v3.40 Files browser surfaces", () => {
     const list = readFileSync(resolve("src/views/fileLibrary/list/SharedFileList.tsx"), "utf8");
     // The option row owns selection; the visual checkbox must not become a
     // nested control inside role="option".
-    expect(list).toContain('className="shared-file-list-select-cell" data-row-select-toggle="true" aria-hidden="true"');
+    const toggle = readFileSync(resolve("src/views/fileLibrary/list/FileSelectionToggle.tsx"), "utf8");
+    expect(toggle).toContain('className="shared-file-list-select-cell" data-row-select-toggle="true" aria-hidden="true"');
+    expect(list).toContain("<FileSelectionToggle selected={selected} />");
     expect(list).toContain('role="option"');
     expect(list).toContain("aria-selected={selected}");
     // The header control states its scope from the source capability.

@@ -65,6 +65,10 @@ pub(crate) fn execute_moves_with_persistence_with_progress_and_app_data(
 }
 
 pub(crate) enum OperationPrecondition<'a> {
+    ImageCopy(
+        &'a crate::file_workspace::integration::FileWorkspaceRuntime,
+        &'a manual_transfer::image_copy::Plan,
+    ),
     #[cfg(windows)]
     ContinueCopy(&'a OperationLogDto, bool),
     #[cfg(windows)]
@@ -93,7 +97,18 @@ pub(crate) fn execute_moves_with_precondition(
         &precondition,
         Some(OperationPrecondition::ContinueCopy(..) | OperationPrecondition::StreamCopy)
     );
+    let mut image_copy = None;
     let (duplicate_review, expected_identity) = match precondition {
+        Some(OperationPrecondition::ImageCopy(runtime, plan)) => {
+            let [op] = request.operations.as_slice() else {
+                return Err("image_copy_invalid".into());
+            };
+            if op.operation_type != "create_file" || plan.operation_id != op.id {
+                return Err("image_copy_invalid".into());
+            }
+            image_copy = Some((runtime, plan));
+            (None, None)
+        }
         #[cfg(windows)]
         Some(OperationPrecondition::StreamCopy) => (None, None),
         #[cfg(windows)]
@@ -197,6 +212,7 @@ pub(crate) fn execute_moves_with_precondition(
             prepared_operations: Some(&prepared_operations),
             journal_db: Some(db),
             duplicate_review,
+            image_copy,
         },
     );
 
@@ -437,11 +453,13 @@ pub(crate) fn execute_moves_core_with_progress_and_app_data(
             prepared_operations: None,
             journal_db: None,
             duplicate_review: None,
+            image_copy: None,
         },
     )
 }
 
 pub(crate) struct OperationPersistenceContext<'a> {
+    image_copy: Option<manual_transfer::image_copy::Binding<'a>>,
     #[cfg(windows)]
     enable_range: bool,
     prepared_operations: Option<&'a std::collections::HashMap<String, PreparedOperation>>,
@@ -695,6 +713,7 @@ fn execute_moves_core_with_identity(
                 operation,
                 OperationExecutionContext {
                     duplicate_review: persistence.duplicate_review,
+                    image_copy: persistence.image_copy,
                     cancel_flag: Some(cancel_flag.as_ref()),
                     app_data_dir: app_data_dir.as_deref(),
                     expected_identity: expected_identity.as_ref(),

@@ -44,6 +44,14 @@ export interface FileLibraryExperienceState {
   workspace: FileWorkspaceControllerState;
 }
 
+/** History can point at a released root until the controller publishes its replacement. */
+export function admittedBrowseTarget(workspace: FileWorkspaceControllerState) {
+  const target = workspace.session.currentTarget;
+  if (target?.kind !== "browse") return null;
+  if (target.location.kind === "ephemeral" && target.location.browseSessionId !== workspace.browse?.sessionId) return null;
+  return target;
+}
+
 export class FileLibraryExperienceController {
   readonly workspace: FileWorkspaceController;
 

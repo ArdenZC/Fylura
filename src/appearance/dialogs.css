@@ -109,7 +109,7 @@
       &[data-active="true"] {
         background: color-mix(in srgb, var(--zc-primary) 17%, transparent);
         color: var(--zc-primary-text);
-        box-shadow: inset 0 0 0 1px var(--zc-primary-border);
+        box-shadow: none;
       }
     }
   }

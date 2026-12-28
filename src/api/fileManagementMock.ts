@@ -257,6 +257,7 @@ export function managementMock(command: string, request: any, resolve: (ref: Ent
     throw Error("sync_native_identity_required");
   }
   if (command.endsWith("_preview")) {
+    if (request.imageCopy) throw Error("image_copy_native_required");
     if (request.destinationBrowse) {
       if (request.destinationEntry) throw Error("transfer_destination_invalid");
       const bound = resolveLocation(request.destinationBrowse.sessionId, request.destinationBrowse.pathRef);

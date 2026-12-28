@@ -1,9 +1,29 @@
 import { describe, expect, it } from "vitest";
 import { defaults, readAppearance } from "../src/appearance/preferences";
 import { displaySize, importPhoto, maxPhotoBytes, readabilityBoost, validPhotoSize } from "../src/appearance/wallpaper";
-import { readingFloor, surfaceFloor, wallpaperName } from "../src/appearance/AppearanceLayer";
+import { darkWallpaper, panelStrength, readingFloor, surfaceFloor, wallpaperName } from "../src/appearance/AppearanceLayer";
 
 describe("appearance compatibility", () => {
+  it("adapts the text independently of the app theme when the wallpaper shows through", () => {
+    expect(darkWallpaper("deep_ocean", "")).toBe(true);
+    expect(darkWallpaper("glacier_dawn", "")).toBe(false);
+    expect(darkWallpaper("photo", "#161719")).toBe(true);
+    expect(darkWallpaper("solid", "#eff0ff")).toBe(false);
+  });
+  it("fades the complete panel fill to zero without overriding reduced transparency", () => {
+    expect(panelStrength(0, false)).toBe(1);
+    expect(panelStrength(defaults.clarity, false)).toBe(1);
+    expect(panelStrength(75, false)).toBeLessThan(1);
+    expect(panelStrength(99, false)).toBeGreaterThan(0);
+    expect(panelStrength(100, false)).toBe(0);
+    expect(panelStrength(100, true)).toBe(1);
+    for (const style of ["liquid", "classic"]) {
+      const value = readAppearance({ length: 1, getItem: () => JSON.stringify({ style, clarity: 100 }) });
+      expect(value.clarity).toBe(100);
+      expect(value.style).toBe(style);
+    }
+  });
+
   it("reserves Liquid Glass for empty profiles and keeps established profiles classic", () => {
     expect(readAppearance({ length: 0, getItem: () => null }).style).toBe("liquid");
     expect(readAppearance({ length: 1, getItem: () => null }).style).toBe("classic");

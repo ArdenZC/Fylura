@@ -4,7 +4,7 @@ import { Play } from "lucide-react";
 import type { GlobalIndexSource, GlobalIndexStatus } from "../../../types/domain";
 import type { Translator } from "../../../types/ui";
 import { buttonSecondary, cn } from "../../../utils/tw";
-import { compactPath } from "../../../utils/viewHelpers";
+import { displayPathWithoutNamespace, compactPath } from "../../../utils/viewHelpers";
 import { compactInteractiveRow, ConfirmDialog, quietText } from "../../shared/ui";
 import type { GlobalIndexLoadState } from "../controllers/useSettingsGlobalIndexController";
 import { SettingsEmptyState, SettingsInlineMessage, SettingsSection, SettingsSwitchControl } from "../components/SettingsPrimitives";
@@ -226,7 +226,7 @@ export function GlobalIndexSettingsSection({
                 <div className="grid min-w-0 gap-3 min-[841px]:grid-cols-[minmax(0,1fr)_auto] min-[841px]:items-center">
                   <div className="min-w-0 text-left">
                     <strong className="block truncate text-sm font-medium text-[var(--zc-text-primary)]">{source.volume.displayName}</strong>
-                    <span className="block truncate text-xs leading-5 text-[var(--zc-text-tertiary)]" title={source.volume.mountPath}>
+                    <span className="block truncate text-xs leading-5 text-[var(--zc-text-tertiary)]" title={displayPathWithoutNamespace(source.volume.mountPath)}>
                       {compactPath(source.volume.mountPath, 72)} · {sourceStatusText(source)} · {source.volume.entryCount.toLocaleString()}
                     </span>
                     {isUnsupportedWindowsSource(source) ? (

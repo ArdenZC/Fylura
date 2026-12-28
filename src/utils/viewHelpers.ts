@@ -58,11 +58,20 @@ export function compactPath(value: string | null | undefined, maxLength = 42) {
   return `${displayValue.slice(0, Math.max(8, Math.floor(maxLength * 0.42)))}...${displayValue.slice(-Math.max(10, Math.floor(maxLength * 0.42)))}`;
 }
 
+/** Presentation only. Preserve the backend's original routing hint and file identity. */
+export function displayPathWithoutNamespace(path: string) {
+  if (/^[\\/]{2}\?[\\/]UNC[\\/][^\\/]+[\\/][^\\/]+/i.test(path)) {
+    return "\\\\" + path.slice(8).replaceAll("/", "\\");
+  }
+  return path.replace(/^[\\/]{2}\?[\\/](?=[A-Za-z]:[\\/])/, "");
+}
+
 export function formatDisplayPath(path: string, platform?: "windows" | "unix") {
+  const display = platform === "unix" ? path : displayPathWithoutNamespace(path);
   const shouldUseWindowsSeparators = platform
     ? platform === "windows"
-    : /^[A-Za-z]:[\\/]/.test(path) || path.startsWith("\\\\");
-  return shouldUseWindowsSeparators ? path.replace(/[\\/]/g, "\\") : path.replace(/\\/g, "/");
+    : /^[A-Za-z]:[\\/]/.test(display) || display.startsWith("\\\\");
+  return shouldUseWindowsSeparators ? display.replace(/\//g, "\\") : display.replace(/\\/g, "/");
 }
 
 export function libraryScopeLabel(scope: LibraryScope, allLabel: string, emptyLabel: string, maxLength = 64) {

@@ -20,6 +20,24 @@ export function fileLibraryPathCrumbs(path: string, platform: FileLibraryPathPla
   return posixPathCrumbs(path);
 }
 
+/** Browse alone can receive a canonical Windows namespace from Places. Keep
+ * that namespace on ancestor admission hints, never on the visible labels.
+ * Do not relax normalization for transfers, comparisons or other devices. */
+export function browsePathCrumbs(path: string, platform: FileLibraryPathPlatform): FileLibraryPathCrumb[] {
+  if (platform !== "windows") return posixPathCrumbs(path);
+  const full = path.replaceAll("/", "\\");
+  if (!full.startsWith("\\\\?\\")) return windowsPathCrumbs(full);
+  const suffix = full.slice(4);
+  const share = /^UNC\\/i.test(suffix);
+  if (!share && !/^[a-z]:\\/i.test(suffix)) return [];
+  const plain = share ? "\\\\" + suffix.slice(4) : suffix;
+  const prefix = full.slice(0, share ? 8 : 4);
+  return windowsPathCrumbs(plain).map(({ label, path: ancestor }) => ({
+    label,
+    path: prefix + (share ? ancestor.slice(2) : ancestor)
+  }));
+}
+
 function windowsPathCrumbs(path: string): FileLibraryPathCrumb[] {
   const normalized = path.replaceAll("/", "\\");
   if (!normalized || normalized.startsWith("\\\\?\\") || normalized.startsWith("\\\\.\\")) return [];

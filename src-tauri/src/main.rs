@@ -5,6 +5,7 @@
 
 mod startup_upgrade;
 
+use fylura_tauri::windows_file_manager::FolderInbox;
 use std::io;
 
 #[cfg(feature = "native-qa")]
@@ -137,6 +138,7 @@ fn main() {
     let abort_on_setup = startup_aborted.clone();
     let application = tauri::Builder::default()
         .manage(fylura_tauri::exit_intent::ExitIntentState::default())
+        .manage(FolderInbox::new(&launch_args))
         .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
             let classification =
                 fylura_tauri::app_control::classify_second_instance(&args);
@@ -151,12 +153,17 @@ fn main() {
             );
             match classification.action {
                 fylura_tauri::app_control::SecondInstanceAction::ActivateMain => {
-                    if app.try_state::<fylura_tauri::db::Database>().is_none() {
+                    let folder_requested = app.state::<FolderInbox>().receive(&args);
+                    if app.try_state::<fylura_tauri::db::Database>().is_none()
+                        || app.try_state::<fylura_tauri::app_control::MainWindowLifecycleState>().is_none() {
                         eprintln!("ui_runtime single_instance_main_activation deferred=database_startup");
                         return;
                     }
                     match fylura_tauri::app_control::show_main_window(app) {
                         Ok(()) => {
+                            if folder_requested {
+                                let _ = app.emit_to("main", "windows-folder-available", ());
+                            }
                             let generation = app
                                 .state::<
                                     fylura_tauri::app_control::MainWindowLifecycleState,
@@ -479,7 +486,7 @@ fn main() {
             app.manage(lifecycle);
             #[cfg(all(target_os = "windows", feature = "native-qa"))]
             fylura_tauri::native_resident_lifecycle_qa::install(app.handle()).map_err(io::Error::other)?;
-            if !background_launch {
+            if !background_launch || app.state::<FolderInbox>().pending() {
                 fylura_tauri::app_control::show_main_window(app.handle())
                     .map_err(io::Error::other)?;
             }
@@ -634,6 +641,9 @@ fn main() {
             fylura_tauri::app_control::acknowledge_search_navigation,
             fylura_tauri::app_control::get_global_hotkey_status,
             fylura_tauri::app_control::register_global_search_hotkey,
+            fylura_tauri::windows_file_manager::get_windows_file_manager_status,
+            fylura_tauri::windows_file_manager::set_windows_file_manager,
+            fylura_tauri::windows_file_manager::take_windows_folder_request,
             fylura_tauri::scanner::start_managed_scan,
             fylura_tauri::scanner::cancel_scan_run,
             fylura_tauri::scanner::get_managed_scan_snapshot,

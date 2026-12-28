@@ -2591,9 +2591,16 @@ mod tests {
             return;
         }
 
-        let error = validate_target_path(&link.join("escape.txt"))
-            .expect_err("symlink parent must not escape into a protected root");
+        let result = validate_target_path(&link.join("escape.txt"));
+        // A watcher can follow the leftover fixture into the system directory.
+        // Unlink only the directory symlink, including when the assertion fails.
+        #[cfg(windows)]
+        fs::remove_dir(&link).expect("unlink protected-root fixture");
+        #[cfg(unix)]
+        fs::remove_file(&link).expect("unlink protected-root fixture");
+        fs::remove_dir(&root).expect("remove empty fixture");
 
+        let error = result.expect_err("symlink parent must not escape into a protected root");
         assert!(error.contains("protected system location"));
     }
 

@@ -213,9 +213,10 @@ describe("Browse column view interaction", () => {
     const cached = [sibling];
     const { onActivate } = renderView({ current, cached, interaction: makeInteraction(current) });
 
-    act(() => {
-      container.querySelector<HTMLButtonElement>('[data-browse-column-ancestor] button.browse-column-row')?.click();
-    });
+    const ancestor = container.querySelector<HTMLButtonElement>('[data-browse-column-ancestor] button.browse-column-row')!;
+    act(() => { ancestor.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 })); });
+    expect(onActivate).not.toHaveBeenCalled();
+    act(() => { ancestor.dispatchEvent(new MouseEvent("dblclick", { bubbles: true, detail: 2 })); });
 
     expect(onActivate).toHaveBeenCalledWith(sibling, rootCrumb);
     // The current column does not claim the ancestor activation.
@@ -262,7 +263,7 @@ describe("Browse column view interaction", () => {
     expect((onPreview.mock.calls[0] as unknown[])[0]).toBe(current[0]);
   });
 
-  it("opens the folder from the current column and selects files there", () => {
+  it("selects a folder, opens it on double-click and keeps checkboxes independent", () => {
     const folder = entry("c1", "Docs", "directory");
     const file = entry("c2", "report.pdf");
     const current = [folder, file];
@@ -272,10 +273,22 @@ describe("Browse column view interaction", () => {
     });
     const { onActivate } = renderView({ current, interaction });
 
-    act(() => {
-      container.querySelector<HTMLButtonElement>('[data-column-row-index="0"]')?.click();
-    });
+    const folderRow = container.querySelector<HTMLButtonElement>('[data-column-row-index="0"]')!;
+    act(() => { folderRow.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 })); });
+    expect(interaction.actions.focus).toHaveBeenCalledWith(folder, 0);
+    expect(onActivate).not.toHaveBeenCalled();
+    expect(select).toHaveBeenCalledWith(folder, 0, "replace");
+    act(() => { folderRow.dispatchEvent(new MouseEvent("dblclick", { bubbles: true, detail: 2 })); });
     expect(onActivate).toHaveBeenCalledWith(folder, null);
+    expect(select).toHaveBeenCalledTimes(1);
+
+    const checkbox = container.querySelector<HTMLElement>('[data-column-row-index="0"] [data-row-select-toggle]')!;
+    act(() => {
+      checkbox.click();
+      checkbox.dispatchEvent(new MouseEvent("dblclick", { bubbles: true, detail: 2 }));
+    });
+    expect(select).toHaveBeenCalledWith(folder, 0, "toggle");
+    expect(onActivate).toHaveBeenCalledTimes(1);
 
     act(() => {
       container.querySelector<HTMLButtonElement>('[data-column-row-index="1"]')?.click();

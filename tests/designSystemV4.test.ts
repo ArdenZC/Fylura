@@ -85,7 +85,7 @@ describe("v3.40 design foundation (approved prototype baseline)", () => {
     expect(tokens).toContain("--zc-border-subtle: #e2e8f1");
     expect(tokens).toContain("--zc-border: #c3cedd");
     expect(tokens).toContain("--zc-border-strong: #a7b6c9");
-    expect(tokens).toContain("--zc-focus-soft: #e6f0fd");
+    expect(tokens).toContain("--zc-focus-soft: #eaecef");
     expect(tokens).toContain("--zc-selected-focus: #d4e4f8");
     expect(tokens).toContain("--zc-selection-mark: #1071dc");
     expect(tokens).toContain("--zc-shadow-float:");
@@ -136,8 +136,8 @@ describe("v3.40 design foundation (approved prototype baseline)", () => {
     expect(darkTheme).toContain("--zc-surface-selected: #2f3f52");
     expect(darkTheme).toContain("--zc-primary: #66b0ff");
     expect(darkTheme).toContain("--zc-control-border: #66788c");
-    expect(darkTheme).toContain("--zc-focus: #66b0ff");
-    expect(darkTheme).toContain("--zc-focus-soft: #1e3247");
+    expect(darkTheme).toContain("--zc-focus: #e0e4e9");
+    expect(darkTheme).toContain("--zc-focus-soft: #34393f");
     expect(darkTheme).toContain("--zc-selected-focus: #37495f");
     expect(tokenValue(tokens, "zc-warning")).not.toBe(tokenValue(tokens, "zc-danger"));
     expect(tokenValue(darkTheme, "zc-warning")).not.toBe(tokenValue(darkTheme, "zc-danger"));

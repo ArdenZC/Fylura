@@ -351,12 +351,30 @@ try {
     await navigatePane(page, panes.nth(0), 'C:/U3/Right');
     const tabs = page.locator('.wb-tabs').getByRole('tab');
     await tabs.nth(1).focus();
+    // The first tab owns four panes and the second owns one. A restored tab
+    // must not start at zero opacity just because its column count differs.
+    await page.evaluate(() => {
+        window.paneOpacityDrops = [];
+        const sample = () => {
+            for (const pane of document.querySelectorAll('[role="tabpanel"]:not([hidden]) [data-pane-id]:not([hidden])')) {
+                if (pane.getClientRects().length && Number(getComputedStyle(pane).opacity) < 1) {
+                    window.paneOpacityDrops.push(pane.dataset.paneId);
+                }
+            }
+            window.paneFrame = requestAnimationFrame(sample);
+        };
+        sample();
+    });
     for (const [key, index] of [['Control+Shift+Tab', 0], ['Control+Tab', 1], ['Control+t', 2], ['Control+w', 1]]) {
         await page.keyboard.press(key);
         await tabs.nth(index).and(page.locator('[aria-selected="true"]:focus')).waitFor();
     }
     assert.equal(await tabs.count(), 2);
     await tabs.first().click();
+    assert.deepEqual(await page.evaluate(() => {
+        cancelAnimationFrame(window.paneFrame);
+        return [...new Set(window.paneOpacityDrops)];
+    }), [], 'switching between one and four panes must not fade the visible panes');
     await setPaneCount(page, 1);
     await tabs.nth(1).click();
     const activeTabPanel = page.locator('[role="tabpanel"]:not([hidden])');

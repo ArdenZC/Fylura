@@ -245,8 +245,10 @@ export function PathBar({ locationError, routingHint }: { locationError: string;
       setValue(activePath);
       setEditing(true);
     };
-    node.addEventListener("click", begin);
-    return () => node.removeEventListener("click", begin);
+    // Read aria-current before the portal navigates. By the bubble phase
+    // React can have reused the clicked ancestor as the current folder.
+    node.addEventListener("click", begin, true);
+    return () => node.removeEventListener("click", begin, true);
   }, [activePath, editing, busy, state.mode]);
   const edit = () => {
     setValue(activePath);

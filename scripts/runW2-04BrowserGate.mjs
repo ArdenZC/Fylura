@@ -84,6 +84,12 @@ async function runScene(viewport) {
     await openChild();
     await returnToParent();
     await waitForRoot();
+    // A deliberate click on the current folder still opens the path editor.
+    await current.click();
+    const editor = page.locator(".wb-path-edit input");
+    await editor.waitFor({ state: "visible" });
+    await editor.press("Escape");
+    await waitForRoot();
     await openChild();
     await page.getByRole("button", { name: "Back", exact: true }).click();
     await waitForRoot();

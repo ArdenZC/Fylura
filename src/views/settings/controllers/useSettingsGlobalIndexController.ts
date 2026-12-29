@@ -8,7 +8,7 @@ type StatusTone = "success" | "warning";
 type SettingsStatus = (message: string, tone?: StatusTone) => void;
 export type GlobalIndexLoadState = "loading" | "loaded" | "error";
 
-export function useSettingsGlobalIndexController({ t, showStatus }: { t: Translator; showStatus: SettingsStatus }) {
+export function useSettingsGlobalIndexController({ t, showStatus, watchProgress = false }: { t: Translator; showStatus: SettingsStatus; watchProgress?: boolean }) {
   const [globalIndexStatus, setGlobalIndexStatus] = useState<GlobalIndexStatus | null>(null);
   const [globalIndexSources, setGlobalIndexSources] = useState<GlobalIndexSource[]>([]);
   const [managedScopes, setManagedScopes] = useState<ManagedScope[]>([]);
@@ -19,11 +19,13 @@ export function useSettingsGlobalIndexController({ t, showStatus }: { t: Transla
   const [globalIndexLoadError, setGlobalIndexLoadError] = useState<string | null>(null);
   const [isUpdatingGlobalIndex, setIsUpdatingGlobalIndex] = useState(false);
   const translatorRef = useRef(t);
+  const revision = useRef(0);
   const showStatusRef = useRef(showStatus);
   translatorRef.current = t;
   showStatusRef.current = showStatus;
 
   async function refreshGlobalIndexData() {
+    const ticket = ++revision.current;
     try {
       const [status, sources, scopes, aiStatus] = await Promise.all([
         tauriApi.getGlobalIndexStatus(),
@@ -31,6 +33,7 @@ export function useSettingsGlobalIndexController({ t, showStatus }: { t: Transla
         tauriApi.listManagedScopes(),
         tauriApi.getAiManagementStatus()
       ]);
+      if (ticket !== revision.current) return;
       setGlobalIndexStatus(status);
       setGlobalIndexSources(sources);
       setManagedScopes(scopes);
@@ -38,6 +41,7 @@ export function useSettingsGlobalIndexController({ t, showStatus }: { t: Transla
       setGlobalIndexLoadError(null);
       setGlobalIndexLoadState("loaded");
     } catch (error) {
+      if (ticket !== revision.current) return;
       setGlobalIndexLoadError(localizedStableError(error, translatorRef.current));
       setGlobalIndexLoadState("error");
       throw error;
@@ -57,8 +61,46 @@ export function useSettingsGlobalIndexController({ t, showStatus }: { t: Transla
     });
     return () => {
       disposed = true;
+      ++revision.current;
     };
   }, []);
+
+  useEffect(() => {
+    if (!watchProgress || isUpdatingGlobalIndex || globalIndexLoadState !== "loaded") return;
+    let disposed = false;
+    let pending = false;
+    let timer: number;
+    async function poll() {
+      if (pending || document.hidden || disposed) return;
+      const ticket = revision.current;
+      pending = true;
+      let delay = 15_000;
+      try {
+        const [status, sources] = await Promise.all([tauriApi.getGlobalIndexStatus(), tauriApi.listGlobalIndexSources()]);
+        if (disposed || ticket !== revision.current) return;
+        setGlobalIndexStatus(status);
+        setGlobalIndexSources(sources);
+        if (["indexing", "syncing", "partially_searchable", "busy", "service_busy", "database_busy"].includes(status.status)
+          || sources.some(source => source.canPause)) delay = 3_000;
+      } catch {
+        // Keep the last successful snapshot during transient contention. Never start a new scan here.
+      } finally {
+        pending = false;
+        if (!disposed && !document.hidden) timer = window.setTimeout(poll, delay);
+      }
+    }
+    function onVisibility() {
+      window.clearTimeout(timer);
+      if (!document.hidden) void poll();
+    }
+    timer = window.setTimeout(poll, 3_000);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      disposed = true;
+      window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [watchProgress, isUpdatingGlobalIndex, globalIndexLoadState]);
 
   async function runGlobalIndexAction(action: () => Promise<void>, successMessage: string) {
     if (isUpdatingGlobalIndex) return;

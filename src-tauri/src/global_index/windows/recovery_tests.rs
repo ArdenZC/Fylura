@@ -1,4 +1,20 @@
 #[test]
+fn only_a_fresh_volume_can_start_without_a_usn_checkpoint() {
+    let mut source = windows_source();
+    let mut sink = SourceStateSink::default();
+    for (id, cursor) in [(None, None), (None, Some("42")), (Some("7"), None), (Some("7"), Some("bad")), (Some("7"), Some("0042"))] {
+        source.volume.journal_id = id.map(str::to_string);
+        source.volume.journal_cursor = cursor.map(str::to_string);
+        assert!(matches!(usn::validate_checkpoint(&source, &mut sink, 7, 0, 100), Err(GlobalIndexError::RebuildRequired(_))));
+    }
+    source.volume.journal_id = None;
+    source.volume.journal_cursor = None;
+    source.volume.last_full_index_at = None;
+    source.volume.last_incremental_sync_at = None;
+    assert_eq!(usn::validate_checkpoint(&source, &mut sink, 7, 0, 100).unwrap(), None);
+}
+
+#[test]
 fn usn_discontinuities_remain_durable_and_typed_through_provider() {
     use crate::db::Database;
     for case in 0..11 {

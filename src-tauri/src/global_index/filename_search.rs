@@ -228,7 +228,7 @@ struct TransientFilenameCatalog {
     // distinct filename. Each filename contributes at most two integer keys
     // (one and two Unicode scalar values).
     by_name_prefix: HashMap<u64, Vec<u32>>,
-    by_extension: BTreeMap<String, Vec<u32>>,
+    by_extension: TransientExtensionIndex,
     // Filename postings are append-only and validated against current text.
     by_filename_gram: HashMap<u64, Vec<u32>>,
     // Parent folders are deduplicated, avoiding one path trigram list per file.
@@ -441,8 +441,7 @@ impl FilenameSearchManager {
                 if let Some(index) = index {
                     let index_usize = index as usize;
                     let previous_visible = catalog_entries[index_usize].visible;
-                    remove_transient_key(
-                        by_extension,
+                    by_extension.remove(
                         strings.get(catalog_entries[index_usize].normalized_extension as usize),
                         index,
                     );
@@ -472,11 +471,8 @@ impl FilenameSearchManager {
                             by_name_prefix.entry(key).or_default().push(index);
                             *name_prefix_postings = (*name_prefix_postings).saturating_add(1);
                         }
-                        insert_transient_key(
-                            by_extension,
-                            strings
-                                .get(catalog_entries[index_usize].normalized_extension as usize)
-                                .to_owned(),
+                        by_extension.insert(
+                            strings.get(catalog_entries[index_usize].normalized_extension as usize),
                             index,
                         );
                         if catalog_entries[index_usize].parent_directory_index
@@ -518,11 +514,8 @@ impl FilenameSearchManager {
                             by_name_prefix.entry(key).or_default().push(index);
                             *name_prefix_postings = (*name_prefix_postings).saturating_add(1);
                         }
-                        insert_transient_key(
-                            by_extension,
-                            strings
-                                .get(catalog_entries[index_usize].normalized_extension as usize)
-                                .to_owned(),
+                        by_extension.insert(
+                            strings.get(catalog_entries[index_usize].normalized_extension as usize),
                             index,
                         );
                         if catalog_entries[index_usize].parent_directory_index
@@ -975,6 +968,7 @@ impl FilenameSearchManager {
             }
             if let Some(indices) = catalog
                 .by_extension
+                .postings
                 .get(super::search::extension_key(&normalized_query))
             {
                 for index in indices {
@@ -982,7 +976,11 @@ impl FilenameSearchManager {
                     push_transient_entry(&catalog, &mut heap, target, &mut seen, 2, entry);
                 }
             }
-            for (key, indices) in catalog.by_extension.range(normalized_query.clone()..) {
+            for (key, indices) in catalog
+                .by_extension
+                .postings
+                .range(normalized_query.clone()..)
+            {
                 if !key.starts_with(&normalized_query) {
                     break;
                 }
@@ -2082,18 +2080,7 @@ fn transient_catalog_estimated_bytes(catalog: &TransientFilenameCatalog) -> usiz
             catalog.path_directory_postings,
             catalog.path_directories.capacity(),
         ));
-    for (key, indices) in &catalog.by_extension {
-        bytes = bytes
-            .saturating_add(key.capacity())
-            .saturating_add(
-                indices
-                    .capacity()
-                    .max(4)
-                    .saturating_mul(std::mem::size_of::<u32>()),
-            )
-            .saturating_add(128);
-    }
-    bytes
+    bytes.saturating_add(catalog.by_extension.estimated_bytes)
 }
 
 fn estimated_posting_bytes(postings: usize, buckets: usize) -> usize {
@@ -3489,16 +3476,45 @@ fn push_transient_entry(
     }
 }
 
-fn insert_transient_key(index: &mut BTreeMap<String, Vec<u32>>, key: String, value: u32) {
-    index.entry(key).or_default().push(value);
+// The memory limit is checked after every MFT batch. Account for the same
+// key, tree node and reserved posting slots as the full scan, at mutation time.
+#[derive(Default)]
+struct TransientExtensionIndex {
+    postings: BTreeMap<String, Vec<u32>>,
+    estimated_bytes: usize,
 }
 
-fn remove_transient_key(index: &mut BTreeMap<String, Vec<u32>>, key: &str, value: u32) {
-    if let Some(values) = index.get_mut(key) {
+impl TransientExtensionIndex {
+    fn insert(&mut self, key: &str, value: u32) {
+        if let Some(values) = self.postings.get_mut(key) {
+            let previous_capacity = values.capacity();
+            values.push(value);
+            self.estimated_bytes +=
+                (values.capacity() - previous_capacity) * std::mem::size_of::<u32>();
+        } else {
+            let key = key.to_owned();
+            let mut values = Vec::with_capacity(4);
+            values.push(value);
+            self.estimated_bytes += Self::bucket_bytes(key.capacity(), values.capacity());
+            self.postings.insert(key, values);
+        }
+    }
+
+    fn remove(&mut self, key: &str, value: u32) {
+        let Some(values) = self.postings.get_mut(key) else {
+            return;
+        };
+        // retain keeps the allocation. Only the last removal frees the bucket.
         values.retain(|index| *index != value);
         if values.is_empty() {
-            index.remove(key);
+            if let Some((key, values)) = self.postings.remove_entry(key) {
+                self.estimated_bytes -= Self::bucket_bytes(key.capacity(), values.capacity());
+            }
         }
+    }
+
+    fn bucket_bytes(key_capacity: usize, slots: usize) -> usize {
+        key_capacity + slots.max(4) * std::mem::size_of::<u32>() + 128
     }
 }
 
@@ -3568,6 +3584,75 @@ fn is_ascii_word_character(character: char) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn extension_scan_bytes(index: &TransientExtensionIndex) -> usize {
+        index
+            .postings
+            .iter()
+            .map(|(key, ids)| key.capacity() + ids.capacity().max(4) * 4 + 128)
+            .sum()
+    }
+
+    #[test]
+    #[ignore = "synthetic MFT memory-accounting comparison; run with --ignored --nocapture"]
+    fn transient_extension_memory_batch_cost() {
+        // Compare only the per-batch budget check, without filesystem or
+        // service access. Assert byte parity, never a machine-specific time.
+        let mut catalog = TransientFilenameCatalog::default();
+        let base = transient_catalog_estimated_bytes(&catalog);
+        let mut full_scan = Duration::ZERO;
+        let mut incremental = Duration::ZERO;
+        let mut visited = 0;
+        for batch in 0..128 {
+            for id in batch * 512..(batch + 1) * 512 {
+                catalog.by_extension.insert(&format!("ext{id:05}"), id);
+            }
+            let start = Instant::now();
+            let actual = transient_catalog_estimated_bytes(std::hint::black_box(&catalog));
+            incremental += start.elapsed();
+            let start = Instant::now();
+            let expected = base + extension_scan_bytes(std::hint::black_box(&catalog.by_extension));
+            full_scan += start.elapsed();
+            visited += catalog.by_extension.postings.len();
+            assert_eq!(actual, expected);
+        }
+        assert_eq!(visited, 4_227_072);
+        eprintln!(
+            "extension budget: 65536 keys, 128 batches; full scan {visited} keys in {full_scan:?}, incremental checks in {incremental:?}"
+        );
+    }
+
+    #[test]
+    fn transient_extension_memory_tracks_growth_replacement_and_removal() {
+        let mut catalog = TransientFilenameCatalog::default();
+        let baseline = transient_catalog_estimated_bytes(&catalog);
+        let check = |catalog: &TransientFilenameCatalog| {
+            assert_eq!(
+                transient_catalog_estimated_bytes(catalog),
+                baseline + extension_scan_bytes(&catalog.by_extension)
+            );
+        };
+        for id in 0..65 {
+            catalog.by_extension.insert("txt", id);
+            check(&catalog);
+        }
+        for id in 0..65 {
+            catalog.by_extension.remove("txt", id);
+            catalog
+                .by_extension
+                .insert(if id % 2 == 0 { "" } else { "文档" }, id);
+            check(&catalog);
+        }
+        catalog.by_extension.remove("missing", 0);
+        for id in 0..65 {
+            catalog
+                .by_extension
+                .remove(if id % 2 == 0 { "" } else { "文档" }, id);
+            check(&catalog);
+        }
+        assert!(catalog.by_extension.postings.is_empty());
+        assert_eq!(transient_catalog_estimated_bytes(&catalog), baseline);
+    }
 
     #[test]
     fn transient_compact_id_lookup_handles_hash_collisions() {

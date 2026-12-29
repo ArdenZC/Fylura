@@ -97,6 +97,7 @@ pub(super) fn project(
         }
         // Require an explicit disclosure decision for future wire events.
         event @ (IndexServiceEvent::EntryStale { .. }
+        | IndexServiceEvent::ReconcileDirectory { .. }
         | IndexServiceEvent::VolumeEntriesStale { .. }
         | IndexServiceEvent::Checkpoint { .. }
         | IndexServiceEvent::SourceProvider { .. }
@@ -121,7 +122,7 @@ fn filter_batch(
     }
 }
 
-fn readable(entry: &mut GlobalEntryInput) -> bool {
+pub(crate) fn readable(entry: &mut GlobalEntryInput) -> bool {
     let Some(metadata) = readable_metadata(
         &entry.path,
         &entry.volume_id,

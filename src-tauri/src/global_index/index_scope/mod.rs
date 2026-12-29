@@ -4,6 +4,10 @@ mod native;
 mod repository;
 #[cfg(test)]
 mod tests;
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+pub(crate) use windows::reserved_tree;
 
 use serde::{Deserialize, Serialize};
 

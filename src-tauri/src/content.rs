@@ -2233,7 +2233,7 @@ impl Database {
                     "schemaVersion": "content_understanding_v1",
                     "text": payload,
                 });
-                let raw = match provider.chat_json(AIChatRequest {
+                let raw = match provider.chat_json_with_cancellation(AIChatRequest {
                 messages: vec![
                     AIChatMessage {
                         role: "system".into(),
@@ -2263,7 +2263,7 @@ impl Database {
                     }),
                     ..Default::default()
                 },
-            }) {
+            }, &|| cancellation.is_some_and(CancellationToken::is_cancelled)) {
                 Ok(raw) => raw,
                 Err(error) => {
                     blocked += 1;

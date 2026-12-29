@@ -1065,6 +1065,14 @@ fn move_cleanup_candidates_to_safe_trash_records_and_restores_items() {
     assert!(restored_item.claim_created_at.is_none());
     assert!(restored_item.claim_platform_file_id.is_none());
     assert!(restored_item.claim_full_hash.is_none());
+    let repeated = restore_cleanup_trash_items_for_db(vec![item.id.clone()], &db).unwrap();
+    assert_eq!(repeated.restored, 1);
+    assert_eq!(repeated.failed, 0);
+    assert_eq!(repeated.logs[0].status, "restored");
+    assert_eq!(
+        db.cleanup_trash_item(&item.id).unwrap().unwrap(),
+        restored_item
+    );
     let terminal_preview = preview_cleanup_restore_item_for_test(restored_item);
     assert!(!terminal_preview.can_restore);
     assert_eq!(
@@ -1748,6 +1756,109 @@ fn cleanup_restore_cancellation_skips_remaining_items_without_moving_files() {
     assert!(!safe_path.exists());
     assert!(Path::new(&item.trash_path).exists());
     assert!(cancel.load(Ordering::Relaxed));
+    assert_eq!(db.cleanup_trash_item(&item.id).unwrap().unwrap(), item);
+    assert!(preview_cleanup_restore_item_for_test(item).can_restore);
+}
+
+#[test]
+#[cfg(windows)]
+fn cleanup_restore_concurrent_requests_preserve_the_winning_journal_and_file() {
+    let root = test_dir();
+    let db_path = test_db_path();
+    let db = Database::open(&db_path).unwrap();
+    let source = root.join("node_modules");
+    write_file(&source.join("package/index.js"), 128);
+    let candidate = classify_candidate_for_test(&source, 128);
+    move_cleanup_candidates_to_safe_trash_for_candidates(
+        vec![candidate.id.clone()],
+        &[candidate],
+        &db,
+        None,
+    )
+    .unwrap();
+    let item = db.list_cleanup_trash_batches().unwrap()[0].items[0].clone();
+    let start = Arc::new(std::sync::Barrier::new(2));
+    let workers = [0, 1].map(|_| {
+        let db = db.clone();
+        let id = item.id.clone();
+        let start = Arc::clone(&start);
+        thread::spawn(move || {
+            start.wait();
+            restore_cleanup_trash_items_for_db(vec![id], &db).unwrap()
+        })
+    });
+    let results = workers.map(|worker| worker.join().unwrap());
+    assert!(results.iter().any(|result| result.restored == 1));
+    assert!(results
+        .iter()
+        .all(|result| matches!(result.logs[0].status.as_str(), "restored" | "manual_review")));
+    let restored = db.cleanup_trash_item(&item.id).unwrap().unwrap();
+    assert_eq!(restored.status, "restored");
+    assert!(restored.restored_at.is_some());
+    assert!(restored.source_claim_path.is_none());
+    assert_eq!(
+        fs::read(source.join("package/index.js")).unwrap(),
+        vec![b'x'; 128]
+    );
+    assert!(!Path::new(&item.trash_path).exists());
+    drop(db);
+    let db = Database::open(&db_path).unwrap();
+    assert_eq!(reconcile_pending_cleanup_journal(&db).unwrap(), 0);
+    assert_eq!(db.cleanup_trash_item(&item.id).unwrap().unwrap(), restored);
+}
+
+#[test]
+#[cfg(windows)]
+fn cleanup_restore_stale_retry_or_cancel_never_overwrites_an_unresolved_claim() {
+    let root = test_dir();
+    let db_path = test_db_path();
+    let db = Database::open(&db_path).unwrap();
+    let source = root.join("node_modules");
+    write_file(&source.join("package").join("index.js"), 128);
+    let candidate = classify_candidate_for_test(&source, 128);
+    move_cleanup_candidates_to_safe_trash_for_candidates(
+        vec![candidate.id.clone()],
+        &[candidate],
+        &db,
+        None,
+    )
+    .unwrap();
+    let mut item = db.list_cleanup_trash_batches().unwrap()[0].items[0].clone();
+    let claim = root.join(".restore-claim");
+    fs::rename(&item.trash_path, &claim).unwrap();
+    item.status = "manual_review".into();
+    item.operation_phase = "source_claimed".into();
+    item.identity_status = "restore_pending_recovery".into();
+    item.source_claim_path = Some(claim.to_string_lossy().replace('\\', "/"));
+    item.claim_created_at = Some("1900000000000".into());
+    item.claim_platform_file_id = item.trash_platform_file_id.clone();
+    item.claim_full_hash = item.trash_full_hash.clone();
+    item.message = Some("Review the interrupted claim.".into());
+    db.update_cleanup_trash_item_status(&item).unwrap();
+    for cancel in [false, true] {
+        let result = restore_cleanup_trash_items_for_db_with_cancel_for_test(
+            vec![item.id.clone()],
+            &db,
+            Arc::new(AtomicBool::new(cancel)),
+        )
+        .unwrap();
+        assert_eq!(
+            result.logs[0].status,
+            if cancel { "canceled" } else { "manual_review" }
+        );
+        assert_eq!(db.cleanup_trash_item(&item.id).unwrap().unwrap(), item);
+    }
+    drop(db);
+    let db = Database::open(&db_path).unwrap();
+    let retained = db.cleanup_trash_item(&item.id).unwrap().unwrap();
+    assert_eq!(retained, item);
+    assert!(!preview_cleanup_restore_item_for_test(retained).can_restore);
+    assert_eq!(
+        fs::read(claim.join("package/index.js")).unwrap(),
+        vec![b'x'; 128]
+    );
+    assert!(!source.exists());
+    assert!(!Path::new(&item.trash_path).exists());
 }
 
 #[test]

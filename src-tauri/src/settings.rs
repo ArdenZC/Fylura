@@ -148,6 +148,8 @@ pub struct AppSettings {
     pub launch_at_login: bool,
     #[serde(default = "default_background_index_on_startup")]
     pub background_index_on_startup: bool,
+    #[serde(default)]
+    pub automatic_updates: bool,
     #[serde(default = "default_search_hotkey")]
     pub search_hotkey: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -203,6 +205,7 @@ impl Default for AppSettings {
             restore_retention_days: 30,
             launch_at_login: false,
             background_index_on_startup: default_background_index_on_startup(),
+            automatic_updates: false,
             search_hotkey: DEFAULT_SEARCH_HOTKEY.to_string(),
             folder_filter_shortcut: None,
             new_tab_shortcut: None,

@@ -1,3 +1,29 @@
+#[cfg(windows)]
+#[test]
+fn usn_replay_never_indexes_the_open_catalog_or_its_sidecars() {
+    let path = TestDatabasePath::new();
+    let db = Database::open(&path.0).unwrap();
+    let mut volume = crate::global_index::tests::test_volume();
+    volume.mount_path = path.0.parent().unwrap().to_string_lossy().into_owned();
+    db.upsert_global_volume(&volume).unwrap();
+    let mut sink = DatabaseIndexSink::new(db.clone(), None);
+    sink.admit_source_operation(
+        &volume, &uuid::Uuid::new_v4().to_string(),
+        SourceOperationKind::Incremental, SourceOperationRoute::Service,
+    ).unwrap();
+    let entries = ["", "-wal", "-shm", "-journal"].map(|suffix| {
+        let mut file = path.0.as_os_str().to_os_string();
+        file.push(suffix);
+        GlobalEntryInput::from_path(&volume.id, &PathBuf::from(file), PROVIDER_WINDOWS_MFT_USN)
+    });
+    for _ in 0..2 {
+        assert_eq!(sink.write_batch(&entries).unwrap(), 0);
+        for entry in &entries {
+            assert!(db.get_global_entry(&entry.entry_id()).unwrap().is_none());
+        }
+    }
+}
+
 struct BusyCycleWorkerProvider {
     source: GlobalSourceDescriptor,
     discoveries: AtomicUsize,
@@ -430,11 +456,12 @@ const SERVICE_BUSY_MESSAGE: &str = "Another global index operation is already ru
 const DIAGNOSTIC_EVIDENCE_LIMIT: usize = 8;
 const DIAGNOSTIC_ID_MAX_BYTES: usize = 128;
 
-#[derive(Clone, Copy)]
 enum DiagnosticOutcome {
     Success,
     ServiceBusy,
     PermissionDenied,
+    PauseAfterRetirement,
+    CompleteBaseline(Box<GlobalEntryInput>),
 }
 
 struct BoundedDiagnosticEvidence {
@@ -538,6 +565,8 @@ fn diagnostic_source(
 
 struct MultiVolumeDiagnosticProvider {
     sources: Vec<GlobalSourceDescriptor>,
+    discoveries: AtomicUsize,
+    audit_schedules: AtomicUsize,
     outcomes: std::sync::Mutex<
         std::collections::HashMap<String, std::collections::VecDeque<DiagnosticOutcome>>,
     >,
@@ -565,6 +594,8 @@ impl MultiVolumeDiagnosticProvider {
     ) -> Self {
         Self {
             sources,
+            discoveries: AtomicUsize::new(0),
+            audit_schedules: AtomicUsize::new(0),
             outcomes: std::sync::Mutex::new(outcomes),
             operations: std::sync::Mutex::new(Vec::new()),
             operation_signal,
@@ -607,7 +638,10 @@ impl MultiVolumeDiagnosticProvider {
             let _ = signal.try_send((source_id.clone(), operation));
         }
         if let Some(gate) = &self.operation_gate {
-            if gate.source_id == source_id && !gate.used.swap(true, Ordering::AcqRel) {
+            if gate.source_id == source_id
+                && !matches!(outcome, DiagnosticOutcome::ServiceBusy)
+                && !gate.used.swap(true, Ordering::AcqRel)
+            {
                 gate.started
                     .send(())
                     .expect("multi-volume test observes the active source");
@@ -622,6 +656,16 @@ impl MultiVolumeDiagnosticProvider {
             DiagnosticOutcome::Success => Ok(()),
             DiagnosticOutcome::ServiceBusy => {
                 Err(GlobalIndexError::ServiceBusy(SERVICE_BUSY_MESSAGE.to_string()))
+            }
+            DiagnosticOutcome::PauseAfterRetirement => {
+                sink.mark_volume_entries_stale(&source_id)?;
+                Err(GlobalIndexError::Paused)
+            }
+            DiagnosticOutcome::CompleteBaseline(entry) => {
+                assert_eq!(operation, "rebuild", "a retired baseline cannot resume USN");
+                sink.mark_volume_entries_stale(&source_id)?;
+                sink.write_batch(std::slice::from_ref(entry.as_ref()))?;
+                sink.checkpoint(&source_id, Some("9"), Some("200"))
             }
             DiagnosticOutcome::PermissionDenied => {
                 sink.set_source_state(
@@ -649,7 +693,13 @@ impl GlobalIndexProvider for MultiVolumeDiagnosticProvider {
         true
     }
 
+    fn topology_audit_interval(&self) -> Option<Duration> {
+        self.audit_schedules.fetch_add(1, Ordering::AcqRel);
+        Some(Duration::from_secs(300))
+    }
+
     fn discover_sources(&self) -> Result<Vec<GlobalSourceDescriptor>, GlobalIndexError> {
+        self.discoveries.fetch_add(1, Ordering::AcqRel);
         Ok(self.sources.clone())
     }
 
@@ -1109,6 +1159,285 @@ fn repeated_same_source_lifecycle_requests_are_serialized_and_rebuild_wakes_coal
 }
 
 #[test]
+fn watcher_bursts_reconcile_only_live_dirty_volumes_and_manual_wake_is_global() {
+    let path = TestDatabasePath::new();
+    let db = Database::open(&path.0).unwrap();
+    let sources = ["drive-a", "drive-b", "drive-c", "drive-d"]
+        .map(|id| diagnostic_source(id, INDEX_STATUS_READY, Some(1)));
+    for source in &sources {
+        db.upsert_global_volume(&source.volume).unwrap();
+    }
+    let (tx, rx) = sync_channel(16);
+    let provider = Arc::new(MultiVolumeDiagnosticProvider::new(
+        sources.into(),
+        HashMap::from([(
+            "drive-b".into(),
+            std::collections::VecDeque::from([DiagnosticOutcome::ServiceBusy]),
+        )]),
+        Some(tx),
+        None,
+    ));
+    let wake = Arc::new(GlobalIndexWakeSlot::default());
+    let coordinator = GlobalIndexCoordinator::with_provider(db.clone(), provider.clone(), wake.clone());
+    let _guard = CoordinatorShutdownGuard { coordinator: coordinator.clone(), active: true };
+    let observe = |expected: &[&str]| {
+        for &id in expected {
+            assert_eq!(
+                rx.recv_timeout(Duration::from_secs(3)).unwrap(),
+                (id.to_owned(), "resume_incremental_sync")
+            );
+        }
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while expected.iter().any(|id| db.global_index_operation_state(id).unwrap().unwrap().owner_id.is_some()) {
+            assert!(Instant::now() < deadline);
+            thread::yield_now();
+        }
+    };
+    coordinator.start().unwrap();
+    observe(&["drive-a", "drive-b", "drive-c", "drive-d"]);
+    wait_for_idle_wait(&wake, 0);
+    assert_eq!(coordinator.status().unwrap().status, INDEX_STATUS_SERVICE_BUSY);
+    for _ in 0..500 {
+        wake.notify_source("drive-a");
+    }
+    observe(&["drive-a"]);
+    assert_eq!(coordinator.status().unwrap().status, INDEX_STATUS_SERVICE_BUSY);
+    assert_eq!(provider.discoveries.load(Ordering::Acquire), 1);
+    assert_eq!(provider.operation_count("drive-d"), 1);
+    let revision = |id| db.global_index_operation_state(id).unwrap().unwrap().revision;
+    assert_eq!(revision("drive-a"), 2);
+    assert_eq!(revision("drive-d"), 1);
+    // A queued hint cannot re-enable a source disabled before delivery.
+    wake.notify_source("drive-c");
+    db.set_global_volume_enabled("drive-c", false).unwrap();
+    wake.notify_source("drive-a");
+    wake.notify_source("drive-b");
+    observe(&["drive-a", "drive-b"]);
+    assert_eq!(provider.operation_count("drive-c"), 1);
+    assert_eq!(provider.discoveries.load(Ordering::Acquire), 1);
+    assert_eq!(
+        provider.audit_schedules.load(Ordering::Acquire), 1,
+        "change notifications must not restart the global audit interval"
+    );
+    assert_ne!(coordinator.status().unwrap().status, INDEX_STATUS_SERVICE_BUSY);
+    wake.notify_source("drive-a");
+    wake.notify(GlobalIndexWakeReason::ExplicitCommand);
+    observe(&["drive-a", "drive-b", "drive-d"]);
+    assert_eq!(provider.discoveries.load(Ordering::Acquire), 2);
+    assert_eq!(provider.operation_count("drive-c"), 1);
+    assert_eq!(revision("drive-d"), 2);
+    assert_eq!(revision("drive-a"), 4);
+    assert_eq!(revision("drive-b"), 2);
+    // Losing the in-memory dirty set at restart still reconciles every
+    // authorized drive, even if the old watcher only signalled one.
+    wake.notify_source("drive-a");
+    coordinator.shutdown().unwrap();
+    let after_restart = Arc::new(GlobalIndexWakeSlot::default());
+    let resumed = GlobalIndexCoordinator::with_provider(db.clone(), provider.clone(), after_restart);
+    let _resumed_guard = CoordinatorShutdownGuard { coordinator: resumed.clone(), active: true };
+    resumed.start().unwrap();
+    observe(&["drive-a", "drive-b", "drive-d"]);
+    assert_eq!(provider.discoveries.load(Ordering::Acquire), 3);
+    assert_eq!(revision("drive-d"), 3);
+}
+
+#[test]
+fn mft_recovery_intent_is_coalesced_and_scoped_to_owned_retirement() {
+    let path = TestDatabasePath::new();
+    let db = Database::open(&path.0).unwrap();
+    let source = diagnostic_source("recovery-scope", INDEX_STATUS_DISCOVERED, None);
+    let id = &source.volume.id;
+    db.upsert_global_volume(&source.volume).unwrap();
+    let state = || db.global_index_operation_state(id).unwrap().unwrap();
+    let mut sink = DatabaseIndexSink::new(db.clone(), None);
+    let admit = |sink: &mut DatabaseIndexSink<'_>, kind| {
+        sink.admit_source_operation(
+            &source.volume,
+            &uuid::Uuid::new_v4().to_string(),
+            kind,
+            SourceOperationRoute::Service,
+        )
+        .unwrap();
+    };
+    admit(&mut sink, SourceOperationKind::Initial);
+    sink.mark_volume_entries_stale(id).unwrap();
+    sink.checkpoint(id, Some("7"), Some("100")).unwrap();
+    sink.finish_source_operation(id, INDEX_STATUS_READY, None, Some(1), Some(1), false)
+        .unwrap();
+    assert!(!state().rebuild_pending());
+    admit(&mut sink, SourceOperationKind::Incremental);
+    assert!(!state().rebuild_pending());
+    // Whole-volume USN invalidation may be the final event before a
+    // disconnect, with no RebuildRequired or Pause response.
+    sink.mark_volume_entries_stale(id).unwrap();
+    assert!(state().rebuild_pending());
+    sink.mark_source_operation_unknown(id).unwrap();
+    assert!(db.request_global_index_rebuild(id).unwrap());
+    admit(&mut sink, SourceOperationKind::Rebuild);
+    assert_eq!(state().rebuild_intent_revision, 1);
+    db.set_global_volume_enabled(id, false).unwrap();
+    assert!(sink.mark_volume_entries_stale(id).is_err());
+    assert_eq!(state().rebuild_intent_revision, 1);
+    assert!(!db.request_global_index_rebuild(id).unwrap());
+}
+
+#[test]
+fn paused_empty_mft_source_with_only_normal_deletes_keeps_incremental_sync() {
+    let path = TestDatabasePath::new();
+    let db = Database::open(&path.0).unwrap();
+    let root = TestDirectoryPath::new(path.0.with_extension("deletion"));
+    let mut source = diagnostic_source("empty-mft", INDEX_STATUS_PAUSED, Some(1));
+    source.volume.mount_path = root.0.to_string_lossy().into_owned();
+    let id = source.volume.id.clone();
+    db.upsert_global_volume(&source.volume).unwrap();
+    let file = root.0.join("removed-file.txt");
+    fs::write(&file, b"old data").unwrap();
+    let mut entry = GlobalEntryInput::from_path(&id, &file, PROVIDER_WINDOWS_MFT_USN);
+    crate::global_index::coverage::enrich_fixture_identity(&mut entry);
+    db.upsert_global_entries_batch(std::slice::from_ref(&entry)).unwrap();
+    assert!(db.mark_global_entry_stale(&entry.entry_id()).unwrap());
+    assert_eq!(db.get_global_volume(&id).unwrap().unwrap().entry_count, 0);
+    let provider = MultiVolumeDiagnosticProvider::new(vec![source], HashMap::new(), None, None);
+    run_index_cycle(
+        &provider,
+        &db,
+        &Arc::new(AtomicBool::new(false)),
+        &GlobalIndexWakeSlot::default(),
+    )
+    .unwrap();
+    assert_eq!(
+        provider.operations.into_inner().unwrap(),
+        [(id, "resume_incremental_sync")]
+    );
+}
+
+#[test]
+fn interrupted_mft_rebuild_recovers_before_incremental_sync() {
+    for legacy in [false, true] {
+        let path = TestDatabasePath::new();
+        let root = TestDirectoryPath::new(path.0.with_extension("recovery"));
+        let file = root.0.join("recoverable-file.txt");
+        fs::write(&file, b"baseline fixture").unwrap();
+        let mut source = diagnostic_source("recover-mft", INDEX_STATUS_REBUILD_REQUIRED, Some(1));
+        source.volume.mount_path = root.0.to_string_lossy().into_owned();
+        source.volume.journal_id = Some("7".into());
+        source.volume.journal_cursor = Some("100".into());
+        let id = source.volume.id.clone();
+        let mut entry = GlobalEntryInput::from_path(&id, &file, PROVIDER_WINDOWS_MFT_USN);
+        crate::global_index::coverage::enrich_fixture_identity(&mut entry);
+        let entry_id = entry.entry_id();
+        let db = Database::open(&path.0).unwrap();
+        db.upsert_global_volume(&source.volume).unwrap();
+        db.upsert_global_entries_batch(std::slice::from_ref(&entry)).unwrap();
+        assert!(!db.get_global_entry(&entry_id).unwrap().unwrap().is_stale);
+        let cancel = Arc::new(AtomicBool::new(false));
+        let wake = GlobalIndexWakeSlot::default();
+        let run = |db: &Database, outcome: DiagnosticOutcome| {
+            let provider = MultiVolumeDiagnosticProvider::new(
+                vec![source.clone()],
+                HashMap::from([(id.clone(), std::collections::VecDeque::from([outcome]))]),
+                None,
+                None,
+            );
+            run_index_cycle(&provider, db, &cancel, &wake).unwrap();
+            provider.operations.into_inner().unwrap()
+        };
+        if legacy {
+            // Simulate a database left by a version with no durable automatic
+            // rebuild intent, using the unowned retirement fixture path.
+            db.mark_global_entries_stale_for_volume(&id).unwrap();
+            db.update_global_volume_state(&id, INDEX_STATUS_PAUSED, None, None, None, None, None)
+                .unwrap();
+        } else {
+            assert_eq!(
+                run(&db, DiagnosticOutcome::PauseAfterRetirement),
+                [(id.clone(), "rebuild")]
+            );
+        }
+        let paused = db.get_global_volume(&id).unwrap().unwrap();
+        assert_eq!(paused.index_status, INDEX_STATUS_PAUSED);
+        assert_eq!(paused.entry_count, 0);
+        assert_eq!(paused.journal_cursor.as_deref(), Some("100"));
+        assert_eq!(paused.last_full_index_at, Some(1));
+        assert!(db.get_global_entry(&entry_id).unwrap().unwrap().is_stale);
+        assert_eq!(wake.snapshot().notifications, 0);
+        drop(db);
+
+        let db = Database::open(&path.0).unwrap();
+        let pending = db.global_index_operation_state(&id).unwrap().unwrap();
+        assert_eq!(pending.rebuild_pending(), !legacy);
+        assert_eq!(
+            run(&db, DiagnosticOutcome::CompleteBaseline(Box::new(entry))),
+            [(id.clone(), "rebuild")]
+        );
+        let recovered = db.get_global_volume(&id).unwrap().unwrap();
+        assert_eq!(recovered.index_status, INDEX_STATUS_READY);
+        assert_eq!(recovered.journal_cursor.as_deref(), Some("200"));
+        assert_eq!(recovered.entry_count, 1);
+        assert!(!db.get_global_entry(&entry_id).unwrap().unwrap().is_stale);
+        let complete = db.global_index_operation_state(&id).unwrap().unwrap();
+        assert_eq!(complete.rebuild_intent_revision, 1);
+        assert!(!complete.rebuild_pending());
+        assert_eq!(
+            run(&db, DiagnosticOutcome::Success),
+            [(id.clone(), "resume_incremental_sync")]
+        );
+    }
+}
+
+#[test]
+fn busy_source_remains_visible_while_a_different_volume_is_admitted() {
+    let path = TestDatabasePath::new();
+    let db = Database::open(&path.0).unwrap();
+    let rejected = diagnostic_source("a-busy", INDEX_STATUS_READY, Some(1));
+    let accepted = diagnostic_source("b-sync", INDEX_STATUS_READY, Some(1));
+    db.upsert_global_volume(&rejected.volume).unwrap();
+    db.upsert_global_volume(&accepted.volume).unwrap();
+    let (started_tx, started_rx) = sync_channel(1);
+    let (release_tx, release_rx) = sync_channel(1);
+    let provider = MultiVolumeDiagnosticProvider::new(
+        vec![rejected, accepted],
+        HashMap::from([(
+            "a-busy".into(),
+            std::collections::VecDeque::from([DiagnosticOutcome::ServiceBusy]),
+        )]),
+        None,
+        Some(OperationGate {
+            source_id: "b-sync".into(),
+            started: started_tx,
+            release: Mutex::new(release_rx),
+            used: AtomicBool::new(false),
+        }),
+    );
+    let state = Mutex::new(CoordinatorState::default());
+    thread::scope(|scope| {
+        let cycle = scope.spawn(|| {
+            run_index_cycle_with_topology(
+                &provider,
+                &db,
+                &Arc::new(AtomicBool::new(false)),
+                &GlobalIndexWakeSlot::default(),
+                &mut None,
+                &state,
+                None,
+            )
+        });
+        started_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        assert_eq!(
+            state.lock().unwrap().transient_busy_status,
+            Some(TransientBusyStatus::Service)
+        );
+        release_tx.send(()).unwrap();
+        cycle.join().unwrap().unwrap();
+    });
+    assert_eq!(provider.operation_count("a-busy"), 1);
+    assert_eq!(
+        state.lock().unwrap().transient_busy_status,
+        Some(TransientBusyStatus::Service)
+    );
+}
+
+#[test]
 fn busy_source_waits_for_a_new_wake_before_an_explicit_retry() {
     let path = TestDatabasePath::new();
     let db = Database::open(&path.0).expect("open isolated retry database");
@@ -1123,11 +1452,18 @@ fn busy_source_waits_for_a_new_wake_before_an_explicit_retry() {
             DiagnosticOutcome::Success,
         ]),
     )]);
+    let (started_tx, started_rx) = sync_channel(1);
+    let (release_tx, release_rx) = sync_channel(1);
     let provider = Arc::new(MultiVolumeDiagnosticProvider::new(
         vec![source.clone()],
         outcomes,
         Some(operation_tx),
-        None,
+        Some(OperationGate {
+            source_id: source.volume.id.clone(),
+            started: started_tx,
+            release: Mutex::new(release_rx),
+            used: AtomicBool::new(false),
+        }),
     ));
     let cancel = Arc::new(AtomicBool::new(false));
     let wake = Arc::new(GlobalIndexWakeSlot::default());
@@ -1170,6 +1506,22 @@ fn busy_source_waits_for_a_new_wake_before_an_explicit_retry() {
             .expect("explicit wake triggers one retry"),
         (source.volume.id.clone(), "resume_incremental_sync")
     );
+    started_rx
+        .recv_timeout(Duration::from_secs(3))
+        .expect("retry admitted and still running");
+    assert_eq!(
+        db.get_global_volume(&source.volume.id)
+            .unwrap()
+            .unwrap()
+            .index_status,
+        INDEX_STATUS_SYNCING
+    );
+    assert_eq!(
+        state.lock().unwrap().transient_busy_status,
+        None,
+        "an admitted retry must not display the old rejection until the whole cycle finishes"
+    );
+    release_tx.send(()).expect("finish the admitted retry");
     wait_for_idle_wait(&wake, prior_blocked_waits);
     let recovered = db.get_global_volume(&source.volume.id).unwrap().unwrap();
     assert_eq!(recovered.index_status, INDEX_STATUS_READY);
@@ -1194,21 +1546,10 @@ fn sqlite_busy_while_finishing_releases_the_local_owner_for_service_recovery() {
     let source = diagnostic_source("source-finish-busy", INDEX_STATUS_READY, Some(1));
     db.upsert_global_volume(&source.volume)
         .expect("seed source health");
-    db.set_test_busy_timeout_for_all_connections(
-        5_000,
-        std::time::Duration::from_millis(20),
-    )
-    .expect("bound lock wait for this contention regression");
+    db.set_test_busy_timeout_for_all_connections(5_000, std::time::Duration::from_millis(20))
+        .expect("bound lock wait for this contention regression");
 
-    let mut sink = DatabaseIndexSink {
-        db: db.clone(),
-        owners: HashMap::new(),
-        operation_context: HashMap::new(),
-        deferred_initial_sources: HashSet::new(),
-        initial_fts_bulk_sources: HashSet::new(),
-        fallback_initial_sources: HashSet::new(),
-        write_timings: HashMap::new(),
-    };
+    let mut sink = DatabaseIndexSink::new(db.clone(), None);
     sink.admit_source_operation(
         &source.volume,
         "service-operation-with-contended-completion",
@@ -1247,15 +1588,7 @@ fn sqlite_busy_while_finishing_releases_the_local_owner_for_service_recovery() {
     assert_eq!(before_retry.index_status, INDEX_STATUS_SYNCING);
     assert_eq!(before_retry.last_error, None);
 
-    let mut retry_sink = DatabaseIndexSink {
-        db: db.clone(),
-        owners: HashMap::new(),
-        operation_context: HashMap::new(),
-        deferred_initial_sources: HashSet::new(),
-        initial_fts_bulk_sources: HashSet::new(),
-        fallback_initial_sources: HashSet::new(),
-        write_timings: HashMap::new(),
-    };
+    let mut retry_sink = DatabaseIndexSink::new(db.clone(), None);
     retry_sink
         .admit_source_operation(
             &source.volume,
@@ -1284,6 +1617,102 @@ fn sqlite_busy_while_finishing_releases_the_local_owner_for_service_recovery() {
 }
 
 #[test]
+fn service_mft_keeps_verified_handle_metadata_in_bulk_and_memory_fallback() {
+    for (route, kind, fallback) in [
+        (
+            SourceOperationRoute::Service,
+            SourceOperationKind::Initial,
+            false,
+        ),
+        (
+            SourceOperationRoute::Service,
+            SourceOperationKind::Rebuild,
+            true,
+        ),
+        (
+            SourceOperationRoute::Direct,
+            SourceOperationKind::Rebuild,
+            true,
+        ),
+    ] {
+        let path = TestDatabasePath::new();
+        let db = Database::open(&path.0).expect("open isolated MFT test database");
+        let source_root = TestDirectoryPath::new(path.0.with_extension("source"));
+        let mut volume = crate::global_index::tests::test_volume();
+        volume.mount_path = source_root.0.to_string_lossy().into_owned();
+        db.upsert_global_volume(&volume).unwrap();
+        let operation_id = uuid::Uuid::new_v4().to_string();
+        let mut sink = DatabaseIndexSink::new(db.clone(), None);
+        sink.admit_source_operation(&volume, &operation_id, kind, route)
+            .unwrap();
+        sink.mark_volume_entries_stale(&volume.id).unwrap();
+        // Exercise the filename-first path independently of OS defaults and
+        // environment overrides, without a service, scanner or mounted volume.
+        if !sink.defer_initial_mft_metadata(&volume.id) {
+            db.filename_search
+                .begin_transient_catalog(&volume.id, &operation_id);
+            sink.deferred_initial_sources.insert(volume.id.clone());
+        }
+        let mut ids = Vec::new();
+        for i in 0..2 {
+            let file = source_root.0.join(format!("service-handle-{i}.txt"));
+            fs::write(&file, b"replacement data").unwrap();
+            let mut entry =
+                GlobalEntryInput::from_path(&volume.id, &file, PROVIDER_WINDOWS_MFT_USN);
+            crate::global_index::coverage::enrich_fixture_identity(&mut entry);
+            // The path now describes data different from the verified handle.
+            // Zero is also a valid size, never a signal to stat a path again.
+            entry.size = i;
+            entry.created_at_fs = Some(10 + i);
+            entry.modified_at_fs = Some(20 + i);
+            ids.push(entry.entry_id());
+            assert_eq!(sink.write_batch(&[entry]).unwrap(), 1);
+            if fallback && i == 0 {
+                let owner = sink.owner(&volume.id).unwrap().clone();
+                sink.fallback_initial_sources.insert(volume.id.clone());
+                sink.persist_transient_catalog_fallback(&volume.id, &owner)
+                    .unwrap();
+            }
+        }
+        sink.checkpoint(&volume.id, Some("42"), Some("101"))
+            .unwrap();
+        if route == SourceOperationRoute::Service {
+            assert_eq!(
+                sink.write_timings[&volume.id].deferred_metadata,
+                Duration::ZERO
+            );
+        }
+        for (i, id) in ids.iter().enumerate() {
+            let entry = db.get_global_entry(id).unwrap().expect("persisted MFT row");
+            if route == SourceOperationRoute::Service {
+                assert_eq!(entry.size, i as i64);
+                assert_eq!(entry.modified_at_fs, Some(20 + i as i64));
+            } else {
+                assert_eq!(entry.size, b"replacement data".len() as i64);
+            }
+            assert_eq!(entry.created_at_fs, Some(10 + i as i64));
+        }
+        sink.finish_source_operation(
+            &volume.id,
+            INDEX_STATUS_READY,
+            None,
+            Some(40),
+            Some(40),
+            fallback,
+        )
+        .unwrap();
+        assert_eq!(
+            db.get_global_volume(&volume.id)
+                .unwrap()
+                .unwrap()
+                .journal_cursor
+                .as_deref(),
+            Some("101")
+        );
+    }
+}
+
+#[test]
 fn filename_first_initial_mft_is_searchable_before_sqlite_and_finishes_with_fts() {
     let path = TestDatabasePath::new();
     let db = Database::open(&path.0).expect("open filename-first qualification database");
@@ -1299,15 +1728,7 @@ fn filename_first_initial_mft_is_searchable_before_sqlite_and_finishes_with_fts(
     volume.mount_path = source_root.to_string_lossy().into_owned();
     db.upsert_global_volume(&volume)
         .expect("seed explicitly authorized test source");
-    let mut sink = DatabaseIndexSink {
-        db: db.clone(),
-        owners: HashMap::new(),
-        operation_context: HashMap::new(),
-        deferred_initial_sources: HashSet::new(),
-        initial_fts_bulk_sources: HashSet::new(),
-        fallback_initial_sources: HashSet::new(),
-        write_timings: HashMap::new(),
-    };
+    let mut sink = DatabaseIndexSink::new(db.clone(), None);
     sink.admit_source_operation(
         &volume,
         "filename-first-initial",

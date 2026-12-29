@@ -27,7 +27,7 @@ import type { Translator, View } from "../../types/ui";
 import { formatBytes } from "../../utils/format";
 import { useFileMutationUnavailableCode } from "../../utils/fileMutationCapability";
 import { isBrowserMockEnabled } from "../../utils/runtimeMode";
-import { localizedStableError, readableError, compactPath } from "../../utils/viewHelpers";
+import { localizedStableError, readableError, compactPath, displayPathWithoutNamespace } from "../../utils/viewHelpers";
 import { CLEANUP_SCOPE_HANDOFF_EVENT, consumeCleanupScopeHandoff } from "../../utils/workspaceHandoff";
 import { cn } from "../../utils/tw";
 import {
@@ -1069,6 +1069,7 @@ function StorageCleanupPanel({
   const runIsPartial = runState === "partial";
   const scopeLocked = isMutating || isAiWorking || isRunInProgress(run);
   const runScope = run ? scopePaths(run) : selectedRoots;
+  const displayedRoots = selectedRoots.map(displayPathWithoutNamespace);
   const canReviewFindings = Boolean(run && !isRunInProgress(run) && run.findingsPublished > 0);
   const previewExecutableCount = preview?.previews.filter(isCleanupPreviewExecutable).length ?? 0;
   const previewBlockedCount = preview ? preview.previews.length - previewExecutableCount : 0;
@@ -1124,9 +1125,9 @@ function StorageCleanupPanel({
           <div className="flex flex-wrap items-center justify-between gap-2.5">
             <div className="flex min-w-0 flex-wrap items-baseline gap-x-2.5 gap-y-0.5">
               <h2 className={sectionHeading}>{t("storageCleanupCurrentScope")}</h2>
-              <p className={cn(sectionDescription, "truncate")} title={selectedRoots.join(" / ")} aria-live="polite">
-                {selectedRoots.length
-                  ? selectedRoots.map((root) => replaceCopy("storageCleanupScopeValue", { path: root })).join(" / ")
+              <p className={cn(sectionDescription, "truncate")} title={displayedRoots.join(" / ")} aria-live="polite">
+                {displayedRoots.length
+                  ? displayedRoots.map((root) => replaceCopy("storageCleanupScopeValue", { path: root })).join(" / ")
                   : t("storageCleanupNoScopeSelected")}
               </p>
             </div>

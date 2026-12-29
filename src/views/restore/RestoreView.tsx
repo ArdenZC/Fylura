@@ -321,6 +321,10 @@ export function RestoreView({ safeTrashOnly = false }: { safeTrashOnly?: boolean
   useEffect(() => () => invalidateRestoreIntent(), [invalidateRestoreIntent]);
 
   useEffect(() => {
+    if (confirmOpen && !restoreIntent && !busy) setConfirmOpen(false);
+  }, [confirmOpen, restoreIntent, busy]);
+
+  useEffect(() => {
     if (!isNarrow || narrowPane !== "details" || confirmOpen) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;

@@ -6,7 +6,10 @@ use serde_json::{json, Map, Value};
 use super::{
     presets::{provider_preset, AIProviderPreset},
     prompts::{clean_ai_json_text, extract_first_json_value},
-    provider::{AIProvider, AIProviderError},
+    provider::{
+        read_json_response, AIProvider, AIProviderError, MAX_CATALOG_BYTES, MAX_CATALOG_MODELS,
+        MAX_CHAT_BYTES,
+    },
     registry::{AIAuthKind, AIThinkingStrategy, AITokenParameter},
     schema::{
         AIChatMessage, AIChatRequest, AIConnectionTestResult, AIModelInfo, AIProviderOptions,
@@ -152,13 +155,25 @@ impl OpenAICompatibleProvider {
         &self,
         request: AIChatRequest,
     ) -> Result<AIRawProviderResponse, AIProviderError> {
+        self.send_chat_request(&request, &|| false, true)
+    }
+
+    fn send_chat_request(
+        &self,
+        request: &AIChatRequest,
+        cancelled: &dyn Fn() -> bool,
+        diagnostics: bool,
+    ) -> Result<AIRawProviderResponse, AIProviderError> {
+        if cancelled() {
+            return Err(AIProviderError::new("AI request cancelled."));
+        }
         let started = Instant::now();
         let url = self.request_url()?;
         let (body, request_used_response_format, request_used_thinking_field) =
-            self.build_chat_body(&request)?;
+            self.build_chat_body(request)?;
         let trace_mode = self.settings.diagnostics_mode;
         let mut trace = self.build_trace(
-            &request,
+            request,
             &body,
             &url,
             request_used_response_format,
@@ -168,13 +183,16 @@ impl OpenAICompatibleProvider {
         let mut builder = self
             .client()?
             .post(&url)
+            // A blocking client's read timeout alone can restart on every
+            // chunk. Apply a deadline to the underlying request as well.
+            .timeout(Duration::from_secs(self.settings.timeout_seconds.max(1)))
             .header(reqwest::header::CONTENT_TYPE, "application/json");
         builder = self.authorize_request(builder);
 
         let response = match builder.json(&Value::Object(body)).send() {
             Ok(response) => response,
             Err(error) => {
-                let message = self.error(format!("AI request failed: {error}"));
+                let message = self.error(format!("AI request failed: {}", error.without_url()));
                 trace.elapsed_ms = started.elapsed().as_millis();
                 trace.parse_stage = "transport_error".to_string();
                 trace.error_code = Some("transport_error".to_string());
@@ -197,23 +215,42 @@ impl OpenAICompatibleProvider {
             record_trace(trace_mode, trace, true);
             return Err(message);
         }
-        let response_text = response
-            .text()
-            .map_err(|error| self.error(format!("failed to read AI response: {error}")))?;
-        let trace_secrets = self.trace_secrets(&request);
-        let redactor = SecretRedactor::new(trace_secrets.iter().map(String::as_str));
-        let (redacted_response, raw_truncated) = redactor.redact_optional_text(
-            Some(&response_text),
-            super::trace::MAX_RAW_PROVIDER_RESPONSE_CHARS,
-        );
-        let redacted_response = redacted_response.unwrap_or_default();
-        let response_summary = serde_json::from_str::<Value>(&response_text)
-            .map(|value| summarize_provider_response(&value))
-            .unwrap_or_else(|error| format!("provider response summary: invalid_json={error}"));
+        let response_text = match read_json_response(response, MAX_CHAT_BYTES, cancelled) {
+            Ok(text) => text,
+            Err(error) => {
+                trace.elapsed_ms = started.elapsed().as_millis();
+                trace.response.http_status = Some(status.as_u16());
+                trace.parse_stage = "transport_error".to_string();
+                trace.error_code = Some("response_read_error".to_string());
+                trace.error_message = Some(error.to_string());
+                record_trace(trace_mode, trace, true);
+                return Err(error);
+            }
+        };
+        let retain_body =
+            trace_mode != AITraceMode::Off && !super::trace::is_content_trace_metadata_only(&trace);
+        let (preview, raw_truncated) = if diagnostics || retain_body {
+            let trace_secrets = self.trace_secrets(request);
+            SecretRedactor::new(trace_secrets.iter().map(String::as_str)).redact_optional_text(
+                Some(&response_text),
+                super::trace::MAX_RAW_PROVIDER_RESPONSE_CHARS,
+            )
+        } else {
+            (None, false)
+        };
+        let response_summary = if diagnostics {
+            serde_json::from_str::<Value>(preview.as_deref().unwrap_or_default())
+                .map(|value| summarize_provider_response(&value))
+                .unwrap_or_else(|error| format!("provider response summary: invalid_json={error}"))
+        } else {
+            String::new()
+        };
 
         trace.elapsed_ms = started.elapsed().as_millis();
-        trace.response = response_trace_metadata(status.as_u16(), &response_text);
-        trace.raw_provider_response = Some(redacted_response.clone());
+        if trace_mode != AITraceMode::Off {
+            trace.response = response_trace_metadata(status.as_u16(), &response_text);
+            trace.raw_provider_response = preview.clone();
+        }
         trace.truncated |= raw_truncated;
         trace.parse_stage = if status.is_success() {
             "provider_response".to_string()
@@ -222,11 +259,7 @@ impl OpenAICompatibleProvider {
         };
         if !status.is_success() {
             trace.error_code = Some(format!("http_{}", status.as_u16()));
-            trace.error_message = Some(format!(
-                "AI provider returned HTTP {}: {}",
-                status.as_u16(),
-                short_response(&redacted_response)
-            ));
+            trace.error_message = Some(format!("AI provider returned HTTP {}", status.as_u16()));
         }
         let trace_id = record_trace(trace_mode, trace.clone(), !status.is_success());
         let pending_trace = if trace_id.is_none() && !matches!(trace_mode, AITraceMode::Off) {
@@ -237,7 +270,13 @@ impl OpenAICompatibleProvider {
 
         Ok(AIRawProviderResponse {
             status: status.as_u16(),
-            response_text: redacted_response,
+            // The public debug interface gets a redacted preview only. The
+            // private chat parser receives the original bounded JSON.
+            response_text: if diagnostics {
+                preview.unwrap_or_default()
+            } else {
+                response_text
+            },
             request_used_response_format,
             request_used_thinking_field,
             response_summary,
@@ -332,22 +371,60 @@ impl OpenAICompatibleProvider {
                 self.preset.id
             )),
         );
-        let temperature = request.temperature.clamp(
-            self.preset.parameter_profile.temperature_min as f32,
-            self.preset.parameter_profile.temperature_max as f32,
-        );
-        body.insert("temperature".to_string(), json!(temperature));
+        let kimi_k3 =
+            self.preset.id == AIProviderPresetId::Kimi && request.model.starts_with("kimi-k3");
+        let glm_53 =
+            self.preset.id == AIProviderPresetId::ZhipuGlm && request.model.starts_with("glm-5.3");
+        let minimax = self.preset.id == AIProviderPresetId::Minimax;
+        let minimax_adaptive = minimax
+            && matches!(
+                request.model.as_str(),
+                "MiniMax-M3.1-Flash" | "MiniMax-M4" | "MiniMax-M4-Highspeed"
+            );
+        let fixed_sampling = matches!(
+            self.preset.id,
+            AIProviderPresetId::Anthropic | AIProviderPresetId::Xai | AIProviderPresetId::Gemini
+        ) || (self.preset.id == AIProviderPresetId::OpenAI
+            && !request.model.starts_with("gpt-4"))
+            || (self.preset.id == AIProviderPresetId::Minimax
+                && (request.model.starts_with("MiniMax-M3")
+                    || request.model.starts_with("MiniMax-M4")))
+            || kimi_k3
+            || glm_53;
+        if !fixed_sampling {
+            let temperature = request.temperature.clamp(
+                self.preset.parameter_profile.temperature_min as f32,
+                self.preset.parameter_profile.temperature_max as f32,
+            );
+            body.insert("temperature".to_string(), json!(temperature));
+        }
         let token_field = match self.preset.parameter_profile.token_parameter {
             AITokenParameter::MaxTokens => "max_tokens",
             AITokenParameter::MaxCompletionTokens => "max_completion_tokens",
         };
         body.insert(token_field.to_string(), json!(request.max_tokens));
 
-        let response_format_enabled = request.provider_options.use_response_format.unwrap_or(
-            self.preset
-                .capabilities
-                .supports_response_format_json_object,
-        );
+        let enable_thinking = thinking_enabled(&self.settings, request);
+        // Older Qwen models accept JSON mode only without thinking. MiniMax
+        // limits it to M4 outside US hosting. Keep the prompt in both cases.
+        let qwen_prompt_only = self.preset.id == AIProviderPresetId::QwenDashScope
+            && enable_thinking
+            && !request.model.starts_with("qwen3.8-")
+            && !request.model.starts_with("qwen3.7-")
+            && !request.model.starts_with("qwen4-");
+        let minimax_prompt_only = minimax
+            && (request.model != "MiniMax-M4"
+                || self
+                    .settings
+                    .base_url
+                    .starts_with("https://api-us.minimax.io"));
+        let response_format_enabled = self
+            .preset
+            .capabilities
+            .supports_response_format_json_object
+            && !qwen_prompt_only
+            && !minimax_prompt_only
+            && request.provider_options.use_response_format.unwrap_or(true);
         if request.force_json && response_format_enabled {
             body.insert(
                 "response_format".to_string(),
@@ -369,8 +446,13 @@ impl OpenAICompatibleProvider {
         )
         .map_err(|error| self.error(error.to_string()))?;
 
-        let enable_thinking = thinking_enabled(&self.settings, request);
-        if enable_thinking && self.preset.supports_reasoning_effort {
+        let supports_effort = match self.preset.id {
+            AIProviderPresetId::Kimi => kimi_k3,
+            AIProviderPresetId::Minimax => minimax_adaptive,
+            AIProviderPresetId::OpenAI => !request.model.starts_with("gpt-4"),
+            _ => self.preset.supports_reasoning_effort,
+        };
+        if enable_thinking && supports_effort {
             if let Some(reasoning_effort) = request
                 .provider_options
                 .reasoning_effort
@@ -380,6 +462,19 @@ impl OpenAICompatibleProvider {
             {
                 body.insert("reasoning_effort".to_string(), json!(reasoning_effort));
             }
+        }
+        // These families always reason. Sending the older disabled toggle
+        // fails the request; use their lowest supported effort instead.
+        if kimi_k3 || glm_53 || minimax_adaptive {
+            if !enable_thinking || !body.contains_key("reasoning_effort") {
+                body.insert("reasoning_effort".to_string(), json!("low"));
+            }
+        } else if self.preset.id == AIProviderPresetId::OpenAI
+            && !enable_thinking
+            && (request.model.starts_with("gpt-6-luna")
+                || request.model.starts_with("gpt-6.1-terra"))
+        {
+            body.insert("reasoning_effort".to_string(), json!("none"));
         }
         match self.preset.parameter_profile.thinking_strategy {
             AIThinkingStrategy::DeepSeekThinkingObject
@@ -391,7 +486,7 @@ impl OpenAICompatibleProvider {
                 );
             }
             AIThinkingStrategy::GenericThinkingObject
-                if self.preset.capabilities.supports_thinking_toggle =>
+                if self.preset.capabilities.supports_thinking_toggle && !kimi_k3 && !glm_53 =>
             {
                 body.insert(
                     "thinking".to_string(),
@@ -403,7 +498,7 @@ impl OpenAICompatibleProvider {
             {
                 body.insert("enable_thinking".to_string(), json!(enable_thinking));
             }
-            AIThinkingStrategy::MiniMaxReasoningSplit => {
+            AIThinkingStrategy::MiniMaxReasoningSplit if !minimax_adaptive => {
                 body.insert("reasoning_split".to_string(), json!(enable_thinking));
             }
             _ => {}
@@ -428,13 +523,17 @@ impl OpenAICompatibleProvider {
 
 impl AIProvider for OpenAICompatibleProvider {
     fn chat_json(&self, request: AIChatRequest) -> Result<String, AIProviderError> {
-        let raw = self.send_chat_request_raw(request.clone())?;
+        self.chat_json_with_cancellation(request, &|| false)
+    }
+
+    fn chat_json_with_cancellation(
+        &self,
+        request: AIChatRequest,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<String, AIProviderError> {
+        let raw = self.send_chat_request(&request, cancelled, false)?;
         if !(200..300).contains(&raw.status) {
-            let mut message = format!(
-                "AI provider returned HTTP {}: {}",
-                raw.status,
-                short_response(&raw.response_text)
-            );
+            let mut message = format!("AI provider returned HTTP {}: [redacted]", raw.status);
             if self.preset.id == AIProviderPresetId::DeepSeek
                 && !thinking_enabled(&self.settings, &request)
             {
@@ -459,16 +558,34 @@ impl AIProvider for OpenAICompatibleProvider {
             return Err(error);
         }
 
-        match parse_openai_content(&raw.response_text) {
+        let parsed = parse_openai_content(&raw.response_text).and_then(|content| {
+            let key = self.settings.api_key.trim();
+            if !key.is_empty() && content.contains(key) {
+                // Do not pass an echoed credential to a connection preview
+                // or persist it as a classification or document result.
+                return Err("AI provider echoed a credential. [redacted]".into());
+            }
+            Ok(content)
+        });
+        let metadata_only =
+            request
+                .provider_options
+                .trace_context
+                .as_ref()
+                .is_some_and(|context| {
+                    context.operation == AITraceOperation::ContentUnderstanding
+                        && !context.include_sensitive_document_content
+                });
+        match parsed {
             Ok(content) => {
-                let cleaned_json_text = clean_ai_json_text(&content);
-                let parsed_json = serde_json::from_str::<Value>(&cleaned_json_text)
-                    .ok()
-                    .or_else(|| {
-                        extract_first_json_value(&content)
-                            .and_then(|value| serde_json::from_str::<Value>(&value).ok())
-                    });
-                if let Some(trace_id) = raw.trace_id.as_deref() {
+                if let Some(trace_id) = raw.trace_id.as_deref().filter(|_| !metadata_only) {
+                    let cleaned_json_text = clean_ai_json_text(&content);
+                    let parsed_json = serde_json::from_str::<Value>(&cleaned_json_text)
+                        .ok()
+                        .or_else(|| {
+                            extract_first_json_value(&content)
+                                .and_then(|value| serde_json::from_str::<Value>(&value).ok())
+                        });
                     let trace_secrets = self.trace_secrets(&request);
                     update_trace_with_secrets(
                         trace_id,
@@ -485,7 +602,11 @@ impl AIProvider for OpenAICompatibleProvider {
                 Ok(content)
             }
             Err(error) => {
-                let error = self.error(error);
+                let error = if metadata_only {
+                    AIProviderError::new("AI provider returned an invalid document response.")
+                } else {
+                    self.error(error)
+                };
                 let trace_secrets = self.trace_secrets(&request);
                 if let Some(trace_id) = raw.trace_id.as_deref() {
                     update_trace_with_secrets(
@@ -559,24 +680,28 @@ impl AIProvider for OpenAICompatibleProvider {
         let mut builder = self
             .client()?
             .get(url)
+            .timeout(Duration::from_secs(
+                self.settings.timeout_seconds.clamp(1, 15),
+            ))
             .header(reqwest::header::ACCEPT, "application/json");
         builder = self.authorize_request(builder);
-        let response = builder
-            .send()
-            .map_err(|error| self.error(format!("AI model discovery request failed: {error}")))?;
-        let status = response.status();
-        let text = response.text().map_err(|error| {
+        if self.preset.id == AIProviderPresetId::Anthropic {
+            builder = builder.header("anthropic-version", "2026-10-21");
+        }
+        let response = builder.send().map_err(|error| {
             self.error(format!(
-                "failed to read AI model discovery response: {error}"
+                "AI model discovery request failed: {}",
+                error.without_url()
             ))
         })?;
+        let status = response.status();
         if !status.is_success() {
             return Err(self.error(format!(
-                "AI model discovery returned HTTP {}: {}",
-                status.as_u16(),
-                short_response(&redact_api_key(&text, &self.settings.api_key))
+                "AI model discovery returned HTTP {}",
+                status.as_u16()
             )));
         }
+        let text = read_json_response(response, MAX_CATALOG_BYTES, &|| false)?;
         parse_model_list(&text).map_err(|error| self.error(error))
     }
 }
@@ -721,7 +846,40 @@ fn response_finish_reason(value: &Value) -> Option<String> {
         .and_then(|choice| choice.get("finish_reason"))
         .or_else(|| value.get("finish_reason"))
         .and_then(Value::as_str)
+        .filter(|reason| {
+            matches!(
+                *reason,
+                "stop"
+                    | "length"
+                    | "max_tokens"
+                    | "content_filter"
+                    | "safety"
+                    | "tool_calls"
+                    | "end_turn"
+                    | "function_call"
+            )
+        })
         .map(ToString::to_string)
+}
+
+// Both field names and finish reasons are untrusted strings. Limit them even
+// when the trace permits provider content: they bypass body redaction.
+fn known_message_keys(message: Option<&Map<String, Value>>) -> Vec<String> {
+    [
+        "content",
+        "function_call",
+        "output_text",
+        "reasoning_content",
+        "reasoning_details",
+        "refusal",
+        "role",
+        "text",
+        "tool_calls",
+    ]
+    .into_iter()
+    .filter(|key| message.is_some_and(|object| object.contains_key(*key)))
+    .map(str::to_owned)
+    .collect()
 }
 
 fn response_content_text(value: &Value) -> Option<String> {
@@ -784,10 +942,7 @@ fn response_trace_metadata(status: u16, text: &str) -> AITraceResponse {
     let message = choice
         .and_then(|choice| choice.get("message"))
         .and_then(Value::as_object);
-    let mut message_keys = message
-        .map(|message| message.keys().cloned().collect::<Vec<_>>())
-        .unwrap_or_default();
-    message_keys.sort();
+    let message_keys = known_message_keys(message);
     let content_value = message
         .and_then(|message| message.get("content"))
         .or_else(|| value.get("content"));
@@ -894,20 +1049,14 @@ pub(crate) fn summarize_provider_response(value: &Value) -> String {
     let message = choice
         .and_then(|choice| choice.get("message"))
         .and_then(Value::as_object);
-    let mut message_keys = message
-        .map(|message| message.keys().cloned().collect::<Vec<_>>())
-        .unwrap_or_default();
-    message_keys.sort();
+    let message_keys = known_message_keys(message);
     let content = message.and_then(|message| message.get("content"));
     let reasoning_content = message.and_then(|message| message.get("reasoning_content"));
     format!(
         "provider response summary: has_choices={}; choice_count={}; finish_reason={}; message_keys={}; content_type={}; content_length={}; has_reasoning_content={}; reasoning_content_length={}",
         choices.is_some(),
         choices.map_or(0, Vec::len),
-        choice
-            .and_then(|choice| choice.get("finish_reason"))
-            .map(json_type_or_string)
-            .unwrap_or_else(|| "missing".to_string()),
+        response_finish_reason(value).as_deref().unwrap_or("missing"),
         if message_keys.is_empty() {
             "[]".to_string()
         } else {
@@ -982,13 +1131,6 @@ fn value_text_len(value: Option<&Value>) -> usize {
         .unwrap_or(0)
 }
 
-fn json_type_or_string(value: &Value) -> String {
-    value
-        .as_str()
-        .map(ToString::to_string)
-        .unwrap_or_else(|| json_type_name(value).to_string())
-}
-
 fn json_type_name(value: &Value) -> &'static str {
     match value {
         Value::Null => "null",
@@ -1017,7 +1159,7 @@ fn short_response(text: &str) -> String {
     if text.len() <= LIMIT {
         text.to_string()
     } else {
-        format!("{}...", &text[..LIMIT])
+        format!("{}...", &text[..text.floor_char_boundary(LIMIT)])
     }
 }
 
@@ -1040,6 +1182,9 @@ fn parse_model_list(text: &str) -> Result<Vec<AIModelInfo>, String> {
     let items = models
         .as_array()
         .ok_or_else(|| "AI model discovery response did not contain a model array.".to_string())?;
+    if items.len() > MAX_CATALOG_MODELS {
+        return Err("AI model discovery returned too many models.".to_string());
+    }
     let mut result = Vec::new();
     let mut seen = std::collections::HashSet::new();
     for item in items {
@@ -1120,6 +1265,17 @@ mod tests {
     }
 
     #[test]
+    fn summaries_exclude_provider_controlled_keys_and_reasons() {
+        let text = r#"{"choices":[{"finish_reason":"private-doc-marker","message":{"private-doc-marker":1,"content":""}}]}"#;
+        let response = response_trace_metadata(200, text);
+        assert_eq!(response.finish_reason, None);
+        assert_eq!(response.message_keys, ["content"]);
+        assert!(!parse_openai_content(text)
+            .unwrap_err()
+            .contains("private-doc-marker"));
+    }
+
+    #[test]
     fn parse_openai_content_reads_normal_string_content() {
         let text =
             r#"{"choices":[{"finish_reason":"stop","message":{"content":"{\"ok\":true}"}}]}"#;
@@ -1178,6 +1334,18 @@ mod tests {
         assert_eq!(models.len(), 1);
         assert_eq!(models[0].id, "deepseek-v4-flash");
         assert_eq!(models[0].owned_by.as_deref(), Some("deepseek"));
+    }
+
+    #[test]
+    fn short_response_never_splits_a_multibyte_character() {
+        for tail in ["中", "🗒️"] {
+            let text = format!("{}{tail}extra", "a".repeat(499));
+            assert_eq!(short_response(&text), format!("{}...", "a".repeat(499)));
+        }
+        assert_eq!(
+            short_response(&"中".repeat(167)),
+            format!("{}...", "中".repeat(166))
+        );
     }
 
     #[test]
@@ -1281,7 +1449,7 @@ mod tests {
                 provider_options: AIProviderOptions::default(),
             })
             .expect("Qwen body");
-        assert_eq!(body["response_format"]["type"], "json_object");
+        assert!(body.get("response_format").is_none());
         assert_eq!(body["enable_thinking"], true);
     }
 

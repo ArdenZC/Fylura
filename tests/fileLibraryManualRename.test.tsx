@@ -161,11 +161,12 @@ it("does not submit during IME composition and Escape cancels without requesting
 });
 
 it("requires an explicit folder choice and keeps a move conflict editable until a new preview", async () => {
+  const destination = "\\\\?\\F:\\owned\\destination";
   const moved = { ...preview, id: "op-manual-move-fresh", new_name: "original.txt", target_path: "F:/owned/other/original.txt", is_executable: true };
-  const blocked = { ...moved, id: "op-manual-move-conflict", target_path: "F:/owned/destination/original.txt", is_executable: false, blocking_reason: "manual_file_target_exists" };
+  const blocked = { ...moved, id: "op-manual-move-conflict", target_path: destination + "\\original.txt", is_executable: false, blocking_reason: "manual_file_target_exists" };
   const request = vi.spyOn(tauriApi, "getManualMoveOperationPreview").mockResolvedValueOnce(blocked).mockResolvedValueOnce(moved);
   const execute = vi.spyOn(tauriApi, "executeMoves"); const onPreview = vi.fn();
-  picker.open.mockResolvedValueOnce(null).mockResolvedValueOnce("F:/owned/destination").mockResolvedValueOnce("F:/owned/other");
+  picker.open.mockResolvedValueOnce(null).mockResolvedValueOnce(destination).mockResolvedValueOnce("F:/owned/other");
   await act(async () => root.render(<ManualRenameDialog file={file} mode="move" t={t} restoreFocus={() => container} onClose={vi.fn()} onPreview={onPreview} />));
   const button = (label: string) => [...document.querySelectorAll("button")].find((item) => item.textContent === label)!;
   expect(button(t("libraryMovePreview")).disabled).toBe(true);
@@ -175,7 +176,9 @@ it("requires an explicit folder choice and keeps a move conflict editable until 
   await act(async () => button(t("libraryMoveChooseDestination")).click());
   expect(picker.open).toHaveBeenLastCalledWith({ directory: true, multiple: false, title: t("libraryMoveChooseDestination") });
   await submit();
-  expect(request).toHaveBeenLastCalledWith(file.id, "F:/owned/destination", "original.txt");
+  expect(request).toHaveBeenLastCalledWith(file.id, destination, "original.txt");
+  expect(document.body.textContent).toContain("F:\\owned\\destination\\original.txt");
+  expect(document.body.textContent).not.toContain("\\\\?\\");
   expect(document.querySelector('[role="alert"]')?.textContent).toContain(t("libraryManualConflict"));
   expect(document.querySelector('[role="alert"]')?.textContent).toContain(t("libraryManualConflictNext"));
   expect(onPreview).not.toHaveBeenCalled();

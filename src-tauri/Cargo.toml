@@ -104,6 +104,8 @@ sysinfo = "0.32"
 tauri = { version = "2", default-features = false, features = ["macos-private-api", "protocol-asset"] }
 tauri-plugin-autostart = "2.5.1"
 tauri-plugin-dialog = "2.7.1"
+tauri-plugin-updater = { version = "2.14.1", default-features = false, features = ["rustls-tls", "zip", "system-proxy"] }
+semver = "1"
 tauri-plugin-global-shortcut = "2"
 tauri-plugin-single-instance = "2"
 thiserror = "2"

@@ -817,6 +817,23 @@ impl Database {
         Ok(changed == 1)
     }
 
+    /// Older automatic MFT rebuilds could retire an entire baseline, then
+    /// replace rebuild_required with paused without recording rebuild intent.
+    /// A genuinely empty drive or ordinary USN deletes ('deleted') aren't
+    /// sufficient evidence. Both probes use the volume/is_stale index.
+    pub(crate) fn has_retired_mft_baseline(&self, id: &str) -> Result<bool, DbError> {
+        Ok(self.conn()?.query_row(
+            "SELECT NOT EXISTS (
+                SELECT 1 FROM global_entries WHERE volume_id=?1 AND is_stale=0
+            ) AND EXISTS (
+                SELECT 1 FROM global_entries
+                WHERE volume_id=?1 AND is_stale=1 AND scope_decision='unseen'
+            )",
+            [id],
+            |row| row.get(0),
+        )?)
+    }
+
     /// Claim one source only after the caller has real operation admission.
     /// The revision fences every later provider write and terminal result.
     pub(crate) fn claim_global_index_operation(
@@ -917,10 +934,17 @@ impl Database {
         let next_revision = precheck_snapshot.revision.checked_add(1).ok_or_else(|| {
             DbError::Validation("global_index_operation_revision_exhausted".into())
         })?;
+        // The claim replaces rebuild_required with indexing. Preserve the
+        // obligation in this same fenced transaction even for automatic MFT
+        // recovery, so a pause, failed write or process exit can't erase it.
         let changed = transaction.execute(
             r#"
             UPDATE global_volumes
             SET coverage_included = CASE WHEN ?9 IN ('initial','rebuild') THEN 0 ELSE coverage_included END,
+                rebuild_intent_revision = CASE
+                    WHEN ?9 = 'rebuild' AND platform = 'windows' AND provider = 'windows_mft_usn'
+                     AND rebuild_intent_revision = rebuild_completed_revision
+                    THEN rebuild_intent_revision + 1 ELSE rebuild_intent_revision END,
                 coverage_excluded = CASE WHEN ?9 IN ('initial','rebuild') THEN 0 ELSE coverage_excluded END,
                 coverage_undetermined = CASE WHEN ?9 IN ('initial','rebuild') THEN 0 ELSE coverage_undetermined END,
                 operation_revision = ?4,
@@ -2334,9 +2358,18 @@ impl Database {
             "UPDATE ai_analysis_state SET status = 'stale', last_error = 'global_entry_stale', updated_at = ?2 WHERE global_entry_id IN (SELECT id FROM global_entries WHERE volume_id = ?1)",
             params![volume_id, now],
         )?;
+        // USN may invalidate the whole volume before the service can report
+        // RebuildRequired. An interrupted stream must not leave the old cursor
+        // usable. Initial scans and unowned retirements aren't rebuild requests.
         transaction.execute(
-            "UPDATE global_volumes SET entry_count = 0, updated_at = ?2 WHERE id = ?1",
-            params![volume_id, now],
+            "UPDATE global_volumes SET entry_count = 0, updated_at = ?2,
+                rebuild_intent_revision = CASE
+                    WHEN ?3 AND operation_kind = 'incremental'
+                     AND platform = 'windows' AND provider = 'windows_mft_usn'
+                     AND rebuild_intent_revision = rebuild_completed_revision
+                    THEN rebuild_intent_revision + 1 ELSE rebuild_intent_revision END
+             WHERE id = ?1",
+            params![volume_id, now, owner.is_some()],
         )?;
         transaction.commit()?;
         Ok(changed)
@@ -3099,7 +3132,7 @@ pub(crate) struct ManagedScopePolicy {
 }
 
 pub(crate) fn load_enabled_scope_policies(
-    transaction: &Transaction<'_>,
+    transaction: &Connection,
 ) -> Result<Vec<ManagedScopePolicy>, DbError> {
     let mut statement = transaction.prepare(
         r#"
@@ -3119,6 +3152,20 @@ pub(crate) fn load_enabled_scope_policies(
     })?;
     let policies = rows.collect::<Result<Vec<_>, _>>().map_err(DbError::from)?;
     Ok(policies)
+}
+
+/// Use the same longest matching scope and tie break as ingestion. A
+/// persisted membership alone cannot authorize a renamed or moved file.
+pub(super) fn managed_scope_still_matches(
+    conn: &Connection,
+    path: &str,
+    expected: &str,
+) -> Result<bool, DbError> {
+    let path = normalize_path(path);
+    Ok(load_enabled_scope_policies(conn)?
+        .into_iter()
+        .find(|scope| path_is_within(&path, &scope.path))
+        .is_some_and(|scope| scope.id == expected))
 }
 
 pub(crate) fn enqueue_ai_jobs_for_entry(

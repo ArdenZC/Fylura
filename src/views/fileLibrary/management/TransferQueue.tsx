@@ -1,3 +1,4 @@
+import { displayPathWithoutNamespace } from "../../../utils/viewHelpers";
 import { ArrowUpToLine, X } from "lucide-react";
 import type { TransferTicket } from "../../../api/fileManagementApi";
 import { useI18nContext } from "../../../contexts/AppContexts";
@@ -51,7 +52,7 @@ export function TransferQueue({ selectionCount, destination, busy, capture, run,
       <strong>{language === "zh" ? "等待重新确认" : "Awaiting reconfirmation"}</strong>
       <p>{language === "zh" ? "请核对历史，重新选择未完成的文件和目标，再加入队列。" : "Check History, reselect unfinished files and destination, then queue again."}</p>
       {review.map((entry, index) => <div className="fm-task-heading" key={index}>
-        <span className="fm-path"><bdi>{entry.name}</bdi> ({entry.count}) → <bdi>{entry.destination}</bdi></span>
+        <span className="fm-path"><bdi>{entry.name}</bdi> ({entry.count}) → <bdi>{displayPathWithoutNamespace(entry.destination)}</bdi></span>
         <button className={buttonSecondary} onClick={() => useFileManagementStore.setState(s => ({
           transferReview: s.transferReview.filter(item => item !== entry),
         }))}>{language === "zh" ? "知道了" : "Dismiss notice"}</button>
@@ -77,9 +78,9 @@ export function TransferQueue({ selectionCount, destination, busy, capture, run,
           <button className={buttonGhost} title={t("fmRemove")} aria-label={t("fmRemove") + " " + ticket.name}
             disabled={busy} onClick={() => remove(ticket)}><X size={14}/></button>
         </div>
-        <span className="fm-muted">{ticket.path}</span>
+        <span className="fm-muted">{displayPathWithoutNamespace(ticket.path)}</span>
       </li>)}</ol>
-      <p>{t("fmDestination")}: {destination || t("fmDestinationRequired")}</p>
+      <p>{t("fmDestination")}: {destination ? displayPathWithoutNamespace(destination) : t("fmDestinationRequired")}</p>
       <div className="fm-toolbar">
         <button className={buttonSecondary} disabled={busy || !destination} onClick={() => dispatch(queue, "copy", false)}>{t("fmQueueCopy")}</button>
         <button className={buttonSecondary} disabled={busy || !destination} onClick={() => dispatch(queue, "move", false)}>{t("fmQueueMove")}</button>

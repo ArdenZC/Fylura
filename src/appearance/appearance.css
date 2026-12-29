@@ -83,7 +83,10 @@
   --zc-text-primary: var(--glass-ink);
   --zc-text-secondary: var(--glass-muted);
   --zc-text-tertiary: var(--glass-muted);
-  --glass-panel: inset 0 1px 1px var(--glass-rim), inset 0 0 0 1px color-mix(in srgb,var(--glass-rim) 54%,transparent), 0 9px 28px -12px var(--glass-shadow);
+  --glass-panel-edge: inset 0 1px 1px var(--glass-rim), inset 0 0 0 1px color-mix(in srgb,var(--glass-rim) 54%,transparent);
+  --glass-panel: var(--glass-panel-edge), 0 9px 28px -12px var(--glass-shadow);
+  /* Keep the first row's shadow in the gutter below the title bar. */
+  --glass-shell-panel: var(--glass-panel-edge), 0 10px 21px -16px var(--glass-shadow);
 }
 /* The opaque wallpaper base already covers the classic canvas gradients. */
 :root[data-appearance="liquid"] .zc-app-frame:has(> .appearance-layer) { background: var(--zc-canvas); }
@@ -92,7 +95,7 @@
 :root[data-appearance="liquid"] .zc-app-frame :is(.zc-titlebar,.zc-app-workspace) {
   --alpha: var(--glass-read);
   background: linear-gradient(132deg,rgb(255 255 255 / calc(.07 * var(--glass-strength, 1))),transparent 50%), rgb(var(--glass-rgb) / calc(var(--glass-strength, 1) * clamp(max(.3,var(--glass-floor,0)),calc(var(--alpha) + var(--glass-bias)),.98)));
-  box-shadow: var(--glass-panel);
+  box-shadow: var(--glass-shell-panel);
   border-radius: 20px;
   -webkit-backdrop-filter: blur(28px) saturate(155%);
   backdrop-filter: blur(28px) saturate(155%);
@@ -100,6 +103,7 @@
 :root[data-appearance="liquid"] .zc-app-frame .zc-titlebar {
   --alpha: var(--glass-clear);
   border-radius: 18px;
+  box-shadow: var(--glass-panel);
 }
 :root[data-appearance="liquid"] #app-shell-content.zc-shell {
   row-gap: var(--zc-shell-gap);
@@ -291,7 +295,7 @@
 
 /* Large sheets share the wallpaper blur. Keep live refraction on small
    controls, floating menus and dialogs, where the underlying content moves. */
-:root[data-appearance="liquid"] .zc-app-frame :is(.zc-app-workspace,
+:root[data-appearance="liquid"] .zc-app-frame :is(.zc-titlebar, .zc-app-workspace,
   .file-library-navigation-slot, .file-library-content-slot, .browse-folder-with-location-row,
   .wb-shared-multi-tree, .file-library-context-panel-inline) {
   -webkit-backdrop-filter: none !important;

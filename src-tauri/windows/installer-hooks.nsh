@@ -435,6 +435,36 @@ FunctionEnd
 
 !include "${__FILEDIR__}\installed-payload-size.nsh"
 
+; Accept a stable upgrade only when the on-disk application version and
+; the typed product registration agree. A missing executable can still be
+; repaired at the current version. Never take an older version from ARP alone.
+Function ZCResolveInstalledDisplayVersion
+  IfFileExists "$INSTDIR\$ZC_MAIN_BINARY_FILENAME" 0 zc_version_done
+  System::Call 'kernel32::GetFileAttributesW(w "$INSTDIR\$ZC_MAIN_BINARY_FILENAME") i.r1'
+  IntOp $1 $1 & 0x410
+  StrCmp $1 0 0 zc_version_invalid
+  ClearErrors
+  GetDLLVersion "$INSTDIR\$ZC_MAIN_BINARY_FILENAME" $0 $1
+  IfErrors zc_version_invalid
+  IntOp $2 $0 >> 16
+  IntOp $2 $2 & 0xffff
+  IntOp $3 $0 & 0xffff
+  IntOp $4 $1 >> 16
+  IntOp $4 $4 & 0xffff
+  IntOp $5 $1 & 0xffff
+  StrCmp $5 0 0 zc_version_invalid
+  StrCmp "$2.$3.$4" "$ZC_EXPECTED_DISPLAY_VERSION" zc_version_done
+  nsis_tauri_utils::SemverCompare "$ZC_EXPECTED_DISPLAY_VERSION" "$2.$3.$4"
+  Pop $0
+  StrCmp $0 1 0 zc_version_invalid
+  StrCpy $ZC_EXPECTED_DISPLAY_VERSION "$2.$3.$4"
+  Goto zc_version_done
+zc_version_invalid:
+  StrCpy $ZC_PREEXISTING_PRODUCT_VALID 0
+zc_version_done:
+  ClearErrors
+FunctionEnd
+
 Function DetectZenCanvasPreexistingProduct
   SetRegView 64
   StrCpy $ZC_PREEXISTING_PRODUCT 0
@@ -491,7 +521,13 @@ detect_product_uninstaller_absent:
   !insertmacro ZC_REQUIRE_PRODUCT_STRING "$ZC_UNINSTALLER_REGISTRY_KEY" "DisplayName" "$ZC_PRODUCT_NAME"
   !insertmacro ZC_REQUIRE_PRODUCT_STRING "$ZC_UNINSTALLER_REGISTRY_KEY" "MainBinaryName" "$ZC_MAIN_BINARY_FILENAME"
   !insertmacro ZC_REQUIRE_PRODUCT_STRING "$ZC_UNINSTALLER_REGISTRY_KEY" "DisplayIcon" "$ZC_EXPECTED_DISPLAY_ICON"
+  ${If} $ZC_PREEXISTING_PRODUCT_VALID == 1
+  ${AndIf} $ZC_PREEXISTING_UNINSTALLER_PRESENT == 1
+    Call ZCResolveInstalledDisplayVersion
+  ${EndIf}
   !insertmacro ZC_REQUIRE_PRODUCT_STRING "$ZC_UNINSTALLER_REGISTRY_KEY" "DisplayVersion" "$ZC_EXPECTED_DISPLAY_VERSION"
+  ; All post-install and compensating checks use the incoming payload.
+  StrCpy $ZC_EXPECTED_DISPLAY_VERSION "${VERSION}"
   !insertmacro ZC_REQUIRE_PRODUCT_STRING "$ZC_UNINSTALLER_REGISTRY_KEY" "Publisher" "$ZC_EXPECTED_PUBLISHER"
   !insertmacro ZC_REQUIRE_PRODUCT_STRING "$ZC_UNINSTALLER_REGISTRY_KEY" "InstallLocation" "$ZC_EXPECTED_INSTALL_LOCATION"
   !insertmacro ZC_REQUIRE_PRODUCT_UNINSTALL_STRING "$ZC_UNINSTALLER_REGISTRY_KEY"

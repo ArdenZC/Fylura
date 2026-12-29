@@ -143,6 +143,8 @@ mod tests {
         assert_eq!(status(&routes, &[EMPTY; 3]), FileManagerStatus::Disabled);
         let plan = changes(&routes, &[EMPTY; 3], true);
         assert_eq!(plan.len(), 6);
+        assert!(plan[..5].iter().all(|entry| entry.name.is_empty()));
+        assert_eq!(plan[5].name, "DelegateExecute");
         assert_eq!(
             plan[0].value,
             r#""C:\Program Files\Fylura\fylura.exe" --fylura-open-folder "%1.""#

@@ -1,3 +1,4 @@
+import { displayPathWithoutNamespace } from "../utils/viewHelpers";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Check, ChevronRight, Cpu, FolderOpen, HardDrive, Layers, Search, ShieldCheck, Sparkles, Trash2, X } from "lucide-react";
 import { tauriApi } from "../api/tauriApi";
@@ -542,7 +543,7 @@ function SearchScene({
                     <span className="flex min-w-0 flex-1 items-center gap-2">
                       <HardDrive size={15} className="shrink-0 text-[var(--zc-text-tertiary)]" aria-hidden="true" />
                       <span className="truncate font-medium text-[var(--zc-text-primary)]">{source.volume.displayName}</span>
-                      <span className="truncate text-xs text-[var(--zc-text-tertiary)]">{source.volume.mountPath}</span>
+                      <span className="truncate text-xs text-[var(--zc-text-tertiary)]">{displayPathWithoutNamespace(source.volume.mountPath)}</span>
                     </span>
                   </label>
                   {checked && fullVolume && !authorized ? (

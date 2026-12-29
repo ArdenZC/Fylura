@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useState, type ReactN
 import { tauriApi } from "../api/tauriApi";
 import { ChromeProvider, RulesProvider, RuntimeCapabilitiesProvider, SettingsProvider } from "../contexts/AppContexts";
 import { useAppChrome } from "../hooks/useAppChrome";
+import { AppUpdates } from "./AppUpdates";
 import { defaultScanRootSettingsEqual, useAppSettings } from "../hooks/useAppSettings";
 import { useFsWatcher } from "../hooks/useFsWatcher";
 import { useRulePersistence } from "../hooks/useRulePersistence";
@@ -35,6 +36,7 @@ export function AppRuntimeProviders({ children }: { children: ReactNode }) {
   const view = useAppStore((state) => state.view);
   const setView = useAppStore((state) => state.setView);
   const showError = useAppStore((state) => state.showError);
+  const showSuccess = useAppStore((state) => state.showSuccess);
   const rules = useRulesStore((state) => state.rules);
   const upsertRule = useRulesStore((state) => state.upsertRule);
   const removeUserRule = useRulesStore((state) => state.removeUserRule);
@@ -429,7 +431,16 @@ export function AppRuntimeProviders({ children }: { children: ReactNode }) {
       <RuntimeCapabilitiesProvider value={runtimeCapabilitiesContextValue}>
         <StoreRuntimeBootstrapper enabled={!isSearchMode} />
         <SettingsProvider value={settingsContextValue}>
-          <RulesProvider value={rulesContextValue}>{children}</RulesProvider>
+          <AppUpdates
+            enabled={Boolean(persistedSettings.automaticUpdates)}
+            ready={!isSearchMode && !isLoadingSettings}
+            save={(automaticUpdates) => updateSettings({ automaticUpdates })}
+            chinese={language === "zh"}
+            notify={showSuccess}
+            t={t}
+          >
+            <RulesProvider value={rulesContextValue}>{children}</RulesProvider>
+          </AppUpdates>
         </SettingsProvider>
       </RuntimeCapabilitiesProvider>
     </ChromeProvider>

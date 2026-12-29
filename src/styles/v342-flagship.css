@@ -259,9 +259,12 @@
   left: 4px;
   right: 4px;
   bottom: calc(100% + 6px);
-  min-width: 184px;
+  min-width: 0;
+  max-height: calc(100vh - 170px);
+  overflow-y: auto;
   z-index: 45;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 2px;
   padding: 5px;
   border-radius: 10px;
@@ -273,6 +276,9 @@
   display: flex;
   align-items: center;
   width: 100%;
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
   min-height: 29px;
   padding: 0 9px;
   border: 0;
@@ -1343,6 +1349,18 @@
 .zc-shell-body[data-sidebar-mode="rail"] .zc-sidebar-footer {
   width: 100%;
   justify-items: center;
+}
+.zc-shell-body[data-sidebar-mode="rail"] .zc-sidebar:has(.zc-ws-popover) {
+  position: relative;
+  z-index: 4;
+  overflow: visible;
+}
+.zc-shell-body[data-sidebar-mode="rail"] .zc-ws-popover {
+  left: calc(100% + 6px);
+  right: auto;
+  bottom: 0;
+  width: max-content;
+  min-width: 184px;
 }
 .zc-shell-body[data-sidebar-mode="rail"] .zc-sidebar-account {
   width: 40px !important;

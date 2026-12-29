@@ -12,7 +12,7 @@ import type { AIProductFeatureReadiness, OrganizationPlanGroupSummary, Organizat
 import type { Translator } from "../../types/ui";
 import { useFileMutationUnavailableCode } from "../../utils/fileMutationCapability";
 import { formatBytes } from "../../utils/format";
-import { pathDirLike, readableError } from "../../utils/viewHelpers";
+import { displayPathWithoutNamespace, folderNameLike, readableError } from "../../utils/viewHelpers";
 import {
   organizationGroupInclusionAction,
   organizationGroupInclusionState,
@@ -47,12 +47,13 @@ function cleanGroupReason(group: OrganizationPlanGroupSummary, t: Translator): s
   return group.reviewReasonCounts.length ? groupReason(group, t) : t("organizeGroupActionUnavailable");
 }
 
-function friendlyDir(path: string | null): string {
-  if (!path) return "—";
-  const normalized = path.replace(/\\/g, "/").replace(/^[A-Za-z]:/, "").replace(/^\/+/, "");
+function friendlySourceDirectory(path: string): string {
+  const display = displayPathWithoutNamespace(path).replace(/[\\/][^\\/]+$/, "");
+  if (!display) return "—";
+  const normalized = display.replace(/\\/g, "/").replace(/^[A-Za-z]:/, "").replace(/^\/+/, "");
   let parts = normalized.split("/").filter(Boolean);
   if (parts.length > 2 && /^(users|home)$/i.test(parts[0] ?? "")) parts = parts.slice(2);
-  return parts.length > 0 ? parts.join(" / ") : path;
+  return parts.length > 0 ? parts.join(" / ") : display;
 }
 
 export function organizationExecutionBatchSummary(executableCount: number, executionBatchLimit: number) {
@@ -220,6 +221,9 @@ export function OrganizeSuggestionsView() {
   }, [activePlanState, openPlan, plan, planListState, plans]);
 
   const activeGroup = groups.find((group) => group.groupId === activeGroupId) ?? null;
+  const activeTargetLabel = activeGroup?.targetDirectory
+    ? displayPathWithoutNamespace(activeGroup.targetDirectory)
+    : t("organizeGroupNoDestination");
 
   const visibleGroups = useMemo(() => groups.filter((group) => {
     if (activeTab === "plan") return true;
@@ -924,6 +928,7 @@ export function OrganizeSuggestionsView() {
                     <div className="relative" style={{ height: virtualizer.getTotalSize() }}>
                       {virtualRows.map((virtualRow) => {
                         const group = visibleGroups[virtualRow.index];
+                        const targetLabel = group.targetDirectory ? displayPathWithoutNamespace(group.targetDirectory) : undefined;
                         const active = group.groupId === activeGroupId;
                         const inclusionState = organizationGroupInclusionState(group);
                         const inclusionAction = organizationGroupInclusionAction(group);
@@ -970,7 +975,7 @@ export function OrganizeSuggestionsView() {
                                 <div className="min-w-0">
                                   <div className="flex min-w-0 items-center gap-1.5">
                                     <Folder size={14} className="shrink-0 text-[#3898ff]" aria-hidden="true" />
-                                    <strong className="truncate text-[13.5px] font-semibold text-[var(--zc-text-primary)]" title={group.targetDirectory ?? undefined}>{group.targetDirectory ? (group.targetDirectory.replace(/\\/g, "/").split("/").filter(Boolean).at(-1) ?? friendlyDir(group.targetDirectory)) : t("organizeGroupNoDestination")}</strong>
+                                    <strong className="truncate text-[13.5px] font-semibold text-[var(--zc-text-primary)]" title={targetLabel}>{targetLabel ? folderNameLike(targetLabel) : t("organizeGroupNoDestination")}</strong>
                                     <span
                                       aria-hidden="true"
                                       className={cn(
@@ -1007,12 +1012,12 @@ export function OrganizeSuggestionsView() {
                             <span className="sr-only">{`${proposalKindLabel(group.proposalKind, t)} · ${riskLabel(group.riskLevel, t)} · ${readinessLabel(group.readiness, t)}${group.reviewReasonCounts.length ? ` · ${groupReason(group, t)}` : ""}${groupDecisionState(group, t) ? ` · ${groupDecisionState(group, t)}` : ""}`}</span>
                             {group.sampleItems.length ? <ul className="organize-group-samples pl-6" aria-label={t("organizeGroupFiles").replace("{count}", String(group.itemCount))}>
                               {group.sampleItems.slice(0, 3).map((sample) => (
-                                <li key={sample.itemId} title={`${sample.sourcePath} → ${group.targetDirectory ?? t("organizeGroupNoDestination")}`}>
+                                <li key={sample.itemId} title={`${displayPathWithoutNamespace(sample.sourcePath)} → ${targetLabel ?? t("organizeGroupNoDestination")}`}>
                                   <FileText size={12} aria-hidden="true" />
                                   <span className="organize-group-sample-name">
                                     {sample.sourceName}{sample.proposedName && sample.proposedName !== sample.sourceName ? ` → ${sample.proposedName}` : ""}
                                   </span>
-                                  <span className="organize-group-sample-source">{friendlyDir(sample.sourcePath.replace(/[\\/][^\\/]+$/, ""))}</span>
+                                  <span className="organize-group-sample-source">{friendlySourceDirectory(sample.sourcePath)}</span>
                                 </li>
                               ))}
                             </ul> : null}
@@ -1079,7 +1084,7 @@ export function OrganizeSuggestionsView() {
 
       <SideSheet
         open={Boolean(activeGroup)}
-        title={activeGroup ? (activeGroup.targetDirectory ?? t("organizeGroupNoDestination")) : t("organizeGroupDetails")}
+        title={activeGroup ? activeTargetLabel : t("organizeGroupDetails")}
         description={activeGroup ? `${t("organizeGroupFiles").replace("{count}", activeGroup.itemCount.toLocaleString())} · ${proposalKindLabel(activeGroup.proposalKind, t)}` : undefined}
         closeLabel={t("close")}
         restoreFocus={() => groupListRef.current}
@@ -1097,7 +1102,7 @@ export function OrganizeSuggestionsView() {
           <div className="grid gap-4">
             <div className="grid gap-2 rounded-[var(--zc-radius-row)] border border-[var(--zc-border)] bg-[var(--zc-surface-subtle)] p-3">
               <span className="text-xs font-semibold uppercase tracking-[0.1em] text-[var(--zc-text-tertiary)]">{t("organizeGroupDestination")}</span>
-              <span className="break-all text-sm text-[var(--zc-text-primary)]">{activeGroup.targetDirectory ?? t("organizeGroupNoDestination")}</span>
+              <span className="break-all text-sm text-[var(--zc-text-primary)]">{activeTargetLabel}</span>
               <span className="text-xs text-[var(--zc-text-secondary)]">{groupReason(activeGroup, t)}</span>
               {activeGroup.readiness === "requires-decision" ? <p className="text-xs leading-5 text-[var(--zc-warning-text)]">{t("organizeGroupDecisionHint")}</p> : null}
               <div className="flex flex-wrap gap-2 text-xs text-[var(--zc-text-secondary)]"><span>{riskLabel(activeGroup.riskLevel, t)}</span><span>{confidenceLabel(activeGroup.confidenceBand, t)}</span><span>{readinessLabel(activeGroup.readiness, t)}</span></div>
@@ -1123,8 +1128,8 @@ export function OrganizeSuggestionsView() {
                     onClick={() => { setActiveItemId(item.id); setEditingItemId(null); }}
                   >
                     <span className="flex min-w-0 items-center justify-between gap-2"><strong className="truncate text-sm text-[var(--zc-text-primary)]">{item.sourceNameSnapshot}</strong><span className="shrink-0 text-xs text-[var(--zc-text-secondary)]">{decisionLabel(item.decision, t)}</span></span>
-                    <span className="truncate text-xs text-[var(--zc-text-tertiary)]">{item.sourcePathSnapshot}</span>
-                    <span className="truncate text-xs text-[var(--zc-text-secondary)]">{t("organizeGroupItemTo")}: {item.proposedTargetPath}</span>
+                    <span className="truncate text-xs text-[var(--zc-text-tertiary)]">{displayPathWithoutNamespace(item.sourcePathSnapshot)}</span>
+                    <span className="truncate text-xs text-[var(--zc-text-secondary)]">{t("organizeGroupItemTo")}: {displayPathWithoutNamespace(item.proposedTargetPath)}</span>
                   </button>
                 ))}
               </div>
@@ -1132,7 +1137,7 @@ export function OrganizeSuggestionsView() {
             </section>
             {activeItem ? (
               <section className="grid gap-3 border-t border-[var(--zc-divider)] pt-4" aria-label={t("organizeGroupDetails")}>
-                <div className="grid gap-2 text-sm"><div><span className="text-xs text-[var(--zc-text-tertiary)]">{t("organizeGroupItemFrom")}</span><p className="mt-1 break-all text-[var(--zc-text-secondary)]">{activeItem.sourcePathSnapshot}</p></div><div><span className="text-xs text-[var(--zc-text-tertiary)]">{t("organizeGroupItemTo")}</span><p className="mt-1 break-all text-[var(--zc-text-secondary)]">{activeItem.proposedTargetPath}</p></div></div>
+                <div className="grid gap-2 text-sm"><div><span className="text-xs text-[var(--zc-text-tertiary)]">{t("organizeGroupItemFrom")}</span><p className="mt-1 break-all text-[var(--zc-text-secondary)]">{displayPathWithoutNamespace(activeItem.sourcePathSnapshot)}</p></div><div><span className="text-xs text-[var(--zc-text-tertiary)]">{t("organizeGroupItemTo")}</span><p className="mt-1 break-all text-[var(--zc-text-secondary)]">{displayPathWithoutNamespace(activeItem.proposedTargetPath)}</p></div></div>
                 <div
                   className="grid gap-1 rounded-[var(--zc-radius-row)] border border-[var(--zc-border)] bg-[var(--zc-surface-subtle)] p-3"
                   data-organize-semantic-explanation
@@ -1183,7 +1188,7 @@ export function OrganizeSuggestionsView() {
         title={t("organizeItemAcceptReviewTitle")}
         description={confirmItemAcceptance ? replaceCopy(t("organizeItemAcceptReviewDesc"), {
           reason: confirmItemAcceptance.item.reviewReasons.map((reason) => reviewReasonLabel(reason, t)).join(" · ") || t("organizeReasonFromAnalysis"),
-          target: confirmItemAcceptance.item.proposedTargetPath
+          target: displayPathWithoutNamespace(confirmItemAcceptance.item.proposedTargetPath)
         }) : ""}
         confirmLabel={t("organizeItemAcceptReviewConfirm")}
         cancelLabel={t("cancel")}

@@ -27,17 +27,22 @@ export async function prepareOperationRestoreIntent(
 ): Promise<RestoreExecutionIntent | null> {
   const t = currentT();
   const requestedIds = [...new Set(selectedIds instanceof Set ? [...selectedIds] : selectedIds)];
+  if (get().activeOperationKind || get().cleanupRestoreJobId) return null;
+  const preparation = createRestoreSessionId("operation_logs");
+  set({ restoreIntent: null, restorePreparationId: requestedIds.length ? preparation : null });
   if (!requestedIds.length) return null;
   try {
     const authoritativeLogs = await tauriApi.getOperationLogsByIds(requestedIds);
+    if (get().restorePreparationId !== preparation) return null;
     const resolution = resolveOperationRestoreSelection(authoritativeLogs, requestedIds);
     const intent = createRestoreExecutionIntent(
       "operation_logs",
       resolution,
-      createRestoreSessionId("operation_logs")
+      preparation
     );
     set({
       restoreIntent: intent,
+      restorePreparationId: null,
       restoreError: resolution.executableCount ? "" : t("restoreNoExecutableSelected"),
       restoreTechnicalError: "",
       lastRestoreResult: [],
@@ -47,8 +52,9 @@ export async function prepareOperationRestoreIntent(
     });
     return resolution.executableCount ? intent : null;
   } catch (error) {
+    if (get().restorePreparationId !== preparation) return null;
     const copy = localizedRestoreError(error, t);
-    set({ restoreError: copy.message, restoreTechnicalError: copy.technical });
+    set({ restorePreparationId: null, restoreError: copy.message, restoreTechnicalError: copy.technical });
     useAppStore.getState().showError(copy.message);
     return null;
   }
@@ -66,10 +72,15 @@ export async function confirmOperationRestore(
     return { status: "rejected", message };
   }
 
+  const expired = { status: "rejected", message: t("historyRestoreSessionExpired") } as const;
+  const available = () => get().restoreIntent === intent && !get().activeOperationKind && !get().cleanupRestoreJobId;
+  if (!available()) return expired;
   let authoritativeLogs: OperationLog[];
   try {
-  authoritativeLogs = await tauriApi.getOperationLogsByIds([...intent.selectedIds]);
+    authoritativeLogs = await tauriApi.getOperationLogsByIds([...intent.selectedIds]);
+    if (!available()) return expired;
   } catch (error) {
+    if (!available()) return expired;
     const copy = localizedRestoreError(error, t);
     set({ restoreError: copy.message, restoreTechnicalError: copy.technical });
     useAppStore.getState().showError(copy.message);
@@ -115,6 +126,7 @@ export async function confirmOperationRestore(
   });
 
   try {
+    if (get().restoreIntent !== intent || get().activeOperationKind !== "restore" || get().isOperationCanceling) return expired;
     const result = await tauriApi.restoreMoves(logs);
     const updatedById = new Map(result.logs.map((log) => [log.id, log]));
     const summary = summarizeOperationRestore(result.logs, intent.excludedCount);

@@ -173,7 +173,7 @@ pub(super) fn analyze_cleanup_candidates_with_provider(
                 )?;
                 parse_ai_cleanup_analysis_response(&retry_content).map_err(|error| {
                     format!(
-                        "{error} 已尝试清洗和重试，但仍失败。建议关闭 thinking，或换用 deepseek-v4-flash / qwen-plus 等更稳定的非思考模型。"
+                        "{error} 已尝试清洗和重试，但仍失败。请确认当前模型支持 JSON 输出，或换用其他对话模型。"
                     )
                 })?
             }

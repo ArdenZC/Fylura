@@ -1,6 +1,7 @@
 pub mod ai;
 pub mod analysis;
 pub mod app_control;
+pub mod app_updates;
 pub mod content;
 pub mod db;
 pub mod dedupe;

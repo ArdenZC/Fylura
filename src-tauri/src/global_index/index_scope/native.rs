@@ -152,21 +152,81 @@ fn checked_chain(path: &Path, root: &Path) -> bool {
     }
     false
 }
+fn installed_dependencies(path: &Path, modules: &Path, parent: &Path) -> bool {
+    // Bun and workspaces can omit the hidden npm lock. Check the enclosing
+    // project and the actual package ancestor, never enumerate siblings.
+    let project = plain(&parent.join("package.json"), false);
+    if project
+        && ([".package-lock.json", ".modules.yaml", ".yarn-integrity"]
+            .iter()
+            .any(|marker| plain(&modules.join(marker), false))
+            || [
+                "bun.lock",
+                "bun.lockb",
+                "pnpm-lock.yaml",
+                "yarn.lock",
+                "package-lock.json",
+            ]
+            .iter()
+            .any(|marker| plain(&parent.join(marker), false)))
+    {
+        return true;
+    }
+    let Ok(relative) = path.strip_prefix(modules) else {
+        return false;
+    };
+    let mut parts = relative.iter();
+    let Some(name) = parts.next() else {
+        return false;
+    };
+    let mut package = modules.join(name);
+    if name.as_encoded_bytes().starts_with(b"@") {
+        let Some(child) = parts.next() else {
+            return false;
+        };
+        package.push(child);
+    }
+    plain(&package.join("package.json"), false)
+        && (project
+            || plain(&modules.join(".bin"), true)
+            || plain(&modules.join(".modules.yaml"), false))
+}
+
 fn performance_root(path: &Path, root: &Path) -> Option<&'static str> {
     for dir in path.ancestors().take(64) {
-        if !dir.starts_with(root) {
+        if dir == root || !dir.starts_with(root) {
             break;
         }
         let name = dir.file_name().and_then(|s| s.to_str()).unwrap_or("");
         let parent = dir.parent().unwrap_or(root);
         let reason = match name {
-            "node_modules"
-                if plain(&parent.join("package.json"), false)
-                    && [".package-lock.json", ".modules.yaml", ".yarn-integrity"]
-                        .iter()
-                        .any(|marker| plain(&dir.join(marker), false)) =>
+            "node_modules" if installed_dependencies(path, dir, parent) => "npm_dependencies",
+            "objects"
+                if parent.ends_with(".git")
+                    && plain(&parent.join("HEAD"), false)
+                    && plain(&parent.join("refs"), true) =>
             {
-                "npm_dependencies"
+                "git_objects"
+            }
+            "registry"
+                if parent.ends_with(".cargo")
+                    && plain(&dir.join("CACHEDIR.TAG"), false)
+                    && plain(&dir.join("index"), true) =>
+            {
+                "cargo_registry"
+            }
+            "modules-2"
+                if parent.ends_with(".gradle/caches") && plain(&dir.join("files-2.1"), true) =>
+            {
+                "gradle_modules"
+            }
+            "Cache_Data" | "js" | "wasm"
+                if (name == "Cache_Data" && parent.ends_with("Cache")
+                    || name != "Cache_Data" && parent.ends_with("Code Cache"))
+                    && plain(&dir.join("index"), false)
+                    && plain(&dir.join("index-dir"), true) =>
+            {
+                "browser_cache"
             }
             ".venv" | "venv"
                 if plain(&dir.join("pyvenv.cfg"), false)
@@ -193,7 +253,54 @@ fn performance_root(path: &Path, root: &Path) -> Option<&'static str> {
     }
     None
 }
-fn protected_roots(source_root: &Path) -> Vec<PathBuf> {
+pub(super) struct KnownRoot {
+    path: PathBuf,
+    #[cfg(windows)]
+    directory_identity: String,
+    #[cfg(windows)]
+    alternate: Option<PathBuf>,
+}
+
+impl KnownRoot {
+    pub(super) fn observe(path: PathBuf, source: &Path) -> Option<Self> {
+        if !path.starts_with(source) {
+            return None;
+        }
+        let directory_identity = identity(&path)?;
+        #[cfg(not(windows))]
+        let _ = directory_identity;
+        Some(Self {
+            path,
+            #[cfg(windows)]
+            directory_identity,
+            #[cfg(windows)]
+            alternate: None,
+        })
+    }
+
+    pub(super) fn contains(&mut self, path: &Path) -> bool {
+        if path.starts_with(&self.path) {
+            return true;
+        }
+        #[cfg(windows)]
+        {
+            if self.alternate.as_ref().is_some_and(|p| path.starts_with(p)) {
+                return true;
+            }
+            // A case-sensitive directory can contain both "Windows" and
+            // "WINDOWS". Reuse a proven spelling only for the current batch.
+            if let Some(candidate) = windows::matching_ancestor(path, &self.path) {
+                if identity(candidate).as_ref() == Some(&self.directory_identity) {
+                    self.alternate = Some(candidate.to_owned());
+                    return true;
+                }
+            }
+        }
+        false
+    }
+}
+
+fn protected_roots(source_root: &Path) -> Vec<KnownRoot> {
     let _ = source_root;
     let mut roots = Vec::new();
     #[cfg(windows)]
@@ -204,34 +311,42 @@ fn protected_roots(source_root: &Path) -> Vec<PathBuf> {
             unsafe { GetWindowsDirectoryW(buffer.as_mut_ptr(), buffer.len() as u32) } as usize;
         if len > 0 && len < buffer.len() {
             let root = PathBuf::from(String::from_utf16_lossy(&buffer[..len]));
-            if root.starts_with(source_root) && identity(&root).is_some() {
+            if let Some(root) = KnownRoot::observe(root, source_root) {
                 roots.push(root);
             }
         }
     }
     #[cfg(target_os = "macos")]
     {
-        if Path::new("/System").starts_with(source_root) && identity(Path::new("/System")).is_some()
-        {
-            roots.push(PathBuf::from("/System"));
+        if let Some(root) = KnownRoot::observe(PathBuf::from("/System"), source_root) {
+            roots.push(root);
         }
     }
     // Keep an explicit mutable collection on unsupported test platforms too.
     roots.shrink_to_fit();
     roots
 }
-fn protected(path: &Path, source_root: &Path) -> bool {
-    protected_roots(source_root)
-        .iter()
-        .any(|root| path.starts_with(root))
+fn protected(
+    path: &Path,
+    source_root: &Path,
+    directory: bool,
+    boundaries: &mut [KnownRoot],
+) -> bool {
+    #[cfg(windows)]
+    if reserved_tree(path, source_root, directory) {
+        return true;
+    }
+    #[cfg(not(windows))]
+    let _ = (source_root, directory);
+    boundaries.iter_mut().any(|root| root.contains(path))
 }
-fn known_cache_roots(source_root: &Path) -> Vec<PathBuf> {
+fn known_cache_roots(source_root: &Path) -> Vec<KnownRoot> {
     let _ = source_root;
     let mut roots = Vec::new();
     #[cfg(target_os = "macos")]
     {
         if let Some(root) = dirs::cache_dir() {
-            if root.starts_with(source_root) && identity(&root).is_some() {
+            if let Some(root) = KnownRoot::observe(root, source_root) {
                 roots.push(root);
             }
         }
@@ -256,8 +371,8 @@ fn known_cache_roots(source_root: &Path) -> Vec<PathBuf> {
                 let path = PathBuf::from(String::from_utf16_lossy(unsafe {
                     std::slice::from_raw_parts(ptr, len)
                 }));
-                if path.starts_with(source_root) && identity(&path).is_some() {
-                    roots.push(path);
+                if let Some(root) = KnownRoot::observe(path, source_root) {
+                    roots.push(root);
                 }
             }
             unsafe { CoTaskMemFree(ptr.cast()) };
@@ -266,13 +381,10 @@ fn known_cache_roots(source_root: &Path) -> Vec<PathBuf> {
     roots.shrink_to_fit();
     roots
 }
-fn known_temporary_roots(source_root: &Path) -> Vec<PathBuf> {
-    let root = std::env::temp_dir();
-    if root.starts_with(source_root) && identity(&root).is_some() {
-        vec![root]
-    } else {
-        Vec::new()
-    }
+fn known_temporary_roots(source_root: &Path) -> Vec<KnownRoot> {
+    KnownRoot::observe(std::env::temp_dir(), source_root)
+        .into_iter()
+        .collect()
 }
 pub(crate) fn source_identity_current(source: &GlobalVolume) -> bool {
     #[cfg(windows)]
@@ -299,7 +411,7 @@ pub fn bind_rule(
     }
     let path = PathBuf::from(path);
     let root = Path::new(&source.mount_path);
-    if !checked_chain(&path, root) || protected(&path, root) {
+    if !checked_chain(&path, root) || protected(&path, root, true, &mut protected_roots(root)) {
         return Err(DbError::Validation("coverage_folder_not_permitted".into()));
     }
     let directory_identity = identity(&path)
@@ -442,9 +554,9 @@ fn observe_batch_with_context(
     // MFT cache is reset when the source mount or policy revision changes.
     // Path and source authorization admission remain per candidate/batch.
     let root = Path::new(&source.mount_path);
-    let boundaries = protected_roots(root);
-    let caches = known_cache_roots(root);
-    let temporary = known_temporary_roots(root);
+    let mut boundaries = protected_roots(root);
+    let mut caches = known_cache_roots(root);
+    let mut temporary = known_temporary_roots(root);
     let rules = if policy.mode == CoverageMode::Custom {
         policy
             .rules
@@ -468,7 +580,7 @@ fn observe_batch_with_context(
             {
                 return Decision::Exclude("outside_authorized_source");
             }
-            if boundaries.iter().any(|b| path.starts_with(b)) {
+            if protected(path, root, entry.is_directory, &mut boundaries) {
                 return Decision::Exclude("protected_boundary");
             }
             if entry.file_attributes
@@ -499,9 +611,9 @@ fn observe_batch_with_context(
                     let performance_reason = if !safe || policy.mode == CoverageMode::BroadCoverage
                     {
                         None
-                    } else if caches.iter().any(|cache| dir.starts_with(cache)) {
+                    } else if caches.iter_mut().any(|cache| cache.contains(dir)) {
                         Some("known_user_cache")
-                    } else if temporary.iter().any(|temp| dir.starts_with(temp)) {
+                    } else if temporary.iter_mut().any(|temp| temp.contains(dir)) {
                         Some("known_temporary_root")
                     } else {
                         performance_root(dir, root)
@@ -520,7 +632,6 @@ fn observe_batch_with_context(
                     };
                     let mut best: Option<(usize, bool, bool)> = None;
                     for (rule, current) in &rules {
-                        let literal = path.starts_with(&rule.path);
                         let current_matches = current.as_ref() == Some(&rule.directory_identity);
                         let anchor = if current_matches {
                             anchors
@@ -530,7 +641,16 @@ fn observe_batch_with_context(
                         } else {
                             None
                         };
-                        if !literal && anchor.is_none() {
+                        if anchor.is_none() && !dir.starts_with(&rule.path) {
+                            // A stale rule can have a differently cased spelling.
+                            // It must remain uncertain, never grant an include.
+                            #[cfg(windows)]
+                            if current_matches
+                                || windows::matching_ancestor(dir, Path::new(&rule.path)).is_none()
+                            {
+                                continue;
+                            }
+                            #[cfg(not(windows))]
                             continue;
                         }
                         let depth =
@@ -538,7 +658,7 @@ fn observe_batch_with_context(
                         if best.is_none_or(|(prior, include, _)| {
                             (depth, !rule.include) > (prior, !include)
                         }) {
-                            best = Some((depth, rule.include, !current_matches));
+                            best = Some((depth, rule.include, anchor.is_none()));
                         }
                     }
                     DirectoryFacts {
@@ -556,6 +676,16 @@ fn observe_batch_with_context(
                 explicit_rule: facts.explicit_rule,
                 ..Evidence::default()
             };
+            // A __pycache__ directory can also hold hand-written files.
+            // Only exempt the individual bytecode artifact.
+            if evidence.performance_reason.is_none()
+                && policy.mode != CoverageMode::BroadCoverage
+                && !entry.is_directory
+                && entry.name.ends_with(".pyc")
+                && dir.ends_with("__pycache__")
+            {
+                evidence.performance_reason = Some("python_bytecode");
+            }
             if !facts.safe
                 || facts.identity.is_none()
                 || !candidate_safe

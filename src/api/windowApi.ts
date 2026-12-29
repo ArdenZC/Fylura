@@ -22,7 +22,19 @@ export interface SearchNavigationAcknowledgement {
 export type WindowsFileManagerStatus = "unavailable" | "disabled" | "enabled" | "conflict" | "partial";
 export type WindowsFolderRequest = { path: string | null };
 
+export interface AppUpdateStatus {
+  latest: string | null;
+  available: boolean;
+  installable: boolean;
+}
+
 export const windowApi = {
+  checkAppUpdate(): Promise<AppUpdateStatus> {
+    return invokeCommand("check_app_update");
+  },
+  installAppUpdate(version: string, chinese: boolean): Promise<boolean> {
+    return invokeCommand("install_app_update", { version, chinese });
+  },
   getWindowsFileManagerStatus(): Promise<WindowsFileManagerStatus> {
     return invokeCommand("get_windows_file_manager_status");
   },

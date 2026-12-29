@@ -372,6 +372,27 @@ describe("Cleanup independent review behavior", () => {
     expect(container.querySelector('[data-workflow-steps] [data-workflow-state="blocked"]')?.getAttribute("aria-label")).toContain(t("workflowStateBlocked"));
   });
 
+  it("shows friendly drive and UNC cleanup roots but scans the original paths", async () => {
+    const paths = ["\\\\?\\D:\\Install_Package", "\\\\?\\UNC\\nas\\files", "/Users/me/?/docs"];
+    const labels = ["D:\\Install_Package", "\\\\nas\\files", paths[2]!];
+    const run = makeRun("run-namespaces", "completed", 0, { paths });
+    const startAnalysisRun = vi.fn(async () => run);
+    const api = commonApi(run, { startAnalysisRun });
+    await act(async () => root.render(createElement(CleanupView, { initialRoots: [...paths], api, t })));
+    await flush();
+
+    const scope = container.querySelector<HTMLParagraphElement>("p[title][aria-live=polite]");
+    expect(scope?.title).toBe(labels.join(" / "));
+    for (const label of labels) expect(scope?.textContent).toContain(label);
+    expect(scope?.textContent).not.toContain("\\\\?\\");
+
+    await act(async () => scopeButton().click());
+    await flush();
+    expect(startAnalysisRun).toHaveBeenCalledWith(expect.objectContaining({
+      scope: { kind: "approvedCleanupPaths", paths }
+    }));
+  });
+
   it("creates one request key per scan intent and blocks duplicate submission", async () => {
     const runA = makeRun("run-a", "completed");
     const runB = makeRun("run-b", "completed");

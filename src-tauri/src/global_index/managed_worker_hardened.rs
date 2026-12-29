@@ -11,7 +11,10 @@ use super::models::{
 use crate::ai::{
     schema::{AIChatMessage, AIChatRequest, AIProviderKind, AIProviderOptions},
     semantic::{SemanticAssessmentV1, SemanticSourceBinding},
-    settings::{get_ai_settings_for_db, normalize_ai_settings, provider_for_settings, AISettings},
+    settings::{
+        get_ai_settings_for_db_with_revision, normalize_ai_settings, provider_for_settings,
+        AISettings,
+    },
 };
 use crate::db::{Database, DbError};
 use crate::{
@@ -36,10 +39,6 @@ const RESOURCE_POLICY_RECHECK: Duration = Duration::from_secs(5);
 pub(crate) struct ManagedAiJob {
     pub id: String,
     pub global_entry_id: String,
-    #[allow(
-        dead_code,
-        reason = "retained in the durable job record for audit and forward-compatible scope checks"
-    )]
     pub managed_scope_id: String,
     pub input_fingerprint: String,
     pub provider: String,
@@ -332,7 +331,10 @@ impl Database {
                        managed.enabled, volume.enabled,
                        entry.volume_id, entry.platform_file_id, entry.name,
                        entry.size, entry.modified_at_fs, entry.is_directory,
-                       entry.is_stale, COALESCE(state.user_corrected, 0)
+                       entry.is_stale, COALESCE(state.user_corrected, 0),
+                       entry.path, entry.source_provider, volume.coverage_pending = 0
+                           AND volume.fts_bulk_build = 0
+                           AND (volume.platform != 'windows' OR volume.scope_authorization_state = 'authorized')
                 FROM ai_jobs job
                 JOIN managed_scopes scope ON scope.id = job.managed_scope_id
                 JOIN managed_entries managed
@@ -362,6 +364,9 @@ impl Database {
                         row.get::<_, i64>(13)? != 0,
                         row.get::<_, i64>(14)? != 0,
                         row.get::<_, i64>(15)? != 0,
+                        row.get::<_, String>(16)?,
+                        row.get::<_, String>(17)?,
+                        row.get::<_, bool>(18)?,
                     ))
                 },
             )
@@ -383,6 +388,9 @@ impl Database {
             is_directory,
             is_stale,
             user_corrected,
+            current_path,
+            source_provider,
+            source_authorized,
         )) = row
         else {
             return Ok(ValidationDisposition::Stale("managed_ai_job_missing"));
@@ -408,6 +416,32 @@ impl Database {
         if is_stale || is_directory {
             return Ok(ValidationDisposition::Stale("global_entry_stale"));
         }
+        if !source_authorized
+            || current_path != job.path
+            || !super::repository::managed_scope_still_matches(
+                &conn,
+                &current_path,
+                &job.managed_scope_id,
+            )?
+        {
+            return Ok(ValidationDisposition::Stale("managed_ai_scope_changed"));
+        }
+        // Release the SQLite connection before checking the live file.
+        drop(conn);
+        #[cfg(windows)]
+        if source_provider == super::models::PROVIDER_WINDOWS_MFT_USN
+            && super::windows::service::visibility::readable_size(
+                &current_path,
+                &volume_id,
+                &platform_file_id,
+                false,
+            )
+            .is_none()
+        {
+            return Ok(ValidationDisposition::Stale("managed_ai_entry_unreadable"));
+        }
+        #[cfg(not(windows))]
+        let _ = source_provider;
         let current_fingerprint = metadata_fingerprint(
             &volume_id,
             &platform_file_id,
@@ -721,6 +755,18 @@ impl Drop for ManagedAiWorker {
     }
 }
 
+struct ActiveJob {
+    active: Arc<AtomicUsize>,
+    wake: SyncSender<()>,
+}
+
+impl Drop for ActiveJob {
+    fn drop(&mut self) {
+        self.active.fetch_sub(1, Ordering::AcqRel);
+        let _ = self.wake.try_send(());
+    }
+}
+
 fn run_worker(
     db: Database,
     stop: Arc<AtomicBool>,
@@ -735,13 +781,13 @@ fn run_worker(
     let mut next_resource_slot = 1_u64;
     while !stop.load(Ordering::Acquire) {
         reap_finished(&mut handles);
-        let settings = get_ai_settings_for_db(&db)
-            .map(normalize_ai_settings)
+        let settings = get_ai_settings_for_db_with_revision(&db)
+            .map(|(settings, revision)| (normalize_ai_settings(settings), revision))
             .ok()
-            .filter(|settings| settings.enabled);
+            .filter(|(settings, _)| settings.enabled);
         db.set_managed_ai_work_wakes_armed(settings.is_some());
         let mut policy_blocked_with_pending_work = false;
-        if let Some(settings) = settings {
+        if let Some((settings, revision)) = settings {
             let desired_provider = match settings.provider {
                 AIProviderKind::Ollama => "local",
                 AIProviderKind::OpenAICompatible => "cloud",
@@ -804,17 +850,29 @@ fn run_worker(
                 let db_for_job = db.clone();
                 let active_for_job = active.clone();
                 let settings_for_job = settings.clone();
+                let revision_for_job = revision.clone();
                 let job_for_thread = job.clone();
                 let wake_for_job = wake_tx.clone();
+                let stop_for_job = stop.clone();
                 active.fetch_add(1, Ordering::AcqRel);
                 let handle = thread::Builder::new()
                     .name(format!("fylura-managed-ai-{}", job.id))
                     .spawn(move || {
+                        // Release the scheduler lease before waking the next
+                        // worker, including when a provider unwinds.
+                        let _job = ActiveJob {
+                            active: active_for_job,
+                            wake: wake_for_job,
+                        };
+                        let _lease = lease;
                         let _ = crate::resource_governor::apply_thread_qos(WorkClass::Background);
-                        process_job(&db_for_job, &job_for_thread, &settings_for_job);
-                        drop(lease);
-                        active_for_job.fetch_sub(1, Ordering::AcqRel);
-                        let _ = wake_for_job.try_send(());
+                        process_job(
+                            &db_for_job,
+                            &job_for_thread,
+                            &settings_for_job,
+                            &revision_for_job,
+                            &stop_for_job,
+                        );
                     });
                 match handle {
                     Ok(handle) => handles.push(handle),
@@ -861,7 +919,13 @@ fn reap_finished(handles: &mut Vec<JoinHandle<()>>) {
     }
 }
 
-fn process_job(db: &Database, job: &ManagedAiJob, settings: &AISettings) {
+fn process_job(
+    db: &Database,
+    job: &ManagedAiJob,
+    settings: &AISettings,
+    revision: &str,
+    stop: &AtomicBool,
+) {
     if !settings.enabled {
         let _ = db.block_managed_ai_job(job, "ai_disabled");
         return;
@@ -879,12 +943,33 @@ fn process_job(db: &Database, job: &ManagedAiJob, settings: &AISettings) {
         return;
     }
 
-    if !apply_validation(db, job, expected_provider) {
-        return;
-    }
     let request = build_managed_ai_request(job, settings);
     let provider = provider_for_settings(settings);
-    match provider.chat_json(request) {
+    // The scheduler may have waited after the provider snapshot was taken.
+    // Credential rotation alone can leave the SQLite revision unchanged.
+    let still_current = || {
+        get_ai_settings_for_db_with_revision(db).is_ok_and(|(current, id)| {
+            current.enabled && id == revision && current.api_key == settings.api_key
+        })
+    };
+    if !still_current() {
+        let _ = db.stale_managed_ai_job(job, "managed_ai_settings_changed");
+        return;
+    }
+    if stop.load(Ordering::Acquire) || !apply_validation(db, job, expected_provider) {
+        return;
+    }
+    let result = provider.chat_json_with_cancellation(request, &|| stop.load(Ordering::Acquire));
+    if stop.load(Ordering::Acquire) {
+        // Startup already recovers interrupted jobs. Shutdown is not a
+        // provider failure and must not consume another retry.
+        return;
+    }
+    if !still_current() {
+        let _ = db.stale_managed_ai_job(job, "managed_ai_settings_changed");
+        return;
+    }
+    match result {
         Ok(response) => {
             if !apply_validation(db, job, expected_provider) {
                 return;
@@ -1125,7 +1210,7 @@ mod tests {
     };
     use crate::global_index::models::{
         AddManagedScopeRequest, GlobalEntryInput, GlobalVolume, UpdateManagedScopePolicyRequest,
-        INDEX_STATUS_READY, PROVIDER_WINDOWS_MFT_USN,
+        INDEX_STATUS_READY, PROVIDER_RECURSIVE_FALLBACK,
     };
     use crate::scheduler::{
         PlatformResourcePolicy, ResourceCapacities, ResourcePolicyDecision, SchedulerConfig,
@@ -1136,10 +1221,27 @@ mod tests {
         net::{TcpListener, TcpStream},
         path::PathBuf,
         sync::mpsc,
-        time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+        time::{Duration, Instant},
     };
 
     struct TestDatabaseDirectory(PathBuf);
+
+    #[test]
+    fn active_job_releases_slot_and_wakes_worker_on_unwind() {
+        let active = Arc::new(AtomicUsize::new(1));
+        let (wake, receive) = mpsc::sync_channel(1);
+        let guard = ActiveJob {
+            active: active.clone(),
+            wake,
+        };
+        let result = std::panic::catch_unwind(move || {
+            let _guard = guard;
+            panic!("simulated provider unwind");
+        });
+        assert!(result.is_err());
+        assert_eq!(active.load(Ordering::Acquire), 0);
+        assert_eq!(receive.try_recv(), Ok(()));
+    }
 
     struct SwitchableAiResourcePolicy(AtomicBool);
 
@@ -1168,10 +1270,7 @@ mod tests {
 
     impl TestDatabaseDirectory {
         fn new() -> Self {
-            let nonce = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .expect("clock")
-                .as_nanos();
+            let nonce = uuid::Uuid::new_v4();
             let base = std::env::var_os("ZC_TEST_DATA_ROOT")
                 .map(PathBuf::from)
                 .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(".tmp-tests"));
@@ -1367,7 +1466,8 @@ mod tests {
             drive_kind: "fixed".to_string(),
             enabled: true,
             scope_authorization_state: "authorized".to_string(),
-            provider: PROVIDER_WINDOWS_MFT_USN.to_string(),
+            // Synthetic file references are unsuitable for the NTFS handle gate.
+            provider: PROVIDER_RECURSIVE_FALLBACK.to_string(),
             index_status: INDEX_STATUS_READY.to_string(),
             last_error: None,
             journal_id: Some("1".to_string()),
@@ -1396,9 +1496,130 @@ mod tests {
             file_attributes: 0,
             is_hidden: false,
             is_system: false,
-            source_provider: PROVIDER_WINDOWS_MFT_USN.to_string(),
+            source_provider: PROVIDER_RECURSIVE_FALLBACK.to_string(),
             last_seen_at: 2,
         }
+    }
+
+    fn claim_fixture(db: &Database) -> ManagedAiJob {
+        db.upsert_global_volume(&worker_test_volume()).unwrap();
+        db.add_managed_scope(AddManagedScopeRequest {
+            path: r"C:\Managed\WakeTest".to_string(),
+            global_entry_id: None,
+            enabled: true,
+            allow_local_ai: true,
+            allow_cloud_ai: false,
+        })
+        .unwrap();
+        db.upsert_global_entries_batch(&[worker_test_entry(0)])
+            .unwrap();
+        db.claim_next_managed_ai_job("local").unwrap().unwrap()
+    }
+
+    #[test]
+    fn managed_dispatch_rechecks_scope_path_and_volume_even_if_fingerprint_matches() {
+        let dir = TestDatabaseDirectory::new();
+        let db = Database::open(dir.database_path()).unwrap();
+        let job = claim_fixture(&db);
+        let check = |job: &ManagedAiJob| db.validate_managed_ai_job(job, "local").unwrap();
+        assert_eq!(check(&job), ValidationDisposition::Valid);
+        db.conn()
+            .unwrap()
+            .execute("UPDATE global_volumes SET coverage_pending = 1", [])
+            .unwrap();
+        assert_eq!(
+            check(&job),
+            ValidationDisposition::Stale("managed_ai_scope_changed")
+        );
+        db.conn()
+            .unwrap()
+            .execute("UPDATE global_volumes SET coverage_pending = 0", [])
+            .unwrap();
+        let mut moved = job.clone();
+        moved.path = r"C:\Managed\WakeTest-other\file-0.txt".into();
+        db.conn()
+            .unwrap()
+            .execute(
+                "UPDATE global_entries SET path=?1 WHERE id=?2",
+                params![moved.path, job.global_entry_id],
+            )
+            .unwrap();
+        assert_eq!(
+            check(&job),
+            ValidationDisposition::Stale("managed_ai_scope_changed")
+        );
+        assert_eq!(
+            check(&moved),
+            ValidationDisposition::Stale("managed_ai_scope_changed")
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_managed_dispatch_fails_closed_for_an_unprovable_ntfs_identity() {
+        let dir = TestDatabaseDirectory::new();
+        let db = Database::open(dir.database_path()).unwrap();
+        let job = claim_fixture(&db);
+        db.conn()
+            .unwrap()
+            .execute(
+                "UPDATE global_entries SET source_provider=?1 WHERE id=?2",
+                params![
+                    crate::global_index::models::PROVIDER_WINDOWS_MFT_USN,
+                    job.global_entry_id
+                ],
+            )
+            .unwrap();
+        assert_eq!(
+            db.validate_managed_ai_job(&job, "local").unwrap(),
+            ValidationDisposition::Stale("managed_ai_entry_unreadable")
+        );
+    }
+
+    #[test]
+    fn settings_changed_after_claim_prevent_a_metadata_request() {
+        let dir = TestDatabaseDirectory::new();
+        let db = Database::open(dir.database_path()).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let credentials = InMemoryCredentialStore::default();
+        let settings = AISettings {
+            enabled: true,
+            provider: AIProviderKind::Ollama,
+            preset: AIProviderPresetId::Ollama,
+            base_url: format!("http://{}", listener.local_addr().unwrap()),
+            model: "test-model".into(),
+            timeout_seconds: 5,
+            send_full_path: true,
+            ..AISettings::default()
+        };
+        save_ai_settings_with_store(&db, &settings, &credentials).unwrap();
+        let (snapshot, revision) = get_ai_settings_for_db_with_revision(&db).unwrap();
+        let job = claim_fixture(&db);
+        save_ai_settings_with_store(
+            &db,
+            &AISettings {
+                send_full_path: false,
+                ..settings
+            },
+            &credentials,
+        )
+        .unwrap();
+        process_job(&db, &job, &snapshot, &revision, &AtomicBool::new(false));
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+        let reason: String = db
+            .conn()
+            .unwrap()
+            .query_row(
+                "SELECT last_error FROM ai_jobs WHERE id=?1 AND status='stale'",
+                [&job.id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(reason, "managed_ai_settings_changed");
     }
 
     fn query_global_entry_id(db: &Database, path: &str) -> String {
@@ -1507,7 +1728,7 @@ mod tests {
             file_attributes: 0,
             is_hidden: false,
             is_system: false,
-            source_provider: PROVIDER_WINDOWS_MFT_USN.to_string(),
+            source_provider: PROVIDER_RECURSIVE_FALLBACK.to_string(),
             last_seen_at: modified_at,
         };
         db.upsert_global_entries_batch(std::slice::from_ref(&entry))
@@ -1883,6 +2104,32 @@ mod tests {
         drop(db);
     }
 
+    // The loopback fixture signals after sending a reply. At that point the
+    // worker can still be reading it. Shutdown cancels pending I/O, so wait
+    // for the durable completion being tested before requesting shutdown.
+    fn wait_for_completed_jobs(db: &Database, expected: i64) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let count: i64 = db
+                .conn()
+                .unwrap()
+                .query_row(
+                    "SELECT COUNT(*) FROM ai_jobs WHERE status = 'completed'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            if count == expected {
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "expected {expected} completed jobs, found {count}"
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
     #[test]
     fn queued_work_wakes_idle_worker_and_child_completion_refills_queue() {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind local Ollama fixture");
@@ -1940,6 +2187,7 @@ mod tests {
                 Err(_) => break,
             }
         }
+        wait_for_completed_jobs(&db, 3);
         worker.shutdown();
         server.stop_and_join();
         assert_eq!(
@@ -2046,6 +2294,7 @@ mod tests {
         served_rx
             .recv_timeout(Duration::from_secs(5))
             .expect("settings control wake processes previously pending durable work");
+        wait_for_completed_jobs(&db, 1);
         worker.shutdown();
         server.stop_and_join();
 
@@ -2128,6 +2377,7 @@ mod tests {
         served_rx
             .recv_timeout(Duration::from_secs(5))
             .expect("resource policy notification wakes and processes pending work");
+        wait_for_completed_jobs(&db, 1);
         worker.shutdown();
         server.stop_and_join();
 

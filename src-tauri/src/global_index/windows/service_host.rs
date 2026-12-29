@@ -302,6 +302,8 @@ impl ServiceRuntime {
                 should_defer_initial_mft_metadata(&command, filename_first_enabled);
             let mut sink = PipeSink {
                 connection,
+                request_id: &request.request_id,
+                lookup_sequence: 0,
                 cancel: self.cancel.clone(),
                 defer_initial_mft_metadata,
             };
@@ -443,6 +445,8 @@ fn source_id(command: &IndexServiceCommand) -> &str {
 
 struct PipeSink<'a> {
     connection: &'a mut dyn IndexServiceConnection,
+    request_id: &'a str,
+    lookup_sequence: u64,
     cancel: Arc<AtomicBool>,
     defer_initial_mft_metadata: bool,
 }
@@ -459,6 +463,17 @@ fn should_defer_initial_mft_metadata(
 }
 
 impl PipeSink<'_> {
+    fn next_lookup(&mut self) -> Result<String, GlobalIndexError> {
+        self.lookup_sequence = self
+            .lookup_sequence
+            .checked_add(1)
+            .ok_or_else(|| Self::lookup_error("lookup_sequence_exhausted".into()))?;
+        Ok(super::service::lookup_key(
+            self.request_id,
+            self.lookup_sequence,
+        ))
+    }
+
     fn ensure_running(&self) -> Result<(), GlobalIndexError> {
         if self.cancel.load(Ordering::Acquire) {
             Err(GlobalIndexError::Paused)
@@ -552,7 +567,7 @@ impl GlobalIndexSink for PipeSink<'_> {
         parent_platform_file_id: &str,
     ) -> Result<Option<String>, GlobalIndexError> {
         self.ensure_running()?;
-        let lookup_id = uuid::Uuid::new_v4().to_string();
+        let lookup_id = self.next_lookup()?;
         self.connection
             .send_event(IndexServiceEvent::ResolveParentPath {
                 lookup_id: lookup_id.clone(),
@@ -566,7 +581,7 @@ impl GlobalIndexSink for PipeSink<'_> {
             .map_err(Self::lookup_error)?
         {
             IndexServiceLookupResponse::ParentPath { path, .. } => Ok(path),
-            IndexServiceLookupResponse::Entry { .. } => Err(Self::lookup_error(
+            _ => Err(Self::lookup_error(
                 "unexpected entry lookup response".to_string(),
             )),
         }
@@ -580,7 +595,7 @@ impl GlobalIndexSink for PipeSink<'_> {
         name: &str,
     ) -> Result<Option<GlobalEntry>, GlobalIndexError> {
         self.ensure_running()?;
-        let lookup_id = uuid::Uuid::new_v4().to_string();
+        let lookup_id = self.next_lookup()?;
         self.connection
             .send_event(IndexServiceEvent::FindEntryByIdentity {
                 lookup_id: lookup_id.clone(),
@@ -596,9 +611,35 @@ impl GlobalIndexSink for PipeSink<'_> {
             .map_err(Self::lookup_error)?
         {
             IndexServiceLookupResponse::Entry { entry, .. } => Ok(*entry),
-            IndexServiceLookupResponse::ParentPath { .. } => Err(Self::lookup_error(
+            _ => Err(Self::lookup_error(
                 "unexpected parent-path lookup response".to_string(),
             )),
+        }
+    }
+
+    fn reconcile_directory(
+        &mut self,
+        volume_id: &str,
+        old_id: &str,
+        new_id: &str,
+    ) -> Result<bool, GlobalIndexError> {
+        self.ensure_running()?;
+        let lookup_id = self.next_lookup()?;
+        self.connection
+            .send_event(IndexServiceEvent::ReconcileDirectory {
+                lookup_id: lookup_id.clone(),
+                volume_id: volume_id.to_owned(),
+                old_id: old_id.to_owned(),
+                new_id: new_id.to_owned(),
+            })
+            .map_err(Self::lookup_error)?;
+        match self
+            .connection
+            .read_lookup_response(&lookup_id)
+            .map_err(Self::lookup_error)?
+        {
+            IndexServiceLookupResponse::Reconciled { applied, .. } => Ok(applied),
+            _ => Err(Self::lookup_error("unexpected directory response".into())),
         }
     }
 

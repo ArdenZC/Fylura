@@ -201,7 +201,7 @@ compatibility contract.
 | `get_ai_feature_readiness` | `read_only` | main | Read the current provider, Managed AI scope and Cleanup readiness projection | default | no | readiness projection contract |
 | `save_ai_settings` | `credential_mutation` | main | Credential store plus metadata | default | yes | credential transaction tests |
 | `list_ai_provider_presets` | `read_only` | main | Read static presets | default | no | command permission contract |
-| `list_ai_models` | `read_only` | main | Network request, no persistence | default | no | model discovery tests |
+| `list_ai_models` | `read_only` | main | Model list GET only. Automatic requests require enabled, saved, same-origin settings or local Ollama. No file contents. | default | no | model discovery tests |
 | `test_ai_provider_connection` | `read_only` | main | Network request, no persistence | default | no | redirect tests |
 | `list_ai_request_traces` | `read_only` | main | Read in-memory diagnostics | default | no | trace redaction tests |
 | `clear_ai_request_traces` | `main_state_mutation` | main | Clear in-memory diagnostics | default | yes | trace lifecycle tests |
@@ -224,6 +224,8 @@ compatibility contract.
 | `acknowledge_search_navigation` | `window_internal` | main | Confirm applied/rejected navigation with fixed generation/nonce/Search session/revision/outcome DTO; caller generation and armed Rust request must match; no view/path/SQL or execution authority | default | yes | shared Rust handoff and mounted commit tests |
 | `get_global_hotkey_status` | `read_only` | main | Read hotkey status | default | no | command permission contract |
 | `register_global_search_hotkey` | `main_state_mutation` | main | Register global shortcut | default | yes | command permission contract |
+| `check_app_update` | `read_only` | main | Read stable release metadata from the fixed Fylura repository | default | no | command permission contract |
+| `install_app_update` | `main_state_mutation` | main | Recheck newer stable release, require native confirmation and verify version-bound signature before install | default | yes | command permission contract |
 | `get_windows_file_manager_status` | `read_only` | main | Read per-user Windows folder integration | default | no | command permission contract |
 | `set_windows_file_manager` | `main_state_mutation` | main | Apply or restore the three fixed current-user Shell entries | default | yes | command permission contract |
 | `take_windows_folder_request` | `main_state_mutation` | main | Consume a transient Browse navigation request | default | yes | command permission contract |

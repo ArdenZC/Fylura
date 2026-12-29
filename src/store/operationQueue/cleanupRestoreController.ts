@@ -25,15 +25,19 @@ import {
 } from "./restoreIntentResolver";
 
 export async function prepareCleanupRestoreIntent(
-  { set }: OperationQueueControllerContext,
+  { get, set }: OperationQueueControllerContext,
   items: readonly CleanupTrashItem[]
 ): Promise<RestoreExecutionIntent | null> {
   const t = currentT();
   const selectedIds = [...new Set(items.map((item) => item.id))];
+  if (get().activeOperationKind || get().cleanupRestoreJobId) return null;
+  const preparation = createRestoreSessionId("cleanup_trash");
+  set({ restoreIntent: null, restorePreparationId: selectedIds.length ? preparation : null });
   if (!selectedIds.length) return null;
   try {
     const batchIds = [...new Set(items.map((item) => item.batchId).filter(Boolean))];
     const previews = await Promise.all(batchIds.map((batchId) => tauriApi.previewRestoreCleanupTrash(batchId)));
+    if (get().restorePreparationId !== preparation) return null;
     const authorities = new Map<string, CleanupPreviewAuthority>();
     for (const preview of previews) {
       for (const item of preview.items) authorities.set(item.id, { state: "ready", preview: item });
@@ -43,12 +47,13 @@ export async function prepareCleanupRestoreIntent(
       ...createRestoreExecutionIntent(
         "cleanup_trash",
         resolution,
-        createRestoreSessionId("cleanup_trash")
+        preparation
       ),
       batchIds: new Set(batchIds)
     } satisfies RestoreExecutionIntent;
     set({
       restoreIntent: intent,
+      restorePreparationId: null,
       restoreError: resolution.executableCount ? "" : t("restoreNoExecutableSelected"),
       restoreTechnicalError: "",
       lastRestoreResult: [],
@@ -58,8 +63,9 @@ export async function prepareCleanupRestoreIntent(
     });
     return resolution.executableCount ? intent : null;
   } catch (error) {
+    if (get().restorePreparationId !== preparation) return null;
     const copy = localizedRestoreError(error, t);
-    set({ cleanupRestoreError: copy.message, restoreTechnicalError: copy.technical });
+    set({ restorePreparationId: null, cleanupRestoreError: copy.message, restoreTechnicalError: copy.technical });
     useAppStore.getState().showError(copy.message);
     return null;
   }
@@ -76,9 +82,13 @@ export async function confirmCleanupRestore(
     set({ cleanupRestoreError: message, restoreTechnicalError: "" });
     return { status: "rejected", message };
   }
+  const expired = { status: "rejected", message: t("historyRestoreSessionExpired") } as const;
+  const available = () => get().restoreIntent === intent && !get().activeOperationKind && !get().cleanupRestoreJobId;
+  if (!available()) return expired;
   try {
     const batchIds = [...(intent.batchIds ?? [])];
     const previews = await Promise.all(batchIds.map((batchId) => tauriApi.previewRestoreCleanupTrash(batchId)));
+    if (!available()) return expired;
     const authorities = new Map<string, CleanupPreviewAuthority>();
     for (const preview of previews) {
       for (const item of preview.items) authorities.set(item.id, { state: "ready", preview: item });
@@ -140,6 +150,8 @@ export async function confirmCleanupRestore(
           if (get().cleanupRestoreJobId === payload.jobId) set({ cleanupRestoreProgress: payload });
         });
       }
+      if (get().restoreIntent !== intent || get().cleanupRestoreJobId !== jobId ||
+          get().cleanupRestoreProgress?.cancelRequested || get().activeOperationKind) return expired;
       const result = await tauriApi.restoreCleanupTrashItems(actualIds, jobId);
       const summary = summarizeCleanupRestore(result, intent.excludedCount);
       set({
@@ -151,12 +163,16 @@ export async function confirmCleanupRestore(
       });
       await import("../useFileLibraryStore").then(({ useFileLibraryStore }) =>
         useFileLibraryStore.getState().refresh(useAppStore.getState().searchQuery).catch(() => undefined)
-      );
+      ).catch(() => undefined);
       await get().refreshOperationLogs().catch(() => undefined);
       const previewScope = get().previewScope;
       if (previewScope) await get().refreshPreviewsForScope(previewScope).catch(() => undefined);
-      if (result.failed > 0) {
-        useAppStore.getState().showError(`${t("historyRestoreFailed")}: ${result.failed.toLocaleString()}`);
+      if (summary.failed || summary.missing || summary.conflicts || (summary.canceled && summary.restored)) {
+        const message = t("historyCleanupRestoreResultLine").replace(
+          /\{(restored|conflicts|missing|failed|canceled|excluded)\}/g,
+          (_, key: keyof typeof summary) => summary[key].toLocaleString()
+        );
+        useAppStore.getState().showError(message);
       } else if (result.canceled > 0 && result.restored === 0) {
         useAppStore.getState().showSuccess(t("historyCleanupCanceled"));
       } else {
@@ -169,10 +185,12 @@ export async function confirmCleanupRestore(
       useAppStore.getState().showError(copy.message);
       return { status: "rejected", message: copy.message };
     } finally {
-      await unlisten?.();
-      set({ cleanupRestoreProgress: null, cleanupRestoreJobId: null });
+      if (get().cleanupRestoreJobId === jobId) set({ cleanupRestoreProgress: null, cleanupRestoreJobId: null });
+      // A listener teardown failure cannot undo an already committed restore.
+      if (unlisten) await Promise.resolve().then(unlisten).catch(() => undefined);
     }
   } catch (error) {
+    if (!available()) return expired;
     const copy = localizedRestoreError(error, t);
     set({ cleanupRestoreError: copy.message, restoreTechnicalError: copy.technical });
     useAppStore.getState().showError(copy.message);

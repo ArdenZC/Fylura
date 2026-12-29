@@ -1,5 +1,9 @@
 # Fylura Project Status
 
+2026-12-29 · The integration branch uses Windows index pipe v7. Upgrade the desktop and service together. Volume notifications coalesce independently. The service batches independent journal writes, bounds lookup proofs and requests desktop revalidation of small same-parent directory renames. Ambiguous changes still require recovery. Interrupted rebuilds keep their recovery intent. On macOS, failed Spotlight batches remain pending. History retention preserves unresolved recovery records. Restore rechecks confirmation after asynchronous previews and reports conflicts and missing items.
+
+The app can check for stable GitHub releases on demand or automatically when enabled (default off). Installation requires a newer signed release and native confirmation. Manual distribution remains in effect. Before enabling installation, supply the build-time public key via `FYLURA_UPDATER_PUBLIC_KEY`, publish a version-bound signed asset and matching `latest.json` under its release tag, and qualify the Windows upgrade and macOS restart paths. No signing key or release is included here. AI model discovery defaults on for matching enabled and saved providers when opening AI settings. It preserves custom models. The glass title bar, workspace menu and displayed Windows paths have been adjusted. Installed acceptance, production indexing measurements and native Apple Silicon validation remain open. RELEASE=NO_GO.
+
 2026-12-29 · The shared viewer presents long Word documents in one continuous scroll area with document-wide Find and page navigation. It loads nearby content on demand. The static HTML reader can show supported offline slide decks, bounded inline diagrams and step data without running scripts or requesting external resources. Styling limits no longer mark complete text as truncated. Saving an edited image copy uses the confirmed transfer workflow and platform-specific exclusive creation on Windows and macOS. Installed Windows and native macOS acceptance remain open.
 
 2026-12-28 · The integration candidate combines master through #659 with the Files navigation, AI settings, appearance, Windows folder routing and shared Quick Preview work below. macOS retains native Quick Look alongside the shared viewer and Mac keyboard and trackpad handling. The existing Windows NSIS package uses the new artwork. The separate installer design preview is offline and has no system access. Installed Windows and native macOS acceptance are still open. RELEASE=NO_GO remains in effect.
@@ -71,7 +75,7 @@ B at `78396908` and C at `e2d9d2c0` passed ordinary CI after targeted macOS foll
 
 ## S01-B and S02
 
-- #627, #625 and #626 are merged. Draft #623 retains the #616/#617 native diagnostics and coverage work, selected #624 accessibility and Safe Trash corrections, and the v3.42 baseline. The Windows index service and desktop must upgrade together to pipe v6. Rebuild pre-fix catalogs before qualification. Recheck two-account ACLs, service recovery, manifest parity and Explorer integration on the installed package.
+- #627, #625 and #626 are merged. Draft #623 retains the #616/#617 native diagnostics and coverage work, selected #624 accessibility and Safe Trash corrections, and the v3.42 baseline. Rebuild pre-fix catalogs before qualification. Recheck two-account ACLs, service recovery, manifest parity and Explorer integration on the installed package.
 - S02 component measurements cover Browse page merging, copy buffers, SQLite extension lookup and preview buffers on Linux. Native IPC, mounted volumes, long-running resources and platform performance gates remain open. The FR-04 section in the PRD records the S03 query inventory and proposed model.
 
 ## S01 native and integration status

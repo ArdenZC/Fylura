@@ -4,6 +4,7 @@ import type { CleanupRestorePreview, CleanupRestoreResult, CleanupTrashItem } fr
 const api = vi.hoisted(() => ({
   previewRestoreCleanupTrash: vi.fn(),
   restoreCleanupTrashItems: vi.fn(),
+  onCleanupRestoreProgress: vi.fn(),
   getOperationLogs: vi.fn()
 }));
 
@@ -11,6 +12,7 @@ vi.mock("../src/api/tauriApi", () => ({ tauriApi: api }));
 
 import { useFileLibraryStore } from "../src/store/useFileLibraryStore";
 import { useOperationQueueStore } from "../src/store/useOperationQueueStore";
+import { useAppStore } from "../src/store/useAppStore";
 
 function item(id: string, batchId = "batch-1"): CleanupTrashItem {
   return {
@@ -50,6 +52,8 @@ describe("cleanup restore confirmation intent", () => {
   beforeEach(() => {
     api.previewRestoreCleanupTrash.mockReset();
     api.restoreCleanupTrashItems.mockReset();
+    api.onCleanupRestoreProgress.mockReset().mockResolvedValue(() => undefined);
+    useAppStore.setState({ language: "zh", showError: vi.fn(), showSuccess: vi.fn() });
     api.getOperationLogs.mockReset().mockResolvedValue([]);
     useFileLibraryStore.setState({ refresh: vi.fn(async () => undefined) });
     useOperationQueueStore.setState({
@@ -61,6 +65,52 @@ describe("cleanup restore confirmation intent", () => {
       cleanupRestoreJobId: null,
       lastRestoreSummary: null
     });
+  });
+
+  it("cannot restore after dismissal while the native progress listener is pending", async () => {
+    api.previewRestoreCleanupTrash.mockResolvedValue(preview([first]));
+    const queue = useOperationQueueStore.getState();
+    const intent = await queue.prepareCleanupRestoreIntent([first]);
+    const unlisten = vi.fn();
+    let resume!: () => void;
+    api.onCleanupRestoreProgress.mockImplementationOnce(() => new Promise((resolve) => {
+      resume = () => resolve(unlisten);
+    }));
+    const pending = queue.confirmCleanupRestore(intent!.sessionId);
+    await vi.waitFor(() => expect(api.onCleanupRestoreProgress).toHaveBeenCalledOnce());
+    queue.invalidateRestoreIntent();
+    resume();
+    expect((await pending).status).toBe("rejected");
+    expect(api.restoreCleanupTrashItems).not.toHaveBeenCalled();
+    expect(unlisten).toHaveBeenCalledOnce();
+    expect(useOperationQueueStore.getState().cleanupRestoreJobId).toBeNull();
+  });
+
+  it("rejects a repeated click before both previews resolve", async () => {
+    api.previewRestoreCleanupTrash.mockResolvedValue(preview([first, second]));
+    api.restoreCleanupTrashItems.mockResolvedValue(successResult);
+    const queue = useOperationQueueStore.getState();
+    const intent = await queue.prepareCleanupRestoreIntent([first, second]);
+    const outcomes = await Promise.all([queue.confirmCleanupRestore(intent!.sessionId), queue.confirmCleanupRestore(intent!.sessionId)]);
+    expect(outcomes.map((result) => result.status).sort()).toEqual(["executed", "rejected"]);
+    expect(api.restoreCleanupTrashItems).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    { restored: 0, conflicts: 2, missing: 0 },
+    { restored: 0, conflicts: 0, missing: 2 },
+    { restored: 1, conflicts: 0, missing: 1 },
+  ])("reports conflict and missing counts, never a success toast for %j", async (counts) => {
+    api.previewRestoreCleanupTrash.mockResolvedValue(preview([first, second]));
+    api.restoreCleanupTrashItems.mockResolvedValue({ ...successResult, ...counts });
+    const queue = useOperationQueueStore.getState();
+    const intent = await queue.prepareCleanupRestoreIntent([first, second]);
+    expect((await queue.confirmCleanupRestore(intent!.sessionId)).status).toBe("executed");
+    expect(useOperationQueueStore.getState().lastRestoreSummary).toMatchObject(counts);
+    expect(useAppStore.getState().showSuccess).not.toHaveBeenCalled();
+    expect(useAppStore.getState().showError).toHaveBeenCalledWith(expect.stringContaining(
+      `已恢复 ${counts.restored} · 路径冲突 ${counts.conflicts} · 源文件缺失 ${counts.missing}`
+    ));
   });
 
   it("fails closed when a related batch preview rejects", async () => {

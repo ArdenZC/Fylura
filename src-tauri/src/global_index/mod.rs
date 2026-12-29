@@ -18,6 +18,11 @@ pub(crate) mod wake;
 
 #[cfg(target_os = "macos")]
 pub mod macos;
+// The Spotlight replay queue has no native dependencies. Exercise its actual
+// write and checkpoint boundaries on every test host.
+#[cfg(all(test, not(target_os = "macos")))]
+#[path = "macos/pending.rs"]
+mod macos_pending;
 #[cfg(target_os = "windows")]
 pub mod windows;
 

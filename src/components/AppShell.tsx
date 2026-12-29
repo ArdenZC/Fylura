@@ -723,8 +723,8 @@ export const Sidebar = memo(function Sidebar({
   }, [wsMenuOpen]);
 
   useEffect(() => {
-    if (floating && wsMenuOpen) wsMenuRef.current?.querySelector<HTMLButtonElement>('[role="menuitem"]')?.focus();
-  }, [floating, wsMenuOpen]);
+    if (wsMenuOpen) wsMenuRef.current?.querySelector<HTMLButtonElement>('[role="menuitem"]')?.focus({ preventScroll: true });
+  }, [wsMenuOpen]);
 
   function openAISettings() {
     openAIProcessingModeSettings(setView, requestSettingsSection);
@@ -813,7 +813,7 @@ export const Sidebar = memo(function Sidebar({
         {wsMenuOpen ? (
           <div className="zc-ws-popover" role="menu" aria-label={t("localWorkspace")}
             onKeyDown={event => {
-              if (!floating || !["ArrowUp", "ArrowDown", "Home", "End"].includes(event.key)) return;
+              if (!["ArrowUp", "ArrowDown", "Home", "End"].includes(event.key)) return;
               const entries = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'));
               const index = entries.indexOf(event.target as HTMLButtonElement);
               const next = event.key === "Home" ? 0 : event.key === "End" ? entries.length - 1

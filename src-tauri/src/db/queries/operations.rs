@@ -870,20 +870,25 @@ impl Database {
         let mut conn = self.conn()?;
         let tx = conn.transaction()?;
 
+        // Age alone cannot discharge a journal obligation. Keep unknown phases,
+        // pending work, manual review and both kinds of outstanding source claim.
+        // Only invalidate a batch if one of its rows will actually be pruned.
+        const PRUNABLE: &str = "
+            created_at < ?1
+            AND status IN ('success', 'failed', 'skipped')
+            AND operation_phase IN ('completed', 'rolled_back')
+            AND restore_status IN ('not_restored', 'restored', 'failed', 'unavailable', 'canceled')
+            AND restore_phase IN ('idle', 'completed', 'rolled_back')
+            AND source_claim_path IS NULL AND restore_claim_path IS NULL";
         tx.execute(
-            r#"
-            UPDATE operation_batches
-            SET is_complete = 0
-            WHERE id IN (
-                SELECT DISTINCT batch_id
-                FROM operation_logs
-                WHERE created_at < ?1
-            )
-            "#,
+            &format!(
+                "UPDATE operation_batches SET is_complete = 0
+                WHERE id IN (SELECT DISTINCT batch_id FROM operation_logs WHERE {PRUNABLE})"
+            ),
             params![prune_before],
         )?;
         tx.execute(
-            "DELETE FROM operation_logs WHERE created_at < ?1",
+            &format!("DELETE FROM operation_logs WHERE {PRUNABLE}"),
             params![prune_before],
         )?;
         tx.execute(

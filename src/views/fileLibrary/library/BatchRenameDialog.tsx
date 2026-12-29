@@ -5,7 +5,7 @@ import { ModalPortal } from "../../../components/modal/ModalPortal";
 import type { FileLibrarySummary, OperationPreview } from "../../../types/domain";
 import type { Translator } from "../../../types/ui";
 import { buttonPrimary, buttonSecondary, cn, inputSurface, raisedSurface } from "../../../utils/tw";
-import { localizedStableError, readableError } from "../../../utils/viewHelpers";
+import { localizedStableError, readableError, displayPathWithoutNamespace } from "../../../utils/viewHelpers";
 import {
   BATCH_RENAME_LIMIT,
   collectExecutableBatchRenamePreviews,
@@ -323,7 +323,7 @@ export function BatchRenameDialog({ files, t, onClose, onPreview, onContinue, ge
               return <li key={row.file.id} className="grid min-w-0 grid-cols-[minmax(0,1fr)] sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(160px,0.8fr)_auto] items-center gap-2 px-3 py-2" data-batch-rename-status={skippedIds.has(row.file.id) ? "skipped" : isBlocked ? "blocked" : preview ? "ready" : "pending"}>
                 <span className="min-w-0 break-all text-sm" title={row.file.name}>{row.file.name}</span>
                 <input className={cn(inputSurface, "min-w-0")} value={row.name} disabled={busy} aria-label={`${t("libraryBatchRenameTarget")}: ${row.file.name}`} aria-invalid={Boolean(row.localError || rowError || isBlocked)} onChange={(event) => setRowName(row.file.id, event.target.value)}/>
-                <div className="grid min-w-0 gap-1 text-xs"><span className={cn("break-words", row.localError || rowError || isBlocked ? "text-[var(--zc-danger-text)]" : "text-[var(--zc-text-secondary)]")}>{statusFor(row.file.id, row.name, row.localError)}</span>{isBlocked && preview?.target_path ? <span className="break-all" title={preview.target_path}>{preview.target_path}</span> : null}
+                <div className="grid min-w-0 gap-1 text-xs"><span className={cn("break-words", row.localError || rowError || isBlocked ? "text-[var(--zc-danger-text)]" : "text-[var(--zc-text-secondary)]")}>{statusFor(row.file.id, row.name, row.localError)}</span>{isBlocked && preview?.target_path ? <span className="break-all" title={displayPathWithoutNamespace(preview.target_path)}>{displayPathWithoutNamespace(preview.target_path)}</span> : null}
                   {isBlocked && preview?.blocking_reason === "manual_file_target_exists" && !skippedIds.has(row.file.id) ? <button type="button" className="justify-self-start text-[var(--zc-primary)] underline" disabled={busy} onClick={() => void keepBoth(row.file.id, row.name)}><Sparkles size={12} className="mr-1 inline"/>{t("libraryBatchRenameKeepBoth")}</button> : null}
                 </div>
                 <label className="flex items-center gap-1 text-xs"><input type="checkbox" checked={skippedIds.has(row.file.id)} disabled={busy} aria-label={`${t("libraryBatchRenameSkip")}: ${row.file.name}`} onChange={(event) => toggleSkipped(row.file.id, event.target.checked)}/>{t("libraryBatchRenameSkip")}</label>

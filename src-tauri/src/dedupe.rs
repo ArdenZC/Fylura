@@ -1959,11 +1959,15 @@ mod job_manager_tests {
             ))
             .expect("send dedupe admission result");
         });
-        for _ in 0..10_000 {
-            if scheduler.snapshot().queued == 1 {
-                break;
-            }
-            std::thread::yield_now();
+        // Yield counts do not prove the new thread has been scheduled.
+        // Establish the queue precondition before timing cancellation.
+        let admission_deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while scheduler.snapshot().queued != 1 {
+            assert!(
+                std::time::Instant::now() < admission_deadline,
+                "dedupe never queued for admission"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(1));
         }
         assert_eq!(scheduler.snapshot().queued, 1);
         cancel_flag.store(true, Ordering::Release);

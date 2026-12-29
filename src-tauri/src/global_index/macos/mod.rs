@@ -6,6 +6,10 @@
 //! Spotlight remains the source of file metadata.
 
 mod fsevents;
+mod pending;
+#[cfg(test)]
+use pending::MAX_PENDING_SPOTLIGHT_ENTRIES;
+use pending::{PendingChange, PendingUpdates};
 #[cfg(feature = "native-qa")]
 mod smart_lean_qa;
 #[cfg(feature = "native-qa")]
@@ -92,17 +96,6 @@ pub(crate) fn source_identity_current(source: &GlobalVolume) -> bool {
     volumes::source_id_matches(&source.id, std::path::Path::new(&source.mount_path))
 }
 
-pub(crate) const MAX_PENDING_SPOTLIGHT_ENTRIES: usize = 4096;
-
-#[derive(Default)]
-pub(crate) struct PendingUpdates {
-    pub upserts: HashMap<String, GlobalEntryInput>,
-    pub stale_entry_ids: HashSet<String>,
-    pub full_reconcile: bool,
-    pub last_event_id: Option<u64>,
-    pub last_error: Option<String>,
-}
-
 pub(super) fn record_async_watcher_error(
     pending: &Mutex<PendingUpdates>,
     wake: &GlobalIndexWakeSlot,
@@ -114,67 +107,6 @@ pub(super) fn record_async_watcher_error(
     pending.last_error = Some(error.into());
     drop(pending);
     wake.notify(GlobalIndexWakeReason::ProviderChange);
-}
-
-impl PendingUpdates {
-    pub(crate) fn append_incremental(
-        &mut self,
-        entries: Vec<GlobalEntryInput>,
-        stale_entry_ids: Vec<String>,
-        full_reconcile: bool,
-    ) {
-        if full_reconcile {
-            self.full_reconcile = true;
-        }
-        if self.full_reconcile {
-            self.upserts.clear();
-            self.stale_entry_ids.clear();
-            return;
-        }
-        for entry in entries {
-            let entry_id = entry.entry_id();
-            if !self.upserts.contains_key(&entry_id)
-                && !self.stale_entry_ids.contains(&entry_id)
-                && self.unique_pending_identities() >= MAX_PENDING_SPOTLIGHT_ENTRIES
-            {
-                self.clear_incremental_and_reconcile();
-                return;
-            }
-            self.stale_entry_ids.remove(&entry_id);
-            self.upserts.insert(entry_id, entry);
-        }
-        for entry_id in stale_entry_ids {
-            if !self.upserts.contains_key(&entry_id)
-                && !self.stale_entry_ids.contains(&entry_id)
-                && self.unique_pending_identities() >= MAX_PENDING_SPOTLIGHT_ENTRIES
-            {
-                self.clear_incremental_and_reconcile();
-                return;
-            }
-            self.upserts.remove(&entry_id);
-            self.stale_entry_ids.insert(entry_id);
-        }
-    }
-
-    fn unique_pending_identities(&self) -> usize {
-        self.upserts
-            .len()
-            .saturating_add(self.stale_entry_ids.len())
-    }
-
-    fn clear_incremental_and_reconcile(&mut self) {
-        self.upserts.clear();
-        self.stale_entry_ids.clear();
-        self.full_reconcile = true;
-    }
-
-    fn take_upserts(&mut self) -> Vec<GlobalEntryInput> {
-        let mut entries = std::mem::take(&mut self.upserts)
-            .into_values()
-            .collect::<Vec<_>>();
-        entries.sort_by_key(|entry| entry.entry_id());
-        entries
-    }
 }
 
 #[derive(Debug, Default)]
@@ -401,26 +333,15 @@ impl MacosSpotlightProvider {
         }
     }
 
-    fn take_pending(&self) -> PendingUpdates {
-        self.pending
-            .lock()
-            .map(|mut pending| std::mem::take(&mut *pending))
-            .unwrap_or_else(|_| PendingUpdates {
-                last_error: Some("macOS native index update lock poisoned".to_string()),
-                ..PendingUpdates::default()
-            })
-    }
-
     fn take_pending_or_report_error(
         &self,
         volume_id: &str,
         sink: &mut dyn GlobalIndexSink,
     ) -> Result<PendingUpdates, GlobalIndexError> {
-        let pending = self.take_pending();
-        if let Some(error) = pending.last_error.clone() {
-            return Err(Self::report_native_error(sink, volume_id, &error)?);
+        match PendingUpdates::take(&self.pending) {
+            Ok(pending) => Ok(pending),
+            Err(error) => Err(Self::report_native_error(sink, volume_id, &error)?),
         }
-        Ok(pending)
     }
 
     fn remember_entries(&self, entries: &[GlobalEntryInput]) {
@@ -443,16 +364,43 @@ impl MacosSpotlightProvider {
         }
     }
 
-    fn write_entries(
+    fn apply_pending(
         &self,
+        volume_id: &str,
         sink: &mut dyn GlobalIndexSink,
-        entries: &[GlobalEntryInput],
+        cancel: &AtomicBool,
     ) -> Result<(), GlobalIndexError> {
-        for batch in entries.chunks(512) {
-            sink.write_batch(batch)?;
-            self.remember_entries(batch);
-        }
-        Ok(())
+        let pending = self.take_pending_or_report_error(volume_id, sink)?;
+        pending.apply(
+            &self.pending,
+            &self.baseline_established,
+            &self.stopped,
+            |change| {
+                if cancel.load(Ordering::Acquire) || self.stopped.load(Ordering::Acquire) {
+                    return Err(GlobalIndexError::Paused);
+                }
+                match change {
+                    PendingChange::Reconcile => {
+                        sink.mark_volume_entries_stale(volume_id)?;
+                        self.clear_known_entries();
+                        let summary = self.stream_spotlight_entries(sink, volume_id, cancel)?;
+                        Self::record_collection_state(sink, volume_id, summary)?;
+                    }
+                    PendingChange::Stale(id) => {
+                        sink.mark_entry_stale(id)?;
+                        self.forget_entry_id(id);
+                    }
+                    PendingChange::Upsert(batch) => {
+                        sink.write_batch(batch)?;
+                        self.remember_entries(batch);
+                    }
+                    PendingChange::Checkpoint(id) => {
+                        sink.checkpoint(volume_id, None, Some(&id.to_string()))?;
+                    }
+                }
+                Ok(())
+            },
+        )
     }
 
     fn stream_spotlight_entries(
@@ -562,6 +510,7 @@ impl GlobalIndexProvider for MacosSpotlightProvider {
         cancel: &AtomicBool,
     ) -> Result<(), GlobalIndexError> {
         trace_native_qa_phase("provider.initial_index", "begin");
+        self.baseline_established.store(false, Ordering::Release);
         trace_native_qa_phase("provider.initial_index.mark_stale", "begin");
         sink.mark_volume_entries_stale(&source.volume.id)?;
         trace_native_qa_phase("provider.initial_index.mark_stale", "end");
@@ -627,27 +576,7 @@ impl GlobalIndexProvider for MacosSpotlightProvider {
             let error = error.to_string();
             return Err(Self::report_native_error(sink, &source.volume.id, &error)?);
         }
-        let mut pending = self.take_pending_or_report_error(&source.volume.id, sink)?;
-        let needs_baseline_reconcile = !self.baseline_established.load(Ordering::Acquire);
-        if pending.full_reconcile || needs_baseline_reconcile {
-            sink.mark_volume_entries_stale(&source.volume.id)?;
-            self.clear_known_entries();
-            let summary = self.stream_spotlight_entries(sink, &source.volume.id, cancel)?;
-            Self::record_collection_state(sink, &source.volume.id, summary)?;
-            self.baseline_established.store(true, Ordering::Release);
-        } else {
-            let stale_entry_ids = std::mem::take(&mut pending.stale_entry_ids);
-            for entry_id in stale_entry_ids {
-                sink.mark_entry_stale(&entry_id)?;
-                self.forget_entry_id(&entry_id);
-            }
-            self.write_entries(sink, &pending.take_upserts())?;
-        }
-        if let Some(event_id) = pending.last_event_id {
-            let event_id = event_id.to_string();
-            sink.checkpoint(&source.volume.id, None, Some(&event_id))?;
-        }
-        Ok(())
+        self.apply_pending(&source.volume.id, sink, cancel)
     }
 
     fn requires_background_admission(&self, _source: &GlobalSourceDescriptor) -> bool {
@@ -713,6 +642,7 @@ impl GlobalIndexProvider for MacosSpotlightProvider {
 
 #[cfg(test)]
 mod tests {
+    use super::pending::input;
     use super::*;
     use crate::global_index::coordinator::GlobalIndexError;
     use crate::global_index::models::{
@@ -791,33 +721,19 @@ mod tests {
         }
     }
 
-    fn input(index: usize) -> GlobalEntryInput {
-        GlobalEntryInput {
-            volume_id: "volume".to_string(),
-            platform_file_id: format!("mac:dev:1:ino:{index}"),
-            parent_platform_file_id: "mac:dev:1:ino:1".to_string(),
-            name: format!("file-{index}.txt"),
-            path: format!("/tmp/file-{index}.txt"),
-            extension: "txt".to_string(),
-            is_directory: false,
-            size: 1,
-            created_at_fs: None,
-            modified_at_fs: None,
-            file_attributes: 0,
-            is_hidden: false,
-            is_system: false,
-            source_provider: PROVIDER_MACOS_SPOTLIGHT.to_string(),
-            last_seen_at: index as i64,
-        }
-    }
-
     #[test]
     fn macos_spotlight_batches_use_the_shared_sink_contract() {
         let entries = (0..1025).map(input).collect::<Vec<_>>();
         let mut sink = RecordingSink::default();
         let provider = MacosSpotlightProvider::new();
+        provider.baseline_established.store(true, Ordering::Release);
         provider
-            .write_entries(&mut sink, &entries)
+            .pending
+            .lock()
+            .unwrap()
+            .append_incremental(entries, Vec::new(), false);
+        provider
+            .apply_pending("volume", &mut sink, &AtomicBool::new(false))
             .expect("write batches");
         assert_eq!(sink.batch_lengths, vec![512, 512, 1]);
     }

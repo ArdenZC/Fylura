@@ -25,7 +25,6 @@ import type {
   AIConnectionTestResult,
   AICustomProviderProfile,
   AIDebugClassificationResult,
-  AIModelInfo,
   AIRequestTrace,
   AIProviderPreset,
   AIProviderPresetId,
@@ -71,6 +70,7 @@ import {
   settingsField
 } from "./components/SettingsPrimitives";
 import { API_KEY_SEARCH_TERMS, SettingsSecretField } from "./components/SettingsSecretField";
+import { AIModelCatalog } from "./components/AIModelCatalog";
 import { AboutSettingsSection } from "./sections/AboutSettingsSection";
 import { AISettingsSection } from "./sections/AISettingsSection";
 import { AI_SETTINGS_MODE_REQUEST_KEY } from "./settingsNavigation";
@@ -105,11 +105,10 @@ function aiUserMode(settings: Pick<AISettings, "enabled" | "provider">): AIUserM
   return settings.provider === "ollama" ? "local" : "cloud";
 }
 
-function userProviderValue(settings: AISettings): AIProviderPresetId | "openai_compatible" | "custom" {
+function userProviderValue(settings: AISettings): AIProviderPresetId | "custom" {
   if (settings.provider === "ollama") return "ollama";
-  if (settings.preset === "deepseek") return "deepseek";
   if (settings.preset === "custom_openai_compatible") return "custom";
-  return "openai_compatible";
+  return settings.preset;
 }
 
 function normalizedAIOrigin(baseUrl: string): string | null {
@@ -384,8 +383,6 @@ export function SettingsView() {
   const publishAIProcessingMode = useAIProcessingModeStore((state) => state.publish);
   const [aiPresets, setAiPresets] = useState<AIProviderPreset[]>([]);
   const [runtimeCapabilities, setRuntimeCapabilities] = useState<RuntimeCapabilities | null>(null);
-  const [aiModels, setAiModels] = useState<AIModelInfo[]>([]);
-  const [isDiscoveringAIModels, setIsDiscoveringAIModels] = useState(false);
   const [aiTraces, setAiTraces] = useState<AIRequestTrace[]>([]);
   const [isLoadingAITraces, setIsLoadingAITraces] = useState(false);
   const [isLoadingAISettings, setIsLoadingAISettings] = useState(false);
@@ -427,7 +424,7 @@ export function SettingsView() {
     addManagedScopeFromSettings,
     updateManagedScope,
     removeManagedScope
-  } = useSettingsGlobalIndexController({ t, showStatus });
+  } = useSettingsGlobalIndexController({ t, showStatus, watchProgress: activeSettingsSection === "settings-files" });
 
   const aiSettingsDirty = Boolean(aiSettings && persistedAISettings && !aiSettingsEqual(aiSettings, persistedAISettings));
   const activeAIClassificationPreset = aiSettings ? resolveAIClassificationPreset(aiSettings) : "custom";
@@ -888,15 +885,9 @@ export function SettingsView() {
     });
   }
 
-  function selectUserProvider(value: AIProviderPresetId | "openai_compatible" | "custom") {
-    if (value !== "openai_compatible") {
-      selectAIPreset(value === "custom" ? "custom_openai_compatible" : value);
-      return;
-    }
-    const currentCloudPreset = aiSettings && aiSettings.provider !== "ollama" && aiSettings.preset !== "deepseek" && aiSettings.preset !== "custom_openai_compatible"
-      ? aiSettings.preset
-      : "custom_openai_compatible";
-    selectAIPreset(currentCloudPreset as AIProviderPresetId);
+  function selectUserProvider(value: AIProviderPresetId | "custom") {
+    const id = value === "custom" ? "custom_openai_compatible" : value;
+    if (aiSettings?.preset !== id) selectAIPreset(id);
   }
 
   async function saveAISettings() {
@@ -960,24 +951,6 @@ export function SettingsView() {
       });
     } finally {
       setIsTestingAIConnection(false);
-    }
-  }
-
-  async function refreshAIModels() {
-    if (!aiSettings || isDiscoveringAIModels) return;
-    setIsDiscoveringAIModels(true);
-    try {
-      const models = await tauriApi.listAIModels(normalizeAISettingsForSave(aiSettings));
-      setAiModels(models);
-      setAiConnectionStatus({ tone: "success", role: "status", message: t("aiModelsLoaded").replace("{count}", String(models.length)) });
-    } catch (error) {
-      setAiConnectionStatus({
-        tone: "warning",
-        role: "alert",
-        message: sanitizeAIStatusMessage(`${t("aiModelDiscoveryFailed")}：${localizedStableError(error, t)}`, aiSettings.apiKey)
-      });
-    } finally {
-      setIsDiscoveringAIModels(false);
     }
   }
 
@@ -1264,12 +1237,11 @@ export function SettingsView() {
                 disabled={aiDependentControlsDisabled}
                 options={[
                   { value: "deepseek" as const, label: t("aiProviderDeepSeek") },
-                  { value: "openai_compatible" as const, label: t("aiProviderOpenaiCompatible") },
                   ...aiPresets
                     .filter((preset) => !["deepseek", "ollama", "custom_openai_compatible"].includes(preset.id))
                     .map((preset) => ({ value: preset.id, label: preset.label })),
                   { value: "ollama" as const, label: t("aiProviderOllama") },
-                  { value: "custom" as const, label: t("aiProviderCustom") }
+                  { value: "custom" as const, label: `${t("aiProviderCustom")} · ${t("aiProviderOpenaiCompatible")}` }
                 ]}
                 onChange={selectUserProvider}
               />
@@ -1303,14 +1275,17 @@ export function SettingsView() {
                     ) : null}
                   </div>
                 )}
-                <SettingsTextField id="settings-ai-model" label={t("aiModelLabel")} value={aiSettings.model} maxLength={200} list="settings-ai-model-options" disabled={aiDependentControlsDisabled} onChange={(value) => updateAISettings({ model: value })} />
-                <datalist id="settings-ai-model-options">
-                  {[
-                    ...(aiPresets.find((preset) => preset.id === aiSettings.preset)?.suggestedModels ?? []),
-                    ...aiModels.map((model) => model.id)
-                  ].filter((model, index, models) => model && models.indexOf(model) === index).map((model) => <option key={model} value={model} />)}
-                </datalist>
+                <SettingsTextField id="settings-ai-model" label={t("aiModelLabel")} description={t("aiModelManual")} value={aiSettings.model} maxLength={200} list="settings-ai-model-suggestions" disabled={aiDependentControlsDisabled} onChange={(value) => updateAISettings({ model: value })} />
               </div>
+              <AIModelCatalog
+                active={activeSettingsSection === "settings-ai"}
+                draft={aiSettings}
+                saved={persistedAISettings}
+                preset={aiPresets.find((preset) => preset.id === aiSettings.preset)}
+                normalize={normalizeAISettingsForSave}
+                onChange={updateAISettings}
+                t={t}
+              />
               <div className="flex flex-wrap justify-end gap-2 pb-3">
                 <button type="button" className={buttonSecondary} onClick={() => void testAIConnection()} disabled={aiDependentControlsDisabled || isTestingAIConnection || isSavingAISettings}>
                   {isTestingAIConnection ? t("aiTestingConnection") : t("aiTestConnection")}
@@ -1367,11 +1342,6 @@ export function SettingsView() {
                         </div>
                       ) : null}
                       <SettingsTextField id="settings-ai-models-path" label={t("aiModelsPathLabel")} description={t("aiModelsPathDesc")} value={aiSettings.modelsPath ?? ""} maxLength={512} disabled={aiDependentControlsDisabled} onChange={(value) => updateAISettings({ modelsPath: value || null })} />
-                      <div className="flex items-end">
-                        <button className={buttonSecondary} type="button" onClick={() => void refreshAIModels()} disabled={aiDependentControlsDisabled || isDiscoveringAIModels}>
-                          {isDiscoveringAIModels ? t("aiDiscoveringModels") : t("aiRefreshModels")}
-                        </button>
-                      </div>
                     </div>
                   </SettingsControlGroup>
                   {developerMode ? (<>
@@ -1422,7 +1392,7 @@ export function SettingsView() {
                     onUseSelectedFile={() => setAiDebugTarget(selectedLibraryFile?.id ?? "")}
                     onDebug={() => void debugAIClassificationOnce()}
                   />
-                  {aiSettings.preset === "deepseek" && ["deepseek-chat", "deepseek-reasoner"].includes(aiSettings.model.trim()) ? <SettingsInlineMessage tone="warning">{t("aiOldModelWarning")}</SettingsInlineMessage> : null}
+                  {aiSettings.preset === "deepseek" && ["deepseek-chat", "deepseek-reasoner", "deepseek-v4-flash", "deepseek-v4-flash-vision-exp"].includes(aiSettings.model.trim()) ? <SettingsInlineMessage tone="warning">{t("aiOldModelWarning")}</SettingsInlineMessage> : null}
                   {(aiSettings.provider === "ollama" || aiSettings.model.toLowerCase().includes("qwen3")) ? <SettingsInlineMessage tone="warning">{t("aiQwenWarning")}</SettingsInlineMessage> : null}
               </SettingsDisclosure>
               <SettingsSelect
@@ -1506,6 +1476,7 @@ function defaultAISettingsFromPreset(preset?: AIProviderPreset): AISettings | nu
     baseUrl: preset.defaultBaseUrl,
     chatPath: preset.defaultChatPath || "/chat/completions",
     modelsPath: preset.modelsPath ?? null,
+    autoRefreshModels: true,
     apiKey: "",
     apiKeyAction: "preserve",
     model: preset.defaultModel,

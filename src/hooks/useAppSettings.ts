@@ -20,6 +20,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   restoreRetentionDays: 30,
   launchAtLogin: false,
   backgroundIndexOnStartup: true,
+  automaticUpdates: false,
   searchHotkey: DEFAULT_SEARCH_HOTKEY,
   searchScopeMode: "all",
   customSearchRoots: [],

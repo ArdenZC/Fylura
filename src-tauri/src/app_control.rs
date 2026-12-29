@@ -2092,7 +2092,7 @@ fn main_window_is_foreground<R: Runtime>(app: &AppHandle<R>) -> bool {
             return false;
         };
         // SAFETY: GetForegroundWindow has no arguments. Only compare the borrowed handle.
-        unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() == handle }
+        unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow().0 == handle.0 }
     }
     #[cfg(not(target_os = "windows"))]
     {

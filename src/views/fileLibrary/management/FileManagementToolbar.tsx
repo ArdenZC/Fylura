@@ -1154,9 +1154,11 @@ export function FileManagementToolbar({ docked = false, panePlaces }: {
     closePanel(false); setError("");
     setNotice("");
     restoreRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    const sourceSummary = tickets.length <= 2 ? tickets.map((ticket) => ticket.path).join(" · ") : `${tickets[0]!.path} · +${tickets.length - 1}`;
+    const sourceSummary = tickets.length <= 2
+      ? tickets.map((ticket) => displayPathWithoutNamespace(ticket.path)).join(" · ")
+      : `${displayPathWithoutNamespace(tickets[0]!.path)} · +${tickets.length - 1}`;
     useFileManagementStore.setState({ results: [], transferOpen: false, transferActive: true, transferRunning: true, activeTransferId: intent.id, transferTicketIds: tickets.map((ticket) => ticket.id), activeTransferTask: {
-      id: intent.id, origin, intent, action, sourceSummary, destinationSummary: intent.destinationEntry ? t("fmDestination") : destinationDirectory,
+      id: intent.id, origin, intent, action, sourceSummary, destinationSummary: intent.destinationEntry ? t("fmDestination") : displayPathWithoutNamespace(destinationDirectory),
       totalItems: createAction ? null : options.batchProgress?.total ?? tickets.length,
       progressOffset: options.batchProgress?.offset ?? 0,
       phase: "preview", cancelRequested: false,
@@ -1729,6 +1731,7 @@ export function FileManagementToolbar({ docked = false, panePlaces }: {
       total: state.activeTransferTask.totalItems
     }
     : rawLiveTaskProgress;
+  const currentTransferLabel = displayPathWithoutNamespace(liveTaskProgress?.currentPath ?? "");
   const liveArchiveProgress = !state.activeTransferTask && activeOperationKind === "execute"
     && (operationProgress?.phase === "preparing" || operationProgress?.phase === "compressing" || operationProgress?.phase === "extracting")
     ? operationProgress
@@ -2040,7 +2043,7 @@ export function FileManagementToolbar({ docked = false, panePlaces }: {
       {focused && !panelOpen && state.activeTransferTask && state.transferRunning && <aside className="fm-task-progress" role="status" aria-live="polite">
       <div className="fm-task-heading"><strong>{liveTaskProgress?.phase ? taskPhaseLabel(liveTaskProgress.phase) : state.activeTransferTask.phase === "preview" ? t("fmPreparing") : liveTaskProgress ? `${liveTaskProgress.processed}/${liveTaskProgress.total} · ${t("fmTaskItems")}` : state.activeTransferTask.phase === "canceling" ? t("fmCancelPending") : t("fmExecuting")}</strong><button className={buttonGhost} disabled={state.activeTransferTask.cancelRequested} onClick={cancelRunningTransfer}>{state.activeTransferTask.cancelRequested ? t("fmCancelPending") : t("fmCancelRunning")}</button></div>
       {taskProgressBar(liveTaskProgress)}
-      <span className="fm-path" title={liveTaskProgress?.currentPath || state.activeTransferTask.sourceSummary}>{liveTaskProgress?.currentPath || `${state.activeTransferTask.sourceSummary} → ${state.activeTransferTask.destinationSummary}`}</span>
+      <span className="fm-path" title={currentTransferLabel || state.activeTransferTask.sourceSummary}>{currentTransferLabel || `${state.activeTransferTask.sourceSummary} → ${state.activeTransferTask.destinationSummary}`}</span>
       <p className="fm-muted">{taskProgressDetails(liveTaskProgress) || t("fmTaskBytesUnknown")}</p>
       <div className="fm-toolbar"><button className={buttonGhost} onClick={() => openPanel("tasks", tasksTriggerRef.current ?? undefined)}>{t("fmTaskDetails")}</button><button className={buttonGhost} onClick={() => setView("restore")}>{t("fmHistory")}</button></div>
     </aside>}
@@ -2096,10 +2099,10 @@ export function FileManagementToolbar({ docked = false, panePlaces }: {
             {state.activeTransferTask.totalItems !== null && <span>{state.activeTransferTask.totalItems} {t("fmTaskItems")}</span>}
           </div>
           <p>{t(taskActionKeys[state.activeTransferTask.action])}</p>
-          <p className="fm-path" title={displayPathWithoutNamespace(state.activeTransferTask.sourceSummary ?? "")}>{t("fmSource")}: {displayPathWithoutNamespace(state.activeTransferTask.sourceSummary ?? "") || "—"}</p>
-          <p className="fm-path" title={displayPathWithoutNamespace(state.activeTransferTask.destinationSummary ?? "")}>{t("fmDestination")}: {displayPathWithoutNamespace(state.activeTransferTask.destinationSummary ?? "") || "—"}</p>
+          <p className="fm-path" title={state.activeTransferTask.sourceSummary}>{t("fmSource")}: {state.activeTransferTask.sourceSummary || "—"}</p>
+          <p className="fm-path" title={state.activeTransferTask.destinationSummary}>{t("fmDestination")}: {state.activeTransferTask.destinationSummary || "—"}</p>
           {liveTaskProgress && taskProgressBar(liveTaskProgress)}
-          {liveTaskProgress && <p>{`${liveTaskProgress.phase ? taskPhaseLabel(liveTaskProgress.phase) : `${liveTaskProgress.processed}/${liveTaskProgress.total}`} · ${liveTaskProgress.currentPath}`}</p>}
+          {liveTaskProgress && <p>{`${liveTaskProgress.phase ? taskPhaseLabel(liveTaskProgress.phase) : `${liveTaskProgress.processed}/${liveTaskProgress.total}`} · ${currentTransferLabel}`}</p>}
           <p className="fm-muted">{taskProgressDetails(liveTaskProgress) || t("fmTaskBytesUnknown")}</p>
           {state.transferOpen && <p role="status">{t("fmTaskAwaitingConflict")}</p>}
           {state.transferRunning && <button className={buttonSecondary} disabled={state.activeTransferTask.cancelRequested} onClick={cancelRunningTransfer}>{state.activeTransferTask.cancelRequested ? t("fmCancelPending") : t("fmCancelRunning")}</button>}
@@ -2153,7 +2156,7 @@ export function FileManagementToolbar({ docked = false, panePlaces }: {
         {pageControls(state.basketTotal, basketPage, setBasketPage)}
       </>}
       {panel === "results" && <>
-        {state.activeTransferTask && state.transferRunning && <div className="fm-progress fm-task-details" role="status"><strong>{liveTaskProgress?.phase ? taskPhaseLabel(liveTaskProgress.phase) : state.activeTransferTask.phase === "preview" ? t("fmPreparing") : t("fmExecuting")}</strong>{taskProgressBar(liveTaskProgress)}<span>{liveTaskProgress ? `${liveTaskProgress.phase ? taskPhaseLabel(liveTaskProgress.phase) : `${liveTaskProgress.processed}/${liveTaskProgress.total}`} · ${liveTaskProgress.currentPath}` : state.activeTransferTask.sourceSummary}</span><button className={buttonGhost} onClick={() => setView("restore")}>{t("fmHistory")}</button></div>}
+        {state.activeTransferTask && state.transferRunning && <div className="fm-progress fm-task-details" role="status"><strong>{liveTaskProgress?.phase ? taskPhaseLabel(liveTaskProgress.phase) : state.activeTransferTask.phase === "preview" ? t("fmPreparing") : t("fmExecuting")}</strong>{taskProgressBar(liveTaskProgress)}<span>{liveTaskProgress ? `${liveTaskProgress.phase ? taskPhaseLabel(liveTaskProgress.phase) : `${liveTaskProgress.processed}/${liveTaskProgress.total}`} · ${currentTransferLabel}` : state.activeTransferTask.sourceSummary}</span><button className={buttonGhost} onClick={() => setView("restore")}>{t("fmHistory")}</button></div>}
         <p className="fm-muted">{resultsSummary}</p>
         <ul className="fm-results">{state.results.slice(resultPage * PAGE_SIZE, (resultPage + 1) * PAGE_SIZE).map((log) => <li key={log.id}><strong>{log.name_after || log.name_before}</strong><span className="fm-item-status">{taskOperationStatus(log, false)}</span><p className="fm-path" title={displayPathWithoutNamespace(log.path_after || log.path_before)}>{displayPathWithoutNamespace(log.path_after || log.path_before)}</p>{log.error_message && <p role="alert" className="fm-item-error">{localizedStableError(log.error_message, t)}</p>}</li>)}</ul>
         {pageControls(state.results.length, resultPage, setResultPage)}

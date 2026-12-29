@@ -4,7 +4,7 @@ import type { Translator } from "../../types/ui";
 import type { OperationLog } from "../../types/domain";
 import { formatCount } from "../../i18n";
 import { cn, selectedFocusSurface } from "../../utils/tw";
-import { compactPath, formatDisplayPath } from "../../utils/viewHelpers";
+import { compactPath, formatDisplayPath, displayPathWithoutNamespace } from "../../utils/viewHelpers";
 import { historyTime, operationTypeLabel, type OperationHistoryBatch } from "./historyModel";
 
 function executionStateLabel(batch: OperationHistoryBatch, t: Translator) {
@@ -128,7 +128,7 @@ export function HistoryBatchList({
               <div className="mt-1 flex min-w-0 flex-wrap items-center gap-1.5 text-[11.5px] text-[var(--muted)]">
                 <time className="shrink-0 tabular-nums">{formattedTime}</time>
                 <span aria-hidden="true">·</span>
-                <span className="min-w-0 truncate" title={first?.path_after || first?.target_path} aria-label={first ? formatDisplayPath(first.path_after || first.target_path) : t("historyBatch")}>
+                <span className="min-w-0 truncate" title={first ? formatDisplayPath(first.path_after || first.target_path) : undefined} aria-label={first ? formatDisplayPath(first.path_after || first.target_path) : t("historyBatch")}>
                   {first ? compactPath(friendlyHistoryPath(first.path_after || first.target_path), 56) : t("historyBatch")}
                 </span>
                 <span aria-hidden="true">·</span>
@@ -163,12 +163,12 @@ function relativeHistoryTime(value: string, t: Translator): string {
 }
 
 function friendlyHistoryPath(path: string): string {
-  return path
+  return displayPathWithoutNamespace(path)
     .replace(/^[A-Za-z]:[\\/]/, "")
     .replace(/^Users[\\/][^\\/]+[\\/]/i, "")
     .replace(/\\/g, "/");
 }
 
 export function operationDisplayName(log: OperationLog) {
-  return log.name_after || log.new_name || log.name_before || log.old_name || log.path_after || log.target_path;
+  return log.name_after || log.new_name || log.name_before || log.old_name || displayPathWithoutNamespace(log.path_after || log.target_path);
 }

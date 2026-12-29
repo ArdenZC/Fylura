@@ -158,6 +158,13 @@ export interface AIProductFeatureReadiness {
 }
 export type AIProviderPresetId =
   | "deepseek"
+  | "openai"
+  | "anthropic"
+  | "gemini"
+  | "xai"
+  | "mistral"
+  | "groq"
+  | "openrouter"
   | "kimi"
   | "qwen_dashscope"
   | "zhipu_glm"
@@ -166,6 +173,7 @@ export type AIProviderPresetId =
   | "doubao_ark"
   | "siliconflow"
   | "hunyuan"
+  | "tencent_tokenhub"
   | "baidu_qianfan"
   | "stepfun"
   | "yi"
@@ -250,6 +258,7 @@ export interface AISettings {
   baseUrl: string;
   chatPath: string;
   modelsPath?: string | null;
+  autoRefreshModels?: boolean;
   apiKey: string;
   apiKeyAction?: "preserve" | "replace" | "clear";
   apiKeyConfigured?: boolean;
@@ -1319,6 +1328,7 @@ export interface AppSettings {
   restoreRetentionDays: RestoreRetentionDays;
   launchAtLogin: boolean;
   backgroundIndexOnStartup: boolean;
+  automaticUpdates?: boolean;
   searchHotkey: string;
   folderFilterShortcut?: string;
   newTabShortcut?: string;

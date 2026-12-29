@@ -49,12 +49,6 @@
   & .zc-sidebar-avatar { background: transparent; color: inherit; box-shadow: none; }
   & .zc-sidebar-avatar svg { width: 22px; height: 22px; }
   & .zc-ws-popover {
-    left: calc(100% + 6px);
-    bottom: 0;
-    right: auto;
-    width: max-content;
-    max-height: calc(100vh - 170px);
-    overflow-y: auto;
     & .zc-ws-menu-item { display: flex; align-items: center; gap: 9px; }
     & [aria-current] { color: var(--zc-primary-text); background: var(--zc-surface-selected); }
   }

@@ -10,12 +10,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AICustomProviderProfile, AIProviderPreset, AISettings, FileLibraryDetail } from "../src/types/domain";
 import { requestSettingsSection } from "../src/components/spotlight/commandRegistry";
 import { AI_SETTINGS_MODE_REQUEST_KEY } from "../src/views/settings/settingsNavigation";
+import { canAutoRefreshModels } from "../src/views/settings/components/AIModelCatalog";
 import { useFileLibraryInspectorStore, useFileLibrarySelectionStore } from "../src/store/useFileLibraryV2Store";
 
 const mocks = vi.hoisted(() => ({
   getAISettings: vi.fn(),
   getRuntimeCapabilities: vi.fn(),
   listAIProviderPresets: vi.fn(),
+  listAIModels: vi.fn(),
   saveAISettings: vi.fn(),
   publishAIProcessingMode: vi.fn(),
   getGlobalHotkeyStatus: vi.fn(),
@@ -44,6 +46,7 @@ vi.mock("../src/api/tauriApi", () => ({
     getAISettings: mocks.getAISettings,
     getRuntimeCapabilities: mocks.getRuntimeCapabilities,
     listAIProviderPresets: mocks.listAIProviderPresets,
+    listAIModels: mocks.listAIModels,
     saveAISettings: mocks.saveAISettings,
     getGlobalHotkeyStatus: mocks.getGlobalHotkeyStatus,
     getGlobalIndexStatus: mocks.getGlobalIndexStatus,
@@ -263,6 +266,7 @@ beforeEach(async () => {
     credentialStoreAvailable: true
   });
   mocks.listAIProviderPresets.mockResolvedValue([cloudPreset, customPreset, localPreset]);
+  mocks.listAIModels.mockReset().mockResolvedValue([]);
   mocks.getGlobalHotkeyStatus.mockResolvedValue({ error: null });
   mocks.getGlobalIndexStatus.mockResolvedValue({ platform: "browser", enabled: true, status: "ready", processedEntries: 0, collectionComplete: true, totalEntries: 0, indexedVolumes: 0, readyVolumes: 0, pendingVolumes: 0, lastSyncAt: null, lastError: null });
   mocks.listGlobalIndexSources.mockResolvedValue([]);
@@ -318,6 +322,114 @@ function aiModeValue() {
 }
 
 describe("settings view behavior", () => {
+  it("only automatically refreshes an enabled matching saved provider or loopback Ollama", () => {
+    const saved = { ...initialAISettings(), modelsPath: "/models" };
+    expect(canAutoRefreshModels(saved, saved)).toBe(true);
+    expect(canAutoRefreshModels(saved, null)).toBe(false);
+    for (const changed of [
+      { enabled: false }, { autoRefreshModels: false }, { apiKey: "draft" }, { apiKeyAction: "clear" },
+      { preset: "openai" }, { baseUrl: "https://api.deepseek.com/changed" }, { chatPath: "/other" },
+      { modelsPath: "/new" }, { activeCustomProfileId: "other-profile" }
+    ] as Partial<AISettings>[]) {
+      expect(canAutoRefreshModels({ ...saved, ...changed }, saved)).toBe(false);
+    }
+    expect(canAutoRefreshModels(saved, { ...saved, autoRefreshModels: false })).toBe(false);
+    expect(canAutoRefreshModels(saved, { ...saved, apiKeyConfigured: false })).toBe(false);
+    const local: AISettings = {
+      ...saved, preset: "ollama", provider: "ollama", baseUrl: "http://localhost:11434",
+      modelsPath: "/api/tags", apiKeyConfigured: false
+    };
+    expect(canAutoRefreshModels(local, local)).toBe(true);
+    const remote = { ...local, baseUrl: "https://localhost.other.example" };
+    expect(canAutoRefreshModels(remote, remote)).toBe(false);
+  });
+
+  it("refreshes only on entering AI settings, preserves the saved model, and lets the keyboard select a returned model", async () => {
+    await act(async () => root.render(null));
+    const saved = { ...initialAISettings(), modelsPath: "/models" };
+    mocks.getAISettings.mockResolvedValue(saved);
+    mocks.listAIModels.mockResolvedValue([
+      { id: "current-model", discovered: true }, { id: "current-model", discovered: true },
+      { id: "deepseek-chat", discovered: false }
+    ]);
+    await act(async () => root.render(<StrictMode><SettingsView /></StrictMode>));
+    await flushEffects();
+    expect(mocks.listAIModels).not.toHaveBeenCalled();
+    await act(async () => requestSettingsSection("settings-ai"));
+    await flushEffects();
+    expect(mocks.listAIModels).toHaveBeenCalledTimes(1);
+    expect(mocks.listAIModels).toHaveBeenCalledWith(saved, true);
+    expect(container.textContent).toContain("provider returned 1");
+    const input = container.querySelector<HTMLInputElement>("#settings-ai-model")!;
+    expect(input.value).toBe("preserved-model");
+    expect(container.querySelector("[data-ai-unsaved-draft]")).toBeNull();
+    expect(container.querySelectorAll("#settings-ai-model-options option[value=current-model]")).toHaveLength(1);
+    const trigger = container.querySelector<HTMLButtonElement>("#settings-ai-model-options-trigger")!;
+    await act(async () => trigger.focus());
+    for (const key of ["Enter", "ArrowDown", "Enter"]) {
+      await act(async () => trigger.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true })));
+    }
+    expect(document.activeElement).toBe(trigger);
+    expect(input.value).toBe("current-model");
+    await act(async () => requestSettingsSection("settings-general"));
+    await act(async () => requestSettingsSection("settings-ai"));
+    await flushEffects();
+    expect(mocks.listAIModels).toHaveBeenCalledTimes(1);
+    expect(mocks.saveAISettings).not.toHaveBeenCalled();
+  });
+
+  it("ignores late responses after changing presets and supports manual retry after an opted-out refresh", async () => {
+    await act(async () => root.render(null));
+    mocks.getAISettings.mockResolvedValue({ ...initialAISettings(), modelsPath: "/models", autoRefreshModels: false });
+    const openAI: AIProviderPreset = {
+      ...cloudPreset, id: "openai", label: "OpenAI", defaultBaseUrl: "https://api.openai.com/v1",
+      defaultModel: "gpt-6-luna", modelsPath: "/models"
+    };
+    mocks.listAIProviderPresets.mockResolvedValue([cloudPreset, openAI, customPreset, localPreset]);
+    await act(async () => root.render(<SettingsView />));
+    await act(async () => requestSettingsSection("settings-ai"));
+    await flushEffects();
+    expect(mocks.listAIModels).not.toHaveBeenCalled();
+    let resolveOld!: (models: Array<{ id: string; discovered: boolean }>) => void;
+    mocks.listAIModels.mockReturnValueOnce(new Promise((resolve) => { resolveOld = resolve; }));
+    const refresh = container.querySelector<HTMLButtonElement>("#settings-ai-refresh-models")!;
+    await act(async () => refresh.click());
+    expect(refresh.disabled).toBe(true);
+    await chooseSettingSelect("settings-ai-provider", "OpenAI");
+    expect(container.querySelector("#settings-ai-provider-trigger")?.textContent).toBe("OpenAI");
+    const model = container.querySelector<HTMLInputElement>("#settings-ai-model")!;
+    expect(model.value).toBe("gpt-6-luna");
+    await changeInput(model, "custom-model");
+    await act(async () => resolveOld([{ id: "old-provider-model", discovered: true }]));
+    expect(container.textContent).not.toContain("old-provider-model");
+    expect(refresh.disabled).toBe(false);
+    mocks.listAIModels.mockRejectedValueOnce(new Error("secret-server-content"));
+    await act(async () => refresh.click());
+    expect(container.textContent).toContain("Couldn’t refresh models");
+    expect(container.textContent).not.toContain("secret-server-content");
+    expect(model.value).toBe("custom-model");
+    mocks.listAIModels.mockResolvedValueOnce([{ id: "new-provider-model", discovered: true }]);
+    await act(async () => refresh.click());
+    expect(mocks.listAIModels).toHaveBeenLastCalledWith(expect.objectContaining({ preset: "openai" }), false);
+    expect(container.textContent).toContain("new-provider-model");
+    expect(model.value).toBe("custom-model");
+  });
+
+  it("tracks the automatic refresh switch as a persisted AI preference", async () => {
+    await act(async () => requestSettingsSection("settings-ai"));
+    const toggle = container.querySelector<HTMLButtonElement>("#settings-ai-auto-refresh-models")!;
+    expect(toggle.getAttribute("aria-checked")).toBe("true");
+    await act(async () => toggle.click());
+    expect(toggle.getAttribute("aria-checked")).toBe("false");
+    expect(container.querySelector("[data-ai-unsaved-draft]")).not.toBeNull();
+    mocks.saveAISettings.mockResolvedValueOnce({ ...initialAISettings(), autoRefreshModels: false });
+    mocks.getAISettings.mockResolvedValueOnce({ ...initialAISettings(), autoRefreshModels: false });
+    const save = container.querySelector<HTMLButtonElement>("[data-ai-save-bar] button")!;
+    await act(async () => save.click());
+    expect(mocks.saveAISettings).toHaveBeenCalledWith(expect.objectContaining({ autoRefreshModels: false }));
+    expect(mocks.listAIModels).not.toHaveBeenCalled();
+  });
+
   it("focuses the AI mode when a pending provider link opens with AI off", async () => {
     await act(async () => root.render(null));
     mocks.getAISettings.mockResolvedValue({ ...initialAISettings(), enabled: false });

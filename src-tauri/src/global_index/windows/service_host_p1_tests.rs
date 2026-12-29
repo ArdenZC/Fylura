@@ -252,6 +252,7 @@ impl IndexServiceConnection for Connection {
             .map_err(|e| e.to_string())?;
         let actual = match &response {
             IndexServiceLookupResponse::ParentPath { lookup_id, .. }
+            | IndexServiceLookupResponse::Reconciled { lookup_id, .. }
             | IndexServiceLookupResponse::Entry { lookup_id, .. } => lookup_id,
         };
         if actual != id {

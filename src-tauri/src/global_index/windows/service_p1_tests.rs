@@ -65,6 +65,81 @@ fn entry_input(index: usize, path: String) -> GlobalEntryInput {
 }
 
 #[test]
+fn incremental_interleaved_lookups_preserve_batches_and_dependent_reads() {
+    let mut batcher = IndexServiceEntryBatcher::for_request(&request(false));
+    let mut writes = Vec::new();
+    let mut collect = |event| -> Result<(), ()> {
+        match event {
+            IndexServiceEvent::Entries { entries } => writes.push(entries.len()),
+            IndexServiceEvent::FindEntryById { lookup_id, .. } if lookup_id == "same" => {
+                assert_eq!(writes, [300]);
+            }
+            IndexServiceEvent::ResolveParentPath { lookup_id, .. } if lookup_id == "new-parent" => {
+                assert_eq!(writes, [300, 1]);
+            }
+            _ => {}
+        }
+        Ok(())
+    };
+    let lookup = |id: String, tag: &str| IndexServiceEvent::FindEntryById {
+        lookup_id: tag.into(),
+        volume_id: "v".into(),
+        entry_id: id,
+    };
+    let parent = |id: &str, tag: &str| IndexServiceEvent::ResolveParentPath {
+        lookup_id: tag.into(),
+        volume_id: "v".into(),
+        parent_platform_file_id: id.into(),
+    };
+    for i in 0..300 {
+        let entry = entry_input(i, format!(r"Z:\name-{i}.txt"));
+        batcher
+            .dispatch(lookup(entry.entry_id(), "unrelated"), &mut collect)
+            .unwrap();
+        batcher
+            .dispatch(parent("parent", "existing"), &mut collect)
+            .unwrap();
+        batcher
+            .dispatch(
+                IndexServiceEvent::Entries {
+                    entries: vec![entry],
+                },
+                &mut collect,
+            )
+            .unwrap();
+    }
+    batcher
+        .dispatch(
+            lookup(entry_input(20, r"Z:\name-20.txt".into()).entry_id(), "same"),
+            &mut collect,
+        )
+        .unwrap();
+    let mut directory = entry_input(301, r"Z:\folder".into());
+    directory.is_directory = true;
+    batcher
+        .dispatch(
+            IndexServiceEvent::Entries {
+                entries: vec![directory],
+            },
+            &mut collect,
+        )
+        .unwrap();
+    batcher
+        .dispatch(parent("file-301", "new-parent"), &mut collect)
+        .unwrap();
+    batcher
+        .dispatch(
+            IndexServiceEvent::Entries {
+                entries: vec![entry_input(302, "child".into())],
+            },
+            &mut collect,
+        )
+        .unwrap();
+    batcher.dispatch(checkpoint(), &mut collect).unwrap();
+    assert_eq!(writes, [300, 1, 1]);
+}
+
+#[test]
 fn adjacent_entry_events_are_coalesced_and_flushed_at_ordered_boundaries() {
     let mut batcher = IndexServiceEntryBatcher::default();
     let observed = std::cell::RefCell::new(Vec::new());
@@ -171,6 +246,8 @@ pub(crate) struct Sink {
     pub(crate) batch_writes: usize,
     fail: Option<GlobalIndexError>,
     lookup: Option<GlobalEntry>,
+    pub(crate) renamed: Option<GlobalEntry>,
+    pub(crate) reconciled: usize,
 }
 impl Sink {
     pub(crate) fn set_lookup(&mut self, entry: GlobalEntry) {
@@ -185,6 +262,23 @@ impl Sink {
     }
 }
 impl GlobalIndexSink for Sink {
+    fn reconcile_directory(
+        &mut self,
+        volume: &str,
+        old: &str,
+        new: &str,
+    ) -> Result<bool, GlobalIndexError> {
+        let accepted = self
+            .lookup
+            .as_ref()
+            .is_some_and(|row| row.id == old && row.volume_id == volume)
+            && self
+                .renamed
+                .as_ref()
+                .is_some_and(|row| row.id == new && row.volume_id == volume);
+        self.reconciled += usize::from(accepted);
+        Ok(accepted)
+    }
     fn write_batch(&mut self, entries: &[GlobalEntryInput]) -> Result<usize, GlobalIndexError> {
         self.write()?;
         self.batch_writes += 1;
@@ -229,8 +323,15 @@ impl GlobalIndexSink for Sink {
         _: &str,
         _: &str,
         _: &str,
-        _: &str,
+        name: &str,
     ) -> Result<Option<GlobalEntry>, GlobalIndexError> {
+        if let Some(new) = self
+            .renamed
+            .as_ref()
+            .filter(|pending| pending.name == name && self.batch_writes != 0)
+        {
+            return Ok(Some(new.clone()));
+        }
         Ok(self.lookup.clone())
     }
     fn mark_volume_entries_stale(&mut self, _: &str) -> Result<(), GlobalIndexError> {
@@ -566,10 +667,50 @@ fn p1_t09_actual_sqlite_busy_survives_client_sink_boundary() {
     writer.execute_batch("ROLLBACK").unwrap();
 }
 #[test]
+fn directory_repair_is_bound_to_incremental_admission_and_two_proven_ids() {
+    for full in [true, false] {
+        let req = request(full);
+        let mut sink = Sink::default();
+        let event = IndexServiceEvent::ReconcileDirectory {
+            lookup_id: lookup_key(&req.request_id, 1),
+            volume_id: "v".into(),
+            old_id: "old".into(),
+            new_id: "new".into(),
+        };
+        assert!(matches!(
+            run(&req, vec![marker(), provider(), event], None, &mut sink),
+            Err(IndexServiceCallError::Protocol(_))
+        ));
+        assert_eq!(sink.batch_writes, 0);
+        assert_eq!(sink.volume_stale_writes, 0);
+    }
+}
+
+#[test]
+fn million_lookups_have_constant_proof_storage_and_reject_old_or_skipped_ids() {
+    let request = request(false);
+    let mut admission = IndexServiceAdmission::new(&request);
+    let key = |n| lookup_key(&request.request_id, n);
+    assert!(!admission.accept_lookup(&lookup_key("foreign", 1)));
+    assert!(!admission.accept_lookup(&key(2)));
+    for i in 1..=1_000_000 {
+        assert!(admission.accept_lookup(&key(i)));
+        admission.remember_entry(i.to_string());
+        assert!(admission.owned_entries.len() <= 2);
+    }
+    assert!(!admission.accept_lookup(&key(1)));
+    assert!(!admission.accept_lookup(&key(1_000_000)));
+    assert!(!admission.take_entry("999998"));
+    assert!(admission.take_entry("999999"));
+    assert!(admission.take_entry("1000000"));
+    assert!(!admission.take_entry("1000000"));
+}
+
+#[test]
 fn p1_t10_duplicate_cross_request_lookup_and_unsolicited_reply_are_rejected() {
     let request = request(false);
     let lookup = IndexServiceEvent::ResolveParentPath {
-        lookup_id: "lookup".into(),
+        lookup_id: lookup_key(&request.request_id, 1),
         volume_id: "v".into(),
         parent_platform_file_id: "p".into(),
     };
@@ -637,7 +778,7 @@ fn p1_t13_no_unadmitted_state_or_lookup_side_effects() {
             error: None,
         },
         IndexServiceEvent::ResolveParentPath {
-            lookup_id: "l".into(),
+            lookup_id: lookup_key(&request.request_id, 1),
             volume_id: "v".into(),
             parent_platform_file_id: "p".into(),
         },
@@ -651,7 +792,7 @@ fn p1_t13_no_unadmitted_state_or_lookup_side_effects() {
 fn p1_lookup_result_ownership_and_nonempty_entries_are_checked_before_effects() {
     let request = request(false);
     let lookup = IndexServiceEvent::FindEntryByIdentity {
-        lookup_id: "l".into(),
+        lookup_id: lookup_key(&request.request_id, 1),
         volume_id: "v".into(),
         platform_file_id: "f".into(),
         parent_platform_file_id: "p".into(),
@@ -816,7 +957,7 @@ fn opaque_lookup_binds_stale_to_the_admitted_volume_and_id() {
     row.id = stable_entry_id("v", "f", "p", "name", "");
     let event = IndexServiceEvent::FindEntryById {
         volume_id: "v".into(),
-        lookup_id: "lookup".into(),
+        lookup_id: lookup_key(&request.request_id, 1),
         entry_id: row.id.clone(),
     };
     let mut sink = Sink {

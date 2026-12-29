@@ -44,6 +44,16 @@ pub enum GlobalIndexError {
 }
 
 pub trait GlobalIndexSink: Send {
+    #[cfg(windows)]
+    fn reconcile_directory(
+        &mut self,
+        _volume_id: &str,
+        _old_id: &str,
+        _new_id: &str,
+    ) -> Result<bool, GlobalIndexError> {
+        Ok(false)
+    }
+
     fn defer_initial_mft_metadata(&self, _volume_id: &str) -> bool {
         false
     }
@@ -200,6 +210,7 @@ struct CoordinatorState {
     paused: bool,
     last_error: Option<String>,
     transient_busy_status: Option<TransientBusyStatus>,
+    transient_busy_source: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -209,6 +220,14 @@ enum TransientBusyStatus {
 }
 
 impl TransientBusyStatus {
+    fn from_error(error: &GlobalIndexError) -> Option<Self> {
+        match error {
+            GlobalIndexError::ServiceBusy(_) => Some(Self::Service),
+            error if sqlite_contention_kind(error).is_some() => Some(Self::Database),
+            _ => None,
+        }
+    }
+
     fn index_status(self) -> &'static str {
         match self {
             Self::Database => INDEX_STATUS_DATABASE_BUSY,
@@ -270,6 +289,7 @@ impl GlobalIndexCoordinator {
             state.paused = false;
             state.last_error = None;
             state.transient_busy_status = None;
+            state.transient_busy_source = None;
         }
         self.cancel.store(false, Ordering::Release);
         self.wake.notify(GlobalIndexWakeReason::Startup);
@@ -315,6 +335,7 @@ impl GlobalIndexCoordinator {
         })?;
         state.paused = true;
         state.transient_busy_status = None;
+        state.transient_busy_source = None;
         Ok(())
     }
 
@@ -483,8 +504,9 @@ impl GlobalIndexCoordinator {
     }
 }
 
-struct DatabaseIndexSink {
+struct DatabaseIndexSink<'a> {
     db: Database,
+    previous_cycle_state: Option<&'a Mutex<CoordinatorState>>,
     owners: HashMap<String, SourceOperationOwner>,
     operation_context: HashMap<String, SourceOperationContext>,
     deferred_initial_sources: HashSet<String>,
@@ -495,6 +517,7 @@ struct DatabaseIndexSink {
 
 struct SourceOperationContext {
     kind: SourceOperationKind,
+    route: SourceOperationRoute,
     provider: String,
     scope_observation: super::coverage::ObservationCache,
 }
@@ -582,24 +605,45 @@ pub(crate) fn database_sink_for_test(db: Database) -> impl GlobalIndexSink {
     all(feature = "native-qa", any(windows, target_os = "macos"))
 ))]
 pub(crate) fn database_sink_for_qualification(db: Database) -> impl GlobalIndexSink {
-    DatabaseIndexSink {
-        db,
-        owners: HashMap::new(),
-        operation_context: HashMap::new(),
-        deferred_initial_sources: HashSet::new(),
-        initial_fts_bulk_sources: HashSet::new(),
-        fallback_initial_sources: HashSet::new(),
-        write_timings: HashMap::new(),
-    }
+    DatabaseIndexSink::new(db, None)
 }
 
-impl DatabaseIndexSink {
+impl<'a> DatabaseIndexSink<'a> {
+    fn new(db: Database, previous_cycle_state: Option<&'a Mutex<CoordinatorState>>) -> Self {
+        Self {
+            db,
+            previous_cycle_state,
+            owners: HashMap::new(),
+            operation_context: HashMap::new(),
+            deferred_initial_sources: HashSet::new(),
+            initial_fts_bulk_sources: HashSet::new(),
+            fallback_initial_sources: HashSet::new(),
+            write_timings: HashMap::new(),
+        }
+    }
+
     fn owner(&self, volume_id: &str) -> Result<&SourceOperationOwner, GlobalIndexError> {
         self.owners.get(volume_id).ok_or_else(|| {
             GlobalIndexError::ServiceProtocol(format!(
                 "source write before operation admission: {volume_id}"
             ))
         })
+    }
+
+    fn clear_previous_busy_status(&mut self, admitted: Option<&str>) {
+        if let Some(state) = self.previous_cycle_state {
+            if let Ok(mut state) = state.lock() {
+                // Retrying one source cannot prove that a different source recovered.
+                if let (Some(id), Some(busy)) = (admitted, state.transient_busy_source.as_deref()) {
+                    if id != busy {
+                        return;
+                    }
+                }
+                state.transient_busy_status = None;
+                state.transient_busy_source = None;
+                self.previous_cycle_state = None;
+            }
+        }
     }
 
     fn map_owned_write_error(error: DbError) -> GlobalIndexError {
@@ -646,6 +690,23 @@ impl DatabaseIndexSink {
                 })
     }
 
+    // The v6 service projects size and times from the same client-readable
+    // handle whose volume, file ID and type it checked. Reopening every path
+    // here would repeat that I/O and could mix in a replacement file's data.
+    // Direct MFT rows still need the deferred lookup.
+    fn has_service_mft_metadata(&self, volume_id: &str) -> bool {
+        self.operation_context
+            .get(volume_id)
+            .is_some_and(|context| {
+                context.route == SourceOperationRoute::Service
+                    && context.provider == PROVIDER_WINDOWS_MFT_USN
+                    && matches!(
+                        context.kind,
+                        SourceOperationKind::Initial | SourceOperationKind::Rebuild
+                    )
+            })
+    }
+
     fn should_defer_initial_spotlight_fts(&self, volume_id: &str) -> bool {
         self.operation_context
             .get(volume_id)
@@ -689,7 +750,8 @@ impl DatabaseIndexSink {
         // locks. The bounded UPSERT then persists each row only once.
         let mut offset = 0;
         let mut deferred_metadata = Duration::default();
-        while offset < entry_count {
+        let needs_metadata = !self.has_service_mft_metadata(volume_id);
+        while needs_metadata && offset < entry_count {
             let mut batch = self
                 .db
                 .filename_search
@@ -786,9 +848,13 @@ impl DatabaseIndexSink {
                     "transient_catalog_fallback_batch_invalid".into(),
                 ));
             }
-            let metadata_started = Instant::now();
-            enrich_initial_mft_metadata(&mut batch.entries);
-            let metadata_elapsed = metadata_started.elapsed();
+            let metadata_elapsed = if self.has_service_mft_metadata(volume_id) {
+                Duration::ZERO
+            } else {
+                let metadata_started = Instant::now();
+                enrich_initial_mft_metadata(&mut batch.entries);
+                metadata_started.elapsed()
+            };
             let (written, timing) = self
                 .db
                 .upsert_global_entries_batch_owned_timed(&batch.entries, owner)
@@ -860,7 +926,7 @@ fn enrich_initial_mft_metadata(entries: &mut [GlobalEntryInput]) {
     }
 }
 
-impl Drop for DatabaseIndexSink {
+impl Drop for DatabaseIndexSink<'_> {
     fn drop(&mut self) {
         for (volume_id, owner) in &self.owners {
             self.db
@@ -871,7 +937,53 @@ impl Drop for DatabaseIndexSink {
     }
 }
 
-impl GlobalIndexSink for DatabaseIndexSink {
+impl GlobalIndexSink for DatabaseIndexSink<'_> {
+    #[cfg(windows)]
+    fn reconcile_directory(
+        &mut self,
+        volume_id: &str,
+        old_id: &str,
+        new_id: &str,
+    ) -> Result<bool, GlobalIndexError> {
+        let owner = self.owner(volume_id)?.clone();
+        if !self
+            .operation_context
+            .get(volume_id)
+            .is_some_and(|context| context.kind == SourceOperationKind::Incremental)
+        {
+            return Ok(false);
+        }
+        let Some(plan) = super::windows::rename::prepare(&self.db, volume_id, old_id, new_id)?
+        else {
+            return Ok(false);
+        };
+        let entries = plan.entries;
+        if !entries.is_empty() {
+            let (decisions, _, _) = self
+                .db
+                .preflight_global_entries_batch_owned(
+                    &entries,
+                    &owner,
+                    &mut super::coverage::ObservationCache::default(),
+                )
+                .map_err(Self::map_owned_write_error)?;
+            if !decisions.iter().all(|decision| {
+                matches!(
+                    (plan.ancestors_only, decision),
+                    (false, super::coverage::Decision::Include)
+                        | (true, super::coverage::Decision::MinimalAncestor(_))
+                )
+            }) {
+                return Ok(false);
+            }
+            self.write_batch(&entries)?;
+        }
+        // A crash before either write finishes leaves the old USN cursor in
+        // place. Never retire the old directory before updating its children.
+        self.mark_entry_stale(old_id)?;
+        Ok(true)
+    }
+
     fn defer_initial_mft_metadata(&self, volume_id: &str) -> bool {
         self.deferred_initial_sources.contains(volume_id)
     }
@@ -899,10 +1011,16 @@ impl GlobalIndexSink for DatabaseIndexSink {
             )));
         };
         self.owners.insert(source.id.clone(), owner);
+        // A wake alone does not prove recovery. Once a source really owns a
+        // new operation, show its live progress instead of the previous cycle's
+        // rejection, even if the new baseline takes minutes. A fresh rejection
+        // is reported separately by the current cycle.
+        self.clear_previous_busy_status(Some(&source.id));
         self.operation_context.insert(
             source.id.clone(),
             SourceOperationContext {
                 kind,
+                route,
                 provider: source.provider.clone(),
                 scope_observation: super::coverage::ObservationCache::default(),
             },
@@ -1041,11 +1159,81 @@ impl GlobalIndexSink for DatabaseIndexSink {
     }
 
     fn write_batch(&mut self, entries: &[GlobalEntryInput]) -> Result<usize, GlobalIndexError> {
+        #[cfg(windows)]
+        let filtered;
+        #[cfg(windows)]
+        let entries = {
+            let is_own = |entry: &GlobalEntryInput| {
+                super::windows::fallback::is_database_artifact(
+                    std::path::Path::new(&entry.path),
+                    self.db.path(),
+                )
+            };
+            if entries.iter().any(is_own) {
+                // Never submit our own changes to scope, FTS, or AI. Retire
+                // legacy visible rows once, without a write per WAL event.
+                let mut retained = Vec::with_capacity(entries.len());
+                for entry in entries {
+                    if !is_own(entry) {
+                        retained.push(entry.clone());
+                        continue;
+                    }
+                    let id = entry.entry_id();
+                    if self
+                        .db
+                        .get_global_entry(&id)?
+                        .is_some_and(|row| !row.is_stale)
+                    {
+                        self.db
+                            .mark_global_entry_stale_owned(&id, self.owner(&entry.volume_id)?)
+                            .map_err(Self::map_owned_write_error)?;
+                    }
+                }
+                filtered = retained;
+                filtered.as_slice()
+            } else {
+                entries
+            }
+        };
         if entries.is_empty() {
             return Ok(0);
         }
         let volume_id = entries[0].volume_id.clone();
         let owner = self.owner(&volume_id)?.clone();
+        #[cfg(windows)]
+        let direct_entries;
+        #[cfg(windows)]
+        let entries = if self
+            .operation_context
+            .get(&volume_id)
+            .is_some_and(|context| {
+                context.kind == SourceOperationKind::Incremental
+                    && context.route == SourceOperationRoute::Direct
+                    && context.provider == PROVIDER_WINDOWS_MFT_USN
+            }) {
+            // Unlike the service route, direct USN rows have not yet been
+            // opened under the caller's token. Verify before publishing size.
+            let mut verified = entries.to_vec();
+            let mut revoked = Vec::new();
+            verified.retain_mut(|entry| {
+                if super::windows::service::visibility::readable(entry) {
+                    true
+                } else {
+                    revoked.push(entry.entry_id());
+                    false
+                }
+            });
+            for id in revoked {
+                self.mark_entry_stale(&id)?;
+            }
+            if verified.is_empty() {
+                return Ok(0);
+            }
+            direct_entries = verified;
+            direct_entries.as_slice()
+        } else {
+            entries
+        };
         if self.deferred_initial_sources.contains(&volume_id) {
             let (visible, policy_revision, timing) = self
                 .db
@@ -1088,7 +1276,9 @@ impl GlobalIndexSink for DatabaseIndexSink {
             }
             return Ok(entries.len());
         }
-        if self.fallback_initial_sources.contains(&volume_id) {
+        if self.fallback_initial_sources.contains(&volume_id)
+            && !self.has_service_mft_metadata(&volume_id)
+        {
             let mut enriched = entries.to_vec();
             let metadata_started = Instant::now();
             enrich_initial_mft_metadata(&mut enriched);
@@ -1267,34 +1457,36 @@ fn run_index_with_state(
 ) -> Result<(), GlobalIndexError> {
     let mut previous_topology = None;
     let mut run_cycle = true;
+    let mut changed_sources = None;
+    let mut next_audit = None;
     while !cancel.load(Ordering::Acquire) {
         if run_cycle {
             // Consume a command/start signal before beginning its immediate
             // catch-up cycle. Any signal arriving after this point remains
             // pending and is delivered by the next wait, including the
             // catch-up-to-idle boundary.
-            let _ = wake.wait(&cancel, Some(Duration::ZERO));
+            if changed_sources.is_none() {
+                let _ = wake.wait(&cancel, Some(Duration::ZERO));
+            }
             super::qa_trace::record("coordinator_cycle");
             let mut cycle_topology = previous_topology.clone();
-            let mut cycle_busy_status = None;
             match run_index_cycle_with_topology(
                 provider.as_ref(),
                 &db,
                 &cancel,
                 &wake,
                 &mut cycle_topology,
-                &mut cycle_busy_status,
+                &state,
+                changed_sources.as_ref(),
             ) {
                 Ok(topology) => {
                     previous_topology = Some(topology);
-                    if let Ok(mut state) = state.lock() {
-                        state.transient_busy_status = cycle_busy_status;
-                    }
                 }
                 Err(error) if sqlite_contention_kind(&error).is_some() => {
                     let kind = sqlite_contention_kind(&error).expect("matched SQLite contention");
                     if let Ok(mut state) = state.lock() {
                         state.transient_busy_status = Some(TransientBusyStatus::Database);
+                        state.transient_busy_source = None;
                     }
                     eprintln!(
                         "Global Index cycle deferred after SQLite {kind:?}; no immediate retry scheduled: {error}"
@@ -1310,10 +1502,27 @@ fn run_index_with_state(
             if cancel.load(Ordering::Acquire) {
                 break;
             }
+            // A steady stream from one drive must not postpone the safety
+            // audit of the remaining drives or their failed watchers.
+            if changed_sources.take().is_none() {
+                next_audit = provider
+                    .topology_audit_interval()
+                    .map(|delay| Instant::now() + delay);
+            }
         }
 
         super::qa_trace::record("coordinator_wait");
-        match wake.wait(&cancel, provider.topology_audit_interval()) {
+        let timeout = next_audit.map(|deadline| deadline.saturating_duration_since(Instant::now()));
+        let signal = if timeout == Some(Duration::ZERO) {
+            GlobalIndexWaitResult::TimedOut
+        } else {
+            wake.wait(&cancel, timeout)
+        };
+        match signal {
+            GlobalIndexWaitResult::ChangedSources(ids) => {
+                changed_sources = Some(ids);
+                run_cycle = true;
+            }
             GlobalIndexWaitResult::Notified(_) => {
                 run_cycle = true;
             }
@@ -1347,6 +1556,9 @@ fn run_index_with_state(
                         run_cycle = degraded;
                     }
                 }
+                next_audit = provider
+                    .topology_audit_interval()
+                    .map(|delay| Instant::now() + delay);
             }
         }
     }
@@ -1377,25 +1589,60 @@ fn run_index_cycle(
     wake: &GlobalIndexWakeSlot,
 ) -> Result<SourceTopologySignature, GlobalIndexError> {
     let mut discovered_topology = None;
-    let mut busy_status = None;
     run_index_cycle_with_topology(
         provider,
         db,
         cancel,
         wake,
         &mut discovered_topology,
-        &mut busy_status,
+        &Mutex::new(CoordinatorState::default()),
+        None,
     )
 }
 
-fn run_index_cycle_with_topology(
+// Watcher hints identify work, never authority. Read fresh consent and
+// checkpoint values and verify the live volume before trusting a scoped
+// wake. Topology uncertainty falls back to normal global discovery.
+fn changed_mft_volumes(
+    db: &Database,
+    changed: &HashSet<String>,
+    topology: &SourceTopologySignature,
+) -> Result<Option<Vec<GlobalVolume>>, GlobalIndexError> {
+    let mut volumes = Vec::with_capacity(changed.len());
+    for id in changed {
+        let Some(volume) = db.get_global_volume(id)? else {
+            return Ok(None);
+        };
+        if !volume.enabled || volume.scope_authorization_state != SCOPE_AUTHORIZATION_AUTHORIZED {
+            continue;
+        }
+        if volume.platform != "windows"
+            || volume.provider != PROVIDER_WINDOWS_MFT_USN
+            || !topology
+                .iter()
+                .any(|(old_id, stable, mount, fs, kind, provider, _)| {
+                    old_id == id
+                        && stable == &volume.stable_volume_id
+                        && mount == &volume.mount_path
+                        && fs.eq_ignore_ascii_case(&volume.filesystem_type)
+                        && kind.eq_ignore_ascii_case(&volume.drive_kind)
+                        && provider == &volume.provider
+                })
+            || !super::coverage::source_identity_current(&volume)
+        {
+            return Ok(None);
+        }
+        volumes.push(volume);
+    }
+    volumes.sort_by(|left, right| left.mount_path.cmp(&right.mount_path));
+    Ok(Some(volumes))
+}
+
+fn discover_index_sources(
     provider: &dyn GlobalIndexProvider,
     db: &Database,
-    cancel: &Arc<AtomicBool>,
-    wake: &GlobalIndexWakeSlot,
     discovered_topology: &mut Option<SourceTopologySignature>,
-    busy_status: &mut Option<TransientBusyStatus>,
-) -> Result<SourceTopologySignature, GlobalIndexError> {
+) -> Result<(SourceTopologySignature, Vec<GlobalSourceDescriptor>), GlobalIndexError> {
     let discovered = provider.discover_sources()?;
     let topology = topology_signature(&discovered);
     *discovered_topology = Some(topology.clone());
@@ -1446,20 +1693,41 @@ fn run_index_cycle_with_topology(
             }
         }
     }
+    Ok((topology, discovered))
+}
+
+fn run_index_cycle_with_topology(
+    provider: &dyn GlobalIndexProvider,
+    db: &Database,
+    cancel: &Arc<AtomicBool>,
+    wake: &GlobalIndexWakeSlot,
+    discovered_topology: &mut Option<SourceTopologySignature>,
+    state: &Mutex<CoordinatorState>,
+    changed_sources: Option<&HashSet<String>>,
+) -> Result<SourceTopologySignature, GlobalIndexError> {
+    let scoped = match (changed_sources, discovered_topology.as_ref()) {
+        (Some(ids), Some(topology)) => {
+            changed_mft_volumes(db, ids, topology)?.map(|volumes| (topology.clone(), volumes))
+        }
+        _ => None,
+    };
+    let global = scoped.is_none();
+    let (topology, discovered, volumes) = if let Some((topology, volumes)) = scoped {
+        let discovered = volumes
+            .iter()
+            .cloned()
+            .map(|volume| GlobalSourceDescriptor { volume })
+            .collect();
+        (topology, discovered, volumes)
+    } else {
+        let (topology, discovered) = discover_index_sources(provider, db, discovered_topology)?;
+        (topology, discovered, db.list_global_volumes()?)
+    };
     let discovered_by_id = discovered
         .into_iter()
         .map(|source| (source.volume.id.clone(), source))
         .collect::<HashMap<_, _>>();
-    let volumes = db.list_global_volumes()?;
-    let mut sink = DatabaseIndexSink {
-        db: db.clone(),
-        owners: HashMap::new(),
-        operation_context: HashMap::new(),
-        deferred_initial_sources: HashSet::new(),
-        initial_fts_bulk_sources: HashSet::new(),
-        fallback_initial_sources: HashSet::new(),
-        write_timings: HashMap::new(),
-    };
+    let mut sink = DatabaseIndexSink::new(db.clone(), Some(state));
     for volume in volumes {
         if cancel.load(Ordering::Acquire) {
             break;
@@ -1516,7 +1784,16 @@ fn run_index_cycle_with_topology(
             .global_index_operation_state(&volume.id)?
             .ok_or_else(|| GlobalIndexError::Provider("source operation state missing".into()))?;
         let is_rebuild = operation_state.rebuild_pending()
-            || volume.index_status == INDEX_STATUS_REBUILD_REQUIRED;
+            || volume.index_status == INDEX_STATUS_REBUILD_REQUIRED
+            // Recovery for pre-intent automatic MFT rebuilds. The existing
+            // claim still has to fence any outstanding owner before writing.
+            || (volume.platform == "windows"
+                && volume.provider == PROVIDER_WINDOWS_MFT_USN
+                && (operation_state.operation_kind.as_deref() == Some("rebuild")
+                    || (volume.index_status == INDEX_STATUS_PAUSED
+                        && volume.last_full_index_at.is_some()
+                        && volume.entry_count == 0
+                        && db.has_retired_mft_baseline(&volume.id)?)));
         let is_initial = volume.last_full_index_at.is_none() || source_reappeared;
         let operation_kind = if is_rebuild {
             SourceOperationKind::Rebuild
@@ -1545,22 +1822,25 @@ fn run_index_cycle_with_topology(
                 Err(error) => Err(error),
             }
         };
-        if !sink.source_operation_admitted(&volume.id) {
-            match &result {
-                Err(GlobalIndexError::Paused) if cancel.load(Ordering::Acquire) => break,
-                // Busy requests are explicitly rejected before source
-                // admission. Keep durable source health and checkpoints
-                // untouched; expose their typed status through the coordinator.
-                Err(GlobalIndexError::ServiceBusy(_)) => {
-                    *busy_status = Some(TransientBusyStatus::Service);
-                }
-                Err(error) if sqlite_contention_kind(error).is_some() => {
-                    *busy_status = Some(TransientBusyStatus::Database);
-                }
-                // Unknown outcomes and local owner conflicts do not establish
-                // a new source state.
-                _ => {}
+        // A new rejection must stay visible even when another volume starts
+        // a long operation in the same cycle.
+        if let Some(busy) = result
+            .as_ref()
+            .err()
+            .and_then(TransientBusyStatus::from_error)
+        {
+            sink.previous_cycle_state = None;
+            if let Ok(mut state) = state.lock() {
+                state.transient_busy_status = Some(busy);
+                state.transient_busy_source = Some(volume.id.clone());
             }
+        }
+        if !sink.source_operation_admitted(&volume.id) {
+            if matches!(result, Err(GlobalIndexError::Paused)) && cancel.load(Ordering::Acquire) {
+                break;
+            }
+            // A rejected request or local owner conflict cannot change
+            // durable source health or advance a checkpoint.
             continue;
         }
         match result {
@@ -1632,7 +1912,6 @@ fn run_index_cycle_with_topology(
                 }
             }
             Err(GlobalIndexError::ServiceBusy(message)) => {
-                *busy_status = Some(TransientBusyStatus::Service);
                 finish_coordinator_source_operation(
                     &mut sink,
                     &volume.id,
@@ -1652,9 +1931,6 @@ fn run_index_cycle_with_topology(
                 sink.mark_source_operation_unknown(&volume.id)?;
             }
             Err(error) => {
-                if sqlite_contention_kind(&error).is_some() {
-                    *busy_status = Some(TransientBusyStatus::Database);
-                }
                 let current = db.get_global_volume(&volume.id)?;
                 let current_status = current
                     .as_ref()
@@ -1684,6 +1960,10 @@ fn run_index_cycle_with_topology(
             }
         }
     }
+    // Only a full cycle can retire a diagnostic for a source no longer eligible.
+    if global {
+        sink.clear_previous_busy_status(None);
+    }
     Ok(topology)
 }
 
@@ -1692,7 +1972,7 @@ fn run_index_cycle_with_topology(
 // sources; the sink has already dropped the stale local owner. Database failures
 // still propagate through the existing contention/error policy.
 fn finish_coordinator_source_operation(
-    sink: &mut DatabaseIndexSink,
+    sink: &mut DatabaseIndexSink<'_>,
     volume_id: &str,
     status: &str,
     error: Option<&str>,
@@ -2604,15 +2884,7 @@ mod tests {
         };
         let original = make_entry(1001, "spotlight-bulk-original-unique.txt");
         let second = make_entry(1002, "spotlight-bulk-second-unique.txt");
-        let mut sink = DatabaseIndexSink {
-            db: db.clone(),
-            owners: HashMap::new(),
-            operation_context: HashMap::new(),
-            deferred_initial_sources: HashSet::new(),
-            initial_fts_bulk_sources: HashSet::new(),
-            fallback_initial_sources: HashSet::new(),
-            write_timings: HashMap::new(),
-        };
+        let mut sink = DatabaseIndexSink::new(db.clone(), None);
         sink.admit_source_operation(
             &volume,
             "spotlight-bulk-initial",
@@ -2751,15 +3023,7 @@ mod tests {
         assert!(!before.index_status.collection_complete);
         assert_eq!(before.source_health[0].status, INDEX_STATUS_DISCOVERED);
 
-        let mut sink = DatabaseIndexSink {
-            db: db.clone(),
-            owners: HashMap::new(),
-            operation_context: HashMap::new(),
-            deferred_initial_sources: HashSet::new(),
-            initial_fts_bulk_sources: HashSet::new(),
-            fallback_initial_sources: HashSet::new(),
-            write_timings: HashMap::new(),
-        };
+        let mut sink = DatabaseIndexSink::new(db.clone(), None);
         sink.admit_source_operation(
             &volume,
             "m1-r3-owned-fixture",

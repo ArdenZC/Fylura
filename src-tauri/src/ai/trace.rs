@@ -188,9 +188,12 @@ impl SecretRedactor {
                     .iter()
                     .map(|(key, value)| {
                         if is_sensitive_key(key) {
-                            (key.clone(), Value::String("[redacted]".to_string()))
+                            (
+                                self.redact_text(key),
+                                Value::String("[redacted]".to_string()),
+                            )
                         } else {
-                            (key.clone(), self.redact_json(value))
+                            (self.redact_text(key), self.redact_json(value))
                         }
                     })
                     .collect(),
@@ -224,22 +227,18 @@ pub fn now_iso() -> String {
 }
 
 pub fn truncate_preserving_head_tail(value: &str, limit: usize) -> (String, bool) {
-    let chars = value.chars().collect::<Vec<_>>();
-    if chars.len() <= limit {
+    if value.len() <= limit || value.chars().nth(limit).is_none() {
         return (value.to_string(), false);
     }
     if limit <= 32 {
-        return (chars.into_iter().take(limit).collect(), true);
+        return (value.chars().take(limit).collect(), true);
     }
     let marker = "\n…[truncated]…\n";
     let available = limit.saturating_sub(marker.chars().count());
     let head_len = available / 2;
     let tail_len = available.saturating_sub(head_len);
-    let head = chars.iter().take(head_len).collect::<String>();
-    let tail = chars
-        .iter()
-        .skip(chars.len().saturating_sub(tail_len))
-        .collect::<String>();
+    let head = value.chars().take(head_len).collect::<String>();
+    let tail = &value[value.char_indices().rev().nth(tail_len - 1).unwrap().0..];
     (format!("{head}{marker}{tail}"), true)
 }
 
@@ -280,48 +279,51 @@ pub fn update_trace_with_secrets(
     if let Some(response) = update.response {
         trace.response = response;
     }
-    let redactor = SecretRedactor::new(secrets);
-    if !is_content_trace_metadata_only(trace) {
-        if let Some(value) = update.raw_provider_response.as_deref() {
-            let (value, truncated) =
-                redactor.redact_optional_text(Some(value), MAX_RAW_PROVIDER_RESPONSE_CHARS);
-            trace.raw_provider_response = value;
-            trace.truncated |= truncated;
-        }
-    }
-    if !is_content_trace_metadata_only(trace) {
-        if let Some(value) = update.extracted_content.as_deref() {
-            let (value, truncated) =
-                redactor.redact_optional_text(Some(value), MAX_EXTRACTED_CONTENT_CHARS);
-            trace.extracted_content = value;
-            trace.truncated |= truncated;
-        }
-    }
-    if !is_content_trace_metadata_only(trace) {
-        if let Some(value) = update.cleaned_json_text.as_deref() {
-            let (value, truncated) =
-                redactor.redact_optional_text(Some(value), MAX_EXTRACTED_CONTENT_CHARS);
-            trace.cleaned_json_text = value;
-            trace.truncated |= truncated;
-        }
-    }
-    if !is_content_trace_metadata_only(trace) {
-        if let Some(value) = update.parsed_json {
-            trace.parsed_json = Some(redactor.redact_json(&value));
-        }
-    }
     if let Some(parse_stage) = update.parse_stage {
         trace.parse_stage = parse_stage;
     }
     if let Some(error_code) = update.error_code {
         trace.error_code = Some(error_code);
     }
+    if is_content_trace_metadata_only(trace) {
+        restrict_content_understanding_trace(trace);
+        return;
+    }
+    let redactor = SecretRedactor::new(secrets);
+    if let Some(value) = update.raw_provider_response.as_deref() {
+        let (value, truncated) =
+            redactor.redact_optional_text(Some(value), MAX_RAW_PROVIDER_RESPONSE_CHARS);
+        trace.raw_provider_response = value;
+        trace.truncated |= truncated;
+    }
+    if let Some(value) = update.extracted_content.as_deref() {
+        let (value, truncated) =
+            redactor.redact_optional_text(Some(value), MAX_EXTRACTED_CONTENT_CHARS);
+        trace.extracted_content = value;
+        trace.truncated |= truncated;
+    }
+    if let Some(value) = update.cleaned_json_text.as_deref() {
+        let (value, truncated) =
+            redactor.redact_optional_text(Some(value), MAX_EXTRACTED_CONTENT_CHARS);
+        trace.cleaned_json_text = value;
+        trace.truncated |= truncated;
+    }
+    if let Some(value) = update.parsed_json {
+        if value.to_string().len() > MAX_EXTRACTED_CONTENT_CHARS {
+            trace.parsed_json = None;
+            trace.truncated = true;
+        } else {
+            trace.parsed_json = Some(redactor.redact_json(&value));
+        }
+    }
     if let Some(error_message) = update.error_message {
-        trace.error_message = Some(redactor.redact_text(&error_message));
+        let (message, truncated) = redactor.redact_optional_text(Some(&error_message), 2048);
+        trace.error_message = message;
+        trace.truncated |= truncated;
     }
 }
 
-fn is_content_trace_metadata_only(trace: &AIRequestTrace) -> bool {
+pub(super) fn is_content_trace_metadata_only(trace: &AIRequestTrace) -> bool {
     matches!(trace.operation, AITraceOperation::ContentUnderstanding)
         && !trace.include_sensitive_document_content
 }
@@ -332,6 +334,53 @@ fn restrict_content_understanding_trace(trace: &mut AIRequestTrace) {
         trace.extracted_content = None;
         trace.cleaned_json_text = None;
         trace.parsed_json = None;
+        // Free-form transport errors, provider field names and finish reasons
+        // may all echo the input document. Keep only known diagnostic values.
+        trace.error_message = None;
+        trace.request.path.clear();
+        trace.request.extra_body_keys.clear();
+        trace.response.message_keys.clear();
+        trace.response.finish_reason = trace.response.finish_reason.take().filter(|reason| {
+            matches!(
+                reason.as_str(),
+                "stop"
+                    | "length"
+                    | "max_tokens"
+                    | "content_filter"
+                    | "safety"
+                    | "tool_calls"
+                    | "end_turn"
+            )
+        });
+        trace.response.content_type = trace.response.content_type.take().filter(|kind| {
+            matches!(
+                kind.as_str(),
+                "null" | "boolean" | "number" | "string" | "array" | "object"
+            )
+        });
+        trace.error_code = trace.error_code.take().filter(|code| {
+            matches!(
+                code.as_str(),
+                "response_read_error"
+                    | "transport_error"
+                    | "redirect_rejected"
+                    | "response_parse_error"
+            ) || trace
+                .response
+                .http_status
+                .is_some_and(|status| code == &format!("http_{status}"))
+        });
+        if !matches!(
+            trace.parse_stage.as_str(),
+            "request_sent"
+                | "transport_error"
+                | "provider_response"
+                | "http_error"
+                | "parse_error"
+                | "extracted_content"
+        ) {
+            trace.parse_stage.clear();
+        }
     }
 }
 
@@ -371,10 +420,16 @@ fn local_path_root_len(chars: &[char], index: usize) -> Option<usize> {
     if index + 1 < chars.len() && chars[index] == '\\' && chars[index + 1] == '\\' {
         return Some(2);
     }
-    for root in ["/Users/", "/home/", "/tmp/", "/var/", "/mnt/", "/Volumes/"] {
-        let root_chars = root.chars().collect::<Vec<_>>();
-        if chars.get(index..index + root_chars.len()) == Some(root_chars.as_slice()) {
-            return Some(root_chars.len());
+    if chars[index] == '/' {
+        for root in ["/Users/", "/home/", "/tmp/", "/var/", "/mnt/", "/Volumes/"] {
+            if chars[index..]
+                .iter()
+                .take(root.len())
+                .copied()
+                .eq(root.chars())
+            {
+                return Some(root.len());
+            }
         }
     }
     None
@@ -697,6 +752,44 @@ mod tests {
         assert!(trace.extracted_content.is_none());
         assert!(trace.cleaned_json_text.is_none());
         assert!(trace.parsed_json.is_none());
+    }
+
+    #[test]
+    fn metadata_only_drops_provider_error_echo_on_record_update_and_export() {
+        let _guard = test_guard();
+        clear_traces();
+        let mut trace = content_trace(false);
+        trace.request.path = "/private-doc-marker".into();
+        trace
+            .response
+            .message_keys
+            .push("private-doc-marker".into());
+        trace.error_message = Some("HTTP 400: private-doc-marker".into());
+        trace.response.http_status = Some(400);
+        trace.error_code = Some("http_400".into());
+        let id = record_trace(AITraceMode::Failures, trace, true).unwrap();
+        assert!(!export_traces_json().unwrap().contains("private-doc-marker"));
+        assert_eq!(list_traces()[0].error_code.as_deref(), Some("http_400"));
+        update_trace(
+            &id,
+            AITraceUpdate {
+                response: Some(AITraceResponse {
+                    http_status: Some(400),
+                    finish_reason: Some("private-doc-marker".into()),
+                    message_keys: vec!["private-doc-marker".into()],
+                    ..Default::default()
+                }),
+                parse_stage: Some("http_error".into()),
+                error_code: Some("private-doc-marker".into()),
+                error_message: Some("private-doc-marker".into()),
+                ..Default::default()
+            },
+        );
+        let rows = list_traces();
+        assert_eq!(rows[0].response.http_status, Some(400));
+        assert_eq!(rows[0].parse_stage, "http_error");
+        assert!(rows[0].error_message.is_none());
+        assert!(!export_traces_json().unwrap().contains("private-doc-marker"));
     }
 
     #[test]

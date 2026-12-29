@@ -342,7 +342,7 @@ pub struct StorageCleanupScanStatus {
     pub completed_at: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct CleanupTrashItem {
     pub id: String,
@@ -1673,45 +1673,33 @@ pub fn cancel_cleanup_restore<R: Runtime>(
     state.cancel_job(&job_id)
 }
 
+impl CleanupTrashItem {
+    fn clear_claim(&mut self) {
+        self.source_claim_path = None;
+        self.claim_created_at = None;
+        self.claim_platform_file_id = None;
+        self.claim_full_hash = None;
+    }
+}
+
 fn cleanup_restore_preview_item(item: CleanupTrashItem) -> CleanupRestorePreviewItem {
     let status = item.status.to_ascii_lowercase();
-    let active_recovery_journal = status != "restored"
-        && (matches!(
-            item.operation_phase.as_str(),
-            "source_claimed" | "target_committed" | "source_cleanup_pending" | "manual_review"
-        ) || matches!(
-            item.identity_status.as_str(),
-            "pending_recovery" | "restore_pending" | "restore_pending_recovery"
-        ));
     let blocking_reason = if status == "restored" {
         Some("already restored".to_string())
-    } else if active_recovery_journal {
+    } else if restore_needs_reconciliation(&item) {
         Some("manual_review".to_string())
     } else {
         match status.as_str() {
-            "pending" => {
-                if matches!(
-                    item.operation_phase.as_str(),
-                    "source_claimed"
-                        | "target_committed"
-                        | "source_cleanup_pending"
-                        | "manual_review"
-                ) || item.identity_status == "pending_recovery"
-                {
-                    Some("manual_review".to_string())
-                } else {
-                    Some("pending".to_string())
-                }
-            }
+            "pending" => Some("pending".to_string()),
             "missing" => Some("missing".to_string()),
             "failed" => Some("failed".to_string()),
-            "manual_review" => Some("manual_review".to_string()),
             "moved" => {
-                let original_exists = Path::new(&item.original_path).exists();
-                let trash_exists = Path::new(&item.trash_path).exists();
-                if original_exists {
+                let original = Path::new(&item.original_path);
+                if fs::symlink_metadata(original).is_ok() {
                     Some("conflict".to_string())
-                } else if !trash_exists {
+                } else if !path_confirmed_missing(original) {
+                    Some("manual_review".to_string())
+                } else if path_confirmed_missing(Path::new(&item.trash_path)) {
                     Some("missing".to_string())
                 } else if item.identity_status != "verified"
                     || !cleanup_has_explicit_macos_identity_provenance(&item)
@@ -2271,444 +2259,46 @@ fn restore_cleanup_trash_items_for_db_with_progress(
     };
 
     for item_id in item_ids {
-        let mut current_path = None;
-        if cancel_flag.load(Ordering::Relaxed) {
-            result.canceled += 1;
-            result.logs.push(CleanupRestoreLog {
-                item_id: item_id.clone(),
-                original_path: String::new(),
-                trash_path: String::new(),
-                status: "canceled".to_string(),
-                message: "Cleanup restore canceled.".to_string(),
-            });
-            emit_cleanup_restore_progress(
-                emitter,
-                &progress_context,
-                result.logs.len(),
-                Some(item_id),
-                current_path,
-                &result,
-            );
-            continue;
-        }
-
-        let Some(mut item) = db
-            .cleanup_trash_item(&item_id)
-            .map_err(|error| error.to_string())?
-        else {
-            result.failed += 1;
-            result.logs.push(CleanupRestoreLog {
-                item_id: item_id.clone(),
-                original_path: String::new(),
-                trash_path: String::new(),
-                status: "failed".to_string(),
-                message: "Cleanup trash item was not found.".to_string(),
-            });
-            emit_cleanup_restore_progress(
-                emitter,
-                &progress_context,
-                result.logs.len(),
-                Some(item_id),
-                current_path,
-                &result,
-            );
-            continue;
-        };
-
-        let original = PathBuf::from(&item.original_path);
-        let trash_path = PathBuf::from(&item.trash_path);
-        current_path = Some(normalize_path(&trash_path));
-        if cancel_flag.load(Ordering::Relaxed) {
-            item.status = "canceled".to_string();
-            item.operation_phase = "rolled_back".to_string();
-            item.identity_status = "canceled".to_string();
-            item.message = Some("Cleanup restore canceled.".to_string());
-            item.source_claim_path = None;
-            item.claim_created_at = None;
-            item.claim_platform_file_id = None;
-            item.claim_full_hash = None;
-            db.finalize_cleanup_restore_outcome(&item)
+        let log = if cancel_flag.load(Ordering::Relaxed) {
+            cleanup_restore_log(&item_id, None, "canceled", "Cleanup restore canceled.")
+        } else {
+            let item = db
+                .cleanup_trash_item(&item_id)
                 .map_err(|error| error.to_string())?;
-            result.canceled += 1;
-            result.logs.push(CleanupRestoreLog {
-                item_id: item.id.clone(),
-                original_path: normalize_path(&original),
-                trash_path: normalize_path(&trash_path),
-                status: "canceled".to_string(),
-                message: "Cleanup restore canceled.".to_string(),
-            });
-            emit_cleanup_restore_progress(
-                emitter,
-                &progress_context,
-                result.logs.len(),
-                Some(item_id),
-                current_path,
-                &result,
-            );
-            continue;
-        }
-        let restore_recovery_pending = matches!(
-            item.identity_status.as_str(),
-            "restore_pending" | "restore_pending_recovery"
-        );
-        let active_restore_phase = matches!(
-            item.operation_phase.as_str(),
-            "source_claimed"
-                | "copying"
-                | "target_committed"
-                | "source_cleanup_pending"
-                | "manual_review"
-        );
-        if restore_recovery_pending || active_restore_phase {
-            item.status = "manual_review".to_string();
-            if item.operation_phase == "completed" {
-                item.operation_phase = "manual_review".to_string();
-            }
-            if item.operation_phase != "manual_review"
-                && !matches!(
-                    item.identity_status.as_str(),
-                    "restore_pending" | "restore_pending_recovery"
-                )
-            {
-                item.identity_status = "restore_pending_recovery".to_string();
-            }
-            item.message = Some(
-                "restore_pending_reconciliation: Safe Trash restore has an active journal phase or source claim; reconcile it before retrying and do not auto retry."
-                    .to_string(),
-            );
-            db.finalize_cleanup_restore_outcome(&item)
-                .map_err(|error| error.to_string())?;
-            result.failed += 1;
-            result.logs.push(CleanupRestoreLog {
-                item_id: item.id.clone(),
-                original_path: normalize_path(&original),
-                trash_path: normalize_path(&trash_path),
-                status: "manual_review".to_string(),
-                message: item.message.clone().unwrap_or_default(),
-            });
-            emit_cleanup_restore_progress(
-                emitter,
-                &progress_context,
-                result.logs.len(),
-                Some(item_id),
-                current_path,
-                &result,
-            );
-            continue;
-        }
-        if item.status != "moved" && !restore_recovery_pending {
-            item.status = "failed".to_string();
-            item.operation_phase = "rolled_back".to_string();
-            item.identity_status = "restore_failed".to_string();
-            item.message = Some("Cleanup trash item is no longer restorable.".to_string());
-            db.finalize_cleanup_restore_outcome(&item)
-                .map_err(|error| error.to_string())?;
-            result.failed += 1;
-            result.logs.push(CleanupRestoreLog {
-                item_id: item.id.clone(),
-                original_path: normalize_path(&original),
-                trash_path: normalize_path(&trash_path),
-                status: "failed".to_string(),
-                message: "Cleanup trash item is no longer restorable.".to_string(),
-            });
-            emit_cleanup_restore_progress(
-                emitter,
-                &progress_context,
-                result.logs.len(),
-                Some(item_id),
-                current_path,
-                &result,
-            );
-            continue;
-        }
-        if !trash_path.exists() {
-            item.status = "missing".to_string();
-            item.operation_phase = "rolled_back".to_string();
-            item.identity_status = "missing".to_string();
-            item.message = Some("Safe trash path is missing.".to_string());
-            db.finalize_cleanup_restore_outcome(&item)
-                .map_err(|error| error.to_string())?;
-            result.missing += 1;
-            result.logs.push(CleanupRestoreLog {
-                item_id: item.id.clone(),
-                original_path: normalize_path(&original),
-                trash_path: normalize_path(&trash_path),
-                status: "missing".to_string(),
-                message: "Safe trash path is missing.".to_string(),
-            });
-            emit_cleanup_restore_progress(
-                emitter,
-                &progress_context,
-                result.logs.len(),
-                Some(item_id),
-                current_path,
-                &result,
-            );
-            continue;
-        }
-        let trash_is_dir = match safe_trash_restore_source_identity_check(&item, &trash_path) {
-            Ok(is_dir) => is_dir,
-            Err(identity_error) => {
-                let identity_was_verified = item.identity_status == "verified";
-                item.status = "manual_review".to_string();
-                item.operation_phase = "manual_review".to_string();
-                item.identity_status = if matches!(
-                    identity_error.code,
-                    crate::recovery::RecoveryErrorCode::ClaimIdentityUnreadable
-                        | crate::recovery::RecoveryErrorCode::RestoreSourceIdentityUnreadable
-                ) {
-                    "unverifiable"
-                } else {
-                    "mismatch"
-                }
-                .to_string();
-                item.message = Some(if identity_was_verified {
-                    identity_error.message()
-                } else {
-                    "manual_review_required: Legacy Safe Trash item has no identity fingerprint; automatic restore is blocked for manual review."
-                    .to_string()
-                });
-                db.finalize_cleanup_restore_outcome(&item)
-                    .map_err(|error| error.to_string())?;
-                result.failed += 1;
-                result.logs.push(CleanupRestoreLog {
-                    item_id: item.id.clone(),
-                    original_path: normalize_path(&original),
-                    trash_path: normalize_path(&trash_path),
-                    status: "manual_review".to_string(),
-                    message: item.message.unwrap_or_default(),
-                });
-                continue;
-            }
-        };
-        if original.exists() {
-            item.status = "manual_review".to_string();
-            item.operation_phase = "manual_review".to_string();
-            item.identity_status = "restore_pending_recovery".to_string();
-            item.message = Some(crate::recovery::format_recovery_message(
-                crate::recovery::RecoveryErrorCode::ManualReviewRequired,
-                "Restore is blocked because the original path already exists",
-            ));
-            db.finalize_cleanup_restore_outcome(&item)
-                .map_err(|error| error.to_string())?;
-            result.conflicts += 1;
-            result.logs.push(CleanupRestoreLog {
-                item_id: item.id.clone(),
-                original_path: normalize_path(&original),
-                trash_path: normalize_path(&trash_path),
-                status: "conflict".to_string(),
-                message: "Restore is blocked because the original path already exists.".to_string(),
-            });
-            emit_cleanup_restore_progress(
-                emitter,
-                &progress_context,
-                result.logs.len(),
-                Some(item_id),
-                current_path,
-                &result,
-            );
-            continue;
-        }
-
-        let restore_claim_path =
-            match crate::fs_safety::source_claim::planned_claim_path(&trash_path, &item.id) {
-                Ok(path) => path,
-                Err(error) => {
-                    item.status = "failed".to_string();
-                    item.operation_phase = "rolled_back".to_string();
-                    item.identity_status = "restore_failed".to_string();
-                    item.message = Some(error.to_string());
-                    db.finalize_cleanup_restore_outcome(&item)
-                        .map_err(|error| error.to_string())?;
-                    result.failed += 1;
-                    result.logs.push(CleanupRestoreLog {
-                        item_id: item.id.clone(),
-                        original_path: normalize_path(&original),
-                        trash_path: normalize_path(&trash_path),
-                        status: "failed".to_string(),
-                        message: item.message.unwrap_or_default(),
-                    });
-                    continue;
-                }
-            };
-        item.source_claim_path = Some(normalize_path(&restore_claim_path));
-        item.claim_created_at = Some(current_timestamp_ms().to_string());
-        item.claim_platform_file_id = item.trash_platform_file_id.clone();
-        item.claim_full_hash = item.trash_full_hash.clone();
-        item.status = "pending".to_string();
-        item.identity_status = "restore_pending".to_string();
-        item.operation_phase = "prepared".to_string();
-        item.message =
-            Some("Safe Trash restore is journaled before filesystem mutation.".to_string());
-        db.finalize_cleanup_restore_outcome(&item)
-            .map_err(|error| error.to_string())?;
-
-        let restore_result = {
-            let expected_identity = SafeTrashExpectedIdentity {
-                size: item.size,
-                modified_ns: item.trash_modified_ns.clone(),
-                platform_volume_id: item.trash_platform_volume_id.clone(),
-                platform_file_id: item.trash_platform_file_id.clone(),
-                quick_hash: item.trash_quick_hash.clone(),
-                full_hash: item.trash_full_hash.clone(),
-            };
-            let mut phase_observer = |event: crate::fs_safety::FileOperationEvent| {
-                let crate::fs_safety::FileOperationEvent::Phase(phase) = event else {
-                    return Ok(());
-                };
-                item.operation_phase = phase.to_string();
-                item.status = "pending".to_string();
-                item.identity_status = "restore_pending".to_string();
-                item.message = Some(format!("Safe Trash restore phase: {phase}."));
-                db.finalize_cleanup_restore_outcome(&item)
-                    .map_err(|error| {
-                        if matches!(
-                            phase.as_str(),
-                            "target_committed" | "source_cleanup_pending" | "completed"
-                        ) {
-                            crate::fs_safety::AtomicMoveError::TargetCommittedDurabilityUnknown
-                        } else {
-                            crate::fs_safety::AtomicMoveError::SourceClaimRecoveryRequired(format!(
-                                "safe-trash restore phase persistence failed: {error}"
-                            ))
-                        }
-                    })?;
-                Ok(())
-            };
-            move_path_to_restore_location(
-                &trash_path,
-                &original,
-                expected_identity,
-                Some(&restore_claim_path),
-                Some(&mut phase_observer),
-            )
-        };
-        match restore_result {
-            Ok(()) => {
-                let restored_identity =
-                    safe_trash_restore_identity_check(&item, &original, trash_is_dir);
-                if restored_identity.is_ok() {
-                    let recovery_phase = if item.operation_phase == "source_cleanup_pending" {
-                        "source_cleanup_pending"
-                    } else {
-                        "target_committed"
-                    };
-                    item.status = "restored".to_string();
-                    item.restored_at = Some(current_timestamp_ms().to_string());
-                    item.operation_phase = "completed".to_string();
-                    item.identity_status = "verified".to_string();
-                    item.message = Some("Restored from Fylura Safe Trash.".to_string());
-                    match db.finalize_successful_cleanup_restore(&item) {
-                        Ok(()) => {
-                            item.source_claim_path = None;
-                            item.claim_created_at = None;
-                            item.claim_platform_file_id = None;
-                            item.claim_full_hash = None;
-                            result.restored += 1;
-                            result.logs.push(CleanupRestoreLog {
-                                item_id: item.id.clone(),
-                                original_path: normalize_path(&original),
-                                trash_path: normalize_path(&trash_path),
-                                status: "restored".to_string(),
-                                message: "Restored from Fylura Safe Trash.".to_string(),
-                            });
-                        }
-                        Err(error) => {
-                            item.status = "manual_review".to_string();
-                            item.restored_at = None;
-                            item.operation_phase = recovery_phase.to_string();
-                            item.identity_status = "restore_pending_recovery".to_string();
-                            item.message = Some(format!(
-                                "target_committed_durability_unknown: Safe Trash restore filesystem commit succeeded but final transaction failed: {error}; do not auto retry."
-                            ));
-                            db.finalize_cleanup_restore_outcome(&item)
-                                .map_err(|persist_error| persist_error.to_string())?;
-                            result.failed += 1;
-                            result.logs.push(CleanupRestoreLog {
-                                item_id: item.id.clone(),
-                                original_path: normalize_path(&original),
-                                trash_path: normalize_path(&trash_path),
-                                status: "manual_review".to_string(),
-                                message: item.message.clone().unwrap_or_default(),
-                            });
+            match item {
+                None => cleanup_restore_log(
+                    &item_id,
+                    None,
+                    "failed",
+                    "Cleanup trash item was not found.",
+                ),
+                Some(item) => match restore_cleanup_item(db, item, &cancel_flag) {
+                    Ok(log) => log,
+                    Err(DbError::Validation(reason)) if reason == RESTORE_STALE => {
+                        // A concurrent request/recovery owns the journal. Never retry a
+                        // mutation using our old consent or rewrite the winning outcome.
+                        let latest = db
+                            .cleanup_trash_item(&item_id)
+                            .map_err(|error| error.to_string())?;
+                        match latest {
+                            Some(row) if row.status == "restored" => already_restored(&row),
+                            other => cleanup_restore_log(&item_id, other.as_ref(), "manual_review",
+                                "Safe Trash state changed. Refresh the restore preview before retrying."),
                         }
                     }
-                } else {
-                    let identity_error = restored_identity
-                        .err()
-                        .map(|error| error.message())
-                        .unwrap_or_else(|| {
-                            crate::recovery::RecoveryFailure::new(
-                                crate::recovery::RecoveryErrorCode::TargetCommittedIdentityUnreadable,
-                                "restored target identity could not be verified",
-                            )
-                            .message()
-                        });
-                    item.status = "manual_review".to_string();
-                    item.operation_phase = "target_committed".to_string();
-                    item.identity_status = "restore_pending_recovery".to_string();
-                    item.message = Some(identity_error);
-                    db.finalize_cleanup_restore_outcome(&item)
-                        .map_err(|error| error.to_string())?;
-                    result.failed += 1;
-                    result.logs.push(CleanupRestoreLog {
-                        item_id: item.id.clone(),
-                        original_path: normalize_path(&original),
-                        trash_path: normalize_path(&trash_path),
-                        status: "manual_review".to_string(),
-                        message: item.message.clone().unwrap_or_default(),
-                    });
-                }
+                    Err(error) => return Err(error.to_string()),
+                },
             }
-            Err(error) => {
-                let recovery_required = safe_trash_error_message(&error, true);
-                let canceled = error.is_cancelled();
-                let phase = if canceled {
-                    "rolled_back"
-                } else if error.requires_recovery() {
-                    error.journal_phase()
-                } else {
-                    "rolled_back"
-                };
-                let is_recovery = error.requires_recovery();
-                item.status = if canceled {
-                    "canceled".to_string()
-                } else if is_recovery {
-                    "manual_review".to_string()
-                } else {
-                    "failed".to_string()
-                };
-                item.operation_phase = phase.to_string();
-                item.identity_status = if canceled {
-                    "canceled".to_string()
-                } else if is_recovery {
-                    "restore_pending_recovery".to_string()
-                } else {
-                    "restore_failed".to_string()
-                };
-                item.message = Some(recovery_required.clone());
-                db.finalize_cleanup_restore_outcome(&item)
-                    .map_err(|error| error.to_string())?;
-                if canceled {
-                    result.canceled += 1;
-                } else {
-                    result.failed += 1;
-                }
-                result.logs.push(CleanupRestoreLog {
-                    item_id: item.id.clone(),
-                    original_path: normalize_path(&original),
-                    trash_path: normalize_path(&trash_path),
-                    status: if canceled {
-                        "canceled".to_string()
-                    } else if is_recovery {
-                        "manual_review".to_string()
-                    } else {
-                        "failed".to_string()
-                    },
-                    message: recovery_required,
-                });
-            }
+        };
+        match log.status.as_str() {
+            "restored" => result.restored += 1,
+            "conflict" => result.conflicts += 1,
+            "missing" => result.missing += 1,
+            "canceled" => result.canceled += 1,
+            _ => result.failed += 1,
         }
+        let current_path = (!log.trash_path.is_empty()).then(|| log.trash_path.clone());
+        result.logs.push(log);
         emit_cleanup_restore_progress(
             emitter,
             &progress_context,
@@ -2718,8 +2308,267 @@ fn restore_cleanup_trash_items_for_db_with_progress(
             &result,
         );
     }
-
     Ok(result)
+}
+
+const RESTORE_STALE: &str = "cleanup_restore_journal_changed";
+
+fn cleanup_restore_log(
+    item_id: &str,
+    item: Option<&CleanupTrashItem>,
+    status: &str,
+    message: &str,
+) -> CleanupRestoreLog {
+    CleanupRestoreLog {
+        item_id: item_id.to_owned(),
+        original_path: item
+            .map(|item| normalize_path(Path::new(&item.original_path)))
+            .unwrap_or_default(),
+        trash_path: item
+            .map(|item| normalize_path(Path::new(&item.trash_path)))
+            .unwrap_or_default(),
+        status: status.to_owned(),
+        message: message.to_owned(),
+    }
+}
+
+fn already_restored(item: &CleanupTrashItem) -> CleanupRestoreLog {
+    cleanup_restore_log(
+        &item.id,
+        Some(item),
+        "restored",
+        item.message
+            .as_deref()
+            .unwrap_or("Already restored from Fylura Safe Trash."),
+    )
+}
+
+fn path_confirmed_missing(path: &Path) -> bool {
+    matches!(fs::symlink_metadata(path), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+}
+
+fn restore_needs_reconciliation(item: &CleanupTrashItem) -> bool {
+    item.status == "manual_review"
+        || matches!(
+            item.identity_status.as_str(),
+            "pending_recovery" | "restore_pending" | "restore_pending_recovery"
+        )
+        || matches!(
+            item.operation_phase.as_str(),
+            "source_claimed"
+                | "copying"
+                | "target_committed"
+                | "source_cleanup_pending"
+                | "manual_review"
+        )
+        || (item.status == "moved"
+            && (!matches!(item.operation_phase.as_str(), "completed" | "rolled_back")
+                || item.restored_at.is_some()
+                || item
+                    .source_claim_path
+                    .as_deref()
+                    .is_some_and(|path| !path_confirmed_missing(Path::new(path)))))
+}
+
+fn restore_cleanup_item(
+    db: &Database,
+    original_item: CleanupTrashItem,
+    cancel: &AtomicBool,
+) -> Result<CleanupRestoreLog, DbError> {
+    let log = |status: &str, message: &str| {
+        cleanup_restore_log(&original_item.id, Some(&original_item), status, message)
+    };
+    if original_item.status == "restored" {
+        return Ok(already_restored(&original_item));
+    }
+    if restore_needs_reconciliation(&original_item) {
+        return Ok(log("manual_review", "restore_pending_reconciliation: Safe Trash has an active journal or unresolved claim. Do not auto retry."));
+    }
+    if original_item.status != "moved" {
+        return Ok(log("failed", "Cleanup trash item is no longer restorable."));
+    }
+    if cancel.load(Ordering::Relaxed) {
+        return Ok(log("canceled", "Cleanup restore canceled."));
+    }
+
+    let original = Path::new(&original_item.original_path);
+    let trash_path = Path::new(&original_item.trash_path);
+    let mut expected = original_item.clone();
+    let mut item = original_item.clone();
+    if path_confirmed_missing(trash_path) {
+        item.status = "missing".into();
+        item.operation_phase = "rolled_back".into();
+        item.identity_status = "missing".into();
+        item.message = Some("Safe trash path is missing.".into());
+        db.save_cleanup_restore_transition(&mut expected, &item)?;
+        return Ok(log("missing", "Safe trash path is missing."));
+    }
+    let source_check = safe_trash_restore_source_identity_check(&item, trash_path);
+    if cancel.load(Ordering::Relaxed) {
+        return Ok(log("canceled", "Cleanup restore canceled."));
+    }
+    let trash_is_dir = match source_check {
+        Ok(is_dir) => is_dir,
+        Err(identity_error) => {
+            let identity_was_verified = item.identity_status == "verified";
+            item.status = "manual_review".into();
+            item.operation_phase = "manual_review".into();
+            item.identity_status = if matches!(
+                identity_error.code,
+                crate::recovery::RecoveryErrorCode::ClaimIdentityUnreadable
+                    | crate::recovery::RecoveryErrorCode::RestoreSourceIdentityUnreadable
+            ) {
+                "unverifiable"
+            } else {
+                "mismatch"
+            }
+            .into();
+            let message = if identity_was_verified {
+                identity_error.message()
+            } else {
+                "manual_review_required: Legacy Safe Trash item has no identity fingerprint; automatic restore is blocked for manual review.".into()
+            };
+            item.message = Some(message.clone());
+            db.save_cleanup_restore_transition(&mut expected, &item)?;
+            return Ok(log("manual_review", &message));
+        }
+    };
+    if !path_confirmed_missing(original) {
+        let conflict = fs::symlink_metadata(original).is_ok();
+        item.status = "manual_review".into();
+        item.operation_phase = "manual_review".into();
+        item.identity_status = "restore_pending_recovery".into();
+        let message = crate::recovery::format_recovery_message(
+            crate::recovery::RecoveryErrorCode::ManualReviewRequired,
+            if conflict {
+                "Restore is blocked because the original path already exists"
+            } else {
+                "Restore is blocked because the original path could not be checked"
+            },
+        );
+        item.message = Some(message.clone());
+        db.save_cleanup_restore_transition(&mut expected, &item)?;
+        return Ok(log(
+            if conflict {
+                "conflict"
+            } else {
+                "manual_review"
+            },
+            &message,
+        ));
+    }
+    let restore_claim_path =
+        match crate::fs_safety::source_claim::planned_claim_path(trash_path, &item.id) {
+            Ok(path) => path,
+            Err(error) => return Ok(log("failed", &error.to_string())),
+        };
+    if cancel.load(Ordering::Relaxed) {
+        return Ok(log("canceled", "Cleanup restore canceled."));
+    }
+    item.source_claim_path = Some(normalize_path(&restore_claim_path));
+    item.claim_created_at = Some(current_timestamp_ms().to_string());
+    item.claim_platform_file_id = item.trash_platform_file_id.clone();
+    item.claim_full_hash = item.trash_full_hash.clone();
+    item.status = "pending".into();
+    item.identity_status = "restore_pending".into();
+    item.operation_phase = "prepared".into();
+    item.message = Some("Safe Trash restore is journaled before filesystem mutation.".into());
+    db.save_cleanup_restore_transition(&mut expected, &item)?;
+
+    let restore_result = {
+        let expected_identity = SafeTrashExpectedIdentity {
+            size: item.size,
+            modified_ns: item.trash_modified_ns.clone(),
+            platform_volume_id: item.trash_platform_volume_id.clone(),
+            platform_file_id: item.trash_platform_file_id.clone(),
+            quick_hash: item.trash_quick_hash.clone(),
+            full_hash: item.trash_full_hash.clone(),
+        };
+        let mut phase_observer = |event: crate::fs_safety::FileOperationEvent| {
+            let crate::fs_safety::FileOperationEvent::Phase(phase) = event else {
+                return Ok(());
+            };
+            item.operation_phase = phase.to_string();
+            item.message = Some(format!("Safe Trash restore phase: {phase}."));
+            db.save_cleanup_restore_transition(&mut expected, &item)
+                .map_err(|error| {
+                    if matches!(
+                        phase.as_str(),
+                        "target_committed" | "source_cleanup_pending" | "completed"
+                    ) {
+                        crate::fs_safety::AtomicMoveError::TargetCommittedDurabilityUnknown
+                    } else {
+                        crate::fs_safety::AtomicMoveError::SourceClaimRecoveryRequired(format!(
+                            "safe-trash restore phase persistence failed: {error}"
+                        ))
+                    }
+                })
+        };
+        move_path_to_restore_location(
+            trash_path,
+            original,
+            expected_identity,
+            Some(&restore_claim_path),
+            Some(&mut phase_observer),
+            cancel,
+        )
+    };
+    match restore_result {
+        Ok(()) => {
+            let phase = if item.operation_phase == "source_cleanup_pending" {
+                "source_cleanup_pending"
+            } else {
+                "target_committed"
+            };
+            let message = match safe_trash_restore_identity_check(&item, original, trash_is_dir) {
+                Ok(_) => match db.finalize_successful_cleanup_restore(&mut expected, &item) {
+                    Ok(()) => return Ok(already_restored(&expected)),
+                    Err(error) => format!(
+                        "target_committed_durability_unknown: Safe Trash restore filesystem commit succeeded but final transaction failed: {error}; do not auto retry."
+                    ),
+                },
+                Err(error) => error.message(),
+            };
+            item.status = "manual_review".into();
+            item.operation_phase = phase.into();
+            item.identity_status = "restore_pending_recovery".into();
+            item.message = Some(message.clone());
+            db.save_cleanup_restore_transition(&mut expected, &item)?;
+            Ok(log("manual_review", &message))
+        }
+        Err(error) => {
+            let message = safe_trash_error_message(&error, true);
+            // Cancellation describes this request, not the object. A retry is
+            // safe only after verifying all three paths and the original proof.
+            let rolled_back = !error.requires_recovery()
+                && path_confirmed_missing(original)
+                && path_confirmed_missing(&restore_claim_path)
+                && safe_trash_restore_source_identity_check(&original_item, trash_path).is_ok();
+            let status = if rolled_back {
+                item = original_item.clone();
+                item.operation_phase = "rolled_back".into();
+                item.clear_claim();
+                if error.is_cancelled() {
+                    "canceled"
+                } else {
+                    "failed"
+                }
+            } else {
+                item.status = "manual_review".into();
+                item.operation_phase = if error.requires_recovery() {
+                    error.journal_phase()
+                } else {
+                    "manual_review"
+                }
+                .into();
+                item.identity_status = "restore_pending_recovery".into();
+                "manual_review"
+            };
+            item.message = Some(message.clone());
+            db.save_cleanup_restore_transition(&mut expected, &item)?;
+            Ok(log(status, &message))
+        }
+    }
 }
 
 struct CleanupRestoreProgressContext<'a> {
@@ -2756,6 +2605,7 @@ pub fn reconcile_pending_cleanup_journal(db: &Database) -> Result<usize, String>
         .pending_cleanup_trash_items()
         .map_err(|error| error.to_string())?;
     for item in &mut items {
+        let mut expected = item.clone();
         let original = Path::new(&item.original_path);
         let trash = Path::new(&item.trash_path);
         let claim = item.source_claim_path.as_deref().map(Path::new);
@@ -2793,12 +2643,9 @@ pub fn reconcile_pending_cleanup_journal(db: &Database) -> Result<usize, String>
             item.message = Some(decision.message.to_string());
 
             if decision.restored {
-                match db.finalize_successful_cleanup_restore(item) {
+                match db.finalize_successful_cleanup_restore(&mut expected, item) {
                     Ok(()) => {
-                        item.source_claim_path = None;
-                        item.claim_created_at = None;
-                        item.claim_platform_file_id = None;
-                        item.claim_full_hash = None;
+                        item.clear_claim();
                     }
                     Err(error) => {
                         item.status = "manual_review".to_string();
@@ -2813,20 +2660,18 @@ pub fn reconcile_pending_cleanup_journal(db: &Database) -> Result<usize, String>
                         item.message = Some(format!(
                             "target_committed_durability_unknown: Safe Trash restore final transaction failed: {error}; do not auto retry."
                         ));
-                        db.finalize_cleanup_restore_outcome(item)
+                        db.save_cleanup_restore_transition(&mut expected, item)
                             .map_err(|persist_error| persist_error.to_string())?;
                     }
                 }
             } else {
                 if decision.clear_claim {
-                    item.source_claim_path = None;
-                    item.claim_created_at = None;
-                    item.claim_platform_file_id = None;
-                    item.claim_full_hash = None;
+                    item.clear_claim();
                 }
-                db.finalize_cleanup_restore_outcome(item)
+                db.save_cleanup_restore_transition(&mut expected, item)
                     .map_err(|error| error.to_string())?;
             }
+            continue;
         } else {
             match (original_state, trash_state, claim_state) {
                 (
@@ -2947,7 +2792,7 @@ pub fn reconcile_pending_cleanup_journal(db: &Database) -> Result<usize, String>
                 }
             }
         }
-        db.update_cleanup_trash_item_status(item)
+        db.save_cleanup_restore_transition(&mut expected, item)
             .map_err(|error| error.to_string())?;
     }
     if !items.is_empty() {
@@ -4650,6 +4495,13 @@ impl Database {
 
     pub fn cleanup_trash_item(&self, id: &str) -> Result<Option<CleanupTrashItem>, DbError> {
         let conn = self.conn()?;
+        Self::read_cleanup_trash_item(&conn, id)
+    }
+
+    fn read_cleanup_trash_item(
+        conn: &rusqlite::Connection,
+        id: &str,
+    ) -> Result<Option<CleanupTrashItem>, DbError> {
         conn.query_row(
             r#"
             SELECT id, batch_id, original_path, trash_path, name, size, moved_at, restored_at,
@@ -4713,10 +4565,9 @@ impl Database {
         Ok(())
     }
 
-    /// Persist every Safe Trash restore outcome together with its batch status.
-    /// The item and batch writes intentionally share one transaction so an
-    /// injected batch failure cannot leave a terminal item without a matching
-    /// batch state.
+    /// Persist the move-to-trash journal together with its batch status.
+    /// Restore and reconciliation require the previous row as well, see
+    /// `save_cleanup_restore_transition`.
     pub fn finalize_cleanup_restore_outcome(&self, item: &CleanupTrashItem) -> Result<(), DbError> {
         let mut conn = self.conn()?;
         let tx = conn.transaction()?;
@@ -4726,8 +4577,33 @@ impl Database {
         Ok(())
     }
 
-    pub fn finalize_successful_cleanup_restore(
+    // The existing journal is also the restore owner. Compare the complete
+    // previous row (including identity, claim stamps, paths and phase) under
+    // the SQLite write lock. No filesystem work happens in this transaction.
+    fn save_cleanup_restore_transition(
         &self,
+        expected: &mut CleanupTrashItem,
+        item: &CleanupTrashItem,
+    ) -> Result<(), DbError> {
+        let mut conn = self.conn()?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        if item.id != expected.id
+            || item.batch_id != expected.batch_id
+            || expected.status == "restored"
+            || Self::read_cleanup_trash_item(&tx, &expected.id)?.as_ref() != Some(expected)
+        {
+            return Err(DbError::Validation(RESTORE_STALE.into()));
+        }
+        update_cleanup_trash_item_status_tx(&tx, item)?;
+        update_cleanup_batch_status_tx(&tx, &item.batch_id)?;
+        tx.commit()?;
+        expected.clone_from(item);
+        Ok(())
+    }
+
+    fn finalize_successful_cleanup_restore(
+        &self,
+        expected: &mut CleanupTrashItem,
         item: &CleanupTrashItem,
     ) -> Result<(), DbError> {
         let mut finalized = item.clone();
@@ -4739,12 +4615,9 @@ impl Database {
         finalized.status = "restored".to_string();
         finalized.message = Some("Restored from Fylura Safe Trash.".to_string());
         finalized.identity_status = "verified".to_string();
-        finalized.source_claim_path = None;
         finalized.operation_phase = "completed".to_string();
-        finalized.claim_created_at = None;
-        finalized.claim_platform_file_id = None;
-        finalized.claim_full_hash = None;
-        self.finalize_cleanup_restore_outcome(&finalized)
+        finalized.clear_claim();
+        self.save_cleanup_restore_transition(expected, &finalized)
     }
 
     pub fn update_cleanup_trash_item_status(&self, item: &CleanupTrashItem) -> Result<(), DbError> {
@@ -4778,7 +4651,7 @@ fn update_cleanup_trash_item_status_tx(
             claim_created_at = ?18,
             claim_platform_file_id = ?19,
             claim_full_hash = ?20
-        WHERE id = ?1
+        WHERE id = ?1 AND batch_id = ?21 AND status <> 'restored'
         "#,
         params![
             item.id,
@@ -4800,7 +4673,8 @@ fn update_cleanup_trash_item_status_tx(
             item.operation_phase,
             item.claim_created_at,
             item.claim_platform_file_id,
-            item.claim_full_hash
+            item.claim_full_hash,
+            item.batch_id
         ],
     )?;
     if updated != 1 {
@@ -4904,6 +4778,11 @@ struct SafeTrashExpectedIdentity {
     full_hash: Option<String>,
 }
 
+enum SafeTrashOperation<'a> {
+    MoveToTrash,
+    Restore(&'a AtomicBool),
+}
+
 fn move_path_to_safe_trash(
     source: &Path,
     trash_path: &Path,
@@ -4919,6 +4798,7 @@ fn move_path_to_safe_trash(
         planned_claim_path,
         phase_observer,
         actual_path_observer,
+        SafeTrashOperation::MoveToTrash,
     )
 }
 
@@ -4928,6 +4808,7 @@ fn move_path_to_restore_location(
     expected: SafeTrashExpectedIdentity,
     planned_claim_path: Option<&Path>,
     phase_observer: Option<&mut crate::fs_safety::PhaseObserver<'_>>,
+    cancel: &AtomicBool,
 ) -> Result<(), SafeTrashMutationError> {
     move_path_with_copy_fallback(
         trash_path,
@@ -4936,6 +4817,7 @@ fn move_path_to_restore_location(
         planned_claim_path,
         phase_observer,
         None,
+        SafeTrashOperation::Restore(cancel),
     )
 }
 
@@ -4946,9 +4828,18 @@ fn move_path_with_copy_fallback(
     planned_claim_path: Option<&Path>,
     phase_observer: Option<&mut crate::fs_safety::PhaseObserver<'_>>,
     actual_path_observer: Option<&mut crate::fs_safety::ActualPathObserver<'_>>,
+    operation: SafeTrashOperation<'_>,
 ) -> Result<(), SafeTrashMutationError> {
+    use crate::fs_safety::atomic_move::AtomicMoveOperation;
+    let (operation, cancel) = match operation {
+        SafeTrashOperation::MoveToTrash => (AtomicMoveOperation::Trash, None),
+        SafeTrashOperation::Restore(flag) => (AtomicMoveOperation::Restore, Some(flag)),
+    };
     crate::fs_safety::platform_support::ensure_supported_file_mutation()
         .map_err(|error| error.to_string())?;
+    if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+        return Err(crate::fs_safety::AtomicMoveError::Cancelled.into());
+    }
     let expected = crate::fs_safety::ExpectedFileIdentity {
         size: expected_identity.size,
         modified_ns: expected_identity
@@ -4987,9 +4878,9 @@ fn move_path_with_copy_fallback(
         target,
         Some(&expected),
         planned_claim_path,
-        None,
+        cancel,
         phase_observer,
-        crate::fs_safety::atomic_move::AtomicMoveOperation::Trash,
+        operation,
         actual_path_observer,
     )
     .map(|_| ())
@@ -5758,6 +5649,93 @@ fn current_timestamp_ms() -> u128 {
 #[allow(clippy::items_after_test_module)]
 mod temp_safety_tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn cleanup_restore_cancellation_after_read_and_after_claim_preserves_retry() {
+        use crate::fs_safety::source_claim::{self, ClaimTestPoint};
+
+        static CANCEL: AtomicBool = AtomicBool::new(false);
+        let _hooks = source_claim::lock_claim_test_hooks();
+        struct ResetHook;
+        impl Drop for ResetHook {
+            fn drop(&mut self) {
+                source_claim::set_claim_test_hook(None);
+            }
+        }
+        let _reset = ResetHook;
+        // Use the same isolated project fixture as the integration suite.
+        // Fresh files below the system temp root require a manual review.
+        let root = std::env::current_dir()
+            .unwrap()
+            .join("target/storage-analyzer-tests")
+            .join(format!("restore-retry-{}", uuid::Uuid::new_v4()));
+        let source = root.join("node_modules");
+        fs::create_dir_all(source.join("package")).unwrap();
+        fs::write(source.join("package/fixture.js"), b"fixture").unwrap();
+        let path = root.join("fixture.sqlite");
+        let db = Database::open(&path).unwrap();
+        let candidate = classify_candidate_for_test(&source, 7);
+        let moved = move_cleanup_candidates_to_safe_trash_for_candidates(
+            vec![candidate.id.clone()],
+            &[candidate],
+            &db,
+            None,
+        )
+        .unwrap();
+        assert_eq!(moved.moved, 1, "{moved:?}");
+        let item = db.list_cleanup_trash_batches().unwrap()[0].items[0].clone();
+
+        CANCEL.store(true, Ordering::Relaxed);
+        assert_eq!(
+            restore_cleanup_item(&db, item.clone(), &CANCEL)
+                .unwrap()
+                .status,
+            "canceled"
+        );
+        assert_eq!(db.cleanup_trash_item(&item.id).unwrap().unwrap(), item);
+
+        CANCEL.store(false, Ordering::Relaxed);
+        source_claim::set_claim_test_hook(Some(|point, _, _| {
+            if point == ClaimTestPoint::AfterClaimVerifiedBeforeRestoreCommit {
+                CANCEL.store(true, Ordering::Relaxed);
+            }
+        }));
+        let log = restore_cleanup_item(&db, item.clone(), &CANCEL).unwrap();
+        source_claim::set_claim_test_hook(None);
+        assert!(CANCEL.load(Ordering::Relaxed));
+        assert_eq!(log.status, "canceled", "{log:?}");
+        drop(db);
+        let db = Database::open(&path).unwrap();
+        assert_eq!(reconcile_pending_cleanup_journal(&db).unwrap(), 0);
+        let rolled_back = db.cleanup_trash_item(&item.id).unwrap().unwrap();
+        assert_eq!(rolled_back.status, "moved");
+        assert_eq!(rolled_back.identity_status, "verified");
+        assert_eq!(rolled_back.operation_phase, "rolled_back");
+        assert!(rolled_back.source_claim_path.is_none());
+        assert!(!source.exists());
+        assert_eq!(
+            fs::read(Path::new(&item.trash_path).join("package/fixture.js")).unwrap(),
+            b"fixture"
+        );
+        assert!(cleanup_restore_preview_item(rolled_back.clone()).can_restore);
+        assert_eq!(
+            restore_cleanup_trash_items_for_db(vec![item.id.clone()], &db)
+                .unwrap()
+                .restored,
+            1
+        );
+        assert_eq!(
+            fs::read(source.join("package/fixture.js")).unwrap(),
+            b"fixture"
+        );
+        let restored = db.cleanup_trash_item(&item.id).unwrap().unwrap();
+        let stale = restore_cleanup_item(&db, rolled_back, &AtomicBool::new(false));
+        assert!(matches!(stale, Err(DbError::Validation(msg)) if msg == RESTORE_STALE));
+        assert_eq!(db.cleanup_trash_item(&item.id).unwrap().unwrap(), restored);
+        drop(db);
+        fs::remove_dir_all(root).unwrap();
+    }
 
     fn safe_trash_restore_test_item() -> CleanupTrashItem {
         CleanupTrashItem {

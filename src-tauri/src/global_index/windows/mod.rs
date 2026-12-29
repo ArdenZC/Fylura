@@ -6,6 +6,7 @@ pub mod filename_first_qa;
 pub mod mft;
 #[cfg(feature = "native-qa")]
 pub mod recovery_qa;
+pub(crate) mod rename;
 pub mod service;
 mod service_errors;
 pub mod service_host;
@@ -310,9 +311,10 @@ impl WindowsGlobalIndexProvider {
         #[cfg(test)]
         let watcher = if self.fake_change_watchers {
             self.test_watcher_start_count.fetch_add(1, Ordering::AcqRel);
-            fallback::ChangeSignalWatcher::new_for_test()
+            fallback::ChangeSignalWatcher::new_for_test(&source.volume.id)
         } else if let Some(ignored_root) = &self.smoke_ignored_wake_root {
             fallback::ChangeSignalWatcher::start_ignoring_test_root(
+                &source.volume.id,
                 Path::new(&source.volume.mount_path),
                 self.wake.clone(),
                 ignored_database_path,
@@ -320,6 +322,7 @@ impl WindowsGlobalIndexProvider {
             )?
         } else {
             fallback::ChangeSignalWatcher::start(
+                &source.volume.id,
                 Path::new(&source.volume.mount_path),
                 self.wake.clone(),
                 ignored_database_path,
@@ -327,6 +330,7 @@ impl WindowsGlobalIndexProvider {
         };
         #[cfg(not(test))]
         let watcher = fallback::ChangeSignalWatcher::start(
+            &source.volume.id,
             Path::new(&source.volume.mount_path),
             self.wake.clone(),
             ignored_database_path,

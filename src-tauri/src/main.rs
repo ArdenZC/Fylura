@@ -190,6 +190,11 @@ fn main() {
         }))
         .plugin(tauri_plugin_dialog::init())
         .plugin(
+            tauri_plugin_updater::Builder::new()
+                .pubkey(fylura_tauri::app_updates::public_key())
+                .build(),
+        )
+        .plugin(
             tauri_plugin_autostart::Builder::new()
                 .app_name("Fylura")
                 .args(["--background"])
@@ -642,6 +647,8 @@ fn main() {
             fylura_tauri::app_control::acknowledge_search_navigation,
             fylura_tauri::app_control::get_global_hotkey_status,
             fylura_tauri::app_control::register_global_search_hotkey,
+            fylura_tauri::app_updates::check_app_update,
+            fylura_tauri::app_updates::install_app_update,
             fylura_tauri::windows_file_manager::get_windows_file_manager_status,
             fylura_tauri::windows_file_manager::set_windows_file_manager,
             fylura_tauri::windows_file_manager::take_windows_folder_request,

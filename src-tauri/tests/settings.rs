@@ -434,6 +434,76 @@ fn prune_operation_logs_removes_expired_logs_and_orphan_batches() {
 }
 
 #[test]
+fn pruning_expired_history_preserves_outstanding_journals_across_restart() {
+    let path = test_db_path();
+    let db = Database::open(&path).unwrap();
+    let conn = Connection::open(db.path()).unwrap();
+    let outstanding = [
+        ("claim", "source_claim_path = 'held'"),
+        ("copy", "operation_phase = 'copying'"),
+        ("manual", "status = 'manual_review'"),
+        ("pending", "status = 'pending'"),
+        ("published", "operation_phase = 'source_cleanup_pending'"),
+        ("restore", "restore_status = 'pending'"),
+        ("restore-claim", "restore_claim_path = 'recover'"),
+        ("restore-manual", "restore_status = 'manual_review'"),
+        ("restore-phase", "restore_phase = 'source_claimed'"),
+    ];
+    insert_batch(&conn, "protected", 0);
+    for (id, fields) in outstanding {
+        insert_operation_log(&conn, id, "protected", 0);
+        conn.execute(
+            &format!("UPDATE operation_logs SET {fields} WHERE id=?1"),
+            [id],
+        )
+        .unwrap();
+    }
+    conn.execute(
+        "UPDATE operation_batches SET is_complete=1 WHERE id='protected'",
+        [],
+    )
+    .unwrap();
+    insert_batch(&conn, "past", 0);
+    insert_operation_log(&conn, "rolled-back", "past", 0);
+    conn.execute("UPDATE operation_logs SET status='failed', operation_phase='rolled_back' WHERE id='rolled-back'", []).unwrap();
+    drop(db);
+    let reopened = Database::open(&path).unwrap();
+    reopened.prune_operation_logs(30).unwrap();
+    assert_eq!(
+        string_column_values(&conn, "SELECT id FROM operation_logs ORDER BY id"),
+        outstanding.map(|(id, _)| id)
+    );
+    assert_eq!(
+        conn.query_row(
+            "SELECT is_complete FROM operation_batches WHERE id='protected'",
+            [],
+            |row| row.get::<_, i64>(0)
+        )
+        .unwrap(),
+        1
+    );
+    conn.execute(
+        "UPDATE operation_logs SET source_claim_path=NULL WHERE id='claim'",
+        [],
+    )
+    .unwrap();
+    reopened.prune_operation_logs(30).unwrap();
+    assert_eq!(
+        conn.query_row(
+            "SELECT is_complete FROM operation_batches WHERE id='protected'",
+            [],
+            |row| row.get::<_, i64>(0)
+        )
+        .unwrap(),
+        0
+    );
+    assert_eq!(
+        string_column_values(&conn, "SELECT id FROM operation_logs ORDER BY id").len(),
+        outstanding.len() - 1
+    );
+}
+
+#[test]
 fn save_settings_with_launch_at_login_enables_autostart_before_persisting() {
     let db = Database::open(test_db_path()).expect("open test database");
     let controller = RecordingLaunchAtLoginController::new(false);

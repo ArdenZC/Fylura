@@ -351,6 +351,37 @@ describe("settings component system", () => {
     expect([...container.querySelectorAll("button")].some((button) => button.textContent?.includes("Start indexing"))).toBe(false);
   });
 
+  it("tracks indexing progress only in the visible group without reloading policies or starting an operation", async () => {
+    vi.useFakeTimers();
+    try {
+      const showStatus = vi.fn();
+      globalIndexApiMocks.getGlobalIndexStatus.mockResolvedValueOnce(globalIndexStatus({ status: "service_busy" }))
+        .mockResolvedValueOnce(globalIndexStatus({ status: "indexing" }))
+        .mockResolvedValue(globalIndexStatus());
+      globalIndexApiMocks.listGlobalIndexSources.mockResolvedValue([globalIndexSource()]);
+      globalIndexApiMocks.listManagedScopes.mockResolvedValue([]);
+      globalIndexApiMocks.getAiManagementStatus.mockResolvedValue(null);
+      function Harness({ watch }: { watch: boolean }) {
+        const { globalIndexStatus: status } = useSettingsGlobalIndexController({ t: makeTranslator("en"), showStatus, watchProgress: watch });
+        return <div>{status?.status}</div>;
+      }
+      await act(async () => root.render(<Harness watch />));
+      expect(container.textContent).toBe("service_busy");
+      await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
+      expect(container.textContent).toBe("indexing");
+      await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
+      expect(container.textContent).toBe("ready");
+      await act(async () => root.render(<Harness watch={false} />));
+      await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+      expect(globalIndexApiMocks.getGlobalIndexStatus).toHaveBeenCalledTimes(3);
+      expect(globalIndexApiMocks.listManagedScopes).toHaveBeenCalledTimes(1);
+      expect(globalIndexApiMocks.getAiManagementStatus).toHaveBeenCalledTimes(1);
+      expect(showStatus).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("only confirms zero-source after the initial Global Index refresh succeeds", async () => {
     const showStatus = vi.fn();
     const latest: { current: ReturnType<typeof useSettingsGlobalIndexController> | null } = { current: null };

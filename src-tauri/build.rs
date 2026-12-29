@@ -136,6 +136,8 @@ const COMMANDS: &[&str] = &[
     "acknowledge_search_navigation",
     "get_global_hotkey_status",
     "register_global_search_hotkey",
+    "check_app_update",
+    "install_app_update",
     "get_windows_file_manager_status",
     "set_windows_file_manager",
     "take_windows_folder_request",

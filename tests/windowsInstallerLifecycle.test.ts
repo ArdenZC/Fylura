@@ -1835,6 +1835,24 @@ describe("W4-04 package NSIS lifecycle", () => {
     }
   });
 
+  it("accepts a previous stable version only with exact executable and registry agreement", () => {
+    const hooks = installerHooksSource();
+    const version = functionBody(hooks, "ZCResolveInstalledDisplayVersion");
+    expect(version).toContain('GetDLLVersion "$INSTDIR\\$ZC_MAIN_BINARY_FILENAME" $0 $1');
+    expect(version).toContain("IntOp $1 $1 & 0x410");
+    expect(version).toContain("IfErrors zc_version_invalid");
+    expect(version).toContain("StrCmp $5 0 0 zc_version_invalid");
+    expect(version).toContain('nsis_tauri_utils::SemverCompare "$ZC_EXPECTED_DISPLAY_VERSION" "$2.$3.$4"');
+    expect(version).toContain("StrCmp $0 1 0 zc_version_invalid");
+    expect(version).toContain("StrCpy $ZC_PREEXISTING_PRODUCT_VALID 0");
+    const detect = functionBody(hooks, "DetectZenCanvasPreexistingProduct");
+    const resolve = detect.indexOf("Call ZCResolveInstalledDisplayVersion");
+    const compare = detect.indexOf('"DisplayVersion" "$ZC_EXPECTED_DISPLAY_VERSION"');
+    expect(resolve).toBeGreaterThan(detect.indexOf('"MainBinaryName" "$ZC_MAIN_BINARY_FILENAME"'));
+    expect(compare).toBeGreaterThan(resolve);
+    expect(detect.lastIndexOf('StrCpy $ZC_EXPECTED_DISPLAY_VERSION "${VERSION}"')).toBeGreaterThan(compare);
+  });
+
   it("uses installed bytes only for repair and keeps the exact size gate", () => {
     const detect = functionBody(installerHooksSource(), "DetectZenCanvasPreexistingProduct");
     const select = detect.indexOf("Call ZCResolveInstalledPayloadSize");

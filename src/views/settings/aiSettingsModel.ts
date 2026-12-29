@@ -47,6 +47,7 @@ export function aiSettingsSignature(settings: AISettings): string {
     settings.baseUrl,
     settings.chatPath,
     settings.modelsPath ?? null,
+    settings.autoRefreshModels ?? true,
     settings.apiKey,
     settings.apiKeyAction ?? "preserve",
     settings.apiKeyConfigured ?? false,

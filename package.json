@@ -3,9 +3,9 @@
   "version": "1.0.0",
   "private": true,
   "description": "A local-first personal digital asset steward.",
-  "author": "Startlan",
+  "author": "ArdenZC",
   "homepage": "https://github.com/ArdenZC/Fylura",
-  "copyright": "Copyright © 2026 Startlan",
+  "copyright": "Copyright © 2026 ArdenZC",
   "type": "module",
   "scripts": {
     "dev": "node scripts/buildWindowsShellMenuHelper.mjs --dev && tauri dev --features desktop-runtime,global-search-filename-relevance-candidate",

@@ -793,7 +793,7 @@ fn windows_illustrated_office_profile() {
     }
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 #[test]
 fn image_copy_preserves_original_resolution_and_revalidates_before_commit() {
     use crate::file_ops::manual_transfer::{image_copy::confirm_fixture, TransferPreviewIntent};

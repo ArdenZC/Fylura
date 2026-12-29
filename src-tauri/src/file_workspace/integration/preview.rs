@@ -141,14 +141,10 @@ impl WorkspacePreviewResolver {
         Ok(directory)
     }
 
-    pub(crate) fn image_parent(&self, source: &PreviewSourceRef) -> Result<PathBuf, String> {
-        let file = self
-            .resolve_metadata(source)
-            .map_err(|_| "image_source_changed")?;
-        file.path
-            .parent()
-            .map(Path::to_path_buf)
-            .ok_or_else(|| "image_source_changed".into())
+    pub(crate) fn image_source_path(&self, source: &PreviewSourceRef) -> Result<PathBuf, String> {
+        self.resolve_metadata(source)
+            .map(|file| file.path)
+            .map_err(|_| "image_source_changed".into())
     }
 
     fn resolve_metadata(

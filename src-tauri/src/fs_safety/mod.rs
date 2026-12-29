@@ -2,6 +2,7 @@ pub mod atomic_move;
 #[cfg(windows)]
 pub mod copy_commit;
 pub mod identity;
+pub(crate) mod image_copy;
 pub mod path_guard;
 pub mod physical;
 pub mod platform_support;

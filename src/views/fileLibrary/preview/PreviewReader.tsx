@@ -106,7 +106,16 @@ export function PreviewReader({ children, canSearch, canZoom, zh, t, compact }: 
     const hit = node.splitText(offset);
     hit.replaceWith(mark);
     mark.append(hit);
-    const reveal = () => mark.scrollIntoView?.({ block: "center", inline: "nearest" });
+    const reveal = () => {
+      // A short match near the leading edge can snap to the previous diagram.
+      const step = mark.closest<HTMLElement>(".zc-step");
+      const track = step?.parentElement;
+      if (step && track) {
+        const i = Array.prototype.indexOf.call(track.children, step);
+        track.scrollLeft = track.scrollWidth * i / track.children.length;
+      }
+      mark.scrollIntoView?.({ block: "center", inline: "nearest" });
+    };
     const sheet = mark.closest(".zc-layout-sheet");
     // WebKit restores the old scroll offsets during zoom. Reveal the match
     // after the sheet has its new viewport and sticky row/column offsets.

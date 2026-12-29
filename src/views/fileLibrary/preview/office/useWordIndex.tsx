@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type { OfficePartResult } from "../../../../api/previewOfficeWire";
 import { WordDocument } from "./WordDocument";
 import { WordSequence } from "./WordPages";
@@ -11,9 +11,6 @@ type Sample = { index: number; data: OfficePartResult };
 export type WordSource = {
   tokens: string[];
   opening: OfficePartResult;
-  current?: OfficePartResult;
-  displayed: number;
-  pending: boolean;
   read?: (token: string, live: () => boolean, background: boolean) => Promise<OfficePartResult | undefined>;
 };
 
@@ -32,45 +29,48 @@ function describe(root: HTMLElement, data: OfficePartResult, offset?: number, ch
   };
 }
 
-// Measure a single part with the same document width and pagination as the
-// foreground. No OfficeAssets provider, so this cannot request image bytes.
-function Measure({ sample, offset, before, record }: {
-  sample: Sample;
+// Foreground flows and the single hidden probe share pagination. The probe
+// lives outside OfficeAssets so indexing cannot request bitmap resources.
+export const WordFlow = memo(function WordFlow({ index, data, offset, total, before, record, fallback, probe }: {
+  index: number;
+  data: OfficePartResult;
   offset?: number;
+  total?: number;
   before?: ListChanges;
-  record: (i: number, entry: Slot) => void;
+  record?: (i: number, entry: Slot) => void;
+  fallback?: ReactNode;
+  probe?: boolean;
 }) {
   const root = useRef<HTMLDivElement>(null);
   const lists = useRef<ListChanges | undefined>(undefined);
   useLayoutEffect(() => {
+    if (!record) return;
     // Let WordPages commit its measured table and paragraph splits first.
     let live = true;
     queueMicrotask(() => {
-      if (live && root.current) record(sample.index, describe(root.current, sample.data, offset, lists.current));
+      if (live && root.current) record(index, describe(root.current, data, offset, lists.current));
     });
     return () => { live = false; };
-  }, [sample, offset, before, record]);
-  const layout = sample.data.office;
+  }, [index, data, offset, before, record]);
+  const layout = data.office;
   return (
-    <div className="zc-word-measure" ref={root} aria-hidden="true" inert>
-      <WordSequence.Provider value={{ offset, before, lists }}>
+    <div className={probe ? "zc-word-measure" : "zc-word-flow"} ref={root} aria-hidden={probe} inert={probe}>
+      <WordSequence.Provider value={{ offset, total, before, lists }}>
         {layout?.pages[0]?.c?.length ? (
-          <WordDocument page={layout.pages[0]} styles={layout.styles} fallback={null} />
-        ) : null}
+          <WordDocument page={layout.pages[0]} styles={layout.styles} fallback={fallback} />
+        ) : fallback}
       </WordSequence.Provider>
     </div>
   );
-}
+});
 
-// The parent is keyed by preview, request and version. Keep only text and
-// measured counts, never an unbounded collection of page layouts or bitmaps.
-export function useWordIndex(
-  source: WordSource, body: RefObject<HTMLDivElement | null>, plain: boolean, searching: boolean
-) {
-  const { tokens, read, opening, current, displayed, pending } = source;
+// The parent is keyed by preview, request and version. Keep layouts only for
+// the visible window and any explicit jump. The index retains text and counts.
+export function useWordIndex(source: WordSource, wanted: number[], searching: boolean) {
+  const { tokens, read, opening } = source;
   const [entries, setEntries] = useState<Slot[]>(() => Array(tokens.length).fill(undefined));
   const [sample, setSample] = useState<Sample>();
-  const lists = useRef<ListChanges | undefined>(undefined);
+  const [loaded, setLoaded] = useState(() => new Map<number, OfficePartResult | null>());
   const record = useCallback((i: number, entry: Slot) => {
     setSample(old => old?.index === i ? undefined : old);
     setEntries(old => {
@@ -115,32 +115,40 @@ export function useWordIndex(
     sizes.push(entry.pages);
     offsets.push(offsets[sizes.length - 1] + entry.pages);
   }
-  const before = history[displayed];
-  const offset = offsets[displayed];
   const total = offsets[tokens.length];
-  const missing = !entries[displayed];
+  const part = (i: number) => i === 0 ? opening : entries[i] === null ? null : loaded.get(i);
+  const pending = wanted.find(i => part(i) === undefined);
   useLayoutEffect(() => {
-    if (!missing || !current || pending || plain) return;
+    setLoaded(old => old.size && [...old.keys()].some(i => !wanted.includes(i))
+      ? new Map([...old].filter(([i]) => wanted.includes(i))) : old);
+  }, [wanted]);
+  useEffect(() => {
+    if (pending === undefined) return;
     let live = true;
-    queueMicrotask(() => {
-      if (live && body.current) record(displayed, describe(body.current, current, offset, lists.current));
-    });
+    const finish = (data?: OfficePartResult) => {
+      if (!live) return;
+      if (!data) record(pending, null);
+      setLoaded(old => new Map(old).set(pending, data ?? null));
+    };
+    if (read) void read(tokens[pending], () => live, false).then(finish, () => finish());
+    else finish();
     return () => { live = false; };
-  }, [displayed, offset, before, current, missing, pending, plain, body, record]);
+  }, [pending, read, tokens, record]);
 
   const next = entries.indexOf(undefined);
   const [started, setStarted] = useState(false);
   useEffect(() => {
-    if (started || pending) return;
+    if (started) return;
     const timer = window.setTimeout(() => setStarted(true), searching ? 0 : 500);
     return () => window.clearTimeout(timer);
-  }, [pending, started, searching]);
+  }, [started, searching]);
+  const mounted = next >= 0 ? part(next) : undefined;
   useEffect(() => {
-    if (!started || pending || next < 0 || sample) return;
+    if (!started || pending !== undefined || next < 0 || sample) return;
     let live = true;
     const timer = window.setTimeout(async () => {
       try {
-        const data = next === 0 ? opening : await read?.(tokens[next], () => live, true);
+        const data = mounted ?? await read?.(tokens[next], () => live, true);
         if (live && data) setSample({ index: next, data });
         else if (live) record(next, null);
       } catch {
@@ -148,16 +156,19 @@ export function useWordIndex(
       }
     }, searching ? 0 : 32);
     return () => { live = false; window.clearTimeout(timer); };
-  }, [started, next, opening, read, tokens, sample, pending, record, searching]);
+  }, [started, next, mounted, read, tokens, sample, pending, record, searching]);
 
   return {
-    entries, sizes, offset, total, before, lists,
+    entries, sizes, offsets, history, total, part, pending, record,
     progress: entries.filter(Boolean).length,
     busy: next >= 0,
     partial: entries.some(entry => entry === null || entry?.partial),
     failed: entries.includes(null),
-    retry: () => setEntries(entries => entries.map(entry => entry ?? undefined)),
-    probe: sample ? <Measure key={sample.index} sample={sample} offset={offsets[sample.index]}
+    retry: (index?: number) => {
+      setEntries(entries => entries.map((entry, i) => index === undefined || i === index ? entry ?? undefined : entry));
+      setLoaded(old => new Map([...old].filter(([i, data]) => data || (index !== undefined && i !== index))));
+    },
+    probe: sample ? <WordFlow key={sample.index} {...sample} probe offset={offsets[sample.index]}
       before={history[sample.index]} record={record} /> : null,
   };
 }

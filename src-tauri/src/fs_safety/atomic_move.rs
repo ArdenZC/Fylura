@@ -1689,7 +1689,7 @@ pub(crate) fn map_claim_error(error: SourceClaimError) -> AtomicMoveError {
     }
 }
 
-fn map_identity_error(error: identity::IdentityError) -> AtomicMoveError {
+pub(super) fn map_identity_error(error: identity::IdentityError) -> AtomicMoveError {
     match error {
         identity::IdentityError::SourceMissing => AtomicMoveError::SourceMissing,
         identity::IdentityError::Symlink => AtomicMoveError::Symlink,

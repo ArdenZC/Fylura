@@ -5,6 +5,9 @@
 //! directory with an exclusive name, verifies content identity, publishes with
 //! `RENAME_EXCL`, and retires the claim only after the destination is verified.
 
+mod image_copy;
+pub(crate) use image_copy::publish_image_copy;
+
 use crate::fs_safety::{
     capture_namespace_identity, identity, AtomicMoveError, ClaimedEntryKind, SourceClaim,
     VerifiedDirectory,

@@ -52,6 +52,29 @@
   scroll-padding-block-start: 65px;
 }
 
+.zc-word-scroll {
+  overflow-anchor: none;
+  scroll-padding-block-start: 6px;
+}
+
+.zc-word-scroll [data-word-slot] {
+  display: flow-root;
+}
+
+.zc-word-scroll .zc-slide-state {
+  min-height: 12rem;
+  padding: 1rem;
+}
+
+.zc-word-wait {
+  position: sticky;
+  top: 1rem;
+  display: block;
+  padding: 1rem;
+  color: var(--zc-text-secondary);
+  text-align: center;
+}
+
 .zc-slide-state {
   min-height: 100%;
   display: grid;

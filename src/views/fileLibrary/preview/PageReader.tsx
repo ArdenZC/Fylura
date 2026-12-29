@@ -1,5 +1,5 @@
 import { createPortal } from "react-dom";
-import { useContext, useMemo, useRef, useState } from "react";
+import { useContext, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ChevronLeft, ChevronRight, CodeXml, BookOpen } from "lucide-react";
 import type { Translator } from "../../../types/ui";
 import { ReaderActionSlot, TextPreviewReader } from "./PreviewReader";
@@ -74,10 +74,37 @@ export function PageReader({
   const page = useMemo(
     () =>
       current && !code
-        ? staticPage(current.html, new Map(Array.from(pictures[index], ([path, [token]]) => [path, token])))
+        ? staticPage(current.html, new Map(Array.from(pictures[index], ([path, [token]]) => [path, token])), zh)
         : null,
-    [current, code, pictures, index]
+    [current, code, pictures, index, zh]
   );
+  const deckWidth = page?.deckWidth;
+  useLayoutEffect(() => {
+    const viewport = scroll.current;
+    if (!deckWidth || !viewport) return;
+    // Fit the authored canvas once at 100%. Reader zoom must still enlarge it.
+    const fit = () => {
+      const style = getComputedStyle(viewport);
+      const available = viewport.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+      if (!(available > 0)) return;
+      const width = Math.min(deckWidth, 1080, available);
+      viewport.style.setProperty("--zc-html-slide-fit", String(width / deckWidth));
+      viewport.style.setProperty("--zc-html-deck-width", width + "px");
+    };
+    fit();
+    let frame = 0;
+    const observer = typeof ResizeObserver !== "undefined" ? new ResizeObserver(() => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(fit);
+    }) : null;
+    observer?.observe(viewport);
+    return () => {
+      observer?.disconnect();
+      if (frame) cancelAnimationFrame(frame);
+      viewport.style.removeProperty("--zc-html-slide-fit");
+      viewport.style.removeProperty("--zc-html-deck-width");
+    };
+  }, [deckWidth]);
   if (!current) return <p role="status">{t("previewContentFailed")}</p>;
   const move = (to: number) => {
     setIndex(to);
@@ -151,7 +178,9 @@ export function PageReader({
             {code ? (
               <pre className="zc-preview-text-value">{current.html}</pre>
             ) : (
-              <div className="zc-page-paper">{page?.content}</div>
+              <div className="zc-page-paper" data-static-deck={page?.slideCount || undefined}>
+                {page?.content}
+              </div>
             )}
           </TextPreviewReader>
         </div>

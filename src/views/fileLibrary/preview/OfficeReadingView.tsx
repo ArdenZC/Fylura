@@ -3,10 +3,11 @@ import { createPortal } from "react-dom";
 import { memo, useContext, useMemo, useRef, useState, type ReactNode } from "react";
 import type { OfficeLayout, OfficeNode } from "../../../types/fileWorkspace";
 import { OfficePage, OfficeAssets, type AssetSource } from "./office/OfficePage";
-import { ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, ImageOff, Search } from "lucide-react";
+import { ChevronLeft, ChevronRight, ImageOff, Search } from "lucide-react";
+import type { OfficePartResult } from "../../../api/previewOfficeWire";
 import type { Translator } from "../../../types/ui";
 import { useOfficePart } from "./office/useSlideLayout";
-import { WordBody, WordBook } from "./office/WordBook";
+import { WordBook } from "./office/WordBook";
 import { WordPagePicker } from "./office/WordPagePicker";
 import { OfficeToolsSlot, PreviewReader } from "./PreviewReader";
 import "./officeReading.css";
@@ -182,6 +183,7 @@ export function OfficeReadingView({
   const header = useContext(OfficeToolsSlot);
   const [open, setOpen] = useState(false);
   const [plain, setPlain] = useState(false);
+  const [visibleWord, setVisibleWord] = useState<OfficePartResult>();
   const sheets = format === "xlsx";
   const slides = format === "pptx";
   const pages = useMemo(
@@ -200,32 +202,31 @@ export function OfficeReadingView({
   const { part, displayed, holding, showProgress, pending, failed, retry, assets: pictureSource, read } =
     useOfficePart(format, tokens, index, assets);
   const opening = useMemo(() => ({ office: layout, text, partial: completeness !== "complete" }), [layout, text, completeness]);
-  const remote = !!tokens && displayed > 0;
-  const current = remote ? part?.office : layout;
+  const remote = slides && !!tokens && displayed > 0;
+  const active = wordParts ? visibleWord ?? opening : remote ? part : opening;
+  const current = active?.office;
   const position = tokens ? 0 : displayed;
-  const partial = remote ? !!part?.partial : completeness !== "complete";
+  const partial = !!active?.partial;
   const lines = useMemo(
     () => remote ? (part?.text ?? "").split("\n").filter(Boolean) : pages[displayed].lines,
     [remote, part, pages, displayed]
   );
-  const name = t(wordParts ? "previewWordPart" : sheets ? "previewOfficeSheet" : "previewOfficeSlide");
-  const previous = t(wordParts ? "previewWordPartPrevious" : "previewOfficePrevious");
-  const next = t(wordParts ? "previewWordPartNext" : "previewOfficeNext");
+  const name = t(sheets ? "previewOfficeSheet" : "previewOfficeSlide");
+  const previous = t("previewOfficePrevious");
+  const next = t("previewOfficeNext");
   const find = t(wordParts ? "previewWordPartTools" : "previewOfficeTools");
   const plus = !tokens && partial;
   const counter = (index + 1) + " / " + count + (plus ? "+" : "");
   // Keep the native page selector, but build its (up to 512) options only
   // once per directory, not on every pending, ready or find transition.
   const directory = useMemo(() => {
-    if (!sheets && !slides && !wordParts) return;
-    const partName = wordParts && t("previewWordPartNumber").replace("{count}", String(count));
+    if (!sheets && !slides) return;
     const labels = (tokens ?? pages).map((_, i) =>
-      partName ? partName.replace("{index}", String(i + 1))
-        : slides ? (i + 1) + " / " + count + (plus ? "+" : "")
+      slides ? (i + 1) + " / " + count + (plus ? "+" : "")
         : pages[i].label || name + " " + (i + 1)
     );
     return { labels, options: labels.map((label, i) => <option key={i} value={i}>{label}</option>) };
-  }, [tokens, pages, wordParts, t, count, sheets, slides, plus, name]);
+  }, [tokens, pages, count, sheets, slides, plus, name]);
   const available = current?.pages[position];
   const hasLayout = available && !((slides || wordParts) && available.a?.type === "textOnly");
   const visual = !plain && hasLayout && current;
@@ -249,11 +250,10 @@ export function OfficeReadingView({
           aria-label={previous}
           title={previous}
         >
-          {wordParts ? <ChevronsLeft size={15} /> : <ChevronLeft size={15} />}
+          <ChevronLeft size={15} />
         </button>
         <select
           ref={picker}
-          data-word-part={wordParts ? true : undefined}
           aria-label={name}
           title={name + " · " + directory.labels[index]}
           value={index}
@@ -269,11 +269,11 @@ export function OfficeReadingView({
           aria-label={next}
           title={next}
         >
-          {wordParts ? <ChevronsRight size={15} /> : <ChevronRight size={15} />}
+          <ChevronRight size={15} />
         </button>
       </div>
       <span className="sr-only" aria-live="polite" aria-atomic="true">
-        {wordParts ? directory.labels[index] : name + " " + counter} {sheets && pages[index].label}
+        {name + " " + counter} {sheets && pages[index].label}
       </span>
     </>
   );
@@ -336,7 +336,16 @@ export function OfficeReadingView({
     setOpen(false);
     trigger.current?.focus();
   }
-  const viewport = (
+  const viewport = wordParts ? (
+    <WordBook
+      key={JSON.stringify([assets?.previewId, assets?.requestId, assets?.sourceVersion])}
+      {...{ plain, open, dismiss, canSearch, canZoom, zh, t }}
+      source={{ tokens: wordParts, read, opening }}
+      assets={pictureSource}
+      onVisible={setVisibleWord}
+      textView={OfficeText}
+    />
+  ) : (
       <OfficeAssets
         key={JSON.stringify([assets?.previewId, assets?.requestId, assets?.sourceVersion])}
         value={pictureSource}
@@ -352,18 +361,16 @@ export function OfficeReadingView({
         >
           {(pending && !holding) || failed ? (
             <div className="zc-slide-state" role="status" aria-live="polite">
-              {pending ? t("previewLoading") : t(wordParts ? "previewWordPartUnavailable" : "previewSlideUnavailable")}
+              {pending ? t("previewLoading") : t("previewSlideUnavailable")}
               {failed && (
                 <button type="button" onClick={() => {
                   picker.current?.focus();
                   retry();
                 }}>
-                  {t(wordParts ? "previewWordPartRetry" : "previewSlideRetry")}
+                  {t("previewSlideRetry")}
                 </button>
               )}
             </div>
-          ) : wordParts ? (
-            <WordBody>{page}</WordBody>
           ) : canSearch || canZoom ? (
             <PreviewReader
               compact={{
@@ -392,8 +399,6 @@ export function OfficeReadingView({
       data-preview-selectable={selectable}
       data-preview-completeness={partial ? "partial" : "complete"}
       data-slide-loading={(slides && pending) || undefined}
-      data-word-loading={(wordParts && pending) || undefined}
-      data-word-part-index={wordParts && (!pending || holding) && !failed ? displayed : undefined}
       data-preview-degraded="true"
       aria-label={mode + " · " + note}
     >
@@ -401,16 +406,7 @@ export function OfficeReadingView({
       {showProgress && (
         <span role="status" className="zc-office-loading-note">{t("previewLoading")}</span>
       )}
-      {wordParts ? (
-        <WordBook
-          {...{ host, plain, navigation, open, dismiss, canSearch, canZoom, zh, t }}
-          source={{ tokens: wordParts, read, opening, current: failed ? undefined : remote ? part : opening, displayed, pending }}
-          visual={visual || undefined}
-          navigate={setIndex}
-        >
-          {viewport}
-        </WordBook>
-      ) : viewport}
+      {viewport}
     </article>
   );
 }

@@ -492,8 +492,3 @@ button.zc-office-mode:hover,
   color: var(--zc-text-primary);
   border: 1px solid var(--zc-divider);
 }
-@container (width < 460px) {
-  .zc-word-navigation .zc-office-pages:has([data-word-part]) button {
-    display: none;
-  }
-}

@@ -112,6 +112,98 @@
 .zc-page-paper pre {
   white-space: pre-wrap;
 }
+.zc-page-paper[data-static-deck] {
+  width: var(--zc-html-deck-width, min(100%, 1080px));
+  padding: 0;
+  background: transparent;
+  box-shadow: none;
+  contain: layout;
+  overflow: visible;
+}
+.zc-static-slide {
+  zoom: var(--zc-html-slide-fit, 1);
+  box-sizing: border-box;
+  background: #fff;
+  color: #1b2d36;
+  box-shadow: var(--zc-shadow-subtle);
+  border-radius: var(--zc-radius-control);
+  overflow-wrap: anywhere;
+  display: flow-root;
+}
+.zc-static-slide + .zc-static-slide {
+  margin-top: 24px;
+}
+.zc-static-slide :where(h1, h2, h3, h4, h5, h6, p, pre, figure, table) {
+  margin: 0;
+}
+.zc-static-slide :where(div, article, section, main) {
+  min-width: 0;
+}
+.zc-static-sequence,
+.zc-step {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  flex: 1;
+}
+.zc-step-track {
+  display: flex;
+  flex: 1 0 auto;
+  overflow-x: auto;
+  scroll-snap-type: x mandatory;
+  scrollbar-width: none;
+}
+.zc-step {
+  flex: 0 0 100%;
+  scroll-snap-align: start;
+  padding: 2px;
+}
+.zc-step-figure {
+  flex: 1;
+  display: grid;
+  align-items: center;
+  justify-items: stretch;
+  background: #fff;
+  padding: 18px;
+  border-radius: var(--zc-radius-control);
+}
+.zc-step-figure svg {
+  display: block;
+  margin-inline: auto;
+}
+.zc-step-caption {
+  font-size: 1.4em;
+  line-height: 1.45;
+}
+.zc-step-caption strong {
+  margin-inline-end: 0.75em;
+}
+.zc-step-buttons {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 1.35em;
+  gap: 16px;
+  font-variant-numeric: tabular-nums;
+}
+.zc-step-buttons button {
+  background: var(--zc-surface);
+  color: var(--zc-text-primary);
+  padding: 6px 16px;
+  border: 1px solid var(--zc-divider);
+  border-radius: var(--zc-radius-control);
+}
+.zc-step-buttons button:enabled:hover {
+  background: var(--zc-surface-hover);
+}
+.zc-step-buttons button[aria-disabled="true"] {
+  opacity: 0.55;
+  cursor: default;
+}
+.zc-step-buttons button:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 1px;
+}
 .zc-page-reader[data-preview-selectable="false"] .zc-page-scroll {
   user-select: none;
 }

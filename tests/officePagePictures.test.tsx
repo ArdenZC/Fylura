@@ -403,105 +403,135 @@ it("limits DOCX directories and assets to the correct format and a single flow p
   expect(() => parseWordAsset(wordReply("").mediaType, new Uint8Array(2 * 1024 * 1024 + 1))).toThrow();
 });
 
-it("separates Word parts from local pages, scrolls inside the part and reuses shared images", async () => {
-  const request = vi.fn(async () => data)
-    .mockResolvedValueOnce(data)
-    .mockResolvedValueOnce(wordReply("End text", wordFlow("Last", 3, 1)));
+// happy-dom has no layout engine. Give every flow 1200 physical pixels and
+// use the real scroll listener, page picker and request queue.
+function scrollWord() {
+  const box = el.querySelector<HTMLElement>(".zc-office-page")!;
+  const slots = Array.from(box.querySelectorAll<HTMLElement>("[data-word-slot]"));
+  Object.defineProperties(box, {
+    clientHeight: { value: 500 },
+    scrollHeight: { value: slots.length * 1200 },
+  });
+  box.getBoundingClientRect = () => new DOMRect(0, 10, 500, 500);
+  const rect = HTMLElement.prototype.getBoundingClientRect;
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+    const slot = this.closest<HTMLElement>("[data-word-slot]");
+    if (!slot) return rect.call(this);
+    const start = 10 + Number(slot.dataset.wordSlot) * 1200 - box.scrollTop;
+    if (this === slot) return new DOMRect(0, start, 500, 1200);
+    if (!this.matches(".zc-word-page")) return rect.call(this);
+    const pages = [...slot.querySelectorAll(".zc-word-page")];
+    const h = 1200 / pages.length;
+    return new DOMRect(0, start + h * pages.indexOf(this), 500, h);
+  });
+  return async (y: number) => act(async () => {
+    box.scrollTop = y;
+    box.dispatchEvent(new Event("scroll"));
+    await new Promise(requestAnimationFrame);
+  });
+}
+
+it("scrolls across Word boundaries without a part picker, preserving page numbers, focus and shared pictures", async () => {
+  const request = vi.fn(async ({ assetToken }: { assetToken: string }) =>
+    assetToken === id(1) ? data : wordReply("End text", wordFlow("Last", 3, 1)));
   await openWord(request, wordFlow("First", 2, 1), "v", 512);
+  const scroll = scrollWord();
   expect(request).toHaveBeenCalledTimes(1);
   expect(request).toHaveBeenCalledWith({ ...identity, assetToken: id(1) });
-  expect(el.querySelector("[data-word-part] option")?.textContent).toBe("第 1 / 512 段");
-  expect(el.querySelector("[data-word-part-page]")?.getAttribute("aria-label")).toBe("本段第 1 / 2 页");
-  await jump(512);
-  expect(request).toHaveBeenLastCalledWith({ ...identity, assetToken: pageKey(512) });
-  expect(el.querySelectorAll(".zc-word-page")).toHaveLength(3);
-  expect(el.querySelector(".zc-word-page img")?.getAttribute("src")).toBe("blob:test");
-  const page = el.querySelector<HTMLSelectElement>("[data-word-part-page]")!;
+  expect(el.querySelector("[data-word-part], [aria-label='下一段'], [aria-label='上一段']")).toBeNull();
   const box = el.querySelector<HTMLElement>(".zc-office-page")!;
-  box.getBoundingClientRect = () => new DOMRect(0, 10, 500, 400);
-  box.querySelectorAll(".zc-word-page")[2].getBoundingClientRect = () => new DOMRect(0, 2016, 500, 1000);
-  act(() => {
-    page.value = "2";
-    page.dispatchEvent(new Event("change", { bubbles: true }));
-  });
-  expect(box.scrollTop).toBe(2000);
-  expect(page.getAttribute("aria-label")).toBe("本段第 3 / 3 页");
-  await jump(1);
-  await jump(512);
-  expect(el.querySelector("[data-word-part-page]")?.getAttribute("aria-label")).toBe("本段第 1 / 3 页");
-  expect(request).toHaveBeenCalledTimes(2);
+  const first = box.querySelector(".zc-word-page");
+  box.focus();
+  await scroll(300);
+  expect(request).toHaveBeenLastCalledWith({ ...identity, assetToken: pageKey(2) });
+  expect(box.querySelector(".zc-word-page")).toBe(first);
+  expect(box.querySelectorAll(".zc-word-page")).toHaveLength(5);
+  expect(box.querySelector("[data-word-part-index='1'] img")?.getAttribute("src")).toBe("blob:test");
+  await scroll(1220);
+  expect(document.activeElement).toBe(box);
+  const picker = el.querySelector<HTMLSelectElement>(".zc-word-navigation select")!;
+  expect(picker.getAttribute("aria-label")).toBe("第 3 页");
+  picker.focus();
+  await jump(4);
+  expect(box.scrollTop).toBe(1594);
+  expect(document.activeElement).toBe(picker);
+  await scroll(20);
+  expect(picker.getAttribute("aria-label")).toBe("第 1 页");
+  await scroll(1200);
+  expect(request.mock.calls.map(([a]) => a.assetToken)).toEqual([id(1), pageKey(2), pageKey(3)]);
   await openWord(request, textOnly, "new");
   expect(URL.revokeObjectURL).toHaveBeenCalledTimes(1);
   expect(el.textContent).not.toContain("Last");
 });
 
-it("keeps Word navigation through text-only parts, invalid responses and a successful retry", async () => {
+it("continues through plain text and failed Word reads, with a local retry that returns focus to the reader", async () => {
   const request = vi.fn(async () => wordReply("Recovered", wordFlow("Restored")))
     .mockResolvedValueOnce(wordReply("Plain text", null, true))
     .mockResolvedValueOnce(body("Wrong format"));
-  await openWord(request, textOnly);
+  await openWord(request, textOnly, "v", 4);
+  const scroll = scrollWord();
   expect(el.querySelector(".zc-office-document")?.textContent).toBe("Opening text");
   expect(el.querySelector("button.zc-office-mode")).toBeNull();
-  await flip("下一段");
-  expect(el.querySelector(".zc-office-document")?.textContent).toBe("Plain text");
+  await scroll(1200);
+  expect(el.querySelector("[data-word-part-index='1'] .zc-office-document")?.textContent).toBe("Plain text");
   expect(el.querySelector("[data-preview-partial]")).not.toBeNull();
-  await flip("下一段");
-  expect(el.querySelector(".zc-slide-state")?.textContent).toContain("此段暂时无法预览");
+  await scroll(2400);
+  expect(el.querySelector(".zc-slide-state")?.textContent).toContain("此处内容暂时无法预览");
+  await scroll(3600);
+  expect(el.querySelector("[data-word-part-index='3'] .zc-word-body")?.textContent).toBe("Restored1");
+  await scroll(2400);
   await act(async () => el.querySelector<HTMLButtonElement>(".zc-slide-state button")!.click());
-  expect(document.activeElement).toBe(el.querySelector("[data-word-part]"));
-  expect(el.querySelector(".zc-word-body")?.textContent).toBe("Restored1");
-  expect(el.querySelector("[data-word-part-page]")?.textContent).toBe("本段第 1 / 1 页");
+  expect(document.activeElement).toBe(el.querySelector(".zc-office-page"));
+  expect(el.querySelector("[data-word-part-index='2'] .zc-word-body")?.textContent).toBe("Restored1");
   expect(el.querySelector("[data-preview-partial]")).toBeNull();
   act(() => el.querySelector<HTMLButtonElement>("button.zc-office-mode")!.click());
-  expect(el.querySelector(".zc-office-document")?.textContent).toBe("Recovered");
-  expect(el.querySelector("[data-word-part-page]")).toBeNull();
-  await flip("上一段");
-  expect(el.querySelector(".zc-office-document")?.textContent).toBe("Plain text");
-  expect(request).toHaveBeenCalledTimes(3);
+  expect(el.querySelector("[data-word-part-index='2'] .zc-office-document")?.textContent).toBe("Recovered");
+  expect(el.querySelector("[data-word-total]")).toBeNull();
+  await scroll(1200);
+  expect(el.querySelector("[data-word-part-index='1'] .zc-office-document")?.textContent).toBe("Plain text");
+  expect(request).toHaveBeenCalledTimes(4);
 });
 
-it("holds the committed Word flow through a slow switch and discards obsolete requests", async () => {
+it("keeps the current Word page interactive during a slow read and discards superseded scroll requests", async () => {
   let release!: (value: typeof data) => void;
   const request = vi.fn(async () => wordReply("Current", textOnly))
     .mockImplementationOnce(() => new Promise((resolve) => { release = resolve; }));
   await openWord(request);
+  const scroll = scrollWord();
   const first = el.querySelector(".zc-office-page");
-  await jump(2);
+  await scroll(400);
   expect(el.querySelector(".zc-office-page")).toBe(first);
   expect(el.querySelector("[data-word-loading=true]")).not.toBeNull();
   expect(el.querySelector("[data-slide-loading]")).toBeNull();
-  expect(el.querySelector(".zc-office-loading-note")).toBeNull();
-  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 250)); });
-  expect(el.querySelector(".zc-office-page")).toBe(first);
-  expect(first?.hasAttribute("inert")).toBe(true);
-  expect(el.querySelector('.zc-office-loading-note[role="status"]')).not.toBeNull();
-  await jump(3);
-  await jump(5);
+  expect(first?.hasAttribute("inert")).toBe(false);
+  expect(first?.textContent).toContain("First1");
+  expect(el.querySelector('.zc-word-wait[role="status"]')).not.toBeNull();
+  await scroll(3100);
+  await scroll(5400);
   await act(async () => release(wordReply("Obsolete", wordFlow("Obsolete", 1, 2))));
   expect(request).toHaveBeenCalledTimes(2);
   expect(request).toHaveBeenLastCalledWith({ ...identity, assetToken: pageKey(5) });
   expect(el.querySelector("[data-word-loading]")).toBeNull();
-  expect(el.querySelector(".zc-office-loading-note")).toBeNull();
   expect(el.querySelector("[data-word-part-index='4'] .zc-office-document")?.textContent).toBe("Current");
   expect(el.textContent).not.toContain("Obsolete");
 });
 
-it("keeps oversized flows out of the DOM and numbers pages after the opening part", async () => {
+it("bounds mounted Word layouts, keeps oversized flows out of the DOM and restores earlier pages", async () => {
   const request = vi.fn(async () => wordReply("Oversized", wordFlow("Too many", 513)))
     .mockResolvedValueOnce(wordReply("Second", wordFlow("Second", 64)));
   await openWord(request);
+  const scroll = scrollWord();
   act(() => el.querySelector<HTMLButtonElement>("[data-office-find]")!.click());
   expect(el.querySelector("input[type=search]")).toBe(document.activeElement);
-  el.querySelector<HTMLSelectElement>("[data-word-part]")!.focus();
-  await jump(2);
-  expect(document.activeElement).toBe(el.querySelector("[data-word-part]"));
-  expect(el.querySelectorAll(".zc-word-page")).toHaveLength(64);
-  expect(el.querySelector("[data-word-part-page] option:last-child")?.textContent).toBe("第 66 页");
-  await jump(3);
+  await scroll(1200);
+  expect(el.querySelectorAll("[data-word-part-index='1'] .zc-word-page")).toHaveLength(64);
+  expect(el.querySelector(".zc-word-navigation option:last-child")?.textContent).toBe("第 66 页");
+  await scroll(3100);
+  expect(el.querySelector("[data-word-slot='0']")?.getAttribute("style")).toContain("1200px");
   expect(el.querySelector(".zc-word-page")).toBeNull();
-  expect(el.querySelector("[data-word-part-page]")).toBeNull();
   expect(el.querySelector(".zc-office-document")?.textContent).toBe("Oversized");
-  await jump(1);
+  expect(el.querySelectorAll("[data-word-part-index]").length).toBeLessThanOrEqual(4);
+  await scroll(0);
   expect(el.querySelectorAll(".zc-word-page")).toHaveLength(2);
 });
 
@@ -540,12 +570,12 @@ it("finds literal text across Word runs and parts, keeps focus and jumps by glob
   await until(() => status() === "1 / 3" && !!el.querySelector("[data-word-total='5']"));
   expect(document.activeElement).toBe(field);
   expect(Array.from(el.querySelectorAll("mark"), node => node.textContent).join("")).toBe("A[1]中文");
-  expect(el.querySelector<HTMLSelectElement>("[data-word-part]")?.value).toBe("1");
+  expect(selected()?.closest("[data-word-part-index]")?.getAttribute("data-word-part-index")).toBe("1");
   expect(request.mock.calls.some(([a]) => a.assetToken === id(3))).toBe(false);
   await act(async () => { field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", shiftKey: true, bubbles: true })); });
   expect(status()).toBe("3 / 3");
   expect(selected()?.textContent).toBe("a[1]中文");
-  expect(el.querySelector<HTMLSelectElement>("[data-word-part]")?.value).toBe("2");
+  expect(selected()?.closest("[data-word-part-index]")?.getAttribute("data-word-part-index")).toBe("2");
   expect(document.activeElement).toBe(field);
   await act(async () => { field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
   expect(status()).toBe("1 / 3");
@@ -598,7 +628,6 @@ it("continues multilevel Word lists after jumping over a part, finding text and 
     n => n.textContent);
   await openWord(request, opening, "list", 3);
   expect(markers()).toEqual(["10)", "10.a)"]);
-  await jump(3);
   act(() => el.querySelector<HTMLButtonElement>("[data-office-find]")!.click());
   await findWord("Last");
   await until(() => !!el.querySelector("[data-word-total='3']") && !!el.querySelector(".zc-word-body mark"));
@@ -648,7 +677,7 @@ it("keeps partial Word search explicit, then retries only missing parts and reco
   await until(() => !!status()?.includes("仅部分内容可查找"));
   expect(status()).not.toContain("没有匹配项");
   expect(el.querySelector("[data-word-total]")).toBeNull();
-  const retry = [...el.querySelectorAll("button")].find(b => b.textContent === "重试未加载的段");
+  const retry = [...el.querySelectorAll("button")].find(b => b.textContent === "重试未加载的内容");
   act(() => retry!.click());
   await until(() => status() === "1 / 3" && !!el.querySelector("[data-word-total='5']"));
   expect(el.querySelector("mark")?.textContent).toBe("Recovered");

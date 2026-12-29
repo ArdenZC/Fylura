@@ -144,26 +144,12 @@ pub(crate) fn publish_image_copy(
     source_current: impl FnOnce() -> bool,
 ) -> Result<(), AtomicMoveError> {
     let mut stage = StagingFile::create(parent, name)?;
-    stage
-        .handle
-        .write_all(png)
-        .map_err(|_| AtomicMoveError::CopyVerificationFailed)?;
-    stage
-        .handle
-        .sync_all()
-        .map_err(|_| AtomicMoveError::CopyVerificationFailed)?;
-    let identity = identity::capture_identity_from_handle(&stage.handle, &stage.path, cancel)
-        .map_err(map_identity_error)?;
-    let mut hash = blake3::Hasher::new();
-    hash.update(b"file\0");
-    hash.update(&(png.len() as u64).to_le_bytes());
-    hash.update(png);
-    if identity.size != png.len() as u64
-        || identity.full_hash.as_deref() != Some(hash.finalize().to_hex().as_str())
-    {
-        return Err(AtomicMoveError::CopyVerificationFailed);
-    }
-    stage.verified_identity = Some(identity);
+    stage.verified_identity = Some(super::image_copy::write_verified_png(
+        &mut stage.handle,
+        &stage.path,
+        png,
+        cancel,
+    )?);
     stage.verify_path_binding(cancel)?;
     parent.ensure_unchanged().map_err(map_directory_error)?;
     if !source_current() {
@@ -2766,7 +2752,7 @@ fn create_staging_handle(parent: &VerifiedDirectory, name: &std::ffi::OsStr) -> 
         .open(parent.path().join(name))
 }
 
-fn map_identity_error(error: identity::IdentityError) -> AtomicMoveError {
+pub(super) fn map_identity_error(error: identity::IdentityError) -> AtomicMoveError {
     match error {
         identity::IdentityError::SourceMissing => AtomicMoveError::SourceMissing,
         identity::IdentityError::Symlink => AtomicMoveError::ReparsePoint,

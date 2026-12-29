@@ -42,7 +42,7 @@ pub(crate) type Binding<'a> = (&'a FileWorkspaceRuntime, &'a Plan);
 pub(crate) struct Plan {
     pub(crate) operation_id: String,
     source: PreviewSourceRef,
-    parent: PathBuf,
+    source_path: PathBuf,
     original: [u32; 2],
     request: ImageCopy,
     token: PreviewPublicationToken,
@@ -91,8 +91,8 @@ fn prepare(rt: &FileWorkspaceRuntime, request: ImageCopy) -> Result<TransferPrev
     }
     request.edit.validate(original)?;
     let source = snap.source;
-    let parent = rt.inner.preview_resolver.image_parent(&source)?;
-    let operation = create_file_operation(&parent, &request.name)?;
+    let source_path = rt.inner.preview_resolver.image_source_path(&source)?;
+    let operation = create_file_operation(source_path.parent().ok_or(STALE)?, &request.name)?;
     if path_entry_exists(Path::new(&operation.target_path))? {
         return Err("transfer_target_exists".into());
     }
@@ -102,7 +102,7 @@ fn prepare(rt: &FileWorkspaceRuntime, request: ImageCopy) -> Result<TransferPrev
     let plan = Plan {
         operation_id: operation.id.clone(),
         source,
-        parent,
+        source_path,
         original,
         request,
         token,
@@ -159,7 +159,7 @@ impl Plan {
                 .current_source_version(&self.source)
                 .map_err(|_| STALE)?
                 != self.request.source_version
-            || rt.inner.preview_resolver.image_parent(&self.source)? != self.parent
+            || rt.inner.preview_resolver.image_source_path(&self.source)? != self.source_path
         {
             return Err(STALE.into());
         }
@@ -194,7 +194,8 @@ impl Plan {
             .edit
             .encode(rt, &self.token, &bytes, self.original)?;
         self.check(rt)?;
-        fs_safety::copy_commit::publish_image_copy(
+        fs_safety::image_copy::publish_image_copy(
+            &self.source_path,
             &parent,
             std::ffi::OsStr::new(&op.new_name),
             &png,

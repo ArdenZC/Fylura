@@ -27,6 +27,7 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount());
   el.remove();
+  if (vi.isFakeTimers()) vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -432,6 +433,9 @@ function scrollWord() {
 }
 
 it("scrolls across Word boundaries without a part picker, preserving page numbers, focus and shared pictures", async () => {
+  // Let animation frames drive scrolling, but don't start idle indexing halfway
+  // through a navigation assertion on slower CI workers.
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const request = vi.fn(async ({ assetToken }: { assetToken: string }) =>
     assetToken === id(1) ? data : wordReply("End text", wordFlow("Last", 3, 1)));
   await openWord(request, wordFlow("First", 2, 1), "v", 512);
@@ -462,6 +466,27 @@ it("scrolls across Word boundaries without a part picker, preserving page number
   await openWord(request, textOnly, "new");
   expect(URL.revokeObjectURL).toHaveBeenCalledTimes(1);
   expect(el.textContent).not.toContain("Last");
+});
+
+it("uses Home and End on the reader while respecting composition and preserving keyboard focus", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const request = vi.fn(async () => wordReply("Final", wordFlow("Final", 2)));
+  await openWord(request);
+  const box = el.querySelector<HTMLElement>(".zc-office-page")!;
+  box.focus();
+  async function press(key: string, isComposing = false) {
+    const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, isComposing });
+    await act(async () => { box.dispatchEvent(event); });
+    return event.defaultPrevented;
+  }
+  expect(await press("End", true)).toBe(false);
+  expect(request).not.toHaveBeenCalled();
+  expect(await press("End")).toBe(true);
+  expect(request).toHaveBeenCalledWith({ ...identity, assetToken: pageKey(5) });
+  expect(box.querySelector("[data-word-part-index='4']")?.textContent).toContain("Final2");
+  expect(await press("Home")).toBe(true);
+  expect(box.querySelector("[data-word-part-index='0']")?.textContent).toContain("First1");
+  expect(document.activeElement).toBe(box);
 });
 
 it("continues through plain text and failed Word reads, with a local retry that returns focus to the reader", async () => {

@@ -200,6 +200,10 @@ export function Sheet({
       drawings={drawings}
       freezeX={freezeX}
       freezeY={freezeY}
+      initialPane={{
+        left: freezeX ? rowHeaderWidth + left[Math.min(cols, freezeX)] : 0,
+        top: freezeY ? columnHeaderHeight + top[Math.min(rows, freezeY)] : 0,
+      }}
     >
       <table data-grid-lines={grid} style={{ width: left[cols] + rowHeaderWidth }}>
         <colgroup>

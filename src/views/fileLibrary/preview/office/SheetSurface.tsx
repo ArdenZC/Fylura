@@ -6,6 +6,15 @@ import { Picture } from "./parts";
 type Anchor = { col: number; row: number; dx: number; dy: number };
 export type Drawing = { node: N; from: Anchor; to?: Anchor; w: number; h: number };
 
+// Setting scroll padding for the first time after measurement can cause
+// WebKit to lay out every cell again. Seed it alongside the sticky offsets.
+function panePadding({ left, top }: { left: number; top: number }) {
+  return {
+    scrollPaddingLeft: left ? left + 4 + "px" : "",
+    scrollPaddingTop: top ? top + 4 + "px" : "",
+  };
+}
+
 // A wrapped cell can be taller than its saved row. Use the actual grid edges
 // in unscaled CSS pixels for both frozen panes and picture anchor offsets.
 export function SheetSurface({
@@ -15,6 +24,7 @@ export function SheetSurface({
   drawings,
   freezeX,
   freezeY,
+  initialPane,
   children,
 }: {
   widths: number[];
@@ -23,6 +33,7 @@ export function SheetSurface({
   drawings: Drawing[];
   freezeX: number;
   freezeY: number;
+  initialPane: { left: number; top: number };
   children: ReactNode;
 }) {
   const host = useRef<HTMLDivElement>(null);
@@ -70,8 +81,7 @@ export function SheetSurface({
       const scrollX = box.scrollLeft, scrollY = box.scrollTop;
       box.toggleAttribute("data-pin-rows", pinTop);
       box.toggleAttribute("data-pin-cols", pinLeft);
-      box.style.scrollPaddingLeft = pinLeft ? left + 4 + "px" : "";
-      box.style.scrollPaddingTop = pinTop ? top + 4 + "px" : "";
+      Object.assign(box.style, panePadding({ left: pinLeft ? left : 0, top: pinTop ? top : 0 }));
       let r = 0;
       for (let i = 0; i < Math.min(heights.length, freezeY); i++) {
         if (heights[i]) rows[r++].style.setProperty("--sheet-top", y[i] + "px");
@@ -105,12 +115,11 @@ export function SheetSurface({
     return () => {
       observer?.disconnect();
       box.removeEventListener("scroll", sync);
-      box.style.removeProperty("scroll-padding-left");
-      box.style.removeProperty("scroll-padding-top");
     };
   }, [drawings, freezeX, freezeY, widths, heights]);
   return (
     <div ref={host} className="zc-preview-sheet zc-layout-sheet" tabIndex={0}
+      style={panePadding(initialPane)}
       data-pin-rows={freezeY ? "" : undefined} data-pin-cols={freezeX ? "" : undefined}>
       <div style={{ position: "relative", width: "fit-content" }}>
         {children}

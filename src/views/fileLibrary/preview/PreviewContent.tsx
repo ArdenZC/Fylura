@@ -151,7 +151,8 @@ export function renderPreviewBody(
   updateNativePreviewGeometry?: NativePreviewGeometryHandler,
   onImagePresentationState?: PreviewImagePresentationHandler,
   onPdfPresentationState?: PreviewPdfPresentationHandler,
-  fallback?: { icon: typeof File; action: ReactNode }
+  fallback?: { icon: typeof File; action: ReactNode },
+  onVideoSettled?: () => void
 ) {
   if (source === null || phase === "no_source") {
     return (
@@ -294,6 +295,7 @@ export function renderPreviewBody(
         return <InvalidPayloadState t={t} />;
       }
       return <MediaPreview key={representation.assetToken} media={representation} title={source.displayName}
+        onVideoSettled={onVideoSettled}
         previewId={snapshot.previewId} requestId={snapshot.requestId} sourceVersion={snapshot.sourceVersion ?? envelope.sourceVersion}
         request={requestPreviewAsset} t={t} />;
     }

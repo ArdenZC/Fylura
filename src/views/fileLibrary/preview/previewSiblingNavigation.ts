@@ -69,6 +69,12 @@ export function previewSiblingNavigationState(
   };
 }
 
+const readingAreas = [
+  ".zc-preview-reader-body", ".zc-preview-pdf-scroll", ".zc-preview-image-stage", ".zc-preview-sheet",
+  ".zc-office-page", ".zc-preview-table-scroll", ".zc-page-paper", ".zc-page-scroll",
+  ".zc-preview-safe-html-root :is(pre, table)", ".zc-quick-preview-content"
+].join(", ");
+
 /** Reading controls own their keys. A zoomed image or a wide sheet can pan horizontally. */
 export function previewArrowDirection(event: KeyboardEvent): PreviewSiblingDirection | null {
   if (event.defaultPrevented || event.isComposing || event.keyCode === 229
@@ -80,7 +86,9 @@ export function previewArrowDirection(event: KeyboardEvent): PreviewSiblingDirec
   )) return null;
   const surface = target.closest("[data-preview-card]");
   if (surface?.querySelector("[data-preview-editing=true]")) return null;
-  const scroll = target.closest(".zc-preview-reader-body, .zc-preview-pdf-scroll, .zc-preview-image-stage, .zc-preview-sheet");
-  if (scroll && scroll.scrollWidth > scroll.clientWidth + 1) return null;
+  // A nested reader can fit while its Office or HTML page still needs to pan.
+  for (let area: Element | null = target; area && area !== surface; area = area.parentElement) {
+    if (area.matches(readingAreas) && area.scrollWidth > area.clientWidth + 1) return null;
+  }
   return event.key === "ArrowLeft" ? "previous" : "next";
 }

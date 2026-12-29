@@ -2,6 +2,7 @@ import { OpenCurrentPreview } from "../PreviewOpenExternal";
 import { usePreviewPinch } from "../usePreviewPinch";
 import { LoaderCircle, Minus, Plus, RotateCcw } from "lucide-react";
 import {
+  memo,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -17,8 +18,7 @@ import pdfWorkerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 import type {
   PDFDocumentLoadingTask,
   PDFDocumentProxy,
-  PDFPageProxy,
-  PageViewport
+  PDFPageProxy
 } from "pdfjs-dist";
 import { useI18nContext } from "../../../../contexts/AppContexts";
 import type {
@@ -113,7 +113,14 @@ export function PdfPreviewRenderer({
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const [status, setStatus] = useState<PdfStatus>("loading");
   const [documentProxy, setDocumentProxy] = useState<PDFDocumentProxy | null>(null);
-  const [firstPaint, setFirstPaint] = useState<"ready" | "failed" | null>(null);
+  const [activePaint, setActivePaint] = useState<"ready" | "failed" | null>(null);
+  const [nearbyFailures, setNearbyFailures] = useState(0);
+  // One capability-checked action for the document even if several pages
+  // cannot be drawn. Do not replace its other, readable pages.
+  const reportPageFailure = useCallback(() => {
+    setNearbyFailures(n => n + 1);
+    return () => setNearbyFailures(n => n - 1);
+  }, []);
   const [currentPage, setCurrentPage] = useState(1);
   const [scaleMode, setScaleMode] = useState<PdfScaleMode>("fit-width");
   const [zoom, setZoom] = useState(1);
@@ -127,7 +134,7 @@ export function PdfPreviewRenderer({
     let loadingTask: PDFDocumentLoadingTask | null = null;
     let rangeTransport: PreviewPdfRangeTransport | null = null;
     setStatus("loading");
-    setFirstPaint(null);
+    setActivePaint(null);
     setDocumentProxy(null);
     setCurrentPage(1);
     setScaleMode("fit-width");
@@ -231,12 +238,12 @@ export function PdfPreviewRenderer({
   useEffect(() => {
     if (requestKey === null || onPdfPresentationState === undefined) return;
     const state: PreviewImagePresentationState = status === "ready" && documentProxy !== null
-      ? firstPaint ?? "loading"
+      ? activePaint ?? "loading"
       : status === "failed" || status === "corrupt" || status === "encrypted" || status === "cancelled"
         ? "failed"
         : "loading";
     onPdfPresentationState(requestKey, state);
-  }, [documentProxy, firstPaint, onPdfPresentationState, requestKey, status]);
+  }, [documentProxy, activePaint, onPdfPresentationState, requestKey, status]);
 
   const pixelRatio = useSyncExternalStore(watchPdfResolution, pdfPixelRatio, () => 1);
   const pageNumbers = useMemo(() => pdfPageNumbers(totalPages), [totalPages]);
@@ -339,6 +346,7 @@ export function PdfPreviewRenderer({
             {t("previewPdfFitPage")}
           </button>
         </div>
+        {nearbyFailures > 0 && <OpenCurrentPreview />}
         <div className="zc-preview-pdf-toolbar-group">
           <button type="button" className="zc-preview-pdf-icon-tool" aria-label={t("previewPdfZoomOut")} disabled={displayedScale === null || displayedScale <= 0.1} onClick={() => zoomBy(-0.1)}>
             <Minus size={14} aria-hidden="true" />
@@ -366,7 +374,8 @@ export function PdfPreviewRenderer({
           <PdfPageCanvas
             key={requestKey + "-" + pageNumber}
             documentProxy={documentProxy}
-            onPaint={pageNumber === 1 ? setFirstPaint : undefined}
+            onPaint={pageNumber === currentPage ? setActivePaint : undefined}
+            reportPageFailure={reportPageFailure}
             pageNumber={pageNumber}
             pixelRatio={pixelRatio}
             scaleMode={scaleMode}
@@ -382,9 +391,10 @@ export function PdfPreviewRenderer({
   );
 }
 
-function PdfPageCanvas({
+const PdfPageCanvas = memo(function PdfPageCanvas({
   documentProxy,
   onPaint,
+  reportPageFailure,
   pixelRatio,
   pageNumber,
   scaleMode,
@@ -396,6 +406,7 @@ function PdfPageCanvas({
 }: {
   documentProxy: PDFDocumentProxy;
   onPaint?: (state: "ready" | "failed") => void;
+  reportPageFailure: () => () => void;
   pixelRatio: number;
   pageNumber: number;
   scaleMode: PdfScaleMode;
@@ -408,7 +419,7 @@ function PdfPageCanvas({
   const pageRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [page, setPage] = useState<PDFPageProxy | null>(null);
-  const [baseViewport, setBaseViewport] = useState<PageViewport | null>(null);
+  const [baseViewport, setBaseViewport] = useState<PageSize | null>(null);
   const {width: containerWidth, height: containerHeight} = bounds;
   const [nearViewport, setNearViewport] = useState(false);
   const [failed, setFailed] = useState(false);
@@ -450,7 +461,7 @@ function PdfPageCanvas({
       };
     }
     const observer = new IntersectionObserver((entries) => {
-      const entry = entries[0];
+      const entry = entries.at(-1);
       if (!entry) return;
       setNearViewport(entry.isIntersecting);
     }, { root: container, rootMargin: PDF_NEARBY_ROOT_MARGIN, threshold: [0, 0.2] });
@@ -487,9 +498,15 @@ function PdfPageCanvas({
         nextPage.cleanup();
         return;
       }
-      setPage(nextPage);
-      setBaseViewport(nextPage.getViewport({ scale: 1 }));
-      setRenderState("loading");
+      try {
+        const { width, height } = nextPage.getViewport({ scale: 1 });
+        setPage(nextPage);
+        setBaseViewport({ width, height });
+        setRenderState("loading");
+      } catch (error) {
+        nextPage.cleanup();
+        throw error;
+      }
     }).catch(() => {
       if (!mountedRef.current || pageRequestRef.current !== request) return;
       pageRequestRef.current = null;
@@ -503,17 +520,13 @@ function PdfPageCanvas({
   }, [documentProxy, nearViewport, page, pageNumber]);
 
   useEffect(() => {
-    if (
-      nearViewport
-      || page === null
-      || renderState === "loading"
-      || renderState === "rendering"
-    ) return;
+    if (nearViewport || page === null) return;
     pageRequestRef.current = null;
     setPage(null);
-    setBaseViewport(null);
+    // Only retain the two natural dimensions. Resetting a tall page back
+    // to the estimated height here moves every following page on scroll.
     setRenderState("deferred");
-  }, [nearViewport, page, renderState]);
+  }, [nearViewport, page]);
 
   // PDF.js keeps page resources and operator lists alive until cleanup. A
   // page leaving the nearby window must release them even when no render task
@@ -526,16 +539,16 @@ function PdfPageCanvas({
     ? zoom
     : pdfFitScale(baseViewport, bounds, scaleMode);
   const viewport = useMemo(
-    () => baseViewport === null || page === null ? null : page.getViewport({ scale }),
-    [baseViewport, page, scale]
+    () => !nearViewport || baseViewport === null || page === null ? null : page.getViewport({ scale }),
+    [nearViewport, baseViewport, page, scale]
   );
   useLayoutEffect(() => {
     onFitScale?.(baseViewport && containerWidth && containerHeight ? scale : null);
   }, [baseViewport, containerWidth, containerHeight, onFitScale, scale]);
 
   const pageStyle: CSSProperties = {
-    minWidth: viewport?.width,
-    minHeight: viewport?.height ?? PDF_ESTIMATED_PAGE_HEIGHT
+    minWidth: baseViewport ? baseViewport.width * scale : undefined,
+    minHeight: baseViewport ? baseViewport.height * scale : PDF_ESTIMATED_PAGE_HEIGHT
   };
 
   // A redraw belongs to this document request and page only. Keep the
@@ -547,12 +560,12 @@ function PdfPageCanvas({
     const context = buffer.getContext("2d");
     const target = visible.getContext("2d");
     const extent = pdfBitmapSize(viewport, pixelRatio);
-    if (!context || !target || !extent) {
+    const failDrawing = () => {
       visible.width = visible.height = 0;
       setFailed(true);
       setRenderState("failed");
-      return;
-    }
+    };
+    if (!context || !target || !extent) return failDrawing();
     visible.style.width = viewport.width + "px";
     visible.style.height = viewport.height + "px";
     buffer.width = extent.width;
@@ -560,10 +573,16 @@ function PdfPageCanvas({
     setFailed(false);
     setRenderState("rendering");
     let active = true;
-    const renderTask = page.render({
-      canvasContext: context, viewport,
-      transform: [buffer.width / viewport.width, 0, 0, buffer.height / viewport.height, 0, 0]
-    });
+    let renderTask;
+    try {
+      renderTask = page.render({
+        canvasContext: context, viewport,
+        transform: [buffer.width / viewport.width, 0, 0, buffer.height / viewport.height, 0, 0]
+      });
+    } catch {
+      buffer.width = buffer.height = 0;
+      return failDrawing();
+    }
     void renderTask.promise.then(() => {
       if (!active) return;
       visible.width = buffer.width;
@@ -571,11 +590,7 @@ function PdfPageCanvas({
       target.drawImage(buffer, 0, 0);
       setRenderState("rendered");
     }).catch(() => {
-      if (active) {
-        visible.width = visible.height = 0;
-        setFailed(true);
-        setRenderState("failed");
-      }
+      if (active) failDrawing();
     }).finally(() => { buffer.width = buffer.height = 0; });
     return () => {
       active = false;
@@ -598,10 +613,10 @@ function PdfPageCanvas({
   useLayoutEffect(() => {
     if (pageState === "rendered" || pageState === "failed") onPaint?.(pageState === "rendered" ? "ready" : "failed");
   }, [pageState, onPaint]);
-  const shouldRenderCanvas = nearViewport
-    || page !== null
-    || renderState === "loading"
-    || renderState === "rendering";
+  useEffect(() => {
+    if (failed && nearViewport) return reportPageFailure();
+  }, [failed, nearViewport, reportPageFailure]);
+  const shouldRenderCanvas = nearViewport && page !== null;
 
   return (
     <div
@@ -615,7 +630,7 @@ function PdfPageCanvas({
       {shouldRenderCanvas ? <canvas ref={canvasRef} aria-label={"PDF page " + pageNumber} /> : null}
     </div>
   );
-}
+});
 
 function PdfStatusMessage({ status, t }: { status: PdfStatus; t: ReturnType<typeof useI18nContext>["t"] }) {
   if (status === "loading") {

@@ -116,7 +116,89 @@ async function settle() {
 }
 
 describe("W6-08 Quick Preview image host projection", () => {
-  it("pauses streaming audio before the next page resolves and releases it on switching", async () => {
+  it("leaves Escape to the active editor, context menu, dialog or IME before dismissing a pinned preview", () => {
+    const container = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(container);
+    const close = vi.fn(() => true);
+    const restoreFocusTarget = vi.fn(() => null);
+    hostHarness.value = {
+      controller: { close, restoreFocusTarget },
+      state: { ...previewState("pinned"), snapshot: null, phase: "resolving" }
+    };
+    const escape = (target: HTMLElement, init?: KeyboardEventInit, keyCode?: number) => {
+      const event = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true, ...init });
+      if (keyCode) Object.defineProperty(event, "keyCode", { value: keyCode });
+      act(() => { target.dispatchEvent(event); });
+      return event.defaultPrevented;
+    };
+    try {
+      act(() => root.render(createElement(ZenPinnedPreview)));
+      const card = container.querySelector<HTMLElement>("[data-preview-card]")!;
+      const editor = document.body.appendChild(document.createElement("input"));
+      const menu = document.body.appendChild(document.createElement("div"));
+      menu.setAttribute("role", "menu");
+      // The file context menu consumes Escape without stopping propagation.
+      menu.onkeydown = event => { event.preventDefault(); };
+      expect(escape(menu)).toBe(true);
+      expect(escape(editor)).toBe(false);
+      expect(escape(card, { isComposing: true })).toBe(false);
+      expect(escape(card, {}, 229)).toBe(false);
+      expect(escape(document.body, { repeat: true })).toBe(false);
+      const modal = document.body.appendChild(document.createElement("section"));
+      modal.setAttribute("aria-modal", "true");
+      expect(escape(modal)).toBe(false);
+      modal.remove();
+      expect(close).not.toHaveBeenCalled();
+      expect(restoreFocusTarget).not.toHaveBeenCalled();
+      const scrubber = card.appendChild(document.createElement("input"));
+      scrubber.type = "range";
+      expect(escape(scrubber)).toBe(true);
+      expect(close).toHaveBeenCalledExactlyOnceWith("escape");
+    } finally {
+      act(() => root.unmount());
+      container.remove();
+      hostHarness.value = null;
+    }
+  });
+
+  it("lets a wide reading area pan before navigating to another file", () => {
+    const container = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(container);
+    const moveSibling = vi.fn(async () => true);
+    hostHarness.value = {
+      controller: { close: vi.fn(), moveSibling },
+      state: { ...previewState("floating"), phase: "resolving", snapshot: null,
+        navigation: { source: source.source, generation: source.generation, currentKey: source.key,
+          currentIndex: 1, loadedCount: 3, previousAvailable: true, nextAvailable: true, hasMore: false } }
+    };
+    try {
+      act(() => root.render(createElement(ZenFloatingQuickPreview)));
+      const card = container.querySelector<HTMLElement>("[data-preview-card]")!;
+      const press = (target: HTMLElement) => {
+        const event = new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true, cancelable: true });
+        act(() => { target.dispatchEvent(event); });
+        return event.defaultPrevented;
+      };
+      for (const className of ["zc-office-page", "zc-preview-table-scroll", "zc-page-paper", "zc-preview-pdf-scroll"]) {
+        const scroller = card.appendChild(document.createElement("div"));
+        scroller.className = className;
+        Object.defineProperties(scroller, { scrollWidth: { value: 1200 }, clientWidth: { value: 480 } });
+        const child = scroller.appendChild(document.createElement("div"));
+        child.className = "zc-preview-reader-body";
+        expect(press(scroller)).toBe(false);
+        expect(press(child)).toBe(false);
+      }
+      expect(moveSibling).not.toHaveBeenCalled();
+      expect(press(card)).toBe(true);
+      expect(moveSibling).toHaveBeenCalledExactlyOnceWith("next");
+    } finally {
+      act(() => root.unmount());
+      container.remove();
+      hostHarness.value = null;
+    }
+  });
+
+  it("stops streaming audio on input and holds only its labels until the next video has pixels", () => {
     const container = document.body.appendChild(document.createElement("div"));
     const root = createRoot(container);
     const requestPreviewAsset = vi.fn();
@@ -145,6 +227,9 @@ describe("W6-08 Quick Preview image host projection", () => {
       expect(requestPreviewAsset).not.toHaveBeenCalled();
       const pause = vi.spyOn(player, "pause");
       const card = container.querySelector("[data-preview-card]")!;
+      const held = () => card.querySelector(".zc-preview-turn-frame:not([hidden])");
+      player.parentElement!.getBoundingClientRect = () => new DOMRect(0, 0, 620, 340);
+      card.querySelector(".zc-quick-preview-content")!.getBoundingClientRect = () => new DOMRect(0, 0, 620, 450);
       const press = (key: string) => act(() => {
         card.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
       });
@@ -153,10 +238,30 @@ describe("W6-08 Quick Preview image host projection", () => {
       press("ArrowRight");
       expect(pause).toHaveBeenCalledOnce();
       expect(moveSibling).toHaveBeenCalledWith("next");
-      hostHarness.value = { controller, state: { ...state, frontendEpoch: 2, phase: "resolving", snapshot: null } };
+      const next = { ...state, frontendEpoch: 2, source: { ...source, key: "next", extension: "mp4", displayName: "next.mp4" } };
+      hostHarness.value = { controller, state: { ...next, phase: "resolving", snapshot: null } };
       act(() => root.render(createElement(ZenFloatingQuickPreview)));
       expect(player.hasAttribute("src")).toBe(false);
       expect(container.querySelector("audio")).toBeNull();
+      expect(held()?.textContent).toContain("track.flac");
+      expect(held()?.querySelector("[src],button,input")).toBeNull();
+      hostHarness.value = { controller, state: { ...next, snapshot: {
+        ...snapshot, effectiveCapabilities: caps, requestId: "movie", representation: {
+          ...snapshot.representation!, capabilities: caps, representation: {
+            family: "media", mediaType: "video/mp4", lengthBytes: 2 * 1024 * 1024, assetToken: "clip"
+          }
+        }
+      } } };
+      act(() => root.render(createElement(ZenFloatingQuickPreview)));
+      const video = card.querySelector("video")!;
+      act(() => { video.dispatchEvent(new Event("loadedmetadata")); });
+      expect(held()?.textContent).toContain("track.flac");
+      Object.defineProperty(video, "readyState", { value: 2 });
+      act(() => { video.dispatchEvent(new Event("loadeddata")); });
+      expect(held()).toBeNull();
+      expect(card.querySelector(".zc-quick-preview-content")?.hasAttribute("inert")).toBe(false);
+      expect(card.textContent).not.toContain("track.flac");
+      expect(requestPreviewAsset).not.toHaveBeenCalled();
     } finally {
       act(() => root.unmount());
       vi.unstubAllGlobals();
@@ -272,11 +377,33 @@ describe("W6-08 Quick Preview image host projection", () => {
       expect(card.querySelector(".zc-preview-representation-meta")).toBeNull();
       expect(card.querySelector("pre")?.textContent).toBe("[General]");
       expect(tools().hidden).toBe(true);
+      const ime = (target: HTMLElement, key: string, legacy: boolean) => {
+        const event = new KeyboardEvent("keydown", {
+          key, ctrlKey: key === "f", isComposing: !legacy, bubbles: true, cancelable: true
+        });
+        if (legacy) Object.defineProperty(event, "keyCode", { value: 229 });
+        act(() => { target.dispatchEvent(event); });
+        expect(event.defaultPrevented).toBe(false);
+      };
+      for (const legacy of [true, false]) ime(card, "f", legacy);
+      expect(tools().hidden).toBe(true);
       for (const keys of [{ ctrlKey: true }, { metaKey: true }]) {
         act(() => { card.dispatchEvent(new KeyboardEvent("keydown", { key: "f", ...keys, bubbles: true })); });
         expect(tools().hidden).toBe(false);
         const input = tools().querySelector("input")!;
         expect(document.activeElement).toBe(input);
+        const outerKey = vi.fn();
+        document.addEventListener("keydown", outerKey);
+        try {
+          for (const legacy of [true, false]) {
+            ime(input, "Enter", legacy);
+            ime(input, "Escape", legacy);
+          }
+          expect(outerKey).not.toHaveBeenCalled();
+          expect(tools().hidden).toBe(false);
+        } finally {
+          document.removeEventListener("keydown", outerKey);
+        }
         act(() => { input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
         expect(tools().hidden).toBe(true);
         expect(document.activeElement).toBe(button);

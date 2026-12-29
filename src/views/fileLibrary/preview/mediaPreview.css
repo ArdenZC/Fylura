@@ -81,10 +81,11 @@
     0 18px 34px -14px rgb(14 30 48 / 34%),
     0 3px 9px rgb(13 22 38 / 9%);
 }
-.zc-media-art img {
+.zc-media-art img,
+.zc-media-art canvas {
   width: 100%;
   height: 100%;
-  object-fit: cover;
+  object-fit: contain;
 }
 .zc-media-stage strong,
 .zc-media-stage > span {

@@ -1,6 +1,6 @@
 // Keep decoded pixels only. Cloning an img, even into a detached document
 // fragment, could start a second request against an expiring object URL.
-function slideBitmap(image: HTMLImageElement, budget: { pixels: number; images: number }) {
+function officeBitmap(image: HTMLImageElement, budget: { pixels: number; images: number }) {
   if (!image.parentElement?.matches(".zc-office-picture") || !image.complete
     || !image.naturalWidth || !image.naturalHeight || !image.src.startsWith("blob:")
     || !image.getAttributeNames().every(name => /^(style|src|draggable|alt)$/.test(name))) return;
@@ -32,7 +32,18 @@ function staticPage(page: HTMLElement, sheetHeight?: number) {
   let elements = 601, characters = 24000;
   function copy(node: Element): HTMLElement | undefined {
     if (--elements < 0 || /url\s*\(/i.test(node.getAttribute("style") ?? "")) return;
-    if (slide && node instanceof HTMLImageElement) return slideBitmap(node, budget);
+    if (!sheetHeight && node instanceof HTMLImageElement) return officeBitmap(node, budget);
+    // Page numbers are already resolved by WordPages. Carry the printed
+    // value alone without making the snapshot another live page field.
+    if (!slide && !sheetHeight && node.matches("span[data-word-field]")) {
+      if (node.attributes.length !== 1 || node.childElementCount
+        || !/^(pageNumber|pageCount)$/.test(node.getAttribute("data-word-field") ?? "")
+        || !/^(\d{1,9}|…)$/.test(node.textContent ?? "")) return;
+      const field = document.createElement("span");
+      field.textContent = node.textContent;
+      characters -= field.textContent?.length ?? 0;
+      return characters < 0 ? undefined : field;
+    }
     if (!/^(SECTION|DIV|P|SPAN|BR|H[1-6]|TABLE|COLGROUP|COL|TR|TH|TD|THEAD|TBODY|B|I|STRONG|EM)$/.test(node.tagName)
       || !node.getAttributeNames().every(name => /^(class|style|rowspan|colspan)$/.test(name)
         || (sheetHeight && /^(scope|data-grid-lines|data-frozen|data-col)$/.test(name))
@@ -126,11 +137,12 @@ export function copyVisiblePages(card: Element, area: DOMRect, layer: HTMLElemen
   return true;
 }
 
-export function paintPreviewFrame(
+function paintClipped(
   node: HTMLCanvasElement, area: DOMRect, stage: Element,
-  pictures: Iterable<HTMLImageElement | HTMLCanvasElement>
+  paint: (ctx: CanvasRenderingContext2D, clip: DOMRect) => boolean
 ) {
   const clip = stage.getBoundingClientRect();
+  if (area.width <= 0 || area.height <= 0 || clip.width <= 0 || clip.height <= 0) return false;
   const ratio = Math.min(window.devicePixelRatio || 1, 1600 / Math.max(area.width, area.height));
   let painted = false;
   try {
@@ -142,15 +154,46 @@ export function paintPreviewFrame(
     ctx.beginPath();
     ctx.rect(clip.x - area.x, clip.y - area.y, clip.width, clip.height);
     ctx.clip();
+    painted = paint(ctx, clip);
+  } catch {
+    painted = false;
+  }
+  if (!painted) node.width = node.height = 0;
+  return painted;
+}
+
+export function paintPreviewFrame(
+  node: HTMLCanvasElement, area: DOMRect, stage: Element,
+  pictures: Iterable<HTMLImageElement | HTMLCanvasElement>
+) {
+  return paintClipped(node, area, stage, (ctx, clip) => {
+    let painted = false;
     for (const picture of pictures) {
       const rect = picture.getBoundingClientRect();
       if (!rect.width || !rect.height || rect.bottom <= clip.top || rect.top >= clip.bottom) continue;
       ctx.drawImage(picture, rect.x - area.x, rect.y - area.y, rect.width, rect.height);
       painted = true;
     }
-  } catch {
-    painted = false;
-  }
-  if (!painted) node.width = node.height = 0;
-  return painted;
+    return painted;
+  });
+}
+
+// Capture the pixels already decoded by the player, never its URL, controls
+// or an additional stream. Mirror the stage's object-fit and quarter turns.
+export function paintVideoFrame(node: HTMLCanvasElement, area: DOMRect, video: HTMLVideoElement) {
+  const stage = video.closest(".zc-media-stage");
+  if (!stage || stage.hasAttribute("hidden") || video.readyState < 2 || video.error
+    || !video.videoWidth || !video.videoHeight) return false;
+  const rotation = Number(/^rotate\((-?\d+)deg\)$/.exec(video.style.transform)?.[1] ?? 0);
+  if (rotation % 90) return false;
+  return paintClipped(node, area, stage, (ctx, clip) => {
+    const sideways = rotation % 180 !== 0;
+    const scale = Math.min((sideways ? clip.height : clip.width) / video.videoWidth,
+      (sideways ? clip.width : clip.height) / video.videoHeight);
+    const width = scale * video.videoWidth, height = scale * video.videoHeight;
+    ctx.translate(clip.left - area.left + clip.width / 2, clip.top - area.top + clip.height / 2);
+    ctx.rotate(rotation * Math.PI / 180);
+    ctx.drawImage(video, -width / 2, -height / 2, width, height);
+    return true;
+  });
 }

@@ -1,5 +1,5 @@
 import { OpenCurrentPreview } from "./PreviewOpenExternal";
-import { Music2 } from "lucide-react";
+import { AudioStage } from "./AudioStage";
 import { MediaControls } from "./MediaControls";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { Translator } from "../../../types/ui";
@@ -22,11 +22,15 @@ interface Props {
   title: string;
   request: RequestAsset;
   t: Translator;
+  onVideoSettled?: () => void;
 }
 
-export function MediaPreview({ media, title, previewId, requestId, sourceVersion, request, t }: Props) {
+type MediaError = "previewMediaUnavailable" | "previewMediaUnsupported" | "previewMediaLargeUnsupported" | "previewMediaTimeout";
+
+export function MediaPreview({ media, title, previewId, requestId, sourceVersion, request, t, onVideoSettled }: Props) {
   const host = useRef<HTMLDivElement>(null);
   const player = useRef<HTMLMediaElement | null>(null);
+  const playbackFailure = useRef<(() => void) | null>(null);
   const video = media.mediaType.startsWith("video/");
   const attach = useCallback((node: HTMLMediaElement | null) => {
     player.current = node;
@@ -49,8 +53,12 @@ export function MediaPreview({ media, title, previewId, requestId, sourceVersion
   const [rotation, setRotation] = useState(0);
   const [full, setFull] = useState(false);
   const [notice, setNotice] = useState("");
-  const [error, setError] = useState<"previewMediaUnavailable" | "previewMediaUnsupported" | "previewMediaLargeUnsupported" | "previewMediaTimeout" | null>(null);
+  const [error, setError] = useState<MediaError | null>(null);
   const { assetToken, lengthBytes, mediaType, tags } = media;
+
+  useLayoutEffect(() => {
+    if (video && error) onVideoSettled?.();
+  }, [video, error, onVideoSettled]);
 
   useLayoutEffect(() => {
     const el = player.current;
@@ -77,24 +85,29 @@ export function MediaPreview({ media, title, previewId, requestId, sourceVersion
         },
         lengthBytes <= 16 * CHUNK ? 4500 : 15000
       );
+      playbackFailure.current = () => finish("previewMediaUnsupported");
       el.src = src;
     };
     let triedStream = false;
     let triedBlob = false;
     let repacked = false;
-    let converting = false;
+    let preparing = false;
     let pcmRequested = false;
-    const fail = () => {
+    const finish = (message: MediaError) => {
       if (signal.aborted) return;
-      window.clearInterval(lease);
-      window.clearTimeout(startup);
-      el.pause();
-      setError("previewMediaUnavailable");
+      // Denied reads and exhausted decoders are terminal for this request.
+      // No buffered playback, delayed error or artwork may restart it.
+      release();
+      setWaiting(false);
+      setError(message);
     };
+    const fail = () => finish("previewMediaUnavailable");
     const inline = async () => {
       triedBlob = true;
+      preparing = true;
       small = await readMedia();
       if (signal.aborted) return;
+      preparing = false;
       url = URL.createObjectURL(small);
       setSource(url);
     };
@@ -114,7 +127,8 @@ export function MediaPreview({ media, title, previewId, requestId, sourceVersion
       }, 20000);
     };
     const failed = (cause?: Event | "timeout") => {
-      if (signal.aborted || converting) return;
+      if (signal.aborted || preparing) return;
+      playbackFailure.current = null;
       window.clearInterval(lease);
       window.clearTimeout(startup);
       // Some WebKit decoders accept a typed range response but reject
@@ -160,7 +174,7 @@ export function MediaPreview({ media, title, previewId, requestId, sourceVersion
         ].includes(mediaType)
       ) {
         repacked = true;
-        converting = true;
+        preparing = true;
         const input = small;
         const pcm = () => compatibleWave(binding, request, signal);
         const converted = video
@@ -169,18 +183,15 @@ export function MediaPreview({ media, title, previewId, requestId, sourceVersion
         void converted
           .then((result) => {
             if (signal.aborted) return;
-            converting = false;
+            preparing = false;
             if (url) URL.revokeObjectURL(url);
             if (!video) small = result;
             url = URL.createObjectURL(result);
             setSource(url);
           })
-          .catch(() => {
-            if (!signal.aborted) setError("previewMediaUnsupported");
-          });
+          .catch(() => finish("previewMediaUnsupported"));
       } else {
-        el.pause();
-        setError(cause === "timeout" ? "previewMediaTimeout"
+        finish(cause === "timeout" ? "previewMediaTimeout"
           : el.error?.code === 2 ? "previewMediaUnavailable"
           : lengthBytes > 16 * CHUNK ? "previewMediaLargeUnsupported" : "previewMediaUnsupported");
       }
@@ -205,6 +216,23 @@ export function MediaPreview({ media, title, previewId, requestId, sourceVersion
     };
     const onPlaying = () => { if (!small) drawWave(); };
     const onFull = () => setFull(document.fullscreenElement === host.current);
+    const release = () => {
+      if (signal.aborted) return;
+      abort.abort();
+      playbackFailure.current = null;
+      window.clearInterval(lease);
+      window.clearTimeout(startup);
+      document.removeEventListener("fullscreenchange", onFull);
+      el.removeEventListener("error", failed);
+      el.removeEventListener("loadedmetadata", metadata);
+      el.removeEventListener("playing", onPlaying);
+      el.pause();
+      el.removeAttribute("src");
+      el.load();
+      small = undefined;
+      if (url) URL.revokeObjectURL(url);
+      if (artwork) URL.revokeObjectURL(artwork);
+    };
     document.addEventListener("fullscreenchange", onFull);
     el.addEventListener("error", failed);
     el.addEventListener("loadedmetadata", metadata);
@@ -218,7 +246,7 @@ export function MediaPreview({ media, title, previewId, requestId, sourceVersion
         failed();
       }
     }
-    if (tags?.artwork && tags.artworkMime) {
+    if (!signal.aborted && tags?.artwork && tags.artworkMime) {
       void request({ ...binding, assetToken: tags.artwork })
         .then(({ bytes, mediaType: mime }) => {
           if (signal.aborted || mime !== tags.artworkMime || !["image/png", "image/jpeg"].includes(mime))
@@ -228,20 +256,7 @@ export function MediaPreview({ media, title, previewId, requestId, sourceVersion
         })
         .catch(() => undefined);
     }
-    return () => {
-      abort.abort();
-      window.clearInterval(lease);
-      window.clearTimeout(startup);
-      document.removeEventListener("fullscreenchange", onFull);
-      el.removeEventListener("error", failed);
-      el.removeEventListener("loadedmetadata", metadata);
-      el.removeEventListener("playing", onPlaying);
-      el.pause();
-      el.removeAttribute("src");
-      el.load();
-      if (url) URL.revokeObjectURL(url);
-      if (artwork) URL.revokeObjectURL(artwork);
-    };
+    return release;
   }, [
     previewId,
     requestId,
@@ -257,14 +272,15 @@ export function MediaPreview({ media, title, previewId, requestId, sourceVersion
 
   function toggle() {
     const el = player.current;
-    if (!el || error) return;
+    const fail = playbackFailure.current;
+    if (!el || !fail || error) return;
     if (!el.paused) el.pause();
     else
       void el.play().catch((e) => {
         // The media error event owns container fallback and may already have
         // started a retry before this play promise is rejected.
-        if (e.name !== "AbortError" && e.name !== "NotSupportedError" && el === player.current) {
-          setError("previewMediaUnsupported");
+        if (e?.name !== "AbortError" && e?.name !== "NotSupportedError" && playbackFailure.current === fail) {
+          fail();
         }
       });
   }
@@ -304,19 +320,16 @@ export function MediaPreview({ media, title, previewId, requestId, sourceVersion
               height: rotation % 180 ? "100cqw" : "100%"
             }}
             aria-label={title}
+            onLoadedData={event => {
+              if (playbackFailure.current && event.currentTarget.readyState >= 2) onVideoSettled?.();
+            }}
             onClick={toggle}
           />
         ) : (
           <>
             <audio ref={attach} {...events} preload="metadata" aria-label={title} />
-            <div className="zc-media-art">
-              {cover ? <img alt="" src={cover} /> : <Music2 aria-hidden="true" size={48} />}
-            </div>
-            <strong>{tags?.title || title}</strong>
-            <span>
-              {[tags?.artist, tags?.album].filter(Boolean).join(" · ") ||
-                mediaType.split("/")[1].toUpperCase()}
-            </span>
+            <AudioStage cover={cover} title={tags?.title || title}
+              subtitle={[tags?.artist, tags?.album].filter(Boolean).join(" · ") || mediaType.split("/")[1].toUpperCase()} />
           </>
         )}
         {waiting && slow ? (

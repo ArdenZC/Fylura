@@ -1,6 +1,7 @@
 import { PreviewFailureAction, PreviewOpenExternal } from "./PreviewOpenExternal";
 import { OfficeToolsSlot, ReaderActionSlot } from "./PreviewReader";
 import { usePreviewTurn } from "./usePreviewTurn";
+import { AudioTurnFrame } from "./AudioStage";
 import { Info, Pin, X } from "lucide-react";
 import { previewIcons, previewLayout } from "./previewLayout";
 import { useCallback, useEffect, useId, useState, type RefObject } from "react";
@@ -112,8 +113,18 @@ export function ZenQuickPreviewSurface({
           ? source.previewSource.browseSessionId + ":" + source.previewSource.entryId
           : "none"}
       ref={surfaceRef}
+      onKeyDownCapture={event => {
+        // Some WebViews report the final IME key only as 229. Let the IME
+        // own Enter/Escape before nested tools or the modal process them.
+        if ((event.nativeEvent.isComposing || event.keyCode === 229)
+          && (event.key === "Enter" || event.key === "Escape")) event.stopPropagation();
+      }}
       onKeyDown={(event) => {
-        if (event.key === "Escape" && !event.defaultPrevented && !event.nativeEvent.isComposing) {
+        if (event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229) {
+          if (event.key === "Escape") event.stopPropagation();
+          return;
+        }
+        if (event.key === "Escape") {
           const button = readerSlot?.querySelector<HTMLButtonElement>('[aria-expanded="true"]')
             ?? officeSlot?.querySelector<HTMLButtonElement>('[data-office-find][aria-expanded="true"]');
           if (button) {
@@ -126,7 +137,7 @@ export function ZenQuickPreviewSurface({
         }
         const direction = previewArrowDirection(event.nativeEvent);
         const canQueue = state.navigationBusy || state.awaitingSibling;
-        if (direction && (state.navigation || canQueue) && !event.defaultPrevented) {
+        if (direction && (state.navigation || canQueue)) {
           event.preventDefault();
           event.stopPropagation();
           if (canQueue || (direction === "next" ? state.navigation?.nextAvailable : state.navigation?.previousAvailable)) {
@@ -136,7 +147,7 @@ export function ZenQuickPreviewSurface({
           }
           return;
         }
-        if (event.defaultPrevented || event.nativeEvent.isComposing || event.altKey || event.shiftKey
+        if (event.altKey || event.shiftKey
           || !(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== "f") return;
         const tools = event.currentTarget.querySelector<HTMLButtonElement>("[data-office-find], [data-reader-find]");
         if (tools?.getAttribute("aria-expanded") === "false") {
@@ -188,8 +199,9 @@ export function ZenQuickPreviewSurface({
             holding={holding}
             frameRef={turn.canvas}
             pageRef={turn.pages}
-            holdingPages={turn.holdingPages}
-            heldText={turn.heldText}
+            frameKind={turn.frameKind}
+            audioFrame={turn.audioFrame}
+            onVideoSettled={turn.onVideoSettled}
             onDetailsToggle={() => controller.setDetailsOpen(!detailsOpen)}
             detailsOpen={detailsOpen}
             source={source}
@@ -313,8 +325,9 @@ function QuickPreviewViewport({
   holding,
   frameRef,
   pageRef,
-  holdingPages,
-  heldText,
+  frameKind,
+  audioFrame,
+  onVideoSettled,
   onDetailsToggle,
   detailsOpen,
   source,
@@ -334,10 +347,11 @@ function QuickPreviewViewport({
   onReveal
 }: {
   holding: boolean;
-  heldText: string | null;
   frameRef: RefObject<HTMLCanvasElement | null>;
   pageRef: RefObject<HTMLDivElement | null>;
-  holdingPages: boolean;
+  frameKind: ReturnType<typeof usePreviewTurn>["frameKind"];
+  audioFrame: ReturnType<typeof usePreviewTurn>["audioFrame"];
+  onVideoSettled?: () => void;
   detailsOpen: boolean;
   onDetailsToggle: () => void;
   source: ReturnType<typeof usePreviewExperience>["state"]["source"];
@@ -393,17 +407,15 @@ function QuickPreviewViewport({
                   {detailsOpen ? t("previewHideDetails") : t("previewShowDetails")}
                 </button>
               )
-            }
+            },
+            onVideoSettled
           )}
         </PreviewFailureAction.Provider>
       </div>
-      <div ref={pageRef} inert className="zc-preview-turn-frame" aria-hidden="true" hidden={!holdingPages} />
-      <canvas ref={frameRef} className="zc-preview-turn-frame" aria-hidden="true" hidden={!holding || holdingPages || heldText !== null} />
-      {heldText !== null && (
-        <div aria-hidden="true" inert className="zc-quick-preview-content zc-preview-turn-text">
-          <pre className="zc-preview-text-value">{heldText}</pre>
-        </div>
-      )}
+      <div ref={pageRef} inert className="zc-preview-turn-frame" aria-hidden="true" hidden={frameKind !== "pages"} />
+      {audioFrame && <AudioTurnFrame frame={audioFrame} />}
+      <canvas ref={frameRef} className="zc-preview-turn-frame" aria-hidden="true"
+        data-video-frame={frameKind === "video" || undefined} hidden={frameKind !== "video" && frameKind !== "bitmap"} />
       {detailsOpen ? (
         <aside id="quick-preview-details" className="zc-quick-preview-inspector" aria-label={t("previewFileInfo")}>
           <h3>{t("previewFileInfo")}</h3>

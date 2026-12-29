@@ -27,7 +27,7 @@ export function PreviewOpenExternal({ state }: { state: PreviewExperienceState }
   return (
     <div className="zc-preview-external">
       <button type="button" className={buttonSecondary} data-preview-open-external="true"
-        disabled={pending || navigationBusy} aria-busy={pending}
+        disabled={pending || navigationBusy || state.awaitingSibling} aria-busy={pending}
         onClick={() => {
           setResult("opening");
           void openPreviewExternal({ previewId, requestId, sourceVersion: version })

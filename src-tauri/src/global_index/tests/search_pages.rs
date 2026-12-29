@@ -19,6 +19,267 @@ fn fixture(n: u32) -> Connection {
 }
 
 #[test]
+fn unaddressable_legacy_rows_do_not_poison_short_query_cursors() {
+    let db = fixture(300);
+    db.execute_batch(
+        "UPDATE global_entries SET id=NULL WHERE size=3;
+         UPDATE global_entries SET name='采购合同.pdf',name_normalized='采购合同.pdf' WHERE size IN (3,299);"
+    ).unwrap();
+    let hits = search::search_global_entries_on_connection(&db, "合同", 10, 0).unwrap();
+    assert_eq!(hits.iter().map(|r| r.size).collect::<Vec<_>>(), [299]);
+}
+
+#[test]
+fn short_literals_keep_fast_tiers_and_match_unicode_and_punctuation_only_in_names() {
+    let db = fixture(16);
+    let names = [
+        "合同",
+        "合同书",
+        "备份.合同",
+        "归档.合同书",
+        "采购合同扫描件.pdf",
+        "签署合同",
+        "AabB",
+        "x*?.pdf",
+        "x%_.txt",
+        "x[1].txt",
+        "zÉcho",
+        "zİx",
+        "a📝中b",
+        "other",
+        "stale合同",
+        "waiting合同",
+    ];
+    for (i, name) in names.iter().enumerate() {
+        let normalized = name.to_lowercase();
+        let ext = normalized.rsplit_once('.').map_or("", |(_, e)| e);
+        db.execute(
+            "UPDATE global_entries SET name=?1,name_normalized=?2,extension=?3,
+             modified_at_fs=size WHERE volume_id='allowed' AND size=?4",
+            rusqlite::params![name, normalized, ext, i as i64 + 1],
+        )
+        .unwrap();
+    }
+    db.execute_batch(
+        "INSERT INTO global_volumes VALUES('pending',1,1,0,'windows','authorized');
+         UPDATE global_entries SET path='/合同/'||name;
+         UPDATE global_entries SET is_stale=1 WHERE id='000015';
+         UPDATE global_entries SET volume_id='pending' WHERE id='000016';
+         UPDATE global_entries SET name='secret合同',name_normalized='secret合同'
+         WHERE volume_id='denied';",
+    )
+    .unwrap();
+    for (query, expected) in [
+        ("合同", &[1, 2, 3, 4, 6, 5][..]),
+        ("同", &[6, 5, 4, 3, 2, 1][..]),
+        ("AB", &[7][..]),
+        ("*?", &[8][..]),
+        ("%", &[9][..]),
+        ("[1", &[10][..]),
+        ("é", &[11][..]),
+        ("İ", &[12][..]),
+        ("📝", &[13][..]),
+        ("📝中", &[13][..]),
+    ] {
+        let rows = search::search_global_entries_on_connection(&db, query, 20, 0).unwrap();
+        assert_eq!(
+            rows.iter().map(|r| r.size).collect::<Vec<_>>(),
+            expected,
+            "{query}"
+        );
+        let f = SearchFilters::default();
+        let plan = Plan {
+            query,
+            filters: &f,
+            matcher: Matcher::Literal,
+        };
+        let mut pos = Position::default();
+        let mut hits = Vec::new();
+        loop {
+            let (page, more) = plan.read(&db, &mut pos, 1, |_| true, || false).unwrap();
+            hits.extend(page.into_iter().map(|r| r.size));
+            if !more {
+                break;
+            }
+        }
+        assert_eq!(hits, expected, "{query}");
+    }
+    let rows = search::search_global_entries_on_connection(&db, "合同", 1, 4).unwrap();
+    let mut pos = Position::default();
+    pos.following_fast_page(&rows[0], "合同", false);
+    let plan = Plan {
+        query: "合同",
+        filters: &SearchFilters::default(),
+        matcher: Matcher::Literal,
+    };
+    let (page, more) = plan.read(&db, &mut pos, 1, |_| true, || false).unwrap();
+    assert!(!more);
+    assert_eq!(page[0].size, 5);
+}
+
+#[test]
+fn sparse_advanced_names_match_the_oracle_after_empty_windows_and_denials() {
+    let db = fixture(5400);
+    db.execute_batch(
+        "CREATE INDEX idx_global_entries_modified_at ON global_entries(modified_at_fs DESC);
+         UPDATE global_entries SET modified_at_fs=10000-size;
+         UPDATE global_entries SET name='重庆Lab.pdf' WHERE size IN (4700,5100,5200,5300,5400);
+         UPDATE global_entries SET name='重庆Lab-old.pdf' WHERE size=4800;
+         UPDATE global_entries SET is_stale=1 WHERE size=5300;
+         UPDATE global_entries SET volume_id='denied' WHERE size=5400;",
+    )
+    .unwrap();
+    for (mode, query) in [
+        ("wildcard", "*庆Lab.pdf"),
+        ("regex", r"^重庆Lab\.pdf$"),
+        ("boolean", "Lab AND NOT old"),
+        ("terms", "重庆Lab.pdf"),
+        ("pinyin", "chongqinglab.pdf"),
+        ("initials", "cqlab.pdf"),
+    ] {
+        let f = SearchFilters {
+            mode: Some(mode.into()),
+            path: Some("docs".into()),
+            ..Default::default()
+        };
+        let plan = Plan {
+            query,
+            filters: &f,
+            matcher: Matcher::compile(query, &f).unwrap(),
+        };
+        let mut pos = Position::default();
+        let mut seen = Vec::new();
+        let mut admitted = Vec::new();
+        let mut finished = false;
+        for i in 0..16 {
+            let (rows, more) = plan
+                .read(
+                    &db,
+                    &mut pos,
+                    1,
+                    |r| {
+                        admitted.push(r.size);
+                        r.size != 4700
+                    },
+                    || false,
+                )
+                .unwrap();
+            if i == 0 {
+                assert!(more && rows.is_empty(), "{mode}");
+            }
+            seen.extend(rows.into_iter().map(|r| r.size));
+            if !more {
+                finished = true;
+                break;
+            }
+        }
+        assert!(finished && pos.filtered, "{mode}");
+        assert_eq!(seen, [5100, 5200], "{mode}");
+        assert!(
+            admitted.iter().all(|n| matches!(n, 4700 | 5100 | 5200)),
+            "{mode}"
+        );
+    }
+}
+
+#[test]
+fn short_infix_seeks_past_sparse_windows_with_acl_cancellation_and_revision_fences() {
+    let db = fixture(6000);
+    db.execute_batch(
+        "CREATE INDEX idx_global_entries_modified_at ON global_entries(modified_at_fs DESC);
+         UPDATE global_entries SET modified_at_fs=10000-size;
+         UPDATE global_entries SET name='归档发票.pdf',name_normalized='归档发票.pdf'
+          WHERE size IN (5000, 5999, 6000);",
+    )
+    .unwrap();
+    let f = SearchFilters {
+        extension: Some("PDF".into()),
+        ..Default::default()
+    };
+    let plan = Plan {
+        query: "发票",
+        filters: &f,
+        matcher: Matcher::Literal,
+    };
+    let mut pos = Position::resume(None, plan.query, &f, "A", 1).unwrap();
+    let (first, more) = plan.read(&db, &mut pos, 10, |_| true, || false).unwrap();
+    assert!(first.is_empty() && more && !pos.filtered);
+    assert_eq!(pos.tier, 4);
+    let token = pos.save().unwrap();
+    assert!(Position::resume(Some(&token), plan.query, &f, "B", 1).is_err());
+    let mut pos = Position::resume(Some(&token), plan.query, &f, "A", 1).unwrap();
+    let error = plan.read(&db, &mut pos, 10, |_| true, || true).unwrap_err();
+    assert_eq!(error, "global_search_superseded");
+    let mut hits = Vec::new();
+    for _ in 0..10 {
+        let (page, more) = plan
+            .read(
+                &db,
+                &mut pos,
+                1,
+                |row| {
+                    row.modified_at_fs = Some(42);
+                    row.size != 5000
+                },
+                || false,
+            )
+            .unwrap();
+        hits.extend(page.into_iter().map(|r| r.size));
+        if !more {
+            break;
+        }
+    }
+    assert!(pos.filtered);
+    assert_eq!(hits, [5999, 6000]);
+    // Numeric snapshots stay bounded and must not scan until the first hit.
+    assert!(
+        search::search_global_entries_on_connection(&db, plan.query, 1, 0)
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn short_infix_orders_large_and_null_ties_with_overlay_and_no_duplicates() {
+    let db = fixture(720);
+    db.execute_batch(
+        "CREATE INDEX idx_global_entries_modified_at ON global_entries(modified_at_fs DESC);
+         UPDATE global_entries SET name='周一简历.pdf',name_normalized='周一简历.pdf',
+            id=printf('z%06d',721-size), modified_at_fs=CASE size%3 WHEN 0 THEN 50 WHEN 1 THEN 1 END
+            WHERE volume_id='allowed';",
+    )
+    .unwrap();
+    let f = SearchFilters::default();
+    let all = Plan {
+        query: "",
+        filters: &f,
+        matcher: Matcher::Literal,
+    };
+    let mut rows = all.batch(&db, &Position::default(), 720).unwrap();
+    let expected = rows.iter().map(|r| r.size).collect::<Vec<_>>();
+    rows.retain(|r| r.size % 11 == 0 || r.size % 20 == 0);
+    let overlay = MixedRows(rows);
+    db.execute_batch("DELETE FROM global_entries WHERE size%11=0;")
+        .unwrap();
+    let plan = Plan {
+        query: "简历",
+        ..all
+    };
+    let mut pos = Position::default();
+    let mut seen = Vec::new();
+    for _ in 0..100 {
+        let (page, more) = plan
+            .read_combined(&db, &mut pos, 19, |_| true, || false, Some(&overlay))
+            .unwrap();
+        seen.extend(page.into_iter().map(|r| r.size));
+        if !more {
+            break;
+        }
+    }
+    assert_eq!(seen, expected);
+}
+
+#[test]
 fn unicode_exact_name_keeps_its_tier_across_fast_page_and_continuation() {
     let db = fixture(81);
     for exact in [80, 81] {

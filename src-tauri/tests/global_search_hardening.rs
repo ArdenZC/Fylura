@@ -114,24 +114,48 @@ fn aggregate_status_ignores_disabled_volume_entries_and_errors() {
 }
 
 #[test]
-fn one_and_two_character_queries_are_prefix_bounded() {
+fn short_queries_prioritize_prefixes_and_bound_name_only_infix_work() {
     let path = test_db_path();
     let db = Database::open(&path).expect("open database");
     db.upsert_global_volume(&volume("enabled", r"C:\", true))
         .expect("insert volume");
+    db.upsert_global_volume(&volume("disabled", r"D:\", false))
+        .expect("insert disabled volume");
+    let mut weekly = entry("enabled", r"C:\Docs\周报.txt", "周报.txt");
+    weekly.modified_at_fs = Some(3);
     db.upsert_global_entries_batch(&[
         entry("enabled", r"C:\Docs\报告.txt", "报告.txt"),
-        entry("enabled", r"C:\Docs\周报.txt", "周报.txt"),
+        weekly,
+        entry("enabled", r"C:\Docs\年度报告.txt", "年度报告.txt"),
+        entry("enabled", r"C:\报告\other.txt", "other.txt"),
+        entry("disabled", r"D:\Docs\月报告.txt", "月报告.txt"),
     ])
     .expect("insert entries");
 
-    let prefix = search_global_entries(&db, "报", 20, 0).expect("prefix search");
-    assert_eq!(prefix.len(), 1);
-    assert_eq!(prefix[0].name, "报告.txt");
+    let names = |query: &str, offset| {
+        search_global_entries(&db, query, 20, offset)
+            .expect("search")
+            .into_iter()
+            .map(|hit| hit.name)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(names("报", 0), ["报告.txt", "周报.txt", "年度报告.txt"]);
+    assert_eq!(names("报", 1), ["周报.txt", "年度报告.txt"]);
+    assert_eq!(names("报告", 0), ["报告.txt", "年度报告.txt"]);
 
-    let two = search_global_entries(&db, "报告", 20, 0).expect("two-character search");
-    assert_eq!(two.len(), 1);
-    assert_eq!(two[0].name, "报告.txt");
+    // The offset API only scans the first window for infixes. A prefix
+    // still uses its independent index even outside the recency window.
+    let newer = (0..4097)
+        .map(|i| {
+            let name = format!("other-{i}.txt");
+            let mut item = entry("enabled", &format!(r"C:\Docs\{name}"), &name);
+            item.modified_at_fs = Some(i + 10);
+            item
+        })
+        .collect::<Vec<_>>();
+    db.upsert_global_entries_batch(&newer).expect("fill window");
+    assert_eq!(names("报", 0), ["报告.txt"]);
+    assert_eq!(names("报告", 0), ["报告.txt"]);
 
     drop(db);
     let _ = std::fs::remove_file(path);

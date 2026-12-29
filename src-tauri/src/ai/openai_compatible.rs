@@ -7,8 +7,8 @@ use super::{
     presets::{provider_preset, AIProviderPreset},
     prompts::{clean_ai_json_text, extract_first_json_value},
     provider::{
-        read_json_response, AIProvider, AIProviderError, MAX_CATALOG_BYTES, MAX_CATALOG_MODELS,
-        MAX_CHAT_BYTES,
+        read_json_response, send_chat_http, AIProvider, AIProviderError, ChatDispatch,
+        MAX_CATALOG_BYTES, MAX_CATALOG_MODELS,
     },
     registry::{AIAuthKind, AIThinkingStrategy, AITokenParameter},
     schema::{
@@ -155,7 +155,7 @@ impl OpenAICompatibleProvider {
         &self,
         request: AIChatRequest,
     ) -> Result<AIRawProviderResponse, AIProviderError> {
-        self.send_chat_request(&request, &|| false, true)
+        self.send_chat_request(&request, &|| false, true, None)
     }
 
     fn send_chat_request(
@@ -163,6 +163,7 @@ impl OpenAICompatibleProvider {
         request: &AIChatRequest,
         cancelled: &dyn Fn() -> bool,
         diagnostics: bool,
+        dispatch: Option<&ChatDispatch<'_>>,
     ) -> Result<AIRawProviderResponse, AIProviderError> {
         if cancelled() {
             return Err(AIProviderError::new("AI request cancelled."));
@@ -189,10 +190,11 @@ impl OpenAICompatibleProvider {
             .header(reqwest::header::CONTENT_TYPE, "application/json");
         builder = self.authorize_request(builder);
 
-        let response = match builder.json(&Value::Object(body)).send() {
+        let response = match send_chat_http(builder.json(&Value::Object(body)), dispatch, cancelled)
+        {
             Ok(response) => response,
             Err(error) => {
-                let message = self.error(format!("AI request failed: {}", error.without_url()));
+                let message = self.error(format!("AI request failed: {error}"));
                 trace.elapsed_ms = started.elapsed().as_millis();
                 trace.parse_stage = "transport_error".to_string();
                 trace.error_code = Some("transport_error".to_string());
@@ -215,7 +217,7 @@ impl OpenAICompatibleProvider {
             record_trace(trace_mode, trace, true);
             return Err(message);
         }
-        let response_text = match read_json_response(response, MAX_CHAT_BYTES, cancelled) {
+        let response_text = match response.read_json(cancelled) {
             Ok(text) => text,
             Err(error) => {
                 trace.elapsed_ms = started.elapsed().as_millis();
@@ -227,8 +229,9 @@ impl OpenAICompatibleProvider {
                 return Err(error);
             }
         };
-        let retain_body =
-            trace_mode != AITraceMode::Off && !super::trace::is_content_trace_metadata_only(&trace);
+        let retain_body = dispatch.is_none()
+            && trace_mode != AITraceMode::Off
+            && !super::trace::is_content_trace_metadata_only(&trace);
         let (preview, raw_truncated) = if diagnostics || retain_body {
             let trace_secrets = self.trace_secrets(request);
             SecretRedactor::new(trace_secrets.iter().map(String::as_str)).redact_optional_text(
@@ -526,12 +529,13 @@ impl AIProvider for OpenAICompatibleProvider {
         self.chat_json_with_cancellation(request, &|| false)
     }
 
-    fn chat_json_with_cancellation(
+    fn chat_json_with_dispatch(
         &self,
         request: AIChatRequest,
         cancelled: &dyn Fn() -> bool,
+        dispatch: Option<&ChatDispatch<'_>>,
     ) -> Result<String, AIProviderError> {
-        let raw = self.send_chat_request(&request, cancelled, false)?;
+        let raw = self.send_chat_request(&request, cancelled, false, dispatch)?;
         if !(200..300).contains(&raw.status) {
             let mut message = format!("AI provider returned HTTP {}: [redacted]", raw.status);
             if self.preset.id == AIProviderPresetId::DeepSeek
@@ -567,8 +571,8 @@ impl AIProvider for OpenAICompatibleProvider {
             }
             Ok(content)
         });
-        let metadata_only =
-            request
+        let metadata_only = dispatch.is_some()
+            || request
                 .provider_options
                 .trace_context
                 .as_ref()
@@ -602,7 +606,9 @@ impl AIProvider for OpenAICompatibleProvider {
                 Ok(content)
             }
             Err(error) => {
-                let error = if metadata_only {
+                let error = if dispatch.is_some() {
+                    AIProviderError::new("AI provider returned an invalid metadata response.")
+                } else if metadata_only {
                     AIProviderError::new("AI provider returned an invalid document response.")
                 } else {
                     self.error(error)

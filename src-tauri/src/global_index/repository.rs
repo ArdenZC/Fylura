@@ -541,6 +541,7 @@ pub(crate) struct DiagnosticSourceHealth {
 }
 
 struct GlobalIndexStatusCounts {
+    settled_volumes: i64,
     total_entries: i64,
     indexed_volumes: i64,
     ready_volumes: i64,
@@ -2982,6 +2983,7 @@ pub(super) fn global_index_status_with_total(
           WHERE entry.is_stale=0 AND volume.enabled=1)"
     };
     let GlobalIndexStatusCounts {
+        settled_volumes,
         total_entries,
         indexed_volumes,
         ready_volumes,
@@ -3018,7 +3020,10 @@ pub(super) fn global_index_status_with_total(
             (SELECT COUNT(*) FROM global_volumes WHERE enabled = 1 AND index_status IN ('error', 'database_busy', 'service_busy', 'watcher_unavailable')),
             (SELECT COUNT(*) FROM global_volumes WHERE enabled = 1 AND index_status = 'paused'),
             (SELECT MAX(last_incremental_sync_at) FROM global_volumes WHERE enabled = 1),
-            (SELECT last_error FROM global_volumes WHERE enabled = 1 AND last_error IS NOT NULL ORDER BY updated_at DESC LIMIT 1)
+            (SELECT last_error FROM global_volumes WHERE enabled = 1 AND last_error IS NOT NULL ORDER BY updated_at DESC LIMIT 1),
+            (SELECT COUNT(*) FROM global_volumes
+              WHERE enabled=1 AND index_status='ready' AND coverage_pending=0 AND fts_bulk_build=0
+                AND (platform!='windows' OR scope_authorization_state='authorized'))
         "#),
         [enabled_rows.unwrap_or(-1)],
         |row| {
@@ -3038,22 +3043,23 @@ pub(super) fn global_index_status_with_total(
                 paused_volumes: row.get(12)?,
                 last_sync_at: row.get(13)?,
                 last_error: row.get(14)?,
+                settled_volumes: row.get(15)?,
             })
         },
     )?;
     if total_entries < 0 {
         return Err(DbError::Validation("global_source_facts_missing".into()));
     }
-    // The pending query counts all stored Ready rows. Remove only sources
-    // whose coverage, publication and authorization actually qualify.
-    let pending_volumes = pending_volumes - ready_volumes;
+    // A published volume can have undetermined rows with no indexing
+    // work outstanding. Keep it incomplete without reporting a running job.
+    let pending_volumes = pending_volumes - settled_volumes;
     let status = if indexed_volumes == 0 {
         INDEX_STATUS_UNAVAILABLE
     } else if authorization_required_volumes > 0 {
         "authorization_required"
     } else if ready_volumes == indexed_volumes {
         INDEX_STATUS_READY
-    } else if ready_volumes > 0 {
+    } else if ready_volumes > 0 || settled_volumes == indexed_volumes {
         "partial"
     } else if unavailable_volumes > 0 {
         INDEX_STATUS_UNAVAILABLE

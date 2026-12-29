@@ -142,10 +142,11 @@ fn search_page(
                     mode: Some("literal".into()),
                     ..Default::default()
                 });
-    let (snapshot, next_cursor, next_offset, visible, page_filtered) = if advanced
-        || token.is_some()
-        || transient
-    {
+    // A short literal can exhaust a scan window without a single visible
+    // filename. Start with a seek cursor so that is pending, never empty.
+    let short_first_page = offset == 0 && super::search::short_literal(&normalized_query);
+    let use_seek = advanced || short_first_page || token.is_some() || transient;
+    let (snapshot, next_cursor, next_offset, visible, page_filtered) = if use_seek {
         let mut conn = db.conn().map_err(global_index_database_error)?;
         // Never leave a progress handler installed on a pooled connection.
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
@@ -312,15 +313,24 @@ fn search_page(
     }
     index_status.provider_status = coordinator.provider_status().ok();
     let has_enabled_sources = snapshot.source_health.iter().any(|source| source.enabled);
-    if transient || page_filtered {
+    if transient {
         index_status.collection_complete = false;
         if index_status.status == INDEX_STATUS_READY {
             index_status.status = INDEX_STATUS_PARTIALLY_SEARCHABLE.to_string();
         }
     }
-    let collection_complete = index_status.collection_complete && !coordinator_conflict;
+    // A live visibility check can omit an individual hit without changing
+    // the source lifecycle. Never advertise an exact total for such pages.
+    let collection_complete =
+        index_status.collection_complete && !coordinator_conflict && !page_filtered;
     let result_state = if snapshot.results.is_empty() && next_offset.is_some() {
         "pending"
+    } else if has_enabled_sources
+        && !coordinator_conflict
+        && page_filtered
+        && index_status.status == INDEX_STATUS_READY
+    {
+        "partial"
     } else {
         global_search_result_state(
             snapshot.results.is_empty(),
@@ -425,6 +435,8 @@ fn global_search_result_state(
     if results_empty {
         if collection_complete {
             "empty"
+        } else if index_status.status == "partial" && index_status.pending_volumes == 0 {
+            "partial"
         } else if matches!(
             index_status.status.as_str(),
             INDEX_STATUS_ERROR
@@ -1085,6 +1097,19 @@ mod tests {
         };
         assert_eq!(
             global_search_result_state(true, false, true, &ready, false),
+            "pending"
+        );
+        let mut settled = ready.clone();
+        settled.status = "partial".to_string();
+        settled.ready_volumes = 0;
+        settled.collection_complete = false;
+        assert_eq!(
+            global_search_result_state(true, false, true, &settled, false),
+            "partial"
+        );
+        settled.pending_volumes = 1;
+        assert_eq!(
+            global_search_result_state(true, false, true, &settled, false),
             "pending"
         );
         for busy_status in [INDEX_STATUS_DATABASE_BUSY, INDEX_STATUS_SERVICE_BUSY] {

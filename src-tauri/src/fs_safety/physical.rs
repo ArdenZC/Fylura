@@ -72,6 +72,39 @@ pub fn capture_source_object_identity(
     capture_identity(path, true, true)
 }
 
+/// Managed Scan and Watcher exclude all reparse points. Capture the attributes
+/// and native ID from the same object, even if the enumerated name was reused.
+pub(crate) fn capture_managed_observation(
+    path: &Path,
+) -> Result<(fs::Metadata, PhysicalFileIdentity), PhysicalIdentityError> {
+    #[cfg(windows)]
+    let file = open_attributes(path).map_err(physical_io_error)?;
+    #[cfg(windows)]
+    let metadata = file.metadata()?;
+    #[cfg(not(windows))]
+    let metadata = fs::symlink_metadata(path).map_err(physical_io_error)?;
+    if metadata.file_type().is_symlink() || is_reparse_point(&metadata) {
+        return Err(PhysicalIdentityError::UnsupportedLink);
+    }
+    if !metadata.is_file() && !metadata.is_dir() {
+        return Err(PhysicalIdentityError::UnsupportedType);
+    }
+    #[cfg(windows)]
+    let native = windows_identity(&file);
+    #[cfg(not(windows))]
+    let native = platform_identity(path, &metadata);
+    let identity = identity_from_metadata(&metadata, native);
+    Ok((metadata, identity))
+}
+
+fn physical_io_error(error: io::Error) -> PhysicalIdentityError {
+    if error.kind() == io::ErrorKind::NotFound {
+        PhysicalIdentityError::Missing
+    } else {
+        PhysicalIdentityError::Io(error)
+    }
+}
+
 /// Read-only Browse/explicit OS-launch identity. Known Cloud Files tags are
 /// non-name-surrogate metadata objects, not links. This grants no byte-read,
 /// mutation, scan or provider-materialization capability.
@@ -86,13 +119,7 @@ fn capture_identity(
     allow_directory: bool,
     allow_cloud_metadata: bool,
 ) -> Result<PhysicalFileIdentity, PhysicalIdentityError> {
-    let metadata = fs::symlink_metadata(path).map_err(|error| {
-        if error.kind() == io::ErrorKind::NotFound {
-            PhysicalIdentityError::Missing
-        } else {
-            PhysicalIdentityError::Io(error)
-        }
-    })?;
+    let metadata = fs::symlink_metadata(path).map_err(physical_io_error)?;
     #[cfg(windows)]
     let cloud_metadata = allow_cloud_metadata
         && is_reparse_point(&metadata)
@@ -108,10 +135,23 @@ fn capture_identity(
         return Err(PhysicalIdentityError::UnsupportedType);
     }
 
-    let size = metadata.len();
-    let modified_ns = modified_ns(&metadata);
-    let created_ns = created_ns(&metadata);
-    let (platform_kind, volume_id, file_id, link_count) = platform_identity(path, &metadata);
+    Ok(identity_from_metadata(
+        &metadata,
+        platform_identity(path, &metadata),
+    ))
+}
+
+type NativeIdentity = (
+    PhysicalPlatform,
+    Option<String>,
+    Option<String>,
+    Option<u64>,
+);
+
+fn identity_from_metadata(
+    metadata: &fs::Metadata,
+    (platform_kind, volume_id, file_id, link_count): NativeIdentity,
+) -> PhysicalFileIdentity {
     let physical_key = match (&volume_id, &file_id) {
         (Some(volume), Some(file)) => Some(format!(
             "{}:v1:{}:{}",
@@ -122,16 +162,16 @@ fn capture_identity(
         _ => None,
     };
 
-    Ok(PhysicalFileIdentity {
-        size,
-        modified_ns,
-        created_ns,
+    PhysicalFileIdentity {
+        size: metadata.len(),
+        modified_ns: modified_ns(metadata),
+        created_ns: created_ns(metadata),
         platform_kind,
         platform_volume_id: volume_id,
         platform_file_id: file_id,
         physical_key,
         link_count,
-    })
+    }
 }
 
 fn created_ns(metadata: &fs::Metadata) -> Option<i64> {
@@ -188,30 +228,35 @@ fn platform_identity(
 }
 
 #[cfg(windows)]
-fn platform_identity(
-    path: &Path,
-    _metadata: &fs::Metadata,
-) -> (
-    PhysicalPlatform,
-    Option<String>,
-    Option<String>,
-    Option<u64>,
-) {
+fn open_attributes(path: &Path) -> io::Result<fs::File> {
     use std::fs::OpenOptions;
-    use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+    use std::os::windows::fs::OpenOptionsExt;
     use windows_sys::Win32::Storage::FileSystem::{
-        GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, FILE_FLAG_BACKUP_SEMANTICS,
-        FILE_FLAG_OPEN_NO_RECALL, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_NO_RECALL, FILE_FLAG_OPEN_REPARSE_POINT,
+        FILE_READ_ATTRIBUTES,
     };
 
-    let file = OpenOptions::new()
+    OpenOptions::new()
         .access_mode(FILE_READ_ATTRIBUTES)
         .custom_flags(
             FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_OPEN_NO_RECALL,
         )
-        .open(path);
-    let Ok(file) = file else {
+        .open(path)
+}
+
+#[cfg(windows)]
+fn platform_identity(path: &Path, _metadata: &fs::Metadata) -> NativeIdentity {
+    let Ok(file) = open_attributes(path) else {
         return (PhysicalPlatform::Windows, None, None, None);
+    };
+    windows_identity(&file)
+}
+
+#[cfg(windows)]
+fn windows_identity(file: &fs::File) -> NativeIdentity {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
     };
     let mut info = unsafe { std::mem::zeroed::<BY_HANDLE_FILE_INFORMATION>() };
     if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {

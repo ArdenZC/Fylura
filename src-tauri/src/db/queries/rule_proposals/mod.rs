@@ -26,7 +26,7 @@ mod predicate;
 use predicate::{candidate_is_expensive, compile_candidate_predicate};
 
 pub const RULE_PROPOSAL_VERSION: i32 = 1;
-pub const RULE_PROPOSAL_POLICY_VERSION: i32 = 1;
+pub const RULE_PROPOSAL_POLICY_VERSION: i32 = 2;
 const RULE_PROPOSAL_PAGE_MAX: u32 = 100;
 const RULE_PROPOSAL_SAMPLE_MAX: u32 = 20;
 const RULE_PROPOSAL_DEFER_THRESHOLD: i64 = 250_000;
@@ -811,7 +811,7 @@ impl Database {
             ));
         }
         let rule_id = if proposal.intent_kind == "create" {
-            let rule_id = format!("user-rule-{}", uuid::Uuid::new_v4());
+            let rule_id = proposed_rule_id(&proposal_id, request.expected_catalog_revision);
             let now = super::rules_repo::current_timestamp_iso();
             insert_canonical_user_rule(
                 &tx,
@@ -897,6 +897,20 @@ impl Database {
     }
 }
 
+// The classifier uses rule ID to break score/priority ties. Derive the same
+// future ID for preview and insertion without reserving a rule or trusting a
+// client-supplied rule ID. The catalog revision separates reused proposal IDs.
+fn proposed_rule_id(proposal_id: &str, catalog_revision: i64) -> String {
+    let digest =
+        blake3::hash(format!("rule-proposal-v1:{catalog_revision}:{proposal_id}").as_bytes());
+    let mut bytes = [0; 16];
+    bytes.copy_from_slice(&digest.as_bytes()[..16]);
+    format!(
+        "user-rule-{}",
+        uuid::Builder::from_custom_bytes(bytes).into_uuid()
+    )
+}
+
 fn build_rule_proposal_impact(
     conn: &Connection,
     proposal_id: &str,
@@ -958,7 +972,7 @@ fn build_rule_proposal_impact(
         blake3::hash(serde_json::to_string(&(&resolved_scope.health, scope))?.as_bytes())
             .to_hex()
             .to_string();
-    let predicate = compile_candidate_predicate(&candidate.candidate)?;
+    let predicate = compile_candidate_predicate(conn, &candidate.candidate)?;
     let mut base_params = resolved_scope.params.clone();
     base_params.extend(predicate.params.clone());
     let base_where = format!(
@@ -1001,7 +1015,7 @@ fn build_rule_proposal_impact(
     let active_rules_before =
         crate::db::Database::active_rules_for_preview(&persisted_rules, settings);
     let candidate_rule = Rule {
-        id: format!("proposal-candidate-{}", &candidate.fingerprint[..16]),
+        id: proposed_rule_id(&proposal_id, catalog_revision),
         name: candidate.candidate.name.clone(),
         source: RuleSource::User,
         enabled: true,
@@ -1239,7 +1253,7 @@ fn validate_exact_impact_binding(
             "rule_proposal_impact_stale".to_string(),
         ));
     }
-    let predicate = compile_candidate_predicate(&candidate.candidate)?;
+    let predicate = compile_candidate_predicate(conn, &candidate.candidate)?;
     let mut values = scope.params;
     values.extend(predicate.params);
     let matched_count: i64 = conn.query_row(
@@ -2070,6 +2084,8 @@ fn decode_proposal_cursor(value: &str) -> Result<ProposalCursor, DbError> {
 mod tests {
     use super::*;
 
+    mod consistency;
+
     fn test_database() -> (Database, std::path::PathBuf) {
         let path = std::env::temp_dir().join(format!(
             "zen-canvas-rule-proposal-test-{}-{}.sqlite3",
@@ -2605,12 +2621,12 @@ mod tests {
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch("CREATE TABLE files(extension TEXT, is_dir INTEGER);
             CREATE INDEX idx_files_extension ON files(extension);
-            INSERT INTO files VALUES ('Pdf',0),('pDF',0),('PDF',1),('folder',0),('docx',0),('pDfX',0);").unwrap();
-        for (ext, expected) in [("pdf", 2), ("folder", 2), ("docx", 1)] {
+            INSERT INTO files VALUES ('Pdf',0),('pDF',0),('PDF',1),('folder',0),('docx',0),('pDfX',0),('Kt',0),('KT',0);").unwrap();
+        for (ext, expected) in [("pdf", 2), ("folder", 2), ("docx", 1), ("kt", 2)] {
             let mut draft = extension_draft(None);
             draft.groups[0].conditions[0].value = Value::String(ext.into());
             let candidate = canonicalize_rule_draft_v2(draft).unwrap().candidate;
-            let compiled = compile_candidate_predicate(&candidate).unwrap();
+            let compiled = compile_candidate_predicate(&conn, &candidate).unwrap();
             let actual: i64 = conn
                 .query_row(
                     &format!("SELECT COUNT(*) FROM files f WHERE {}", compiled.sql),
@@ -2667,9 +2683,9 @@ mod tests {
             let candidate = canonicalize_rule_draft_v2(draft)
                 .unwrap_or_else(|error| panic!("{field}/{operator} canonicalization: {error}"))
                 .candidate;
-            let compiled = compile_candidate_predicate(&candidate)
-                .unwrap_or_else(|error| panic!("{field}/{operator} compilation: {error}"));
             let conn = db.conn().expect("query compiled predicate");
+            let compiled = compile_candidate_predicate(&conn, &candidate)
+                .unwrap_or_else(|error| panic!("{field}/{operator} compilation: {error}"));
             let matched: i64 = conn
                 .query_row(
                     &format!(
@@ -2939,8 +2955,8 @@ mod tests {
             let conn = db.conn().expect("impact query-plan connection");
             let scope = resolve_scope(&conn, &FileLibraryScopeV2::AllEnabledRoots)
                 .expect("resolve benchmark scope");
-            let predicate =
-                compile_candidate_predicate(&canonical.candidate).expect("compile benchmark rule");
+            let predicate = compile_candidate_predicate(&conn, &canonical.candidate)
+                .expect("compile benchmark rule");
             let mut values = scope.params;
             values.extend(predicate.params);
             let sql = format!(

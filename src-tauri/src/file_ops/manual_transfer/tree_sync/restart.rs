@@ -60,6 +60,7 @@ pub(super) fn reconcile(
     paths: &[PathBuf; 2],
     trees: &[BTreeMap<String, Stamp>; 2],
     cancel: &AtomicBool,
+    page: &PageBudget,
 ) -> Result<HashSet<String>, String> {
     let rows = {
         let conn = database.conn().map_err(|_| STALE)?;
@@ -73,16 +74,19 @@ pub(super) fn reconcile(
                 ))
             })
             .map_err(|_| STALE)?;
-        rows.collect::<Result<Vec<_>, _>>().map_err(|_| STALE)?
+        let mut pending = Vec::new();
+        for row in rows {
+            page.check(cancel)?;
+            pending.push(row.map_err(|_| STALE)?);
+        }
+        pending
     };
     if rows.len() > LIMIT_ROWS {
         return Err("sync_capacity".into());
     }
     let mut unresolved = HashSet::new();
     for (path, json, batch) in rows {
-        if cancel.load(Ordering::Acquire) {
-            return Err("sync_cancelled".into());
-        }
+        page.check(cancel)?;
         let pending: Pending = serde_json::from_str(&json).map_err(|_| STALE)?;
         let relative = Path::new(&path);
         if pending.source > 1 || utf8_relative_path(relative)? != path {

@@ -32,6 +32,7 @@ export interface TreeSyncItem {
   state: "first" | "changedLeft" | "changedRight" | "deletedLeft" | "deletedRight" | "both" | "conflict" | "deleteConflict" | "unknown";
 }
 export type TreeSyncScan = {items: TreeSyncItem[]; visible: [number, number]; hidden: [number, number]; mirrorAllowed: boolean};
+export type TreeSyncProgress = { cursor: string; verified: number; verifiedBytes: number };
 export type TreeSyncRoot = Pick<TransferBrowseDestination, "sessionId" | "pathRef">;
 export interface TransferTask extends TransferControlStatus {
   previewId: string;
@@ -53,8 +54,11 @@ export const fileManagementApi = {
   controlTransfer(request: { previewId: string; cancel?: boolean; priority?: boolean; pause?: boolean; limitMib?: number }): Promise<TransferControlStatus> {
     return invokeCommand("file_workspace_transfer_control", { request });
   },
-  scanTree(id: string, roots: [TreeSyncRoot, TreeSyncRoot]): Promise<TreeSyncScan> {
+  scanTree(id: string, roots: [TreeSyncRoot, TreeSyncRoot]): Promise<TreeSyncScan | TreeSyncProgress> {
     return invokeCommand("file_workspace_sync_plan", { request: { kind: "scan", id, roots } });
+  },
+  resumeTree(id: string, cursor: string): Promise<TreeSyncScan | TreeSyncProgress> {
+    return invokeCommand("file_workspace_sync_plan", { request: { kind: "resume", id, cursor } });
   },
   previewTreeStep(id: string, index: number, source: number, mirror: boolean): Promise<TransferPreview> {
     return invokeCommand("file_workspace_sync_plan", { request: { kind: "preview", id, index, source, mirror } });

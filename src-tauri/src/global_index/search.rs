@@ -170,12 +170,12 @@ fn legacy_fts_search_candidate_enabled() -> bool {
 /// table, so a Spotlight query cannot accidentally widen an AI operation.
 ///
 /// The stream is filled in order by exact name, name prefix, extension exact,
-/// extension prefix, and finally indexed FTS/punctuation-prefix candidates.
+/// extension prefix, and finally a bounded short-name window or indexed FTS.
 /// Each layer is queried only while the previous layers have not filled the
 /// requested bounded window. Results are de-duplicated by stable entry id.
-/// `offset` is applied after that deterministic de-duplication, and `cursor`
-/// in the public command is the same numeric offset. The candidate window is
-/// capped at `MAX_TIER_CANDIDATES`; an offset beyond it returns an empty page.
+/// `offset` is applied after that deterministic de-duplication. This legacy
+/// numeric API is bounded by `MAX_TIER_CANDIDATES`. The interactive command
+/// uses an opaque seek cursor to continue even past a window with no matches.
 pub fn search_global_entries(
     db: &Database,
     query: &str,
@@ -268,7 +268,12 @@ fn search_global_entries_candidates_on_connection(
     // name, cursor and continuation before separating exact and prefix hits.
     let (mut results, mut seen) = search_fast_tiers(conn, &query.to_lowercase(), target)?;
 
-    if results.len() < target as usize && query.chars().count() >= 3 {
+    if results.len() < target as usize && short_literal(query) {
+        if has_searchable_fts_source(conn)? {
+            let remaining = target as usize - results.len();
+            results.extend(super::pages::short_name_candidates(conn, query, remaining)?);
+        }
+    } else if results.len() < target as usize && query.chars().count() >= 3 {
         if query
             .chars()
             .all(|character| character.is_alphanumeric() || character.is_whitespace())
@@ -316,7 +321,11 @@ fn search_global_entries_candidates_on_connection(
     Ok(results)
 }
 
-fn has_searchable_fts_source(conn: &Connection) -> Result<bool, DbError> {
+pub(super) fn short_literal(query: &str) -> bool {
+    !query.is_empty() && !query.contains('\0') && query.chars().nth(2).is_none()
+}
+
+pub(super) fn has_searchable_fts_source(conn: &Connection) -> Result<bool, DbError> {
     conn.query_row(
         "SELECT EXISTS(
             SELECT 1 FROM global_volumes
@@ -439,6 +448,7 @@ fn merge_transient_results(
         // wins when the same identity is present in both projections.
         by_id.entry(result.id.clone()).or_insert(result);
     }
+    let short = short_literal(query);
     let query = query.to_lowercase();
     let mut ranked = by_id
         .into_values()
@@ -454,8 +464,11 @@ fn merge_transient_results(
                 2
             } else if extension.starts_with(&query) {
                 3
+            } else if short && name.contains(&query) {
+                4
             } else if name.contains(&query) || extension.contains(&query) {
-                4 + filename_match_class(&name, &query)
+                4 + super::filename_search::filename_match_class(&name, &query)
+                    .unwrap_or(super::filename_search::SUBSTRING_CLASS)
             } else if path.contains(&query) {
                 6
             } else {
@@ -468,7 +481,7 @@ fn merge_transient_results(
         left_tier
             .cmp(right_tier)
             .then_with(|| {
-                if *left_tier == 4 || *left_tier == 5 {
+                if !short && (*left_tier == 4 || *left_tier == 5) {
                     left.rank.total_cmp(&right.rank)
                 } else {
                     std::cmp::Ordering::Equal
@@ -482,15 +495,6 @@ fn merge_transient_results(
         .take(target)
         .map(|(_, result)| result)
         .collect()
-}
-
-fn filename_match_class(name: &str, query: &str) -> u8 {
-    name.match_indices(query).any(|(start, matched)| {
-        let before = name[..start].chars().next_back();
-        let after = name[start + matched.len()..].chars().next();
-        !before.is_some_and(|value| value.is_ascii_alphanumeric() || value == '_')
-            && !after.is_some_and(|value| value.is_ascii_alphanumeric() || value == '_')
-    }) as u8
 }
 
 // Keep dotfile name tiers literal. The extension column has no leading dot.
@@ -599,53 +603,59 @@ pub(crate) fn search_global_entries_with_filename_index_on_connection(
         ));
     }
 
-    #[cfg(test)]
-    let overlay_materialization_started = std::time::Instant::now();
-    let changed_rowids = changes
-        .changed_rowids
-        .iter()
-        .copied()
-        .collect::<HashSet<_>>();
-    #[cfg(test)]
-    super::filename_search::record_candidate_search_stage(
-        "changed_rowid_set",
-        overlay_materialization_started,
-    );
-    #[cfg(test)]
-    let overlay_read_started = std::time::Instant::now();
-    let overlay_rows = index.overlay_rows(conn, &changes.changed_rowids)?;
-    #[cfg(test)]
-    super::filename_search::record_candidate_search_stage("overlay_sql", overlay_read_started);
-    #[cfg(test)]
-    let trigram_collection_started = std::time::Instant::now();
-    let trigram_candidates = search_filename_trigram_candidates(conn, &normalized_query)?;
-    #[cfg(test)]
-    let candidate_stage_name = if legacy_filename_join_candidates_for_test() {
-        "fts_join_and_source_filter_enumeration"
-    } else {
-        "fts_rowid_enumeration"
-    };
-    #[cfg(test)]
-    super::filename_search::record_candidate_search_stage(
-        candidate_stage_name,
-        trigram_collection_started,
-    );
     let remaining = (target as usize).saturating_sub(fast_len);
-    #[cfg(test)]
-    let rank_started = std::time::Instant::now();
-    let mut fuzzy = index.rank_filename_candidates(
-        &normalized_query,
-        &trigram_candidates,
-        &seen,
-        &changed_rowids,
-        &overlay_rows,
-        remaining,
-    );
-    #[cfg(test)]
-    super::filename_search::record_candidate_search_stage(
-        "compact_eligibility_match_and_topk",
-        rank_started,
-    );
+    let overlay_rows;
+    let mut fuzzy = if changes.refresh_candidates {
+        rank_current_filename_hits(conn, &normalized_query, &seen, remaining)?
+    } else {
+        #[cfg(test)]
+        let overlay_materialization_started = std::time::Instant::now();
+        let changed_rowids = changes
+            .changed_rowids
+            .iter()
+            .copied()
+            .collect::<HashSet<_>>();
+        #[cfg(test)]
+        super::filename_search::record_candidate_search_stage(
+            "changed_rowid_set",
+            overlay_materialization_started,
+        );
+        #[cfg(test)]
+        let overlay_read_started = std::time::Instant::now();
+        overlay_rows = index.overlay_rows(conn, &changes.changed_rowids)?;
+        #[cfg(test)]
+        super::filename_search::record_candidate_search_stage("overlay_sql", overlay_read_started);
+        #[cfg(test)]
+        let trigram_collection_started = std::time::Instant::now();
+        let trigram_candidates = search_filename_trigram_candidates(conn, &normalized_query)?;
+        #[cfg(test)]
+        let candidate_stage_name = if legacy_filename_join_candidates_for_test() {
+            "fts_join_and_source_filter_enumeration"
+        } else {
+            "fts_rowid_enumeration"
+        };
+        #[cfg(test)]
+        super::filename_search::record_candidate_search_stage(
+            candidate_stage_name,
+            trigram_collection_started,
+        );
+        #[cfg(test)]
+        let rank_started = std::time::Instant::now();
+        let fuzzy = index.rank_filename_candidates(
+            &normalized_query,
+            &trigram_candidates,
+            &seen,
+            &changed_rowids,
+            &overlay_rows,
+            remaining,
+        );
+        #[cfg(test)]
+        super::filename_search::record_candidate_search_stage(
+            "compact_eligibility_match_and_topk",
+            rank_started,
+        );
+        fuzzy
+    };
     #[cfg(test)]
     let path_only_started = std::time::Instant::now();
     if fuzzy.len() < remaining {
@@ -687,6 +697,59 @@ pub(crate) fn search_global_entries_with_filename_index_on_connection(
     Ok(Some(page))
 }
 
+// A changed snapshot may include a commit from outside the local hook
+// stream. Read only the matching postings and keep a bounded top-k heap.
+// This also covers deleted/reused rowids and concurrent authorization changes.
+fn rank_current_filename_hits(
+    conn: &Connection,
+    query: &str,
+    seen: &HashSet<String>,
+    capacity: usize,
+) -> rusqlite::Result<Vec<RankedFileCandidate<'static>>> {
+    use super::filename_search::{filename_match_class, push_ranked_candidate, SUBSTRING_CLASS};
+    let mut heap = std::collections::BinaryHeap::with_capacity(capacity);
+    let mut statement = conn.prepare_cached(
+        "SELECT ge.rowid, ge.id, ge.name_normalized, ge.modified_at_fs,
+                instr(lower(ge.extension), ?2) > 0
+         FROM global_entries_fts
+         CROSS JOIN global_entries ge
+         CROSS JOIN global_volumes gv
+         WHERE global_entries_fts MATCH ?1 AND ge.rowid=global_entries_fts.rowid
+           AND gv.id=ge.volume_id AND gv.enabled=1 AND gv.coverage_pending=0
+           AND gv.fts_bulk_build=0 AND ge.is_stale=0
+           AND (gv.platform!='windows' OR gv.scope_authorization_state='authorized')",
+    )?;
+    let mut rows = statement.query(params![filename_fts_query(query), query])?;
+    while let Some(row) = rows.next()? {
+        let id = row.get_ref(1)?.as_str()?;
+        if seen.contains(id) {
+            continue;
+        }
+        let name = row.get_ref(2)?.as_str()?;
+        let ext_match: bool = row.get(4)?;
+        let Some(class) =
+            filename_match_class(name, query).or_else(|| ext_match.then_some(SUBSTRING_CLASS))
+        else {
+            continue;
+        };
+        push_ranked_candidate(
+            &mut heap,
+            capacity,
+            RankedFileCandidate {
+                rowid: row.get(0)?,
+                class,
+                modified_at: row.get(3)?,
+                stable_id: std::borrow::Cow::Owned(id.as_bytes().to_vec()),
+            },
+        );
+    }
+    Ok(heap.into_sorted_vec())
+}
+
+fn filename_fts_query(query: &str) -> String {
+    format!("{{name extension}} : \"{}\"", query.replace('"', "\"\""))
+}
+
 const FILENAME_TRIGRAM_ROWID_SQL: &str = r#"
     SELECT global_entries_fts.rowid
     FROM global_entries_fts
@@ -722,7 +785,7 @@ fn search_filename_trigram_candidates(
     // the validated SQLite snapshot. Ranking rejects rowids outside that view,
     // and hydration rechecks the SQL source filters. Avoid repeating those
     // per-row joins while enumerating FTS rowids.
-    let fts_query = format!("{{name extension}} : \"{}\"", query.replace('"', "\"\""));
+    let fts_query = filename_fts_query(query);
     #[cfg(test)]
     if legacy_filename_join_candidates_for_test() {
         let mut statement = conn.prepare(LEGACY_FILENAME_TRIGRAM_JOIN_SQL)?;

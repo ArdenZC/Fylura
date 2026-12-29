@@ -12,16 +12,17 @@ use crate::ai::{
     schema::{AIChatMessage, AIChatRequest, AIProviderKind, AIProviderOptions},
     semantic::{SemanticAssessmentV1, SemanticSourceBinding},
     settings::{
-        get_ai_settings_for_db_with_revision, normalize_ai_settings, provider_for_settings,
-        AISettings,
+        ai_settings_revision_on, get_ai_settings_with_store_and_revision, normalize_ai_settings,
+        provider_for_settings, AISettings, CredentialStore,
     },
+    trace::AITraceContext,
 };
 use crate::db::{Database, DbError};
 use crate::{
     file_workspace::WorkClass,
     scheduler::{AcquireError, ResourceHints, WorkRequest, WorkScheduler},
 };
-use rusqlite::{params, OptionalExtension, TransactionBehavior};
+use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 use serde_json::json;
 use std::sync::{
     atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -38,6 +39,12 @@ const RESOURCE_POLICY_RECHECK: Duration = Duration::from_secs(5);
 #[derive(Debug, Clone)]
 pub(crate) struct ManagedAiJob {
     pub id: String,
+    claim_id: String,
+    settings_revision: String,
+    volume_id: String,
+    platform_file_id: String,
+    source_provider: String,
+    source_revision: i64,
     pub global_entry_id: String,
     pub managed_scope_id: String,
     pub input_fingerprint: String,
@@ -47,6 +54,21 @@ pub(crate) struct ManagedAiJob {
     pub extension: String,
     pub size: i64,
     pub modified_at_fs: Option<i64>,
+}
+
+impl ManagedAiJob {
+    fn live_access(&self) -> bool {
+        #[cfg(windows)]
+        if self.source_provider == super::models::PROVIDER_WINDOWS_MFT_USN {
+            return super::windows::service::visibility::readable_size(
+                &self.path,
+                &self.volume_id,
+                &self.platform_file_id,
+                false,
+            ) == Some(self.size);
+        }
+        true
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -75,6 +97,9 @@ impl Database {
                   AND scope.enabled = 1
                   AND managed.enabled = 1
                   AND volume.enabled = 1
+                  AND volume.coverage_pending = 0 AND volume.fts_bulk_build = 0
+                  AND (volume.platform != 'windows' OR volume.scope_authorization_state = 'authorized')
+                  AND entry.scope_decision IN ('include', 'undetermined')
                   AND entry.is_stale = 0
                   AND entry.is_directory = 0
                   AND COALESCE(state.user_corrected, 0) = 0
@@ -173,13 +198,15 @@ impl Database {
 
         // Select directly against the current policy. Only transition the
         // claimed job and its projections, never rewrite the whole queue.
+        let settings_revision = ai_settings_revision_on(&transaction)?;
         let job = {
             let mut statement = transaction.prepare(
                 r#"
                 SELECT job.id, job.global_entry_id, job.managed_scope_id,
                        job.input_fingerprint, ?1,
                        entry.name, entry.path, entry.extension, entry.size,
-                       entry.modified_at_fs
+                       entry.modified_at_fs, entry.volume_id, entry.platform_file_id,
+                       entry.source_provider, volume.operation_revision
                 FROM ai_jobs job
                 JOIN managed_scopes scope ON scope.id = job.managed_scope_id
                 JOIN managed_entries managed
@@ -192,6 +219,9 @@ impl Database {
                   AND scope.enabled = 1
                   AND managed.enabled = 1
                   AND volume.enabled = 1
+                  AND volume.coverage_pending = 0 AND volume.fts_bulk_build = 0
+                  AND (volume.platform != 'windows' OR volume.scope_authorization_state = 'authorized')
+                  AND entry.scope_decision IN ('include', 'undetermined')
                   AND entry.is_stale = 0
                   AND entry.is_directory = 0
                   AND COALESCE(state.user_corrected, 0) = 0
@@ -226,6 +256,8 @@ impl Database {
                 .query_row(params![desired_provider], |row| {
                     Ok(ManagedAiJob {
                         id: row.get(0)?,
+                        claim_id: format!("aiji_{}", uuid::Uuid::new_v4()),
+                        settings_revision,
                         global_entry_id: row.get(1)?,
                         managed_scope_id: row.get(2)?,
                         input_fingerprint: row.get(3)?,
@@ -235,6 +267,10 @@ impl Database {
                         extension: row.get(7)?,
                         size: row.get(8)?,
                         modified_at_fs: row.get(9)?,
+                        volume_id: row.get(10)?,
+                        platform_file_id: row.get(11)?,
+                        source_provider: row.get(12)?,
+                        source_revision: row.get(13)?,
                     })
                 })
                 .optional()?
@@ -247,23 +283,39 @@ impl Database {
         let updated = transaction.execute(
             r#"
             UPDATE ai_jobs
-            SET status = 'running', provider = ?3, attempt_count = attempt_count + 1,
-                started_at = ?2, completed_at = NULL, last_error = NULL
+            SET status = 'running', provider = ?2, attempt_count = attempt_count + 1,
+                started_at = NULL, completed_at = NULL, last_error = NULL
             WHERE id = ?1 AND status IN ('pending', 'blocked_by_policy')
             "#,
-            params![job.id, now, desired_provider],
+            params![job.id, desired_provider],
         )?;
         if updated == 0 {
             transaction.commit()?;
             return Ok(None);
         }
-        transaction.execute(
-            "UPDATE ai_job_items SET status = 'running', updated_at = ?2, last_error = NULL WHERE job_id = ?1",
-            params![job.id, now],
+        // The durable job and (job_id, global_entry_id) binding survive
+        // reactivation. Rotate only the private item id for each attempt.
+        // Neither a seconds timestamp nor the resettable retry count is unique.
+        let item = transaction.execute(
+            "UPDATE ai_job_items SET id = ?3, status = 'running', updated_at = ?2, last_error = NULL
+             WHERE job_id = ?1 AND global_entry_id = ?4",
+            params![job.id, now, job.claim_id, job.global_entry_id],
         )?;
+        if item != 1 {
+            return Err(DbError::Validation(
+                "managed_ai_job_item_binding_changed".into(),
+            ));
+        }
         transaction.execute(
-            "UPDATE ai_analysis_state SET status = 'running', provider = ?3, last_error = NULL, updated_at = ?2 WHERE global_entry_id = ?1",
-            params![job.global_entry_id, now, desired_provider],
+            "UPDATE ai_analysis_state SET status = 'running', provider = ?3,
+                 input_fingerprint = ?4, last_error = NULL, updated_at = ?2
+             WHERE global_entry_id = ?1 AND user_corrected = 0",
+            params![
+                job.global_entry_id,
+                now,
+                desired_provider,
+                job.input_fingerprint
+            ],
         )?;
         transaction.commit()?;
         Ok(Some(job))
@@ -274,7 +326,18 @@ impl Database {
         job: &ManagedAiJob,
         expected_provider: &str,
     ) -> Result<ValidationDisposition, DbError> {
+        if !job.live_access() {
+            return Ok(ValidationDisposition::Stale("managed_ai_entry_unreadable"));
+        }
         let conn = self.conn()?;
+        Self::validate_managed_ai_job_on(&conn, job, expected_provider)
+    }
+
+    fn validate_managed_ai_job_on(
+        conn: &Connection,
+        job: &ManagedAiJob,
+        expected_provider: &str,
+    ) -> Result<ValidationDisposition, DbError> {
         let row = conn
             .query_row(
                 r#"
@@ -287,17 +350,25 @@ impl Database {
                        entry.path, entry.source_provider, volume.coverage_pending = 0
                            AND volume.fts_bulk_build = 0
                            AND (volume.platform != 'windows' OR volume.scope_authorization_state = 'authorized')
+                           AND entry.scope_decision IN ('include', 'undetermined')
+                           AND volume.operation_revision = ?3
+                           AND entry.extension = ?4
+                           AND state.status = 'running' AND state.provider = job.provider
+                           AND state.input_fingerprint = job.input_fingerprint
                 FROM ai_jobs job
+                JOIN ai_job_items item ON item.job_id = job.id
+                   AND item.global_entry_id = job.global_entry_id
+                   AND item.id = ?2 AND item.status = 'running'
                 JOIN managed_scopes scope ON scope.id = job.managed_scope_id
                 JOIN managed_entries managed
                   ON managed.global_entry_id = job.global_entry_id
                  AND managed.managed_scope_id = job.managed_scope_id
                 JOIN global_entries entry ON entry.id = job.global_entry_id
                 JOIN global_volumes volume ON volume.id = entry.volume_id
-                LEFT JOIN ai_analysis_state state ON state.global_entry_id = job.global_entry_id
-                WHERE job.id = ?1
+                JOIN ai_analysis_state state ON state.global_entry_id = job.global_entry_id
+                WHERE job.id = ?1 AND job.global_entry_id = ?5 AND job.managed_scope_id = ?6
                 "#,
-                params![job.id],
+                params![job.id, job.claim_id, job.source_revision, job.extension, job.global_entry_id, job.managed_scope_id],
                 |row| {
                     Ok((
                         row.get::<_, String>(0)?,
@@ -368,32 +439,22 @@ impl Database {
         if is_stale || is_directory {
             return Ok(ValidationDisposition::Stale("global_entry_stale"));
         }
+        if source_provider != job.source_provider
+            || volume_id != job.volume_id
+            || platform_file_id != job.platform_file_id
+        {
+            return Ok(ValidationDisposition::Stale("managed_ai_entry_unreadable"));
+        }
         if !source_authorized
             || current_path != job.path
             || !super::repository::managed_scope_still_matches(
-                &conn,
+                conn,
                 &current_path,
                 &job.managed_scope_id,
             )?
         {
             return Ok(ValidationDisposition::Stale("managed_ai_scope_changed"));
         }
-        // Release the SQLite connection before checking the live file.
-        drop(conn);
-        #[cfg(windows)]
-        if source_provider == super::models::PROVIDER_WINDOWS_MFT_USN
-            && super::windows::service::visibility::readable_size(
-                &current_path,
-                &volume_id,
-                &platform_file_id,
-                false,
-            )
-            .is_none()
-        {
-            return Ok(ValidationDisposition::Stale("managed_ai_entry_unreadable"));
-        }
-        #[cfg(not(windows))]
-        let _ = source_provider;
         let current_fingerprint = metadata_fingerprint(
             &volume_id,
             &platform_file_id,
@@ -404,10 +465,41 @@ impl Database {
         );
         if persisted_fingerprint != job.input_fingerprint
             || current_fingerprint != job.input_fingerprint
+            || modified_at != job.modified_at_fs
         {
             return Ok(ValidationDisposition::Stale("input_fingerprint_changed"));
         }
+        if ai_settings_revision_on(conn)? != job.settings_revision {
+            return Ok(ValidationDisposition::Stale("managed_ai_settings_changed"));
+        }
         Ok(ValidationDisposition::Valid)
+    }
+
+    fn with_authorized_claim(
+        &self,
+        job: &ManagedAiJob,
+        action: impl FnOnce(&Transaction<'_>) -> Result<(), DbError>,
+    ) -> Result<bool, DbError> {
+        // Never hold a writer lock while opening a file. The subsequent
+        // transaction binds this proof to the same volume, file and path.
+        if !job.live_access() {
+            self.stale_managed_ai_job(job, "managed_ai_entry_unreadable")?;
+            return Ok(false);
+        }
+        let mut conn = self.conn()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let disposition = Self::validate_managed_ai_job_on(&tx, job, &job.provider)?;
+        match disposition {
+            ValidationDisposition::Valid => action(&tx)?,
+            ValidationDisposition::Blocked(reason) => {
+                Self::finish_managed_ai_job_on(&tx, job, AI_JOB_BLOCKED_BY_POLICY, reason)?;
+            }
+            ValidationDisposition::Stale(reason) => {
+                Self::finish_managed_ai_job_on(&tx, job, AI_JOB_STALE, reason)?;
+            }
+        }
+        tx.commit()?;
+        Ok(disposition == ValidationDisposition::Valid)
     }
 
     pub(crate) fn complete_managed_ai_job(
@@ -431,8 +523,18 @@ impl Database {
         )
         .and_then(|assessment| assessment.canonical_json())
         .map_err(DbError::Validation)?;
-        let mut conn = self.conn()?;
-        let transaction = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        self.with_authorized_claim(job, |tx| {
+            Self::publish_managed_ai_job(tx, job, model, &canonical_response)
+        })?;
+        Ok(())
+    }
+
+    fn publish_managed_ai_job(
+        transaction: &Transaction<'_>,
+        job: &ManagedAiJob,
+        model: &str,
+        canonical_response: &str,
+    ) -> Result<(), DbError> {
         let now = unix_now();
         let updated = transaction.execute(
             r#"
@@ -464,7 +566,6 @@ impl Database {
             params![job.id, model, now, job.input_fingerprint],
         )?;
         if updated == 0 {
-            transaction.commit()?;
             return Ok(());
         }
         let state_updated = transaction.execute(
@@ -529,7 +630,6 @@ impl Database {
             "#,
             params![job.global_entry_id, job.input_fingerprint, now, job.id],
         )?;
-        transaction.commit()?;
         Ok(())
     }
 
@@ -555,40 +655,23 @@ impl Database {
         error: &str,
     ) -> Result<(), DbError> {
         let mut conn = self.conn()?;
-        let transaction = conn.transaction()?;
-        let attempt_count: i64 = transaction.query_row(
-            "SELECT attempt_count FROM ai_jobs WHERE id = ?1",
-            params![job.id],
-            |row| row.get(0),
-        )?;
+        let transaction = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let Some(attempt_count) = transaction
+            .query_row(
+                "SELECT attempt_count FROM ai_jobs WHERE id = ?1 AND status='running'",
+                params![job.id],
+                |row| row.get::<_, i64>(0),
+            )
+            .optional()?
+        else {
+            return Ok(());
+        };
         let next_status = if attempt_count < MAX_ATTEMPTS {
             AI_JOB_PENDING
         } else {
             AI_JOB_FAILED
         };
-        let now = unix_now();
-        let updated = transaction.execute(
-            r#"
-            UPDATE ai_jobs
-            SET status = ?2,
-                completed_at = CASE WHEN ?2 = 'failed' THEN ?3 ELSE NULL END,
-                last_error = ?4
-            WHERE id = ?1 AND status = 'running'
-            "#,
-            params![job.id, next_status, now, error],
-        )?;
-        if updated == 0 {
-            transaction.commit()?;
-            return Ok(());
-        }
-        transaction.execute(
-            "UPDATE ai_job_items SET status = ?2, updated_at = ?3, last_error = ?4 WHERE job_id = ?1",
-            params![job.id, next_status, now, error],
-        )?;
-        transaction.execute(
-            "UPDATE ai_analysis_state SET status = ?2, last_error = ?3, updated_at = ?4 WHERE global_entry_id = ?1 AND user_corrected = 0",
-            params![job.global_entry_id, next_status, error, now],
-        )?;
+        Self::finish_managed_ai_job_on(&transaction, job, next_status, error)?;
         transaction.commit()?;
         Ok(())
     }
@@ -601,24 +684,47 @@ impl Database {
     ) -> Result<(), DbError> {
         let mut conn = self.conn()?;
         let transaction = conn.transaction()?;
+        Self::finish_managed_ai_job_on(&transaction, job, status, reason)?;
+        transaction.commit()?;
+        Ok(())
+    }
+
+    fn finish_managed_ai_job_on(
+        transaction: &Transaction<'_>,
+        job: &ManagedAiJob,
+        status: &str,
+        reason: &str,
+    ) -> Result<(), DbError> {
         let now = unix_now();
         let updated = transaction.execute(
-            "UPDATE ai_jobs SET status = ?2, completed_at = ?3, last_error = ?4 WHERE id = ?1 AND status = 'running'",
-            params![job.id, status, now, reason],
+            "UPDATE ai_jobs SET status = ?2,
+                    completed_at = CASE WHEN ?2 = 'pending' THEN NULL ELSE ?3 END, last_error = ?4
+             WHERE id = ?1 AND status = 'running'
+               AND EXISTS (SELECT 1 FROM ai_job_items WHERE id = ?5 AND job_id = ?1
+                           AND global_entry_id = ?6 AND status = 'running')",
+            params![
+                job.id,
+                status,
+                now,
+                reason,
+                job.claim_id,
+                job.global_entry_id
+            ],
         )?;
         if updated == 0 {
-            transaction.commit()?;
             return Ok(());
         }
         transaction.execute(
-            "UPDATE ai_job_items SET status = ?2, updated_at = ?3, last_error = ?4 WHERE job_id = ?1",
-            params![job.id, status, now, reason],
+            "UPDATE ai_job_items SET status = ?2, updated_at = ?3, last_error = ?4 WHERE id = ?1",
+            params![job.claim_id, status, now, reason],
         )?;
         transaction.execute(
-            "UPDATE ai_analysis_state SET status = ?2, last_error = ?3, updated_at = ?4 WHERE global_entry_id = ?1 AND user_corrected = 0",
-            params![job.global_entry_id, status, reason, now],
+            "UPDATE ai_analysis_state SET status = ?2, last_error = ?3, updated_at = ?4
+             WHERE global_entry_id = ?1 AND user_corrected = 0 AND status = 'running'
+               AND input_fingerprint = ?5 AND provider = ?6
+               AND NOT EXISTS (SELECT 1 FROM ai_jobs WHERE global_entry_id = ?1 AND status = 'running')",
+            params![job.global_entry_id, status, reason, now, job.input_fingerprint, job.provider],
         )?;
-        transaction.commit()?;
         Ok(())
     }
 }
@@ -749,17 +855,24 @@ fn run_worker(
         delay = (delay * 2).min(Duration::from_secs(30));
     }
     let active = Arc::new(AtomicUsize::new(0));
+    #[cfg(not(test))]
+    let credentials = Arc::new(crate::ai::settings::SystemCredentialStore);
+    #[cfg(test)]
+    let credentials = Arc::new(crate::ai::settings::InMemoryCredentialStore::default());
     let mut handles = Vec::new();
     let mut next_resource_slot = 1_u64;
     'worker: while !stop.load(Ordering::Acquire) {
         reap_finished(&mut handles);
-        let Ok((settings, revision)) = get_ai_settings_for_db_with_revision(&db) else {
+        let Ok((settings, revision)) =
+            get_ai_settings_with_store_and_revision(&db, credentials.as_ref())
+        else {
             let _ = wake_rx.recv_timeout(RESOURCE_POLICY_RECHECK);
             continue;
         };
-        let settings = settings
-            .enabled
-            .then(|| (normalize_ai_settings(settings), revision));
+        let settings = (settings.enabled
+            && (settings.provider == AIProviderKind::Ollama
+                || !settings.api_key.trim().is_empty()))
+        .then(|| (normalize_ai_settings(settings), revision));
         db.set_managed_ai_work_wakes_armed(settings.is_some());
         let mut policy_blocked_with_pending_work = false;
         if let Some((settings, revision)) = settings {
@@ -829,6 +942,7 @@ fn run_worker(
                 let active_for_job = active.clone();
                 let settings_for_job = settings.clone();
                 let revision_for_job = revision.clone();
+                let credentials_for_job = Arc::clone(&credentials);
                 let job_for_thread = job.clone();
                 let wake_for_job = wake_tx.clone();
                 let stop_for_job = stop.clone();
@@ -850,6 +964,7 @@ fn run_worker(
                             &settings_for_job,
                             &revision_for_job,
                             &stop_for_job,
+                            credentials_for_job.as_ref(),
                         );
                     });
                 match handle {
@@ -903,6 +1018,7 @@ fn process_job(
     settings: &AISettings,
     revision: &str,
     stop: &AtomicBool,
+    credentials: &impl CredentialStore,
 ) {
     if !settings.enabled {
         let _ = db.block_managed_ai_job(job, "ai_disabled");
@@ -923,22 +1039,52 @@ fn process_job(
 
     let request = build_managed_ai_request(job, settings);
     let provider = provider_for_settings(settings);
-    // The scheduler may have waited after the provider snapshot was taken.
-    // Credential rotation alone can leave the SQLite revision unchanged.
+    // Read credentials outside all write transactions. A concurrent settings
+    // save also invalidates running attempts in its own SQLite commit.
     let still_current = || {
-        get_ai_settings_for_db_with_revision(db).is_ok_and(|(current, id)| {
-            current.enabled && id == revision && current.api_key == settings.api_key
-        })
+        job.settings_revision == revision
+            && get_ai_settings_with_store_and_revision(db, credentials).is_ok_and(
+                |(current, id)| {
+                    current.enabled && id == revision && current.api_key == settings.api_key
+                },
+            )
     };
-    if !still_current() {
-        let _ = db.stale_managed_ai_job(job, "managed_ai_settings_changed");
-        return;
-    }
-    if stop.load(Ordering::Acquire) || !apply_validation(db, job, expected_provider) {
-        return;
-    }
-    let result = provider.chat_json_with_cancellation(request, &|| stop.load(Ordering::Acquire));
-    if stop.load(Ordering::Acquire) {
+    let rejected = std::cell::Cell::new(false);
+    let dispatch = |submit: &mut dyn FnMut()| {
+        rejected.set(true);
+        if !still_current() {
+            let _ = db.stale_managed_ai_job(job, "managed_ai_settings_changed");
+            return false;
+        }
+        let result = db.with_authorized_claim(job, |tx| {
+            if stop.load(Ordering::Acquire) {
+                return Ok(());
+            }
+            // Record a submission separately from a mere scheduler claim.
+            // No transport retry can reuse this authorization.
+            let started = tx.execute(
+                "UPDATE ai_jobs SET started_at = ?2, model = ?3
+                 WHERE id = ?1 AND status = 'running' AND started_at IS NULL",
+                params![job.id, unix_now(), settings.model],
+            )?;
+            if started == 1 {
+                submit();
+                rejected.set(false);
+            }
+            Ok(())
+        });
+        if result.is_err() {
+            rejected.set(true);
+            let _ = db.stale_managed_ai_job(job, "managed_ai_dispatch_validation_failed");
+        }
+        !rejected.get()
+    };
+    let result = provider.chat_json_with_dispatch(
+        request,
+        &|| stop.load(Ordering::Acquire),
+        Some(&dispatch),
+    );
+    if stop.load(Ordering::Acquire) || rejected.get() {
         // Startup already recovers interrupted jobs. Shutdown is not a
         // provider failure and must not consume another retry.
         return;
@@ -948,28 +1094,22 @@ fn process_job(
         return;
     }
     match result {
-        Ok(response) => {
-            if !apply_validation(db, job, expected_provider) {
-                return;
-            }
-            match parse_semantic_assessment(job, &response) {
-                Ok(canonical) if canonical.len() <= MAX_STORED_RESPONSE_BYTES => {
-                    if let Err(error) = db.complete_managed_ai_job(job, &settings.model, &canonical)
-                    {
-                        let _ = db.fail_managed_ai_job(
-                            job,
-                            &sanitize_worker_error(error.to_string(), settings),
-                        );
-                    }
-                }
-                Ok(_) => {
-                    let _ = db.fail_managed_ai_job(job, "managed_ai_response_too_large");
-                }
-                Err(error) => {
-                    let _ = db.fail_managed_ai_job(job, &error);
+        Ok(response) => match parse_semantic_assessment(job, &response) {
+            Ok(canonical) if canonical.len() <= MAX_STORED_RESPONSE_BYTES => {
+                if let Err(error) = db.complete_managed_ai_job(job, &settings.model, &canonical) {
+                    let _ = db.fail_managed_ai_job(
+                        job,
+                        &sanitize_worker_error(error.to_string(), settings),
+                    );
                 }
             }
-        }
+            Ok(_) => {
+                let _ = db.fail_managed_ai_job(job, "managed_ai_response_too_large");
+            }
+            Err(error) => {
+                let _ = db.fail_managed_ai_job(job, &error);
+            }
+        },
         Err(error) => {
             if !apply_validation(db, job, expected_provider) {
                 return;
@@ -1051,9 +1191,76 @@ pub(crate) fn build_managed_ai_request(job: &ManagedAiJob, settings: &AISettings
             reasoning_effort: None,
             extra_body_json: settings.extra_body_json.clone(),
             use_response_format: Some(true),
-            trace_context: None,
+            trace_context: Some(AITraceContext {
+                job_id: Some(job.id.clone()),
+                batch_id: Some(job.claim_id.clone()),
+                target_count: Some(1),
+                batch_size: Some(1),
+                ..Default::default()
+            }),
         },
     }
+}
+
+/// Only active attempts need retirement. A hash of the final settings
+/// alone cannot distinguish A -> B -> A while a request is in flight.
+pub(crate) fn retire_changed_settings_claims(tx: &Transaction<'_>) -> Result<(), DbError> {
+    let now = unix_now();
+    let affected = {
+        let mut statement = tx.prepare(
+            "UPDATE ai_jobs SET status = 'stale', completed_at = ?1,
+                    last_error = 'managed_ai_settings_changed'
+             WHERE status = 'running' RETURNING id, global_entry_id",
+        )?;
+        let rows = statement.query_map([now], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        rows.collect::<Result<Vec<_>, _>>()?
+    };
+    for (job, entry) in affected {
+        sync_recovered_job(tx, now, &job, &entry)?;
+    }
+    Ok(())
+}
+
+/// Revoke an active cloud attempt even if local AI stays enabled. A newly
+/// added, more specific scope also displaces a previously authorized parent.
+pub(super) fn retire_changed_scope_claims(tx: &Transaction<'_>) -> Result<(), DbError> {
+    let mut statement = tx.prepare(
+        "SELECT job.id, job.global_entry_id, job.managed_scope_id, entry.path,
+                scope.enabled = 1 AND ((job.provider = 'cloud' AND scope.allow_cloud_ai = 1)
+                    OR (job.provider = 'local' AND scope.allow_local_ai = 1))
+         FROM ai_jobs job JOIN global_entries entry ON entry.id = job.global_entry_id
+         JOIN managed_scopes scope ON scope.id = job.managed_scope_id
+         WHERE job.status = 'running'",
+    )?;
+    let claims = statement
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, bool>(4)?,
+            ))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    let now = unix_now();
+    for (job, entry, scope, path, allowed) in claims {
+        let (status, reason) = if !allowed {
+            (AI_JOB_BLOCKED_BY_POLICY, "managed_scope_policy_disabled")
+        } else if !super::repository::managed_scope_still_matches(tx, &path, &scope)? {
+            (AI_JOB_STALE, "managed_ai_scope_changed")
+        } else {
+            continue;
+        };
+        tx.execute(
+            "UPDATE ai_jobs SET status = ?2, completed_at = ?3, last_error = ?4 WHERE id = ?1",
+            params![job, status, now, reason],
+        )?;
+        sync_recovered_job(tx, now, &job, &entry)?;
+    }
+    Ok(())
 }
 
 fn sync_recovered_job(
@@ -1205,6 +1412,8 @@ mod tests {
     };
 
     struct TestDatabaseDirectory(PathBuf);
+
+    include!("managed_worker_hardened/authorization_tests.rs");
 
     #[test]
     fn active_job_releases_slot_and_wakes_worker_on_unwind() {
@@ -1539,7 +1748,8 @@ mod tests {
     fn windows_managed_dispatch_fails_closed_for_an_unprovable_ntfs_identity() {
         let dir = TestDatabaseDirectory::new();
         let db = Database::open(dir.database_path()).unwrap();
-        let job = claim_fixture(&db);
+        let mut job = claim_fixture(&db);
+        job.source_provider = crate::global_index::models::PROVIDER_WINDOWS_MFT_USN.into();
         db.conn()
             .unwrap()
             .execute(
@@ -1574,7 +1784,8 @@ mod tests {
             ..AISettings::default()
         };
         save_ai_settings_with_store(&db, &settings, &credentials).unwrap();
-        let (snapshot, revision) = get_ai_settings_for_db_with_revision(&db).unwrap();
+        let (snapshot, revision) =
+            get_ai_settings_with_store_and_revision(&db, &credentials).unwrap();
         let job = claim_fixture(&db);
         save_ai_settings_with_store(
             &db,
@@ -1585,7 +1796,14 @@ mod tests {
             &credentials,
         )
         .unwrap();
-        process_job(&db, &job, &snapshot, &revision, &AtomicBool::new(false));
+        process_job(
+            &db,
+            &job,
+            &snapshot,
+            &revision,
+            &AtomicBool::new(false),
+            &credentials,
+        );
         assert_eq!(
             listener.accept().unwrap_err().kind(),
             std::io::ErrorKind::WouldBlock
@@ -1633,6 +1851,12 @@ mod tests {
     fn job() -> ManagedAiJob {
         ManagedAiJob {
             id: "job".to_string(),
+            claim_id: "test-claim".to_string(),
+            settings_revision: String::new(),
+            volume_id: String::new(),
+            platform_file_id: String::new(),
+            source_provider: PROVIDER_RECURSIVE_FALLBACK.to_string(),
+            source_revision: 0,
             global_entry_id: "entry".to_string(),
             managed_scope_id: "scope".to_string(),
             input_fingerprint: "fingerprint".to_string(),

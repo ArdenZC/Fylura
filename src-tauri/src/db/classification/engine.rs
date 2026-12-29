@@ -632,7 +632,7 @@ fn classification_version_for_rules(
 ) -> Result<String, DbError> {
     let rules_version = rule_version_for_rules(rules)?;
     let payload = format!(
-        "{rules_version}:tie_break=id-v1:folder_naming_language={}:organize_root_mode={:?}:organize_root_path={}",
+        "{rules_version}:tie_break=id-v1:classification=v2:folder_naming_language={}:organize_root_mode={:?}:organize_root_path={}",
         settings.folder_naming_language,
         settings.organize_root_mode,
         settings.organize_root_path.as_deref().unwrap_or_default()
@@ -969,20 +969,32 @@ fn evaluate_group(group: &RuleConditionGroup, row: &IndexedFileRow, file_type: &
 }
 
 fn evaluate_condition(condition: &RuleCondition, row: &IndexedFileRow, file_type: &str) -> bool {
-    let raw = condition_value(&condition.field, row, file_type).to_lowercase();
+    let raw = condition_value(&condition.field, row, file_type);
     let expected = json_value_to_string(&condition.value).trim().to_lowercase();
     if expected.is_empty() {
         return false;
     }
     match condition.operator.as_str() {
-        "contains" => raw.contains(&expected),
-        "equals" | "is" => raw == expected,
-        "startsWith" => raw.starts_with(&expected),
-        "endsWith" => raw.ends_with(&expected),
+        // Canonical sizes are JSON floats (100.0), file sizes are integer bytes.
+        "equals" if condition.field.as_str() == "size" => {
+            let bytes = json_value_to_f64(&condition.value);
+            bytes.fract() == 0.0 && i128::from(row.size) == bytes as i128
+        }
         "greaterThan" => raw.parse::<f64>().unwrap_or(0.0) > json_value_to_f64(&condition.value),
         "lessThan" => raw.parse::<f64>().unwrap_or(0.0) < json_value_to_f64(&condition.value),
         "olderThanDays" => days_since_unix(row.mtime) > json_value_to_i64(&condition.value),
         "newerThanDays" => days_since_unix(row.mtime) < json_value_to_i64(&condition.value),
+        operator => matches_rule_text(&raw, operator, &expected),
+    }
+}
+
+pub(crate) fn matches_rule_text(raw: &str, operator: &str, expected_lower: &str) -> bool {
+    let value = raw.to_lowercase();
+    match operator {
+        "contains" => value.contains(expected_lower),
+        "equals" | "is" => value == expected_lower,
+        "startsWith" => value.starts_with(expected_lower),
+        "endsWith" => value.ends_with(expected_lower),
         _ => false,
     }
 }
@@ -1077,6 +1089,27 @@ fn safe_action(action: &str, risk_level: &str) -> String {
 }
 
 fn fallback_classification(row: &IndexedFileRow) -> BuiltinClassification {
+    // Rule outputs (including a resolved absolute target) are never defaults
+    // for the next run. The version also identifies older no-match rows that
+    // inherited a target after their last rule marker disappeared.
+    let from_engine = row.classified_rule_version.len() == 64
+        && row
+            .classified_rule_version
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit());
+    if from_engine && !row_has_protected_classification(row) {
+        return BuiltinClassification {
+            action: RuleAction {
+                purpose: Some("Unknown".into()),
+                lifecycle: Some("Inbox".into()),
+                context: Some(String::new()),
+                risk_level: Some(default_if_empty(&row.risk_level, "Unknown").into()),
+                suggested_action: Some("Keep".into()),
+                ..RuleAction::default()
+            },
+            confidence: 0.0,
+        };
+    }
     BuiltinClassification {
         action: RuleAction {
             purpose: Some(default_if_empty(&row.purpose, "Unknown").into()),
@@ -1093,10 +1126,14 @@ fn fallback_classification(row: &IndexedFileRow) -> BuiltinClassification {
 }
 
 pub(crate) fn normalized_file_type(row: &IndexedFileRow) -> String {
-    if row.file_type.is_empty() || row.file_type == "Other" {
-        infer_file_type(&row.extension, row.is_dir).to_string()
+    effective_file_type(&row.file_type, &row.extension, row.is_dir).to_string()
+}
+
+pub(crate) fn effective_file_type<'a>(stored: &'a str, extension: &str, is_dir: bool) -> &'a str {
+    if stored.is_empty() || stored == "Other" {
+        infer_file_type(extension, is_dir)
     } else {
-        row.file_type.clone()
+        stored
     }
 }
 

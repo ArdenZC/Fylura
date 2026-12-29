@@ -93,6 +93,11 @@ export function GlobalIndexSettingsSection({
   const busy = ["service_busy", "database_busy", "busy"].includes(sourceState);
   const active = sources.some(source => source.volume.enabled && source.canPause)
     || ["indexing", "syncing"].includes(sourceState);
+  const coverageLimited = status?.status === "partial" && status.pendingVolumes === 0
+    && hasEnabledSource && sources.every(({ volume }) => !volume.enabled || volume.indexStatus === "ready");
+  const progressLabel = status?.collectionComplete ? t("globalIndexCollectionComplete")
+    : coverageLimited ? t("globalIndexCoverageLimited")
+    : active || sourceState === "partially_searchable" ? t("globalIndexCollectionCollecting") : null;
   const startText = t(busy ? "globalIndexRetry" : "globalIndexStart");
   const detail = cn(quietText, "block break-words");
   const partial = Boolean(
@@ -168,7 +173,7 @@ export function GlobalIndexSettingsSection({
               <span className={quietText}>{t("globalIndexNoSourcesDesc")}</span>
               {status ? (
                 <span className={quietText}>
-                  {t("globalIndexProcessed")}: {(status.processedEntries ?? status.totalEntries).toLocaleString()} · {status.collectionComplete ? t("globalIndexCollectionComplete") : t("globalIndexCollectionCollecting")}
+                  {t("globalIndexProcessed")}: {(status.processedEntries ?? status.totalEntries).toLocaleString()}{progressLabel && <> · {progressLabel}</>}
                 </span>
               ) : null}
               {status?.providerStatus ? <span className={quietText}>{t("globalIndexProvider")}: {providerStatusText(status.providerStatus)}</span> : null}
@@ -198,7 +203,7 @@ export function GlobalIndexSettingsSection({
               </div>
               {status ? (
                 <span className={detail}>
-                  {t("globalIndexProcessed")}: {(status.processedEntries ?? status.totalEntries).toLocaleString()} · {status.collectionComplete ? t("globalIndexCollectionComplete") : t("globalIndexCollectionCollecting")} · {t("globalIndexSources")}: {status.indexedVolumes.toLocaleString()}
+                  {t("globalIndexProcessed")}: {(status.processedEntries ?? status.totalEntries).toLocaleString()}{progressLabel && <> · {progressLabel}</>} · {t("globalIndexSources")}: {status.indexedVolumes.toLocaleString()}
                 </span>
               ) : null}
               {status?.providerStatus && providerStatusText(status.providerStatus) ? <span className={detail}>{t("globalIndexProvider")}: {providerStatusText(status.providerStatus)}</span> : null}

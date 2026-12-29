@@ -627,14 +627,20 @@ fn persist_ai_settings_in_transaction(
     blocked: &Slots,
 ) -> Result<(), DbError> {
     let settings_json = credential_change::encode(settings, blocked)?;
-    transaction.execute(
+    let changed = transaction.execute(
         r#"
         INSERT INTO app_settings (key, value)
         VALUES (?1, ?2)
         ON CONFLICT(key) DO UPDATE SET value = excluded.value
+        WHERE app_settings.value IS NOT excluded.value
         "#,
         params![AI_SETTINGS_KEY, settings_json],
     )?;
+    if changed != 0 {
+        // Retire the current attempts in the same commit, including a switch
+        // away and back or a key-only change through the recovery marker.
+        crate::global_index::managed_worker::retire_changed_settings_claims(transaction)?;
+    }
     // Provider/model/prompt policy changes invalidate provider-derived content
     // facts without deleting the deterministic local extraction. The next
     // explicit, consented understanding run may publish a new current fact.
@@ -662,6 +668,16 @@ fn stored_custom_profile_ids(db: &Database) -> Result<std::collections::HashSet<
 
 fn stored_ai_settings_json(db: &Database) -> Result<Option<String>, DbError> {
     let conn = db.conn()?;
+    stored_ai_settings_json_on(&conn)
+}
+
+pub(crate) fn ai_settings_revision_on(conn: &rusqlite::Connection) -> Result<String, DbError> {
+    Ok(app_setting_value_fingerprint(
+        stored_ai_settings_json_on(conn)?.as_deref(),
+    ))
+}
+
+fn stored_ai_settings_json_on(conn: &rusqlite::Connection) -> Result<Option<String>, DbError> {
     Ok(conn
         .query_row(
             "SELECT value FROM app_settings WHERE key = ?1",

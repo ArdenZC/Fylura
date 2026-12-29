@@ -2041,7 +2041,8 @@ impl Database {
             WHERE id = ?3
               AND enabled = 1
               AND watcher_applied_revision < ?1
-              AND watcher_revision >= ?1
+              AND watcher_revision = ?1
+              AND (watcher_applied_revision = ?1 - 1 OR needs_reconciliation = 1)
             "#,
             params![batch_revision, now, root_id],
         )?;
@@ -2088,6 +2089,47 @@ impl Database {
         tx.commit()?;
         self.wake_automation_triggers();
         Ok(changed == 1)
+    }
+
+    /// Admit a missed event and fence active scans in one transaction. The
+    /// scope is read again here because settings can change during a DB outage.
+    pub(crate) fn record_watcher_gap(
+        &self,
+        affected: Option<&HashSet<String>>,
+        error_code: &str,
+        error_message: &str,
+    ) -> Result<Vec<String>, DbError> {
+        let mut conn = self.conn()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let now = current_unix_seconds();
+        let mut recorded = Vec::new();
+        for root in settings_owned_watcher_roots(&tx)? {
+            if affected.is_some_and(|ids| !ids.contains(&root.id)) {
+                continue;
+            }
+            tx.execute(
+                "UPDATE scan_roots
+                 SET watcher_revision = watcher_revision + 1, watcher_last_event_at = ?1,
+                     watcher_last_error_code = ?2, watcher_last_error_message = ?3,
+                     needs_reconciliation = 1,
+                     health_status = CASE
+                         WHEN health_status IN ('missing', 'permission_required') THEN health_status
+                         ELSE 'reconciliation_required'
+                     END,
+                     revision = revision + 1, updated_at = ?1
+                 WHERE id = ?4 AND enabled = 1 AND source_kind = 'file_library'",
+                params![now, error_code, error_message, root.id],
+            )?;
+            recorded.push(root.id);
+        }
+        if !recorded.is_empty() {
+            bump_dedupe_authority_tx(&tx, "rebuild_required")?;
+        }
+        tx.commit()?;
+        if !recorded.is_empty() {
+            self.wake_automation_triggers();
+        }
+        Ok(recorded)
     }
 
     pub(crate) fn record_watcher_warning(
@@ -2167,12 +2209,30 @@ impl Database {
         Ok(changed == 1)
     }
 
+    #[cfg(test)]
     pub(crate) fn apply_watcher_exact_mutations(
         &self,
         root_id: &str,
         expected_watcher_revision: i64,
         paths: &[String],
         directory_paths: &HashSet<String>,
+    ) -> Result<WatcherMutationResult, DbError> {
+        self.apply_watcher_mutations(
+            root_id,
+            expected_watcher_revision,
+            paths,
+            directory_paths,
+            &HashSet::new(),
+        )
+    }
+
+    pub(crate) fn apply_watcher_mutations(
+        &self,
+        root_id: &str,
+        expected_watcher_revision: i64,
+        paths: &[String],
+        directory_paths: &HashSet<String>,
+        rename_paths: &HashSet<String>,
     ) -> Result<WatcherMutationResult, DbError> {
         let mut conn = self.conn()?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -2190,6 +2250,8 @@ impl Database {
         let mut files = Vec::new();
         let mut stale_paths = Vec::new();
         let mut upserted_paths = Vec::new();
+        let mut pending_paths = HashSet::new();
+        let mut rename_targets = Vec::new();
         let mut reconciliation_required = false;
         let mut warning = None;
         let path_filter = ManagedPathFilter::new(Path::new(&root_path));
@@ -2216,7 +2278,7 @@ impl Database {
                 continue;
             }
             if directory_paths.contains(&normalized) {
-                reconciliation_required = true;
+                pending_paths.insert(normalized.clone());
             }
             match fs::symlink_metadata(&path) {
                 Ok(metadata) if metadata_is_link_or_reparse(&metadata) => {
@@ -2229,6 +2291,17 @@ impl Database {
                 Ok(metadata) => {
                     if metadata.is_dir() {
                         reconciliation_required = true;
+                    } else if metadata.is_file()
+                        && rename_paths.contains(&normalized)
+                        && !tx.query_row(
+                            "SELECT EXISTS(SELECT 1 FROM files WHERE path = ?1 AND is_stale = 0)",
+                            [&normalized],
+                            |row| row.get::<_, bool>(0),
+                        )?
+                    {
+                        // A replacement may have displaced a directory. Only
+                        // consider a previously vacant destination here.
+                        rename_targets.push(normalized.clone());
                     }
                     files.push(insert_request_from_metadata(
                         normalized.clone(),
@@ -2266,8 +2339,22 @@ impl Database {
             "watcher",
             expected_watcher_revision,
         )?;
+        if !rename_targets.is_empty() && !stale_paths.is_empty() {
+            let sources = stale_paths
+                .iter()
+                .filter(|path| rename_paths.contains(*path));
+            resolve_file_renames_tx(
+                &tx,
+                root_id,
+                root_epoch,
+                sources,
+                &rename_targets,
+                &mut pending_paths,
+            )?;
+        }
+        reconciliation_required |= !pending_paths.is_empty();
         for path in &stale_paths {
-            if !directory_paths.contains(path) {
+            if !pending_paths.contains(path) {
                 let absent_claims = mark_root_path_absent_tx(
                     &tx,
                     root_id,
@@ -3937,6 +4024,106 @@ pub(super) fn watcher_path_within_root(root: &str, path: &str) -> bool {
             .is_some_and(|suffix| suffix.starts_with('/'))
 }
 
+/// A notify rename can arrive as one event or as separate old/new events.
+/// Use only the current root's verified claims. Unknown names, directory trees,
+/// ambiguous hard links and moves across roots keep the reconciliation hint.
+fn resolve_file_renames_tx<'a>(
+    tx: &Transaction<'_>,
+    root_id: &str,
+    root_epoch: i64,
+    sources: impl Iterator<Item = &'a String>,
+    targets: &'a [String],
+    pending: &mut HashSet<String>,
+) -> Result<(), DbError> {
+    let mut claim = tx.prepare(
+        "SELECT MIN(c.source_uid)
+         FROM library_source_root_claims c
+         JOIN library_source_incarnations i ON i.source_uid = c.source_uid
+         JOIN library_source_observations o ON o.source_uid = c.source_uid
+              AND o.observation_revision = c.observation_revision
+         JOIN files f ON f.path = c.observed_path
+         WHERE c.root_id = ?1 AND c.observed_path = ?2 AND c.claim_state = 'present'
+           AND (c.root_epoch = ?3) = ?4 AND i.verification_state = 'verified'
+           AND o.is_dir = 0 AND f.is_dir = 0 AND f.is_stale = 0
+           AND NOT EXISTS (
+               SELECT 1 FROM files child WHERE child.path >= ?2 || '/'
+                 AND child.path < ?2 || '0' AND child.is_stale = 0
+           )
+         HAVING COUNT(*) = 1",
+    )?;
+    let mut by_uid = HashMap::<String, Vec<(&str, bool)>>::new();
+    for (path, target) in sources
+        .map(|path| (path, false))
+        .chain(targets.iter().map(|path| (path, true)))
+    {
+        if let Some(uid) = claim
+            .query_row(params![root_id, path, root_epoch, target], |row| {
+                row.get::<_, String>(0)
+            })
+            .optional()?
+        {
+            by_uid.entry(uid).or_default().push((path, target));
+        }
+    }
+    for paths in by_uid.values() {
+        if let [(before, false), (after, true)] = paths.as_slice() {
+            pending.remove(*before);
+            pending.remove(*after);
+        }
+    }
+    Ok(())
+}
+
+fn refresh_managed_observation(
+    file: &mut InsertFileRequest,
+    owner_kind: &str,
+) -> Result<Option<crate::fs_safety::PhysicalFileIdentity>, DbError> {
+    use crate::fs_safety::{physical::capture_managed_observation, PhysicalIdentityError};
+
+    let capture = || capture_managed_observation(Path::new(&file.path));
+    #[cfg(all(test, feature = "performance-test-tauri"))]
+    let observation = with_managed_scan_source_identity_capture(capture);
+    #[cfg(not(all(test, feature = "performance-test-tauri")))]
+    let observation = capture();
+    let (metadata, physical) = match observation {
+        Ok(observation) => observation,
+        // Leave a vanished scan entry or unsupported special file unverified.
+        // It cannot supply proof for an existing row's facts or a rename.
+        Err(PhysicalIdentityError::Missing | PhysicalIdentityError::UnsupportedType)
+            if owner_kind == "scan" =>
+        {
+            return Ok(None)
+        }
+        Err(PhysicalIdentityError::Io(error)) => return Err(DbError::Io(error)),
+        Err(error) => return Err(DbError::Validation(error.to_string())),
+    };
+    if metadata.is_dir() != file.is_dir {
+        // Enumeration may have missed an entire subtree. Do not let a batch
+        // publish complete coverage or reconcile descendants across this race.
+        return Err(DbError::Validation(
+            "Managed entry changed type during observation.".to_string(),
+        ));
+    }
+    // Only the name and path come from enumeration. A replacement between
+    // enumeration and publication must supply both its own metadata and ID.
+    file.size = if file.is_dir {
+        0
+    } else {
+        i64::try_from(metadata.len()).unwrap_or(i64::MAX)
+    };
+    file.mtime = metadata
+        .modified()
+        .ok()
+        .and_then(system_time_to_unix_seconds)
+        .unwrap_or(0);
+    file.ctime = metadata
+        .created()
+        .ok()
+        .and_then(system_time_to_unix_seconds)
+        .unwrap_or(file.mtime);
+    Ok(Some(physical))
+}
+
 fn upsert_file_rows_tx(
     tx: &Transaction<'_>,
     files: &[InsertFileRequest],
@@ -4001,15 +4188,7 @@ fn upsert_file_rows_tx(
         if let Some(id) = row_at_path.as_ref() {
             file.id = id.clone();
         }
-        // Observe identity only inside the existing filesystem publication
-        // owner. This is read-only and never feeds trigger-state file IDs.
-        #[cfg(all(test, feature = "performance-test-tauri"))]
-        let physical = with_managed_scan_source_identity_capture(|| {
-            crate::fs_safety::capture_source_object_identity(std::path::Path::new(&file.path)).ok()
-        });
-        #[cfg(not(all(test, feature = "performance-test-tauri")))]
-        let physical =
-            crate::fs_safety::capture_source_object_identity(std::path::Path::new(&file.path)).ok();
+        let physical = refresh_managed_observation(&mut file, owner_kind)?;
         let source = observe_source_for_root_tx(
             tx,
             &file,
@@ -7304,6 +7483,126 @@ mod tests {
     }
 
     #[test]
+    fn scan_replacement_after_enumeration_publishes_one_observation_and_isolates_facts() {
+        let db = test_db("scan-replacement-during-publication");
+        let root = crate::path_filter::managed_test_temp_dir().join(new_job_id("root"));
+        fs::create_dir_all(&root).unwrap();
+        let root_id = watcher_root_id(&db, &root);
+        let path = root.join("examined.txt");
+        let normalized = normalize_scan_root_path(&path.to_string_lossy());
+        fs::write(&path, b"original").unwrap();
+        let batch = db.begin_watcher_revision(&root_id).unwrap().unwrap();
+        db.apply_watcher_exact_mutations(
+            &root_id,
+            batch.watcher_revision,
+            std::slice::from_ref(&normalized),
+            &HashSet::new(),
+        )
+        .unwrap();
+        assert!(db
+            .complete_watcher_revision(&root_id, batch.watcher_revision)
+            .unwrap());
+        let tag = db
+            .create_user_tag(crate::db::CreateUserTagRequest {
+                display_name: "Original only".into(),
+                color_token: "blue".into(),
+            })
+            .unwrap();
+        let conn = db.conn().unwrap();
+        conn.execute(
+            "INSERT INTO file_user_tags(file_id, tag_id, created_at) VALUES (?1, ?2, 1)",
+            params![normalized, tag.id],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE files SET suggested_name = 'old correction' WHERE path = ?1",
+            [&normalized],
+        )
+        .unwrap();
+        drop(conn);
+
+        let admission = db
+            .admit_managed_scan(&request(
+                &normalize_scan_root_path(&root.to_string_lossy()),
+                "scan-observation-race",
+            ))
+            .unwrap();
+        let run = db.claim_queued_scan_run(&admission.runs[0].id).unwrap();
+        let enumerated =
+            insert_request_from_metadata(normalized.clone(), &path, &fs::metadata(&path).unwrap());
+        // Keep the original inode alive and move a different object into the
+        // enumerated name before the batch acquires its publication lease.
+        fs::rename(&path, root.join("preserved.txt")).unwrap();
+        fs::write(&path, b"replacement has a different size").unwrap();
+        let replacement =
+            insert_request_from_metadata(normalized.clone(), &path, &fs::metadata(&path).unwrap());
+        assert_ne!(enumerated.size, replacement.size);
+        db.persist_scan_batch(
+            &run.dto.id,
+            run.dto.revision,
+            run.root_revision,
+            run.session_revision,
+            &ScanBatchInput {
+                entries: std::slice::from_ref(&enumerated),
+                errors: &[],
+                scanned_files: 1,
+                scanned_directories: 0,
+                processed_bytes: enumerated.size,
+                warnings: 0,
+            },
+        )
+        .unwrap();
+        let conn = db.conn().unwrap();
+        let (file_size, observation_size, corrected_name, tags): (i64, i64, String, i64) = conn
+            .query_row(
+                "SELECT f.size, o.size, f.suggested_name,
+                    (SELECT COUNT(*) FROM file_user_tags WHERE file_id = f.id)
+             FROM files f
+             JOIN library_source_root_claims c ON c.observed_path = f.path
+             JOIN library_source_observations o ON o.source_uid = c.source_uid
+                  AND o.observation_revision = c.observation_revision
+             WHERE f.path = ?1 AND f.is_stale = 0 AND c.root_id = ?2 AND c.claim_state = 'present'",
+                params![normalized, root_id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .unwrap();
+        assert_eq!(
+            (file_size, observation_size),
+            (replacement.size, replacement.size)
+        );
+        assert_eq!(corrected_name, replacement.name);
+        assert_eq!(tags, 0);
+        let retained: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM files f JOIN file_user_tags t ON t.file_id = f.id
+             WHERE f.id = ?1 AND f.is_stale = 1 AND f.suggested_name = 'old correction' AND t.tag_id = ?2)",
+            params![normalized, tag.id], |row| row.get(0),
+        ).unwrap();
+        assert!(retained);
+        drop(conn);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn scan_file_replaced_by_directory_cannot_publish_complete_coverage() {
+        let root = crate::path_filter::managed_test_temp_dir().join(new_job_id("root"));
+        fs::create_dir_all(&root).unwrap();
+        let path = root.join("changed");
+        fs::write(&path, b"file").unwrap();
+        let mut enumerated = insert_request_from_metadata(
+            normalize_scan_root_path(&path.to_string_lossy()),
+            &path,
+            &fs::metadata(&path).unwrap(),
+        );
+        fs::remove_file(&path).unwrap();
+        fs::create_dir(&path).unwrap();
+        assert!(matches!(
+            refresh_managed_observation(&mut enumerated, "scan"),
+            Err(DbError::Validation(_))
+        ));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn source_uid_replacement_keeps_old_tag_and_does_not_attach_it_to_new_object() {
         let db = test_db("source-replacement-keeps-tag");
         let root = crate::path_filter::managed_test_temp_dir().join(format!(
@@ -7587,13 +7886,17 @@ mod tests {
             .expect("begin rename watcher revision")
             .expect("enabled rename root")
             .watcher_revision;
-        db.apply_watcher_exact_mutations(
-            &root_id,
-            rename_revision,
-            &[normalized_old.clone(), normalized_new.clone()],
-            &HashSet::new(),
-        )
-        .expect("publish both rename paths");
+        let rename_paths = HashSet::from([normalized_old.clone(), normalized_new.clone()]);
+        let result = db
+            .apply_watcher_mutations(
+                &root_id,
+                rename_revision,
+                &[normalized_old.clone(), normalized_new.clone()],
+                &rename_paths,
+                &rename_paths,
+            )
+            .expect("publish both rename paths");
+        assert!(!result.reconciliation_required);
 
         let conn = db.conn().expect("inspect rename claims");
         let (new_uid, new_state): (String, String) = conn
@@ -7615,6 +7918,49 @@ mod tests {
         assert_eq!(old_state, "absent");
         drop(conn);
         fs::remove_dir_all(root).expect("remove rename fixture");
+    }
+
+    #[test]
+    fn watcher_rename_requires_reconciliation_for_directory_or_different_object() {
+        for directory in [false, true] {
+            let db = test_db("rename-unproven");
+            let root = crate::path_filter::managed_test_temp_dir().join(new_job_id("root"));
+            fs::create_dir_all(&root).unwrap();
+            let root_id = watcher_root_id(&db, &root);
+            let old = root.join("before");
+            let new = root.join("after");
+            if directory {
+                fs::create_dir(&old).unwrap();
+                fs::write(old.join("child"), b"child").unwrap();
+            } else {
+                fs::write(&old, b"original").unwrap();
+            }
+            let paths = [
+                normalize_scan_root_path(&old.to_string_lossy()),
+                normalize_scan_root_path(&new.to_string_lossy()),
+            ];
+            let batch = db.begin_watcher_revision(&root_id).unwrap().unwrap();
+            db.apply_watcher_exact_mutations(
+                &root_id,
+                batch.watcher_revision,
+                &paths[..1],
+                &HashSet::new(),
+            )
+            .unwrap();
+            if directory {
+                fs::rename(&old, &new).unwrap();
+            } else {
+                fs::rename(&old, root.join("preserved")).unwrap();
+                fs::write(&new, b"original").unwrap();
+            }
+            let batch = db.begin_watcher_revision(&root_id).unwrap().unwrap();
+            let hints = paths.iter().cloned().collect::<HashSet<_>>();
+            let result = db
+                .apply_watcher_mutations(&root_id, batch.watcher_revision, &paths, &hints, &hints)
+                .unwrap();
+            assert!(result.reconciliation_required);
+            fs::remove_dir_all(root).unwrap();
+        }
     }
 
     #[test]

@@ -295,6 +295,11 @@ fn transient_filename_catalog_searches_before_rowids_and_respects_scope_fence() 
         .expect("short Unicode filename query searches packed names");
     assert_eq!(chinese_match.results.len(), 1);
     assert_eq!(chinese_match.results[0].path, chinese.path);
+    for query in ["算报", "报"] {
+        let matches = db.search_global_entries_snapshot(query, 20, 0).unwrap();
+        assert_eq!(matches.results.len(), 1);
+        assert_eq!(matches.results[0].path, chinese.path);
+    }
     let chinese_path_match = db
         .search_global_entries_snapshot("中文目录", 20, 0)
         .expect("Unicode parent path stays searchable");
@@ -2342,6 +2347,96 @@ fn filename_overlay_tracks_batch_update_delete_and_rollback_without_stale_result
         .expect("commit deletion");
     assert_page_matches_oracle(&db, "tokennew", 80, 0);
 
+    drop(db);
+    let _ = std::fs::remove_file(path);
+}
+
+fn write_unrelated_setting(db: &Database, value: i64) {
+    db.conn()
+        .unwrap()
+        .execute(
+            "INSERT INTO app_settings(key,value) VALUES ('unrelated-test-setting',?1)
+         ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            [value.to_string()],
+        )
+        .unwrap();
+}
+
+#[test]
+fn compact_build_catches_up_with_settings_and_entry_commits_during_scan() {
+    let (db, path) = open_candidate_database();
+    let entry = fixture_entry(
+        "gv_test",
+        r"C:\Global\a-needle.txt",
+        "a-needle.txt",
+        "txt",
+        Some(1),
+        false,
+    );
+    db.upsert_global_entries_batch(&[entry]).unwrap();
+    db.filename_search
+        .rebuild_after_pin_for_test(|| {
+            for i in 0..10 {
+                write_unrelated_setting(&db, i);
+            }
+            let entry = fixture_entry(
+                "gv_test",
+                r"C:\Global\b-needle.txt",
+                "b-needle.txt",
+                "txt",
+                Some(2),
+                false,
+            );
+            db.upsert_global_entries_batch(&[entry]).unwrap();
+            write_unrelated_setting(&db, 11);
+        })
+        .unwrap();
+    let before = db.filename_search.diagnostics();
+    assert_eq!(before.index_entries, 1);
+    assert_page_matches_oracle(&db, "needle", 80, 0);
+    assert_page_matches_oracle(&db, "needle", 1, 1);
+    let after = db.filename_search.diagnostics();
+    assert!(after.ready && after.accepted_queries > before.accepted_queries);
+    assert_eq!(after.rebuilds, before.rebuilds);
+    assert_eq!(
+        after.fallback_untracked_change,
+        before.fallback_untracked_change
+    );
+    assert_eq!(after.overlay_rows, 1);
+    drop(db);
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn coalesced_local_and_external_commits_cannot_hide_renames_or_revocation() {
+    let (db, path) = open_candidate_database();
+    let writer = Database::open(&path).unwrap();
+    let mut entry = fixture_entry(
+        "gv_test",
+        r"C:\Global\original-needle.txt",
+        "original-needle.txt",
+        "txt",
+        Some(1),
+        false,
+    );
+    db.upsert_global_entries_batch(std::slice::from_ref(&entry))
+        .unwrap();
+    build_index(&db);
+    write_unrelated_setting(&db, 1);
+    entry.name = "file-revised.txt".into();
+    entry.path = r"C:\Global\file-revised.txt".into();
+    writer.upsert_global_entries_batch(&[entry]).unwrap();
+    assert_page_matches_oracle(&db, "needle", 10, 0);
+    assert_page_matches_oracle(&db, "revised", 10, 0);
+    assert_eq!(db.search_global_entries("revised", 10, 0).unwrap().len(), 1);
+    write_unrelated_setting(&db, 2);
+    writer.set_global_volume_enabled("gv_test", false).unwrap();
+    assert!(db
+        .search_global_entries("revised", 10, 0)
+        .unwrap()
+        .is_empty());
+    assert!(db.filename_search.diagnostics().fallback_source_change > 0);
+    drop(writer);
     drop(db);
     let _ = std::fs::remove_file(path);
 }

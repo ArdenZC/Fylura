@@ -694,6 +694,29 @@ describe("settings component system", () => {
     expect(container.querySelector<HTMLInputElement>('[role="switch"]')?.checked).toBe(true);
   });
 
+  it("does not announce collection while only unresolved entries remain", async () => {
+    const onAction = vi.fn();
+    await act(async () => root.render(
+      <GlobalIndexSettingsSection
+        t={makeTranslator("en")}
+        status={globalIndexStatus({ status: "partial", collectionComplete: false, readyVolumes: 0 })}
+        sources={[globalIndexSource(true)]}
+        loadState="loaded"
+        loadError={null}
+        isLoading={false}
+        isUpdating={false}
+        statusText={(status) => status}
+        providerStatusText={() => null}
+        errorText={() => null}
+        onAction={onAction}
+      />
+    ));
+
+    expect(container.textContent).toContain("Coverage could not be verified for some items");
+    expect(container.textContent).not.toContain("Collecting");
+    expect(container.textContent).not.toContain("Initial collection complete");
+  });
+
   it("uses the backend status and actions when an enabled source is known", async () => {
     const onAction = vi.fn();
     await act(async () => root.render(

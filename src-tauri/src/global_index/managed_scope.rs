@@ -78,7 +78,7 @@ impl Database {
             params![path],
             map_managed_scope,
         )?;
-
+        super::managed_worker::retire_changed_scope_claims(&transaction)?;
         transaction.commit()?;
         drop(conn);
         let backfill_result = backfill_managed_scope(self, &scope);
@@ -156,20 +156,23 @@ impl Database {
             "UPDATE managed_entries SET enabled = ?2, updated_at = ?3 WHERE managed_scope_id = ?1",
             params![request.id, bool_to_i64(enabled), now],
         )?;
+        super::managed_worker::retire_changed_scope_claims(&transaction)?;
         if !enabled || (!allow_local_ai && !allow_cloud_ai) {
             transaction.execute(
                 "UPDATE ai_jobs SET status = 'blocked_by_policy', started_at = NULL, completed_at = ?2, last_error = 'managed_scope_policy_disabled' WHERE managed_scope_id = ?1 AND status IN ('pending', 'running')",
                 params![request.id, now],
             )?;
             transaction.execute(
-                "UPDATE ai_job_items SET status = 'blocked_by_policy', last_error = 'managed_scope_policy_disabled', updated_at = ?2 WHERE job_id IN (SELECT id FROM ai_jobs WHERE managed_scope_id = ?1)",
+                "UPDATE ai_job_items SET status = 'blocked_by_policy', last_error = 'managed_scope_policy_disabled', updated_at = ?2
+                 WHERE job_id IN (SELECT id FROM ai_jobs WHERE managed_scope_id = ?1 AND status = 'blocked_by_policy')",
                 params![request.id, now],
             )?;
             transaction.execute(
                 r#"
                 UPDATE ai_analysis_state
                 SET status = 'blocked_by_policy', last_error = 'managed_scope_policy_disabled', updated_at = ?2
-                WHERE global_entry_id IN (SELECT global_entry_id FROM ai_jobs WHERE managed_scope_id = ?1)
+                WHERE user_corrected = 0
+                  AND global_entry_id IN (SELECT global_entry_id FROM ai_jobs WHERE managed_scope_id = ?1 AND status = 'blocked_by_policy')
                   AND NOT EXISTS (
                       SELECT 1 FROM ai_jobs job
                       WHERE job.global_entry_id = ai_analysis_state.global_entry_id
@@ -189,7 +192,7 @@ impl Database {
                 params![request.id, now],
             )?;
             transaction.execute(
-                "UPDATE ai_analysis_state SET status = 'pending', last_error = NULL, updated_at = ?2 WHERE global_entry_id IN (SELECT global_entry_id FROM ai_jobs WHERE managed_scope_id = ?1) AND status = 'blocked_by_policy'",
+                "UPDATE ai_analysis_state SET status = 'pending', last_error = NULL, updated_at = ?2 WHERE global_entry_id IN (SELECT global_entry_id FROM ai_jobs WHERE managed_scope_id = ?1) AND status = 'blocked_by_policy' AND user_corrected = 0",
                 params![request.id, now],
             )?;
         }

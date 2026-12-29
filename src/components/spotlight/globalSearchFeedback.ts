@@ -15,6 +15,12 @@ export function globalSearchFeedback(response: GlobalSearchResponse, t: Translat
   }
   const enabled = response.sourceHealth.filter((source) => source.enabled);
   const statuses = enabled.map((source) => source.status);
+  if (!response.collectionComplete && response.resultState === "partial"
+    && ["ready", "partial"].includes(response.indexStatus.status)
+    && response.indexStatus.pendingVolumes === 0
+    && statuses.length > 0 && statuses.every((status) => status === "ready")) {
+    return { title: t("globalIndexStatusPartial"), description: t("globalSearchVisibilityPartialDesc") };
+  }
   const reportedStatuses = new Set([response.indexStatus.status, ...statuses]);
   const hasStatus = (...codes: string[]) => codes.some((code) => reportedStatuses.has(code));
   if (response.indexStatus.status === "paused" || (statuses.length > 0 && statuses.every((status) => status === "paused"))) {

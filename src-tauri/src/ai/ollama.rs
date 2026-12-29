@@ -7,8 +7,8 @@ use super::{
     openai_compatible::join_base_url_and_chat_path,
     prompts::{clean_ai_json_text, extract_first_json_value},
     provider::{
-        read_json_response, AIProvider, AIProviderError, MAX_CATALOG_BYTES, MAX_CATALOG_MODELS,
-        MAX_CHAT_BYTES,
+        read_json_response, send_chat_http, AIProvider, AIProviderError, ChatDispatch,
+        MAX_CATALOG_BYTES, MAX_CATALOG_MODELS,
     },
     schema::{AIChatMessage, AIChatRequest, AIConnectionTestResult, AIModelInfo},
     settings::AISettings,
@@ -45,10 +45,11 @@ impl AIProvider for OllamaProvider {
         self.chat_json_with_cancellation(request, &|| false)
     }
 
-    fn chat_json_with_cancellation(
+    fn chat_json_with_dispatch(
         &self,
         request: AIChatRequest,
         cancelled: &dyn Fn() -> bool,
+        dispatch: Option<&ChatDispatch<'_>>,
     ) -> Result<String, AIProviderError> {
         if cancelled() {
             return Err(AIProviderError::new("AI request cancelled."));
@@ -111,17 +112,16 @@ impl AIProvider for OllamaProvider {
             body["format"] = json!("json");
         }
 
-        let response = match self
+        let builder = self
             .client()?
             .post(url)
             .timeout(Duration::from_secs(self.settings.timeout_seconds.max(1)))
             .header(reqwest::header::CONTENT_TYPE, "application/json")
-            .json(&body)
-            .send()
-        {
+            .json(&body);
+        let response = match send_chat_http(builder, dispatch, cancelled) {
             Ok(response) => response,
             Err(error) => {
-                let message = format!("Ollama request failed: {}", error.without_url());
+                let message = format!("Ollama request failed: {error}");
                 trace.elapsed_ms = started.elapsed().as_millis();
                 trace.parse_stage = "transport_error".to_string();
                 trace.error_code = Some("transport_error".to_string());
@@ -131,7 +131,7 @@ impl AIProvider for OllamaProvider {
             }
         };
         let status = response.status();
-        let text = match read_json_response(response, MAX_CHAT_BYTES, cancelled) {
+        let text = match response.read_json(cancelled) {
             Ok(text) => text,
             Err(error) => {
                 trace.elapsed_ms = started.elapsed().as_millis();
@@ -143,7 +143,8 @@ impl AIProvider for OllamaProvider {
                 return Err(error);
             }
         };
-        let retain_body = self.settings.diagnostics_mode != AITraceMode::Off
+        let retain_body = dispatch.is_none()
+            && self.settings.diagnostics_mode != AITraceMode::Off
             && !super::trace::is_content_trace_metadata_only(&trace);
         if retain_body {
             let redactor = SecretRedactor::new(trace_secrets.iter().map(String::as_str));
@@ -187,6 +188,11 @@ impl AIProvider for OllamaProvider {
                 Ok(content)
             }
             Err(error) => {
+                let error = if dispatch.is_some() {
+                    AIProviderError::new("Ollama returned an invalid metadata response.")
+                } else {
+                    error
+                };
                 trace.parse_stage = "parse_error".to_string();
                 trace.error_code = Some("response_parse_error".to_string());
                 trace.error_message = Some(error.to_string());

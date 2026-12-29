@@ -3894,5 +3894,6 @@ fn s08_retry_rechecks_journal_status_identity_and_absent_target() {
     runtime.dispose();
 }
 
+mod replacement_recovery;
 #[cfg(windows)]
 mod resume;

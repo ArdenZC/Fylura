@@ -433,7 +433,12 @@ pub fn stable_entry_id(
 }
 
 pub fn normalize_path(path: &str) -> String {
-    let mut normalized = path.replace('\\', "/");
+    // Backslashes are ordinary filename characters in absolute Unix paths.
+    let mut normalized = if !cfg!(windows) && path.starts_with('/') {
+        path.to_owned()
+    } else {
+        path.replace('\\', "/")
+    };
     while normalized.len() > 1 && normalized.ends_with('/') {
         normalized.pop();
     }

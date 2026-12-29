@@ -1270,7 +1270,16 @@ fn process_backend_payload<R: Runtime>(
             extended_prefix_count,
         )
     });
-    let Ok(configs) = db.list_watcher_root_configs() else {
+    let Ok(configs) = retry_watcher_admission(|| db.list_watcher_root_configs()) else {
+        // The event cannot be assigned without the current root list. Prefer
+        // durable reconciliation over silently discarding an unknown subset.
+        mark_all_roots_for_reconciliation(
+            app,
+            db,
+            "watcher_root_read_failed",
+            "Watcher root lookup failed before the batch could be recorded.",
+        );
+        schedule_reconciliation_for_dirty_roots(app, db, jobs, dedupe_jobs);
         emit_file_watcher_error(app, "Unable to load managed watcher roots.".to_string());
         return;
     };
@@ -1340,8 +1349,13 @@ fn process_backend_payload<R: Runtime>(
     }
 
     for (root_id, paths) in ambiguous {
-        let Some(batch) = begin_watcher_batch(app, db, &root_id) else {
-            continue;
+        let batch = match begin_watcher_batch(app, db, &root_id) {
+            Ok(Some(batch)) => batch,
+            Ok(None) => continue,
+            Err(()) => {
+                roots_requiring_reconciliation.insert(root_id);
+                continue;
+            }
         };
         let message = format!(
             "Watcher path batch is ambiguous across managed roots: {}",
@@ -1357,8 +1371,13 @@ fn process_backend_payload<R: Runtime>(
         if oversized {
             paths.truncate(WATCHER_BATCH_LIMIT);
         }
-        let Some(batch) = begin_watcher_batch(app, db, &root_id) else {
-            continue;
+        let batch = match begin_watcher_batch(app, db, &root_id) {
+            Ok(Some(batch)) => batch,
+            Ok(None) => continue,
+            Err(()) => {
+                roots_requiring_reconciliation.insert(root_id);
+                continue;
+            }
         };
         trace_native_qa_durable_root_state(db, &root_id);
         let mut should_reconcile = false;
@@ -1526,12 +1545,18 @@ fn execute_rules_for_paths_with_retry(
     )
 }
 
+fn retry_watcher_admission<T>(operation: impl FnMut() -> Result<T, DbError>) -> Result<T, DbError> {
+    bounded_retry(3, operation, |attempt| {
+        thread::sleep(WATCHER_RETRY_DELAYS[attempt])
+    })
+}
+
 fn begin_watcher_batch<R: Runtime>(
     app: &AppHandle<R>,
     db: &Database,
     root_id: &str,
-) -> Option<crate::db::scan::WatcherRevisionStart> {
-    match db.begin_watcher_revision(root_id) {
+) -> Result<Option<crate::db::scan::WatcherRevisionStart>, ()> {
+    match retry_watcher_admission(|| db.begin_watcher_revision(root_id)) {
         Ok(Some(batch)) => {
             native_qa_watcher_trace("begin_watcher_revision", || {
                 format!(
@@ -1539,20 +1564,27 @@ fn begin_watcher_batch<R: Runtime>(
                     batch.watcher_revision
                 )
             });
-            Some(batch)
+            Ok(Some(batch))
         }
         Ok(None) => {
             native_qa_watcher_trace("begin_watcher_revision", || {
                 format!("root_id={root_id} result=none")
             });
-            None
+            Ok(None)
         }
         Err(error) => {
             native_qa_watcher_trace("begin_watcher_revision", || {
                 format!("root_id={root_id} result=error")
             });
             emit_file_watcher_error(app, error.to_string());
-            None
+            if let Err(mark_error) = db.mark_watcher_reconciliation(
+                root_id,
+                "watcher_batch_not_recorded",
+                "Unable to record the watcher batch.",
+            ) {
+                emit_file_watcher_error(app, mark_error.to_string());
+            }
+            Err(())
         }
     }
 }
@@ -1571,7 +1603,7 @@ fn mark_all_roots_for_reconciliation<R: Runtime>(
         return;
     };
     for root in configs {
-        if let Some(batch) = begin_watcher_batch(app, db, &root.id) {
+        if let Ok(Some(batch)) = begin_watcher_batch(app, db, &root.id) {
             let _ = db.mark_watcher_reconciliation(&root.id, error_code, message);
             emit_root_status(app, db, &root.id, Some(batch.watcher_revision));
         }

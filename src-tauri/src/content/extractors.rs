@@ -1,5 +1,7 @@
 use super::*;
 
+mod pdf_pages;
+
 pub(super) fn text_extraction(
     family: &str,
     bytes: Vec<u8>,
@@ -217,6 +219,7 @@ pub(super) fn pdf_text_extraction_with_limits_and_hook(
     let mut pages = 0_i64;
     let mut decompressed = 0_usize;
     let mut streams = Vec::<Vec<u8>>::new();
+    let mut graph = pdf_pages::Graph::new();
     let mut offset = 5_usize;
     let mut work_started = false;
     while offset < bytes.len() {
@@ -245,6 +248,11 @@ pub(super) fn pdf_text_extraction_with_limits_and_hook(
             return blocked("content_pdf_object_limit_exceeded");
         }
         let object = &bytes[obj_start..endobj];
+        // An earlier trailer indicates another revision. A linear scan must
+        // not mix old pages with the latest revision.
+        if bytes[offset..obj_start].windows(5).any(|w| w == b"%%EOF") {
+            return blocked("content_pdf_ambiguous_revision");
+        }
         match oversized_uncompressed_pdf_cmap_stream(object, deadline, cancel) {
             Ok(true) => return blocked("content_pdf_cmap_decoded_byte_limit_exceeded"),
             Ok(false) => {}
@@ -262,8 +270,10 @@ pub(super) fn pdf_text_extraction_with_limits_and_hook(
             }
         }
         let mut local = 0_usize;
+        let mut header = object;
+        let mut stream_index = None;
         while let Some(stream_rel) =
-            match find_pdf_token_bounded(object, b"stream", local, deadline, cancel) {
+            match find_pdf_keyword_bounded(object, b"stream", local, deadline, cancel) {
                 Ok(value) => value,
                 Err(stop) => return Ok(pdf_stop_extraction(stop)),
             }
@@ -284,7 +294,11 @@ pub(super) fn pdf_text_extraction_with_limits_and_hook(
             if stream.len() > policy.max_bytes.max(0) as usize {
                 return blocked("content_decompressed_byte_limit_exceeded");
             }
+            if stream_index.replace(streams.len()).is_some() {
+                return blocked("content_pdf_ambiguous_revision");
+            }
             let dictionary = &object[..stream_rel];
+            header = dictionary;
             let flate =
                 match contains_pdf_token_bounded(dictionary, b"/FlateDecode", deadline, cancel) {
                     Ok(value) => value,
@@ -325,14 +339,22 @@ pub(super) fn pdf_text_extraction_with_limits_and_hook(
             }
             local = endstream.saturating_add(b"endstream".len());
         }
+        if let Err(stop) = graph.insert(obj_start, header, stream_index) {
+            return Ok(pdf_stop_extraction(stop));
+        }
         offset = endobj.saturating_add(b"endobj".len());
     }
     if objects == 0 || pages == 0 {
         return blocked("content_pdf_invalid");
     }
-    let mut cmap = HashMap::new();
+    let selected = match graph.pages(bytes, offset, deadline, cancel) {
+        Ok(value) => value,
+        Err(stop) => return Ok(pdf_stop_extraction(stop)),
+    };
+    let mut maps = pdf_pages::Maps::new();
     let mut cmap_decoded_bytes = 0_usize;
-    for stream in &streams {
+    let mut entries = 0;
+    for (index, stream) in streams.iter().enumerate() {
         let has_bfchar = match find_pdf_token_bounded(stream, b"beginbfchar", 0, deadline, cancel) {
             Ok(value) => value.is_some(),
             Err(stop) => return Ok(pdf_stop_extraction(stop)),
@@ -343,17 +365,33 @@ pub(super) fn pdf_text_extraction_with_limits_and_hook(
             Err(stop) => return Ok(pdf_stop_extraction(stop)),
         };
         if has_bfchar || has_bfrange {
+            let mut cmap = HashMap::new();
             if let Err(stop) =
                 parse_pdf_cmap(stream, &mut cmap, &mut cmap_decoded_bytes, deadline, cancel)
             {
                 return Ok(pdf_stop_extraction(stop));
             }
+            entries += cmap.len();
+            if entries > PDF_MAX_CMAP_ENTRIES {
+                return blocked("content_pdf_cmap_entry_limit_exceeded");
+            }
+            maps.insert(index, cmap);
         }
     }
-    for stream in &streams {
-        if let Err(stop) = parse_pdf_text_stream(stream, &mut accumulator, &cmap, deadline, cancel)
-        {
-            return Ok(pdf_stop_extraction(stop));
+    for page in selected {
+        let mut state = pdf_pages::TextState::default();
+        for &index in &page.streams {
+            if let Err(stop) = parse_pdf_text_stream(
+                &streams[index],
+                &mut accumulator,
+                &page,
+                &maps,
+                &mut state,
+                deadline,
+                cancel,
+            ) {
+                return Ok(pdf_stop_extraction(stop));
+            }
         }
     }
     if accumulator.text.trim().is_empty() {
@@ -667,19 +705,31 @@ pub(super) fn pdf_stream_data_start_bounded(
     Ok(index)
 }
 
-pub(super) fn parse_pdf_text_stream(
+fn parse_pdf_text_stream(
     stream: &[u8],
     accumulator: &mut PdfTextAccumulator,
-    cmap: &HashMap<Vec<u8>, String>,
+    page: &pdf_pages::Page<'_>,
+    maps: &pdf_pages::Maps,
+    state: &mut pdf_pages::TextState,
     deadline: Instant,
     cancel: Option<&AtomicBool>,
 ) -> Result<(), PdfStop> {
+    let empty = HashMap::new();
     let mut index = 0_usize;
+    let mut next_check = 0;
     while index < stream.len() {
-        if index.is_multiple_of(PDF_SCAN_CHECK_BYTES) {
+        if index >= next_check {
             pdf_budget_check(index, stream.len(), deadline, cancel)?;
+            next_check = index + PDF_SCAN_CHECK_BYTES;
         }
         match stream[index] {
+            ch if ch.is_ascii_whitespace() => index += 1,
+            b'%' => {
+                index += stream[index..]
+                    .iter()
+                    .position(|ch| matches!(ch, b'\r' | b'\n'))
+                    .unwrap_or(stream.len() - index)
+            }
             b'(' => {
                 index += 1;
                 let mut depth = 1_i32;
@@ -739,7 +789,9 @@ pub(super) fn parse_pdf_text_stream(
                 if depth != 0 {
                     return Err(PdfStop::Invalid);
                 }
-                accumulator.push_mapped_bytes(&literal, cmap);
+                if state.visible(&stream[index..]) {
+                    accumulator.push_mapped_bytes(&literal, state.map(maps, &empty));
+                }
             }
             b'<' if stream.get(index + 1) != Some(&b'<') => {
                 index += 1;
@@ -774,9 +826,12 @@ pub(super) fn parse_pdf_text_stream(
                     }
                     decoded.push(first << 4);
                 }
-                accumulator.push_mapped_bytes(&decoded, cmap);
+                index += 1; // Skip the closing angle bracket before reading the operator.
+                if state.visible(&stream[index..]) {
+                    accumulator.push_mapped_bytes(&decoded, state.map(maps, &empty));
+                }
             }
-            _ => index += 1,
+            _ => index += state.advance(&stream[index..], page),
         }
     }
     Ok(())

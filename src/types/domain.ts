@@ -261,6 +261,8 @@ export interface AISettings {
   autoRefreshModels?: boolean;
   apiKey: string;
   apiKeyAction?: "preserve" | "replace" | "clear";
+  /** Read-only from the backend. null identifies the main credential. */
+  credentialRecovery?: (string | null)[];
   apiKeyConfigured?: boolean;
   model: string;
   temperature: number;

@@ -430,7 +430,9 @@ export function SettingsView() {
   const activeAIClassificationPreset = aiSettings ? resolveAIClassificationPreset(aiSettings) : "custom";
   const aiCredentialConfigured = Boolean(aiSettings && aiCredentialConfiguredForDraft(aiSettings, persistedAISettings));
   const aiCredentialSourceMismatch = Boolean(aiSettings && hasCredentialSourceMismatch(aiSettings, persistedAISettings));
-  const hasCredentialToClear = Boolean(aiSettings && hasSavedCredentialToClear(aiSettings, persistedAISettings));
+  const credentialSlot = aiSettings?.preset === "custom_openai_compatible" ? aiSettings.activeCustomProfileId ?? null : null;
+  const credentialRecovery = Boolean(persistedAISettings?.credentialRecovery?.includes(credentialSlot));
+  const hasCredentialToClear = credentialRecovery || Boolean(aiSettings && hasSavedCredentialToClear(aiSettings, persistedAISettings));
   const aiDependentControlsDisabled = !aiSettings?.enabled;
   const runtimeAIUserMode = runtimeAISettings ? aiUserMode(runtimeAISettings) : persistedAISettings ? aiUserMode(persistedAISettings) : "off";
   const draftAIUserMode = aiSettings ? aiUserMode(aiSettings) : "off";
@@ -1250,7 +1252,7 @@ export function SettingsView() {
                   <div className="grid min-w-0 gap-2">
                     <span className={quietText}>{t("aiLocalApiKeyHint")}</span>
                     {hasCredentialToClear ? (
-                      <button className={buttonSecondary} type="button" disabled={aiDependentControlsDisabled} onClick={() => updateAISettings({ apiKey: "", apiKeyAction: "clear" })}>
+                      <button className={buttonSecondary} type="button" disabled={aiDependentControlsDisabled && !credentialRecovery} onClick={() => updateAISettings({ apiKey: "", apiKeyAction: "clear" })}>
                         {t("aiClearApiKey")}
                       </button>
                     ) : null}
@@ -1261,7 +1263,7 @@ export function SettingsView() {
                       id="settings-ai-api-key"
                       label={t("aiApiKeyLabel")}
                       value={aiSettings.apiKey}
-                      disabled={aiDependentControlsDisabled}
+                      disabled={aiDependentControlsDisabled && !credentialRecovery}
                       showLabel={t("showApiKey")}
                       hideLabel={t("hideApiKey")}
                       onChange={(value) => updateAISettings({ apiKey: value, apiKeyAction: value ? "replace" : "preserve" })}
@@ -1269,7 +1271,7 @@ export function SettingsView() {
                       resetKey={`${activeSettingsSection}:${draftAIUserMode}:${developerMode}:${aiAdvancedOpen}:${aiSettings.provider}:${aiSettings.preset}:${normalizedAIOrigin(aiSettings.baseUrl) ?? aiSettings.baseUrl}:${secretRevealResetVersion}`}
                     />
                     {hasCredentialToClear ? (
-                      <button className={buttonSecondary} type="button" disabled={aiDependentControlsDisabled} onClick={() => updateAISettings({ apiKey: "", apiKeyAction: "clear" })}>
+                      <button className={buttonSecondary} type="button" disabled={aiDependentControlsDisabled && !credentialRecovery} onClick={() => updateAISettings({ apiKey: "", apiKeyAction: "clear" })}>
                         {t("aiClearApiKey")}
                       </button>
                     ) : null}
@@ -1291,8 +1293,10 @@ export function SettingsView() {
                   {isTestingAIConnection ? t("aiTestingConnection") : t("aiTestConnection")}
                 </button>
               </div>
-              <SettingsInlineMessage tone={aiCredentialSourceMismatch || (aiSettings.enabled && aiSettings.provider !== "ollama" && !aiCredentialConfigured) ? "warning" : "info"}>
-                {aiCredentialSourceMismatch
+              <SettingsInlineMessage tone={credentialRecovery || aiCredentialSourceMismatch || (aiSettings.enabled && aiSettings.provider !== "ollama" && !aiCredentialConfigured) ? "warning" : "info"}>
+                {credentialRecovery
+                  ? t("aiCredentialRecoveryRequired")
+                  : aiCredentialSourceMismatch
                   ? t(aiSettings.preset === "custom_openai_compatible" && aiSettings.activeCustomProfileId
                     ? "aiProfileCredentialSourceChanged"
                     : "aiCredentialSourceChanged")

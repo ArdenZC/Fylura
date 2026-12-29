@@ -140,6 +140,7 @@ pub(crate) fn create_zip(
     let temp = temp_path_for(&output)?;
     let result = (|| {
         let file = OpenOptions::new()
+            .read(true)
             .write(true)
             .create_new(true)
             .open(&temp)
@@ -210,6 +211,16 @@ pub(crate) fn create_zip(
             .map_err(|error| format!("zip_finalize_failed: {error}"))?;
         file.sync_all()
             .map_err(|error| format!("zip_sync_failed: {error}"))?;
+        // Fail before publication if the output would violate the very
+        // same expansion limits as extraction. Read the directory only.
+        let mut completed = ZipArchive::new(file).map_err(format_zip_read_error)?;
+        let mut expanded = 0;
+        for index in 0..completed.len() {
+            check_cancel(cancel)?;
+            let item = completed.by_index(index).map_err(format_zip_read_error)?;
+            expanded = checked_expanded_bytes(expanded, item.size(), Some(item.compressed_size()))?;
+        }
+        drop(completed);
         for source in sources {
             verify_zip_source(source)?;
         }
@@ -294,16 +305,7 @@ pub(crate) fn extract_zip(
         }
         let size = entry.size();
         let compressed_size = entry.compressed_size();
-        total_bytes = total_bytes
-            .checked_add(size)
-            .filter(|total| *total <= MAX_EXPANDED_BYTES)
-            .ok_or("zip_expanded_size_limit_exceeded")?;
-        if size > 0
-            && (compressed_size == 0
-                || size > compressed_size.saturating_mul(MAX_COMPRESSION_RATIO))
-        {
-            return Err("zip_compression_ratio_limit_exceeded".into());
-        }
+        total_bytes = checked_expanded_bytes(total_bytes, size, Some(compressed_size))?;
         if entry.enclosed_name().is_none() {
             return Err("zip_unsafe_path".into());
         }
@@ -314,9 +316,9 @@ pub(crate) fn extract_zip(
             size,
         });
     }
-    validate_archive_path_types(&path_types)?;
+    validate_archive_path_types(&path_types, cancel)?;
 
-    let resolved = resolve_extract_conflicts(&destination, plan, conflict_policy)?;
+    let resolved = resolve_extract_conflicts(&destination, plan, conflict_policy, cancel)?;
     let total_bytes = resolved
         .iter()
         .filter(|entry| !entry.is_directory)
@@ -360,7 +362,15 @@ pub(crate) fn extract_zip(
             continue;
         }
         let target = destination.join(&entry.path);
-        let parent = target.parent().ok_or("zip_target_invalid")?;
+        let parent = target.parent().ok_or_else(|| {
+            extract_failure(
+                &written,
+                &created_directories,
+                total_files,
+                &entry.path,
+                "zip_target_invalid".into(),
+            )
+        })?;
         if let Err(error) = create_directory_chain_record(parent, &mut created_directories) {
             return Err(extract_failure(
                 &written,
@@ -370,13 +380,29 @@ pub(crate) fn extract_zip(
                 error,
             ));
         }
-        let temp = temp_path_for(&target)?;
+        let temp = temp_path_for(&target).map_err(|error| {
+            extract_failure(
+                &written,
+                &created_directories,
+                total_files,
+                &entry.path,
+                error,
+            )
+        })?;
+        let mut output = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temp)
+            .map_err(|error| {
+                extract_failure(
+                    &written,
+                    &created_directories,
+                    total_files,
+                    &entry.path,
+                    format!("zip_temp_create_failed: {error}"),
+                )
+            })?;
         let result = (|| {
-            let mut output = OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&temp)
-                .map_err(|error| format!("zip_temp_create_failed: {error}"))?;
             let mut input = archive
                 .by_index(entry.index)
                 .map_err(format_zip_read_error)?;
@@ -413,17 +439,18 @@ pub(crate) fn extract_zip(
             output
                 .sync_all()
                 .map_err(|error| format!("zip_sync_failed: {error}"))?;
+            drop(output);
             publish_temp(&temp, &target, cancel)?;
             Ok(())
         })();
-        if result.is_err() {
+        if let Err(error) = result {
             let _ = fs::remove_file(&temp);
             return Err(extract_failure(
                 &written,
                 &created_directories,
                 total_files,
                 &entry.path,
-                result.expect_err("failure result"),
+                error,
             ));
         }
         written.push(target);
@@ -436,10 +463,16 @@ pub(crate) fn extract_zip(
             current_path: entry.path.to_string_lossy().into_owned(),
         });
     }
-    if !same_identity(
-        expected_identity,
-        &super::file_namespace_fingerprint(&archive_path)?,
-    ) {
+    let final_identity = super::file_namespace_fingerprint(&archive_path).map_err(|error| {
+        extract_failure(
+            &written,
+            &created_directories,
+            total_files,
+            &archive_path,
+            error,
+        )
+    })?;
+    if !same_identity(expected_identity, &final_identity) {
         return Err(extract_failure(
             &written,
             &created_directories,
@@ -521,12 +554,17 @@ fn walk_directory(
     }
     let mut children = fs::read_dir(directory)
         .map_err(|error| error.to_string())?
+        .take(MAX_ARCHIVE_ENTRIES.saturating_sub(entries.len()) + 1)
         .map(|entry| {
+            check_cancel(cancel)?;
             entry
                 .map(|entry| entry.path())
                 .map_err(|error| error.to_string())
         })
         .collect::<Result<Vec<_>, _>>()?;
+    if entries.len() + children.len() > MAX_ARCHIVE_ENTRIES {
+        return Err("zip_entry_limit_exceeded".into());
+    }
     children.sort();
     for child in children {
         check_cancel(cancel)?;
@@ -576,15 +614,24 @@ fn add_source_file(
     if !seen.insert(name.clone()) {
         return Err("zip_duplicate_source_name".into());
     }
-    *total_bytes = total_bytes
-        .checked_add(metadata.len())
-        .ok_or("zip_source_size_overflow")?;
+    *total_bytes = checked_expanded_bytes(*total_bytes, metadata.len(), None)?;
     entries.push(SourceEntry {
         path: path.to_path_buf(),
         archive_name: name,
         is_directory: false,
     });
     Ok(())
+}
+
+fn checked_expanded_bytes(total: u64, size: u64, compressed: Option<u64>) -> Result<u64, String> {
+    let expanded = total
+        .checked_add(size)
+        .filter(|total| *total <= MAX_EXPANDED_BYTES)
+        .ok_or("zip_expanded_size_limit_exceeded")?;
+    if compressed.is_some_and(|bytes| size > bytes.saturating_mul(MAX_COMPRESSION_RATIO)) {
+        return Err("zip_compression_ratio_limit_exceeded".into());
+    }
+    Ok(expanded)
 }
 
 fn unique_source_root(name: &str, seen: &mut HashSet<String>) -> Result<String, String> {
@@ -627,7 +674,7 @@ fn archive_name(path: &Path, is_directory: bool) -> Result<String, String> {
         super::validation::validate_safe_file_name(component)?;
     }
     let name = components.join("/");
-    if name.len() > MAX_ENTRY_NAME_BYTES {
+    if name.len() + usize::from(is_directory) > MAX_ENTRY_NAME_BYTES {
         return Err("zip_entry_name_limit_exceeded".into());
     }
     Ok(if is_directory {
@@ -678,14 +725,15 @@ fn safe_archive_path(name: &str, is_directory: bool) -> Result<PathBuf, String> 
     Ok(path)
 }
 
-fn validate_archive_path_types(path_types: &HashMap<PathBuf, bool>) -> Result<(), String> {
-    for (path, is_directory) in path_types {
-        if !is_directory
-            && path_types
-                .keys()
-                .any(|candidate| candidate != path && candidate.starts_with(path))
-        {
-            return Err("zip_entry_type_mismatch".into());
+fn validate_archive_path_types(
+    path_types: &HashMap<PathBuf, bool>,
+    cancel: &AtomicBool,
+) -> Result<(), String> {
+    // Every descendant checks all its own ancestors. Looking for
+    // descendants of every file as well makes a flat archive quadratic.
+    for (index, path) in path_types.keys().enumerate() {
+        if index % 64 == 0 {
+            check_cancel(cancel)?;
         }
         for ancestor in path.ancestors().skip(1) {
             if path_types.get(ancestor) == Some(&false) {
@@ -696,16 +744,30 @@ fn validate_archive_path_types(path_types: &HashMap<PathBuf, bool>) -> Result<()
     Ok(())
 }
 
+// Reserve case variants conservatively on both desktop targets. The
+// original ZIP spelling remains the key for resolving directory children.
+// Publication still uses atomic no-replace on the destination filesystem.
+fn reservation_key(path: &Path) -> PathBuf {
+    if cfg!(any(windows, target_os = "macos")) {
+        PathBuf::from(path.to_string_lossy().to_lowercase())
+    } else {
+        path.to_owned()
+    }
+}
+
 fn resolve_extract_conflicts(
     root: &Path,
     entries: Vec<ExtractEntry>,
     policy: ZipConflictPolicy,
+    cancel: &AtomicBool,
 ) -> Result<Vec<ExtractEntry>, String> {
     let mut resolved = Vec::with_capacity(entries.len());
     let mut directory_map = HashMap::<PathBuf, PathBuf>::new();
     let mut blocked_directories = HashSet::<PathBuf>::new();
     let mut reserved = HashSet::<PathBuf>::new();
+    let mut next_suffix = HashMap::<PathBuf, usize>::new();
     for mut entry in entries {
+        check_cancel(cancel)?;
         let original = entry.path.clone();
         let parts = original
             .components()
@@ -716,14 +778,12 @@ fn resolve_extract_conflicts(
             .collect::<Vec<_>>();
         let mut mapped = PathBuf::new();
         let mut skip = false;
+        let mut original_prefix = PathBuf::new();
         for (index, part) in parts.iter().enumerate() {
-            let original_prefix = parts.iter().take(index + 1).collect::<PathBuf>();
+            original_prefix.push(part);
             let last = index + 1 == parts.len();
             let dir_component = !last || entry.is_directory;
-            if blocked_directories
-                .iter()
-                .any(|blocked| original_prefix.starts_with(blocked))
-            {
+            if blocked_directories.contains(&original_prefix) {
                 skip = true;
                 break;
             }
@@ -734,8 +794,8 @@ fn resolve_extract_conflicts(
             let mut candidate = part.clone();
             let mut candidate_path = mapped.join(&candidate);
             if dir_component {
-                let occupied =
-                    path_exists(&root.join(&candidate_path))? || reserved.contains(&candidate_path);
+                let occupied = path_exists(&root.join(&candidate_path))?
+                    || reserved.contains(&reservation_key(&candidate_path));
                 if occupied {
                     match policy {
                         ZipConflictPolicy::Skip => {
@@ -744,45 +804,51 @@ fn resolve_extract_conflicts(
                             break;
                         }
                         ZipConflictPolicy::KeepBoth => {
-                            candidate = unique_component(&mapped, part, root, &reserved)?;
+                            candidate = unique_component(
+                                &mapped,
+                                part,
+                                root,
+                                &reserved,
+                                &mut next_suffix,
+                                cancel,
+                            )?;
                             candidate_path = mapped.join(&candidate);
                         }
                     }
                 }
-                reserved.insert(candidate_path.clone());
-                directory_map.insert(original_prefix, candidate_path.clone());
+                reserved.insert(reservation_key(&candidate_path));
+                directory_map.insert(original_prefix.clone(), candidate_path.clone());
                 mapped = candidate_path;
             } else {
                 candidate_path = mapped.join(&candidate);
                 let target = root.join(&candidate_path);
-                if path_exists(&target)? || reserved.contains(&candidate_path) {
+                if path_exists(&target)? || reserved.contains(&reservation_key(&candidate_path)) {
                     match policy {
                         ZipConflictPolicy::Skip => {
                             skip = true;
                             break;
                         }
                         ZipConflictPolicy::KeepBoth => {
-                            candidate = unique_component(&mapped, part, root, &reserved)?;
+                            candidate = unique_component(
+                                &mapped,
+                                part,
+                                root,
+                                &reserved,
+                                &mut next_suffix,
+                                cancel,
+                            )?;
                             candidate_path = mapped.join(candidate);
                         }
                     }
                 }
                 mapped = candidate_path;
-                reserved.insert(mapped.clone());
+                reserved.insert(reservation_key(&mapped));
             }
         }
         if skip {
             continue;
         }
         entry.path = mapped;
-        if entry.is_directory {
-            // Directories which were mapped above are already reserved and
-            // represent the same archive directory. Only insert an unmapped
-            // explicit directory here when the archive contains an empty one.
-            if !reserved.contains(&entry.path) {
-                reserved.insert(entry.path.clone());
-            }
-        }
         resolved.push(entry);
     }
     Ok(resolved)
@@ -793,6 +859,8 @@ fn unique_component(
     name: &std::ffi::OsStr,
     root: &Path,
     reserved: &HashSet<PathBuf>,
+    next_suffix: &mut HashMap<PathBuf, usize>,
+    cancel: &AtomicBool,
 ) -> Result<std::ffi::OsString, String> {
     let value = name.to_str().ok_or("zip_target_name_invalid")?;
     let path = Path::new(value);
@@ -801,14 +869,19 @@ fn unique_component(
         .and_then(|part| part.to_str())
         .unwrap_or(value);
     let extension = path.extension().and_then(|part| part.to_str());
-    for n in 2..=10_000 {
+    let next = next_suffix
+        .entry(reservation_key(&parent.join(name)))
+        .or_insert(2);
+    for n in *next..=10_000 {
+        check_cancel(cancel)?;
         let candidate = match extension {
             Some(extension) => format!("{stem} ({n}).{extension}"),
             None => format!("{stem} ({n})"),
         };
         super::validation::validate_safe_file_name(&candidate)?;
         let relative = parent.join(&candidate);
-        if !reserved.contains(&relative) && !path_exists(&root.join(&relative))? {
+        if !reserved.contains(&reservation_key(&relative)) && !path_exists(&root.join(&relative))? {
+            *next = n + 1;
             return Ok(candidate.into());
         }
     }
@@ -1117,7 +1190,7 @@ mod tests {
         types.insert(PathBuf::from("parent"), false);
         types.insert(PathBuf::from("parent/child.txt"), false);
         assert_eq!(
-            validate_archive_path_types(&types).unwrap_err(),
+            validate_archive_path_types(&types, &AtomicBool::new(false)).unwrap_err(),
             "zip_entry_type_mismatch"
         );
 
@@ -1253,6 +1326,80 @@ mod tests {
                 .count(),
             0
         );
+    }
+
+    #[test]
+    fn expansion_contract_and_flat_directory_validation_are_bounded_and_cancelable() {
+        assert_eq!(
+            checked_expanded_bytes(MAX_EXPANDED_BYTES - 1, 1, None).unwrap(),
+            MAX_EXPANDED_BYTES
+        );
+        assert!(checked_expanded_bytes(MAX_EXPANDED_BYTES, 1, None).is_err());
+        assert!(checked_expanded_bytes(0, MAX_COMPRESSION_RATIO + 1, Some(1)).is_err());
+        assert!(checked_expanded_bytes(0, 1, Some(0)).is_err());
+        let types = (0..MAX_ARCHIVE_ENTRIES)
+            .map(|i| (PathBuf::from(format!("folder/{i}.txt")), false))
+            .collect::<HashMap<_, _>>();
+        validate_archive_path_types(&types, &AtomicBool::new(false)).unwrap();
+        assert!(validate_archive_path_types(&types, &AtomicBool::new(true)).is_err());
+    }
+
+    #[cfg(any(windows, target_os = "macos"))]
+    #[test]
+    fn keep_both_reserves_case_variants_before_the_first_publish() {
+        let temp = TestDir::new("case-variants");
+        let archive = temp.path().join("variants.zip");
+        write_zip(
+            &archive,
+            &[
+                ("Ä.TXT", b"one"),
+                ("ä.txt", b"two"),
+                ("Doc/A.txt", b"three"),
+                ("doc/a.txt", b"four"),
+            ],
+        );
+        let dest = temp.path().join("out");
+        fs::create_dir(&dest).unwrap();
+        let files = extract_zip(
+            &archive,
+            &super::super::file_namespace_fingerprint(&archive).unwrap(),
+            &dest,
+            ZipConflictPolicy::KeepBoth,
+            &AtomicBool::new(false),
+            |_| {},
+        )
+        .unwrap();
+        assert_eq!(files.len(), 4);
+        for (path, expected) in files.iter().zip(["one", "two", "three", "four"]) {
+            assert_eq!(fs::read_to_string(path).unwrap(), expected);
+        }
+    }
+
+    #[test]
+    fn missing_archive_at_final_verification_keeps_partial_evidence() {
+        let temp = TestDir::new("final-check");
+        let archive = temp.path().join("test.zip");
+        write_zip(&archive, &[("proof.txt", b"published")]);
+        let dest = temp.path().join("out");
+        fs::create_dir(&dest).unwrap();
+        let error = extract_zip(
+            &archive,
+            &super::super::file_namespace_fingerprint(&archive).unwrap(),
+            &dest,
+            ZipConflictPolicy::Skip,
+            &AtomicBool::new(false),
+            |progress| {
+                if progress.processed_items == 1 {
+                    fs::rename(&archive, temp.path().join("moved.zip")).unwrap();
+                }
+            },
+        )
+        .unwrap_err();
+        assert!(
+            error.starts_with("zip_extract_partial:1/1 files;"),
+            "{error}"
+        );
+        assert_eq!(fs::read(dest.join("proof.txt")).unwrap(), b"published");
     }
 
     #[test]

@@ -621,14 +621,14 @@ export function FileManagementToolbar({ docked = false, panePlaces }: {
       });
     }
   }
-  function recordDirectoryBulkBatch(logs: OperationLog[], attempted: number, skipped = 0, failedWithoutLogs = 0, summary?: { succeeded: number; failed: number }) {
+  function recordDirectoryBulkBatch(logs: OperationLog[], attempted: number, skipped = 0, failedWithoutLogs = 0, summary?: { succeeded: number; failed: number; skipped: number }) {
     const bulk = directoryBulkTransfer.current;
     if (!bulk) return;
     bulk.processed += attempted;
     bulk.skipped += skipped;
     bulk.failed += failedWithoutLogs;
     bulk.succeeded += summary?.succeeded ?? logs.filter((log) => log.status === "success").length;
-    bulk.skipped += logs.filter((log) => log.status === "skipped").length;
+    bulk.skipped += summary?.skipped ?? logs.filter((log) => log.status === "skipped").length;
     bulk.failed += summary?.failed ?? logs.filter((log) => log.status !== "success" && log.status !== "skipped").length;
     bulk.logs = [...bulk.logs, ...logs].slice(-1000);
     useFileManagementStore.setState({ results: bulk.logs });
@@ -702,14 +702,14 @@ export function FileManagementToolbar({ docked = false, panePlaces }: {
       await finishDirectoryBulk(value);
     }
   }
-  function recordBasketBulkBatch(logs: OperationLog[], attempted: number, skipped = 0, failedWithoutLogs = 0, summary?: { succeeded: number; failed: number }) {
+  function recordBasketBulkBatch(logs: OperationLog[], attempted: number, skipped = 0, failedWithoutLogs = 0, summary?: { succeeded: number; failed: number; skipped: number }) {
     const bulk = basketBulkTransfer.current;
     if (!bulk) return;
     bulk.processed += attempted;
     bulk.skipped += skipped;
     bulk.failed += failedWithoutLogs;
     bulk.succeeded += summary?.succeeded ?? logs.filter((log) => log.status === "success").length;
-    bulk.skipped += logs.filter((log) => log.status === "skipped").length;
+    bulk.skipped += summary?.skipped ?? logs.filter((log) => log.status === "skipped").length;
     bulk.failed += summary?.failed ?? logs.filter((log) => log.status !== "success" && log.status !== "skipped").length;
     bulk.logs = [...bulk.logs, ...logs].slice(-1000);
     useFileManagementStore.setState({ results: bulk.logs });
@@ -949,7 +949,7 @@ export function FileManagementToolbar({ docked = false, panePlaces }: {
           statuses[row.ticketId] = t("fmSkipped");
         } else if (logs.some((log) => log.status === "manual_review" || log.status === "pending")) {
           statuses[row.ticketId] = t("fmTaskNeedsReview");
-        } else if (succeededCount > 0 && hasFailure) {
+        } else if (succeededCount > 0) {
           statuses[row.ticketId] = t("fmTaskPartial");
         } else {
           statuses[row.ticketId] = firstFailure?.error_message
@@ -961,6 +961,8 @@ export function FileManagementToolbar({ docked = false, panePlaces }: {
       const logicalSummary = {
         succeeded: ticketLogs.filter((item) => item.allSucceeded).length,
         failed: ticketLogs.filter((item) => item.hasFailure).length,
+        // A partially skipped folder stays on the clipboard as a single ticket.
+        skipped: ticketLogs.filter((item) => !item.allSucceeded && !item.hasFailure).length,
       };
       const current = useFileManagementStore.getState();
       const directoryBulk = isDirectoryBulk() ? directoryBulkTransfer.current : null;

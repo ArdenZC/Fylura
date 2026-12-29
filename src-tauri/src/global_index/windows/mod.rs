@@ -21,7 +21,7 @@ use crate::global_index::models::{
     PROVIDER_WINDOWS_MFT_USN, SCOPE_AUTHORIZATION_AUTHORIZED,
 };
 use crate::global_index::wake::{GlobalIndexWakeReason, GlobalIndexWakeSlot};
-use crate::global_index::{SourceOperationKind, SourceOperationRoute};
+use crate::global_index::SourceOperationKind;
 use service::{IndexServiceCommand, IndexServiceEvent, IndexServiceRequest, IndexServiceResponse};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -182,6 +182,7 @@ pub struct WindowsGlobalIndexProvider {
     direct: DirectWindowsGlobalIndexProvider,
     service_available: AtomicBool,
     direct_blocked_sources: Mutex<std::collections::HashSet<String>>,
+    active_service_operation: Mutex<Option<String>>,
     wake: std::sync::Arc<GlobalIndexWakeSlot>,
     database_path: PathBuf,
     change_watchers: Mutex<HashMap<String, fallback::ChangeSignalWatcher>>,
@@ -226,6 +227,7 @@ impl WindowsGlobalIndexProvider {
             direct: DirectWindowsGlobalIndexProvider::new(),
             service_available: AtomicBool::new(false),
             direct_blocked_sources: Mutex::new(Default::default()),
+            active_service_operation: Mutex::default(),
             wake,
             database_path,
             change_watchers: Mutex::new(HashMap::new()),
@@ -251,6 +253,7 @@ impl WindowsGlobalIndexProvider {
             direct: DirectWindowsGlobalIndexProvider::new(),
             service_available: AtomicBool::new(false),
             direct_blocked_sources: Mutex::new(Default::default()),
+            active_service_operation: Mutex::default(),
             wake,
             database_path,
             change_watchers: Mutex::new(HashMap::new()),
@@ -526,6 +529,7 @@ impl WindowsGlobalIndexProvider {
         &self,
         request: &IndexServiceRequest,
         sink: &mut dyn GlobalIndexSink,
+        service_stopped: fn(i64) -> bool,
         direct: impl FnOnce(
             &DirectWindowsGlobalIndexProvider,
             &mut dyn GlobalIndexSink,
@@ -545,12 +549,7 @@ impl WindowsGlobalIndexProvider {
                 ))
             }
         };
-        sink.admit_source_operation(
-            source,
-            &request.request_id,
-            kind,
-            SourceOperationRoute::Direct,
-        )?;
+        sink.admit_direct_after_not_sent(source, &request.request_id, kind, service_stopped)?;
         direct(&self.direct, sink)
     }
 
@@ -568,10 +567,26 @@ impl WindowsGlobalIndexProvider {
 
     fn pause_with_observer(
         &self,
+        operation_id: Option<&str>,
         #[cfg(feature = "native-qa")] mut observe: impl FnMut(PauseObservation<'_>),
     ) -> Result<(), GlobalIndexError> {
-        self.clear_native_change_watchers();
-        let request = IndexServiceRequest::new(IndexServiceCommand::Pause, None);
+        let target = if let Some(id) = operation_id {
+            id.to_owned()
+        } else {
+            self.clear_native_change_watchers();
+            let Some(id) = self
+                .active_service_operation
+                .lock()
+                .map_err(|_| {
+                    GlobalIndexError::ServiceProtocol("active service operation poisoned".into())
+                })?
+                .clone()
+            else {
+                return self.direct.pause();
+            };
+            id
+        };
+        let request = IndexServiceRequest::pause_operation(&target);
         #[cfg(feature = "native-qa")]
         observe(PauseObservation::Request {
             protocol_version: request.protocol_version,
@@ -605,7 +620,9 @@ impl WindowsGlobalIndexProvider {
                 match error {
                     service::IndexServiceCallError::NotSent(_) => {
                         self.service_failed();
-                        self.direct.pause()
+                        Err(GlobalIndexError::ServiceOutcomeUnknown(
+                            "index service pause was not delivered".into(),
+                        ))
                     }
                     error => Err(error.into_global()),
                 }
@@ -618,7 +635,7 @@ impl WindowsGlobalIndexProvider {
         &self,
         observe: impl FnMut(PauseObservation<'_>),
     ) -> Result<(), GlobalIndexError> {
-        self.pause_with_observer(observe)
+        self.pause_with_observer(None, observe)
     }
 
     fn source_request(
@@ -657,12 +674,25 @@ impl WindowsGlobalIndexProvider {
         let response = {
             let mut apply_event = |event| {
                 let is_admission = matches!(&event, IndexServiceEvent::Sources { .. });
+                if is_admission {
+                    *self.active_service_operation.lock().map_err(|_| {
+                        service::IndexServiceCallError::Protocol(
+                            "active service operation poisoned".into(),
+                        )
+                    })? = Some(request.request_id.clone());
+                }
                 let result = admission.apply(sink, event)?;
                 admitted |= is_admission;
                 Ok(result)
             };
-            call(request, &mut apply_event)?
+            call(request, &mut apply_event)
         };
+        if let Ok(mut active) = self.active_service_operation.lock() {
+            if active.as_ref() == Some(&request.request_id) {
+                *active = None;
+            }
+        }
+        let response = response?;
         admission.finish(&response)?;
         if admitted && !response.ok {
             // Sink writes are not transactional; do not replay this source via
@@ -712,9 +742,7 @@ impl WindowsGlobalIndexProvider {
         ) -> Result<(), GlobalIndexError>,
     ) -> Result<(), GlobalIndexError> {
         let result = self.run_service_stream_with_io(request, sink, io);
-        self.resolve_service_route(request, sink, result, |_, sink| {
-            self.run_direct_admitted(request, sink, direct)
-        })
+        self.resolve_service_route(request, sink, result, direct)
     }
 
     fn run_with_fallback(
@@ -728,17 +756,38 @@ impl WindowsGlobalIndexProvider {
     ) -> Result<(), GlobalIndexError> {
         #[cfg(test)]
         if self.force_direct {
-            return self.run_direct_admitted(request, sink, direct);
+            return self.run_direct_admitted(request, sink, |_| false, direct);
         }
         let result = self.run_service_stream(request, sink);
-        self.resolve_service_route(request, sink, result, direct)
+        self.resolve_service_route_with_probe(
+            request,
+            sink,
+            result,
+            service_host::service_operation_stopped,
+            direct,
+        )
     }
 
+    #[cfg(test)]
     fn resolve_service_route(
         &self,
         request: &IndexServiceRequest,
         sink: &mut dyn GlobalIndexSink,
         result: Result<Result<(), GlobalIndexError>, service::IndexServiceCallError>,
+        direct: impl FnOnce(
+            &DirectWindowsGlobalIndexProvider,
+            &mut dyn GlobalIndexSink,
+        ) -> Result<(), GlobalIndexError>,
+    ) -> Result<(), GlobalIndexError> {
+        self.resolve_service_route_with_probe(request, sink, result, |_| false, direct)
+    }
+
+    fn resolve_service_route_with_probe(
+        &self,
+        request: &IndexServiceRequest,
+        sink: &mut dyn GlobalIndexSink,
+        result: Result<Result<(), GlobalIndexError>, service::IndexServiceCallError>,
+        service_stopped: fn(i64) -> bool,
         direct: impl FnOnce(
             &DirectWindowsGlobalIndexProvider,
             &mut dyn GlobalIndexSink,
@@ -757,15 +806,16 @@ impl WindowsGlobalIndexProvider {
                 let blocked = self.direct_blocked_sources.lock().map_err(|_| {
                     GlobalIndexError::ServiceProtocol("Direct safety fence poisoned".into())
                 })?;
-                if blocked.contains(&source_id) {
+                let requires_reconciliation = blocked.contains(&source_id);
+                drop(blocked);
+                if requires_reconciliation && !service_stopped(i64::from(std::process::id())) {
                     return Err(GlobalIndexError::ServiceProtocol("Direct denied after an unverified previous Service request; reconciliation required".into()));
                 }
-                drop(blocked);
-                self.run_direct_admitted(request, sink, direct)
+                self.run_direct_admitted(request, sink, service_stopped, direct)
             }
             Err(error) => {
-                // Fail closed for this provider lifetime. P2 owns durable intent
-                // and reconciliation across desktop/Service restart.
+                // Never replay this request. A later unsent request needs
+                // positive SCM evidence and a fresh database admission.
                 if let Ok(mut blocked) = self.direct_blocked_sources.lock() {
                     blocked.insert(source_id);
                 }
@@ -876,12 +926,20 @@ impl GlobalIndexProvider for WindowsGlobalIndexProvider {
     fn pause(&self) -> Result<(), GlobalIndexError> {
         #[cfg(feature = "native-qa")]
         {
-            self.pause_with_observer(|_| {})
+            self.pause_with_observer(None, |_| {})
         }
         #[cfg(not(feature = "native-qa"))]
         {
-            self.pause_with_observer()
+            self.pause_with_observer(None)
         }
+    }
+
+    fn cancel_service_operation(&self, operation_id: &str) -> Result<(), GlobalIndexError> {
+        self.pause_with_observer(
+            Some(operation_id),
+            #[cfg(feature = "native-qa")]
+            |_| {},
+        )
     }
 
     fn status(&self) -> Result<String, GlobalIndexError> {
@@ -908,7 +966,6 @@ impl GlobalIndexProvider for WindowsGlobalIndexProvider {
     }
 
     fn shutdown(&self) -> Result<(), GlobalIndexError> {
-        self.clear_native_change_watchers();
         // The installed service is independent of the desktop lifetime. Stop
         // only its active operation when the UI exits; the SCM owns service
         // process lifetime and installer/uninstaller owns registration.
@@ -1694,6 +1751,102 @@ mod tests {
             assert_eq!(operation.owner_id, None);
             assert_eq!(operation.operation_state, None);
         }
+    }
+
+    #[test]
+    fn issue380_only_a_new_unsent_request_can_recover_an_offline_service_owner() {
+        use crate::global_index::coordinator::database_sink_for_test;
+        let path = CoordinatorDatabasePath::new("stopped-service");
+        let db = crate::db::Database::open(&path.0).unwrap();
+        let source = coordinator_source("offline-claim");
+        seed_coordinator_source(&db, &source);
+        let provider = WindowsGlobalIndexProvider::new();
+        let request = || {
+            WindowsGlobalIndexProvider::source_request(
+                IndexServiceCommand::ResumeIncrementalSync {
+                    source_id: source.volume.id.clone(),
+                },
+                &source,
+            )
+        };
+        let original = request();
+        let mut io = ScriptedServiceIo {
+            frames: VecDeque::from([service::IndexServiceFrame::Event {
+                request_id: original.request_id.clone(),
+                event: IndexServiceEvent::Sources {
+                    sources: vec![source.volume.clone()],
+                },
+            }]),
+        };
+        let mut sink = database_sink_for_test(db.clone());
+        let outcome = provider.run_service_stream_with_io(&original, &mut sink, &mut io);
+        let failed = provider.resolve_service_route_with_probe(
+            &original,
+            &mut sink,
+            outcome,
+            |_| panic!("never probe on an uncertain request"),
+            |_, _| panic!("never replay a partially sent request"),
+        );
+        assert!(matches!(
+            failed,
+            Err(GlobalIndexError::ServiceOutcomeUnknown(_))
+        ));
+        sink.mark_source_operation_unknown(&source.volume.id)
+            .unwrap();
+        let next = request();
+        let not_sent = || Err(service::IndexServiceCallError::NotSent("offline".into()));
+        assert!(provider
+            .resolve_service_route_with_probe(
+                &next,
+                &mut sink,
+                not_sent(),
+                |_| false,
+                |_, _| panic!("unverified SCM"),
+            )
+            .is_err());
+        assert!(provider
+            .resolve_service_route_with_probe(
+                &original,
+                &mut sink,
+                not_sent(),
+                |_| true,
+                |_, _| panic!("old request"),
+            )
+            .is_err());
+        provider
+            .resolve_service_route_with_probe(
+                &next,
+                &mut sink,
+                not_sent(),
+                |_| true,
+                |_, sink| {
+                    let state = db
+                        .global_index_operation_state(&source.volume.id)
+                        .unwrap()
+                        .unwrap();
+                    assert_eq!(state.owner_id.as_ref(), Some(&next.request_id));
+                    assert_eq!(state.operation_route.as_deref(), Some("direct"));
+                    sink.checkpoint(&source.volume.id, Some("42"), Some("43"))
+                },
+            )
+            .unwrap();
+        sink.finish_source_operation(
+            &source.volume.id,
+            INDEX_STATUS_READY,
+            None,
+            None,
+            Some(120),
+            false,
+        )
+        .unwrap();
+        assert_eq!(
+            db.get_global_volume(&source.volume.id)
+                .unwrap()
+                .unwrap()
+                .journal_cursor
+                .as_deref(),
+            Some("43")
+        );
     }
 
     #[test]

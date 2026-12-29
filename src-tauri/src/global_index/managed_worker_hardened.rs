@@ -92,8 +92,9 @@ impl Database {
         let mut conn = self.conn()?;
         let transaction = conn.transaction()?;
         let now = unix_now();
-        transaction.execute(
-            r#"
+        let affected = {
+            let mut statement = transaction.prepare(
+                r#"
             UPDATE ai_jobs
             SET status = CASE
                     WHEN EXISTS (
@@ -147,10 +148,17 @@ impl Database {
                           AND entry.is_directory = 0
                     ) THEN 'worker_restarted' ELSE 'managed_scope_policy_disabled' END
             WHERE status = 'running'
+                        RETURNING id, global_entry_id
             "#,
-            params![now],
-        )?;
-        sync_job_item_and_analysis_status(&transaction, now)?;
+            )?;
+            let rows = statement.query_map(params![now], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?;
+            rows.collect::<Result<Vec<_>, _>>()?
+        };
+        for (job, entry) in affected {
+            sync_recovered_job(&transaction, now, &job, &entry)?;
+        }
         transaction.commit()?;
         Ok(())
     }
@@ -163,68 +171,13 @@ impl Database {
         let transaction = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let now = unix_now();
 
-        // Reconcile pending/blocked jobs with the currently configured provider.
-        // Canceled, stale, completed, and failed jobs are intentionally terminal.
-        transaction.execute(
-            r#"
-            UPDATE ai_jobs
-            SET provider = ?1,
-                status = CASE
-                    WHEN EXISTS (
-                        SELECT 1 FROM managed_scopes scope
-                        WHERE scope.id = ai_jobs.managed_scope_id
-                          AND scope.enabled = 1
-                          AND ((?1 = 'local' AND scope.allow_local_ai = 1)
-                            OR (?1 = 'cloud' AND scope.allow_cloud_ai = 1))
-                    ) THEN 'pending'
-                    ELSE 'blocked_by_policy'
-                END,
-                completed_at = CASE
-                    WHEN EXISTS (
-                        SELECT 1 FROM managed_scopes scope
-                        WHERE scope.id = ai_jobs.managed_scope_id
-                          AND scope.enabled = 1
-                          AND ((?1 = 'local' AND scope.allow_local_ai = 1)
-                            OR (?1 = 'cloud' AND scope.allow_cloud_ai = 1))
-                    ) THEN NULL ELSE ?2 END,
-                last_error = CASE
-                    WHEN EXISTS (
-                        SELECT 1 FROM managed_scopes scope
-                        WHERE scope.id = ai_jobs.managed_scope_id
-                          AND scope.enabled = 1
-                          AND ((?1 = 'local' AND scope.allow_local_ai = 1)
-                            OR (?1 = 'cloud' AND scope.allow_cloud_ai = 1))
-                    ) THEN NULL ELSE 'managed_scope_policy_disabled' END
-            WHERE status IN ('pending', 'blocked_by_policy')
-              AND NOT EXISTS (
-                  SELECT 1 FROM ai_analysis_state state
-                  WHERE state.global_entry_id = ai_jobs.global_entry_id
-                    AND state.user_corrected = 1
-              )
-            "#,
-            params![desired_provider, now],
-        )?;
-        transaction.execute(
-            r#"
-            UPDATE ai_jobs
-            SET status = 'blocked_by_policy', completed_at = ?1,
-                last_error = 'user_corrected'
-            WHERE status IN ('pending', 'blocked_by_policy')
-              AND EXISTS (
-                  SELECT 1 FROM ai_analysis_state state
-                  WHERE state.global_entry_id = ai_jobs.global_entry_id
-                    AND state.user_corrected = 1
-              )
-            "#,
-            params![now],
-        )?;
-        sync_job_item_and_analysis_status(&transaction, now)?;
-
+        // Select directly against the current policy. Only transition the
+        // claimed job and its projections, never rewrite the whole queue.
         let job = {
             let mut statement = transaction.prepare(
                 r#"
                 SELECT job.id, job.global_entry_id, job.managed_scope_id,
-                       job.input_fingerprint, job.provider,
+                       job.input_fingerprint, ?1,
                        entry.name, entry.path, entry.extension, entry.size,
                        entry.modified_at_fs
                 FROM ai_jobs job
@@ -235,8 +188,7 @@ impl Database {
                 JOIN global_entries entry ON entry.id = job.global_entry_id
                 JOIN global_volumes volume ON volume.id = entry.volume_id
                 LEFT JOIN ai_analysis_state state ON state.global_entry_id = job.global_entry_id
-                WHERE job.status = 'pending'
-                  AND job.provider = ?1
+                WHERE job.status IN ('pending', 'blocked_by_policy')
                   AND scope.enabled = 1
                   AND managed.enabled = 1
                   AND volume.enabled = 1
@@ -255,7 +207,7 @@ impl Database {
                       WHERE other.global_entry_id = job.global_entry_id
                         AND other.input_fingerprint = job.input_fingerprint
                         AND other.id <> job.id
-                        AND other.status IN ('pending', 'running')
+                        AND other.status IN ('pending', 'running', 'blocked_by_policy')
                         AND other_scope.enabled = 1
                         AND other_managed.enabled = 1
                         AND ((?1 = 'local' AND other_scope.allow_local_ai = 1)
@@ -295,11 +247,11 @@ impl Database {
         let updated = transaction.execute(
             r#"
             UPDATE ai_jobs
-            SET status = 'running', attempt_count = attempt_count + 1,
+            SET status = 'running', provider = ?3, attempt_count = attempt_count + 1,
                 started_at = ?2, completed_at = NULL, last_error = NULL
-            WHERE id = ?1 AND status = 'pending'
+            WHERE id = ?1 AND status IN ('pending', 'blocked_by_policy')
             "#,
-            params![job.id, now],
+            params![job.id, now, desired_provider],
         )?;
         if updated == 0 {
             transaction.commit()?;
@@ -680,7 +632,7 @@ pub struct ManagedAiWorker {
 }
 
 impl ManagedAiWorker {
-    pub fn start(db: Database) -> Self {
+    pub fn start(db: Database) -> std::io::Result<Self> {
         Self::start_inner(db, None, WorkScheduler::global())
     }
 
@@ -690,7 +642,10 @@ impl ManagedAiWorker {
         let scheduler = Arc::new(WorkScheduler::new(
             crate::scheduler::SchedulerConfig::default(),
         ));
-        (Self::start_inner(db, Some(idle_tx), scheduler), idle_rx)
+        (
+            Self::start_inner(db, Some(idle_tx), scheduler).unwrap(),
+            idle_rx,
+        )
     }
 
     #[cfg(test)]
@@ -699,24 +654,27 @@ impl ManagedAiWorker {
         scheduler: Arc<WorkScheduler>,
     ) -> (Self, Receiver<()>) {
         let (idle_tx, idle_rx) = mpsc::sync_channel(1);
-        (Self::start_inner(db, Some(idle_tx), scheduler), idle_rx)
+        (
+            Self::start_inner(db, Some(idle_tx), scheduler).unwrap(),
+            idle_rx,
+        )
     }
 
     fn start_inner(
         db: Database,
         idle_ready: Option<SyncSender<()>>,
         scheduler: Arc<WorkScheduler>,
-    ) -> Self {
+    ) -> std::io::Result<Self> {
         let stop = Arc::new(AtomicBool::new(false));
         let stop_for_thread = stop.clone();
         let (wake, receiver) = mpsc::sync_channel(1);
-        db.set_managed_ai_waker(wake.clone());
-        scheduler.set_resource_change_waker(wake.clone());
         let wake_for_thread = wake.clone();
         let scheduler_for_thread = Arc::clone(&scheduler);
         let handle = thread::Builder::new()
             .name("fylura-managed-ai-worker".to_string())
             .spawn(move || {
+                db.set_managed_ai_waker(wake_for_thread.clone());
+                scheduler_for_thread.set_resource_change_waker(wake_for_thread.clone());
                 run_worker(
                     db,
                     stop_for_thread,
@@ -725,14 +683,13 @@ impl ManagedAiWorker {
                     idle_ready,
                     scheduler_for_thread,
                 )
-            })
-            .ok();
-        Self {
+            })?;
+        Ok(Self {
             stop,
             wake,
-            handle: Arc::new(Mutex::new(handle)),
+            handle: Arc::new(Mutex::new(Some(handle))),
             scheduler,
-        }
+        })
     }
 
     pub fn shutdown(&self) {
@@ -775,16 +732,34 @@ fn run_worker(
     idle_ready: Option<SyncSender<()>>,
     scheduler: Arc<WorkScheduler>,
 ) {
-    let _ = db.reset_running_managed_ai_jobs();
+    // Never admit work before recovering old claims. Back off on a busy
+    // database even when no new queue event is forthcoming.
+    let mut delay = Duration::from_millis(250);
+    while !stop.load(Ordering::Acquire) {
+        if db.reset_running_managed_ai_jobs().is_ok() {
+            break;
+        }
+        eprintln!("Managed AI startup recovery deferred, retrying");
+        if matches!(
+            wake_rx.recv_timeout(delay),
+            Err(RecvTimeoutError::Disconnected)
+        ) {
+            return;
+        }
+        delay = (delay * 2).min(Duration::from_secs(30));
+    }
     let active = Arc::new(AtomicUsize::new(0));
     let mut handles = Vec::new();
     let mut next_resource_slot = 1_u64;
-    while !stop.load(Ordering::Acquire) {
+    'worker: while !stop.load(Ordering::Acquire) {
         reap_finished(&mut handles);
-        let settings = get_ai_settings_for_db_with_revision(&db)
-            .map(|(settings, revision)| (normalize_ai_settings(settings), revision))
-            .ok()
-            .filter(|(settings, _)| settings.enabled);
+        let Ok((settings, revision)) = get_ai_settings_for_db_with_revision(&db) else {
+            let _ = wake_rx.recv_timeout(RESOURCE_POLICY_RECHECK);
+            continue;
+        };
+        let settings = settings
+            .enabled
+            .then(|| (normalize_ai_settings(settings), revision));
         db.set_managed_ai_work_wakes_armed(settings.is_some());
         let mut policy_blocked_with_pending_work = false;
         if let Some((settings, revision)) = settings {
@@ -792,9 +767,10 @@ fn run_worker(
                 AIProviderKind::Ollama => "local",
                 AIProviderKind::OpenAICompatible => "cloud",
             };
-            let pending_work = db
-                .has_eligible_managed_ai_work(desired_provider)
-                .unwrap_or(false);
+            let Ok(pending_work) = db.has_eligible_managed_ai_work(desired_provider) else {
+                let _ = wake_rx.recv_timeout(RESOURCE_POLICY_RECHECK);
+                continue;
+            };
             if !pending_work {
                 signal_test_idle_wait(&idle_ready);
                 if wake_rx.recv().is_err() {
@@ -842,9 +818,11 @@ fn run_worker(
                 };
                 let job = match db.claim_next_managed_ai_job(desired_provider) {
                     Ok(Some(job)) => job,
-                    Ok(None) | Err(_) => {
+                    Ok(None) => break,
+                    Err(_) => {
                         drop(lease);
-                        break;
+                        let _ = wake_rx.recv_timeout(RESOURCE_POLICY_RECHECK);
+                        continue 'worker;
                     }
                 };
                 let db_for_job = db.clone();
@@ -1078,9 +1056,11 @@ pub(crate) fn build_managed_ai_request(job: &ManagedAiJob, settings: &AISettings
     }
 }
 
-fn sync_job_item_and_analysis_status(
+fn sync_recovered_job(
     transaction: &rusqlite::Transaction<'_>,
     now: i64,
+    job_id: &str,
+    entry_id: &str,
 ) -> Result<(), DbError> {
     transaction.execute(
         r#"
@@ -1088,9 +1068,9 @@ fn sync_job_item_and_analysis_status(
         SET status = (SELECT status FROM ai_jobs job WHERE job.id = ai_job_items.job_id),
             updated_at = ?1,
             last_error = (SELECT last_error FROM ai_jobs job WHERE job.id = ai_job_items.job_id)
-        WHERE EXISTS (SELECT 1 FROM ai_jobs job WHERE job.id = ai_job_items.job_id)
+        WHERE job_id = ?2
         "#,
-        params![now],
+        params![now, job_id],
     )?;
     transaction.execute(
         r#"
@@ -1124,9 +1104,9 @@ fn sync_job_item_and_analysis_status(
                 LIMIT 1
             ),
             updated_at = ?1
-        WHERE user_corrected = 0
+        WHERE global_entry_id = ?2 AND user_corrected = 0
         "#,
-        params![now],
+        params![now, entry_id],
     )?;
     Ok(())
 }
@@ -2096,7 +2076,7 @@ mod tests {
     fn idle_worker_shutdown_uses_an_explicit_wake() {
         let test_dir = TestDatabaseDirectory::new();
         let db = Database::open(test_dir.database_path()).expect("open worker database");
-        let worker = ManagedAiWorker::start(db.clone());
+        let worker = ManagedAiWorker::start(db.clone()).unwrap();
         let started_at = Instant::now();
         worker.shutdown();
         assert!(started_at.elapsed() < Duration::from_secs(1));

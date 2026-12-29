@@ -1138,6 +1138,19 @@ impl Database {
                 "Authoritative dedupe runs must use the all-managed scope.".to_string(),
             ));
         }
+        // A warning about configuration alone need not invalidate results,
+        // but failed reads mean the proposed groups cannot replace authority.
+        if checkpoint.error_count > 0 {
+            bump_dedupe_authority_tx(&tx, "rebuild_required")?;
+            mark_dedupe_terminal_tx(
+                &tx, run_id, run.revision, "completed_with_warnings", "completed",
+                Some("dedupe_incomplete_reads"),
+                Some("Some candidates could not be verified. The previous groups were retained pending a complete scan."),
+                checkpoint,
+            )?;
+            tx.commit()?;
+            return Ok(PublishOutcome::CompletedWithWarnings);
+        }
         let total_roots: i64 = tx.query_row(
             "SELECT COUNT(*) FROM scan_roots WHERE enabled = 1 AND source_kind = 'file_library'",
             [],
@@ -2503,6 +2516,60 @@ mod tests {
             .list_duplicate_groups_for_root(None, 1, Some("cursor-root"))
             .is_err());
 
+        let _ = fs::remove_file(db_path);
+    }
+
+    #[test]
+    fn unreadable_candidates_cannot_publish_healthy_groups() {
+        let db_path = std::env::temp_dir().join(format!("partial-{}.sqlite", uuid::Uuid::new_v4()));
+        let db = Database::open(&db_path).unwrap();
+        let conn = db.conn().unwrap();
+        conn.execute("INSERT INTO scan_roots (id, normalized_path, display_name, source_kind, enabled, health_status, needs_reconciliation, created_at, updated_at)
+            VALUES ('r','/tmp/r','r','file_library',1,'healthy',0,1,1)",[]).unwrap();
+        let admission = db
+            .start_dedupe_run(&StartDedupeRunRequest {
+                scope: DedupeScopeRequest {
+                    kind: "allManagedFileLibrary".into(),
+                    root_ids: vec![],
+                },
+                request_key: None,
+                parent_scan_session_id: None,
+            })
+            .unwrap();
+        let run = db.claim_dedupe_run(&admission.run.id).unwrap().unwrap();
+        let outcome = db
+            .publish_dedupe_groups(
+                &run.id,
+                &[],
+                &DedupeCheckpoint {
+                    phase: "finalizing".into(),
+                    error_count: 1,
+                    warning_count: 1,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(outcome, PublishOutcome::CompletedWithWarnings);
+        assert_eq!(
+            conn.query_row(
+                "SELECT status FROM dedupe_authority_state WHERE id=1",
+                [],
+                |r| r.get::<_, String>(0)
+            )
+            .unwrap(),
+            "rebuild_required"
+        );
+        assert_eq!(
+            conn.query_row(
+                "SELECT error_code FROM dedupe_runs WHERE id=?1",
+                [run.id],
+                |r| r.get::<_, String>(0)
+            )
+            .unwrap(),
+            "dedupe_incomplete_reads"
+        );
+        drop(conn);
+        drop(db);
         let _ = fs::remove_file(db_path);
     }
 

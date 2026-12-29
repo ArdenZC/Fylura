@@ -68,6 +68,8 @@ impl Drop for InitialIndexWalCheckpointGuard {
 pub(crate) struct PooledSqliteConnection {
     connection: PooledConnection<SqliteConnectionManager>,
     restore_wal_autocheckpoint_pages: Option<i64>,
+    restore_synchronous: Option<i64>,
+    restore_cache: Option<(i64, i64)>,
 }
 
 impl std::ops::Deref for PooledSqliteConnection {
@@ -84,8 +86,33 @@ impl std::ops::DerefMut for PooledSqliteConnection {
     }
 }
 
+impl PooledSqliteConnection {
+    /// Only for bounded initial-index batches. Keep automatic checkpoints
+    /// enabled for the fallback stream, which can outlive the memory catalog.
+    pub(crate) fn use_index_batch_cache(&mut self, kib: i64) -> rusqlite::Result<()> {
+        let size = self.pragma_query_value(None, "cache_size", |row| row.get(0))?;
+        let spill = self.pragma_query_value(None, "cache_spill", |row| row.get(0))?;
+        self.restore_cache = Some((size, spill));
+        self.pragma_update(None, "cache_size", -kib)?;
+        self.pragma_update(None, "cache_spill", false)
+    }
+}
+
 impl Drop for PooledSqliteConnection {
     fn drop(&mut self) {
+        if let Some((size, spill)) = self.restore_cache.take() {
+            for (name, value) in [("cache_size", size), ("cache_spill", spill)] {
+                if let Err(error) = self.connection.pragma_update(None, name, value) {
+                    log::warn!(target: "db::connection", "failed to restore SQLite {name}: {error}");
+                }
+            }
+        }
+        if let Some(level) = self.restore_synchronous.take() {
+            if let Err(error) = self.connection.pragma_update(None, "synchronous", level) {
+                log::warn!(target: "db::connection",
+                    "failed to restore SQLite synchronous policy: {error}");
+            }
+        }
         if let Some(previous_pages) = self.restore_wal_autocheckpoint_pages.take() {
             if let Err(error) =
                 self.connection
@@ -629,7 +656,22 @@ impl Database {
         Ok(PooledSqliteConnection {
             connection,
             restore_wal_autocheckpoint_pages,
+            restore_synchronous: None,
+            restore_cache: None,
         })
+    }
+
+    /// Operation, Safe Trash and credential transitions must reach the WAL
+    /// before an external change relies on them. Set this on the leased connection
+    /// before BEGIN, including when initial indexing defers checkpoints.
+    pub(crate) fn journal_conn(&self) -> Result<PooledSqliteConnection, DbError> {
+        let mut conn = self.conn()?;
+        let previous: i64 = conn.pragma_query_value(None, "synchronous", |row| row.get(0))?;
+        if previous < 2 {
+            conn.pragma_update(None, "synchronous", "FULL")?;
+            conn.restore_synchronous = Some(previous);
+        }
+        Ok(conn)
     }
 
     pub(crate) fn begin_initial_index_wal_checkpoint_session(
@@ -910,6 +952,57 @@ mod pool_tests {
             .query_row("SELECT 1", [], |row| row.get::<_, i64>(0))
             .expect("run ordinary query");
         assert_eq!(query_result, 1);
+    }
+
+    #[test]
+    fn fallback_batch_cache_does_not_leak_to_other_pool_users() {
+        let dir = TestDatabaseDirectory::new();
+        let db = Database::open(dir.database_path()).unwrap();
+        let cache = |conn: &Connection| {
+            let size: i64 = conn
+                .pragma_query_value(None, "cache_size", |row| row.get(0))
+                .unwrap();
+            let spill: i64 = conn
+                .pragma_query_value(None, "cache_spill", |row| row.get(0))
+                .unwrap();
+            (size, spill)
+        };
+        let normal = cache(&db.conn().unwrap());
+        {
+            let mut writer = db.conn().unwrap();
+            writer.use_index_batch_cache(131072).unwrap();
+            assert_eq!(cache(&writer), (-131072, 0));
+            assert_eq!(cache(&db.conn().unwrap()), normal);
+        }
+        db.for_each_test_connection(|conn| {
+            assert_eq!(cache(conn), normal);
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn journal_lease_enforces_full_sync_and_restores_policy_after_rollback() {
+        let dir = TestDatabaseDirectory::new();
+        let db = Database::open(dir.database_path()).unwrap();
+        let _index = db.begin_initial_index_wal_checkpoint_session();
+        let level = |conn: &Connection| {
+            conn.pragma_query_value(None, "synchronous", |row| row.get::<_, i64>(0))
+                .unwrap()
+        };
+        {
+            let mut journal = db.journal_conn().unwrap();
+            assert_eq!(level(&journal), 2);
+            let tx = journal.transaction().unwrap();
+            assert_eq!(level(&tx), 2);
+            assert_eq!(level(&db.conn().unwrap()), 1);
+            tx.rollback().unwrap();
+        }
+        db.for_each_test_connection(|conn| {
+            assert_eq!(level(conn), 1);
+            Ok(())
+        })
+        .unwrap();
     }
 
     #[test]

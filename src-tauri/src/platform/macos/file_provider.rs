@@ -213,13 +213,37 @@ const EXPLICIT_CONTENT_PROOF_TTL: std::time::Duration = std::time::Duration::fro
 #[cfg(target_os = "macos")]
 const EXPLICIT_CONTENT_PROOF_MAX_ITEMS: usize = 1024;
 
+#[cfg(any(target_os = "macos", test))]
+fn placeholder_is_dataless(flags: u32) -> bool {
+    // Apple XNU bsd/sys/stat.h, a read-only synthetic flag.
+    const SF_DATALESS: u32 = 0x4000_0000;
+    flags & SF_DATALESS != 0
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn proof_ranges(total: u64) -> [(u64, u64); 2] {
+    const WINDOW: u64 = 64 * 1024;
+    let first = total.min(WINDOW);
+    let last = (total - first).min(WINDOW);
+    [(0, first), (total - last, last)]
+}
+
 #[cfg(target_os = "macos")]
 fn recent_explicit_content_proof(path: &Path) -> Option<MacProviderMaterialization> {
     let evidence = coordinated_user_visible_url_for_execution(path).ok()?;
     let key = evidence.fingerprint()?;
+    use std::os::darwin::fs::MetadataExt;
+    // A provider can evict bytes without replacing the inode. Observe flags
+    // outside the proof lock and never open the item implicitly to test this.
+    let metadata = std::fs::symlink_metadata(path).ok()?;
+    let evicted = !metadata.is_file() || placeholder_is_dataless(metadata.st_flags());
     let Ok(mut proofs) = recent_explicit_content_proofs().lock() else {
         return None;
     };
+    if evicted {
+        proofs.remove(&key);
+        return None;
+    }
     let now = std::time::Instant::now();
     proofs.retain(|_, (_, observed_at)| {
         now.saturating_duration_since(*observed_at) <= EXPLICIT_CONTENT_PROOF_TTL
@@ -378,19 +402,15 @@ where
             }
         }
 
-        const PROOF_RANGE_BYTES: u64 = 64 * 1024;
-        let total = metadata.len();
-        let ranges = if total <= PROOF_RANGE_BYTES {
-            vec![(0_u64, total)]
-        } else {
-            vec![
-                (0_u64, PROOF_RANGE_BYTES),
-                (total - PROOF_RANGE_BYTES, PROOF_RANGE_BYTES),
-            ]
-        };
+        let ranges = proof_ranges(metadata.len());
+        let proof_bytes = ranges[0].1 + ranges[1].1;
+        let mut verified = 0;
         let mut buffer = [0_u8; 16 * 1024];
-        progress(0, total);
+        progress(0, proof_bytes);
         for (offset, length) in ranges {
+            if length == 0 {
+                continue;
+            }
             file.seek(SeekFrom::Start(offset)).map_err(|_| {
                 crate::fs_safety::AtomicMoveError::MacMutationNotSupported(
                     "mac_provider_download_failed",
@@ -415,14 +435,37 @@ where
                     ));
                 }
                 remaining = remaining.saturating_sub(count as u64);
-                progress(total.saturating_sub(remaining), total);
+                verified += count as u64;
+                if verified < proof_bytes {
+                    progress(verified, proof_bytes);
+                }
             }
         }
+        if cancel.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Acquire)) {
+            return Err(crate::fs_safety::AtomicMoveError::MacMutationNotSupported(
+                "mac_provider_materialization_cancelled",
+            ));
+        }
+        let verified_evidence =
+            coordinated_user_visible_url_for_execution(actual).map_err(|_| {
+                crate::fs_safety::AtomicMoveError::MacMutationNotSupported(
+                    "mac_provider_url_changed",
+                )
+            })?;
+        if verified_evidence.stable_url_fingerprint() != initial_evidence.stable_url_fingerprint()
+            || !verified_evidence
+                .physical_identity()
+                .is_some_and(|id| id.matches(opened_identity))
+        {
+            return Err(crate::fs_safety::AtomicMoveError::MacMutationNotSupported(
+                "mac_provider_url_changed",
+            ));
+        }
         remember_recent_explicit_content_proof(
-            &evidence,
+            &verified_evidence,
             MacProviderMaterialization::BoundaryReadable,
         );
-        progress(total, total);
+        progress(verified, proof_bytes);
         Ok(())
     });
     result.map_err(|error| match error {
@@ -500,6 +543,19 @@ mod tests {
         GENERIC_FILE_PROVIDER_MUTATION_AVAILABLE,
     };
     use std::path::Path;
+
+    #[test]
+    fn bounded_proof_never_counts_overlapping_bytes_or_claims_the_whole_large_file() {
+        for total in [0, 1, 65_536, 65_537, 110_000, 131_072, u64::MAX] {
+            let [(start, head), (offset, tail)] = super::proof_ranges(total);
+            assert_eq!(start, 0);
+            assert!(head <= offset);
+            assert_eq!(offset + tail, total);
+            assert_eq!(head + tail, total.min(131_072));
+        }
+        assert!(super::placeholder_is_dataless(0x4000_0002));
+        assert!(!super::placeholder_is_dataless(0x0080_0000));
+    }
 
     #[test]
     fn generic_provider_awareness_is_platform_scoped() {

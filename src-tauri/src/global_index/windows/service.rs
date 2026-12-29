@@ -37,6 +37,10 @@ pub enum IndexServiceCommand {
 pub struct IndexServiceRequest {
     pub protocol_version: u16,
     pub request_id: String,
+    // Present only for a targeted Pause. Older v7 services reject unknown
+    // fields instead of interpreting it as a machine-wide cancellation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pause_operation_id: Option<String>,
     pub command: IndexServiceCommand,
     #[serde(default)]
     pub source: Option<GlobalVolume>,
@@ -152,10 +156,17 @@ impl IndexServiceRequest {
         Self {
             protocol_version: IPC_PROTOCOL_VERSION,
             request_id: uuid::Uuid::new_v4().to_string(),
+            pause_operation_id: None,
             command,
             source,
             filename_first_enabled: crate::global_index::filename_first_enabled(),
         }
+    }
+
+    pub(crate) fn pause_operation(operation_id: &str) -> Self {
+        let mut request = Self::new(IndexServiceCommand::Pause, None);
+        request.pause_operation_id = Some(operation_id.to_owned());
+        request
     }
 
     #[cfg(test)]
@@ -167,6 +178,7 @@ impl IndexServiceRequest {
         Self {
             protocol_version: IPC_PROTOCOL_VERSION,
             request_id: uuid::Uuid::new_v4().to_string(),
+            pause_operation_id: None,
             command,
             source,
             filename_first_enabled,
@@ -180,6 +192,14 @@ pub fn validate_request(request: &IndexServiceRequest) -> Result<(), String> {
     }
     if request.request_id.trim().is_empty() || request.request_id.len() > 128 {
         return Err("invalid_index_service_request_id".to_string());
+    }
+    if let Some(id) = &request.pause_operation_id {
+        if !matches!(request.command, IndexServiceCommand::Pause)
+            || id.trim().is_empty()
+            || id.len() > 128
+        {
+            return Err("invalid_index_service_pause_target".into());
+        }
     }
     match &request.command {
         IndexServiceCommand::StartInitialIndex { source_id }
@@ -547,7 +567,14 @@ fn entry_buffer_size(entry: &GlobalEntryInput) -> usize {
         .sum::<usize>()
 }
 
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub(crate) struct ClientIdentity {
+    pub session: u32,
+    pub process: u32,
+}
+
 pub(crate) trait IndexServiceConnection: Send {
+    fn client_identity(&self) -> ClientIdentity;
     fn send_event(&mut self, event: IndexServiceEvent) -> Result<(), String>;
     fn send_response(&mut self, response: IndexServiceResponse) -> Result<(), String>;
     fn read_lookup_response(
@@ -941,7 +968,12 @@ impl<'a> IndexServiceAdmission<'a> {
 pub(crate) mod visibility;
 
 #[cfg(windows)]
+#[path = "service_deadline.rs"]
+mod pipe_deadline;
+
+#[cfg(windows)]
 mod named_pipe {
+    use super::pipe_deadline;
     use super::{
         validate_request, IndexServiceEvent, IndexServiceFrame, IndexServiceLookupResponse,
         IndexServiceRequest, IndexServiceResponse, INDEX_SERVICE_PIPE,
@@ -1133,6 +1165,7 @@ mod named_pipe {
         pipe: HANDLE,
         request_id: String,
         client: OwnedHandle,
+        identity: super::ClientIdentity,
         previous: Option<String>,
     }
 
@@ -1186,6 +1219,9 @@ mod named_pipe {
     }
 
     impl super::IndexServiceConnection for IndexServiceServerConnection {
+        fn client_identity(&self) -> super::ClientIdentity {
+            self.identity
+        }
         fn send_event(&mut self, event: IndexServiceEvent) -> Result<(), String> {
             IndexServiceServerConnection::send_event(self, event)
         }
@@ -1428,7 +1464,7 @@ mod named_pipe {
         let bytes = read_frame(pipe)?;
         // Reject failed authentication without issuing a blocking flush to
         // a peer which never intends to consume a reply.
-        let client = validate_pipe_client(pipe)?;
+        let (client, identity) = validate_pipe_client(pipe)?;
         let mut request_id = "unknown".to_string();
         let result = (|| {
             let request: IndexServiceRequest = serde_json::from_slice(&bytes)
@@ -1439,6 +1475,7 @@ mod named_pipe {
                 pipe,
                 request_id: request_id.clone(),
                 client,
+                identity,
                 previous: None,
             };
             handler(request, &mut connection)
@@ -1454,8 +1491,12 @@ mod named_pipe {
             };
             let _ = write_frame(pipe, &IndexServiceFrame::Response { response });
         }
-        unsafe { FlushFileBuffers(pipe) };
-        result
+        let flush = pipe_deadline::invoke(pipe_deadline::flush_deadline(), || unsafe {
+            FlushFileBuffers(pipe)
+        })
+        .map(|_| ())
+        .map_err(|error| error.to_string());
+        result.and(flush)
     }
 
     fn accept_and_handle(
@@ -1475,7 +1516,7 @@ mod named_pipe {
         }
         let result = (|| {
             let bytes = read_frame(pipe)?;
-            let client = validate_pipe_client(pipe)?;
+            let (client, identity) = validate_pipe_client(pipe)?;
             let request: IndexServiceRequest = serde_json::from_slice(&bytes)
                 .map_err(|error| format!("index_service_invalid_request: {error}"))?;
             validate_request(&request)?;
@@ -1484,16 +1525,21 @@ mod named_pipe {
                 pipe,
                 request_id,
                 client,
+                identity,
                 previous: None,
             };
             handler(request, &mut connection)
         })();
-        unsafe { FlushFileBuffers(pipe) };
+        let flush = pipe_deadline::invoke(pipe_deadline::flush_deadline(), || unsafe {
+            FlushFileBuffers(pipe)
+        })
+        .map(|_| ())
+        .map_err(|error| error.to_string());
         cleanup_pipe(pipe, security_descriptor);
-        result
+        result.and(flush)
     }
 
-    fn validate_pipe_client(pipe: HANDLE) -> Result<OwnedHandle, String> {
+    fn validate_pipe_client(pipe: HANDLE) -> Result<(OwnedHandle, super::ClientIdentity), String> {
         if unsafe { ImpersonateNamedPipeClient(pipe) } == 0 {
             return Err(format!(
                 "index_service_client_impersonation_failed: {}",
@@ -1557,7 +1603,13 @@ mod named_pipe {
         if normalize_windows_path(&client_path) != normalize_windows_path(&current_path) {
             return Err("index_service_client_executable_mismatch".to_string());
         }
-        Ok(token)
+        Ok((
+            token,
+            super::ClientIdentity {
+                session: session_id,
+                process: process_id,
+            },
+        ))
     }
 
     fn process_image_path(process_id: u32) -> Result<PathBuf, String> {
@@ -1668,7 +1720,7 @@ mod named_pipe {
             ));
         }
         let mut written = 0u32;
-        let ok = unsafe {
+        let (ok, error) = pipe_deadline::invoke(pipe_deadline::frame_deadline(), || unsafe {
             WriteFile(
                 pipe,
                 frame.as_ptr(),
@@ -1676,11 +1728,11 @@ mod named_pipe {
                 &mut written,
                 ptr::null_mut(),
             )
-        };
+        })?;
         if ok == 0 || written as usize != frame.len() {
             return Err(super::IndexServiceCallError::UnknownOutcome(format!(
                 "index_service_pipe_write_failed: {}",
-                unsafe { GetLastError() }
+                error
             )));
         }
         Ok(())
@@ -1691,6 +1743,7 @@ mod named_pipe {
     }
 
     fn read_frame_typed(pipe: HANDLE) -> Result<Vec<u8>, super::IndexServiceCallError> {
+        let deadline = pipe_deadline::frame_deadline();
         let mut frame = Vec::with_capacity(PIPE_BUFFER_BYTES as usize);
         loop {
             if frame.len() >= MAX_FRAME_BYTES {
@@ -1703,7 +1756,7 @@ mod named_pipe {
             let start = frame.len();
             frame.resize(start + chunk_len, 0);
             let mut read = 0u32;
-            let ok = unsafe {
+            let (ok, error) = pipe_deadline::invoke(deadline, || unsafe {
                 ReadFile(
                     pipe,
                     frame[start..].as_mut_ptr(),
@@ -1711,12 +1764,11 @@ mod named_pipe {
                     &mut read,
                     ptr::null_mut(),
                 )
-            };
+            })?;
             frame.truncate(start + read as usize);
             if ok != 0 {
                 break;
             }
-            let error = unsafe { GetLastError() };
             if error != ERROR_MORE_DATA {
                 return Err(super::IndexServiceCallError::UnknownOutcome(format!(
                     "index_service_pipe_read_failed: {error}"
@@ -1754,10 +1806,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn pause_operation_id_is_only_valid_on_a_bounded_pause_request() {
+        let mut request = IndexServiceRequest::pause_operation("operation-1");
+        validate_request(&request).unwrap();
+        let bytes = serde_json::to_vec(&request).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<IndexServiceRequest>(&bytes).unwrap(),
+            request
+        );
+        request.command = IndexServiceCommand::Status;
+        assert!(validate_request(&request).is_err());
+        for target in [" ".to_owned(), "x".repeat(129)] {
+            assert!(validate_request(&IndexServiceRequest::pause_operation(&target)).is_err());
+        }
+    }
+
+    #[test]
     fn rejects_unknown_protocol_and_shutdown_over_ipc() {
         let request = IndexServiceRequest {
             protocol_version: IPC_PROTOCOL_VERSION + 1,
             request_id: "request".to_string(),
+            pause_operation_id: None,
             command: IndexServiceCommand::Status,
             source: None,
             filename_first_enabled: false,
@@ -1782,6 +1851,7 @@ mod tests {
         let legacy_request = IndexServiceRequest {
             protocol_version: 3,
             request_id: "legacy-v3-index".into(),
+            pause_operation_id: None,
             command: IndexServiceCommand::StartInitialIndex {
                 source_id: unapproved.id.clone(),
             },
@@ -1827,6 +1897,7 @@ mod tests {
         let request = IndexServiceRequest {
             protocol_version: IPC_PROTOCOL_VERSION,
             request_id: "request-1".to_string(),
+            pause_operation_id: None,
             command: IndexServiceCommand::Status,
             source: None,
             filename_first_enabled: false,

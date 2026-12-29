@@ -65,6 +65,9 @@ fn filename_first_enabled_for_value(value: Option<&str>) -> bool {
 mod tests;
 
 #[cfg(test)]
+mod hardening_tests;
+
+#[cfg(test)]
 mod filename_first_flag_tests {
     #[test]
     fn filename_first_defaults_to_windows_and_environment_overrides() {

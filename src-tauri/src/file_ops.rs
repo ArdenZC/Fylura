@@ -842,6 +842,9 @@ pub async fn resolve_operation_recovery<R: Runtime>(
         && expected_claim_path
             .as_deref()
             .is_some_and(|path| fs::symlink_metadata(path).is_ok());
+    let recovering_backup = !source_cleanup_recovery
+        && (original.operation_type == "replace"
+            || (is_copy_replacement_log(&original) && original.operation_phase == "manual_review"));
     let recovery_source_path = if source_cleanup_recovery {
         if recovery_claim_exists {
             PathBuf::from(
@@ -857,7 +860,7 @@ pub async fn resolve_operation_recovery<R: Runtime>(
             // claim pathname as the object to delete.
             PathBuf::from(&original.path_before)
         }
-    } else if original.operation_type == "replace" {
+    } else if recovering_backup {
         replacement_backup_path_for_log(&original)
     } else {
         PathBuf::from(
@@ -866,6 +869,7 @@ pub async fn resolve_operation_recovery<R: Runtime>(
                 .ok_or_else(|| "recovery_claim_missing".to_string())?,
         )
     };
+    let mut backup_identity = None;
     let recovery_identity_matches = if source_cleanup_recovery {
         if recovery_claim_exists {
             source_cleanup_claim_identity_matches(&original, &recovery_source_path)
@@ -874,8 +878,13 @@ pub async fn resolve_operation_recovery<R: Runtime>(
             recovery::journal_identity_matches(&original, &recovery_source_path)
                 .map_err(|_| "recovery_source_identity_unreadable".to_string())?
         }
-    } else if original.operation_type == "replace" {
-        replacement_backup_identity_result(&original, &recovery_source_path).is_ok()
+    } else if recovering_backup {
+        let verified = verified_replacement_backup_identity(&original, &recovery_source_path)
+            .map_err(|_| "recovery_claim_identity_mismatch".to_string())?;
+        // A Recovery action may run later on a worker. Rebind the executor
+        // to the verified object, never a new occupant of the same path.
+        backup_identity = Some(verified);
+        true
     } else {
         restore_claim_identity_matches(&original, &recovery_source_path)
             .map_err(|_| "recovery_claim_identity_unreadable".to_string())?
@@ -960,7 +969,7 @@ pub async fn resolve_operation_recovery<R: Runtime>(
     tauri::async_runtime::spawn_blocking(move || {
         let _guard = guard;
         let emitter = TauriOperationProgressEmitter::new(app);
-        let action_result = execute_moves_with_persistence_with_progress_and_app_data(
+        let action_result = execute_moves_with_precondition(
             &db,
             ExecuteMovesRequest {
                 operations: vec![operation],
@@ -969,6 +978,7 @@ pub async fn resolve_operation_recovery<R: Runtime>(
             &emitter,
             app_data_dir,
             None,
+            backup_identity.map(OperationPrecondition::ExpectedIdentity),
         )?;
         let action_log = action_result
             .logs
@@ -1132,7 +1142,11 @@ fn default_recovery_target_path(
     log: &OperationLogDto,
     recovery_source_path: &Path,
 ) -> Result<PathBuf, String> {
-    let preferred = Path::new(&log.path_before);
+    let preferred = if is_replacement_log(log) && log.operation_phase == "manual_review" {
+        Path::new(&log.path_after)
+    } else {
+        Path::new(&log.path_before)
+    };
     let parent = preferred
         .parent()
         .filter(|path| path.is_dir())

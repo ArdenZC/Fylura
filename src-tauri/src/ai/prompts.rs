@@ -65,7 +65,7 @@ pub fn ai_cleanup_analysis_system_prompt(enable_thinking: bool) -> String {
         "Do not invent candidateId values.",
         "Do not invent or rewrite paths.",
         "You may improve category, reason, and riskNote text.",
-        "Return JSON in this exact shape: {\"analyses\":[{\"candidateId\":\"id\",\"tier\":\"Safe\",\"category\":\"可重新生成的依赖目录\",\"suggestedAction\":\"MoveToTrash\",\"confidence\":0.95,\"reason\":\"该目录是 node_modules，通常可通过包管理器重新生成。\",\"riskNote\":\"如果存在 npm link、本地补丁或未提交依赖改动，清理前应确认。\",\"trashAllowed\":true,\"selectedByDefault\":true}]}",
+        "Return JSON in this exact shape: {\"analyses\":[{\"candidateId\":\"id\",\"tier\":\"Review\",\"category\":\"待核实的依赖目录\",\"suggestedAction\":\"Reveal\",\"confidence\":0.8,\"reason\":\"仅凭目录名无法确认内容可以重新生成。\",\"riskNote\":\"请检查是否有手工文件、本地补丁或链接包。\",\"trashAllowed\":false,\"selectedByDefault\":false}]}",
     ];
     if !enable_thinking {
         lines.push("Do not output thinking, reasoning traces, chain-of-thought, or analysis.");

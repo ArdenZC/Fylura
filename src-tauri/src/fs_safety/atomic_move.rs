@@ -1280,6 +1280,30 @@ fn atomic_replace_uncoordinated(
     if std::fs::symlink_metadata(&backup_path).is_ok() {
         return Err(AtomicMoveError::TargetExists);
     }
+    let expected_source = match expected_source_identity {
+        Some(expected)
+            if expected.full_hash.is_some()
+                || (cfg!(target_os = "macos")
+                    && expected.platform_volume_id.is_some()
+                    && expected.platform_file_id.is_some()) =>
+        {
+            expected.clone()
+        }
+        Some(_) => {
+            return Err(AtomicMoveError::SourceClaimFailed(
+                "source identity is incomplete".to_string(),
+            ));
+        }
+        None => identity::capture_namespace_identity(source, cancel).map_err(map_identity_error)?,
+    };
+    // Persist the exact proof passed to claim_source_at, before even the
+    // backup rename. Re-reading the backup after a crash cannot prove ownership.
+    if let Some(observer) = observer.as_deref_mut() {
+        observer(crate::fs_safety::FileOperationEvent::ReplacementPrepared {
+            source: Box::new(expected_source.clone()),
+            backup: Box::new(target_identity.clone()),
+        })?;
+    }
     let mut backup_claim = source_claim::claim_source_at(
         target,
         &target_identity,
@@ -1295,29 +1319,18 @@ fn atomic_replace_uncoordinated(
         &backup_path,
     );
     if let Err(error) = backup_claim.verify_current_namespace_binding() {
-        return Err(map_claim_error(error));
+        // Neither publication nor rollback may rely on an unverified backup
+        // name. Keep both identities and let History expose the discrepancy.
+        let mapped = map_claim_error(error);
+        return Err(if mapped.is_mac_claim_safety_error() {
+            mapped
+        } else {
+            AtomicMoveError::SourceClaimRecoveryRequired(format!(
+                "replacement backup binding could not be verified: {mapped}"
+            ))
+        });
     }
 
-    let expected_source = match expected_source_identity {
-        Some(expected)
-            if expected.full_hash.is_some()
-                || (cfg!(target_os = "macos")
-                    && expected.platform_volume_id.is_some()
-                    && expected.platform_file_id.is_some()) =>
-        {
-            expected.clone()
-        }
-        Some(_) => {
-            let _ = backup_claim.rollback_to_original();
-            return Err(AtomicMoveError::SourceClaimFailed(
-                "source identity is incomplete".to_string(),
-            ));
-        }
-        None => identity::capture_namespace_identity(source, cancel).map_err(|error| {
-            let _ = backup_claim.rollback_to_original();
-            map_identity_error(error)
-        })?,
-    };
     let mut source_claim = match source_claim::claim_source_at(
         source,
         &expected_source,
@@ -1327,14 +1340,19 @@ fn atomic_replace_uncoordinated(
     ) {
         Ok(claim) => claim,
         Err(error) => {
-            let _ = backup_claim.rollback_to_original();
-            return Err(map_claim_error(error));
+            return Err(rollback_replacement(
+                None,
+                &mut backup_claim,
+                map_claim_error(error),
+            ));
         }
     };
     if let Err(error) = notify_phase(&mut observer, "source_claimed") {
-        let _ = source_claim.rollback_to_original();
-        let _ = backup_claim.rollback_to_original();
-        return Err(error);
+        return Err(rollback_replacement(
+            Some(&mut source_claim),
+            &mut backup_claim,
+            error,
+        ));
     }
 
     #[cfg(target_os = "macos")]
@@ -1368,26 +1386,44 @@ fn atomic_replace_uncoordinated(
 
     match commit_result {
         Ok(()) => {
-            notify_phase(&mut observer, "target_committed")?;
-            notify_phase(&mut observer, "source_cleanup_pending")?;
-            notify_phase(&mut observer, "completed")?;
+            for phase in ["target_committed", "source_cleanup_pending", "completed"] {
+                notify_phase(&mut observer, phase)
+                    .map_err(|_| AtomicMoveError::TargetCommittedDurabilityUnknown)?;
+            }
             Ok(AtomicMoveOutcome {
                 method: AtomicMoveMethod::CrossVolumeCopyCommit,
                 commit_state: AtomicMoveCommitState::Completed,
             })
         }
-        Err(error) => {
-            if !error.is_post_commit() {
-                let _ = source_claim.rollback_to_original();
-                if backup_claim.rollback_to_original().is_err() {
-                    return Err(AtomicMoveError::SourceClaimRollbackFailed(
-                        "replacement backup rollback requires manual recovery".to_string(),
-                    ));
-                }
-            }
-            Err(error)
-        }
+        Err(error) if error.is_post_commit() => Err(error),
+        Err(error) => Err(rollback_replacement(
+            Some(&mut source_claim),
+            &mut backup_claim,
+            error,
+        )),
     }
+}
+
+fn rollback_replacement(
+    source: Option<&mut source_claim::SourceClaim>,
+    backup: &mut source_claim::SourceClaim,
+    error: AtomicMoveError,
+) -> AtomicMoveError {
+    // The copy adapter can already have reversed its own claim. Never retry a
+    // failed rollback. Independently try to return the old target exclusively.
+    let source_failure = source
+        .filter(|claim| {
+            claim.current_path() != claim.original_path()
+                && !matches!(error, AtomicMoveError::SourceClaimRollbackFailed(_))
+        })
+        .and_then(|claim| claim.rollback_to_original().err());
+    let backup_failure = backup.rollback_to_original().err();
+    if source_failure.is_some() || backup_failure.is_some() {
+        return AtomicMoveError::SourceClaimRollbackFailed(format!(
+            "replacement requires manual recovery: {error}; source: {source_failure:?}; backup: {backup_failure:?}"
+        ));
+    }
+    error
 }
 
 pub(crate) fn replacement_backup_path(source: &Path, target: &Path) -> std::path::PathBuf {

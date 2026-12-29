@@ -37,6 +37,10 @@ pub(super) struct SpotlightWatcherHandle {
 }
 
 impl SpotlightWatcherHandle {
+    pub(super) fn finished(&self) -> bool {
+        self.thread.as_ref().is_none_or(JoinHandle::is_finished)
+    }
+
     pub(super) fn stop(&mut self) -> Result<(), String> {
         self.stopped.store(true, Ordering::Release);
         self.stop_signal.request_stop();

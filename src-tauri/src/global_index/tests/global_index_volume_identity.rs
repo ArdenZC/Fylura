@@ -164,6 +164,12 @@ fn capability_downgrade_recovery_requires_new_consent_and_preserves_history() {
         assert_eq!(approved.journal_id, original.journal_id);
         assert_eq!(approved.last_full_index_at, Some(111));
         assert_eq!(approved.entry_count, 1);
+        assert!(db
+            .global_index_operation_state(&original.id)
+            .unwrap()
+            .unwrap()
+            .rebuild_pending());
+        assert!(db.search_global_entries("kept", 10, 0).unwrap().is_empty());
         assert_eq!(
             db.conn()
                 .unwrap()

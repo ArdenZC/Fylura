@@ -327,6 +327,7 @@ impl Database {
                     settings,
                 )?;
                 updated += batch_summary.updated;
+                skipped += batch_summary.skipped;
                 needs_confirmation += batch_summary.needs_confirmation;
                 batch.clear();
             }
@@ -341,6 +342,7 @@ impl Database {
                 settings,
             )?;
             updated += batch_summary.updated;
+            skipped += batch_summary.skipped;
             needs_confirmation += batch_summary.needs_confirmation;
         }
 
@@ -413,6 +415,7 @@ impl Database {
                     settings,
                 )?;
                 updated += batch_summary.updated;
+                skipped += batch_summary.skipped;
                 needs_confirmation += batch_summary.needs_confirmation;
                 batch.clear();
             }
@@ -427,6 +430,7 @@ impl Database {
                 settings,
             )?;
             updated += batch_summary.updated;
+            skipped += batch_summary.skipped;
             needs_confirmation += batch_summary.needs_confirmation;
         }
 
@@ -535,6 +539,7 @@ impl Database {
                     settings,
                 )?;
                 updated += batch_summary.updated;
+                skipped += batch_summary.skipped;
                 needs_confirmation += batch_summary.needs_confirmation;
                 batch.clear();
             }
@@ -549,6 +554,7 @@ impl Database {
                 settings,
             )?;
             updated += batch_summary.updated;
+            skipped += batch_summary.skipped;
             needs_confirmation += batch_summary.needs_confirmation;
         }
 
@@ -626,7 +632,7 @@ fn classification_version_for_rules(
 ) -> Result<String, DbError> {
     let rules_version = rule_version_for_rules(rules)?;
     let payload = format!(
-        "{rules_version}:folder_naming_language={}:organize_root_mode={:?}:organize_root_path={}",
+        "{rules_version}:tie_break=id-v1:folder_naming_language={}:organize_root_mode={:?}:organize_root_path={}",
         settings.folder_naming_language,
         settings.organize_root_mode,
         settings.organize_root_path.as_deref().unwrap_or_default()
@@ -726,16 +732,20 @@ fn execute_classification_batch(
                     classified_rule_version = ?16,
                     last_classified_mtime = ?17,
                     last_classified_size = ?18
-                WHERE id = ?1
+                WHERE id = ?1 AND mtime = ?17 AND size = ?18
+                  AND matched_rules = ?19 AND last_classified_at = ?20
+                  AND classified_rule_version = ?21 AND path = ?22 COLLATE BINARY
+                  AND is_stale = ?23 AND classification_status = ?24
+                  AND lifecycle = ?25 AND name = ?26 COLLATE BINARY
+                  AND extension = ?27 COLLATE BINARY AND ctime = ?28
                 "#,
         )?;
 
         for row in batch {
             let classification = classify_indexed_file(row, all_rules, settings)?;
-            if classification.requires_confirmation {
-                needs_confirmation += 1;
-            }
-            stmt.execute(params![
+            // The selection snapshot can predate a user correction, a rename
+            // or another writer's classification. Compare at write time.
+            let changed = stmt.execute(params![
                 row.id,
                 classification.file_type,
                 classification.purpose,
@@ -753,9 +763,22 @@ fn execute_classification_batch(
                 classified_at,
                 rule_version,
                 row.mtime,
-                row.size
+                row.size,
+                row.matched_rules,
+                row.last_classified_at,
+                row.classified_rule_version,
+                row.path,
+                row.is_stale,
+                row.classification_status,
+                row.lifecycle,
+                row.name,
+                row.extension,
+                row.ctime
             ])?;
-            updated += 1;
+            if changed == 1 {
+                updated += 1;
+                needs_confirmation += i64::from(classification.requires_confirmation);
+            }
         }
     }
     if updated > 0 {
@@ -766,7 +789,7 @@ fn execute_classification_batch(
     Ok(RuleExecutionSummary {
         scanned: batch.len() as i64,
         updated,
-        skipped: 0,
+        skipped: batch.len() as i64 - updated,
         needs_confirmation,
         failed_batches: None,
         failed_files: None,
@@ -808,6 +831,9 @@ pub(crate) fn classify_indexed_file(
                     .partial_cmp(&left.1.priority)
                     .unwrap_or(std::cmp::Ordering::Equal)
             })
+            .then_with(|| left.1.id.cmp(&right.1.id))
+            .then_with(|| left.1.source.cmp(&right.1.source))
+            .then_with(|| left.1.name.cmp(&right.1.name))
     });
 
     let top = candidates.first();
@@ -1104,4 +1130,70 @@ fn json_value_to_f64(value: &Value) -> f64 {
 
 fn json_value_to_i64(value: &Value) -> i64 {
     json_value_to_f64(value) as i64
+}
+
+#[cfg(test)]
+mod concurrent_classification_tests {
+    use super::*;
+
+    #[test]
+    fn stale_batch_preserves_correction_and_ignores_input_order_for_ties() {
+        let path =
+            std::env::temp_dir().join(format!("classification-{}.sqlite", uuid::Uuid::new_v4()));
+        let db = Database::open(&path).unwrap();
+        let mut conn = db.conn().unwrap();
+        conn.execute(
+            "INSERT INTO files (id,path,name,extension,size,mtime,ctime,is_dir,state_code)
+            VALUES ('sample','/sample.txt','sample.txt','txt',20,3,3,0,0)",
+            [],
+        )
+        .unwrap();
+        let row = conn
+            .query_row(
+                "SELECT id,path,name,extension,size,mtime,ctime,is_dir,state_code,
+            file_type,purpose,lifecycle,context,risk_level,suggested_action,suggested_target_path,
+            suggested_name,confidence,classification_reason,classification_status,matched_rules,
+            requires_confirmation,content_hash,0,is_stale,last_seen_at,last_classified_at,
+            classified_rule_version,last_classified_mtime,last_classified_size FROM files",
+                [],
+                indexed_file_from_row,
+            )
+            .unwrap();
+        let settings = AppSettings::default();
+        let mut a = legacy_builtin_classification_rules()
+            .into_iter()
+            .find(|rule| evaluate_rule(rule, &row, "Document"))
+            .expect("matching rule");
+        a.id = "a".into();
+        let mut b = a.clone();
+        b.id = "b".into();
+        b.name = "other".into();
+        let f = |rules: &[Rule]| {
+            classify_indexed_file(&row, rules, &settings)
+                .unwrap()
+                .matched_rules
+        };
+        let forward = f(&[a.clone(), b.clone()]);
+        assert_eq!(forward, f(&[b, a]));
+        assert_ne!(forward, "[]");
+        conn.execute(
+            r#"UPDATE files SET matched_rules='["user_correction"]', purpose='user'"#,
+            [],
+        )
+        .unwrap();
+        let result =
+            execute_classification_batch(&mut conn, &[row], &[], "stale", &settings).unwrap();
+        assert_eq!(
+            (result.updated, result.skipped, result.needs_confirmation),
+            (0, 1, 0)
+        );
+        assert_eq!(
+            conn.query_row("SELECT purpose FROM files", [], |r| r.get::<_, String>(0))
+                .unwrap(),
+            "user"
+        );
+        drop(conn);
+        drop(db);
+        let _ = std::fs::remove_file(path);
+    }
 }

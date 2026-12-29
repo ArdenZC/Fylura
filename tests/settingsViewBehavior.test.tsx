@@ -833,6 +833,29 @@ describe("settings view behavior", () => {
     }));
   });
 
+  it("lets an interrupted key be explicitly cleared without turning on AI", async () => {
+    const paused: AISettings = { ...initialAISettings(), enabled: false, apiKeyConfigured: false, credentialRecovery: [null] };
+    mocks.getAISettings.mockResolvedValue(paused);
+    await act(async () => root.render(null));
+    await act(async () => root.render(<SettingsView />));
+    await act(async () => requestSettingsSection("settings-ai"));
+    await flushEffects();
+    expect(container.textContent).toContain("The previous save was interrupted.");
+    const field = container.querySelector<HTMLInputElement>("#settings-ai-api-key")!;
+    expect(field.value).toBe("");
+    expect(field.disabled).toBe(false);
+    const button = (label: string) => [...container.querySelectorAll("button")].find((item) => item.textContent === label)!;
+    const clear = button("Clear saved API key");
+    expect(clear.disabled).toBe(false);
+    await act(async () => clear.click());
+    mocks.getAISettings.mockResolvedValue({ ...paused, credentialRecovery: [] });
+    await act(async () => button("Save AI settings").click());
+    await flushEffects();
+    expect(mocks.saveAISettings).toHaveBeenCalledWith(expect.objectContaining({ enabled: false, apiKey: "", apiKeyAction: "clear" }));
+    expect(container.textContent).not.toContain("The previous save was interrupted.");
+    expect(mocks.testAIProviderConnection).not.toHaveBeenCalled();
+  });
+
   it("uses explicit key actions, clears the visible secret, and rejects failed read-back", async () => {
     await act(async () => requestSettingsSection("settings-ai"));
     const apiKey = container.querySelector<HTMLInputElement>("#settings-ai-api-key")!;

@@ -3364,6 +3364,18 @@ fn transient_row(
     }
 }
 
+impl ActiveTransientFilenameCatalogs {
+    pub(super) fn still_authorized_by(&self, current: &Self) -> bool {
+        self.policy_revision == current.policy_revision
+            && self.catalogs.iter().all(|(id, catalog)| {
+                current
+                    .catalogs
+                    .iter()
+                    .any(|(other_id, other)| id == other_id && Arc::ptr_eq(catalog, other))
+            })
+    }
+}
+
 impl super::pages::Overlay for ActiveTransientFilenameCatalogs {
     fn next_rows(
         &self,

@@ -30,6 +30,7 @@ import {
   locationAvailabilityLabel,
   locationRefSessionId,
   createBrowsePageMerger,
+  nextBrowsePageSize,
   useBrowseSourceOwner,
   type BrowseSourceOwner
 } from "../src/views/fileLibrary/browse/browseSourceOwner";
@@ -370,6 +371,18 @@ describe("W2-04 Browse source owner contracts", () => {
     expect(merge([]).entries).toBe(next.entries);
     expect(merge([first]).entries).toBe(next.entries);
     expect(createBrowsePageMerger()([first]).entries).toHaveLength(1);
+  });
+
+  it("bounds the cost of publishing immutable directory pages without inflating initial reads", () => {
+    expect(nextBrowsePageSize(0)).toBe(32);
+    let publishedRows = 0;
+    for (let loaded = 0; loaded < 100_000;) {
+      const size = nextBrowsePageSize(loaded);
+      expect(size).toBeLessThanOrEqual(256);
+      loaded += size;
+      publishedRows += loaded;
+    }
+    expect(publishedRows).toBeLessThan(20_000_000);
   });
 
   it("deduplicates within the live session and preserves opaque directory refs", () => {

@@ -20,6 +20,9 @@ use crate::{
     window_auth::require_main_window,
 };
 
+mod credential_change;
+use credential_change::{Change, Slots};
+
 pub const AI_SETTINGS_KEY: &str = "ai_settings_v1";
 #[cfg(any(target_os = "windows", target_os = "macos"))]
 const AI_CREDENTIAL_SERVICE: &str = "com.startlan.fylura";
@@ -64,6 +67,10 @@ pub struct AISettings {
     #[serde(default)]
     pub models_path: Option<String>,
     pub auto_refresh_models: bool,
+    /// Read-only recovery hints. The pending slots are owned by the stored
+    /// settings row and can never be supplied by the renderer.
+    #[serde(skip_deserializing, skip_serializing_if = "Slots::is_empty")]
+    pub credential_recovery: Slots,
     pub api_key: String,
     #[serde(default, skip_serializing)]
     pub api_key_action: ApiKeyAction,
@@ -105,6 +112,7 @@ impl Default for AISettings {
             chat_path: "/chat/completions".to_string(),
             models_path: Some("/models".to_string()),
             auto_refresh_models: true,
+            credential_recovery: Slots::new(),
             api_key: String::new(),
             api_key_action: ApiKeyAction::Preserve,
             api_key_configured: false,
@@ -165,13 +173,16 @@ fn read_ai_settings_locked(
     // Return the connection to the pool before keyring calls or migration.
     let mut settings_json = stored_ai_settings_json(db)?;
 
-    let mut settings = match settings_json.as_deref() {
-        Some(value) => serde_json::from_str(value)
-            .map(normalize_ai_settings)
-            .map_err(DbError::from)?,
-        None => AISettings::default(),
+    let (mut settings, blocked) = match settings_json.as_deref() {
+        Some(value) => credential_change::decode(value)?,
+        None => (AISettings::default(), Slots::new()),
     };
-    migrate_legacy_profile_credentials(credentials, &settings)?;
+    settings = normalize_ai_settings(settings);
+    for profile in &settings.custom_profiles {
+        if !blocked.contains(&Some(profile.id.clone())) {
+            migrate_legacy_credential(credentials, Some(&profile.id))?;
+        }
+    }
     if !settings.api_key.is_empty() {
         migrate_legacy_credential(credentials, None)?;
         if credential_get(credentials, None)?.is_none() {
@@ -184,16 +195,26 @@ fn read_ai_settings_locked(
         settings.api_key.clear();
         persist_ai_settings_without_secret(db, &settings)?;
         settings_json = stored_ai_settings_json(db)?;
-    } else {
+    } else if !blocked.contains(&None) {
         migrate_legacy_credential(credentials, None)?;
     }
     let settings_revision = app_setting_value_fingerprint(settings_json.as_deref());
     let active = active_profile_id(&settings).map(str::to_owned);
-    if active.is_none() {
+    if blocked.contains(&active) {
+        settings.enabled = false;
+    } else if active.is_none() {
         settings.api_key = credential_get(credentials, None)?.unwrap_or_default();
     }
+    settings.credential_recovery = blocked;
     for profile in &mut settings.custom_profiles {
-        let key = credential_get(credentials, Some(&profile.id))?;
+        let key = if settings
+            .credential_recovery
+            .contains(&Some(profile.id.clone()))
+        {
+            None
+        } else {
+            credential_get(credentials, Some(&profile.id))?
+        };
         profile.api_key_configured = key.is_some();
         if active.as_deref() == Some(profile.id.as_str()) {
             settings.api_key = key.unwrap_or_default();
@@ -201,6 +222,13 @@ fn read_ai_settings_locked(
     }
     settings.api_key_action = ApiKeyAction::Preserve;
     settings.api_key_configured = !settings.api_key.is_empty();
+    // Another process can have staged a key change during a keyring read.
+    // Compare after returning the original connection to the pool.
+    if stored_ai_settings_json(db)? != settings_json {
+        return Err(DbError::Validation(
+            "ai_credential_recovery_required".into(),
+        ));
+    }
     Ok((settings, settings_revision))
 }
 
@@ -216,8 +244,25 @@ pub fn save_ai_settings_with_store(
     settings: &AISettings,
     credentials: &impl CredentialStore,
 ) -> Result<AISettings, DbError> {
-    let _transaction_guard = credential_transaction()?;
-    let previous_settings = stored_ai_settings(db)?;
+    let guard = credential_transaction()?;
+    let mut original = stored_ai_settings_json(db)?;
+    let (mut previous_settings, blocked) = match original.as_deref() {
+        Some(json) => {
+            let (settings, pending) = credential_change::decode(json)?;
+            (Some(settings), pending)
+        }
+        None => (None, Slots::new()),
+    };
+    // Complete the existing legacy plaintext migration before writing a
+    // recovery snapshot. No rollback path may write a secret to SQLite.
+    if previous_settings
+        .as_ref()
+        .is_some_and(|s| !s.api_key.is_empty())
+    {
+        read_ai_settings_locked(db, credentials, &guard)?;
+        original = stored_ai_settings_json(db)?;
+        previous_settings = original.as_deref().map(serde_json::from_str).transpose()?;
+    }
     let previous_profile_ids = previous_settings
         .as_ref()
         .map(|settings| {
@@ -230,6 +275,13 @@ pub fn save_ai_settings_with_store(
         .unwrap_or_default();
     let mut normalized = normalize_ai_settings(settings.clone());
     validate_ai_settings(&normalized, !cfg!(debug_assertions)).map_err(DbError::Validation)?;
+    let profile_id = active_profile_id(&normalized).map(ToString::to_string);
+    normalized.credential_recovery = blocked.clone();
+    if normalized.api_key_action == ApiKeyAction::Preserve && blocked.contains(&profile_id) {
+        return Err(DbError::Validation(
+            "ai_credential_recovery_required".into(),
+        ));
+    }
     validate_preserved_credential_sources(previous_settings.as_ref(), &normalized, credentials)?;
     let next_profile_ids = normalized
         .custom_profiles
@@ -242,67 +294,42 @@ pub fn save_ai_settings_with_store(
         .cloned()
         .collect::<Vec<_>>();
     removed_profile_ids.sort();
-    let removed_profile_credentials = removed_profile_ids
-        .iter()
-        .map(|profile_id| {
-            Ok(ProfileCredentialSnapshot {
-                id: profile_id.clone(),
-                value: credentials
-                    .get_profile(profile_id)
-                    .map_err(DbError::Validation)?,
-            })
-        })
-        .collect::<Result<Vec<_>, DbError>>()?;
-    let profile_id = active_profile_id(&normalized).map(ToString::to_string);
     let previous_key = credential_get(credentials, profile_id.as_deref())?;
-    // Acquire the database transaction before touching credentials. If the
-    // database cannot provide a transaction, no keyring mutation has occurred
-    // that would need compensation.
-    let mut conn = db.conn()?;
-    let transaction = conn.transaction()?;
-    let mut credential_changed = false;
+    let mut changes = Vec::new();
     match normalized.api_key_action {
-        ApiKeyAction::Preserve => {
-            normalized.api_key = previous_key.clone().unwrap_or_default();
-        }
-        ApiKeyAction::Replace => {
-            if normalized.api_key.is_empty() {
+        ApiKeyAction::Preserve => normalized.api_key = previous_key.unwrap_or_default(),
+        action => {
+            if action == ApiKeyAction::Clear {
+                normalized.api_key.clear();
+            } else if normalized.api_key.is_empty() {
                 return Err(DbError::Validation(
                     "Replacing the AI API key requires a non-empty value.".to_string(),
                 ));
             }
-            credential_set(credentials, profile_id.as_deref(), &normalized.api_key)?;
-            credential_changed = true;
-            verify_credential_change(
-                credentials,
-                profile_id.as_deref(),
-                Some(normalized.api_key.as_str()),
-                previous_key.as_deref(),
-            )?;
-        }
-        ApiKeyAction::Clear => {
-            credential_delete(credentials, profile_id.as_deref())?;
-            credential_changed = true;
-            verify_credential_change(
-                credentials,
-                profile_id.as_deref(),
-                None,
-                previous_key.as_deref(),
-            )?;
-            normalized.api_key.clear();
+            normalized.credential_recovery.remove(&profile_id);
+            changes.push(Change {
+                slot: profile_id,
+                before: previous_key,
+                after: (action == ApiKeyAction::Replace).then(|| normalized.api_key.clone()),
+            });
         }
     }
     if normalized.enabled
         && normalized.provider != AIProviderKind::Ollama
         && normalized.api_key.is_empty()
     {
-        if credential_changed {
-            rollback_credential_change(credentials, profile_id.as_deref(), previous_key.as_deref())
-                .map_err(DbError::Validation)?;
-        }
         return Err(DbError::Validation(
             "Enabled cloud AI providers require a configured API key.".to_string(),
         ));
+    }
+    for id in removed_profile_ids {
+        let slot = Some(id);
+        normalized.credential_recovery.remove(&slot);
+        changes.push(Change {
+            before: credential_get(credentials, slot.as_deref())?,
+            slot,
+            after: None,
+        });
     }
     normalized.api_key_action = ApiKeyAction::Preserve;
     normalized.api_key_configured = !normalized.api_key.is_empty();
@@ -314,83 +341,17 @@ pub fn save_ai_settings_with_store(
             .unwrap_or(false)
             && normalized.api_key_configured;
     }
-    if let Err(error) = persist_ai_settings_in_transaction(&transaction, &normalized) {
-        drop(transaction);
-        if credential_changed {
-            rollback_credential_change(credentials, profile_id.as_deref(), previous_key.as_deref())
-                .map_err(|rollback| {
-                    DbError::Validation(format!(
-                        "AI settings save failed: {error}; credential rollback failed: {rollback}"
-                    ))
-                })?;
-        }
-        return Err(error);
-    }
-    for snapshot in &removed_profile_credentials {
-        if credential_delete(credentials, Some(&snapshot.id)).is_err() {
-            drop(transaction);
-            let restore_error =
-                restore_profile_credentials(credentials, &removed_profile_credentials).err();
-            let active_restore_error = if credential_changed {
-                rollback_credential_change(
-                    credentials,
-                    profile_id.as_deref(),
-                    previous_key.as_deref(),
-                )
-                .err()
-            } else {
-                None
-            };
-            if restore_error.is_some() || active_restore_error.is_some() {
-                return Err(DbError::Validation(
-                    "ai_provider_profile_credential_consistency_error".to_string(),
-                ));
-            }
-            return Err(DbError::Validation(
-                "AI provider profile deletion failed; database changes were rolled back."
-                    .to_string(),
-            ));
-        }
-    }
-    if let Err(error) = transaction.commit() {
-        let restore_error =
-            restore_profile_credentials(credentials, &removed_profile_credentials).err();
-        let active_restore_error = if credential_changed {
-            rollback_credential_change(credentials, profile_id.as_deref(), previous_key.as_deref())
-                .err()
-        } else {
-            None
-        };
-        if restore_error.is_some() || active_restore_error.is_some() {
-            return Err(DbError::Validation(
-                "ai_provider_profile_credential_consistency_error".to_string(),
-            ));
-        }
-        return Err(DbError::from(error));
-    }
+    credential_change::commit(
+        db,
+        credentials,
+        original.as_deref(),
+        previous_settings.as_ref(),
+        &normalized,
+        blocked,
+        &changes,
+    )?;
     db.notify_managed_ai_control_wake();
     Ok(normalized)
-}
-
-struct ProfileCredentialSnapshot {
-    id: String,
-    value: Option<String>,
-}
-
-fn restore_profile_credentials(
-    credentials: &impl CredentialStore,
-    snapshots: &[ProfileCredentialSnapshot],
-) -> Result<(), String> {
-    for snapshot in snapshots {
-        let result = match snapshot.value.as_deref() {
-            Some(value) => credential_set(credentials, Some(&snapshot.id), value),
-            None => credential_delete(credentials, Some(&snapshot.id)),
-        };
-        if result.is_err() {
-            return Err("profile credential restore failed".to_string());
-        }
-    }
-    Ok(())
 }
 
 fn verify_credential_change(
@@ -402,7 +363,7 @@ fn verify_credential_change(
     match credential_get(credentials, profile_id) {
         Ok(actual) if actual.as_deref() == expected => Ok(()),
         Ok(_) => {
-            rollback_credential_change(credentials, profile_id, previous).map_err(|rollback| {
+            write_credential(credentials, profile_id, previous).map_err(|rollback| {
                 DbError::Validation(format!(
                     "credential read-back verification failed; credential rollback failed: {rollback}"
                 ))
@@ -412,7 +373,7 @@ fn verify_credential_change(
             ))
         }
         Err(read_error) => {
-            rollback_credential_change(credentials, profile_id, previous).map_err(|rollback| {
+            write_credential(credentials, profile_id, previous).map_err(|rollback| {
                 DbError::Validation(format!(
                     "credential read-back failed: {read_error}; credential rollback failed: {rollback}"
                 ))
@@ -424,7 +385,7 @@ fn verify_credential_change(
     }
 }
 
-fn rollback_credential_change(
+fn write_credential(
     credentials: &impl CredentialStore,
     profile_id: Option<&str>,
     previous: Option<&str>,
@@ -521,16 +482,6 @@ fn migrate_legacy_credential(
             delete_legacy_credential(credentials, profile_id)
         }
     }
-}
-
-fn migrate_legacy_profile_credentials(
-    credentials: &impl CredentialStore,
-    settings: &AISettings,
-) -> Result<(), DbError> {
-    for profile in &settings.custom_profiles {
-        migrate_legacy_credential(credentials, Some(&profile.id))?;
-    }
-    Ok(())
 }
 
 #[cfg_attr(feature = "native-qa", allow(dead_code))]
@@ -654,22 +605,28 @@ fn is_valid_profile_id(value: &str) -> bool {
 fn persist_ai_settings_without_secret(db: &Database, settings: &AISettings) -> Result<(), DbError> {
     let mut conn = db.conn()?;
     let transaction = conn.transaction()?;
-    persist_ai_settings_in_transaction(&transaction, settings)?;
+    persist_ai_settings_in_transaction(&transaction, settings, &Slots::new())?;
     transaction.commit()?;
     Ok(())
+}
+
+fn secret_free_settings(settings: &AISettings) -> AISettings {
+    let mut persisted = settings.clone();
+    persisted.api_key.clear();
+    persisted.api_key_configured = false;
+    persisted.credential_recovery.clear();
+    for profile in &mut persisted.custom_profiles {
+        profile.api_key_configured = false;
+    }
+    persisted
 }
 
 fn persist_ai_settings_in_transaction(
     transaction: &rusqlite::Transaction<'_>,
     settings: &AISettings,
+    blocked: &Slots,
 ) -> Result<(), DbError> {
-    let mut persisted = settings.clone();
-    persisted.api_key.clear();
-    persisted.api_key_configured = false;
-    for profile in &mut persisted.custom_profiles {
-        profile.api_key_configured = false;
-    }
-    let settings_json = serde_json::to_string(&persisted)?;
+    let settings_json = credential_change::encode(settings, blocked)?;
     transaction.execute(
         r#"
         INSERT INTO app_settings (key, value)
@@ -714,6 +671,7 @@ fn stored_ai_settings_json(db: &Database) -> Result<Option<String>, DbError> {
         .optional()?)
 }
 
+#[cfg(test)]
 fn stored_ai_settings(db: &Database) -> Result<Option<AISettings>, DbError> {
     stored_ai_settings_json(db)?
         .map(|value| serde_json::from_str::<AISettings>(&value).map_err(DbError::from))
@@ -1908,7 +1866,7 @@ fn get_ai_settings_for_request_with_store(
         }
     }
     let guard = credential_transaction().map_err(|error| error.to_string())?;
-    let (saved_settings, _) =
+    let (saved_settings, revision) =
         read_ai_settings_locked(db, credentials, &guard).map_err(|error| error.to_string())?;
     let Some(request_settings) = request_settings else {
         return Ok(saved_settings);
@@ -1919,11 +1877,19 @@ fn get_ai_settings_for_request_with_store(
     if let Some(profile_id) = active_profile_id(&requested) {
         let source_matches = saved_profile(&saved_settings, profile_id)
             .is_some_and(|saved| same_provider_origin(&saved.base_url, &requested.base_url));
-        if source_matches {
+        if source_matches
+            && !saved_settings
+                .credential_recovery
+                .contains(&Some(profile_id.to_owned()))
+        {
             if let Some(api_key) = credentials
                 .get_profile(profile_id)
                 .map_err(|error| error.to_string())?
             {
+                let current = stored_ai_settings_json(db).map_err(|err| err.to_string())?;
+                if app_setting_value_fingerprint(current.as_deref()) != revision {
+                    return Err("ai_credential_recovery_required".into());
+                }
                 requested.api_key = api_key;
                 requested.api_key_configured = true;
                 return Ok(requested);
@@ -1932,7 +1898,9 @@ fn get_ai_settings_for_request_with_store(
         return Ok(requested);
     }
 
-    if ai_key_source_matches(&saved_settings, &requested) {
+    if !saved_settings.credential_recovery.contains(&None)
+        && ai_key_source_matches(&saved_settings, &requested)
+    {
         requested.api_key = saved_settings.api_key;
         requested.api_key_configured = !requested.api_key.is_empty();
     }
@@ -2007,6 +1975,7 @@ fn sanitize_ai_error(message: String, api_key: &str) -> String {
 
 #[cfg(test)]
 mod validation_tests {
+    mod interrupted_save;
     use super::*;
     use std::{
         io::{Read, Write},

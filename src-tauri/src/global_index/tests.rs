@@ -1883,3 +1883,76 @@ mod global_index_volume_identity;
 
 #[path = "tests/watcher_degradation_poll.rs"]
 mod watcher_degradation_poll;
+
+#[test]
+fn changing_the_mount_of_a_stable_volume_retires_paths_and_cursor_atomically() {
+    let path = test_db_path();
+    let db = Database::open(&path).unwrap();
+    let mut volume = test_volume();
+    volume.journal_id = Some("j".into());
+    volume.journal_cursor = Some("123".into());
+    volume.last_full_index_at = Some(99);
+    db.upsert_global_volume(&volume).unwrap();
+    db.upsert_global_entries_batch(&[test_entry(r"C:\Global\old.txt", "old.txt", false)])
+        .unwrap();
+    db.upsert_global_volume(&volume).unwrap();
+    assert_eq!(
+        db.get_global_volume(&volume.id)
+            .unwrap()
+            .unwrap()
+            .journal_cursor
+            .as_deref(),
+        Some("123")
+    );
+    volume.mount_path = r"D:\Global".into();
+    db.upsert_global_volume(&volume).unwrap();
+    let after = db.get_global_volume(&volume.id).unwrap().unwrap();
+    assert_eq!(after.mount_path, volume.mount_path);
+    assert_eq!(
+        (
+            after.journal_id,
+            after.journal_cursor,
+            after.last_full_index_at
+        ),
+        (None, None, None)
+    );
+    assert_eq!(after.entry_count, 0);
+    assert_eq!(after.index_status, INDEX_STATUS_REBUILD_REQUIRED);
+    assert!(db
+        .global_index_operation_state(&volume.id)
+        .unwrap()
+        .unwrap()
+        .rebuild_pending());
+    assert!(db.search_global_entries("old", 10, 0).unwrap().is_empty());
+    drop(db);
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn disconnecting_macos_source_retires_its_baseline_without_revoking_opt_in() {
+    let path = test_db_path();
+    let db = Database::open(&path).unwrap();
+    let mut volume = test_volume();
+    volume.platform = "macos".into();
+    volume.provider = PROVIDER_MACOS_SPOTLIGHT.into();
+    volume.scope_authorization_state = SCOPE_AUTHORIZATION_NOT_REQUIRED.into();
+    volume.mount_path = "/Volumes/External".into();
+    db.upsert_global_volume(&volume).unwrap();
+    let mut entry = test_entry("/Volumes/External/unplugged.txt", "unplugged.txt", false);
+    entry.source_provider = PROVIDER_MACOS_SPOTLIGHT.into();
+    db.upsert_global_entries_batch(&[entry]).unwrap();
+    db.invalidate_missing_global_index_source(&volume.id, false)
+        .unwrap();
+    db.invalidate_missing_global_index_source(&volume.id, false)
+        .unwrap();
+    let after = db.get_global_volume(&volume.id).unwrap().unwrap();
+    assert_eq!(after.index_status, INDEX_STATUS_UNAVAILABLE);
+    assert!(after.enabled);
+    assert_eq!(after.entry_count, 0);
+    assert!(db
+        .search_global_entries("unplugged", 10, 0)
+        .unwrap()
+        .is_empty());
+    drop(db);
+    let _ = std::fs::remove_file(path);
+}

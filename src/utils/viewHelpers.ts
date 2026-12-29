@@ -372,6 +372,7 @@ export function committedLifecycleRecoveryFailure(error: unknown): string | null
 
 export function localizedStableError(error: unknown, t: Translator): string {
   const message = readableError(error);
+  if (message === "ai_credential_recovery_required") return t("aiCredentialRecoveryRequired");
   if (message === "ai_api_key_source_changed_replace_or_clear") return t("aiCredentialSourceChanged");
   if (message === "ai_profile_api_key_source_changed_select_profile") return t("aiProfileCredentialSourceChanged");
   if (message.startsWith("transfer_conflict_type_mismatch")) return t("fmConflictTypeMismatch");

@@ -680,6 +680,7 @@ impl SearchWindowLifecycleState {
         state.revision = state.revision.saturating_add(1);
         state.phase = next;
         if next == SearchWindowPhase::Hidden {
+            crate::global_index::commands::cancel_standalone_search();
             if let Ok(mut last) = self.continuation.lock() {
                 *last = None;
             }
@@ -761,8 +762,8 @@ impl SearchWindowLifecycleState {
         }
         emit(&hiding);
         if let Err(error) = native() {
-            self.restore_snapshot_locked(&previous)?;
-            emit(&previous);
+            let restored = self.restore_snapshot_locked(&previous)?;
+            emit(&restored);
             return Err(error);
         }
         let hidden = self.transition_locked(
@@ -775,13 +776,22 @@ impl SearchWindowLifecycleState {
         Ok(hidden)
     }
 
-    fn restore_snapshot_locked(&self, previous: &SearchWindowSnapshot) -> Result<(), String> {
+    fn restore_snapshot_locked(
+        &self,
+        previous: &SearchWindowSnapshot,
+    ) -> Result<SearchWindowSnapshot, String> {
         let mut state = self
             .snapshot
             .lock()
             .map_err(|_| "search_window_state_unavailable".to_string())?;
-        *state = previous.clone();
-        Ok(())
+        // A renderer can already have observed the in-flight revision.
+        // Restore only the phase, never reuse a revision or a failed session.
+        state.phase = previous.phase;
+        state.revision = state.revision.saturating_add(1);
+        if state.phase == SearchWindowPhase::Hidden {
+            crate::global_index::commands::cancel_standalone_search();
+        }
+        Ok(state.clone())
     }
 }
 
@@ -2151,17 +2161,40 @@ fn show_search_window<R: Runtime>(
     lifecycle
         .show_with_native(
             || {
-                let window = match app.get_webview_window(SEARCH_WINDOW_LABEL) {
-                    Some(window) => window,
+                let (window, created) = match app.get_webview_window(SEARCH_WINDOW_LABEL) {
+                    Some(window) => (window, false),
                     None => {
                         let snapshot = lifecycle.get();
                         lifecycle.record_creation_start(snapshot.session_id);
-                        create_search_window(app)?
+                        (create_search_window(app)?, true)
                     }
                 };
-                resize_search_window_for_state(app, false).map_err(|error| error.to_string())?;
-                window.show().map_err(|error| error.to_string())?;
-                window.set_focus().map_err(|error| error.to_string())?;
+                let shown = resize_search_window_for_state(app, false)
+                    .map_err(|error| error.to_string())
+                    .and_then(|_| window.show().map_err(|error| error.to_string()))
+                    .and_then(|_| window.set_focus().map_err(|error| error.to_string()));
+                if let Err(error) = shown {
+                    if created {
+                        let exit_intent = app.state::<ExitIntentState>();
+                        let teardown =
+                            exit_intent.begin_internal_window_teardown(app.webview_windows().len());
+                        match window.destroy() {
+                            Ok(()) => teardown.complete(),
+                            Err(cleanup) => {
+                                drop(teardown);
+                                let _ = window.hide();
+                                return Err(format!(
+                                    "{error} (search window cleanup failed: {cleanup})"
+                                ));
+                            }
+                        }
+                    } else {
+                        window.hide().map_err(|cleanup| {
+                            format!("{error} (search window hide failed: {cleanup})")
+                        })?;
+                    }
+                    return Err(error);
+                }
                 Ok(())
             },
             |snapshot| emit_search_window_state(app, snapshot),
@@ -2713,7 +2746,34 @@ mod tests {
                 .expect_err("hide failure"),
             "native_hide_failed"
         );
-        assert_eq!(lifecycle.get(), visible);
+        let restored = lifecycle.get();
+        assert_eq!(restored.phase, visible.phase);
+        assert_eq!(restored.session_id, visible.session_id);
+        assert_eq!(restored.revision, visible.revision + 2);
+        assert!(lifecycle
+            .hide_with_native(
+                Some(&SearchWindowMutationRequest {
+                    session_id: visible.session_id,
+                    expected_revision: visible.revision,
+                }),
+                || panic!("a stale dismiss must not run"),
+                |_| {}
+            )
+            .is_err());
+        assert_eq!(
+            lifecycle
+                .hide_with_native(
+                    Some(&SearchWindowMutationRequest {
+                        session_id: restored.session_id,
+                        expected_revision: restored.revision,
+                    }),
+                    || Ok(()),
+                    |_| {}
+                )
+                .unwrap()
+                .phase,
+            SearchWindowPhase::Hidden
+        );
         assert_eq!(
             events.lock().unwrap().as_slice(),
             &[

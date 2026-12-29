@@ -276,8 +276,10 @@ fn main() {
             if let Err(error) = global_index_coordinator.start() {
                 eprintln!("Global index startup failed (non-fatal): {error}");
             }
-            let managed_ai_worker = ManagedAiWorker::start(db.clone());
-            app.manage(managed_ai_worker);
+            match ManagedAiWorker::start(db.clone()) {
+                Ok(worker) => { app.manage(worker); }
+                Err(error) => eprintln!("Managed AI worker unavailable: {error}"),
+            }
             app.manage(ScanJobManager::default());
             let dedupe_jobs = DedupeJobManager::default();
             app.manage(dedupe_jobs.clone());
@@ -440,13 +442,14 @@ fn main() {
                                     .map_err(|error| error.to_string())?;
                                 Ok(())
                             }
-                            MacLifecycleEvent::DidWake
-                            | MacLifecycleEvent::DidMount
-                            | MacLifecycleEvent::DidUnmount
-                            | MacLifecycleEvent::VolumeChanged => {
-                                app_handle
-                                    .state::<fylura_tauri::db::AutomationTriggerCoordinator>()
-                                    .pause();
+                            MacLifecycleEvent::DidMount | MacLifecycleEvent::VolumeChanged => {
+                                // A topology hint is not a process restart. In particular,
+                                // do not mark live analysis/scan runs as interrupted.
+                                lifecycle_coordinator.notify_runtime_resume();
+                                Ok(())
+                            }
+                            MacLifecycleEvent::DidWake | MacLifecycleEvent::DidUnmount => {
+                                let recovery = (|| -> Result<(), String> {
                                 db.recover_dedupe_runs().map_err(|error| error.to_string())?;
                                 db.recover_analysis_runs().map_err(|error| error.to_string())?;
                                 db.recover_content_runs().map_err(|error| error.to_string())?;
@@ -472,13 +475,16 @@ fn main() {
                                     app_handle.state::<DedupeJobManager>().inner().clone(),
                                 )
                                 .map_err(|error| error.to_string())?;
-                                lifecycle_coordinator
-                                    .resume()
-                                    .map_err(|error| error.to_string())?;
+                                Ok(())
+                                })();
+                                // Resume admission even if a separate reconciliation
+                                // failed. The failed domain retains its recovery state.
+                                let index = lifecycle_coordinator.resume()
+                                    .map_err(|error| error.to_string());
                                 app_handle
                                     .state::<fylura_tauri::db::AutomationTriggerCoordinator>()
                                     .resume();
-                                Ok(())
+                                recovery.and(index)
                             }
                         }
                     },
@@ -486,9 +492,6 @@ fn main() {
                 .map_err(|error| error.to_string())?;
             #[cfg(target_os = "macos")]
             qualification_startup_checkpoint("mac_lifecycle_ready");
-            #[cfg(target_os = "macos")]
-            fylura_tauri::scheduler::WorkScheduler::global()
-                .set_native_policy_notifications_available(true);
             app.manage(lifecycle);
             #[cfg(all(target_os = "windows", feature = "native-qa"))]
             fylura_tauri::native_resident_lifecycle_qa::install(app.handle()).map_err(io::Error::other)?;

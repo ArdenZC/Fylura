@@ -42,6 +42,19 @@ impl AutomationWake {
         }
         self.wake();
     }
+    fn wait_after_error(&self, epoch: u64, failures: &mut u32) {
+        let delay_ms = retry_delay_ms(*failures);
+        *failures = failures.saturating_add(1);
+        self.wait(
+            epoch,
+            Some(
+                jiff::Timestamp::now()
+                    .as_millisecond()
+                    .saturating_add(delay_ms),
+            ),
+        );
+    }
+
     fn wait(&self, epoch: u64, deadline: Option<i64>) {
         let state = self
             .state
@@ -94,6 +107,7 @@ impl AutomationTriggerCoordinator {
             Arc::clone(&signal),
         )?;
         let wake = Arc::clone(&signal);
+        let mut failures = 0;
         let worker = std::thread::Builder::new()
             .name("automation-trigger-coordinator".into())
             .spawn(move || loop {
@@ -116,11 +130,12 @@ impl AutomationTriggerCoordinator {
                         Ok(value) => value,
                         Err(error) => {
                             eprintln!("Automation trigger recovery deferred: {error}");
-                            wake.wait(epoch, None);
+                            wake.wait_after_error(epoch, &mut failures);
                             continue;
                         }
                     };
                 let Some(cause) = cause else {
+                    failures = 0;
                     wake.wait(epoch, deadline);
                     continue;
                 };
@@ -188,7 +203,9 @@ impl AutomationTriggerCoordinator {
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .admission = None;
                 if wait_for_hint {
-                    wake.wait(epoch, None);
+                    wake.wait_after_error(epoch, &mut failures);
+                } else {
+                    failures = 0;
                 }
             })
             .map_err(|e| e.to_string())?;
@@ -255,4 +272,15 @@ impl Database {
             wake.wake();
         }
     }
+}
+
+fn retry_delay_ms(failures: u32) -> i64 {
+    (500_i64 << failures.min(6)).min(30_000)
+}
+
+#[test]
+fn transient_trigger_failure_backoff_grows_and_is_bounded() {
+    assert_eq!(retry_delay_ms(0), 500);
+    assert_eq!(retry_delay_ms(3), 4_000);
+    assert_eq!(retry_delay_ms(u32::MAX), 30_000);
 }

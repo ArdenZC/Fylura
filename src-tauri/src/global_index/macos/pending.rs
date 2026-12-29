@@ -40,6 +40,12 @@ impl PendingUpdates {
             self.stale_entry_ids.clear();
             return;
         }
+        // A rename can report the old path as removed and the new path
+        // as added in one Spotlight callback. Only that callback's live
+        // identity wins. A removal in a later callback must still win.
+        // The live set cannot exceed the admission limit below. A callback
+        // may contain far more removals, so consume those without copying.
+        let mut live = HashSet::new();
         for entry in entries {
             let entry_id = entry.entry_id();
             if !self.upserts.contains_key(&entry_id)
@@ -50,9 +56,15 @@ impl PendingUpdates {
                 return;
             }
             self.stale_entry_ids.remove(&entry_id);
+            if !stale_entry_ids.is_empty() {
+                live.insert(entry_id.clone());
+            }
             self.upserts.insert(entry_id, entry);
         }
         for entry_id in stale_entry_ids {
+            if live.contains(&entry_id) {
+                continue;
+            }
             if !self.upserts.contains_key(&entry_id)
                 && !self.stale_entry_ids.contains(&entry_id)
                 && self.unique_pending_identities() >= MAX_PENDING_SPOTLIGHT_ENTRIES
@@ -195,6 +207,45 @@ mod tests {
     use super::*;
     use crate::db::DbError;
     use rusqlite::Connection;
+
+    #[test]
+    fn spotlight_large_removal_callback_counts_distinct_objects_and_precedes_later_deletes() {
+        let mut pending = PendingUpdates::default();
+        let item = input(17);
+        let id = item.entry_id();
+        pending.append_incremental(
+            vec![item],
+            vec![id.clone(); MAX_PENDING_SPOTLIGHT_ENTRIES * 2],
+            false,
+        );
+        assert!(!pending.full_reconcile);
+        assert!(pending.upserts.contains_key(&id));
+        pending.append_incremental(Vec::new(), vec![id.clone()], false);
+        assert!(pending.stale_entry_ids.contains(&id));
+        pending.append_incremental(
+            Vec::new(),
+            (0..MAX_PENDING_SPOTLIGHT_ENTRIES)
+                .map(|n| format!("removed-{n}"))
+                .collect(),
+            false,
+        );
+        assert!(pending.full_reconcile);
+        assert_eq!(pending.unique_pending_identities(), 0);
+    }
+
+    #[test]
+    fn simultaneous_rename_keeps_the_live_path_but_later_delete_wins() {
+        let mut pending = PendingUpdates::default();
+        let mut renamed = input(7);
+        let id = renamed.entry_id();
+        renamed.path = "/tmp/new-name.txt".to_owned();
+        pending.append_incremental(vec![renamed.clone()], vec![id.clone()], false);
+        assert_eq!(pending.upserts[&id].path, renamed.path);
+        assert!(pending.stale_entry_ids.is_empty());
+        pending.append_incremental(vec![], vec![id.clone()], false);
+        assert!(pending.upserts.is_empty());
+        assert!(pending.stale_entry_ids.contains(&id));
+    }
 
     #[test]
     fn failed_second_batch_replays_remaining_rows_or_reconciles_on_restart() {

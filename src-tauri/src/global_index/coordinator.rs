@@ -11,7 +11,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
-    Arc, Mutex,
+    Arc, Condvar, Mutex,
 };
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -66,6 +66,16 @@ pub trait GlobalIndexSink: Send {
         _route: SourceOperationRoute,
     ) -> Result<(), GlobalIndexError> {
         Ok(())
+    }
+    #[cfg(windows)]
+    fn admit_direct_after_not_sent(
+        &mut self,
+        source: &GlobalVolume,
+        operation_id: &str,
+        kind: SourceOperationKind,
+        _service_stopped: fn(i64) -> bool,
+    ) -> Result<(), GlobalIndexError> {
+        self.admit_source_operation(source, operation_id, kind, SourceOperationRoute::Direct)
     }
     fn source_operation_admitted(&self, _volume_id: &str) -> bool {
         false
@@ -182,6 +192,10 @@ pub trait GlobalIndexProvider: Send + Sync {
 
     fn source_enabled_changed(&self, _source_id: &str, _enabled: bool) {}
 
+    fn cancel_service_operation(&self, _operation_id: &str) -> Result<(), GlobalIndexError> {
+        Ok(())
+    }
+
     /// Publish a global coverage revision under the provider's registration
     /// locks. Implementations discard old leases before releasing those locks.
     fn update_coverage_lifecycle(
@@ -208,9 +222,64 @@ pub trait GlobalIndexProvider: Send + Sync {
 struct CoordinatorState {
     running: bool,
     paused: bool,
+    shutdown: bool,
+    active_source: Option<(String, Arc<SourceCancellation>)>,
     last_error: Option<String>,
     transient_busy_status: Option<TransientBusyStatus>,
     transient_busy_source: Option<String>,
+}
+
+/// One per volume operation. Never reset or share it with a successor.
+#[derive(Debug, Default)]
+pub(crate) struct SourceCancellation {
+    flag: Arc<AtomicBool>,
+    service_operation: std::sync::OnceLock<String>,
+    handoff: Mutex<()>,
+    changed: Condvar,
+}
+
+impl SourceCancellation {
+    fn cancel(&self) {
+        let _guard = self
+            .handoff
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.flag.store(true, Ordering::Release);
+        self.changed.notify_all();
+    }
+
+    pub(crate) fn is_cancelled(&self) -> bool {
+        self.flag.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn wait_for_handoff(&self, timeout: Duration) {
+        let guard = self
+            .handoff
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        drop(
+            self.changed
+                .wait_timeout_while(guard, timeout, |_| !self.is_cancelled()),
+        );
+    }
+
+    fn check(&self) -> Result<(), GlobalIndexError> {
+        if self.is_cancelled() {
+            Err(GlobalIndexError::Paused)
+        } else {
+            Ok(())
+        }
+    }
+}
+
+impl CoordinatorState {
+    fn cancel_active(&self, source_id: Option<&str>) {
+        if let Some((id, cancellation)) = &self.active_source {
+            if source_id.is_none_or(|source| source == id) {
+                cancellation.cancel();
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -276,11 +345,25 @@ impl GlobalIndexCoordinator {
     }
 
     pub fn start(&self) -> Result<(), GlobalIndexError> {
+        // A timed-out exit may still be draining native I/O while holding the
+        // worker slot. Reject any late resume without waiting for that slot.
+        if self.state.lock().is_ok_and(|state| state.shutdown) {
+            return Err(GlobalIndexError::Paused);
+        }
+        // Serialize start/resume with pause through publication of the handle.
+        // The worker never acquires this lock.
+        let mut slot = self
+            .worker
+            .lock()
+            .map_err(|_| GlobalIndexError::Provider("coordinator worker lock poisoned".into()))?;
         {
             let mut state = self.state.lock().map_err(|_| {
                 GlobalIndexError::Provider("coordinator state lock poisoned".to_string())
             })?;
-            if state.running {
+            if state.shutdown {
+                return Err(GlobalIndexError::Paused);
+            }
+            if state.running && slot.as_ref().is_some_and(|worker| !worker.is_finished()) {
                 state.paused = false;
                 self.wake.notify(GlobalIndexWakeReason::ExplicitCommand);
                 return Ok(());
@@ -290,8 +373,11 @@ impl GlobalIndexCoordinator {
             state.last_error = None;
             state.transient_busy_status = None;
             state.transient_busy_source = None;
+            self.cancel.store(false, Ordering::Release);
         }
-        self.cancel.store(false, Ordering::Release);
+        if let Some(previous) = slot.take() {
+            let _ = previous.join();
+        }
         self.wake.notify(GlobalIndexWakeReason::Startup);
         let db = self.db.clone();
         let provider = self.provider.clone();
@@ -305,42 +391,46 @@ impl GlobalIndexCoordinator {
                     run_index_with_state(provider, db, cancel.clone(), wake, state.clone());
                 if let Ok(mut state) = state.lock() {
                     state.running = false;
+                    state.active_source = None;
                     state.paused = cancel.load(Ordering::Acquire);
                     state.last_error = result.err().map(|error| error.to_string());
                 }
             })
             .map_err(|error| {
+                if let Ok(mut state) = self.state.lock() {
+                    state.running = false;
+                }
                 GlobalIndexError::Provider(format!("failed to start index worker: {error}"))
             })?;
-        if let Ok(mut slot) = self.worker.lock() {
-            if let Some(previous) = slot.take() {
-                let _ = previous.join();
-            }
-            *slot = Some(worker);
-        }
+        *slot = Some(worker);
         Ok(())
     }
 
     pub fn pause(&self) -> Result<(), GlobalIndexError> {
+        let mut slot = self
+            .worker
+            .lock()
+            .map_err(|_| GlobalIndexError::Provider("coordinator worker lock poisoned".into()))?;
         self.cancel.store(true, Ordering::Release);
+        if let Ok(state) = self.state.lock() {
+            state.cancel_active(None);
+        }
         self.wake.notify(GlobalIndexWakeReason::Shutdown);
-        self.provider.pause()?;
-        if let Ok(mut slot) = self.worker.lock() {
-            if let Some(worker) = slot.take() {
-                let _ = worker.join();
-            }
+        let paused = self.provider.pause();
+        if let Some(worker) = slot.take() {
+            let _ = worker.join();
         }
         let mut state = self.state.lock().map_err(|_| {
             GlobalIndexError::Provider("coordinator state lock poisoned".to_string())
         })?;
         state.paused = true;
+        state.running = false;
         state.transient_busy_status = None;
         state.transient_busy_source = None;
-        Ok(())
+        paused
     }
 
     pub fn resume(&self) -> Result<(), GlobalIndexError> {
-        self.cancel.store(false, Ordering::Release);
         self.wake.notify(GlobalIndexWakeReason::LifecycleResume);
         self.start()
     }
@@ -406,9 +496,20 @@ impl GlobalIndexCoordinator {
         enabled: bool,
     ) -> Result<(), GlobalIndexError> {
         let mut committed = false;
+        let mut service_operation = None;
         let lifecycle_result = self.provider.update_source_lifecycle(source_id, &mut || {
             self.db.set_global_volume_enabled(source_id, enabled)?;
             committed = true;
+            if !enabled {
+                if let Ok(state) = self.state.lock() {
+                    state.cancel_active(Some(source_id));
+                    if let Some((id, cancellation)) = &state.active_source {
+                        if id == source_id {
+                            service_operation = cancellation.service_operation.get().cloned();
+                        }
+                    }
+                }
+            }
             Ok(true)
         });
         if !committed {
@@ -416,6 +517,17 @@ impl GlobalIndexCoordinator {
         }
         self.provider.source_enabled_changed(source_id, enabled);
         self.wake.notify(GlobalIndexWakeReason::ExplicitCommand);
+        // The change is durable. Never send a global Pause, and do not hold
+        // a watcher or database lock across control-pipe I/O.
+        if let Some(target) = service_operation {
+            if let Err(error) = self.provider.cancel_service_operation(&target) {
+                if lifecycle_result.is_ok() {
+                    return Err(GlobalIndexError::Provider(format!(
+                        "global_index_change_committed_recovery_pending: {error}"
+                    )));
+                }
+            }
+        }
         match lifecycle_result {
             Ok(()) => Ok(()),
             Err(error) => {
@@ -480,19 +592,48 @@ impl GlobalIndexCoordinator {
     }
 
     pub fn shutdown(&self) -> Result<(), GlobalIndexError> {
-        self.cancel.store(true, Ordering::Release);
+        self.shutdown_with_timeout(Duration::from_millis(400))
+    }
+
+    fn shutdown_with_timeout(&self, timeout: Duration) -> Result<(), GlobalIndexError> {
+        {
+            let mut state = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            state.shutdown = true;
+            self.cancel.store(true, Ordering::Release);
+            state.cancel_active(None);
+        }
         self.wake.shutdown();
-        self.provider.shutdown()?;
-        if let Ok(mut slot) = self.worker.lock() {
-            if let Some(worker) = slot.take() {
-                let _ = worker.join();
-            }
-        }
-        if let Ok(mut state) = self.state.lock() {
-            state.running = false;
-            state.paused = true;
-        }
-        Ok(())
+        // The exit callback also runs on the UI thread. Neither native watcher
+        // teardown, pipe I/O nor a concurrent pause/join may hold it indefinitely.
+        // Keep the worker and its durable owner until it actually exits.
+        let coordinator = self.clone();
+        let (completed, result) = std::sync::mpsc::sync_channel(1);
+        thread::Builder::new()
+            .name("fylura-global-index-shutdown".into())
+            .spawn(move || {
+                let mut slot = coordinator
+                    .worker
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let shutdown = coordinator.provider.shutdown();
+                if let Some(worker) = slot.take() {
+                    let _ = worker.join();
+                }
+                if let Ok(mut state) = coordinator.state.lock() {
+                    state.running = false;
+                    state.paused = true;
+                }
+                let _ = completed.send(shutdown);
+            })
+            .map_err(|error| {
+                GlobalIndexError::Provider(format!("index shutdown spawn failed: {error}"))
+            })?;
+        result.recv_timeout(timeout).map_err(|error| {
+            GlobalIndexError::Provider(format!("index shutdown not confirmed: {error}"))
+        })?
     }
 
     pub fn provider_status(&self) -> Result<String, GlobalIndexError> {
@@ -506,6 +647,7 @@ impl GlobalIndexCoordinator {
 
 struct DatabaseIndexSink<'a> {
     db: Database,
+    cancellation: Arc<SourceCancellation>,
     previous_cycle_state: Option<&'a Mutex<CoordinatorState>>,
     owners: HashMap<String, SourceOperationOwner>,
     operation_context: HashMap<String, SourceOperationContext>,
@@ -612,6 +754,7 @@ impl<'a> DatabaseIndexSink<'a> {
     fn new(db: Database, previous_cycle_state: Option<&'a Mutex<CoordinatorState>>) -> Self {
         Self {
             db,
+            cancellation: Arc::default(),
             previous_cycle_state,
             owners: HashMap::new(),
             operation_context: HashMap::new(),
@@ -628,6 +771,36 @@ impl<'a> DatabaseIndexSink<'a> {
                 "source write before operation admission: {volume_id}"
             ))
         })
+    }
+
+    fn register_operation(
+        &mut self,
+        source: &GlobalVolume,
+        owner: Option<SourceOperationOwner>,
+        kind: SourceOperationKind,
+        route: SourceOperationRoute,
+    ) -> Result<(), GlobalIndexError> {
+        let Some(owner) = owner else {
+            return Err(GlobalIndexError::SourceBusy(format!(
+                "source {} changed, is disabled, or has another active owner",
+                source.id
+            )));
+        };
+        self.owners.insert(source.id.clone(), owner);
+        // Clear a previous rejection only after successful durable admission.
+        self.clear_previous_busy_status(Some(&source.id));
+        self.operation_context.insert(
+            source.id.clone(),
+            SourceOperationContext {
+                kind,
+                route,
+                provider: source.provider.clone(),
+                scope_observation: super::coverage::ObservationCache::default(),
+            },
+        );
+        self.write_timings
+            .insert(source.id.clone(), SourceWriteTimings::default());
+        Ok(())
     }
 
     fn clear_previous_busy_status(&mut self, admitted: Option<&str>) {
@@ -648,6 +821,9 @@ impl<'a> DatabaseIndexSink<'a> {
 
     fn map_owned_write_error(error: DbError) -> GlobalIndexError {
         match error {
+            DbError::Validation(message) if message == "global_index_persistence_cancelled" => {
+                GlobalIndexError::Paused
+            }
             DbError::Validation(message)
                 if message == "global_index_operation_owner_lost"
                     || message == "global_index_operation_foreign_volume_write" =>
@@ -729,6 +905,7 @@ impl<'a> DatabaseIndexSink<'a> {
         if !self.deferred_initial_sources.contains(volume_id) {
             return Ok(());
         }
+        self.cancellation.check()?;
         let operation_id = owner.operation_id.as_str();
         let (entry_count, staged_policy_revision) = self
             .db
@@ -752,6 +929,7 @@ impl<'a> DatabaseIndexSink<'a> {
         let mut deferred_metadata = Duration::default();
         let needs_metadata = !self.has_service_mft_metadata(volume_id);
         while needs_metadata && offset < entry_count {
+            self.cancellation.check()?;
             let mut batch = self
                 .db
                 .filename_search
@@ -768,7 +946,7 @@ impl<'a> DatabaseIndexSink<'a> {
                 ));
             }
             let metadata_started = Instant::now();
-            enrich_initial_mft_metadata(&mut batch.entries);
+            enrich_initial_mft_metadata(&mut batch.entries, &self.cancellation)?;
             deferred_metadata += metadata_started.elapsed();
             self.db
                 .filename_search
@@ -786,6 +964,7 @@ impl<'a> DatabaseIndexSink<'a> {
                 batch_size,
                 staged_policy_revision,
                 owner,
+                cancellation: &self.cancellation,
             })
             .map_err(Self::map_owned_write_error)?;
         if written != entry_count {
@@ -831,9 +1010,22 @@ impl<'a> DatabaseIndexSink<'a> {
                     "transient_catalog_lost_during_memory_fallback".into(),
                 )
             })?;
+        self.cancellation.check()?;
+        let (started, timing) = self
+            .db
+            .begin_initial_global_source_fts_bulk_build_owned_timed(owner)
+            .map_err(Self::map_owned_write_error)?;
+        self.write_timings
+            .entry(volume_id.to_owned())
+            .or_default()
+            .record_persisted(timing);
+        if started {
+            self.initial_fts_bulk_sources.insert(volume_id.to_owned());
+        }
         let batch_size = initial_mft_persist_batch_size(entry_count);
         let mut offset = 0usize;
         while offset < entry_count {
+            self.cancellation.check()?;
             let mut batch = self
                 .db
                 .filename_search
@@ -852,12 +1044,12 @@ impl<'a> DatabaseIndexSink<'a> {
                 Duration::ZERO
             } else {
                 let metadata_started = Instant::now();
-                enrich_initial_mft_metadata(&mut batch.entries);
+                enrich_initial_mft_metadata(&mut batch.entries, &self.cancellation)?;
                 metadata_started.elapsed()
             };
             let (written, timing) = self
                 .db
-                .upsert_global_entries_batch_owned_timed(&batch.entries, owner)
+                .upsert_mft_fallback_batch(&batch.entries, owner)
                 .map_err(Self::map_owned_write_error)?;
             if written != batch.entries.len() {
                 return Err(GlobalIndexError::ServiceOutcomeUnknown(
@@ -909,8 +1101,12 @@ fn initial_mft_persist_batch_size_for_count(
         .unwrap_or(if entry_count < 250_000 { 4_096 } else { 8_192 })
 }
 
-fn enrich_initial_mft_metadata(entries: &mut [GlobalEntryInput]) {
+fn enrich_initial_mft_metadata(
+    entries: &mut [GlobalEntryInput],
+    cancellation: &SourceCancellation,
+) -> Result<(), GlobalIndexError> {
     for entry in entries {
+        cancellation.check()?;
         if entry.is_directory {
             continue;
         }
@@ -924,6 +1120,7 @@ fn enrich_initial_mft_metadata(entries: &mut [GlobalEntryInput]) {
                 .or(entry.modified_at_fs);
         }
     }
+    cancellation.check()
 }
 
 impl Drop for DatabaseIndexSink<'_> {
@@ -1001,33 +1198,35 @@ impl GlobalIndexSink for DatabaseIndexSink<'_> {
         kind: SourceOperationKind,
         route: SourceOperationRoute,
     ) -> Result<(), GlobalIndexError> {
-        let Some(owner) =
-            self.db
-                .claim_global_index_operation(source, operation_id, kind, route)?
-        else {
-            return Err(GlobalIndexError::SourceBusy(format!(
-                "source {} changed, is disabled, or has another active owner",
-                source.id
-            )));
-        };
-        self.owners.insert(source.id.clone(), owner);
-        // A wake alone does not prove recovery. Once a source really owns a
-        // new operation, show its live progress instead of the previous cycle's
-        // rejection, even if the new baseline takes minutes. A fresh rejection
-        // is reported separately by the current cycle.
-        self.clear_previous_busy_status(Some(&source.id));
-        self.operation_context.insert(
-            source.id.clone(),
-            SourceOperationContext {
-                kind,
-                route,
-                provider: source.provider.clone(),
-                scope_observation: super::coverage::ObservationCache::default(),
-            },
-        );
-        self.write_timings
-            .insert(source.id.clone(), SourceWriteTimings::default());
-        Ok(())
+        if route == SourceOperationRoute::Service {
+            let _ = self
+                .cancellation
+                .service_operation
+                .set(operation_id.to_owned());
+        }
+        self.cancellation.check()?;
+        let owner = self
+            .db
+            .claim_global_index_operation(source, operation_id, kind, route)?;
+        self.register_operation(source, owner, kind, route)
+    }
+
+    #[cfg(windows)]
+    fn admit_direct_after_not_sent(
+        &mut self,
+        source: &GlobalVolume,
+        operation_id: &str,
+        kind: SourceOperationKind,
+        service_stopped: fn(i64) -> bool,
+    ) -> Result<(), GlobalIndexError> {
+        self.cancellation.check()?;
+        let owner = self.db.claim_global_index_direct_after_not_sent(
+            source,
+            operation_id,
+            kind,
+            service_stopped,
+        )?;
+        self.register_operation(source, owner, kind, SourceOperationRoute::Direct)
     }
 
     fn source_operation_admitted(&self, volume_id: &str) -> bool {
@@ -1159,6 +1358,7 @@ impl GlobalIndexSink for DatabaseIndexSink<'_> {
     }
 
     fn write_batch(&mut self, entries: &[GlobalEntryInput]) -> Result<usize, GlobalIndexError> {
+        self.cancellation.check()?;
         #[cfg(windows)]
         let filtered;
         #[cfg(windows)]
@@ -1281,14 +1481,14 @@ impl GlobalIndexSink for DatabaseIndexSink<'_> {
         {
             let mut enriched = entries.to_vec();
             let metadata_started = Instant::now();
-            enrich_initial_mft_metadata(&mut enriched);
+            enrich_initial_mft_metadata(&mut enriched, &self.cancellation)?;
             self.write_timings
                 .entry(volume_id.clone())
                 .or_default()
                 .deferred_metadata += metadata_started.elapsed();
             let (written, timing) = self
                 .db
-                .upsert_global_entries_batch_owned_timed(&enriched, &owner)
+                .upsert_mft_fallback_batch(&enriched, &owner)
                 .map_err(Self::map_owned_write_error)?;
             self.write_timings
                 .entry(volume_id)
@@ -1311,10 +1511,13 @@ impl GlobalIndexSink for DatabaseIndexSink<'_> {
                 self.initial_fts_bulk_sources.insert(volume_id.clone());
             }
         }
-        let (written, timing) = self
-            .db
-            .upsert_global_entries_batch_owned_timed(entries, &owner)
-            .map_err(Self::map_owned_write_error)?;
+        let (written, timing) = if self.fallback_initial_sources.contains(&volume_id) {
+            self.db.upsert_mft_fallback_batch(entries, &owner)
+        } else {
+            self.db
+                .upsert_global_entries_batch_owned_timed(entries, &owner)
+        }
+        .map_err(Self::map_owned_write_error)?;
         self.write_timings
             .entry(volume_id)
             .or_default()
@@ -1323,6 +1526,7 @@ impl GlobalIndexSink for DatabaseIndexSink<'_> {
     }
 
     fn mark_entry_stale(&mut self, entry_id: &str) -> Result<(), GlobalIndexError> {
+        self.cancellation.check()?;
         let owner = self.only_owner()?;
         self.db
             .mark_global_entry_stale_owned(entry_id, owner)
@@ -1338,6 +1542,7 @@ impl GlobalIndexSink for DatabaseIndexSink<'_> {
     ) -> Result<(), GlobalIndexError> {
         let owner = self.owner(volume_id)?.clone();
         self.flush_deferred_initial_mft(volume_id, &owner)?;
+        self.cancellation.check()?;
         if !self
             .db
             .update_global_volume_checkpoint_owned(&owner, journal_id, journal_cursor)?
@@ -1372,6 +1577,7 @@ impl GlobalIndexSink for DatabaseIndexSink<'_> {
         volume_id: &str,
         provider: &str,
     ) -> Result<(), GlobalIndexError> {
+        self.cancellation.check()?;
         let owner = self.owner(volume_id)?;
         if !self
             .db
@@ -1418,6 +1624,7 @@ impl GlobalIndexSink for DatabaseIndexSink<'_> {
     }
 
     fn mark_volume_entries_stale(&mut self, volume_id: &str) -> Result<(), GlobalIndexError> {
+        self.cancellation.check()?;
         let owner = self.owner(volume_id)?;
         self.db
             .mark_global_entries_stale_for_volume_owned(owner)
@@ -1741,13 +1948,14 @@ fn run_index_cycle_with_topology(
             continue;
         }
         let Some(discovered_source) = discovered_by_id.get(&volume.id) else {
-            if volume.platform == "windows" {
-                let replaced = discovered_by_id.values().any(|source| {
-                    source
-                        .volume
-                        .mount_path
-                        .eq_ignore_ascii_case(&volume.mount_path)
-                });
+            if matches!(volume.platform.as_str(), "windows" | "macos") {
+                let replaced = volume.platform == "windows"
+                    && discovered_by_id.values().any(|source| {
+                        source
+                            .volume
+                            .mount_path
+                            .eq_ignore_ascii_case(&volume.mount_path)
+                    });
                 provider.update_source_lifecycle(&volume.id, &mut || {
                     db.invalidate_missing_global_index_source(&volume.id, replaced)?;
                     Ok(true)
@@ -1804,12 +2012,23 @@ fn run_index_cycle_with_topology(
         };
         let use_background_admission =
             is_rebuild || is_initial || provider.requires_background_admission(&source);
+        let cancellation = Arc::new(SourceCancellation::default());
+        {
+            let mut state = state.lock().map_err(|_| {
+                GlobalIndexError::Provider("coordinator state lock poisoned".into())
+            })?;
+            if cancel.load(Ordering::Acquire) {
+                break;
+            }
+            state.active_source = Some((volume.id.clone(), cancellation.clone()));
+        }
+        sink.cancellation = cancellation.clone();
         let result = if use_background_admission {
             run_with_background_admission(
                 provider,
                 &source,
                 &mut sink,
-                cancel,
+                &cancellation.flag,
                 is_initial,
                 is_rebuild,
                 operation_kind,
@@ -1817,11 +2036,19 @@ fn run_index_cycle_with_topology(
         } else {
             match admit_coordinator_operation(provider, &source, &mut sink, operation_kind) {
                 Ok(()) => run_provider_operation(
-                    provider, &source, &mut sink, cancel, is_initial, is_rebuild,
+                    provider,
+                    &source,
+                    &mut sink,
+                    &cancellation.flag,
+                    is_initial,
+                    is_rebuild,
                 ),
                 Err(error) => Err(error),
             }
         };
+        if let Ok(mut state) = state.lock() {
+            state.active_source = None;
+        }
         // A new rejection must stay visible even when another volume starts
         // a long operation in the same cycle.
         if let Some(busy) = result
@@ -1868,7 +2095,7 @@ fn run_index_cycle_with_topology(
                 finish_coordinator_source_operation(
                     &mut sink,
                     &volume.id,
-                    if cancel.load(Ordering::Acquire) {
+                    if cancel.load(Ordering::Acquire) || cancellation.is_cancelled() {
                         INDEX_STATUS_PAUSED
                     } else if let Some(status) = degraded_status {
                         status
@@ -1882,7 +2109,7 @@ fn run_index_cycle_with_topology(
                         Some(now)
                     },
                     Some(now),
-                    is_rebuild && !cancel.load(Ordering::Acquire),
+                    is_rebuild && !cancel.load(Ordering::Acquire) && !cancellation.is_cancelled(),
                 )?;
             }
             Err(GlobalIndexError::Paused) => {
@@ -1895,7 +2122,9 @@ fn run_index_cycle_with_topology(
                     None,
                     false,
                 )?;
-                break;
+                if cancel.load(Ordering::Acquire) {
+                    break;
+                }
             }
             Err(GlobalIndexError::RebuildRequired(message)) => {
                 finish_coordinator_source_operation(
@@ -4029,6 +4258,7 @@ mod tests {
         drop(path);
     }
     include!("coordinator_recovery_tests.rs");
+    include!("coordinator_cancellation_tests.rs");
     include!("coordinator_completion_fence_tests.rs");
     #[cfg(target_os = "windows")]
     include!("coordinator_watcher_lifecycle_tests.rs");

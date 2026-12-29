@@ -225,6 +225,12 @@ struct Connection {
     response_failure: bool,
 }
 impl IndexServiceConnection for Connection {
+    fn client_identity(&self) -> ClientIdentity {
+        ClientIdentity {
+            session: 1,
+            process: 2,
+        }
+    }
     fn send_event(&mut self, event: IndexServiceEvent) -> Result<(), String> {
         self.frames
             .send(IndexServiceFrame::Event {
@@ -572,7 +578,13 @@ fn p1_runtime_busy_reservation_covers_terminal_response_send_success_and_failure
             Some(source()),
         );
         let probe_reservation = runtime
-            .try_begin_index_request(&probe)
+            .try_begin_index_request(
+                &probe,
+                ClientIdentity {
+                    session: 1,
+                    process: 2,
+                },
+            )
             .expect("slot released after terminal response attempt");
         drop(probe_reservation);
         assert!(!runtime.busy.load(Ordering::Acquire));
@@ -587,25 +599,33 @@ fn p1_pause_acknowledged_during_sources_event_is_not_cleared_by_index_start() {
     // Old ordering reset cancel=false *after* Sources and completed as Ready.
     struct PauseOnSources {
         runtime: Arc<ServiceRuntime>,
+        operation_id: String,
         response: Option<IndexServiceResponse>,
         pause_response: Option<IndexServiceResponse>,
         source_events: usize,
         subsequent_events: usize,
     }
     impl IndexServiceConnection for PauseOnSources {
+        fn client_identity(&self) -> ClientIdentity {
+            ClientIdentity {
+                session: 1,
+                process: 2,
+            }
+        }
         fn send_event(&mut self, event: IndexServiceEvent) -> Result<(), String> {
             if matches!(event, IndexServiceEvent::Sources { .. }) {
                 self.source_events += 1;
                 assert_eq!(self.source_events, 1, "unexpected duplicate source event");
                 let mut pause = Self {
                     runtime: self.runtime.clone(),
+                    operation_id: self.operation_id.clone(),
                     response: None,
                     pause_response: None,
                     source_events: 0,
                     subsequent_events: 0,
                 };
                 self.runtime.handle_request(
-                    IndexServiceRequest::new(IndexServiceCommand::Pause, None),
+                    IndexServiceRequest::pause_operation(&self.operation_id),
                     &mut pause,
                 )?;
                 self.pause_response = pause.response;
@@ -638,6 +658,7 @@ fn p1_pause_acknowledged_during_sources_event_is_not_cleared_by_index_start() {
     );
     let mut connection = PauseOnSources {
         runtime: runtime.clone(),
+        operation_id: request.request_id.clone(),
         response: None,
         pause_response: None,
         source_events: 0,

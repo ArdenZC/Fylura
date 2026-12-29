@@ -601,8 +601,10 @@ pub(crate) fn copy_commit_claim(
         if claim.kind() == ClaimedEntryKind::Directory {
             return copy_directory_claim(claim, target_parent, target_name, cancel, observer);
         }
-        let _ = claim.rollback_to_original();
-        return Err(AtomicMoveError::CrossVolumeDirectoryMoveUnsupported);
+        return rollback_before_publish(
+            claim,
+            AtomicMoveError::CrossVolumeDirectoryMoveUnsupported,
+        );
     }
     if is_cancelled(cancel) {
         return rollback_before_publish(claim, AtomicMoveError::Cancelled);
@@ -3228,7 +3230,10 @@ mod tests {
         let mut observer = |event: crate::fs_safety::FileOperationEvent| {
             match event {
                 crate::fs_safety::FileOperationEvent::CopySession(_) => {}
-                crate::fs_safety::FileOperationEvent::DurableRange(_) => unreachable!(),
+                crate::fs_safety::FileOperationEvent::DurableRange(_)
+                | crate::fs_safety::FileOperationEvent::ReplacementPrepared { .. } => {
+                    unreachable!()
+                }
                 crate::fs_safety::FileOperationEvent::Phase(phase) => phases.push(phase),
                 crate::fs_safety::FileOperationEvent::Progress(progress) => {
                     progress_events.push(progress)

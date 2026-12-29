@@ -32,6 +32,15 @@ import { filteredSelection, invertLoadedSelection, mergeMarqueeSelection } from 
 import { useBrowseSearchFocus, type SearchFocusState } from "./useBrowseSearchFocus";
 
 export const BROWSE_PAGE_SIZE = 32;
+
+// Keep the first paint small. Amortize immutable snapshot publication as a
+// directory grows, up to the workspace provider's page limit.
+export function nextBrowsePageSize(loaded: number) {
+  if (loaded < 256) return BROWSE_PAGE_SIZE;
+  if (loaded < 1024) return 64;
+  if (loaded < 4096) return 128;
+  return 256;
+}
 export const QUERY_SCAN_PAGE_BATCH = 8;
 
 export type BrowseEnumerationState = "idle" | "loading" | "loading_more" | "partial" | "complete" | "failed";
@@ -839,8 +848,11 @@ export function useBrowseSourceOwner({
     loadingPageRef.current = activePage;
     setEnumerationState("loading_more");
     try {
+      const ordinaryPageSize = searchFocus === null && !isQueryActive
+        ? nextBrowsePageSize(entriesRef.current.length)
+        : BROWSE_PAGE_SIZE;
       const scan = await scanNextBrowsePages({
-        loadPage: (moreInBatch) => controller.workspace.nextPage(locateSize || BROWSE_PAGE_SIZE, {
+        loadPage: (moreInBatch) => controller.workspace.nextPage(locateSize || ordinaryPageSize, {
           deferEmptyProgress: moreInBatch && query.sort !== undefined
         }),
         scanEmptyPages: !!locateSize || scanEmptyQueryPages,

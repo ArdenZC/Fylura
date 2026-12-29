@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { releaseThumbnailBlobUrl, THUMBNAIL_BLOB_SETTLE_TIMEOUT_MS } from "../src/views/fileLibrary/list/thumbnailBlobUrl";
+import { MAX_SETTLING_THUMBNAILS, releaseThumbnailBlobUrl, THUMBNAIL_BLOB_SETTLE_TIMEOUT_MS } from "../src/views/fileLibrary/list/thumbnailBlobUrl";
 
 const read = (file: string) => readFileSync(resolve(file), "utf8");
 
@@ -104,6 +104,16 @@ describe("Issue #502: Grid Blob URL retention during rapid unmounts", () => {
     vi.clearAllTimers();
     vi.useRealTimers();
     vi.unstubAllGlobals();
+  });
+
+  it("bounds the combined detached image backlog across panes", () => {
+    const revoke = setup();
+    for (let i = 0; i < MAX_SETTLING_THUMBNAILS + 4; i++) releaseThumbnailBlobUrl(`blob:scroll-${i}`, false);
+    expect(revoke).toHaveBeenCalledTimes(4);
+    expect(revoke).toHaveBeenNthCalledWith(1, "blob:scroll-0");
+    expect(vi.getTimerCount()).toBe(MAX_SETTLING_THUMBNAILS);
+    vi.advanceTimersByTime(THUMBNAIL_BLOB_SETTLE_TIMEOUT_MS);
+    expect(revoke).toHaveBeenCalledTimes(MAX_SETTLING_THUMBNAILS + 4);
   });
 
   it("retains a pending URL until the detached image actually loads, then revokes once", () => {

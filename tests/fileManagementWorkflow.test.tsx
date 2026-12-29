@@ -709,6 +709,17 @@ describe("File Library manual management workflow", () => {
     expect(button(t("fmHistory"))).toBeTruthy();
     expect([...document.querySelectorAll("button")].some((item) => item.textContent?.trim() === t("fmRetrySafe"))).toBe(false);
   });
+  it("keeps a folder partially moved with skipped children out of the failed state", async () => {
+    const logs = result(["success", "skipped"]).map((item) => ({
+      ...item, source_path: `${folderTicket.path}/${item.old_name}`, path_before: `${folderTicket.path}/${item.old_name}`
+    }));
+    useFileManagementStore.setState({ clipboard: { action: "move", tickets: [folderTicket] } });
+    vi.mocked(api.previewTransfer).mockResolvedValueOnce(folderPlan("move"));
+    vi.mocked(api.executeTransfer).mockResolvedValueOnce({ batch_id: "batch", logs });
+    await render(); await click(t("fmPaste"));
+    expect(useFileManagementStore.getState().statuses[folderTicket.id]).toBe(t("fmTaskPartial"));
+    expect(useFileManagementStore.getState().clipboard?.tickets).toEqual([folderTicket]);
+  });
   it.each([
     ["failed", "fmTaskPartial"],
     ["skipped", "fmTaskPartial"],

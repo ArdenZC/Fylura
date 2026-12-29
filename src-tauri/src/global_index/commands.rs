@@ -38,6 +38,10 @@ impl Lane {
 static MAIN: Lane = Lane::new();
 static SEARCH: Lane = Lane::new();
 
+pub(crate) fn cancel_standalone_search() {
+    SEARCH.generation.fetch_add(1, Ordering::AcqRel);
+}
+
 #[tauri::command]
 pub async fn search_global_entries<R: Runtime>(
     window: WebviewWindow<R>,
@@ -48,12 +52,25 @@ pub async fn search_global_entries<R: Runtime>(
 ) -> Result<GlobalSearchResponse, String> {
     let (request_id, normalized_query, offset) = validate_global_search_request(&request)?;
     let standalone = window.label() == crate::window_auth::SEARCH_WINDOW_LABEL;
-    let session = standalone.then(|| lifecycle.begin_query());
     let lane = if standalone { &SEARCH } else { &MAIN };
     let ticket = lane
         .generation
         .fetch_add(1, Ordering::AcqRel)
         .wrapping_add(1);
+    // Publish the ticket before checking visibility. A concurrent dismissal
+    // either supersedes this ticket or is already visible to the check.
+    let session = if standalone {
+        use crate::app_control::SearchWindowPhase;
+        if matches!(
+            lifecycle.get().phase,
+            SearchWindowPhase::Hidden | SearchWindowPhase::Hiding
+        ) {
+            return Err("global_search_superseded".into());
+        }
+        Some(lifecycle.begin_query())
+    } else {
+        None
+    };
     let superseded = move || lane.generation.load(Ordering::Acquire) != ticket;
     let permit = lane
         .permit
@@ -83,6 +100,9 @@ pub async fn search_global_entries<R: Runtime>(
     })
     .await
     .map_err(|_| "global_search_worker_failed".to_string())??;
+    if superseded() {
+        return Err("global_search_superseded".into());
+    }
     if let (Some(session), Some(filters)) = (session, filters) {
         page.continuation_id =
             lifecycle.remember_query(session, page.normalized_query.clone(), filters, superseded);
@@ -179,7 +199,8 @@ fn search_page(
                 readable(row)
                     && (!transient
                         || !db.global_entry_is_transient(&row.id)
-                        || revalidated_global_entry(db, &row.id).is_ok())
+                        || revalidated_global_entry_on(db, &tx, &row.id)
+                            .is_ok_and(|entry| entry.path == row.path))
             },
             cancelled,
             active.as_ref().map(|a| a as &dyn super::pages::Overlay),
@@ -194,6 +215,22 @@ fn search_page(
                 .map_err(global_index_database_error)?;
         }
         tx.commit().map_err(|_| "global_search_page_failed")?;
+        if let Some(previous) = active {
+            // Recheck transient access after releasing the read snapshot, on
+            // the same lease. Ordinary progress on a busy volume is allowed.
+            let policy =
+                super::coverage::load_policy(guard.0).map_err(global_index_database_error)?;
+            let current = db
+                .filename_search
+                .active_transient_catalogs(guard.0, policy.revision)
+                .map_err(|_| "global_search_page_failed")?;
+            if !current
+                .as_ref()
+                .is_some_and(|active| previous.still_authorized_by(active))
+            {
+                return Err("global_search_cursor_stale".into());
+            }
+        }
         pos.visible = pos.visible.saturating_add(results.len() as u32);
         pos.offset = offset.saturating_add(limit);
         let visible = pos.visible;
@@ -201,6 +238,7 @@ fn search_page(
         let next = more.then_some(pos.offset);
         let cursor = more.then(|| pos.save()).transpose()?;
         let snapshot = repository::GlobalSearchSnapshot {
+            filename_first: false,
             results,
             source_health,
             source_revision,
@@ -229,12 +267,7 @@ fn search_page(
             generation,
         )?;
         if let Some(row) = snapshot.results.last() {
-            pos.following_fast_page(
-                row,
-                &normalized_query,
-                db.filename_search.is_enabled()
-                    && super::search::filename_relevance_query_supported(&normalized_query),
-            );
+            pos.following_fast_page(row, &normalized_query, snapshot.filename_first);
         }
         snapshot.results = filter_live_transient_search_results(db, snapshot.results);
         snapshot.results.retain_mut(readable);
@@ -416,10 +449,13 @@ fn global_search_result_state(
 }
 
 #[tauri::command]
-pub fn get_global_index_status(
+pub async fn get_global_index_status(
     coordinator: State<'_, GlobalIndexCoordinator>,
 ) -> Result<GlobalIndexStatus, String> {
-    load_global_index_status(coordinator.inner())
+    let coordinator = coordinator.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || load_global_index_status(&coordinator))
+        .await
+        .map_err(|_| "global_index_worker_failed".to_string())?
 }
 
 /// Collapse only inert unsupported duplicates (e.g. reconnected cloud mounts).
@@ -450,12 +486,10 @@ pub(crate) fn newest_row_per_mount_path(mut volumes: Vec<GlobalVolume>) -> Vec<G
 }
 
 #[tauri::command]
-pub fn list_global_index_sources(
+pub async fn list_global_index_sources(
     db: State<'_, Database>,
 ) -> Result<Vec<GlobalIndexSource>, String> {
-    let volumes = db
-        .list_global_volumes()
-        .map_err(global_index_database_error)?;
+    let volumes = managed_db_task(db.inner().clone(), |db| db.list_global_volumes()).await?;
     Ok(newest_row_per_mount_path(volumes)
         .into_iter()
         .map(|volume| GlobalIndexSource {
@@ -473,69 +507,92 @@ pub fn list_global_index_sources(
         .collect())
 }
 
+// Preserve control ordering without running joins, provider IPC or SQLite writes on
+// the webview thread. Keep the permit in the worker if the caller goes away.
+static INDEX_CONTROL: Semaphore = Semaphore::const_new(1);
+
+async fn run_index_control(
+    index: GlobalIndexCoordinator,
+    command: impl FnOnce(GlobalIndexCoordinator) -> Result<(), GlobalIndexError> + Send + 'static,
+) -> Result<(), String> {
+    let permit = INDEX_CONTROL
+        .acquire()
+        .await
+        .map_err(|_| "global_index_worker_failed")?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let _permit = permit;
+        command(index).map_err(global_index_error_message)
+    })
+    .await
+    .map_err(|_| "global_index_worker_failed".to_string())?
+}
+
 #[tauri::command]
-pub fn start_global_index<R: Runtime>(
+pub async fn start_global_index<R: Runtime>(
     window: WebviewWindow<R>,
     coordinator: State<'_, GlobalIndexCoordinator>,
 ) -> Result<(), String> {
     require_main_window(&window)?;
-    coordinator.start().map_err(global_index_error_message)
+    run_index_control(coordinator.inner().clone(), move |index| index.start()).await
 }
 
 #[tauri::command]
-pub fn pause_global_index<R: Runtime>(
+pub async fn pause_global_index<R: Runtime>(
     window: WebviewWindow<R>,
     coordinator: State<'_, GlobalIndexCoordinator>,
 ) -> Result<(), String> {
     require_main_window(&window)?;
-    coordinator.pause().map_err(global_index_error_message)
+    run_index_control(coordinator.inner().clone(), move |index| index.pause()).await
 }
 
 #[tauri::command]
-pub fn resume_global_index<R: Runtime>(
+pub async fn resume_global_index<R: Runtime>(
     window: WebviewWindow<R>,
     coordinator: State<'_, GlobalIndexCoordinator>,
 ) -> Result<(), String> {
     require_main_window(&window)?;
-    coordinator.resume().map_err(global_index_error_message)
+    run_index_control(coordinator.inner().clone(), move |index| index.resume()).await
 }
 
 #[tauri::command]
-pub fn rebuild_global_index_source<R: Runtime>(
+pub async fn rebuild_global_index_source<R: Runtime>(
     window: WebviewWindow<R>,
     coordinator: State<'_, GlobalIndexCoordinator>,
     source_id: Option<String>,
 ) -> Result<(), String> {
     require_main_window(&window)?;
-    coordinator
-        .rebuild(source_id)
-        .map_err(global_index_error_message)
+    run_index_control(coordinator.inner().clone(), move |index| {
+        index.rebuild(source_id)
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn set_global_index_source_enabled<R: Runtime>(
+pub async fn set_global_index_source_enabled<R: Runtime>(
     window: WebviewWindow<R>,
     coordinator: State<'_, GlobalIndexCoordinator>,
     source_id: String,
     enabled: bool,
 ) -> Result<(), String> {
     require_main_window(&window)?;
-    coordinator
-        .set_source_enabled(&source_id, enabled)
-        .map_err(global_index_error_message)
+    run_index_control(coordinator.inner().clone(), move |index| {
+        index.set_source_enabled(&source_id, enabled)
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn authorize_global_index_source<R: Runtime>(
+pub async fn authorize_global_index_source<R: Runtime>(
     window: WebviewWindow<R>,
     coordinator: State<'_, GlobalIndexCoordinator>,
     source_id: String,
     confirmed: bool,
 ) -> Result<(), String> {
     require_main_window(&window)?;
-    coordinator
-        .authorize_source(&source_id, confirmed)
-        .map_err(global_index_error_message)
+    run_index_control(coordinator.inner().clone(), move |index| {
+        index.authorize_source(&source_id, confirmed)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -553,49 +610,58 @@ pub fn reveal_global_search_result(
     crate::file_ops::reveal_in_folder(entry.path)
 }
 
-#[tauri::command]
-pub fn list_managed_scopes(db: State<'_, Database>) -> Result<Vec<ManagedScope>, String> {
-    db.list_managed_scopes()
-        .map_err(global_index_database_error)
+async fn managed_db_task<T: Send + 'static>(
+    db: Database,
+    task: impl FnOnce(Database) -> Result<T, DbError> + Send + 'static,
+) -> Result<T, String> {
+    tauri::async_runtime::spawn_blocking(move || task(db).map_err(global_index_database_error))
+        .await
+        .map_err(|_| "global_index_worker_failed".to_string())?
 }
 
 #[tauri::command]
-pub fn add_managed_scope<R: Runtime>(
+pub async fn list_managed_scopes(db: State<'_, Database>) -> Result<Vec<ManagedScope>, String> {
+    managed_db_task(db.inner().clone(), move |db| db.list_managed_scopes()).await
+}
+
+#[tauri::command]
+pub async fn add_managed_scope<R: Runtime>(
     window: WebviewWindow<R>,
     db: State<'_, Database>,
     request: AddManagedScopeRequest,
 ) -> Result<ManagedScope, String> {
     require_main_window(&window)?;
-    db.add_managed_scope(request)
-        .map_err(global_index_database_error)
+    managed_db_task(db.inner().clone(), move |db| db.add_managed_scope(request)).await
 }
 
 #[tauri::command]
-pub fn remove_managed_scope<R: Runtime>(
+pub async fn remove_managed_scope<R: Runtime>(
     window: WebviewWindow<R>,
     db: State<'_, Database>,
     id: String,
 ) -> Result<bool, String> {
     require_main_window(&window)?;
-    db.remove_managed_scope(&id)
-        .map_err(global_index_database_error)
+    managed_db_task(db.inner().clone(), move |db| db.remove_managed_scope(&id)).await
 }
 
 #[tauri::command]
-pub fn update_managed_scope_policy<R: Runtime>(
+pub async fn update_managed_scope_policy<R: Runtime>(
     window: WebviewWindow<R>,
     db: State<'_, Database>,
     request: UpdateManagedScopePolicyRequest,
 ) -> Result<ManagedScope, String> {
     require_main_window(&window)?;
-    db.update_managed_scope_policy(request)
-        .map_err(global_index_database_error)
+    managed_db_task(db.inner().clone(), move |db| {
+        db.update_managed_scope_policy(request)
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn get_ai_management_status(db: State<'_, Database>) -> Result<AiManagementStatus, String> {
-    db.ai_management_status()
-        .map_err(global_index_database_error)
+pub async fn get_ai_management_status(
+    db: State<'_, Database>,
+) -> Result<AiManagementStatus, String> {
+    managed_db_task(db.inner().clone(), move |db| db.ai_management_status()).await
 }
 
 fn global_index_database_error(error: DbError) -> String {
@@ -643,15 +709,23 @@ pub(crate) fn revalidated_global_entry(
     db: &Database,
     entry_id: &str,
 ) -> Result<GlobalEntry, String> {
+    let conn = db.conn().map_err(global_index_database_error)?;
+    revalidated_global_entry_on(db, &conn, entry_id)
+}
+
+fn revalidated_global_entry_on(
+    db: &Database,
+    conn: &rusqlite::Connection,
+    entry_id: &str,
+) -> Result<GlobalEntry, String> {
     if entry_id.trim().is_empty() || entry_id.len() > 256 {
         return Err("global_search_entry_id_invalid".to_string());
     }
     let entry = db
-        .get_global_entry_or_transient(entry_id)
+        .get_global_entry_or_transient_on(conn, entry_id)
         .map_err(global_index_database_error)?
         .ok_or_else(|| "global_search_result_not_found".to_string())?;
-    let volume = db
-        .get_global_volume(&entry.volume_id)
+    let volume = Database::get_global_volume_on(conn, &entry.volume_id)
         .map_err(global_index_database_error)?
         .ok_or_else(|| "global_search_source_not_found".to_string())?;
     if !volume.enabled {
@@ -664,8 +738,7 @@ pub(crate) fn revalidated_global_entry(
         // absent so stale renderer state cannot reveal that entry or activate it.
         return Err("global_search_result_not_found".to_string());
     }
-    if let Some(reason) = db
-        .entry_coverage_rejection(entry_id)
+    if let Some(reason) = Database::entry_coverage_rejection_on(conn, entry_id)
         .map_err(global_index_database_error)?
     {
         return Err(reason.into());
@@ -710,9 +783,11 @@ fn trusted_global_provider(provider: &str) -> bool {
 }
 
 fn path_is_same_or_child(path: &str, root: &str) -> bool {
-    let path = normalize_path(path).trim_end_matches('/').to_string();
-    let root = normalize_path(root).trim_end_matches('/').to_string();
-    !root.is_empty() && (path == root || path.starts_with(&format!("{root}/")))
+    let path = normalize_path(path);
+    let root = normalize_path(root);
+    !root.is_empty()
+        && !path.split('/').any(|part| matches!(part, "." | ".."))
+        && repository::path_is_within(&path, &root)
 }
 
 fn live_entry_identity_matches(entry: &GlobalEntry, metadata: &fs::Metadata) -> bool {
@@ -727,7 +802,12 @@ fn live_entry_identity_matches(entry: &GlobalEntry, metadata: &fs::Metadata) -> 
         .is_some();
     }
     if let Some(path_identity) = entry.platform_file_id.strip_prefix("path:") {
-        return path_identity == normalize_path(&entry.path);
+        // A Spotlight metadata event can outlive its object. A path-only
+        // fallback cannot prove that the replacement is the indexed item.
+        return !matches!(
+            entry.source_provider.as_str(),
+            PROVIDER_MACOS_SPOTLIGHT | PROVIDER_MACOS_FSEVENTS_RECONCILE
+        ) && path_identity == normalize_path(&entry.path);
     }
     live_native_file_id(&entry.path, metadata)
         .is_some_and(|identity| identity == entry.platform_file_id)
@@ -1083,6 +1163,11 @@ mod tests {
         assert!(!trusted_global_provider("renderer-cache"));
         assert!(path_is_same_or_child("/volume/reports/a.txt", "/volume"));
         assert!(!path_is_same_or_child("/volume-escape/a.txt", "/volume"));
+        assert!(path_is_same_or_child("/Users/test/file", "/"));
+        assert!(path_is_same_or_child("/", "/"));
+        assert!(!path_is_same_or_child("relative", "/"));
+        assert!(!path_is_same_or_child("/foo/../bar", "/foo"));
+        assert!(!path_is_same_or_child("/Users/test", ""));
     }
     #[cfg(any(windows, target_os = "macos"))]
     #[test]

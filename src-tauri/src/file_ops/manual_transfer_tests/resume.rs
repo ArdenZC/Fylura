@@ -332,9 +332,75 @@ fn s08_resume_rejects_changes_and_never_publishes_unverified_bytes() {
             assert_eq!(meter.written.get(), 80 * MIB);
             assert!(stage.exists());
             assert!(available(&f).is_none());
+            assert_retained_after_restart(&f, &fresh);
         }
         f.finish();
     }
+}
+
+fn assert_retained_after_restart(f: &Fixture, original: &OperationLogDto) {
+    let retained = f.db.get_operation_log_by_id(&original.id).unwrap().unwrap();
+    assert_eq!(retained.status, "manual_review");
+    assert_eq!(
+        retained.error_message.as_deref(),
+        Some("copy_checkpoint_retained_after_restart")
+    );
+    assert_eq!(
+        retained
+            .target_full_hash
+            .as_deref()
+            .unwrap()
+            .strip_prefix("retained:"),
+        original.target_full_hash.as_deref()
+    );
+}
+
+#[test]
+fn s08_restart_failure_preserves_checkpoint_and_rejects_stale_resume() {
+    let f = sample(80);
+    interrupted(&f);
+    let log = available(&f).unwrap();
+    let stage = fs::read_dir(f.root.join("target"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let original = file_identity_fingerprint(&stage).unwrap();
+    let meter = Meter {
+        written: Cell::new(0),
+        exit_after: u64::MAX,
+    };
+    // If the transaction cannot bind the next attempt, the old proof must
+    // still be resumable, not archived or consumed by the failed attempt.
+    let mut missing_next = log.clone();
+    missing_next.id.push_str("-missing");
+    assert!(!f.db.claim_copy_range(&log, &missing_next, true).unwrap());
+    assert_eq!(
+        available(&f).unwrap().target_full_hash,
+        log.target_full_hash
+    );
+    // Cancellation before creation of the new staging file must not lose
+    // the old proof or allow another writer to resume it.
+    let result = run_copy(
+        &f,
+        Some(&log),
+        &meter,
+        true,
+        Arc::new(AtomicBool::new(true)),
+    )
+    .unwrap();
+    assert_eq!(result.logs[0].status, "skipped");
+    assert_eq!(meter.written.get(), 0);
+    assert!(available(&f).is_none());
+    assert!(execute(&f, Some(&log), &meter).is_err());
+    assert!(!f.db.claim_copy_range(&log, &missing_next, false).unwrap());
+    assert_eq!(reconcile_pending_operation_journal(&f.db).unwrap(), 0);
+    f.db.prune_operation_logs(0).unwrap();
+    assert_retained_after_restart(&f, &log);
+    assert_eq!(file_identity_fingerprint(&stage).unwrap(), original);
+    assert!(!Path::new(&log.path_after).exists());
+    f.finish();
 }
 
 #[test]

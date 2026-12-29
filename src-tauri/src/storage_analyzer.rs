@@ -3459,7 +3459,7 @@ fn cleanup_root_kind_for(
         .and_then(|value| value.to_str())
         .unwrap_or_default()
         .to_ascii_lowercase();
-    if is_package_cache_path(&normalized, &lower_name) {
+    if is_package_cache_path(&normalized) || is_dependency_or_cache_basename(&lower_name) {
         return CleanupRootKind::DevelopmentCache;
     }
     if user_cache.is_some_and(|path| is_same_or_child(&normalized, &normalize_for_compare(path))) {
@@ -4170,14 +4170,14 @@ fn classify_candidate_with_temp_text(
             CleanupActionKind::AppInternalCleanup,
             Some("Use browser settings for cache, profile, or account cleanup.".to_string()),
         )
-    } else if lower_name == "node_modules" {
+    } else if is_dependency_or_cache_basename(&lower_name) {
         (
-            CleanupTier::Safe,
-            "Regenerable dependency folder".to_string(),
-            "node_modules dependencies can usually be recreated by the package manager.".to_string(),
-            CleanupActionKind::MoveToTrash,
+            CleanupTier::Review,
+            "Unverified development output".to_string(),
+            "A directory name alone does not prove its contents can be regenerated.".to_string(),
+            CleanupActionKind::Reveal,
             Some(
-                "Review project context first: dependency folders can contain linked packages or local patches."
+                "Check for manual files, linked packages and local patches before cleanup."
                     .to_string(),
             ),
         )
@@ -4189,7 +4189,7 @@ fn classify_candidate_with_temp_text(
             CleanupActionKind::MoveToTrash,
             None,
         )
-    } else if is_package_cache_path(&lower, &lower_name) {
+    } else if is_package_cache_path(&lower) {
         (
             CleanupTier::Safe,
             "Developer cache".to_string(),
@@ -4255,9 +4255,7 @@ fn classify_candidate_with_temp_text(
         && suggested_action == CleanupActionKind::MoveToTrash
         && !is_forbidden_storage_path(path, &[]);
     let selected_by_default = trash_allowed
-        && ((allow_temp_text && is_temp_path(&lower))
-            || is_package_cache_path(&lower, &lower_name)
-            || lower_name == "node_modules");
+        && ((allow_temp_text && is_temp_path(&lower)) || is_package_cache_path(&lower));
 
     StorageCandidate {
         id: candidate_id(&normalized),
@@ -4298,7 +4296,7 @@ fn cleanup_preview_item(candidate: &StorageCandidate) -> CleanupPreviewItem {
 
 impl Database {
     pub fn save_cleanup_trash_batch(&self, batch: &CleanupTrashBatch) -> Result<(), DbError> {
-        let mut conn = self.conn()?;
+        let mut conn = self.journal_conn()?;
         let tx = conn.transaction()?;
         tx.execute(
             r#"
@@ -4569,7 +4567,7 @@ impl Database {
     /// Restore and reconciliation require the previous row as well, see
     /// `save_cleanup_restore_transition`.
     pub fn finalize_cleanup_restore_outcome(&self, item: &CleanupTrashItem) -> Result<(), DbError> {
-        let mut conn = self.conn()?;
+        let mut conn = self.journal_conn()?;
         let tx = conn.transaction()?;
         update_cleanup_trash_item_status_tx(&tx, item)?;
         update_cleanup_batch_status_tx(&tx, &item.batch_id)?;
@@ -4585,7 +4583,7 @@ impl Database {
         expected: &mut CleanupTrashItem,
         item: &CleanupTrashItem,
     ) -> Result<(), DbError> {
-        let mut conn = self.conn()?;
+        let mut conn = self.journal_conn()?;
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         if item.id != expected.id
             || item.batch_id != expected.batch_id
@@ -5444,22 +5442,24 @@ fn is_generated_dir_name(path: &Path) -> bool {
         .and_then(|value| value.to_str())
         .unwrap_or_default()
         .to_ascii_lowercase();
+    is_dependency_or_cache_basename(&lower_name)
+        || matches!(
+            lower_name.as_str(),
+            "target" | "dist" | "build" | ".next" | ".nuxt" | ".turbo"
+        )
+}
+
+fn is_dependency_or_cache_basename(name: &str) -> bool {
     matches!(
-        lower_name.as_str(),
-        "node_modules" | "target" | "dist" | "build" | ".next" | ".nuxt" | ".turbo"
+        name,
+        "node_modules" | ".npm" | ".pnpm-store" | "npm-cache" | "pnpm-store"
     )
 }
 
-// A narrow upgrade guard for the output basenames previously classified Safe.
-// Keep the existing dependency/cache policies and independently verified system
-// temp policy; neither a saved Finding nor an AI/review decision proves safety.
+// A saved Safe flag, folder name or AI suggestion cannot establish that
+// user content is reproducible. Recheck on projection, preview and execution.
 fn generated_output_requires_review(path: &Path) -> bool {
-    if !is_generated_dir_name(path)
-        || path
-            .file_name()
-            .and_then(|name| name.to_str())
-            .is_some_and(|name| name.eq_ignore_ascii_case("node_modules"))
-    {
+    if !is_generated_dir_name(path) {
         return false;
     }
     if is_current_user_temp_path(path) {
@@ -5477,11 +5477,8 @@ fn generated_output_requires_review(path: &Path) -> bool {
     !classify_candidate_without_temp_text(path, 0).trash_allowed
 }
 
-fn is_package_cache_path(lower: &str, lower_name: &str) -> bool {
-    matches!(
-        lower_name,
-        ".npm" | ".pnpm-store" | "npm-cache" | "pnpm-store"
-    ) || lower.ends_with("/.cargo/registry/cache")
+fn is_package_cache_path(lower: &str) -> bool {
+    lower.ends_with("/.cargo/registry/cache")
         || lower.contains("/.cargo/registry/cache/")
         || lower.ends_with("/.cargo/git/checkouts")
         || lower.contains("/.cargo/git/checkouts/")
@@ -5670,7 +5667,7 @@ mod temp_safety_tests {
             .unwrap()
             .join("target/storage-analyzer-tests")
             .join(format!("restore-retry-{}", uuid::Uuid::new_v4()));
-        let source = root.join("node_modules");
+        let source = root.join(".cargo/registry/cache");
         fs::create_dir_all(source.join("package")).unwrap();
         fs::write(source.join("package/fixture.js"), b"fixture").unwrap();
         let path = root.join("fixture.sqlite");
@@ -6490,7 +6487,18 @@ mod analysis_cleanup_contract_tests {
     #[test]
     fn legacy_safe_output_findings_and_confirmed_review_cannot_authorize_cleanup() {
         for name in [
-            "build", "dist", "target", ".next", ".nuxt", ".turbo", "BuIlD",
+            "build",
+            "dist",
+            "target",
+            ".next",
+            ".nuxt",
+            ".turbo",
+            "BuIlD",
+            "Node_Modules",
+            "npm-cache",
+            ".npm",
+            ".pnpm-store",
+            "pnpm-store",
         ] {
             let root = std::env::current_dir()
                 .unwrap()

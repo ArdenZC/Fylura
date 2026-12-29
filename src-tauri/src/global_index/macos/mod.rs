@@ -208,6 +208,28 @@ impl MacosSpotlightProvider {
             .lock()
             .map_err(|_| GlobalIndexError::Provider("macos_source_lifecycle_poisoned".into()))?;
         trace_native_qa_phase("provider.start_watchers.lifecycle_lock", "end");
+        let spotlight_stopped = self
+            .spotlight_watcher
+            .lock()
+            .map_err(|_| GlobalIndexError::Provider("macos_spotlight_lock_poisoned".into()))?
+            .as_ref()
+            .is_some_and(spotlight::SpotlightWatcherHandle::finished);
+        let fsevents_stopped = self
+            .fsevents_watcher
+            .lock()
+            .map_err(|_| GlobalIndexError::Provider("macos_fsevents_lock_poisoned".into()))?
+            .as_ref()
+            .is_some_and(fsevents::FseventsHandle::finished);
+        if spotlight_stopped || fsevents_stopped {
+            // Both watchers share their stop token. Retire the pair before
+            // reusing it, and reconcile any notifications lost in the gap.
+            self.baseline_established.store(false, Ordering::Release);
+            self.pending
+                .lock()
+                .map_err(|_| GlobalIndexError::Provider("macos_pending_poisoned".into()))?
+                .append_incremental(Vec::new(), Vec::new(), true);
+            self.stop_watchers()?;
+        }
         if self.watcher_stop_pending.load(Ordering::Acquire) {
             self.stop_watchers()?;
         }

@@ -361,6 +361,11 @@ fn credential_replace_requires_matching_readback_and_rolls_back() {
 
     assert!(error.to_string().contains("read-back verification failed"));
     assert_eq!(credentials.stored().as_deref(), Some("existing-secret"));
+    // The backend still returns the wrong value after rollback. Do not
+    // re-authorize the key until the user explicitly resolves the mismatch.
+    let paused = get_ai_settings_with_store(&db, &credentials).unwrap();
+    assert!(!paused.enabled && !paused.api_key_configured && paused.api_key.is_empty());
+    assert!(paused.credential_recovery.contains(&None));
 }
 
 #[test]

@@ -48,11 +48,27 @@ export function useFsWatcher({
     let legacyCleanup: (() => void | Promise<void>) | undefined;
     let backendCleanup: (() => void | Promise<void>) | undefined;
 
+    let refreshing = false;
+    let refreshPending = false;
     const refreshProjection = () => {
-      if (statusRefreshTimer !== undefined) clearTimeout(statusRefreshTimer);
-      statusRefreshTimer = setTimeout(() => {
+      if (disposed) return;
+      refreshPending = true;
+      // Keep the first event's deadline. During a slow refresh, coalesce
+      // subsequent changes into exactly one trailing read.
+      if (refreshing || statusRefreshTimer !== undefined) return;
+      statusRefreshTimer = setTimeout(async () => {
         statusRefreshTimer = undefined;
-        if (!disposed) void onRefreshData().catch((error) => onError?.(readableError(error)));
+        if (disposed) return;
+        refreshing = true;
+        refreshPending = false;
+        try {
+          await onRefreshData();
+        } catch (error) {
+          if (!disposed) onError?.(readableError(error));
+        } finally {
+          refreshing = false;
+          if (refreshPending) refreshProjection();
+        }
       }, 100);
     };
 
@@ -197,17 +213,20 @@ export function useFsWatcher({
         projectionDisposed = true;
         void groupCleanup?.();
       };
-      if (typeof tauriApi.listScanRoots === "function") {
+      const hydrate = () => {
+        if (isDisposed() || typeof tauriApi.listScanRoots !== "function") return;
         void tauriApi.listScanRoots().then((roots) => {
           if (isDisposed()) return;
-          useWatcherStatusStore.getState().hydrate(roots);
+          const before = useWatcherStatusStore.getState();
+          const advanced = roots.some((root) => root.revision > (before.roots[root.id]?.rootRevision ?? -1));
+          before.hydrate(roots);
           const pending = Object.values(useWatcherStatusStore.getState().roots)
             .some((root) => root.needsReconciliation || root.watcherRevision > root.watcherAppliedRevision);
-          if (pending) refreshProjection();
+          if (pending || advanced) refreshProjection();
         }).catch((error) => {
           if (!isDisposed()) onError?.(readableError(error));
         });
-      }
+      };
       void registerListenerGroup([
         () => tauriApi.onWatcherReconciliationStatus((payload) => {
           if (!payload || isDisposed()) return;
@@ -217,8 +236,12 @@ export function useFsWatcher({
       ]).then((cleanup) => {
         groupCleanup = cleanup;
         if (isDisposed()) void cleanup();
+        // Subscribe before taking the snapshot so a change during startup
+        // cannot fall between the snapshot and listener registration.
+        else hydrate();
       }).catch((error) => {
         if (!isDisposed()) onError?.(readableError(error));
+        hydrate();
       });
       return disposeProjection;
     };

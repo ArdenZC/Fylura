@@ -137,6 +137,15 @@ impl MacLifecycleController {
             crate::platform::macos::strategy::invalidate_source_retirement_capability_cache();
             crate::platform::macos::file_provider::invalidate_materialized_provider_items();
         }
+        if matches!(
+            event,
+            MacLifecycleEvent::DidMount | MacLifecycleEvent::VolumeChanged
+        ) {
+            if let Err(error) = callback(event) {
+                record_observer_failure(state, &error);
+            }
+            return;
+        }
         if let Ok(mut snapshot) = state.lock() {
             snapshot.last_error = None;
             snapshot.state = match event {
@@ -325,6 +334,13 @@ fn run_workspace_observer(
     // Clear cross-thread retained handles before removing the owned source;
     // observer RAII cleanup follows both on every return path.
     let _stop_cleanup = ObserverCleanup::new(|| stop_signal.clear());
+    // Until observer registration and the stop source both succeed, the
+    // scheduler must retain its timed fallback. Restore it on every exit.
+    let scheduler = crate::scheduler::WorkScheduler::global();
+    scheduler.set_native_policy_notifications_available(true);
+    let _availability = ObserverCleanup::new(|| {
+        scheduler.set_native_policy_notifications_available(false);
+    });
     #[cfg(test)]
     hook("installed", Some(&run_loop));
     if !stopped.load(Ordering::Acquire) {
@@ -467,6 +483,23 @@ mod tests {
         );
         assert_eq!(controller.snapshot().state, MacLifecycleState::Active);
         controller.stop();
+    }
+
+    #[test]
+    fn unrelated_mount_cannot_complete_sleep_or_clear_recovery_errors() {
+        let state = Arc::new(Mutex::new(MacLifecycleSnapshot {
+            state: MacLifecycleState::Suspended,
+            last_error: None,
+        }));
+        MacLifecycleController::apply_event(&state, &|_| Ok(()), MacLifecycleEvent::DidMount);
+        assert_eq!(state.lock().unwrap().state, MacLifecycleState::Suspended);
+        MacLifecycleController::apply_event(
+            &state,
+            &|_| Err("pending".into()),
+            MacLifecycleEvent::DidWake,
+        );
+        MacLifecycleController::apply_event(&state, &|_| Ok(()), MacLifecycleEvent::VolumeChanged);
+        assert_eq!(state.lock().unwrap().last_error.as_deref(), Some("pending"));
     }
 
     #[test]

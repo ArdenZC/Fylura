@@ -460,6 +460,7 @@ fn transient_filename_catalog_keeps_existing_managed_link_during_rebuild() {
                 staged_policy_revision: catalog_revision
                     .expect("catalog retained its scope revision"),
                 owner: &owner,
+                cancellation: &Default::default(),
             },
         )
         .expect("persist in two bounded transactions");
@@ -517,6 +518,54 @@ fn transient_filename_catalog_keeps_existing_managed_link_during_rebuild() {
     assert!(second_results
         .iter()
         .any(|result| result.id == second.entry_id()));
+}
+
+#[test]
+fn fallback_rebuild_preserves_stale_postings_and_batches_only_new_rows() {
+    let (db, _path) = open_candidate_database();
+    let mut reused = fixture_entry(
+        "gv_test",
+        r"C:\Global\before.txt",
+        "before.txt",
+        "txt",
+        Some(1),
+        false,
+    );
+    reused.platform_file_id = "mac:dev:1:ino:1".into();
+    let stale = test_entry(r"C:\Global\stale.txt", "stale.txt", false);
+    db.upsert_global_entries_batch(&[reused.clone(), stale])
+        .unwrap();
+    db.mark_global_entries_stale_for_volume("gv_test").unwrap();
+    let owner = claim_transient_test_operation(&db, "rebuild-fallback");
+    let (started, _) = db
+        .begin_initial_global_source_fts_bulk_build_owned_timed(&owner)
+        .unwrap();
+    assert!(started);
+    let changed = test_entry(r"C:\Global\added.txt", "added.txt", false);
+    reused.path = r"C:\Global\after.txt".into();
+    reused.name = "after.txt".into();
+    db.upsert_mft_fallback_batch(&[reused, changed], &owner)
+        .unwrap();
+    db.finish_initial_global_source_fts_bulk_build_owned_timed(&owner)
+        .unwrap();
+    let conn = db.conn().unwrap();
+    conn.execute(
+        "INSERT INTO global_entries_fts(global_entries_fts,rank) VALUES('integrity-check',1)",
+        [],
+    )
+    .unwrap();
+    for (word, expected) in [("before", 0), ("after", 1), ("added", 1), ("stale", 0)] {
+        let found: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM global_entries_fts f
+             JOIN global_entries e ON e.rowid=f.rowid
+             WHERE global_entries_fts MATCH ?1 AND e.is_stale=0",
+                [word],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(found, expected, "{word}");
+    }
 }
 
 #[test]
@@ -581,6 +630,7 @@ fn new_source_transient_persistence_builds_fts_and_source_facts_in_batches() {
                 batch_size: 1,
                 staged_policy_revision: retained_revision.expect("Scope revision remains stable"),
                 owner: &owner,
+                cancellation: &Default::default(),
             },
         )
         .expect("persist rows and build their FTS postings");
@@ -750,6 +800,7 @@ fn transient_and_durable_progress_are_counted_once_between_write_batches() {
                 batch_size: 2,
                 staged_policy_revision: retained_revision.expect("Scope revision remains staged"),
                 owner: &owner,
+                cancellation: &Default::default(),
             },
             &mut observe_after_first_commit,
         )
@@ -1019,6 +1070,7 @@ fn transient_persistence_sqlite_full_restores_connection_and_recovers_on_reopen(
                 batch_size: 8_192,
                 staged_policy_revision: retained_revision.expect("Scope revision remains stable"),
                 owner: &owner,
+                cancellation: &Default::default(),
             },
         )
         .expect_err("bounded insert must hit SQLITE_FULL");
@@ -2428,6 +2480,10 @@ fn filename_candidate_unready_and_unsupported_shapes_keep_the_sqlite_fallback() 
     let before_ready = db
         .search_global_entries_snapshot("txt", 80, 0)
         .expect("unready candidate uses SQLite for an exact-extension search");
+    assert!(
+        !before_ready.filename_first,
+        "cursor must follow actual SQLite ordering"
+    );
     assert_eq!(before_ready.results.len(), 1);
     assert_eq!(before_ready.results[0].id, entry.entry_id());
     let after_unready_fallback = db.filename_search.diagnostics();
@@ -2445,6 +2501,13 @@ fn filename_candidate_unready_and_unsupported_shapes_keep_the_sqlite_fallback() 
     assert_eq!(unsupported.results.len(), 1);
     assert_eq!(unsupported.results[0].id, entry.entry_id());
 
+    assert!(!unsupported.filename_first);
+    db.filename_search.rebuild_now_for_test().unwrap();
+    let ready = db.search_global_entries_snapshot("txt", 80, 0).unwrap();
+    assert!(
+        ready.filename_first,
+        "ready compact index supplies filename ranking"
+    );
     drop(db);
     let _ = std::fs::remove_file(path);
 }

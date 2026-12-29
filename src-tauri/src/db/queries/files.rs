@@ -679,7 +679,7 @@ impl Database {
         let is_dir = metadata.is_dir();
         let restored_at = current_unix_seconds();
         let target_candidates = path_lookup_candidates(&log.path_before, &normalized_target);
-        let mut conn = self.conn()?;
+        let mut conn = self.journal_conn()?;
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         crate::file_ops::validate_operation_restore_final_identity(log)
             .map_err(DbError::Validation)?;
@@ -1044,7 +1044,7 @@ impl Database {
 
         // Copy replacement Undo restores the prior destination object at the
         // same path, so its indexed row did not move. Finalize only the log.
-        let mut conn = self.conn()?;
+        let mut conn = self.journal_conn()?;
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         crate::file_ops::validate_operation_restore_final_identity(log)
             .map_err(DbError::Validation)?;
@@ -1119,7 +1119,7 @@ impl Database {
         let before_candidates = path_lookup_candidates(&log.path_before, &source_request.path);
         let after_candidates = path_lookup_candidates(&log.path_after, &target_request.path);
 
-        let mut conn = self.conn()?;
+        let mut conn = self.journal_conn()?;
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         crate::file_ops::validate_operation_restore_final_identity(log)
             .map_err(DbError::Validation)?;

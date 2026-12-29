@@ -71,7 +71,11 @@ fn setup(entry_path: &str) -> (PathBuf, Database, GlobalEntryInput) {
 fn job_status(db: &Database) -> String {
     db.conn()
         .expect("connection")
-        .query_row("SELECT status FROM ai_jobs ORDER BY created_at LIMIT 1", [], |row| row.get(0))
+        .query_row(
+            "SELECT status FROM ai_jobs ORDER BY created_at LIMIT 1",
+            [],
+            |row| row.get(0),
+        )
         .expect("job status")
 }
 
@@ -200,7 +204,11 @@ fn disabling_scope_prevents_an_inflight_job_from_completing() {
 
     let conn = db.conn().expect("connection");
     let status: String = conn
-        .query_row("SELECT status FROM ai_jobs WHERE id = ?1", params![job.id], |row| row.get(0))
+        .query_row(
+            "SELECT status FROM ai_jobs WHERE id = ?1",
+            params![job.id],
+            |row| row.get(0),
+        )
         .expect("job status");
     assert_eq!(status, AI_JOB_BLOCKED_BY_POLICY);
     let analysis: Option<String> = conn
@@ -218,7 +226,6 @@ fn disabling_scope_prevents_an_inflight_job_from_completing() {
     drop(db);
     let _ = std::fs::remove_file(path);
 }
-
 
 #[test]
 fn initial_scope_backfill_caps_jobs_but_manages_every_entry() {
@@ -258,4 +265,157 @@ fn initial_scope_backfill_caps_jobs_but_manages_every_entry() {
     drop(conn);
     drop(db);
     let _ = std::fs::remove_file(path);
+}
+
+struct TestDbFile(PathBuf);
+
+impl Drop for TestDbFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+fn local_scope(path: &str) -> AddManagedScopeRequest {
+    AddManagedScopeRequest {
+        path: path.into(),
+        global_entry_id: None,
+        enabled: true,
+        allow_local_ai: true,
+        allow_cloud_ai: false,
+    }
+}
+
+#[test]
+fn indexed_scope_backfill_paginates_equal_paths_and_literal_wildcards() {
+    let file = TestDbFile(test_db_path());
+    let db = Database::open(&file.0).unwrap();
+    db.upsert_global_volume(&volume()).unwrap();
+    let base = r"C:\Managed\预算%_~";
+    let mut entries = (0..515)
+        .map(|i| {
+            let mut item = entry(&format!(r"{base}\tie.txt"));
+            item.platform_file_id = format!("mac:dev:1:ino:{i}");
+            item
+        })
+        .collect::<Vec<_>>();
+    entries.push(entry(base));
+    entries.push(entry(&format!(r"{base}-other\outside.txt")));
+    entries.push(entry(r"C:\Managed\预算abc_~\outside.txt"));
+    db.upsert_global_entries_batch(&entries).unwrap();
+    let conn = db.conn().unwrap();
+    let plan: String = conn
+        .query_row(
+            &format!("EXPLAIN QUERY PLAN {}", super::managed_scope::BACKFILL_SQL),
+            params!["a", "a0", "a/", "a", 0, 512],
+            |row| row.get(3),
+        )
+        .unwrap();
+    assert!(
+        plan.contains("SEARCH") && plan.contains("idx_global_entries_path_normalized"),
+        "{plan}"
+    );
+    drop(conn);
+    db.add_managed_scope(local_scope(base)).unwrap();
+    let state = db.ai_management_status().unwrap();
+    assert_eq!(state.managed_entry_count, 516);
+    assert_eq!(state.pending_job_count, 100);
+}
+
+#[test]
+fn moving_an_unchanged_inode_outside_its_scope_retires_the_claim() {
+    let file = TestDbFile(test_db_path());
+    let db = Database::open(&file.0).unwrap();
+    db.upsert_global_volume(&volume()).unwrap();
+    let mut item = entry(r"C:\Managed\Allowed\note.txt");
+    item.platform_file_id = "mac:dev:1:ino:1".into();
+    db.upsert_global_entries_batch(&[item.clone()]).unwrap();
+    db.add_managed_scope(local_scope(r"C:\Managed\Allowed"))
+        .unwrap();
+    let job = db.claim_next_managed_ai_job("local").unwrap().unwrap();
+    item.path = r"C:\Managed\Elsewhere\note.txt".into();
+    db.upsert_global_entries_batch(&[item]).unwrap();
+    assert_eq!(db.ai_management_status().unwrap().managed_entry_count, 0);
+    assert_eq!(job_status(&db), AI_JOB_STALE);
+    let result = serde_json::json!({
+        "refId": format!("managed:{}", job.global_entry_id),
+        "fileType": "document",
+        "purpose": "work",
+        "lifecycle": "active",
+        "riskLevel": "low",
+        "suggestedAction": "keep",
+        "confidence": 0.9,
+        "reason": "test"
+    })
+    .to_string();
+    db.complete_managed_ai_job(&job, "late", &result).unwrap();
+    assert_eq!(job_status(&db), AI_JOB_STALE);
+    let current: String = db
+        .conn()
+        .unwrap()
+        .query_row("SELECT status FROM ai_job_items", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(current, AI_JOB_STALE);
+}
+
+#[test]
+fn removing_scope_preserves_user_corrections_and_unrelated_disabled_history() {
+    let file = TestDbFile(test_db_path());
+    let db = Database::open(&file.0).unwrap();
+    db.upsert_global_volume(&volume()).unwrap();
+    db.upsert_global_entries_batch(&[
+        entry(r"C:\Managed\Keep\one.txt"),
+        entry(r"C:\Managed\Other\two.txt"),
+    ])
+    .unwrap();
+    let keep = db
+        .add_managed_scope(local_scope(r"C:\Managed\Keep"))
+        .unwrap();
+    let other = db
+        .add_managed_scope(local_scope(r"C:\Managed\Other"))
+        .unwrap();
+    db.conn().unwrap().execute("UPDATE ai_analysis_state SET user_corrected = 1, classification_json = 'manual' WHERE global_entry_id IN (SELECT global_entry_id FROM managed_entries WHERE managed_scope_id = ?1)",params![keep.id]).unwrap();
+    db.update_managed_scope_policy(UpdateManagedScopePolicyRequest {
+        id: other.id,
+        enabled: Some(false),
+        allow_local_ai: None,
+        allow_cloud_ai: None,
+    })
+    .unwrap();
+    assert!(!db.remove_managed_scope("unknown").unwrap());
+    assert!(db.remove_managed_scope(&keep.id).unwrap());
+    let counts: (i64,i64) = db.conn().unwrap().query_row(
+        "SELECT count(*), sum(user_corrected = 1 AND classification_json = 'manual') FROM ai_analysis_state",[],|r| Ok((r.get(0)?,r.get(1)?))).unwrap();
+    assert_eq!(counts, (2, 1));
+}
+
+#[test]
+fn a_claim_does_not_rewrite_unrelated_jobs_and_restart_recovers_only_running() {
+    let file = TestDbFile(test_db_path());
+    let db = Database::open(&file.0).unwrap();
+    db.upsert_global_volume(&volume()).unwrap();
+    db.upsert_global_entries_batch(&[entry(r"C:\Managed\one.txt"), entry(r"C:\Managed\two.txt")])
+        .unwrap();
+    db.add_managed_scope(local_scope(r"C:\Managed")).unwrap();
+    db.conn()
+        .unwrap()
+        .execute_batch(
+            "UPDATE ai_job_items SET updated_at = 1; UPDATE ai_analysis_state SET updated_at = 1;",
+        )
+        .unwrap();
+    db.claim_next_managed_ai_job("local").unwrap().unwrap();
+    db.reset_running_managed_ai_jobs().unwrap();
+    for table in ["ai_job_items", "ai_analysis_state"] {
+        let counts: (i64, i64) = db
+            .conn()
+            .unwrap()
+            .query_row(
+                &format!(
+                    "SELECT count(*), sum(updated_at = 1) FROM {table} WHERE status = 'pending'"
+                ),
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(counts, (2, 1));
+    }
 }

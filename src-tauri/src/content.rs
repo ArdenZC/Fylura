@@ -85,12 +85,13 @@ use types::*;
 const CONTENT_VERSION: i32 = 1;
 const EXTRACTOR_VERSION: &str = "content-extractor-v1";
 const XLSX_VERSION: &str = "content-xlsx-referenced-cells-v2";
+const PDF_VERSION: &str = "content-pdf-page-streams-v2";
 
 fn extractor_version(family: &str) -> &'static str {
-    if family == "xlsx" {
-        XLSX_VERSION
-    } else {
-        EXTRACTOR_VERSION
+    match family {
+        "xlsx" => XLSX_VERSION,
+        "pdf_text" => PDF_VERSION,
+        _ => EXTRACTOR_VERSION,
     }
 }
 const DEFAULT_MAX_BYTES: i64 = 8 * 1024 * 1024;
@@ -709,27 +710,28 @@ impl Database {
         let mut db_conn = self.conn()?;
         let conn = db_conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let now = crate::db::current_unix_seconds();
-        // XLSX v1 could emit unreferenced strings. Purge both FTS and derived
-        // fields atomically before admitting requests. Preserve only the stale
-        // artifact identity for explicit policy-checked rebuild, never relabel it.
-        conn.execute(
-            "DELETE FROM content_artifact_fts WHERE artifact_id IN (
-               SELECT id FROM content_artifacts WHERE extractor_family='xlsx' AND extractor_version<>?1)",
-            [XLSX_VERSION],
-        )?;
-        conn.execute(
-            "UPDATE content_artifacts SET status='stale', revision=revision+1,
-               summary=NULL, keywords_json='[]', raw_text=NULL, text_retained=0,
-               language=NULL, provenance_json='{}', updated_at=?1
-             WHERE extractor_family='xlsx' AND extractor_version<>?2 AND
-               (status<>'stale' OR summary IS NOT NULL OR keywords_json<>'[]'
-                OR raw_text IS NOT NULL OR text_retained<>0 OR language IS NOT NULL OR provenance_json<>'{}')",
-            params![now, XLSX_VERSION],
-        )?;
+        // Older XLSX/PDF extractors could emit unreferenced text. Scrub
+        // derived fields and FTS together, preserving stale identity only.
+        for (family, version) in [("xlsx", XLSX_VERSION), ("pdf_text", PDF_VERSION)] {
+            conn.execute(
+                "DELETE FROM content_artifact_fts WHERE artifact_id IN (
+                   SELECT id FROM content_artifacts WHERE extractor_family=?1 AND extractor_version<>?2)",
+                params![family,version],
+            )?;
+            conn.execute(
+                "UPDATE content_artifacts SET status='stale', revision=revision+1,
+                   summary=NULL, keywords_json='[]', raw_text=NULL, text_retained=0,
+                   language=NULL, provenance_json='{}', updated_at=?1
+                 WHERE extractor_family=?2 AND extractor_version<>?3 AND
+                   (status<>'stale' OR summary IS NOT NULL OR keywords_json<>'[]'
+                    OR raw_text IS NOT NULL OR text_retained<>0 OR language IS NOT NULL OR provenance_json<>'{}')",
+                params![now,family,version],
+            )?;
+        }
         conn.execute(
             "UPDATE content_artifacts SET status='stale', revision=revision+1,
                     updated_at=?1
-             WHERE status='current' AND extractor_family<>'xlsx' AND extractor_version <> ?2",
+             WHERE status='current' AND extractor_family NOT IN ('xlsx','pdf_text') AND extractor_version <> ?2",
             params![now, EXTRACTOR_VERSION],
         )?;
         let changed = conn.execute(
@@ -3640,7 +3642,9 @@ fn artifact_is_readable(
     library: i64,
     cancel: Option<&CancellationToken>,
 ) -> bool {
-    if hit.extractor_family == "xlsx" && hit.extractor_version != XLSX_VERSION {
+    if matches!(hit.extractor_family.as_str(), "xlsx" | "pdf_text")
+        && hit.extractor_version != extractor_version(&hit.extractor_family)
+    {
         return false;
     }
     let Some(root) = hit.scan_root_id.as_deref() else {
@@ -7257,12 +7261,31 @@ mod tests {
 
     #[test]
     fn legacy_xlsx_recovery_scrubs_fts_and_rebuilds_only_with_consent() {
+        check_unreferenced_recovery(
+            "xlsx",
+            "xlsx",
+            XLSX_VERSION,
+            include_bytes!("../tests/fixtures/content-s07/sample.xlsx"),
+        );
+    }
+
+    #[test]
+    fn legacy_pdf_recovery_scrubs_fts_and_rebuilds_only_with_consent() {
+        check_unreferenced_recovery(
+            "pdf",
+            "pdf_text",
+            PDF_VERSION,
+            include_bytes!("../tests/fixtures/content-s07/sample.pdf"),
+        );
+    }
+
+    fn check_unreferenced_recovery(ext: &str, family: &str, version: &str, bytes: &[u8]) {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join(".tmp-tests")
-            .join(format!("xlsx-upgrade-{}", uuid::Uuid::new_v4()));
+            .join(format!("{ext}-upgrade-{}", uuid::Uuid::new_v4()));
+        let name = format!("book.{ext}");
         std::fs::create_dir_all(&dir).unwrap();
-        let file = dir.join("book.xlsx");
-        let bytes = include_bytes!("../tests/fixtures/content-s07/sample.xlsx");
+        let file = dir.join(&name);
         std::fs::write(&file, bytes).unwrap();
         let mtime = modified_unix_seconds(&file.metadata().unwrap());
         let db = Database::open(dir.join("test.sqlite")).unwrap();
@@ -7285,8 +7308,8 @@ mod tests {
         db.insert_file(crate::db::InsertFileRequest {
             id: "workbook".into(),
             path: file.to_string_lossy().replace('\\', "/"),
-            name: "book.xlsx".into(),
-            extension: "xlsx".into(),
+            name,
+            extension: ext.into(),
             size: bytes.len() as i64,
             mtime,
             ctime: 1,
@@ -7295,7 +7318,7 @@ mod tests {
         })
         .unwrap();
         conn.execute("INSERT INTO content_artifacts(id,file_id,scan_root_id,source_size,source_mtime,source_is_dir,source_hash,extractor_family,extractor_version,policy_revision,content_fingerprint,status,summary,keywords_json,revision,created_at,updated_at,text_retained,raw_text)
-                        VALUES ('content-artifact-workbook','workbook','book',?1,?2,0,?3,'xlsx','content-extractor-v1',1,'old','current','orphan','[\"orphan\"]',1,1,1,1,'orphan')",params![bytes.len() as i64,mtime,hash_bytes(bytes)]).unwrap();
+                        VALUES ('content-artifact-workbook','workbook','book',?1,?2,0,?3,?4,'content-extractor-v1',1,'old','current','orphan','[\"orphan\"]',1,1,1,1,'orphan')",params![bytes.len() as i64,mtime,hash_bytes(bytes),family]).unwrap();
         conn.execute("INSERT INTO content_artifact_fts(artifact_id,summary,keywords,raw_text) VALUES ('content-artifact-workbook','orphan','orphan','orphan')",[]).unwrap();
         assert!(db
             .get_readable_content_artifact("workbook")
@@ -7314,7 +7337,7 @@ mod tests {
         };
         assert!(db.rebuild_content_artifact(request(false)).is_err());
         let fresh = db.rebuild_content_artifact(request(true)).unwrap();
-        assert_eq!(fresh.extractor_version, XLSX_VERSION);
+        assert_eq!(fresh.extractor_version, version);
         assert!(fresh.summary.unwrap().contains("FyluraSample"));
         db.recover_content_runs().unwrap();
         assert!(db

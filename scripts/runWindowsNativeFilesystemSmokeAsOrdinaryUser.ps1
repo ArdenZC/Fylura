@@ -70,16 +70,28 @@ if ($Child) {
 
 $repositoryRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 $manifestPath = Join-Path $repositoryRoot "src-tauri/Cargo.toml"
-cargo test --manifest-path $manifestPath --features "desktop-runtime native-qa" --test native_file_hardening_smoke --no-run
+# Cargo identifies the exact executable for this feature set, including a
+# fresh cache hit or a custom target directory. Never guess by modification time.
+$smokeArtifacts = @(cargo test --manifest-path $manifestPath --features "desktop-runtime native-qa" --test native_file_hardening_smoke --no-run --message-format=json-render-diagnostics |
+    ForEach-Object {
+        $message = $_ | ConvertFrom-Json
+        if ($message.reason -eq "compiler-artifact" -and
+            $message.target.name -eq "native_file_hardening_smoke" -and
+            $message.target.kind -contains "test" -and
+            $message.profile.test -eq $true -and
+            $message.features -contains "desktop-runtime" -and
+            $message.features -contains "native-qa" -and
+            $message.executable) {
+            $message.executable
+        }
+    })
 if ($LASTEXITCODE -ne 0) {
     throw "could not build the native filesystem smoke test (exit $LASTEXITCODE)"
 }
-$testExecutable = Get-ChildItem -LiteralPath (Join-Path $repositoryRoot "src-tauri/target/debug/deps") -Filter "native_file_hardening_smoke-*.exe" |
-    Sort-Object LastWriteTimeUtc -Descending |
-    Select-Object -First 1
-if (-not $testExecutable) {
-    throw "cargo completed without producing native_file_hardening_smoke.exe"
+if ($smokeArtifacts.Count -ne 1 -or -not (Test-Path -LiteralPath $smokeArtifacts[0] -PathType Leaf)) {
+    throw "expected exactly one Cargo test executable for native_file_hardening_smoke"
 }
+$testExecutable = Get-Item -LiteralPath $smokeArtifacts[0]
 if (-not (Test-Path -LiteralPath "D:\")) {
     throw "the Windows native ordinary-user smoke requires an independent D: volume"
 }

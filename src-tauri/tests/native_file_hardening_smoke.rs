@@ -1894,7 +1894,7 @@ fn native_file_hardening_smoke() {
         assert!(pending_target.exists());
     }
 
-    let cleanup_source = target_volume.join("node_modules");
+    let cleanup_source = target_volume.join(".cargo/registry/cache");
     fs::create_dir_all(cleanup_source.join("package")).expect("create cleanup fixture");
     fs::write(
         cleanup_source.join("package").join("index.js"),

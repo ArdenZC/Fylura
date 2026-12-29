@@ -6,7 +6,14 @@
 //! `RENAME_EXCL`, and retires the claim only after the destination is verified.
 
 mod image_copy;
+#[cfg(test)]
+mod regression;
+mod retirement;
+mod staging;
+use crate::platform::macos::identity::MacPhysicalIdentity;
 pub(crate) use image_copy::publish_image_copy;
+use retirement::{retire_verified_directory, RetirementEntry};
+use staging::stage_regular_file;
 
 use crate::fs_safety::{
     capture_namespace_identity, identity, AtomicMoveError, ClaimedEntryKind, SourceClaim,
@@ -127,7 +134,7 @@ pub enum CopyVerificationPolicy {
     FullPostVerify,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 enum CopyProof {
     /// `fclonefileat` is the native content-preserving primitive. The
     /// staging identity is retained so a later namespace rebind cannot turn
@@ -143,7 +150,8 @@ enum CopyProof {
         staging_physical: crate::platform::macos::identity::MacPhysicalIdentity,
     },
     Structural {
-        staging_physical: crate::platform::macos::identity::MacPhysicalIdentity,
+        staging_physical: MacPhysicalIdentity,
+        retirement: Option<Vec<RetirementEntry>>,
     },
 }
 
@@ -154,7 +162,9 @@ impl CopyProof {
             | Self::Streamed {
                 staging_physical, ..
             }
-            | Self::Structural { staging_physical } => *staging_physical,
+            | Self::Structural {
+                staging_physical, ..
+            } => *staging_physical,
         }
     }
 }
@@ -179,271 +189,218 @@ pub(crate) fn copy_commit_claim(
     cancel: Option<&AtomicBool>,
     observer: Option<&mut crate::fs_safety::PhaseObserver<'_>>,
 ) -> Result<(), AtomicMoveError> {
-    copy_commit_claim_with_source_retirement(
-        claim,
-        target_parent,
-        target_name,
-        cancel,
-        observer,
-        true,
-    )
-}
-
-fn copy_commit_claim_with_source_retirement(
-    claim: &mut SourceClaim,
-    target_parent: VerifiedDirectory,
-    target_name: &OsStr,
-    cancel: Option<&AtomicBool>,
-    mut observer: Option<&mut crate::fs_safety::PhaseObserver<'_>>,
-    retire_source: bool,
-) -> Result<(), AtomicMoveError> {
-    target_parent
-        .ensure_unchanged()
-        .map_err(|_| AtomicMoveError::TargetParentIdentityChanged)?;
-    if is_cancelled(cancel) {
-        return rollback_before_publish(claim, AtomicMoveError::Cancelled);
-    }
-
-    let target_path = target_parent.path().join(target_name);
-    if fs::symlink_metadata(&target_path).is_ok() {
-        return rollback_before_publish(claim, AtomicMoveError::TargetExists);
-    }
-    let staging_name = OsString::from(format!("{STAGING_PREFIX}{}", uuid::Uuid::new_v4()));
-    let staging_path = target_parent.path().join(&staging_name);
-    let source_namespace_identity = match claim.kind() {
-        ClaimedEntryKind::File | ClaimedEntryKind::Directory => {
-            let handle = claim
-                .clone_handle()
-                .map_err(|error| rollback_claim_error(claim, map_claim_error(error)))?
-                .ok_or_else(|| rollback_claim_error(claim, AtomicMoveError::UnsafePath))?;
-            crate::fs_safety::identity::capture_namespace_identity_from_handle(
-                &handle,
-                claim.current_path(),
-                cancel,
-            )
-            .map_err(|error| {
-                rollback_claim_error(
-                    claim,
-                    AtomicMoveError::Io(io::Error::other(error.to_string())),
-                )
-            })?
-        }
-        ClaimedEntryKind::Symlink => {
-            crate::fs_safety::identity::capture_namespace_identity(claim.current_path(), cancel)
-                .map_err(|error| {
-                    rollback_claim_error(
-                        claim,
-                        AtomicMoveError::Io(io::Error::other(error.to_string())),
-                    )
-                })?
-        }
-    };
-    if !namespace_identity_matches(
-        claim.expected_identity(),
-        &source_namespace_identity,
-        claim.kind(),
-    ) {
-        return rollback_before_publish(claim, AtomicMoveError::SourceChanged);
-    }
+    let mut observer = observer;
     let mut directory_progress = crate::fs_safety::DirectoryTransferProgress::new("preparing");
-    if matches!(claim.kind(), ClaimedEntryKind::Directory) {
-        directory_progress.reset("preparing", None, None, &mut observer)?;
-    }
-    let source_identity = if matches!(claim.kind(), ClaimedEntryKind::Directory) {
-        claim
-            .verify_content_identity(cancel)
-            .map_err(|error| rollback_claim_error(claim, map_claim_error(error)))?
-    } else {
-        source_namespace_identity.clone()
-    };
-    notify_phase(&mut observer, "copying")?;
-    if matches!(claim.kind(), ClaimedEntryKind::Directory) {
-        directory_progress.reset("copying", None, Some(source_identity.size), &mut observer)?;
-    }
-
-    let mut copy_progress = DirectoryCopyProgress {
-        progress: Some(&mut directory_progress),
-        observer: &mut observer,
-        root_path: claim.current_path(),
-    };
-    let clone_strategy_eligible =
-        directory_clone_strategy_eligible(claim.original_path(), target_parent.path());
-    let copy_proof = match copy_object(
-        claim,
-        target_parent.raw_fd(),
-        &staging_name,
-        clone_strategy_eligible,
-        cancel,
-        Some(claim.expected_identity()),
-        &mut copy_progress,
-    ) {
-        Ok(proof) => proof,
-        Err(error) => {
-            cleanup_staging_at(target_parent.raw_fd(), &staging_name, None);
-            return rollback_before_publish(claim, error);
+    let prepared = (|| {
+        target_parent
+            .ensure_unchanged()
+            .map_err(|_| AtomicMoveError::TargetParentIdentityChanged)?;
+        if is_cancelled(cancel) {
+            return Err(AtomicMoveError::Cancelled);
         }
-    };
-    let directory_total_items = if matches!(claim.kind(), ClaimedEntryKind::Directory) {
-        directory_progress.finish(&mut observer)?;
-        let total_items = directory_progress.processed_items();
-        directory_progress.set_total_items(Some(total_items));
-        let total_items = directory_progress.total_items();
-        directory_progress.reset("verify_source", None, None, &mut observer)?;
-        total_items
-    } else {
-        None
-    };
-
-    let source_after_copy = if matches!(claim.kind(), ClaimedEntryKind::File) {
-        let handle = match claim.clone_handle() {
-            Ok(Some(handle)) => handle,
-            Ok(None) => {
-                cleanup_staging_at(
-                    target_parent.raw_fd(),
-                    &staging_name,
-                    Some(copy_proof.staging_physical()),
-                );
-                return rollback_before_publish(claim, AtomicMoveError::UnsafePath);
+        let target_path = target_parent.path().join(target_name);
+        if fs::symlink_metadata(&target_path).is_ok() {
+            return Err(AtomicMoveError::TargetExists);
+        }
+        let staging_name = OsString::from(format!("{STAGING_PREFIX}{}", uuid::Uuid::new_v4()));
+        let staging_path = target_parent.path().join(&staging_name);
+        let source_namespace_identity = match claim.kind() {
+            ClaimedEntryKind::File | ClaimedEntryKind::Directory => {
+                let handle = claim
+                    .clone_handle()
+                    .map_err(map_claim_error)?
+                    .ok_or(AtomicMoveError::UnsafePath)?;
+                identity::capture_namespace_identity_from_handle(
+                    &handle,
+                    claim.current_path(),
+                    cancel,
+                )
+                .map_err(|error| AtomicMoveError::Io(io::Error::other(error.to_string())))?
             }
-            Err(error) => {
-                cleanup_staging_at(
-                    target_parent.raw_fd(),
-                    &staging_name,
-                    Some(copy_proof.staging_physical()),
-                );
-                return rollback_before_publish(claim, map_claim_error(error));
+            ClaimedEntryKind::Symlink => {
+                crate::fs_safety::identity::capture_namespace_identity(claim.current_path(), cancel)
+                    .map_err(|error| AtomicMoveError::Io(io::Error::other(error.to_string())))?
             }
         };
-        match crate::fs_safety::identity::capture_namespace_identity_from_handle(
-            &handle,
-            claim.current_path(),
-            cancel,
-        ) {
-            Ok(identity) => identity,
-            Err(error) => {
-                cleanup_staging_at(
-                    target_parent.raw_fd(),
-                    &staging_name,
-                    Some(copy_proof.staging_physical()),
-                );
-                return rollback_before_publish(
-                    claim,
-                    AtomicMoveError::Io(io::Error::other(error.to_string())),
-                );
-            }
-        }
-    } else {
-        match claim.verify_content_identity(cancel) {
-            Ok(identity) => identity,
-            Err(error) => {
-                cleanup_staging_at(
-                    target_parent.raw_fd(),
-                    &staging_name,
-                    Some(copy_proof.staging_physical()),
-                );
-                return rollback_before_publish(claim, map_claim_error(error));
-            }
-        }
-    };
-    let source_identity_matches = if matches!(claim.kind(), ClaimedEntryKind::File) {
-        namespace_identity_matches(&source_identity, &source_after_copy, ClaimedEntryKind::File)
-    } else {
-        identity::content_identity_matches(&source_identity, &source_after_copy)
-    };
-    if !source_identity_matches {
-        cleanup_staging_at(
-            target_parent.raw_fd(),
-            &staging_name,
-            Some(copy_proof.staging_physical()),
-        );
-        return rollback_before_publish(claim, AtomicMoveError::SourceChanged);
-    }
-    if matches!(claim.kind(), ClaimedEntryKind::Directory) {
-        directory_progress.finish(&mut observer)?;
-        directory_progress.reset("verify_staging", None, None, &mut observer)?;
-    }
-
-    if let Err(error) = verify_staged_copy(
-        &copy_proof,
-        claim.kind(),
-        &staging_path,
-        target_parent.raw_fd(),
-        &staging_name,
-        &source_identity,
-        Some(claim.expected_identity()),
-        cancel,
-    ) {
-        cleanup_staging_at(
-            target_parent.raw_fd(),
-            &staging_name,
-            Some(copy_proof.staging_physical()),
-        );
-        return rollback_before_publish(claim, error);
-    }
-    if matches!(claim.kind(), ClaimedEntryKind::Directory) {
-        directory_progress.finish(&mut observer)?;
-        directory_progress.reset("publishing", None, None, &mut observer)?;
-    }
-    #[cfg(any(test, feature = "native-qa"))]
-    crate::fs_safety::source_claim::run_claim_test_hook(
-        crate::fs_safety::source_claim::ClaimTestPoint::AfterCopyProofVerifiedBeforePublish,
-        &staging_path,
-        &target_path,
-    );
-    #[cfg(any(test, feature = "native-qa"))]
-    if crate::fs_safety::source_claim::current_claim_test_hook().is_some() {
-        if let Err(error) = verify_staged_copy(
-            &copy_proof,
+        if !namespace_identity_matches(
+            claim.expected_identity(),
+            &source_namespace_identity,
             claim.kind(),
-            &staging_path,
+        ) {
+            return Err(AtomicMoveError::SourceChanged);
+        }
+        if matches!(claim.kind(), ClaimedEntryKind::Directory) {
+            directory_progress.reset("preparing", None, None, &mut observer)?;
+        }
+        let source_identity = if matches!(claim.kind(), ClaimedEntryKind::Directory) {
+            claim
+                .verify_content_identity(cancel)
+                .map_err(map_claim_error)?
+        } else {
+            source_namespace_identity.clone()
+        };
+        notify_phase(&mut observer, "copying")?;
+        if matches!(claim.kind(), ClaimedEntryKind::Directory) {
+            directory_progress.reset("copying", None, Some(source_identity.size), &mut observer)?;
+        }
+
+        let mut copy_progress = DirectoryCopyProgress {
+            progress: Some(&mut directory_progress),
+            observer: &mut observer,
+            root_path: claim.current_path(),
+        };
+        let clone_strategy_eligible =
+            directory_clone_strategy_eligible(claim.original_path(), target_parent.path());
+        let copy_proof = copy_object(
+            claim,
             target_parent.raw_fd(),
             &staging_name,
-            &source_identity,
-            Some(claim.expected_identity()),
+            clone_strategy_eligible,
             cancel,
-        ) {
-            cleanup_staging_at(
+            Some(claim.expected_identity()),
+            &mut copy_progress,
+        )?;
+        let checked = (|| {
+            let directory_total_items = if matches!(claim.kind(), ClaimedEntryKind::Directory) {
+                directory_progress.finish(&mut observer)?;
+                let total_items = directory_progress.processed_items();
+                directory_progress.set_total_items(Some(total_items));
+                let total_items = directory_progress.total_items();
+                directory_progress.reset("verify_source", None, None, &mut observer)?;
+                total_items
+            } else {
+                None
+            };
+
+            let source_after_copy = if matches!(claim.kind(), ClaimedEntryKind::File) {
+                let handle = claim
+                    .clone_handle()
+                    .map_err(map_claim_error)?
+                    .ok_or(AtomicMoveError::UnsafePath)?;
+                identity::capture_namespace_identity_from_handle(
+                    &handle,
+                    claim.current_path(),
+                    cancel,
+                )
+                .map_err(|error| AtomicMoveError::Io(io::Error::other(error.to_string())))?
+            } else {
+                claim
+                    .verify_content_identity(cancel)
+                    .map_err(map_claim_error)?
+            };
+            let source_identity_matches = if matches!(claim.kind(), ClaimedEntryKind::File) {
+                namespace_identity_matches(
+                    &source_identity,
+                    &source_after_copy,
+                    ClaimedEntryKind::File,
+                )
+            } else {
+                identity::content_identity_matches(&source_identity, &source_after_copy)
+            };
+            if !source_identity_matches {
+                return Err(AtomicMoveError::SourceChanged);
+            }
+            if matches!(claim.kind(), ClaimedEntryKind::Directory) {
+                directory_progress.finish(&mut observer)?;
+                directory_progress.reset("verify_staging", None, None, &mut observer)?;
+            }
+
+            verify_staged_copy(
+                &copy_proof,
+                claim.kind(),
+                &staging_path,
                 target_parent.raw_fd(),
                 &staging_name,
-                Some(copy_proof.staging_physical()),
+                &source_identity,
+                Some(claim.expected_identity()),
+                cancel,
+            )?;
+            if matches!(claim.kind(), ClaimedEntryKind::Directory) {
+                directory_progress.finish(&mut observer)?;
+                directory_progress.reset("publishing", None, None, &mut observer)?;
+            }
+            #[cfg(any(test, feature = "native-qa"))]
+            crate::fs_safety::source_claim::run_claim_test_hook(
+                crate::fs_safety::source_claim::ClaimTestPoint::AfterCopyProofVerifiedBeforePublish,
+                &staging_path,
+                &target_path,
             );
-            return rollback_before_publish(claim, error);
-        }
-    }
-    if is_cancelled(cancel) {
-        cleanup_staging_at(
-            target_parent.raw_fd(),
-            &staging_name,
-            Some(copy_proof.staging_physical()),
-        );
-        return rollback_before_publish(claim, AtomicMoveError::Cancelled);
-    }
-
-    let staging_physical = copy_proof.staging_physical();
-
-    publish_staging_exclusive(
+            #[cfg(any(test, feature = "native-qa"))]
+            if crate::fs_safety::source_claim::current_claim_test_hook().is_some() {
+                verify_staged_copy(
+                    &copy_proof,
+                    claim.kind(),
+                    &staging_path,
+                    target_parent.raw_fd(),
+                    &staging_name,
+                    &source_identity,
+                    Some(claim.expected_identity()),
+                    cancel,
+                )?;
+            }
+            if is_cancelled(cancel) {
+                return Err(AtomicMoveError::Cancelled);
+            }
+            target_parent
+                .ensure_unchanged()
+                .map_err(|_| AtomicMoveError::TargetParentIdentityChanged)?;
+            Ok(directory_total_items)
+        })();
+        let directory_total_items = checked.map_err(|error| {
+            cleanup_staging_after_error(
+                target_parent.raw_fd(),
+                &staging_name,
+                copy_proof.staging_physical(),
+                error,
+            )
+        })?;
+        Ok((
+            staging_name,
+            source_identity,
+            copy_proof,
+            directory_total_items,
+        ))
+    })();
+    let (staging_name, source_identity, mut copy_proof, directory_total_items) =
+        prepared.map_err(|error| rollback_claim_error(claim, error))?;
+    let target_path = target_parent.path().join(target_name);
+    let publication = publish_staging_exclusive(
         target_parent.raw_fd(),
         &staging_name,
         target_name,
         claim.kind(),
-        staging_physical,
+        copy_proof.staging_physical(),
         cancel,
     )
     .map_err(|error| {
-        cleanup_staging_at(
+        if error.is_post_commit() {
+            return error;
+        }
+        let error = cleanup_staging_after_error(
             target_parent.raw_fd(),
             &staging_name,
-            Some(copy_proof.staging_physical()),
+            copy_proof.staging_physical(),
+            error,
         );
         rollback_claim_error(claim, error)
     })?;
-    notify_phase(&mut observer, "target_committed")?;
+    retirement::bind_recreated_targets(
+        &mut copy_proof,
+        &publication,
+        &target_parent,
+        target_name,
+        cancel,
+    )?;
+    notify_phase(&mut observer, "target_committed").map_err(committed_error)?;
     if matches!(claim.kind(), ClaimedEntryKind::Directory) {
-        directory_progress.reset("verify_target", None, None, &mut observer)?;
+        directory_progress
+            .reset("verify_target", None, None, &mut observer)
+            .map_err(committed_error)?;
     }
 
     verify_committed_copy(
         &copy_proof,
+        &publication,
         claim.kind(),
         &target_path,
         target_parent.raw_fd(),
@@ -455,84 +412,34 @@ fn copy_commit_claim_with_source_retirement(
     target_parent
         .sync()
         .map_err(|_| AtomicMoveError::TargetCommittedDurabilityUnknown)?;
-    notify_phase(&mut observer, "source_cleanup_pending")?;
-    if retire_source {
-        if is_cancelled(cancel) {
-            claim
-                .rollback_to_original()
-                .map_err(|_| AtomicMoveError::TargetCommittedSourceCleanupPending)?;
-            claim
-                .sync_original_parent()
-                .map_err(|_| AtomicMoveError::TargetCommittedSourceCleanupPending)?;
-            return Err(AtomicMoveError::TargetCommittedSourceCleanupPending);
-        }
-        if matches!(claim.kind(), ClaimedEntryKind::Directory) {
-            directory_progress.reset(
-                "source_retirement",
-                directory_total_items,
-                Some(source_identity.size),
-                &mut observer,
-            )?;
-            claim
-                .delete_claim_tree_with_progress(|path, bytes| {
-                    directory_progress
-                        .record_item(path, &mut observer)
-                        .and_then(|()| {
-                            if bytes > 0 {
-                                directory_progress.record_bytes(path, bytes, &mut observer)?;
-                            }
-                            Ok(())
-                        })
-                        .map_err(|error| {
-                            crate::fs_safety::SourceClaimError::ClaimFailed(error.to_string())
-                        })?;
-                    if is_cancelled(cancel) {
-                        return Err(crate::fs_safety::SourceClaimError::ClaimFailed(
-                            "source_cleanup_cancelled".to_string(),
-                        ));
-                    }
-                    Ok(())
-                })
-                .map_err(|error| {
-                    AtomicMoveError::TargetCommittedSourceDeleteFailed(format!(
-                        "{}: {}",
-                        crate::platform::macos::strategy::MAC_SOURCE_RETIREMENT_PENDING,
-                        error
-                    ))
-                })?;
-            directory_progress.finish(&mut observer)?;
-        } else {
-            directory_progress.reset(
-                "source_retirement",
-                Some(1),
-                Some(source_identity.size),
-                &mut observer,
-            )?;
-            claim.delete_claim().map_err(|error| {
-                AtomicMoveError::TargetCommittedSourceDeleteFailed(format!(
-                    "{}: {}",
-                    crate::platform::macos::strategy::MAC_SOURCE_RETIREMENT_PENDING,
-                    error
-                ))
-            })?;
-            directory_progress.record_item(claim.original_path(), &mut observer)?;
-            directory_progress.record_bytes(
-                claim.original_path(),
-                source_identity.size,
-                &mut observer,
-            )?;
-            directory_progress.finish(&mut observer)?;
-        }
-    } else {
+    notify_phase(&mut observer, "source_cleanup_pending").map_err(committed_error)?;
+    if is_cancelled(cancel) {
         claim
             .rollback_to_original()
-            .map_err(|error| AtomicMoveError::SourceClaimRollbackFailed(error.to_string()))?;
+            .map_err(|_| AtomicMoveError::TargetCommittedSourceCleanupPending)?;
         claim
             .sync_original_parent()
             .map_err(|_| AtomicMoveError::TargetCommittedSourceCleanupPending)?;
+        return Err(AtomicMoveError::TargetCommittedSourceCleanupPending);
     }
-    notify_phase(&mut observer, "completed")?;
-    Ok(())
+    directory_progress
+        .reset(
+            "source_retirement",
+            directory_total_items.or(Some(1)),
+            Some(source_identity.size),
+            &mut observer,
+        )
+        .map_err(committed_error)?;
+    retire_published_claim(
+        claim,
+        &target_parent,
+        target_name,
+        &publication,
+        &copy_proof,
+        cancel,
+        &mut directory_progress,
+        &mut observer,
+    )
 }
 
 /// Copies from the source namespace while the source remains at its original
@@ -667,69 +574,24 @@ pub(crate) fn copy_commit_source_stable(
     let staging_name = OsString::from(format!("{STAGING_PREFIX}{}", uuid::Uuid::new_v4()));
     notify_phase(&mut observer, "copying")?;
     let mut directory_total_items = None;
-    let copy_proof = match kind {
-        ClaimedEntryKind::File => {
-            let handle = source_handle.as_ref().ok_or(AtomicMoveError::UnsafePath)?;
-            if matches!(verification_policy, CopyVerificationPolicy::PhysicalClone)
-                && !crate::file_ops::transfer_control::streaming_required(cancel)
-                && clone_file_if_possible(handle, target_parent.raw_fd(), &staging_name).is_ok()
-            {
-                let destination = open_file_at(target_parent.raw_fd(), &staging_name)?;
-                copy_metadata_with_native_api(handle, &destination)?;
-                verify_clone_metadata(handle, &destination)?;
-                directory_progress.reset(
-                    "cloning",
-                    Some(1),
-                    Some(source_identity.size),
-                    &mut observer,
-                )?;
-                directory_progress.record_item(source, &mut observer)?;
-                directory_progress.record_bytes(source, source_identity.size, &mut observer)?;
-                directory_progress.finish(&mut observer)?;
-                let staging_physical =
-                    capture_staging_physical(target_parent.raw_fd(), &staging_name)?;
-                Ok(CopyProof::NativeClone { staging_physical })
-            } else {
-                cleanup_staging_at(target_parent.raw_fd(), &staging_name, None);
-                let destination = create_staging_file(target_parent.raw_fd(), &staging_name)?;
-                directory_progress.reset(
-                    "copying",
-                    Some(1),
-                    Some(source_identity.size),
-                    &mut observer,
-                )?;
-                let actual = copy_file_contents_and_hash_with_progress(
-                    handle,
-                    &destination,
-                    cancel,
-                    source,
-                    &mut directory_progress,
-                    &mut observer,
-                )?;
-                if matches!(verification_policy, CopyVerificationPolicy::StreamingHash) {
-                    let expected =
-                        expected_identity.ok_or(AtomicMoveError::CopyVerificationFailed)?;
-                    if !identity::content_identity_matches(expected, &actual) {
-                        return Err(AtomicMoveError::SourceChanged);
-                    }
-                }
-                directory_progress.record_item(source, &mut observer)?;
-                directory_progress.finish(&mut observer)?;
-                destination.sync_all().map_err(AtomicMoveError::Io)?;
-                let staging_physical =
-                    capture_staging_physical(target_parent.raw_fd(), &staging_name)?;
-                Ok(CopyProof::Streamed {
-                    identity: actual,
-                    staging_physical,
-                })
-            }
-        }
+    let mut copy_proof = match kind {
+        ClaimedEntryKind::File => stage_regular_file(
+            source_handle.as_ref().ok_or(AtomicMoveError::UnsafePath)?,
+            target_parent.raw_fd(),
+            &staging_name,
+            cancel,
+            expected_identity,
+            &mut DirectoryCopyProgress {
+                progress: Some(&mut directory_progress),
+                observer: &mut observer,
+                root_path: source,
+            },
+        ),
         ClaimedEntryKind::Directory => {
             let handle = source_handle.as_ref().ok_or(AtomicMoveError::UnsafePath)?;
             // Directory clonefile does not preserve hardlink topology on all
             // APFS implementations. Use the structural copier, which retains
             // one destination link per source (dev, inode) pair.
-            cleanup_staging_at(target_parent.raw_fd(), &staging_name, None);
             let destination = create_staging_directory(target_parent.raw_fd(), &staging_name)?;
             let staging_physical = capture_created_directory_identity(&destination)?;
             let staged = (|| {
@@ -759,12 +621,13 @@ pub(crate) fn copy_commit_source_stable(
                     destination.as_raw_fd(),
                     allow_file_clones,
                 );
+                state.retirement_budget = retire_source.then(Default::default);
                 let mut copy_progress = DirectoryCopyProgress {
                     progress: Some(&mut directory_progress),
                     observer: &mut observer,
                     root_path: source,
                 };
-                crate::file_ops::measure_native_qa_copy_phase(
+                let retirement = crate::file_ops::measure_native_qa_copy_phase(
                     "directory_copy_and_traversal",
                     || {
                         copy_tree_from_fd(
@@ -788,9 +651,11 @@ pub(crate) fn copy_commit_source_stable(
                 copy_metadata_with_native_api(handle, &destination)?;
                 verify_clone_metadata(handle, &destination)?;
                 destination.sync_all().map_err(AtomicMoveError::Io)?;
-                let staging_physical =
-                    capture_staging_physical(target_parent.raw_fd(), &staging_name)?;
-                Ok(CopyProof::Structural { staging_physical })
+                let staging_physical = capture_created_directory_identity(&destination)?;
+                Ok(CopyProof::Structural {
+                    staging_physical,
+                    retirement: retire_source.then_some(retirement),
+                })
             })();
             match staged {
                 Ok(proof) => Ok(proof),
@@ -806,14 +671,7 @@ pub(crate) fn copy_commit_source_stable(
             }
         }
         ClaimedEntryKind::Symlink => Err(AtomicMoveError::Symlink),
-    };
-    let copy_proof = match copy_proof {
-        Ok(proof) => proof,
-        Err(error) => {
-            cleanup_staging_at(target_parent.raw_fd(), &staging_name, None);
-            return Err(error);
-        }
-    };
+    }?;
 
     let pre_publish = (|| -> Result<(), AtomicMoveError> {
         if matches!(kind, ClaimedEntryKind::Directory) {
@@ -916,6 +774,9 @@ pub(crate) fn copy_commit_source_stable(
         if is_cancelled(cancel) {
             return Err(AtomicMoveError::Cancelled);
         }
+        target_parent
+            .ensure_unchanged()
+            .map_err(|_| AtomicMoveError::TargetParentIdentityChanged)?;
         Ok(())
     })();
     if let Err(error) = pre_publish {
@@ -929,7 +790,7 @@ pub(crate) fn copy_commit_source_stable(
 
     let staging_physical = copy_proof.staging_physical();
 
-    crate::file_ops::measure_native_qa_copy_phase("commit_publish", || {
+    let publication = crate::file_ops::measure_native_qa_copy_phase("commit_publish", || {
         publish_staging_exclusive(
             target_parent.raw_fd(),
             &staging_name,
@@ -939,21 +800,35 @@ pub(crate) fn copy_commit_source_stable(
             cancel,
         )
     })
-    .inspect_err(|_| {
-        cleanup_staging_at(
+    .map_err(|error| {
+        if error.is_post_commit() {
+            return error;
+        }
+        cleanup_staging_after_error(
             target_parent.raw_fd(),
             &staging_name,
-            Some(copy_proof.staging_physical()),
-        );
+            staging_physical,
+            error,
+        )
     })?;
-    notify_phase(&mut observer, "target_committed")?;
+    retirement::bind_recreated_targets(
+        &mut copy_proof,
+        &publication,
+        &target_parent,
+        target_name,
+        cancel,
+    )?;
+    notify_phase(&mut observer, "target_committed").map_err(committed_error)?;
     if matches!(kind, ClaimedEntryKind::Directory) {
-        directory_progress.reset("verify_target", None, None, &mut observer)?;
+        directory_progress
+            .reset("verify_target", None, None, &mut observer)
+            .map_err(committed_error)?;
     }
 
     crate::file_ops::measure_native_qa_copy_phase("content_hash_published_target", || {
         verify_committed_copy(
             &copy_proof,
+            &publication,
             kind,
             target,
             target_parent.raw_fd(),
@@ -969,7 +844,7 @@ pub(crate) fn copy_commit_source_stable(
             .map_err(|_| AtomicMoveError::TargetCommittedDurabilityUnknown)
     })?;
     if !retire_source {
-        notify_phase(&mut observer, "completed")?;
+        notify_phase(&mut observer, "completed").map_err(committed_error)?;
         return Ok(());
     }
     if is_cancelled(cancel) {
@@ -978,24 +853,26 @@ pub(crate) fn copy_commit_source_stable(
 
     let claim_path = match planned_claim_path {
         Some(path) => crate::fs_safety::source_claim::rebind_claim_path(source, path)
-            .map_err(|error| AtomicMoveError::Io(io::Error::other(error.to_string())))?,
+            .map_err(|_| AtomicMoveError::TargetCommittedSourceCleanupPending)?,
         None => crate::fs_safety::source_claim::planned_claim_path(source, "source-retirement")
-            .map_err(|error| AtomicMoveError::Io(io::Error::other(error.to_string())))?,
+            .map_err(|_| AtomicMoveError::TargetCommittedSourceCleanupPending)?,
     };
     if let Some(callback) = actual_path_observer.as_mut() {
-        (*callback)(source, target, Some(&claim_path))?;
+        (*callback)(source, target, Some(&claim_path)).map_err(committed_error)?;
     }
-    directory_progress.reset(
-        "source_retirement",
-        if matches!(kind, ClaimedEntryKind::Directory) {
-            directory_total_items
-        } else {
-            Some(1)
-        },
-        Some(source_identity.size),
-        &mut observer,
-    )?;
-    notify_phase(&mut observer, "source_cleanup_pending")?;
+    directory_progress
+        .reset(
+            "source_retirement",
+            if matches!(kind, ClaimedEntryKind::Directory) {
+                directory_total_items
+            } else {
+                Some(1)
+            },
+            Some(source_identity.size),
+            &mut observer,
+        )
+        .map_err(committed_error)?;
+    notify_phase(&mut observer, "source_cleanup_pending").map_err(committed_error)?;
     let mut claim = crate::file_ops::measure_native_qa_copy_phase("source_claim", || {
         crate::fs_safety::source_claim::claim_source_at(
             source,
@@ -1012,50 +889,74 @@ pub(crate) fn copy_commit_source_stable(
             ))
         })
     })?;
-    if let Err(error) = if claim.kind() == ClaimedEntryKind::Directory {
-        claim.delete_claim_tree_with_progress(|path, bytes| {
-            directory_progress
-                .record_item(path, &mut observer)
-                .and_then(|()| {
-                    if bytes > 0 {
-                        directory_progress.record_bytes(path, bytes, &mut observer)?;
-                    }
-                    Ok(())
-                })
-                .map_err(|error| {
-                    crate::fs_safety::SourceClaimError::ClaimFailed(error.to_string())
-                })?;
-            if is_cancelled(cancel) {
-                return Err(crate::fs_safety::SourceClaimError::ClaimFailed(
-                    "source_cleanup_cancelled".to_string(),
-                ));
-            }
-            Ok(())
-        })
+    retire_published_claim(
+        &mut claim,
+        &target_parent,
+        target_name,
+        &publication,
+        &copy_proof,
+        cancel,
+        &mut directory_progress,
+        &mut observer,
+    )
+}
+
+// Once a target is visible, observer errors can no longer imply rollback.
+fn committed_error(error: AtomicMoveError) -> AtomicMoveError {
+    if error.is_post_commit() {
+        error
     } else {
-        (|| {
-            claim.delete_claim()?;
-            directory_progress
-                .record_item(claim.original_path(), &mut observer)
-                .and_then(|()| {
-                    directory_progress.record_bytes(
-                        claim.original_path(),
-                        source_identity.size,
-                        &mut observer,
-                    )
-                })
-                .map_err(|error| crate::fs_safety::SourceClaimError::ClaimFailed(error.to_string()))
-        })()
-    } {
-        return Err(AtomicMoveError::TargetCommittedSourceDeleteFailed(format!(
-            "{}: {}",
-            crate::platform::macos::strategy::MAC_SOURCE_RETIREMENT_PENDING,
-            error
-        )));
+        AtomicMoveError::TargetCommittedDurabilityUnknown
     }
-    directory_progress.finish(&mut observer)?;
-    notify_phase(&mut observer, "completed")?;
-    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn retire_published_claim(
+    claim: &mut SourceClaim,
+    target_parent: &VerifiedDirectory,
+    target_name: &OsStr,
+    publication: &PublicationProof,
+    proof: &CopyProof,
+    cancel: Option<&AtomicBool>,
+    progress: &mut crate::fs_safety::DirectoryTransferProgress,
+    observer: &mut Option<&mut crate::fs_safety::PhaseObserver<'_>>,
+) -> Result<(), AtomicMoveError> {
+    if claim.kind() == ClaimedEntryKind::Directory {
+        retire_verified_directory(
+            claim,
+            target_parent,
+            target_name,
+            publication,
+            proof,
+            cancel,
+            progress,
+            observer,
+        )?;
+    } else {
+        retirement::verify_file_for_retirement(
+            claim,
+            target_parent,
+            target_name,
+            publication,
+            proof,
+            cancel,
+        )?;
+        claim.delete_claim().map_err(|error| {
+            AtomicMoveError::TargetCommittedSourceDeleteFailed(format!(
+                "{}: {}",
+                crate::platform::macos::strategy::MAC_SOURCE_RETIREMENT_PENDING,
+                error
+            ))
+        })?;
+        progress
+            .record_item(claim.original_path(), observer)
+            .map_err(committed_error)?;
+        progress
+            .record_bytes(claim.original_path(), publication.physical().size, observer)
+            .map_err(committed_error)?;
+    }
+    progress.finish(observer).map_err(committed_error)?;
+    notify_phase(observer, "completed").map_err(committed_error)
 }
 
 fn copy_object(
@@ -1069,76 +970,19 @@ fn copy_object(
 ) -> Result<CopyProof, AtomicMoveError> {
     let verification_policy = copy_verification_policy(claim.kind(), expected);
     match claim.kind() {
-        ClaimedEntryKind::File => {
-            let source = claim
-                .open_read()
-                .map_err(|error| AtomicMoveError::Io(io::Error::other(error.to_string())))?;
-            if matches!(verification_policy, CopyVerificationPolicy::PhysicalClone)
-                && !crate::file_ops::transfer_control::streaming_required(cancel)
-                && clone_file_if_possible(&source, target_parent_fd, staging_name).is_ok()
-            {
-                let destination = open_file_at(target_parent_fd, staging_name)?;
-                copy_metadata_with_native_api(&source, &destination)?;
-                verify_clone_metadata(&source, &destination)?;
-                if let Some(progress) = copy_progress.progress.as_deref_mut() {
-                    let source_size = source.metadata().map_err(AtomicMoveError::Io)?.len();
-                    progress.reset(
-                        "cloning",
-                        Some(1),
-                        Some(source_size),
-                        copy_progress.observer,
-                    )?;
-                    progress.record_item(copy_progress.root_path, copy_progress.observer)?;
-                    progress.record_bytes(
-                        copy_progress.root_path,
-                        source_size,
-                        copy_progress.observer,
-                    )?;
-                    progress.finish(copy_progress.observer)?;
-                }
-                let staging_physical = capture_staging_physical(target_parent_fd, staging_name)?;
-                return Ok(CopyProof::NativeClone { staging_physical });
-            }
-            cleanup_staging_at(target_parent_fd, staging_name, None);
-            let destination = create_staging_file(target_parent_fd, staging_name)?;
-            if let Some(progress) = copy_progress.progress.as_deref_mut() {
-                progress.reset("copying", Some(1), None, copy_progress.observer)?;
-            }
-            let actual = if let Some(progress) = copy_progress.progress.as_deref_mut() {
-                copy_file_contents_and_hash_with_progress(
-                    &source,
-                    &destination,
-                    cancel,
-                    copy_progress.root_path,
-                    progress,
-                    copy_progress.observer,
-                )?
-            } else {
-                copy_file_contents_and_hash(&source, &destination, cancel)?
-            };
-            if matches!(verification_policy, CopyVerificationPolicy::StreamingHash) {
-                let expected = expected.ok_or(AtomicMoveError::CopyVerificationFailed)?;
-                if !identity::content_identity_matches(expected, &actual) {
-                    return Err(AtomicMoveError::SourceChanged);
-                }
-            }
-            if let Some(progress) = copy_progress.progress.as_deref_mut() {
-                progress.record_item(copy_progress.root_path, copy_progress.observer)?;
-                progress.finish(copy_progress.observer)?;
-            }
-            destination.sync_all().map_err(AtomicMoveError::Io)?;
-            let staging_physical = capture_staging_physical(target_parent_fd, staging_name)?;
-            Ok(CopyProof::Streamed {
-                identity: actual,
-                staging_physical,
-            })
-        }
+        ClaimedEntryKind::File => stage_regular_file(
+            &claim.open_read().map_err(map_claim_error)?,
+            target_parent_fd,
+            staging_name,
+            cancel,
+            expected,
+            copy_progress,
+        ),
         ClaimedEntryKind::Directory => {
             let source = claim
                 .clone_handle()
                 .map_err(|error| AtomicMoveError::Io(io::Error::other(error.to_string())))?
                 .ok_or(AtomicMoveError::UnsafePath)?;
-            cleanup_staging_at(target_parent_fd, staging_name, None);
             let destination = create_staging_directory(target_parent_fd, staging_name)?;
             let staging_physical = capture_created_directory_identity(&destination)?;
             let staged = (|| {
@@ -1162,7 +1006,8 @@ fn copy_object(
                     destination.as_raw_fd(),
                     allow_file_clones,
                 );
-                copy_tree_from_fd(
+                state.retirement_budget = Some(Default::default());
+                let retirement = copy_tree_from_fd(
                     source.as_raw_fd(),
                     destination.as_raw_fd(),
                     Path::new(""),
@@ -1176,8 +1021,11 @@ fn copy_object(
                 copy_metadata_with_native_api(&source, &destination)?;
                 verify_clone_metadata(&source, &destination)?;
                 destination.sync_all().map_err(AtomicMoveError::Io)?;
-                let staging_physical = capture_staging_physical(target_parent_fd, staging_name)?;
-                Ok(CopyProof::Structural { staging_physical })
+                let staging_physical = capture_created_directory_identity(&destination)?;
+                Ok(CopyProof::Structural {
+                    staging_physical,
+                    retirement: Some(retirement),
+                })
             })();
             match staged {
                 Ok(proof) => Ok(proof),
@@ -1286,6 +1134,7 @@ fn verify_staged_copy(
 #[allow(clippy::too_many_arguments)]
 fn verify_committed_copy(
     proof: &CopyProof,
+    publication: &PublicationProof,
     kind: ClaimedEntryKind,
     target: &Path,
     parent_fd: RawFd,
@@ -1294,13 +1143,32 @@ fn verify_committed_copy(
     expected: Option<&identity::ExpectedFileIdentity>,
     cancel: Option<&AtomicBool>,
 ) -> Result<(), AtomicMoveError> {
-    let current_physical = capture_staging_physical(parent_fd, target_name)
-        .map_err(|_| AtomicMoveError::TargetCommittedIdentityMismatch)?;
-    if !proof.staging_physical().matches_strict(current_physical) {
-        return Err(AtomicMoveError::TargetCommittedIdentityMismatch);
-    }
+    let verify_binding = || {
+        let current = capture_staging_physical(parent_fd, target_name)
+            .map_err(|_| AtomicMoveError::TargetCommittedIdentityMismatch)?;
+        if !publication.physical().matches_strict(current) {
+            return Err(AtomicMoveError::TargetCommittedIdentityMismatch);
+        }
+        Ok(())
+    };
+    verify_binding()?;
+    let current_physical = publication.physical();
     let content_requested =
         expected.is_some_and(|value| value.sample_hash.is_some() || value.full_hash.is_some());
+
+    if let PublicationProof::RecreatedFile { content, .. } = publication {
+        let actual = capture_copy_identity(kind, target, cancel)
+            .map_err(|_| AtomicMoveError::TargetCommittedIdentityMismatch)?;
+        if !identity::content_identity_matches(content, &actual)
+            || current_physical.size != source_identity.size
+            || expected.is_some_and(|value| !identity::content_identity_matches(value, &actual))
+            || matches!(proof, CopyProof::Streamed { identity, .. }
+                if !identity::content_identity_matches(identity, &actual))
+        {
+            return Err(AtomicMoveError::TargetCommittedIdentityMismatch);
+        }
+        return verify_binding();
+    }
 
     match proof {
         CopyProof::NativeClone { .. } => {
@@ -1347,7 +1215,7 @@ fn verify_committed_copy(
             }
         }
     }
-    Ok(())
+    verify_binding()
 }
 
 fn clone_file_if_possible(
@@ -1469,7 +1337,7 @@ fn stream_copy_with_callback<R: Read, W: Write, F: FnMut(usize) -> Result<(), At
     let tail_capacity = SAMPLE_SIZE.min(size as usize);
     let mut tail_ring = vec![0_u8; tail_capacity.max(1)];
     let mut total_read = 0_usize;
-    let mut buffer = [0_u8; HASH_BUFFER_SIZE];
+    let mut buffer = vec![0_u8; HASH_BUFFER_SIZE];
     loop {
         if is_cancelled(cancel) {
             return Err(AtomicMoveError::Cancelled);
@@ -1664,6 +1532,7 @@ struct DirectoryCopyState {
     source_root_device: u64,
     destination_root_fd: RawFd,
     allow_file_clones: bool,
+    retirement_budget: Option<identity::DirectoryEntryNameBudget>,
 }
 
 impl DirectoryCopyState {
@@ -1674,6 +1543,7 @@ impl DirectoryCopyState {
             source_root_device,
             destination_root_fd,
             allow_file_clones,
+            retirement_budget: None,
         }
     }
 
@@ -1708,7 +1578,8 @@ fn copy_tree_from_fd(
     depth: usize,
     cancel: Option<&AtomicBool>,
     copy_progress: &mut DirectoryCopyProgress<'_, '_, '_>,
-) -> Result<(), AtomicMoveError> {
+) -> Result<Vec<RetirementEntry>, AtomicMoveError> {
+    let mut retirement = Vec::new();
     if depth >= crate::fs_safety::identity::DIRECTORY_IDENTITY_DEPTH_LIMIT {
         return Err(AtomicMoveError::DirectoryTreeLimitExceeded);
     }
@@ -1725,12 +1596,13 @@ fn copy_tree_from_fd(
         }
         let relative_path = relative_prefix.join(&name);
         let progress_path = copy_progress.root_path.join(&relative_path);
+        let mut children = Vec::new();
         match source_identity.file_type {
             value if value == libc::S_IFLNK as u32 => return Err(AtomicMoveError::Symlink),
             value if value == libc::S_IFDIR as u32 => {
                 let source_directory = open_file_at_directory(source_fd, &name)?;
                 let destination_directory = create_staging_directory(destination_fd, &name)?;
-                copy_tree_from_fd(
+                children = copy_tree_from_fd(
                     source_directory.as_raw_fd(),
                     destination_directory.as_raw_fd(),
                     &relative_path,
@@ -1798,11 +1670,26 @@ fn copy_tree_from_fd(
         let current_identity =
             crate::platform::macos::identity::MacPhysicalIdentity::from_at(source_fd, &name)
                 .map_err(AtomicMoveError::Io)?;
-        if !source_identity.matches(current_identity) {
-            return Err(AtomicMoveError::StagingIdentityChanged);
+        if !source_identity.matches_strict(current_identity) {
+            return Err(AtomicMoveError::SourceChanged);
+        }
+        if let Some(budget) = &mut state.retirement_budget {
+            budget
+                .reserve(name.as_bytes().len() + std::mem::size_of::<RetirementEntry>())
+                .ok_or(AtomicMoveError::DirectoryTreeLimitExceeded)?;
+            retirement
+                .try_reserve(1)
+                .map_err(|_| AtomicMoveError::DirectoryTreeLimitExceeded)?;
+            retirement.push(RetirementEntry::capture(
+                name,
+                source_identity,
+                destination_fd,
+                children,
+                cancel,
+            )?);
         }
     }
-    Ok(())
+    Ok(retirement)
 }
 
 // FL23 only. Exercise the real syscall failure path without changing the
@@ -2520,6 +2407,28 @@ fn rename_noreplace(
     }
 }
 
+/// A rename or link keeps the verified object. An exclusive re-copy has
+/// its own descriptor identity and must also prove the bytes it published.
+#[derive(Debug)]
+enum PublicationProof {
+    Preserved(MacPhysicalIdentity),
+    RecreatedFile {
+        physical: MacPhysicalIdentity,
+        content: identity::ExpectedFileIdentity,
+    },
+    RecreatedDirectory(MacPhysicalIdentity),
+}
+
+impl PublicationProof {
+    fn physical(&self) -> MacPhysicalIdentity {
+        match self {
+            Self::Preserved(physical)
+            | Self::RecreatedDirectory(physical)
+            | Self::RecreatedFile { physical, .. } => *physical,
+        }
+    }
+}
+
 /// Publishes a completed staging object without replacing an unexpected
 /// destination. APFS uses `renameatx_np(RENAME_EXCL)`. Filesystems that do
 /// not implement that flag use an exclusive-create fallback: regular files
@@ -2532,8 +2441,12 @@ fn publish_staging_exclusive(
     kind: ClaimedEntryKind,
     staging_physical: crate::platform::macos::identity::MacPhysicalIdentity,
     cancel: Option<&AtomicBool>,
-) -> Result<(), AtomicMoveError> {
-    ensure_staging_identity(parent_fd, staging_name, staging_physical)?;
+) -> Result<PublicationProof, AtomicMoveError> {
+    if !MacPhysicalIdentity::from_at(parent_fd, staging_name)
+        .is_ok_and(|current| staging_physical.matches_strict(current))
+    {
+        return Err(AtomicMoveError::StagingIdentityChanged);
+    }
     match rename_noreplace(parent_fd, staging_name, parent_fd, target_name) {
         Ok(()) => {
             let published = crate::platform::macos::identity::MacPhysicalIdentity::from_at(
@@ -2544,7 +2457,7 @@ fn publish_staging_exclusive(
             if !staging_physical.matches(published) {
                 return Err(AtomicMoveError::TargetCommittedIdentityMismatch);
             }
-            Ok(())
+            Ok(PublicationProof::Preserved(staging_physical))
         }
         Err(AtomicMoveError::AtomicSourceBindingUnsupported) => match kind {
             ClaimedEntryKind::File => publish_file_exclusive(
@@ -2563,6 +2476,7 @@ fn publish_staging_exclusive(
             ),
             ClaimedEntryKind::Symlink => {
                 publish_symlink_exclusive(parent_fd, staging_name, target_name, staging_physical)
+                    .map(|()| PublicationProof::Preserved(staging_physical))
             }
         },
         Err(error) => Err(error),
@@ -2575,29 +2489,61 @@ fn publish_file_exclusive(
     target_name: &OsStr,
     staging_physical: crate::platform::macos::identity::MacPhysicalIdentity,
     cancel: Option<&AtomicBool>,
-) -> Result<(), AtomicMoveError> {
-    match link_staging_exclusive(parent_fd, staging_name, target_name, staging_physical)? {
-        true => remove_staging_file(parent_fd, staging_name, staging_physical),
-        false => {
-            ensure_staging_identity(parent_fd, staging_name, staging_physical)?;
-            let source = open_file_at(parent_fd, staging_name)?;
-            let source_physical =
-                crate::platform::macos::identity::MacPhysicalIdentity::from_fd(&source)
-                    .map_err(|_| AtomicMoveError::StagingIdentityChanged)?;
-            if !staging_physical.matches(source_physical) {
-                return Err(AtomicMoveError::StagingIdentityChanged);
-            }
-            let destination = create_staging_file(parent_fd, target_name)?;
-            copy_file_contents_and_metadata(&source, &destination, cancel)
-                .map_err(|_| AtomicMoveError::TargetCommittedIdentityMismatch)?;
-            destination
-                .sync_all()
-                .map_err(|_| AtomicMoveError::TargetCommittedIdentityMismatch)?;
-            verify_clone_metadata(&source, &destination)
-                .map_err(|_| AtomicMoveError::TargetCommittedIdentityMismatch)?;
-            remove_staging_file(parent_fd, staging_name, staging_physical)
-        }
+) -> Result<PublicationProof, AtomicMoveError> {
+    if link_staging_exclusive(parent_fd, staging_name, target_name, staging_physical)? {
+        remove_published_stage(parent_fd, staging_name, staging_physical)?;
+        return Ok(PublicationProof::Preserved(staging_physical));
     }
+    recreate_file_exclusive(
+        parent_fd,
+        staging_name,
+        target_name,
+        staging_physical,
+        cancel,
+    )
+}
+
+fn recreate_file_exclusive(
+    parent_fd: RawFd,
+    staging_name: &OsStr,
+    target_name: &OsStr,
+    staging_physical: MacPhysicalIdentity,
+    cancel: Option<&AtomicBool>,
+) -> Result<PublicationProof, AtomicMoveError> {
+    ensure_staging_identity(parent_fd, staging_name, staging_physical)?;
+    let source = open_file_at(parent_fd, staging_name)?;
+    if !staging_physical.matches_strict(MacPhysicalIdentity::from_fd(&source)?) {
+        return Err(AtomicMoveError::StagingIdentityChanged);
+    }
+    let destination = create_staging_file(parent_fd, target_name)?;
+    // The name is visible now. Never classify a failed re-copy as a
+    // pre-publication failure or remove an unproven public replacement.
+    let published = (|| {
+        let content = copy_file_contents_and_hash(&source, &destination, cancel)?;
+        destination.sync_all()?;
+        verify_clone_metadata(&source, &destination)?;
+        let physical = MacPhysicalIdentity::from_fd(&destination)?;
+        if !staging_physical.matches_strict(MacPhysicalIdentity::from_fd(&source)?)
+            || !physical.matches_strict(MacPhysicalIdentity::from_at(parent_fd, target_name)?)
+            || physical.size != content.size
+            || physical.nlink != 1
+        {
+            return Err(AtomicMoveError::TargetCommittedIdentityMismatch);
+        }
+        Ok(PublicationProof::RecreatedFile { physical, content })
+    })()
+    .map_err(|_| AtomicMoveError::TargetCommittedIdentityMismatch)?;
+    remove_published_stage(parent_fd, staging_name, staging_physical)?;
+    Ok(published)
+}
+
+fn remove_published_stage(
+    parent_fd: RawFd,
+    staging_name: &OsStr,
+    staging_physical: MacPhysicalIdentity,
+) -> Result<(), AtomicMoveError> {
+    remove_staging_tree(parent_fd, staging_name, staging_physical)
+        .map_err(|_| AtomicMoveError::TargetCommittedSourceCleanupPending)
 }
 
 fn publish_directory_exclusive(
@@ -2606,16 +2552,17 @@ fn publish_directory_exclusive(
     target_name: &OsStr,
     staging_physical: crate::platform::macos::identity::MacPhysicalIdentity,
     cancel: Option<&AtomicBool>,
-) -> Result<(), AtomicMoveError> {
+) -> Result<PublicationProof, AtomicMoveError> {
     ensure_staging_identity(parent_fd, staging_name, staging_physical)?;
     let source = open_file_at_directory(parent_fd, staging_name)?;
     let source_physical = crate::platform::macos::identity::MacPhysicalIdentity::from_fd(&source)
         .map_err(|_| AtomicMoveError::StagingIdentityChanged)?;
-    if !staging_physical.matches(source_physical) {
+    if !staging_physical.matches_strict(source_physical) {
         return Err(AtomicMoveError::StagingIdentityChanged);
     }
     let destination = create_staging_directory(parent_fd, target_name)?;
-    let destination_physical = capture_created_directory_identity(&destination)?;
+    let destination_physical = capture_created_directory_identity(&destination)
+        .map_err(|_| AtomicMoveError::TargetCommittedIdentityMismatch)?;
     let copied = (|| {
         let source_root_device = {
             use std::os::unix::fs::MetadataExt;
@@ -2643,16 +2590,19 @@ fn publish_directory_exclusive(
         verify_clone_metadata(&source, &destination)?;
         destination.sync_all().map_err(AtomicMoveError::Io)
     })();
-    if let Err(error) = copied {
-        drop(destination);
-        return Err(cleanup_staging_after_error(
-            parent_fd,
-            target_name,
-            destination_physical,
-            error,
-        ));
+    // Once the public directory exists another process can add entries.
+    // Never recursively clean a public tree using newly observed child IDs.
+    copied.map_err(|_| AtomicMoveError::TargetCommittedIdentityMismatch)?;
+    let physical = MacPhysicalIdentity::from_fd(&destination)
+        .map_err(|_| AtomicMoveError::TargetCommittedIdentityMismatch)?;
+    if !destination_physical.matches(physical)
+        || !MacPhysicalIdentity::from_at(parent_fd, target_name)
+            .is_ok_and(|current| physical.matches_strict(current))
+    {
+        return Err(AtomicMoveError::TargetCommittedIdentityMismatch);
     }
-    remove_staging_tree(parent_fd, staging_name, staging_physical)
+    remove_published_stage(parent_fd, staging_name, staging_physical)?;
+    Ok(PublicationProof::RecreatedDirectory(physical))
 }
 
 fn publish_symlink_exclusive(
@@ -2662,7 +2612,7 @@ fn publish_symlink_exclusive(
     staging_physical: crate::platform::macos::identity::MacPhysicalIdentity,
 ) -> Result<(), AtomicMoveError> {
     match link_staging_exclusive(parent_fd, staging_name, target_name, staging_physical)? {
-        true => remove_staging_file(parent_fd, staging_name, staging_physical),
+        true => remove_published_stage(parent_fd, staging_name, staging_physical),
         false => Err(AtomicMoveError::AtomicSourceBindingUnsupported),
     }
 }
@@ -2745,6 +2695,9 @@ fn remove_staging_tree(
     let name_c = CString::new(name.as_bytes()).map_err(|_| AtomicMoveError::UnsafePath)?;
     if expected.file_type == libc::S_IFDIR as u32 {
         let directory = open_directory_at(parent_fd, name_c.as_c_str())?;
+        if !expected.matches(MacPhysicalIdentity::from_fd(&directory)?) {
+            return Err(AtomicMoveError::StagingIdentityChanged);
+        }
         let mut children = DirectoryEntryIterator::open(directory.as_raw_fd())?;
         while let Some(child) = children.next_name()? {
             let child_expected = crate::platform::macos::identity::MacPhysicalIdentity::from_at(
@@ -2762,23 +2715,6 @@ fn remove_staging_tree(
     } else {
         remove_staging_file(parent_fd, name, expected)
     }
-}
-
-fn cleanup_staging_at(
-    parent_fd: RawFd,
-    name: &OsStr,
-    expected: Option<crate::platform::macos::identity::MacPhysicalIdentity>,
-) {
-    // Never derive the destructive cleanup identity from the pathname after
-    // an operation has lost its proof. A failed clone or a pre-proof error can
-    // leave a staging name that is absent, partially created, or rebound by a
-    // concurrent actor; deleting whatever occupies that name would be a
-    // wrong-delete. Known proofs are checked again by remove_staging_tree,
-    // while an unknown object is deliberately retained for safe recovery.
-    let Some(expected) = expected else {
-        return;
-    };
-    let _ = remove_staging_tree(parent_fd, name, expected);
 }
 
 fn capture_created_directory_identity(
@@ -2799,18 +2735,6 @@ fn cleanup_staging_after_error(
         Ok(()) => copy_error,
         Err(cleanup_error) => AtomicMoveError::StagingCleanupPending(format!(
             "copy_error={copy_error};cleanup_error={cleanup_error}"
-        )),
-    }
-}
-
-fn rollback_before_publish(
-    claim: &mut SourceClaim,
-    error: AtomicMoveError,
-) -> Result<(), AtomicMoveError> {
-    match claim.rollback_to_original() {
-        Ok(()) => Err(error),
-        Err(rollback) => Err(AtomicMoveError::SourceClaimRollbackFailed(
-            rollback.to_string(),
         )),
     }
 }

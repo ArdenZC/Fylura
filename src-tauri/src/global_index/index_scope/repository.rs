@@ -248,11 +248,11 @@ impl Database {
         }
         Ok(Some(total))
     }
-    pub(crate) fn entry_coverage_rejection(
-        &self,
+    pub(crate) fn entry_coverage_rejection_on(
+        conn: &rusqlite::Connection,
         id: &str,
     ) -> Result<Option<&'static str>, DbError> {
-        let row:Option<(bool,String)>=self.conn()?.query_row("SELECT v.coverage_pending,e.scope_decision FROM global_entries e JOIN global_volumes v ON v.id=e.volume_id WHERE e.id=?1",[id],|r|Ok((r.get(0)?,r.get(1)?))).optional()?;
+        let row:Option<(bool,String)>=conn.query_row("SELECT v.coverage_pending,e.scope_decision FROM global_entries e JOIN global_volumes v ON v.id=e.volume_id WHERE e.id=?1",[id],|r|Ok((r.get(0)?,r.get(1)?))).optional()?;
         Ok(row.and_then(|(pending, decision)| {
             if pending {
                 Some("global_search_coverage_reconfiguring")

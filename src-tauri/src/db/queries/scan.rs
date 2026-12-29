@@ -4082,8 +4082,10 @@ fn upsert_file_rows_tx(
 
         let previous = tx
             .query_row(
-                "SELECT path, size, mtime, is_dir, is_stale, ctime, filesystem_observation_key FROM files WHERE id = ?1",
-                params![file.id],
+                "SELECT path, size, mtime, is_dir, is_stale, ctime, filesystem_observation_key,
+                        name = ?2 COLLATE BINARY AND extension = ?3 COLLATE BINARY
+                 FROM files WHERE id = ?1",
+                params![file.id, file.name, file.extension],
                 |row| {
                     Ok((
                         row.get::<_, String>(0)?,
@@ -4093,6 +4095,7 @@ fn upsert_file_rows_tx(
                         row.get::<_, i64>(4)?,
                         row.get::<_, i64>(5)?,
                         row.get::<_, Option<String>>(6)?,
+                        row.get::<_, bool>(7)?,
                     ))
                 },
             )
@@ -4115,20 +4118,42 @@ fn upsert_file_rows_tx(
         } else {
             None
         };
+        // The content invalidation trigger observes the UPDATE column list,
+        // including assignments of identical values. Only use the narrow
+        // observation update when the physical observation still matches.
+        if !source.block_legacy_row
+            && identity.is_some()
+            && previous.as_ref().is_some_and(|old| {
+                old.0 == file.path
+                    && old.1 == file.size
+                    && old.2 == file.mtime
+                    && old.3 == bool_to_i64(file.is_dir)
+                    && old.4 == 0
+                    && old.5 == file.ctime
+                    && old.6 == identity
+                    && old.7
+            })
+        {
+            tx.prepare_cached(
+                "UPDATE files SET last_seen_at=?2, state_code=?3
+                 WHERE id=?1 AND (last_seen_at IS NOT ?2 OR state_code IS NOT ?3)",
+            )?
+            .execute(params![file.id, observed_at, file.state_code])?;
+            continue;
+        }
         filesystem_changed |= previous.as_ref().is_some_and(|previous| {
             matches!((&previous.6, &identity), (Some(before), Some(after)) if before != after)
         });
-        filesystem_changed |=
-            previous
-                .as_ref()
-                .is_none_or(|(path, size, mtime, is_dir, stale, ctime, _identity)| {
-                    path != &file.path
-                        || *size != file.size
-                        || *mtime != file.mtime
-                        || *is_dir != bool_to_i64(file.is_dir)
-                        || *stale != 0
-                        || *ctime != file.ctime
-                });
+        filesystem_changed |= previous.as_ref().is_none_or(
+            |(path, size, mtime, is_dir, stale, ctime, _identity, _)| {
+                path != &file.path
+                    || *size != file.size
+                    || *mtime != file.mtime
+                    || *is_dir != bool_to_i64(file.is_dir)
+                    || *stale != 0
+                    || *ctime != file.ctime
+            },
+        );
         statement.execute(params![
             file.id,
             file.path,
@@ -4166,6 +4191,7 @@ fn upsert_file_rows_tx(
             old_is_stale,
             _old_ctime,
             _old_identity,
+            _,
         )) = previous
         {
             if old_path != file.path
@@ -6155,6 +6181,15 @@ mod tests {
         let metadata = fs::metadata(&path).expect("read scanner clock fixture metadata");
         let mut entry = insert_request_from_metadata(normalized_path.clone(), &path, &metadata);
         let mut first_observation_revision = None;
+        db.conn()
+            .unwrap()
+            .execute_batch(
+                "CREATE TABLE content_touches (file_id TEXT);
+             CREATE TRIGGER observe_content_touches
+             AFTER UPDATE OF path, size, mtime, is_dir, is_stale, content_hash ON files
+             BEGIN INSERT INTO content_touches VALUES (new.id); END;",
+            )
+            .unwrap();
         for observation_index in 0..3 {
             if observation_index == 2 {
                 fs::write(&path, b"changed size").expect("change fixture filesystem size");
@@ -6195,6 +6230,16 @@ mod tests {
                 2 => assert_eq!(current_revision, first_observation_revision.unwrap() + 1),
                 _ => unreachable!(),
             }
+            let touches: i64 = db
+                .conn()
+                .unwrap()
+                .query_row(
+                    "SELECT COUNT(*) FROM content_touches WHERE file_id=?1",
+                    [&entry.id],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(touches, i64::from(observation_index == 2));
             entry.state_code = 1; // Classification alone is not filesystem truth.
         }
         fs::remove_dir_all(root).expect("remove scanner clock fixture");

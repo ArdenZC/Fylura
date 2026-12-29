@@ -220,26 +220,20 @@ pub(crate) fn execute_moves_with_precondition(
         if let Some(prepared) = prepared_operations.get(&operation.id) {
             apply_source_fingerprint(log, &prepared.fingerprint);
             if let Some(claim_path) = prepared.claim_path.as_deref() {
-                log.source_claim_path = Some(normalize_path(claim_path));
+                log.source_claim_path
+                    .get_or_insert_with(|| normalize_path(claim_path));
                 log.claim_created_at = prepared.claim_created_at.clone();
             }
         }
         if log.status != "success" {
+            if log.status == "manual_review" && is_replacement_log(log) {
+                retain_verified_replacement_backup(log);
+            }
             continue;
         }
-        let identity_path = if operation.operation_type == "replace" {
-            crate::fs_safety::atomic_move::replacement_backup_path(
-                Path::new(&log.path_before),
-                Path::new(&log.path_after),
-            )
-        } else {
-            PathBuf::from(&log.path_after)
-        };
-        if !(matches!(
-            operation.operation_type.as_str(),
-            "copy_replace" | "duplicate_replace"
-        ) || cfg!(windows)
-            && matches!(operation.operation_type.as_str(), "copy" | "duplicate"))
+        let identity_path = PathBuf::from(&log.path_after);
+        if !(is_replacement_log(log)
+            || cfg!(windows) && matches!(operation.operation_type.as_str(), "copy" | "duplicate"))
         {
             if let Ok(target_fingerprint) =
                 file_operation_fingerprint(&identity_path, &operation.operation_type)
@@ -346,12 +340,7 @@ pub(crate) fn execute_moves_with_precondition(
                 }
             }
         }
-        if (cfg!(target_os = "macos") && operation.operation_type == "replace")
-            || matches!(
-                operation.operation_type.as_str(),
-                "copy_replace" | "duplicate_replace"
-            )
-        {
+        if is_replacement_log(log) {
             if let Err(error) = refresh_replacement_journal_identities(log) {
                 log.status = "manual_review".to_string();
                 log.can_undo = false;
@@ -360,6 +349,7 @@ pub(crate) fn execute_moves_with_precondition(
                 log.error_message = Some(format!(
                     "target_committed_identity_unreadable: replacement identities could not be captured: {error}"
                 ));
+                retain_verified_replacement_backup(log);
             }
             if matches!(
                 operation.operation_type.as_str(),
@@ -505,6 +495,33 @@ fn execute_moves_core_with_identity(
             let mut observed_phase = None;
             let mut phase_observer = |event: crate::fs_safety::FileOperationEvent| {
                 match event {
+                    crate::fs_safety::FileOperationEvent::ReplacementPrepared {
+                        source,
+                        backup,
+                    } => {
+                        if let Some(db) = journal_db {
+                            let mut row = phase_log.borrow_mut();
+                            let log = row
+                                .as_mut()
+                                .filter(|log| is_replacement_log(log))
+                                .ok_or(crate::fs_safety::AtomicMoveError::UnsafePath)?;
+                            if log.source_claim_path.is_none() {
+                                return Err(crate::fs_safety::AtomicMoveError::UnsafePath);
+                            }
+                            log.claim_created_at = Some(created_at.clone());
+                            log.claim_platform_file_id = source.platform_file_id;
+                            log.claim_platform_volume_id = source.platform_volume_id;
+                            log.claim_full_hash = source.full_hash;
+                            log.target_platform_file_id = backup.platform_file_id;
+                            log.target_platform_volume_id = backup.platform_volume_id;
+                            log.target_full_hash = backup.full_hash;
+                            db.update_operation_phase(log).map_err(|error| {
+                                crate::fs_safety::AtomicMoveError::Io(io::Error::other(format!(
+                                    "replacement journal preparation failed: {error}"
+                                )))
+                            })?;
+                        }
+                    }
                     #[cfg(windows)]
                     crate::fs_safety::FileOperationEvent::CopySession(response) => {
                         if persistence.enable_range
@@ -594,21 +611,6 @@ fn execute_moves_core_with_identity(
                                     })?;
                                     log.target_full_hash = Some(tree);
                                 }
-                                if (cfg!(target_os = "macos")
-                                    && operation.operation_type == "replace"
-                                    || matches!(
-                                        operation.operation_type.as_str(),
-                                        "copy_replace" | "duplicate_replace"
-                                    ))
-                                    && matches!(
-                                        phase.as_str(),
-                                        "target_committed" | "source_cleanup_pending" | "completed"
-                                    )
-                                {
-                                    refresh_replacement_journal_identities(log).map_err(|_| {
-                                        crate::fs_safety::AtomicMoveError::TargetCommittedDurabilityUnknown
-                                    })?;
-                                }
                                 crate::file_ops::measure_native_qa_copy_phase(
                                     "journal_phase_write",
                                     || {
@@ -693,6 +695,10 @@ fn execute_moves_core_with_identity(
                                 &operation.operation_type,
                                 &paths,
                             );
+                        } else if is_copy_replacement_log(log) {
+                            // The staging claim is planned by the replacement
+                            // adapter, after the initial copy has completed.
+                            log.source_claim_path = actual_claim.map(normalize_path);
                         }
                         db.update_operation_actual_paths(log).map_err(|error| {
                             crate::fs_safety::AtomicMoveError::SourceClaimRecoveryRequired(format!(
@@ -736,6 +742,21 @@ fn execute_moves_core_with_identity(
             // from an ambiguous filesystem state after restart.
             let journal_log = phase_log.borrow().clone();
             if let Some(journal_log) = journal_log {
+                if is_replacement_log(&journal_log) {
+                    // Never adopt a new occupant of the backup name during
+                    // finalization. Only the pre-claim proof owns that slot.
+                    log.target_platform_file_id = journal_log.target_platform_file_id;
+                    log.target_platform_volume_id = journal_log.target_platform_volume_id;
+                    log.target_full_hash = journal_log.target_full_hash;
+                } else {
+                    log.target_platform_file_id = log
+                        .target_platform_file_id
+                        .or(journal_log.target_platform_file_id);
+                    log.target_platform_volume_id = log
+                        .target_platform_volume_id
+                        .or(journal_log.target_platform_volume_id);
+                    log.target_full_hash = log.target_full_hash.or(journal_log.target_full_hash);
+                }
                 log.source_claim_path = log.source_claim_path.or(journal_log.source_claim_path);
                 log.claim_created_at = log.claim_created_at.or(journal_log.claim_created_at);
                 log.claim_platform_file_id = log
@@ -745,13 +766,6 @@ fn execute_moves_core_with_identity(
                     .claim_platform_volume_id
                     .or(journal_log.claim_platform_volume_id);
                 log.claim_full_hash = log.claim_full_hash.or(journal_log.claim_full_hash);
-                log.target_platform_file_id = log
-                    .target_platform_file_id
-                    .or(journal_log.target_platform_file_id);
-                log.target_platform_volume_id = log
-                    .target_platform_volume_id
-                    .or(journal_log.target_platform_volume_id);
-                log.target_full_hash = log.target_full_hash.or(journal_log.target_full_hash);
             }
             if let Some(paths) = actual_paths.into_inner() {
                 if cfg!(target_os = "macos") {

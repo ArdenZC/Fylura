@@ -144,15 +144,19 @@ function deferred<T>() {
 }
 
 describe("W6-08 Quick Preview experience state and bounded content", () => {
-  it.each(["ready", "corrupt"])("releases the PDF loading task exactly once for a %s document", async (status) => {
+  it.each(["ready", "empty", "corrupt"])("releases the PDF loading task exactly once for a %s document", async (status) => {
     const root = createRoot(document.createElement("div"));
     const destroy = vi.fn(async () => undefined);
     const pdf = snapshot({ family: "pdf", assetToken: "pdf", lengthBytes: 10, mediaType: "application/pdf" });
     getPdfDocument.mockImplementationOnce(() => ({
       destroy,
-      promise: status === "ready"
-        ? Promise.resolve({ numPages: 0, destroy })
-        : Promise.reject(Object.assign(new Error(), { name: "InvalidPDFException" }))
+      promise: status === "corrupt"
+        ? Promise.reject(Object.assign(new Error(), { name: "InvalidPDFException" }))
+        : Promise.resolve({
+            numPages: status === "ready" ? 1 : 0,
+            getPage: vi.fn(() => new Promise<never>(() => {})),
+            destroy
+          })
     }));
     try {
       await act(async () => {

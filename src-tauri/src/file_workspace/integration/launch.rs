@@ -99,6 +99,11 @@ impl FileWorkspaceRuntime {
         }
         let identity = capture_browse_identity(&entry.path)
             .map_err(|_| "workspace_launch_entry_unavailable".to_string())?;
+        if !entry.identity.as_ref().is_some_and(|expected| {
+            crate::file_workspace::browse::same_browse_object(expected, &identity)
+        }) {
+            return Err("workspace_launch_entry_changed".into());
+        }
         if !std::fs::symlink_metadata(&entry.path)
             .map_err(|_| "workspace_launch_entry_unavailable".to_string())?
             .is_file()

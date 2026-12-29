@@ -150,12 +150,16 @@ pub enum ReadGateError {
 #[derive(Debug, Clone)]
 pub(crate) struct ResolvedContentSource {
     path: PathBuf,
+    displayed: Option<PhysicalFileIdentity>,
 }
 
 impl ResolvedContentSource {
     #[allow(dead_code)]
     pub(crate) fn from_backend_path(path: PathBuf) -> Self {
-        Self { path }
+        Self {
+            path,
+            displayed: None,
+        }
     }
 }
 
@@ -217,7 +221,14 @@ impl ReadGateSourceResolver for WorkspaceContentSourceResolver {
                     .browse
                     .resolve_entry(&entry_ref)
                     .map_err(map_browse_resolution_error)?;
-                Ok(ResolvedContentSource::from_backend_path(resolved.path))
+                Ok(ResolvedContentSource {
+                    path: resolved.path,
+                    displayed: Some(
+                        resolved
+                            .identity
+                            .ok_or(SourceResolutionError::Unavailable)?,
+                    ),
+                })
             }
             // Host tokens are owned by a native host integration that is not
             // part of W1-07.  Never interpret them as paths.
@@ -717,6 +728,13 @@ impl MaterializationReadGate {
             return Err(map_eligibility_to_error(eligibility));
         }
         let identity = capture_physical_identity(&resolved.path).map_err(map_identity_error)?;
+        if resolved
+            .displayed
+            .as_ref()
+            .is_some_and(|expected| !super::browse::same_browse_object(expected, &identity))
+        {
+            return Err(ReadGateError::IdentityChanged);
+        }
         let source_version = source_version_for_identity(&identity)?;
         Ok(EvaluatedSource {
             path: resolved.path,

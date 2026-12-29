@@ -13,7 +13,9 @@ use crate::file_workspace::{
 use crate::{
     db::Database,
     file_workspace::{
-        browse::{BrowseEntryKind, BrowseService},
+        browse::{
+            observe_entry_path, same_browse_object, BrowseEntryKind, BrowseError, BrowseService,
+        },
         contracts::{ContentReadEligibility, MaterializationState, PreviewSourceRef},
         preview::{
             BoundedContentReadRequest, PreviewContextError, PreviewEntryKind,
@@ -191,7 +193,22 @@ impl WorkspacePreviewResolver {
                     .browse
                     .resolve_entry(&entry_ref)
                     .map_err(|_| SourceResolveError::SourceUnavailable)?;
-                let metadata = fs::symlink_metadata(&entry.path).map_err(map_metadata_error)?;
+                // Directory and metadata-only previews can legitimately
+                // bypass byte leases. Bind them to the displayed object too.
+                let (metadata, live) =
+                    observe_entry_path(&entry.path).map_err(|error| match error {
+                        BrowseError::EntryPermissionDenied => SourceResolveError::PermissionDenied,
+                        BrowseError::EntryNotFound => SourceResolveError::SourceUnavailable,
+                        _ => SourceResolveError::Failed,
+                    })?;
+                if !entry
+                    .identity
+                    .as_ref()
+                    .zip(live.as_ref())
+                    .is_some_and(|(expected, current)| same_browse_object(expected, current))
+                {
+                    return Err(SourceResolveError::IdentityChanged);
+                }
                 if !matches!(
                     entry.kind,
                     BrowseEntryKind::File | BrowseEntryKind::Directory

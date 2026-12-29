@@ -2081,6 +2081,127 @@ fn u4_browse_reveal_resolves_only_owned_live_refs_without_index_admission() {
 }
 
 #[test]
+fn browse_first_activation_binds_the_published_object_until_refresh() {
+    use super::types::{BrowseLaunchAction, BrowseLaunchRequest};
+    use crate::file_workspace::browse::{
+        BrowseQuerySpecV1, BrowseSortDirection, BrowseSortField, BrowseSortSpec,
+    };
+    use crate::file_workspace::EntryRef;
+    let fixture = Fixture::new("browse-first-activation");
+    let runtime = fixture.runtime();
+    let opened = runtime.open_browse(open_request(&fixture)).unwrap();
+    let path = fixture.root.join("entry.txt");
+    for sorted in [false, true] {
+        let start = || {
+            let page = runtime
+                .start_enumeration(BrowseStartEnumerationRequest {
+                    session_id: opened.session_id.clone(),
+                    request_id: uuid::Uuid::new_v4().to_string(),
+                    path_ref: opened.root_path_ref.clone(),
+                    page_size: 64,
+                    query: BrowseQuerySpecV1 {
+                        sort: sorted.then_some(BrowseSortSpec {
+                            field: BrowseSortField::Size,
+                            direction: BrowseSortDirection::Asc,
+                            folders_first: false,
+                        }),
+                        ..Default::default()
+                    },
+                })
+                .unwrap();
+            let row = page
+                .entries
+                .into_iter()
+                .find(|e| e.name == "entry.txt")
+                .unwrap();
+            let source = PreviewSourceRef::from(EntryRef::from(row.entry_ref.clone()));
+            (
+                BrowseLaunchRequest {
+                    entry_ref: row.entry_ref,
+                    action: BrowseLaunchAction::Open,
+                },
+                source,
+            )
+        };
+        let (old, old_source) = start();
+        // Replace the file before any activation. Keep the old inode alive
+        // and preserve the entire byte content so metadata alone won't do.
+        let retained = fixture.root.join(format!("retained-{sorted}.txt"));
+        fs::rename(&path, &retained).unwrap();
+        fs::copy(&retained, &path).unwrap();
+        assert_eq!(
+            runtime.resolve_browse_launch_path(&old).unwrap_err(),
+            "workspace_launch_entry_changed"
+        );
+        assert!(runtime
+            .inner
+            .read_gate
+            .current_source_version(&old_source)
+            .is_err());
+        #[cfg(windows)]
+        assert!(runtime
+            .resolve_shell_menu_entries(vec![old.entry_ref.clone()])
+            .is_err());
+        let (fresh, source) = start();
+        assert_eq!(runtime.resolve_browse_launch_path(&fresh).unwrap().0, path);
+        #[cfg(windows)]
+        assert!(runtime
+            .resolve_shell_menu_entries(vec![fresh.entry_ref.clone()])
+            .is_ok());
+        let first = runtime
+            .inner
+            .read_gate
+            .current_source_version(&source)
+            .unwrap();
+        fs::write(&path, if sorted { "edited again" } else { "edited" }).unwrap();
+        assert!(runtime.resolve_browse_launch_path(&fresh).is_ok());
+        assert_ne!(
+            first,
+            runtime
+                .inner
+                .read_gate
+                .current_source_version(&source)
+                .unwrap()
+        );
+    }
+    runtime.dispose();
+}
+
+#[test]
+fn browse_metadata_preview_rejects_replaced_directory_before_first_read() {
+    use crate::file_workspace::EntryRef;
+    let fixture = Fixture::new("browse-first-directory");
+    let runtime = fixture.runtime();
+    let opened = runtime.open_browse(open_request(&fixture)).unwrap();
+    let source = || {
+        let page = runtime
+            .start_enumeration(BrowseStartEnumerationRequest {
+                session_id: opened.session_id.clone(),
+                request_id: uuid::Uuid::new_v4().to_string(),
+                path_ref: opened.root_path_ref.clone(),
+                page_size: 64,
+                query: Default::default(),
+            })
+            .unwrap();
+        let row = page
+            .entries
+            .into_iter()
+            .find(|e| e.name == "nested")
+            .unwrap();
+        PreviewSourceRef::from(EntryRef::from(row.entry_ref))
+    };
+    let old = source();
+    let folder = fixture.root.join("nested");
+    fs::rename(&folder, fixture.root.join("retained")).unwrap();
+    fs::create_dir(&folder).unwrap();
+    // This adapter uses the same metadata resolver as the folder provider.
+    let resolver = &runtime.inner.preview_resolver;
+    assert!(resolver.image_source_path(&old).is_err());
+    assert_eq!(resolver.image_source_path(&source()).unwrap(), folder);
+    runtime.dispose();
+}
+
+#[test]
 fn browse_launch_rejects_paths_foreign_stale_missing_and_non_file_refs() {
     use super::types::{BrowseLaunchAction, BrowseLaunchRequest};
     let fixture = Fixture::new("p0a-launch");

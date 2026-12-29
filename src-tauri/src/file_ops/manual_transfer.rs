@@ -378,7 +378,12 @@ impl FileWorkspaceRuntime {
                     (
                         resolved.path,
                         super::RECOVERY_ACTION_FILE_ID.into(),
-                        resolved.identity,
+                        Some(
+                            resolved
+                                .identity
+                                .filter(|identity| identity.physical_key.is_some())
+                                .ok_or("transfer_identity_unavailable")?,
+                        ),
                         Some(resolved.kind),
                     )
                 }

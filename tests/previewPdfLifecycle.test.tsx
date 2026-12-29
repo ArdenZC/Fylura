@@ -35,6 +35,7 @@ const snapshot = {
   effectiveCapabilities: capabilities
 } as const;
 const observers = new Map<number, (visible: boolean[]) => void>();
+const liveObservers = new Set<object>();
 let host: HTMLElement;
 let root: Root;
 
@@ -48,11 +49,13 @@ beforeEach(() => {
   });
   vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({ drawImage: vi.fn() } as unknown as CanvasRenderingContext2D);
   vi.stubGlobal("IntersectionObserver", class {
-    constructor(private receive: (entries: { isIntersecting: boolean }[]) => void) {}
+    constructor(private receive: (entries: { target: Element; isIntersecting: boolean }[]) => void) {}
     observe(el: HTMLElement) {
-      observers.set(Number(el.dataset.previewPdfPage), states => this.receive(states.map(isIntersecting => ({ isIntersecting }))));
+      liveObservers.add(this);
+      observers.set(Number(el.dataset.previewPdfPage), states => this.receive(states.map(isIntersecting => ({ target: el, isIntersecting }))));
     }
-    disconnect() {}
+    unobserve(el: HTMLElement) { observers.delete(Number(el.dataset.previewPdfPage)); }
+    disconnect() { liveObservers.delete(this); }
   });
 });
 
@@ -60,6 +63,7 @@ afterEach(() => {
   act(() => root.unmount());
   host.remove();
   observers.clear();
+  liveObservers.clear();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
@@ -72,8 +76,8 @@ function page() {
   };
 }
 
-async function open(getPage: (index: number) => Promise<ReturnType<typeof page>>, offerOpen = true) {
-  getDocument.mockReturnValue({ promise: Promise.resolve({ numPages: 3, getPage }), destroy: vi.fn(async () => {}) });
+async function open(getPage: (index: number) => Promise<ReturnType<typeof page>>, offerOpen = true, numPages = 3) {
+  getDocument.mockReturnValue({ promise: Promise.resolve({ numPages, getPage }), destroy: vi.fn(async () => {}) });
   const onPdfPresentationState = vi.fn();
   await act(async () => {
     root.render(
@@ -85,11 +89,94 @@ async function open(getPage: (index: number) => Promise<ReturnType<typeof page>>
   });
   await act(async () => { await vi.dynamicImportSettled(); });
   expect(observers.size).toBe(3);
+  expect(liveObservers.size).toBe(1);
   return onPdfPresentationState;
 }
 
 const frame = (index: number) => host.querySelector<HTMLElement>('.zc-preview-pdf-page[data-preview-pdf-page="' + index + '"]')!;
 const nearby = (index: number, ...states: boolean[]) => act(async () => { observers.get(index)!(states); });
+
+const scrollBox = () => host.querySelector<HTMLElement>("[data-preview-pdf-scroll]")!;
+const currentPage = () => Number(host.querySelector("article")?.dataset.previewPdfPage);
+async function scroll(...positions: number[]) {
+  const el = scrollBox();
+  await act(async () => {
+    for (const y of positions) {
+      el.scrollTop = y;
+      el.dispatchEvent(new Event("scroll"));
+    }
+    await new Promise<void>(done => requestAnimationFrame(() => done()));
+  });
+  expect(liveObservers.size).toBe(1);
+  expect(observers.size).toBe(host.querySelectorAll(".zc-preview-pdf-page").length);
+  expect(observers.size).toBeLessThanOrEqual(7);
+}
+
+it("keeps the page and local offset during mixed page measurements, fit changes and zoom", async () => {
+  const landscape = page();
+  landscape.getViewport = ({scale}) => ({width: 800 * scale, height: 400 * scale});
+  const load = vi.fn(async (index: number) => index === 499 ? landscape : page());
+  await open(load, true, 10_000);
+  await scroll(200_000, 600_000, 499 * 774 + 76);
+  expect(currentPage()).toBe(500);
+  expect(load).not.toHaveBeenCalled();
+  await nearby(499, true);
+  expect(scrollBox().scrollTop).toBe(498 * 774 + 214 + 76);
+  await nearby(500, true);
+  expect(scrollBox().scrollTop).toBe(498 * 774 + 214 + 120);
+  expect(frame(500).style.minHeight).toBe("1200px");
+  await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Zoom in"]')!.click());
+  expect(currentPage()).toBe(500);
+  expect(scrollBox().scrollTop).toBeCloseTo(498 * 850 + 454 + 132);
+  await act(async () => host.querySelector<HTMLButtonElement>('[data-preview-pdf-fit="page"]')!.click());
+  expect(currentPage()).toBe(500);
+  expect(scrollBox().scrollTop).toBeCloseTo(498 * 582 + 214 + 56.8, 0);
+  await scroll(0);
+  expect(frame(499)).toBeNull();
+  await scroll(498 * 582 + 214 + 57);
+  expect(currentPage()).toBe(500);
+  expect(frame(499).style.minHeight).toBe("200px");
+  expect(frame(500).style.minHeight).toBe("568px");
+  expect(frame(500).querySelector("canvas")).toBeNull();
+  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(176);
+  await act(async () => { window.dispatchEvent(new Event("resize")); });
+  expect(currentPage()).toBe(500);
+  expect(frame(499).style.minHeight).toBe("80px");
+  expect(frame(500).style.minHeight).toBe("480px");
+  expect(scrollBox().scrollTop).toBeCloseTo(498 * 582 + 94 + 57 * 480 / 568, 0);
+});
+
+it("reaches the end of a 100,000 page document and releases pending work across distant jumps", async () => {
+  const first = page(), second = page();
+  const cancel = vi.fn();
+  let finish!: () => void;
+  first.render.mockReturnValueOnce({ promise: new Promise<void>(resolve => { finish = resolve; }), cancel });
+  let resolvePage!: (p: typeof second) => void;
+  const delayed = new Promise<typeof second>(resolve => { resolvePage = resolve; });
+  const load = vi.fn(async (index: number) => index === 1 ? first : index === 2 ? delayed : page());
+  await open(load, true, 100_000);
+  const staleCallback = observers.get(3)!;
+  await nearby(1, true);
+  await nearby(2, true);
+  const canvas = frame(1).querySelector("canvas")!;
+  await scroll(1_000_000, 9_000_000, 16_000_000 - 568);
+  expect(currentPage()).toBe(100_000);
+  expect(cancel).toHaveBeenCalledOnce();
+  expect(first.cleanup).toHaveBeenCalledOnce();
+  expect(canvas.width).toBe(0);
+  await act(async () => { staleCallback([true]); finish(); resolvePage(second); });
+  expect(second.render).not.toHaveBeenCalled();
+  expect(second.cleanup).toHaveBeenCalledOnce();
+  await nearby(100_000, true);
+  expect(frame(100_000).dataset.previewPdfPageState).toBe("rendered");
+  expect(load.mock.calls.flat()).toEqual([1, 2, 100_000]);
+  await scroll(0);
+  expect(currentPage()).toBe(1);
+  expect(frame(1).style.minHeight).toBe("1200px");
+  await act(async () => root.render(null));
+  expect(observers.size).toBe(0);
+  expect(liveObservers.size).toBe(0);
+});
 
 it("does not rasterize a late offscreen page and keeps its measured height on return", async () => {
   const first = page();

@@ -1,5 +1,7 @@
 # Fylura Project Status
 
+2026-12-30 · Browse retains the native identity of published entries. Opening a replacement requires refreshing the listing. The system clipboard bridge checks the generation of the last transfer before reusing its tickets. PDF rendering mounts only a window of pages. Each WebView limits concurrent thumbnail requests to four and pending Blob releases to 32 MiB, 96 items and ten seconds. Platform clipboard interoperability, installed performance and visual behavior remain unverified.
+
 2026-12-30 · Global Search can continue one- and two-character filename matches and advanced name filters across bounded windows. Compact filename builds tolerate unrelated commits, keep canonical IDs in binary form and back off for 15 minutes on capacity errors. A changed snapshot uses current SQLite matches. The 112 MiB projection budget is unchanged. Published volumes with unresolved coverage remain incomplete without showing an active job. A filtered result page no longer changes the status of the underlying sources.
 
 Managed AI checks the current attempt, source, scope, settings and credentials at dispatch and rechecks before publication. Shutdown interrupts stalled HTTP waits. Watcher registration failures retry while the worker is running. Verified ordinary renames within one root can avoid a full scan. Scan metadata and identity come from one observation. Native permissions, service and installation behavior, real-volume throughput and macOS acceptance remain unverified.

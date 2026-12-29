@@ -15,13 +15,14 @@ fn only_listing_may_use_regular_file_directory_records() {
     };
     let folder = ReadPurpose::Listing.read_sort_entry(get("folder")).unwrap();
     assert!(!folder.from_directory_record);
-    assert!(folder.directory_identity.is_some());
+    assert!(folder.identity.is_some());
     let listing = get("file.txt");
     let selection = get("file.txt");
     fs::write(&path, b"new size").unwrap();
-    let observed = ReadPurpose::Listing.read_sort_entry(listing).unwrap();
+    let mut observed = ReadPurpose::Listing.read_sort_entry(listing).unwrap();
     assert!(observed.from_directory_record);
-    assert!(!sort_metadata::still_current(&observed).unwrap());
+    assert!(observed.identity.is_none());
+    assert!(!sort_metadata::still_current(&mut observed).unwrap());
     let fresh = ReadPurpose::DirectorySelection
         .read_sort_entry(selection)
         .unwrap();

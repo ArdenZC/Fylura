@@ -1,15 +1,23 @@
 //! Native file URLs and per-item action metadata, under Fylura's app identity.
-use super::{file_url_to_path, ClipboardFiles};
+use super::{file_url_to_path, ClipboardFiles, ClipboardSnapshot, NonZeroU64};
 use objc2::{rc::autoreleasepool, runtime::ProtocolObject};
 use objc2_app_kit::{NSPasteboard, NSPasteboardItem, NSPasteboardTypeFileURL, NSPasteboardWriting};
 use objc2_foundation::{NSArray, NSString};
 
 const ACTION_TYPE: &str = "org.fylura.file-transfer.action";
+const WRITE_TYPE: &str = "org.fylura.file-transfer.write-id";
 
-pub(super) fn read(_owner: Option<usize>) -> Result<ClipboardFiles, String> {
+fn revision(count: isize) -> Result<NonZeroU64, String> {
+    u64::try_from(count)
+        .ok()
+        .and_then(NonZeroU64::new)
+        .ok_or_else(|| "workspace_clipboard_unavailable".into())
+}
+
+pub(super) fn read(_owner: Option<usize>) -> Result<ClipboardSnapshot, String> {
     autoreleasepool(|_| {
         let board = NSPasteboard::generalPasteboard();
-        let revision = board.changeCount();
+        let before = board.changeCount();
         let file_type = unsafe { NSPasteboardTypeFileURL };
         let action_type = NSString::from_str(ACTION_TYPE);
         let mut paths = Vec::new();
@@ -42,21 +50,26 @@ pub(super) fn read(_owner: Option<usize>) -> Result<ClipboardFiles, String> {
                 paths.push(path);
             }
         }
-        if revision != board.changeCount() {
+        if before != board.changeCount() {
             return Err("workspace_clipboard_changed".into());
         }
-        Ok(ClipboardFiles {
-            paths,
-            move_files: move_files.unwrap_or(false),
-        })
+        Ok((
+            ClipboardFiles {
+                paths,
+                move_files: move_files.unwrap_or(false),
+            },
+            Some(revision(before)?),
+        ))
     })
 }
 
-pub(super) fn write(files: &ClipboardFiles, _owner: Option<usize>) -> Result<(), String> {
+pub(super) fn write(files: &ClipboardFiles, _owner: Option<usize>) -> Result<NonZeroU64, String> {
     autoreleasepool(|_| {
         let file_type = unsafe { NSPasteboardTypeFileURL };
         let action_type = NSString::from_str(ACTION_TYPE);
         let action = NSString::from_str(if files.move_files { "move" } else { "copy" });
+        let write_type = NSString::from_str(WRITE_TYPE);
+        let write_id = NSString::from_str(&uuid::Uuid::new_v4().to_string());
         let mut items = Vec::with_capacity(files.paths.len());
         for path in &files.paths {
             let url =
@@ -65,6 +78,7 @@ pub(super) fn write(files: &ClipboardFiles, _owner: Option<usize>) -> Result<(),
             let item = NSPasteboardItem::new();
             if !item.setString_forType(&url, file_type)
                 || !item.setString_forType(&action, &action_type)
+                || (items.is_empty() && !item.setString_forType(&write_id, &write_type))
             {
                 return Err("workspace_clipboard_unavailable".into());
             }
@@ -78,6 +92,14 @@ pub(super) fn write(files: &ClipboardFiles, _owner: Option<usize>) -> Result<(),
         if !board.writeObjects(&items) {
             return Err("workspace_clipboard_unavailable".into());
         }
-        Ok(())
+        // AppKit has no OpenClipboard lock. Tie the observed count to our
+        // write, even if another app published identical file URLs meanwhile.
+        let after = board.changeCount();
+        if board.stringForType(&write_type).as_deref() != Some(&*write_id)
+            || board.changeCount() != after
+        {
+            return Err("workspace_clipboard_changed".into());
+        }
+        revision(after)
     })
 }

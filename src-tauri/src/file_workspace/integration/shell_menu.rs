@@ -90,7 +90,7 @@ impl FileWorkspaceRuntime {
         Ok(super::types::BrowseShellMenuResponse { selected })
     }
 
-    fn resolve_shell_menu_entries(
+    pub(super) fn resolve_shell_menu_entries(
         &self,
         entry_refs: Vec<BrowseEntryRef>,
     ) -> Result<Vec<shell_context_menu::HelperMenuEntry>, String> {

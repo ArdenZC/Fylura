@@ -2,6 +2,8 @@
 use super::*;
 
 impl FileWorkspaceRuntime {
+    /// Revalidate an already matched native clipboard generation and its
+    /// original ticket IDs. A path match alone never establishes ownership.
     pub(crate) fn clipboard_owned_tickets(
         &self,
         ids: &[String],
@@ -25,15 +27,22 @@ impl FileWorkspaceRuntime {
             };
             tickets
         };
+        let path_key = |path: &str| {
+            if cfg!(windows) {
+                path.replace('\\', "/")
+            } else {
+                path.to_owned()
+            }
+        };
         let expected = tickets
             .iter()
-            .map(|ticket| ticket.path.replace('\\', "/"))
+            .map(|ticket| path_key(&ticket.path))
             .collect::<HashSet<_>>();
         let actual = paths
             .iter()
-            .map(|path| path.replace('\\', "/"))
+            .map(|path| path_key(path))
             .collect::<HashSet<_>>();
-        if expected != actual {
+        if expected != actual || actual.len() != paths.len() {
             return Ok(None);
         }
         self.clipboard_transfer_paths(ids)?;

@@ -7,6 +7,7 @@ export const emu = (s?: string, fallback = 0) => num(s, fallback * 9525, -1e8, 1
 export type DrawingColor = (node?: N) => string | undefined;
 export function slideText(draw: DrawingColor) {
   function runStyle(props?: N, scale = 1): CSSProperties {
+    if (!props) return {};
     const a = props?.a,
       style: CSSProperties = {};
     const latin = fontName(child(props, "latin")?.a?.typeface),
@@ -131,10 +132,13 @@ export function slideText(draw: DrawingColor) {
             )}
             {runs.map((run, i) => {
               if (run.k === "br") return <br key={i} />;
-              const ink = runStyle(child(run, "rPr"), scale);
+              const value = run.t ?? child(run, "t")?.t;
+              const overrides = child(run, "rPr");
+              if (!overrides && runs.length === 1) return value;
+              const ink = runStyle(overrides, scale);
               return (
                 <span key={i} style={ink} className={ink.backgroundImage ? "zc-slide-gradient-text" : undefined}>
-                  {run.t ?? child(run, "t")?.t}
+                  {value}
                 </span>
               );
             })}

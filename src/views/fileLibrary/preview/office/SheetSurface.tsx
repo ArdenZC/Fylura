@@ -33,6 +33,7 @@ export function SheetSurface({
     const images = box.querySelectorAll<HTMLElement>(".zc-sheet-picture");
     const rows = Array.from(table.querySelectorAll<HTMLTableRowElement>("tbody > tr"));
     const cols = Array.from(table.querySelectorAll<HTMLTableCellElement>("thead th"));
+    const frozen = table.querySelectorAll<HTMLElement>("[data-col]");
     function offsets(sizes: number[], positions: number[], end: number) {
       let i = 0;
       const edges = sizes.map((size) => {
@@ -43,13 +44,12 @@ export function SheetSurface({
       return [...edges, end];
     }
     const pin = drawings.map(() => ({ x: false, y: false }));
-    const sync = () => {
-      const left = box.scrollLeft,
-        top = box.scrollTop;
+    const moveDrawings = (left: number, top: number) => {
       pin.forEach((p, i) => {
         images[i].style.transform = "translate(" + (p.x ? left : 0) + "px," + (p.y ? top : 0) + "px)";
       });
     };
+    const sync = () => moveDrawings(box.scrollLeft, box.scrollTop);
     const measure = () => {
       const leftEdges: number[] = [];
       let edge = cols[0].offsetWidth;
@@ -67,26 +67,18 @@ export function SheetSurface({
         left = x[freezeX] ?? table.offsetWidth;
       const pinTop = freezeY > 0 && top < box.clientHeight * 0.65;
       const pinLeft = freezeX > 0 && left < box.clientWidth * 0.65;
+      const scrollX = box.scrollLeft, scrollY = box.scrollTop;
       box.toggleAttribute("data-pin-rows", pinTop);
       box.toggleAttribute("data-pin-cols", pinLeft);
+      box.style.scrollPaddingLeft = pinLeft ? left + 4 + "px" : "";
+      box.style.scrollPaddingTop = pinTop ? top + 4 + "px" : "";
       let r = 0;
-      heights.forEach((h, i) => {
-        if (!h) return;
-        const row = rows[r++];
-        if (i < freezeY) row.style.setProperty("--sheet-top", y[i] + "px");
-        row.toggleAttribute("data-frozen", i < freezeY);
-      });
-      let c = 1;
-      widths.forEach((width, i) => {
-        if (!width || i >= freezeX) return;
-        const col = cols[c++];
-        col.dataset.col = String(i);
-        col.style.setProperty("--sheet-left", x[i] + "px");
-      });
-      if (freezeX)
-        for (const cell of box.querySelectorAll<HTMLElement>("td[data-col]")) {
-          cell.style.setProperty("--sheet-left", x[Number(cell.dataset.col)] + "px");
-        }
+      for (let i = 0; i < Math.min(heights.length, freezeY); i++) {
+        if (heights[i]) rows[r++].style.setProperty("--sheet-top", y[i] + "px");
+      }
+      for (const cell of frozen) {
+        cell.style.setProperty("--sheet-left", x[Number(cell.dataset.col)] + "px");
+      }
       drawings.forEach(({ from, to, w, h }, i) => {
         const px = x[from.col] + from.dx,
           py = y[from.row] + from.dy;
@@ -103,7 +95,7 @@ export function SheetSurface({
           height: Math.max(0, height) + "px",
         });
       });
-      sync();
+      moveDrawings(scrollX, scrollY);
     };
     measure();
     if (drawings.length && (freezeX || freezeY)) box.addEventListener("scroll", sync, { passive: true });
@@ -113,10 +105,13 @@ export function SheetSurface({
     return () => {
       observer?.disconnect();
       box.removeEventListener("scroll", sync);
+      box.style.removeProperty("scroll-padding-left");
+      box.style.removeProperty("scroll-padding-top");
     };
   }, [drawings, freezeX, freezeY, widths, heights]);
   return (
-    <div ref={host} className="zc-preview-sheet zc-layout-sheet" tabIndex={0}>
+    <div ref={host} className="zc-preview-sheet zc-layout-sheet" tabIndex={0}
+      data-pin-rows={freezeY ? "" : undefined} data-pin-cols={freezeX ? "" : undefined}>
       <div style={{ position: "relative", width: "fit-content" }}>
         {children}
         {drawings.map(({ node, w, h }, i) => (

@@ -1,5 +1,5 @@
-import type { ReactNode } from "react";
-import { builtins, cellText } from "./sheetFormats";
+import { useLayoutEffect, useRef, type ReactNode } from "react";
+import { builtins, createSheetCellText } from "./sheetFormats";
 import { sheetStyle } from "./sheetStyle";
 import { enabled } from "./officeColors";
 import type { OfficeNode as N } from "../../../../types/fileWorkspace";
@@ -9,6 +9,8 @@ import { SheetSurface, type Drawing } from "./SheetSurface";
 // Restrict the number of actual DOM cells, including empty gaps between addresses.
 const colName = (i: number) =>
   i < 26 ? String.fromCharCode(i + 65) : "A" + String.fromCharCode(i - 26 + 65);
+const rowHeaderWidth = 44;
+const columnHeaderHeight = 27;
 function address(ref?: string) {
   const match = /^([A-Z]{1,3})([1-9]\d{0,6})$/.exec(ref ?? "");
   if (!match) return;
@@ -99,7 +101,13 @@ export function Sheet({
       rowSpan: height.slice(a.y, b.y + 1).filter(Boolean).length,
     });
   }
-  const sum = (arr: number[], count: number) => arr.slice(0, count).reduce((a, b) => a + b, 0);
+  // Anchor expansion used to re-sum every preceding row for each step.
+  function edges(sizes: number[]) {
+    const offsets = [0];
+    for (const size of sizes) offsets.push(offsets[offsets.length - 1] + size);
+    return offsets;
+  }
+  const left = edges(width), top = edges(height);
   const anchor = (n: N) => ({
     col: Math.trunc(num(child(n, "col")?.t)),
     row: Math.trunc(num(child(n, "row")?.t)),
@@ -117,21 +125,73 @@ export function Sheet({
     const from = start ? anchor(start) : { col: 0, row: 0, dx: num(pos?.x) / 9525, dy: num(pos?.y) / 9525 },
       to = end ? anchor(end) : undefined;
     if (from.col >= 52 || from.row >= 1000 || (to && (to.row > 1000 || to.col > 52))) continue;
-    const x = sum(width, from.col) + from.dx,
-      y = sum(height, from.row) + from.dy;
-    const w = to ? sum(width, to.col) + to.dx - x : num(ext?.cx) / 9525;
-    const h = to ? sum(height, to.row) + to.dy - y : num(ext?.cy) / 9525;
+    const x = left[from.col] + from.dx,
+      y = top[from.row] + from.dy;
+    const w = to ? left[to.col] + to.dx - x : num(ext?.cx) / 9525;
+    const h = to ? top[to.row] + to.dy - y : num(ext?.cy) / 9525;
     if (w <= 0 || h <= 0 || w > 4000 || h > 4000 || x > 6000 || y > 12000) continue;
     cols = Math.max(cols, from.col + 1, to?.col ?? 0);
     rows = Math.max(rows, from.row + 1, to?.row ?? 0);
-    while (cols < 52 && sum(width, cols) < x + w) cols++;
-    while (rows < 1000 && sum(height, rows) < y + h) rows++;
+    while (cols < 52 && left[cols] < x + w) cols++;
+    while (rows < 1000 && top[rows] < y + h) rows++;
     drawings.push({ node: chart ?? n, from, to, w, h });
   }
   if (rows * cols > 6000) return fallback;
   const widths = width.slice(0, cols),
     heights = height.slice(0, rows);
   const visible = widths.map((_, i) => i).filter((i) => widths[i] > 0);
+  function buildRows(doc: Document) {
+    const formatCell = createSheetCellText(epoch1904);
+    const rows = doc.createDocumentFragment();
+    const templates = new Map<object, HTMLTableCellElement>();
+    const columns = visible.map(c => ({ c, letter: colName(c) }));
+    heights.forEach((h, r) => {
+      if (!h) return;
+      const row = doc.createElement("tr");
+      row.style.height = h + "px";
+      // Give the layout engine sticky cells on its first pass. Wrapped
+      // rows and fractional columns are corrected after measurement.
+      if (r < freezeY) {
+        row.setAttribute("data-frozen", "");
+        row.style.setProperty("--sheet-top", columnHeaderHeight + top[r] + "px");
+      }
+      const header = doc.createElement("th");
+      header.scope = "row";
+      header.textContent = String(r + 1);
+      row.appendChild(header);
+      for (const { c, letter } of columns) {
+        const ref = letter + (r + 1);
+        const merge = merges.get(ref);
+        if (merge === null) continue;
+        const cell = formats.get(ref)?.a;
+        const raw = values.get(ref);
+        const style = format(cell, raw, merge ? formats.get(merge.end)?.a : undefined);
+        let template = templates.get(style);
+        if (!template) {
+          template = doc.createElement("td");
+          Object.assign(template.style, style);
+          templates.set(style, template);
+        }
+        const td = template.cloneNode(false) as HTMLTableCellElement;
+        if (merge) {
+          td.rowSpan = merge.rowSpan;
+          td.colSpan = merge.colSpan;
+        }
+        if (c + (merge?.colSpan ?? 1) <= freezeX) {
+          td.dataset.col = String(c);
+          td.style.setProperty("--sheet-left", rowHeaderWidth + left[c] + "px");
+        }
+        if (raw) {
+          const id = cell && xfs[num(cell.s)]?.a?.numFmtId;
+          const code = id ? (custom.get(id) ?? builtins[Number(id)]) : undefined;
+          td.textContent = formatCell(raw, cell?.t, code) ?? "";
+        }
+        row.appendChild(td);
+      }
+      rows.appendChild(row);
+    });
+    return rows;
+  }
   return (
     <SheetSurface
       theme={styles}
@@ -141,53 +201,37 @@ export function Sheet({
       freezeX={freezeX}
       freezeY={freezeY}
     >
-      <table data-grid-lines={grid} style={{ width: sum(widths, cols) + 44 }}>
+      <table data-grid-lines={grid} style={{ width: left[cols] + rowHeaderWidth }}>
         <colgroup>
-          <col style={{ width: 44 }} />
+          <col style={{ width: rowHeaderWidth }} />
           {visible.map((i) => (
             <col key={i} style={{ width: widths[i] }} />
           ))}
         </colgroup>
         <thead>
-          <tr style={{ height: 27 }}>
+          <tr style={{ height: columnHeaderHeight }}>
             <th />
             {visible.map((i) => (
-              <th scope="col" key={i}>
+              <th scope="col" key={i} data-col={i < freezeX ? i : undefined}>
                 {colName(i)}
               </th>
             ))}
           </tr>
         </thead>
-        <tbody>
-          {heights.map((h, r) =>
-            !h ? null : (
-              <tr key={r} style={{ height: h }}>
-                <th scope="row">{r + 1}</th>
-                {visible.map((c) => {
-                  const ref = colName(c) + (r + 1),
-                    merge = merges.get(ref);
-                  if (merge === null) return null;
-                  const cell = formats.get(ref)?.a,
-                    id = xfs[num(cell?.s)]?.a?.numFmtId;
-                  const code = id ? (custom.get(id) ?? builtins[Number(id)]) : undefined;
-                  const raw = values.get(ref);
-                  return (
-                    <td
-                      key={c}
-                      data-col={c < freezeX && c + (merge?.colSpan ?? 1) <= freezeX ? c : undefined}
-                      rowSpan={merge?.rowSpan}
-                      colSpan={merge?.colSpan}
-                      style={format(cell, raw, merge ? formats.get(merge.end)?.a : undefined)}
-                    >
-                      {cellText(raw, cell?.t, cell ? code : undefined, epoch1904)}
-                    </td>
-                  );
-                })}
-              </tr>
-            )
-          )}
-        </tbody>
+        <SheetRows build={buildRows} />
       </table>
     </SheetSurface>
   );
+}
+
+// The read-only body has no per-cell state or handlers. Attach a single
+// fragment before SheetSurface measures the table. All rows remain present
+// for text selection, find and accessibility, including offscreen values.
+function SheetRows({ build }: { build: (doc: Document) => DocumentFragment }) {
+  const body = useRef<HTMLTableSectionElement>(null);
+  useLayoutEffect(() => {
+    const node = body.current;
+    if (node) node.replaceChildren(build(node.ownerDocument));
+  }, [build]);
+  return <tbody ref={body} />;
 }

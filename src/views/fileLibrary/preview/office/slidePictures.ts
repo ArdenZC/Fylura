@@ -72,7 +72,8 @@ export class SlidePictures {
     for (const [key, entry] of this.entries) {
       if (!entry.listeners.size || entry.url !== undefined) continue;
       this.busy = entry.loading = true;
-      void this.load(key, entry).finally(() => {
+      const load = () => this.load(key, entry);
+      void (this.source.schedulePicture?.(load) ?? load()).finally(() => {
         this.busy = entry.loading = false;
         this.pump();
       });
@@ -80,18 +81,22 @@ export class SlidePictures {
     }
   }
 
+  private active(assetToken: string, entry: ImageEntry) {
+    if (this.entries.get(assetToken) !== entry) return false;
+    if (entry.listeners.size) return true;
+    this.entries.delete(assetToken);
+    return false;
+  }
+
   private async load(assetToken: string, entry: ImageEntry) {
+    if (!this.active(assetToken, entry)) return;
     const { request, previewId, requestId, sourceVersion } = this.source;
     const started = performance.now();
     let received = false;
     try {
       const asset = await request?.({ previewId, requestId, sourceVersion, assetToken });
       received = true;
-      if (this.entries.get(assetToken) !== entry) return;
-      if (!entry.listeners.size) {
-        this.entries.delete(assetToken);
-        return;
-      }
+      if (!this.active(assetToken, entry)) return;
       if (
         !asset ||
         asset.mediaType !== entry.mime ||
@@ -107,11 +112,7 @@ export class SlidePictures {
       entry.size = blob.size;
       this.retained += blob.size;
     } catch {
-      if (this.entries.get(assetToken) !== entry) return;
-      if (!entry.listeners.size) {
-        this.entries.delete(assetToken);
-        return;
-      }
+      if (!this.active(assetToken, entry)) return;
       // One slow read can hit the backend's eight-second deadline under
       // load. Put it behind other visible art, with the same session checks.
       // Never retry malformed results, fast denials, or departed slides.

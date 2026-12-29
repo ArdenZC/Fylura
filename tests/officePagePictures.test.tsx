@@ -31,7 +31,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-async function mount(request: () => Promise<typeof data>, documentLayout = layout) {
+async function mount(request: (input: { assetToken: string }) => Promise<typeof data>, documentLayout = layout) {
   const t = makeTranslator("zh");
   await act(async () =>
     root.render(
@@ -199,8 +199,8 @@ it("drops a pending timeout retry when the page changes", async () => {
 });
 
 const pageKey = (i: number) => id(i).replace("-slide-", "-page-");
-const directory = (n: number) => parseOfficeLayout({
-  pages: [page()], styles: [], incomplete: false,
+const directory = (n: number, opening = page()) => parseOfficeLayout({
+  pages: [opening], styles: [], incomplete: false,
   slideTokens: Array.from({length: n}, (_,i) => pageKey(i+1)),
 }, "pptx");
 const body = (text: string, office: unknown = null) => ({
@@ -249,6 +249,60 @@ it("does not publish a late slide or start skipped pages during rapid navigation
   expect(el.textContent).toContain("Current");
   expect(el.textContent).not.toContain("Obsolete");
 });
+
+it("holds painted art but lets the latest manifest page bypass obsolete pictures", async () => {
+  let finishImage!: (asset: typeof data) => void;
+  let finishPage!: (asset: typeof data) => void;
+  const request = vi.fn(async ({ assetToken }: { assetToken: string }) => {
+    if (assetToken === id(2)) return new Promise<typeof data>(resolve => { finishImage = resolve; });
+    if (assetToken === pageKey(2)) return new Promise<typeof data>(resolve => { finishPage = resolve; });
+    if (assetToken === pageKey(5))
+      return body("Current", { pages: [page(1, 5)], styles: [], incomplete: false });
+    return data;
+  });
+  const reads = () => request.mock.calls.map(([input]) => input.assetToken);
+  await mount(request, directory(5, page(1, 2, 3)));
+  const first = el.querySelector("img");
+  expect(first).not.toBeNull();
+  await jump(2);
+  expect(reads()).toEqual([id(1), id(2)]);
+  await act(async () => finishImage(data));
+  expect(reads()).toEqual([id(1), id(2), pageKey(2)]);
+  expect(el.querySelector("img")).toBe(first);
+  expect(URL.createObjectURL).toHaveBeenCalledTimes(1);
+  await jump(4);
+  await jump(5);
+  await act(async () => finishPage(body("Obsolete")));
+  expect(reads()).toEqual([id(1), id(2), pageKey(2), pageKey(5), id(5)]);
+  expect(el.querySelectorAll("img")).toHaveLength(2);
+  expect(URL.revokeObjectURL).not.toHaveBeenCalled();
+});
+
+it.each([1, 3])(
+  "rechecks queued pictures after returning to a held slide and settling on page %i",
+  async (target) => {
+    let finishImage!: (asset: typeof data) => void;
+    let finishPage!: (asset: typeof data) => void;
+    const request = vi.fn(async ({ assetToken }: { assetToken: string }) =>
+      assetToken === pageKey(3) ? body("Third") : data
+    )
+      .mockImplementationOnce(() => new Promise(resolve => { finishImage = resolve; }))
+      .mockImplementationOnce(() => new Promise(resolve => { finishPage = resolve; }));
+    await mount(request, directory(3, page(1, 2)));
+    const frame = el.querySelector(".zc-office-page");
+    await jump(2);
+    await act(async () => finishImage(data));
+    await jump(1);
+    expect(el.querySelector(".zc-office-page")).toBe(frame);
+    if (target === 3) await jump(3);
+    expect(request).toHaveBeenCalledTimes(2);
+    await act(async () => finishPage(body("Obsolete")));
+    const expected = target === 1 ? [id(1), id(2)] : [pageKey(3)];
+    expect(request.mock.calls.map(([input]) => input.assetToken)).toEqual([id(1), pageKey(2), ...expected]);
+    expect(el.querySelectorAll("img")).toHaveLength(target === 1 ? 2 : 0);
+    expect(el.textContent).not.toContain("Obsolete");
+  }
+);
 
 it("keeps page navigation and permits a retry after a failed or invalid response", async () => {
   const request = vi.fn(async () => body("Recovered")).mockResolvedValueOnce(data);

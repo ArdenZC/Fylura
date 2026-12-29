@@ -603,6 +603,138 @@ describe("W3-03 pinned Preview and bounded sibling navigation", () => {
     }
   );
 
+  it.each(["neither", "focus", "projection"] as const)(
+    "keeps the last arrow after the owner settles with %s published", async (published) => {
+      const fixture = makePreviewApi();
+      const controller = new PreviewExperienceController(new FileWorkspaceController(fixture.api));
+      const first = source("turn-a");
+      const second = source("turn-b");
+      const owner = deferred<boolean>();
+      const firstMove = vi.fn(() => owner.promise);
+      const nextMove = vi.fn(() => true);
+      const nav = createPreviewSiblingNavigation({
+        source: first.source, currentKey: first.key, generation: first.generation,
+        currentIndex: 0, loadedCount: 3, hasMore: false, move: firstMove
+      });
+      const updated = { ...nav, currentKey: second.key, currentIndex: 1, move: nextMove };
+      try {
+        controller.open(first, null);
+        await flush();
+        controller.setSiblingNavigation(nav);
+        const moving = controller.moveSibling("next");
+        await controller.moveSibling("next");
+        owner.resolve(true);
+        await moving;
+        if (published === "focus") controller.observeSource(second);
+        if (published === "projection") controller.setSiblingNavigation(updated);
+        await flush();
+        await controller.moveSibling("next");
+        await controller.moveSibling("previous");
+        expect(firstMove).toHaveBeenCalledTimes(1);
+        expect(nextMove).not.toHaveBeenCalled();
+        expect(controller.getState().navigationBusy).toBe(true);
+        if (published !== "focus") controller.observeSource(second);
+        if (published !== "projection") controller.setSiblingNavigation(updated);
+        await flush();
+        expect(nextMove.mock.calls).toEqual([["previous"]]);
+        expect(controller.getState().navigationBusy).toBe(false);
+      } finally {
+        controller.close();
+      }
+    }
+  );
+
+  it.each(["ready", "expired", "close", "different-index"] as const)(
+    "accepts the first repeat after a synchronous move only at the matching cursor (%s)", async (mode) => {
+      vi.useFakeTimers();
+      const controller = new PreviewExperienceController(new FileWorkspaceController(makePreviewApi().api));
+      const first = source("sync-a");
+      const second = source("sync-b");
+      const move = vi.fn(() => true);
+      const next = vi.fn(() => false);
+      const nav = createPreviewSiblingNavigation({
+        source: first.source, currentKey: first.key, generation: first.generation,
+        currentIndex: 0, loadedCount: 3, hasMore: false, move
+      });
+      try {
+        controller.open(first, null);
+        await flush();
+        controller.setSiblingNavigation(nav);
+        await controller.moveSibling("next");
+        expect(controller.getState()).toMatchObject({ navigationBusy: false, awaitingSibling: true });
+        await controller.moveSibling("previous");
+        expect(controller.getState().navigationBusy).toBe(true);
+        vi.advanceTimersByTime(300);
+        await controller.moveSibling("next");
+        await flush();
+        vi.advanceTimersByTime(110);
+        expect(move).toHaveBeenCalledTimes(1);
+        expect(controller.getState().navigationBusy).toBe(true);
+        if (mode === "expired") vi.advanceTimersByTime(300);
+        if (mode === "close") controller.close();
+        if (mode === "expired" || mode === "close") {
+          expect(controller.getState().navigationBusy).toBe(false);
+        }
+        controller.observeSource(second);
+        controller.setSiblingNavigation({
+          ...nav, currentKey: second.key, currentIndex: mode === "different-index" ? 2 : 1, move: next
+        });
+        await flush();
+        expect(next.mock.calls).toEqual(mode === "ready" ? [["next"]] : []);
+        expect(controller.getState().navigationBusy).toBe(false);
+        expect(controller.getState().awaitingSibling).toBe(false);
+      } finally {
+        controller.close();
+        vi.useRealTimers();
+      }
+    }
+  );
+
+  it.each(["repeat", "leave"] as const)("expires an old key independently of a late pinned cursor (%s)", async mode => {
+    vi.useFakeTimers();
+    const fixture = makePreviewApi();
+    const controller = new PreviewExperienceController(new FileWorkspaceController(fixture.api), undefined, () => true);
+    const first = source("pinned-a"), second = source("pinned-b");
+    const owner = deferred<boolean>();
+    const move = vi.fn(() => owner.promise);
+    const next = vi.fn(() => false);
+    const nav = createPreviewSiblingNavigation({
+      source: first.source, currentKey: first.key, generation: first.generation,
+      currentIndex: 0, loadedCount: 3, hasMore: false, move
+    });
+    try {
+      controller.open(first, null);
+      await flush();
+      expect(await controller.pin()).toBe(true);
+      controller.setSiblingNavigation(nav);
+      const moving = controller.moveSibling("next");
+      await controller.moveSibling("next");
+      vi.advanceTimersByTime(500);
+      owner.resolve(true);
+      await moving;
+      await flush();
+      expect(controller.getState()).toMatchObject({ awaitingSibling: true, navigationBusy: false });
+      if (mode === "repeat") {
+        await controller.moveSibling("previous");
+        controller.observeSource(second);
+        controller.setSiblingNavigation({ ...nav, currentKey: second.key, currentIndex: 1, move: next });
+      } else {
+        vi.advanceTimersByTime(401);
+        controller.observeSource(source("unrelated"));
+        controller.observeSource(null);
+        expect(controller.getState().source?.key).toBe(first.key);
+        expect(fixture.switches).toHaveLength(0);
+      }
+      await flush();
+      expect(move).toHaveBeenCalledTimes(1);
+      expect(next.mock.calls).toEqual(mode === "repeat" ? [["previous"]] : []);
+      expect(controller.getState().awaitingSibling).toBe(false);
+    } finally {
+      controller.close();
+      vi.useRealTimers();
+    }
+  });
+
   it("delegates navigation to the owner and serializes the busy state", async () => {
     const fixture = makePreviewApi();
     const workspace = new FileWorkspaceController(fixture.api);

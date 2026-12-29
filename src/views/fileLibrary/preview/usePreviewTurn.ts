@@ -89,7 +89,10 @@ export function usePreviewTurn(
     }
     if (turn.epoch === state.frontendEpoch || resolving || waiting) return;
     motion.current = null;
-    if (state.phase !== "content" || window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
+    // A queued key can land on the next item before this one has painted.
+    // Avoid moving an intermediate frame in the opposite direction.
+    if (state.phase !== "content" || state.navigationBusy || state.awaitingSibling
+      || window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
     const body = canvas.current?.parentElement?.querySelector(".zc-quick-preview-content");
     body?.animate?.([{ translate: (turn.direction === "next" ? 4 : -4) + "px 0" }, { translate: "0 0" }],
       { duration: 115, easing: "ease-out" });

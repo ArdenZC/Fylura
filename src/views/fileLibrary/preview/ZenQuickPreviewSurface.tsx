@@ -1,5 +1,5 @@
 import { PreviewFailureAction, PreviewOpenExternal } from "./PreviewOpenExternal";
-import { ReaderActionSlot } from "./PreviewReader";
+import { OfficeToolsSlot, ReaderActionSlot } from "./PreviewReader";
 import { usePreviewTurn } from "./usePreviewTurn";
 import { Info, Pin, X } from "lucide-react";
 import { previewIcons, previewLayout } from "./previewLayout";
@@ -54,6 +54,7 @@ export function ZenQuickPreviewSurface({
   const layout = turn.previousLayout ?? previewLayout(state.source);
   const holding = turn.previousTitle !== null;
   const [readerSlot, setReaderSlot] = useState<HTMLSpanElement | null>(null);
+  const [officeSlot, setOfficeSlot] = useState<HTMLDivElement | null>(null);
   const presentation = previewPresentationState(state.phase, state.snapshot, imagePresentation.state, pdfPresentation.state);
   const pending = state.visible && (presentation === "resolving" || presentation === "loading");
   const [slowEpoch, setSlowEpoch] = useState<number | null>(null);
@@ -113,7 +114,8 @@ export function ZenQuickPreviewSurface({
       ref={surfaceRef}
       onKeyDown={(event) => {
         if (event.key === "Escape" && !event.defaultPrevented && !event.nativeEvent.isComposing) {
-          const button = readerSlot?.querySelector<HTMLButtonElement>('[aria-expanded="true"]');
+          const button = readerSlot?.querySelector<HTMLButtonElement>('[aria-expanded="true"]')
+            ?? officeSlot?.querySelector<HTMLButtonElement>('[data-office-find][aria-expanded="true"]');
           if (button) {
             event.preventDefault();
             event.stopPropagation();
@@ -123,10 +125,11 @@ export function ZenQuickPreviewSurface({
           }
         }
         const direction = previewArrowDirection(event.nativeEvent);
-        if (direction && (state.navigation || state.navigationBusy) && !event.defaultPrevented) {
+        const canQueue = state.navigationBusy || state.awaitingSibling;
+        if (direction && (state.navigation || canQueue) && !event.defaultPrevented) {
           event.preventDefault();
           event.stopPropagation();
-          if (state.navigationBusy || (direction === "next" ? state.navigation?.nextAvailable : state.navigation?.previousAvailable)) {
+          if (canQueue || (direction === "next" ? state.navigation?.nextAvailable : state.navigation?.previousAvailable)) {
             event.currentTarget.focus({ preventScroll: true });
             turn.capture(direction, navigationLabel);
             void controller.moveSibling(direction).catch(() => false);
@@ -153,6 +156,7 @@ export function ZenQuickPreviewSurface({
     >
       <QuickPreviewHeader
         setReaderSlot={setReaderSlot}
+        setOfficeSlot={setOfficeSlot}
         mode={mode}
         title={turn.previousTitle ?? title}
         typeIcon={previewIcons[layout]}
@@ -178,38 +182,41 @@ export function ZenQuickPreviewSurface({
       >
         {previewStateAnnouncement(state.phase, t, state.snapshot, imagePresentation.state, pdfPresentation.state)}
       </div>
-      <ReaderActionSlot.Provider value={readerSlot}>
-        <QuickPreviewViewport
-          holding={holding}
-          frameRef={turn.canvas}
-          pageRef={turn.pages}
-          holdingPages={turn.holdingPages}
-          heldText={turn.heldText}
-          onDetailsToggle={() => controller.setDetailsOpen(!detailsOpen)}
-          detailsOpen={detailsOpen}
-          source={source}
-          metadata={metadata}
-          language={language}
-          t={t}
-          state={state}
-          requestPreviewAsset={requestPreviewAsset}
-          updateNativePreviewGeometry={updateNativePreviewGeometry}
-          imagePresentation={imagePresentation}
-          pdfPresentation={pdfPresentation}
-          fileType={fileType}
-          fileSize={fileSize}
-          modifiedAt={modifiedAt}
-          materialization={materialization}
-          canReveal={canReveal}
-          onReveal={() => void revealCurrentFile()}
-        />
-      </ReaderActionSlot.Provider>
+      <OfficeToolsSlot.Provider value={officeSlot}>
+        <ReaderActionSlot.Provider value={readerSlot}>
+          <QuickPreviewViewport
+            holding={holding}
+            frameRef={turn.canvas}
+            pageRef={turn.pages}
+            holdingPages={turn.holdingPages}
+            heldText={turn.heldText}
+            onDetailsToggle={() => controller.setDetailsOpen(!detailsOpen)}
+            detailsOpen={detailsOpen}
+            source={source}
+            metadata={metadata}
+            language={language}
+            t={t}
+            state={state}
+            requestPreviewAsset={requestPreviewAsset}
+            updateNativePreviewGeometry={updateNativePreviewGeometry}
+            imagePresentation={imagePresentation}
+            pdfPresentation={pdfPresentation}
+            fileType={fileType}
+            fileSize={fileSize}
+            modifiedAt={modifiedAt}
+            materialization={materialization}
+            canReveal={canReveal}
+            onReveal={() => void revealCurrentFile()}
+          />
+        </ReaderActionSlot.Provider>
+      </OfficeToolsSlot.Provider>
     </section>
   );
 }
 
 function QuickPreviewHeader({
   setReaderSlot,
+  setOfficeSlot,
   holding,
   capture,
   mode,
@@ -228,6 +235,7 @@ function QuickPreviewHeader({
   mode: "floating" | "pinned";
   title: string;
   setReaderSlot: (slot: HTMLSpanElement | null) => void;
+  setOfficeSlot: (slot: HTMLDivElement | null) => void;
   holding: boolean;
   capture: (direction: "previous" | "next") => void;
   /** File-type glyph for the left-aligned identity block. */
@@ -254,7 +262,7 @@ function QuickPreviewHeader({
           <p id={descriptionId} className="sr-only">{t("previewFileInfo")}</p>
         </div>
       </div>
-      <div className="zc-quick-preview-header-navigation">
+      <div className="zc-quick-preview-header-navigation" ref={setOfficeSlot}>
         <PreviewNavigation compact beforeMove={capture} />
       </div>
       <div className="zc-quick-preview-header-actions">

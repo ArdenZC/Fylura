@@ -13,10 +13,8 @@ function reader(source: AssetSource, parse: typeof parseSlideAsset) {
     tail = result.then(() => undefined, () => undefined);
     return result;
   }
-  const pictures: AssetSource = {
-    ...identity,
-    request: request && ((input) => schedule(() => request(input))),
-  };
+  // Queue the entire load so it can recheck visibility after a layout read.
+  const pictures: AssetSource = { ...identity, request, schedulePicture: schedule };
   return {
     pages,
     pictures,

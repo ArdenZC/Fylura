@@ -23,9 +23,10 @@ export class PreviewReadAhead {
   update(state: PreviewExperienceState, siblings: PreviewSiblingNavigationProjection | null) {
     clearTimeout(this.timer);
     this.timer = undefined;
-    this.activeEpoch = state.visible && !state.navigationBusy ? state.frontendEpoch : -1;
+    const navigating = state.navigationBusy || state.awaitingSibling;
+    this.activeEpoch = state.visible && !navigating ? state.frontendEpoch : -1;
     const { source, snapshot, navigation, frontendEpoch } = state;
-    if (!state.visible || state.navigationBusy || state.phase !== "content" || state.detailsOpen
+    if (!state.visible || navigating || state.phase !== "content" || state.detailsOpen
       || this.requestedEpoch === frontendEpoch || !navigation || !siblings?.neighbor
       || !source || !candidate(source) || snapshot?.state !== "ready"
       || snapshot.previewId !== state.previewId || !snapshot.sourceVersion) return;

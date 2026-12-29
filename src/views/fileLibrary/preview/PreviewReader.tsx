@@ -37,6 +37,8 @@ function findMatches(root: HTMLElement, query: string) {
 // The plain-text reader shares the host header with navigation. Its tools
 // belong to the current request so they close automatically on a file change.
 export const ReaderActionSlot = createContext<HTMLElement | null>(null);
+// Undefined is a standalone reader. A null host is mounting its header.
+export const OfficeToolsSlot = createContext<HTMLElement | null | undefined>(undefined);
 
 export function TextPreviewReader(props: Omit<React.ComponentProps<typeof PreviewReader>, "compact">) {
   const slot = useContext(ReaderActionSlot);
@@ -104,8 +106,15 @@ export function PreviewReader({ children, canSearch, canZoom, zh, t, compact }: 
     const hit = node.splitText(offset);
     hit.replaceWith(mark);
     mark.append(hit);
-    mark.scrollIntoView?.({ block: "center", inline: "nearest" });
+    const reveal = () => mark.scrollIntoView?.({ block: "center", inline: "nearest" });
+    const sheet = mark.closest(".zc-layout-sheet");
+    // WebKit restores the old scroll offsets during zoom. Reveal the match
+    // after the sheet has its new viewport and sticky row/column offsets.
+    const resize = sheet && typeof ResizeObserver !== "undefined" ? new ResizeObserver(reveal) : null;
+    if (sheet && resize) resize.observe(sheet);
+    else reveal();
     return () => {
+      resize?.disconnect();
       node.appendData(hit.data + tail.data);
       mark.remove();
       tail.remove();
@@ -113,9 +122,15 @@ export function PreviewReader({ children, canSearch, canZoom, zh, t, compact }: 
   }, [canSearch, matches, index, query, zoom]);
 
   const open = compact?.open;
+  const previouslyOpen = useRef(open);
   useLayoutEffect(() => {
-    if (open) { input.current?.focus({ preventScroll: true }); input.current?.select(); }
-    else if (open === false) setQuery("");
+    // Remounting the page while Find is already open must leave a focused
+    // page picker in control of its arrow keys.
+    if (open && !previouslyOpen.current) {
+      input.current?.focus({ preventScroll: true });
+      input.current?.select();
+    } else if (open === false) setQuery("");
+    previouslyOpen.current = open;
   }, [open]);
 
   const move = (step: number) => {
@@ -150,6 +165,12 @@ export function ReaderTools({
   composing?: (active: boolean) => void;
 }) {
   const copy = labels[zh ? "zh" : "en"];
+  // Keep keyboard focus inside the toolbar even at a zoom limit. Disabling
+  // the focused button natively would send the next Escape to the window.
+  function zoomTo(button: HTMLButtonElement, value: number) {
+    button.focus({ preventScroll: true });
+    if (value >= 70 && value <= 200) setZoom(value);
+  }
   return (
     <div className="zc-preview-reader-tools" hidden={compact?.open === false} onKeyDown={event=>{
       if (compact && event.key==="Escape" && !event.nativeEvent.isComposing) {
@@ -172,9 +193,9 @@ export function ReaderTools({
         <button type="button" disabled={!navigable} aria-label={copy.next} title={copy.next + " (Enter)"} onClick={() => move(1)}><ChevronDown size={15} /></button>
       </>}
       {canZoom && <div>
-        <button type="button" disabled={zoom <= 70} aria-label={t("previewPdfZoomOut")} onClick={() => setZoom(zoom - 10)}><Minus size={14} /></button>
-        <button type="button" title={copy.reset} aria-label={copy.reset + " " + zoom + "%"} onClick={() => setZoom(100)}>{zoom}%</button>
-        <button type="button" disabled={zoom >= 200} aria-label={t("previewPdfZoomIn")} onClick={() => setZoom(zoom + 10)}><Plus size={14} /></button>
+        <button type="button" aria-disabled={zoom <= 70} aria-label={t("previewPdfZoomOut")} onClick={e => zoomTo(e.currentTarget, zoom - 10)}><Minus size={14} /></button>
+        <button type="button" title={copy.reset} aria-label={copy.reset + " " + zoom + "%"} onClick={e => zoomTo(e.currentTarget, 100)}>{zoom}%</button>
+        <button type="button" aria-disabled={zoom >= 200} aria-label={t("previewPdfZoomIn")} onClick={e => zoomTo(e.currentTarget, zoom + 10)}><Plus size={14} /></button>
       </div>}
       {compact && <button type="button" onClick={compact.dismiss} aria-label={zh ? "收起工具" : "Hide tools"}>×</button>}
     </div>

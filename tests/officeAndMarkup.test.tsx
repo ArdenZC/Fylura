@@ -114,6 +114,28 @@ it("shows populated Excel cells even under conflicting merges and bounds sparse 
   expect(host.textContent).toBe("Plain text");
 });
 
+it("attaches all bounded rows as searchable text and keeps frozen styles out of following cells", () => {
+  const data = layout([
+    node("sheetView", {}, [node("pane", { state: "frozen", xSplit: "1", ySplit: "1" })]),
+    node("row", { r: "2", hidden: "1" }),
+    node("mergeCell", { ref: "B1:C3" }),
+  ]);
+  const lines = ["A1\t<img src=bad onerror=alert(1)>", "B1\tHeading", "A2\tHidden", "F1000\tLast"];
+  act(() => root.render(<Sheet {...data} lines={lines} />));
+  expect(host.querySelectorAll("tbody tr")).toHaveLength(999);
+  expect(host.querySelector('th[scope="row"]')?.textContent).toBe("1");
+  expect(host.querySelector("tbody tr:last-child td:last-child")?.textContent).toBe("Last");
+  expect(host.querySelector("td")?.textContent).toBe("<img src=bad onerror=alert(1)>");
+  expect(host.querySelector("img")).toBeNull();
+  expect(host.querySelector("td[rowspan]")?.getAttribute("rowspan")).toBe("2");
+  expect(host.querySelectorAll("td[data-col]")).toHaveLength(999);
+  expect(host.textContent).not.toContain("Hidden");
+  act(() => root.render(<Sheet {...layout([node("row")])} lines={["A1\tNew"]} />));
+  expect(host.querySelectorAll("tbody td")).toHaveLength(1);
+  expect(host.querySelector("td[data-col]")).toBeNull();
+  expect(host.textContent).not.toContain("Last");
+});
+
 it("formats cached figures, elapsed hours and dates without interpreting literals or formulas", () => {
   expect(cellText("-1234.5", "n", '"¥"#,##0.00;[Red]("¥"#,##0.00)', false)).toBe("(¥1,234.50)");
   expect(cellText("1.5", "n", "[h]:mm:ss", false)).toBe("36:00:00");

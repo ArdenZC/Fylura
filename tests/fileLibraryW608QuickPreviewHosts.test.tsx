@@ -333,6 +333,10 @@ describe("W6-08 Quick Preview image host projection", () => {
       await act(async () => root.render(createElement(ZenFloatingQuickPreview)));
       document.activeElement?.dispatchEvent(new KeyboardEvent("keydown", {key: "ArrowLeft", bubbles: true}));
       expect(moveSibling).toHaveBeenLastCalledWith("previous");
+      hostHarness.value = {controller, state: {...state, navigation: null, awaitingSibling: true}};
+      await act(async () => root.render(createElement(ZenFloatingQuickPreview)));
+      document.activeElement?.dispatchEvent(new KeyboardEvent("keydown", {key: "ArrowRight", bubbles: true}));
+      expect(moveSibling).toHaveBeenLastCalledWith("next");
     } finally {
       act(() => root.unmount());
       container.remove();

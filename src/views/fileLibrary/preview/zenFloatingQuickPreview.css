@@ -1423,11 +1423,11 @@
   border-radius: var(--zc-radius-control);
 }
 
-.zc-preview-reader-tools button:disabled {
+.zc-preview-reader-tools button:is(:disabled, [aria-disabled="true"]) {
   opacity: .45;
 }
 
-.zc-preview-reader-tools button:enabled:hover {
+.zc-preview-reader-tools button:enabled:not([aria-disabled="true"]):hover {
   background: var(--zc-surface-hover);
 }
 

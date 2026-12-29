@@ -1,18 +1,98 @@
+// Keep decoded pixels only. Cloning an img, even into a detached document
+// fragment, could start a second request against an expiring object URL.
+function slideBitmap(image: HTMLImageElement, budget: { pixels: number; images: number }) {
+  if (!image.parentElement?.matches(".zc-office-picture") || !image.complete
+    || !image.naturalWidth || !image.naturalHeight || !image.src.startsWith("blob:")
+    || !image.getAttributeNames().every(name => /^(style|src|draggable|alt)$/.test(name))) return;
+  const { width, height } = image.getBoundingClientRect();
+  if (!width || !height || budget.images <= 0) return;
+  const scale = Math.min(1, 1200 / Math.max(width, height));
+  const w = Math.ceil(width * scale), h = Math.ceil(height * scale);
+  if (w * h > budget.pixels) return;
+  budget.images--;
+  budget.pixels -= w * h;
+  const canvas = document.createElement("canvas");
+  canvas.width = w;
+  canvas.height = h;
+  canvas.style.cssText = image.style.cssText;
+  try {
+    const context = canvas.getContext("2d");
+    if (!context) return;
+    context.drawImage(image, 0, 0, w, h);
+    return canvas;
+  } catch {
+    return;
+  }
+}
+
 // No controls, live resources, IDs or event handlers may cross a turn.
-// Only small, already visible text pages can keep their typesetting.
-function textPage(page: HTMLElement) {
-  const nodes = page.querySelectorAll("*");
-  if (nodes.length > 600 || (page.textContent?.length ?? 0) > 24000) return false;
-  return [page, ...nodes].every((node) =>
-    /^(SECTION|DIV|P|SPAN|BR|H[1-6]|TABLE|COLGROUP|COL|TR|TH|TD|THEAD|TBODY|B|I|STRONG|EM)$/.test(node.tagName)
-    && node.getAttributeNames().every((name) => /^(class|style|rowspan|colspan)$/.test(name))
-    && !/url\s*\(/i.test(node.getAttribute("style") ?? "")
-  );
+function staticPage(page: HTMLElement, sheetHeight?: number) {
+  const slide = page.classList.contains("zc-layout-slide");
+  const budget = { pixels: 1_600_000, images: 6 };
+  let elements = 601, characters = 24000;
+  function copy(node: Element): HTMLElement | undefined {
+    if (--elements < 0 || /url\s*\(/i.test(node.getAttribute("style") ?? "")) return;
+    if (slide && node instanceof HTMLImageElement) return slideBitmap(node, budget);
+    if (!/^(SECTION|DIV|P|SPAN|BR|H[1-6]|TABLE|COLGROUP|COL|TR|TH|TD|THEAD|TBODY|B|I|STRONG|EM)$/.test(node.tagName)
+      || !node.getAttributeNames().every(name => /^(class|style|rowspan|colspan)$/.test(name)
+        || (sheetHeight && /^(scope|data-grid-lines|data-frozen|data-col)$/.test(name))
+        || (slide && name === "data-slide-fit" && node.matches(".zc-slide-text")
+          && /^(auto|label)$/.test(node.getAttribute(name) ?? "")))) return;
+    const result = node.cloneNode(false) as HTMLElement;
+    for (const child of node.childNodes) {
+      if (child.nodeType === Node.TEXT_NODE) {
+        characters -= child.nodeValue?.length ?? 0;
+        if (characters < 0) return;
+        result.appendChild(child.cloneNode());
+      } else if (child instanceof Element) {
+        // The header carries column widths in the copy. Do not spend the
+        // snapshot's node budget on a second set of column descriptors.
+        if (sheetHeight && child.tagName === "COLGROUP") continue;
+        if (sheetHeight && node.tagName === "TBODY" && child instanceof HTMLElement && child.offsetTop >= sheetHeight) break;
+        const safe = copy(child);
+        if (!safe) return;
+        result.appendChild(safe);
+      }
+    }
+    return result;
+  }
+  return copy(page);
+}
+
+// Only bridge a grid at its origin. Never copy the offscreen body of a
+// worksheet or show an incomplete chart, wrapped merge or scrolled pane.
+function copySheet(sheet: HTMLElement, area: DOMRect, layer: HTMLElement) {
+  if (sheet.scrollTop || sheet.scrollLeft || !sheet.clientHeight || sheet.scrollWidth > sheet.clientWidth + 1
+    || sheet.querySelector(".zc-sheet-picture")) return false;
+  const table = sheet.querySelector("table");
+  const rect = sheet.getBoundingClientRect();
+  if (!table || !rect.width || Math.abs(rect.width - sheet.offsetWidth) > 1) return false;
+  const copy = staticPage(table, sheet.clientHeight);
+  if (!copy || copy.querySelector('td[rowspan]:not([rowspan="1"])')) return false;
+  const headers = table.querySelectorAll("thead th");
+  copy.querySelectorAll<HTMLElement>("thead th").forEach((cell, i) => {
+    cell.style.width = headers[i].getBoundingClientRect().width + "px";
+  });
+  const frame = document.createElement("div");
+  frame.className = "zc-office-page";
+  Object.assign(frame.style, {
+    overflow: "clip", position: "absolute", left: rect.left - area.left + "px", top: rect.top - area.top + "px",
+    width: rect.width + "px", height: rect.height + "px", scrollbarGutter: "auto"
+  });
+  const grid = document.createElement("div");
+  grid.className = "zc-preview-sheet zc-layout-sheet";
+  Object.assign(grid.style, { width: "100%", height: "100%", overflow: "hidden" });
+  grid.append(copy);
+  frame.append(grid);
+  layer.replaceChildren(frame);
+  return true;
 }
 
 export function copyVisiblePages(card: Element, area: DOMRect, layer: HTMLElement) {
   const viewport = card.querySelector(".zc-office-page .zc-preview-reader-body");
   if (!viewport || card.querySelector(".zc-preview-reader-tools:not([hidden])")) return false;
+  const sheet = viewport.querySelector<HTMLElement>(".zc-layout-sheet");
+  if (sheet) return copySheet(sheet, area, layer);
   // A long Word part may be tens of thousands of CSS pixels tall. Clip
   // against the scrolling parent and the actual preview, not the document.
   const body = viewport.getBoundingClientRect();
@@ -26,8 +106,9 @@ export function copyVisiblePages(card: Element, area: DOMRect, layer: HTMLElemen
   for (const page of viewport.querySelectorAll<HTMLElement>(".zc-word-page, .zc-layout-slide")) {
     const rect = page.getBoundingClientRect();
     if (rect.bottom <= top || rect.top >= bottom || rect.width <= 0) continue;
-    if (fragment.childElementCount >= 3 || !textPage(page) || !page.offsetWidth) return false;
-    const copy = page.cloneNode(true) as HTMLElement;
+    if (fragment.childElementCount >= 3 || !page.offsetWidth) return false;
+    const copy = staticPage(page);
+    if (!copy) return false;
     Object.assign(copy.style, {
       position: "absolute", margin: "0", left: rect.left - left + "px", top: rect.top - top + "px",
       transformOrigin: "top left", transform: "scale(" + rect.width / page.offsetWidth + ")"

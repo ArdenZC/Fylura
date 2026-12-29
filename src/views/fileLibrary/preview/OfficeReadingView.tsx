@@ -1,6 +1,6 @@
 import {GraphicText} from "./office/graphicText";
 import { createPortal } from "react-dom";
-import { memo, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { memo, useContext, useMemo, useRef, useState, type ReactNode } from "react";
 import type { OfficeLayout, OfficeNode } from "../../../types/fileWorkspace";
 import { OfficePage, OfficeAssets, type AssetSource } from "./office/OfficePage";
 import { ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, ImageOff, Search } from "lucide-react";
@@ -8,7 +8,7 @@ import type { Translator } from "../../../types/ui";
 import { useOfficePart } from "./office/useSlideLayout";
 import { WordBody, WordBook } from "./office/WordBook";
 import { WordPagePicker } from "./office/WordPagePicker";
-import { PreviewReader } from "./PreviewReader";
+import { OfficeToolsSlot, PreviewReader } from "./PreviewReader";
 import "./officeReading.css";
 
 type OfficeFormat = "docx" | "xlsx" | "pptx";
@@ -179,16 +179,9 @@ export function OfficeReadingView({
   const host = useRef<HTMLElement>(null);
   const picker = useRef<HTMLSelectElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
-  const [header, setHeader] = useState<HTMLElement | null>(null);
+  const header = useContext(OfficeToolsSlot);
   const [open, setOpen] = useState(false);
   const [plain, setPlain] = useState(false);
-  useLayoutEffect(() => {
-    setHeader(
-      host.current
-        ?.closest("[data-preview-card]")
-        ?.querySelector<HTMLElement>(".zc-quick-preview-header-navigation") ?? null
-    );
-  }, []);
   const sheets = format === "xlsx";
   const slides = format === "pptx";
   const pages = useMemo(
@@ -219,10 +212,20 @@ export function OfficeReadingView({
   const previous = t(wordParts ? "previewWordPartPrevious" : "previewOfficePrevious");
   const next = t(wordParts ? "previewWordPartNext" : "previewOfficeNext");
   const find = t(wordParts ? "previewWordPartTools" : "previewOfficeTools");
-  const counter = (n: number) => n + 1 + " / " + count + (!tokens && partial ? "+" : "");
-  const label = (n: number) => wordParts
-    ? t("previewWordPartNumber").replace("{index}", String(n + 1)).replace("{count}", String(count))
-    : slides ? counter(n) : pages[n].label || name + " " + (n + 1);
+  const plus = !tokens && partial;
+  const counter = (index + 1) + " / " + count + (plus ? "+" : "");
+  // Keep the native page selector, but build its (up to 512) options only
+  // once per directory, not on every pending, ready or find transition.
+  const directory = useMemo(() => {
+    if (!sheets && !slides && !wordParts) return;
+    const partName = wordParts && t("previewWordPartNumber").replace("{count}", String(count));
+    const labels = (tokens ?? pages).map((_, i) =>
+      partName ? partName.replace("{index}", String(i + 1))
+        : slides ? (i + 1) + " / " + count + (plus ? "+" : "")
+        : pages[i].label || name + " " + (i + 1)
+    );
+    return { labels, options: labels.map((label, i) => <option key={i} value={i}>{label}</option>) };
+  }, [tokens, pages, wordParts, t, count, sheets, slides, plus, name]);
   const available = current?.pages[position];
   const hasLayout = available && !((slides || wordParts) && available.a?.type === "textOnly");
   const visual = !plain && hasLayout && current;
@@ -236,7 +239,7 @@ export function OfficeReadingView({
     [visual, available, wordParts, t]
   );
   const note = detail?.text ?? t(visual ? "previewOfficeApprox" : "previewOfficeOmitted");
-  const navigation = (sheets || slides || wordParts) && (
+  const navigation = directory && (
     <>
       <div className="zc-office-pages">
         <button
@@ -252,17 +255,13 @@ export function OfficeReadingView({
           ref={picker}
           data-word-part={wordParts ? true : undefined}
           aria-label={name}
-          title={name + " · " + label(index)}
+          title={name + " · " + directory.labels[index]}
           value={index}
           onChange={(event) => setIndex(Number(event.currentTarget.value))}
         >
-          {(tokens ?? pages).map((_, i) => (
-            <option key={i} value={i}>
-              {label(i)}
-            </option>
-          ))}
+          {directory.options}
         </select>
-        {sheets && <span aria-hidden="true">{counter(index)}</span>}
+        {sheets && <span aria-hidden="true">{counter}</span>}
         <button
           type="button"
           disabled={index >= count - 1}
@@ -274,7 +273,7 @@ export function OfficeReadingView({
         </button>
       </div>
       <span className="sr-only" aria-live="polite" aria-atomic="true">
-        {wordParts ? label(index) : name + " " + counter(index)} {sheets && pages[index].label}
+        {wordParts ? directory.labels[index] : name + " " + counter} {sheets && pages[index].label}
       </span>
     </>
   );
@@ -342,6 +341,7 @@ export function OfficeReadingView({
         key={JSON.stringify([assets?.previewId, assets?.requestId, assets?.sourceVersion])}
         value={pictureSource}
         layout={current}
+        pauseSlides={slides && holding}
       >
         <div
           key={displayed + "-" + !!visual}
@@ -397,7 +397,7 @@ export function OfficeReadingView({
       data-preview-degraded="true"
       aria-label={mode + " · " + note}
     >
-      {header ? createPortal(tools, header) : tools}
+      {header ? createPortal(tools, header) : header === undefined ? tools : null}
       {showProgress && (
         <span role="status" className="zc-office-loading-note">{t("previewLoading")}</span>
       )}

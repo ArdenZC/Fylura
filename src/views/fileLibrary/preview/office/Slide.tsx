@@ -4,7 +4,7 @@ import { OfficeChart } from "./OfficeChart";
 import { useLayoutEffect, useRef, type ReactNode, type CSSProperties } from "react";
 import { fitSlideText } from "./fitSlideText";
 import type { OfficeNode as N } from "../../../../types/fileWorkspace";
-import { all, child, num, Picture, Paper, hasPicture } from "./parts";
+import { child, first, num, Picture, Paper, hasPicture } from "./parts";
 import { officeColors, enabled } from "./officeColors";
 import { emu, slideText } from "./slideText";
 
@@ -47,11 +47,17 @@ function clip(shape?: string) {
   }
 }
 const items = (n: N | undefined, k: string) => n?.c?.filter((e) => e.k === k) ?? [];
-export function Slide({ page, styles, fallback }: { page: N; styles: N[]; fallback: ReactNode }) {
+function SlideCanvas({ page, styles, style, children }: {
+  page: N; styles: N[]; style: CSSProperties; children: ReactNode;
+}) {
   const slide = useRef<HTMLElement>(null);
   useLayoutEffect(() => {
     if (slide.current) return fitSlideText(slide.current);
   }, [page, styles]);
+  return <section ref={slide} className="zc-layout-slide" style={style}>{children}</section>;
+}
+
+export function Slide({ page, styles, fallback }: { page: N; styles: N[]; fallback: ReactNode }) {
   const size = styles.find((n) => n.k === "sldSz")?.a;
   const w = Math.max(80, emu(size?.cx, 960)),
     h = Math.max(80, emu(size?.cy, 540));
@@ -121,18 +127,23 @@ export function Slide({ page, styles, fallback }: { page: N; styles: N[]; fallba
       </table>
     );
   }
-  const layouts = items(layout, "sp"),
-    masters = items(master, "sp");
+  // Placeholder indices and types can be shared by hundreds of shapes.
+  // Preserve first-match semantics, including a missing index meaning zero.
+  const layouts = new Map<string, N>(), masters = new Map<string, N>();
+  for (const node of items(layout, "sp")) {
+    const ph = child(node, "ph");
+    const index = ph?.a?.idx ?? "0";
+    if (ph && !layouts.has(index)) layouts.set(index, node);
+  }
+  for (const node of items(master, "sp")) {
+    const role = child(node, "ph")?.a?.type;
+    if (role && !masters.has(role)) masters.set(role, node);
+  }
   function shape(n: N, i: number, group?: { x: number; y: number; sx: number; sy: number }): ReactNode {
     const props = shapeProps(n),
       placeholder = child(n, "ph"),
       ph = placeholder && (placeholder.a ?? {});
-    const match =
-      ph &&
-      layouts.find((l) => {
-        const other = child(l, "ph");
-        return other && (other.a?.idx ?? "0") === (ph.idx ?? "0");
-      });
+    const match = ph && layouts.get(ph.idx ?? "0");
     const role = ph?.type ?? child(match, "ph")?.a?.type ?? "obj";
     const title = ["title", "ctrTitle"].includes(role);
     const baseType = title
@@ -140,13 +151,14 @@ export function Slide({ page, styles, fallback }: { page: N; styles: N[]; fallba
       : ["obj", "subTitle", "body", "pic", "tbl"].includes(role)
         ? "body"
         : role;
-    const base = ph && masters.find((m) => child(m, "ph")?.a?.type === baseType);
-    const transforms = [transform(base), transform(match), transform(n)];
-    const attr = (key: string) =>
-      Object.assign({}, ...transforms.map((t) => child(t, key)?.a)) as Record<string, string>;
+    const base = ph && masters.get(baseType);
+    const local = transform(n), inherited = transform(match), root = transform(base);
+    const attr = (key: string) => ph
+      ? { ...child(root, key)?.a, ...child(inherited, key)?.a, ...child(local, key)?.a }
+      : child(local, key)?.a ?? {};
     const off = attr("off"),
       ext = attr("ext");
-    const tr = transform(n) ?? transform(match) ?? transform(base);
+    const tr = local ?? inherited ?? root;
     // Layout tools may write a zero on the unchanged placeholder axis.
     const extent = (axis: "cx" | "cy", fallback: number) => {
       if (group && ext[axis] !== undefined) {
@@ -154,7 +166,7 @@ export function Slide({ page, styles, fallback }: { page: N; styles: N[]; fallba
         return Math.max(1, Math.min(12000, num(ext[axis], 0, 0, 3e9) * scale));
       }
       if (!ph) return Math.max(1, emu(ext[axis], fallback));
-      for (const t of [transform(n), transform(match), transform(base)]) {
+      for (const t of [local, inherited, root]) {
         const v = emu(child(t, "ext")?.a?.[axis]);
         if (v > 0) return v;
       }
@@ -240,7 +252,9 @@ export function Slide({ page, styles, fallback }: { page: N; styles: N[]; fallba
       preset === "ellipse" ? "50%" : preset === "roundRect" ? Math.min(width, height) / 6 : undefined;
     // Clipping a rectangular CSS border leaves only the parts of an open
     // outline that touch the bounding box. Stroke the validated curve itself.
-    const outline = n.k === "sp" && border && child(props, "noFill") && !all(child(n, "txBody"), "t").length;
+    const body = child(n, "txBody");
+    const hasText = first(body, "t");
+    const outline = n.k === "sp" && border && child(props, "noFill") && !hasText;
     const geometry = shapePath(props, width, height, outline ? "stroke" : "clip");
     if (outline && geometry) {
       const dash = child(line, "prstDash")?.a?.val;
@@ -272,7 +286,7 @@ export function Slide({ page, styles, fallback }: { page: N; styles: N[]; fallba
     }
     style.color = ref("fontRef");
     const bitmap = hasPicture(props);
-    if (!all(child(n, "txBody"), "t").length) {
+    if (!hasText) {
       return (
         <div key={i} className="zc-slide-item" style={style}>
           {bitmap && (
@@ -300,7 +314,6 @@ export function Slide({ page, styles, fallback }: { page: N; styles: N[]; fallba
       style.textOrientation = a.vert === "eaVert" ? "upright" : "mixed";
     }
     const rotation = num(a.rot, 0, -21600000, 21600000) / 60000 + (a.vert === "vert270" ? 180 : 0);
-    const body = child(n, "txBody");
     const auto = title || [n, match, base].some(shape =>
       child(child(child(shape, "txBody"), "bodyPr"), "normAutofit")
     );
@@ -337,9 +350,9 @@ export function Slide({ page, styles, fallback }: { page: N; styles: N[]; fallba
   const fg = draw({ k: "solidFill", c: [{ k: "schemeClr", a: { val: "tx1" } }] });
   return (
     <Paper width={w} height={h}>
-      <section
-        ref={slide}
-        className="zc-layout-slide"
+      <SlideCanvas
+        page={page}
+        styles={styles}
         style={{
           width: w,
           height: h,
@@ -356,7 +369,7 @@ export function Slide({ page, styles, fallback }: { page: N; styles: N[]; fallba
         {fromMaster.map((n, i) => shape(n, i))}
         {fromLayout.map((n, i) => shape(n, i))}
         {shapes.map((n, i) => shape(n, i))}
-      </section>
+      </SlideCanvas>
     </Paper>
   );
 }

@@ -62,6 +62,59 @@ it("displays one slide at a time and distinguishes partial content", () => {
   expect(container.querySelector(".zc-office-slide")?.textContent).not.toContain("摘要");
 });
 
+it.each(["xlsx", "pptx"] as const)("leaves focus on the %s page selector while Find stays open", format => {
+  const text = format === "xlsx" ? "[A]\nA1\tOne\f[B]\nA1\tTwo" : "One\fTwo";
+  act(() => root.render(<OfficeReadingView {...props} format={format} text={text} />));
+  act(() => container.querySelector<HTMLButtonElement>("[data-office-find]")!.click());
+  expect(document.activeElement).toBe(container.querySelector("input[type=search]"));
+  const picker = container.querySelector<HTMLSelectElement>(".zc-office-pages select")!;
+  picker.focus();
+  act(() => {
+    picker.value = "1";
+    picker.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  expect(container.querySelector(".zc-office-page")?.textContent).toContain("Two");
+  expect(document.activeElement).toBe(picker);
+  expect(container.querySelector(".zc-preview-reader-tools")?.hasAttribute("hidden")).toBe(false);
+});
+
+it("reveals sheet matches after sizing and keeps Escape inside Find at a zoom limit", () => {
+  const layout: OfficeLayout = { incomplete: false, styles: [], pages: [{ k: "", c: [{ k: "sheetView" }] }] };
+  let onResize: (() => void) | undefined;
+  const disconnect = vi.fn();
+  vi.stubGlobal("ResizeObserver", class {
+    constructor(private callback: () => void) {}
+    observe() { onResize = this.callback; }
+    disconnect = disconnect;
+  });
+  try {
+    act(() => root.render(<OfficeReadingView {...props} format="xlsx" layout={layout} text={"[Sales]\nB8\tEnd"} />));
+    const toggle = container.querySelector<HTMLButtonElement>("[data-office-find]")!;
+    act(() => toggle.click());
+    const input = container.querySelector("input")!;
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "End");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    const minus = container.querySelector<HTMLButtonElement>(".zc-preview-reader-tools div button")!;
+    for (let i = 0; i < 4; i++) act(() => minus.click());
+    expect(minus.getAttribute("aria-disabled")).toBe("true");
+    expect(document.activeElement).toBe(minus);
+    expect(container.textContent).toContain("70%");
+    const hit = container.querySelector<HTMLElement>(".zc-layout-sheet mark")!;
+    hit.scrollIntoView = vi.fn();
+    onResize?.();
+    expect(hit.scrollIntoView).toHaveBeenCalledOnce();
+    disconnect.mockClear();
+    act(() => { minus.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
+    expect(disconnect).toHaveBeenCalled();
+    expect(container.querySelector("mark")).toBeNull();
+    expect(document.activeElement).toBe(toggle);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
 it("keeps arrow navigation out of find, IME, editing, and scrollable controls", () => {
   const input = document.createElement("input");
   container.append(input);

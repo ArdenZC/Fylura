@@ -92,6 +92,8 @@ export interface PreviewExperienceState {
   readonly phase: PreviewExperiencePhase;
   readonly navigation: PreviewSiblingNavigationState | null;
   readonly navigationBusy: boolean;
+  /** A completed move is waiting for the list's matching focus and neighbors. */
+  readonly awaitingSibling?: boolean;
 }
 
 export type PreviewOpenPreparation = () => void;
@@ -127,6 +129,7 @@ const CLOSED_STATE: PreviewExperienceState = {
 
 const PREVIEW_SNAPSHOT_OBSERVATION_INTERVAL_MS = 250;
 const MAX_PREVIEW_SNAPSHOT_OBSERVATIONS = 16;
+const SIBLING_KEY_LIFETIME_MS = 400;
 
 interface PendingPreviewSnapshotObservation {
   readonly epoch: number;
@@ -155,12 +158,13 @@ export class PreviewExperienceController {
   private readonly readAhead = new PreviewReadAhead();
   private moving: SiblingMove | null = null;
   private pendingTurn: {
-    direction: PreviewSiblingDirection;
+    queued?: SiblingMove["queued"];
     deadline: number;
     expectedIndex: number;
     previousKey: string;
     generation: string;
     epoch: number;
+    expiry?: ReturnType<typeof setTimeout>;
   } | null = null;
   private pinnedSiblingObservationPending = false;
   private pinHandoffPromise: Promise<boolean> | null = null;
@@ -244,6 +248,11 @@ export class PreviewExperienceController {
     if (!this.stateValue.visible || sameSource(this.stateValue.source, source)) return;
     if (this.stateValue.host === "pinned") {
       if (!this.pinnedSiblingObservationPending) return;
+      if (this.pendingTurn && performance.now() >= this.pendingTurn.deadline) {
+        this.clearPendingTurn();
+        this.emit();
+        return;
+      }
       this.pinnedSiblingObservationPending = false;
     }
     this.publishSource(source);
@@ -290,8 +299,23 @@ export class PreviewExperienceController {
     // Coalesce key repeats while an owner is fetching a page. Never replay
     // the whole keyboard backlog after a slow disk or directory responds.
     if (this.moving) {
-      this.moving.queued = { direction, deadline: performance.now() + 400 };
+      this.moving.queued = { direction, deadline: performance.now() + SIBLING_KEY_LIFETIME_MS };
       return false;
+    }
+    // A successful move can settle before React publishes focus and neighbors.
+    // Replace the queued key in this gap instead of moving from the old row.
+    if (this.pendingTurn) {
+      const now = performance.now();
+      if (now < this.pendingTurn.deadline) {
+        this.pendingTurn.deadline = now + SIBLING_KEY_LIFETIME_MS;
+        this.pendingTurn.queued = { direction, deadline: this.pendingTurn.deadline };
+        clearTimeout(this.pendingTurn.expiry);
+        this.pendingTurn.expiry = undefined;
+        this.emit();
+        return false;
+      }
+      this.clearPendingTurn();
+      this.emit();
     }
     const navigation = this.siblingNavigationValue;
     const state = this.stateWithNavigation();
@@ -300,7 +324,6 @@ export class PreviewExperienceController {
     if (!(next ? state.navigation.nextAvailable : state.navigation.previousAvailable)) return false;
 
     const move: SiblingMove = {};
-    this.pendingTurn = null;
     this.moving = move;
     if (state.host === "pinned") this.pinnedSiblingObservationPending = true;
     this.emit();
@@ -313,9 +336,17 @@ export class PreviewExperienceController {
         this.moving = null;
         if (moved) this.readAhead.direction = direction;
         else this.pinnedSiblingObservationPending = false;
-        if (moved && move.queued) {
+        // Even a synchronous owner can return before the list commits. A
+        // second key in that interval must never re-use the previous cursor.
+        const now = performance.now();
+        const queued = move.queued && move.queued.deadline > now ? move.queued : undefined;
+        if (moved && (queued || this.stateValue.frontendEpoch === state.frontendEpoch
+          || !this.stateWithNavigation().navigation)) {
           this.pendingTurn = {
-            ...move.queued,
+            // Waiting for the new cursor has its own deadline. Never replay a
+            // key that expired while reading a slow directory.
+            queued,
+            deadline: now + SIBLING_KEY_LIFETIME_MS,
             expectedIndex: navigation.currentIndex + (next ? 1 : -1),
             previousKey: navigation.currentKey,
             generation: navigation.generation,
@@ -327,28 +358,49 @@ export class PreviewExperienceController {
     }
   }
 
+  private clearPendingTurn() {
+    clearTimeout(this.pendingTurn?.expiry);
+    this.pendingTurn = null;
+    this.pinnedSiblingObservationPending = false;
+  }
+
   private resumeTurn() {
     // Focus and the matching projection can be published in either order.
     const pending = this.pendingTurn;
     if (!pending) return;
     const { source, frontendEpoch, navigation } = this.stateWithNavigation();
-    if (performance.now() > pending.deadline || source?.generation !== pending.generation
+    const now = performance.now();
+    const remaining = pending.deadline - now;
+    if (remaining <= 0 || source?.generation !== pending.generation
       || frontendEpoch > pending.epoch) {
-      this.pendingTurn = null;
+      this.clearPendingTurn();
+      this.emit();
       return;
     }
-    if (!navigation || frontendEpoch !== pending.epoch) return;
-    this.pendingTurn = null;
-    if (navigation.currentIndex === pending.expectedIndex && navigation.currentKey !== pending.previousKey) {
-      void this.moveSibling(pending.direction).catch(() => false);
+    if (!navigation || frontendEpoch !== pending.epoch) {
+      // Release busy controls even if the owner never publishes another row.
+      pending.expiry ??= setTimeout(() => {
+        if (this.pendingTurn !== pending) return;
+        this.clearPendingTurn();
+        this.emit();
+      }, Math.ceil(remaining));
+      return;
+    }
+    this.clearPendingTurn();
+    const queued = pending.queued;
+    if (queued && queued.deadline > now && navigation.currentIndex === pending.expectedIndex
+      && navigation.currentKey !== pending.previousKey
+      && (queued.direction === "next" ? navigation.nextAvailable : navigation.previousAvailable)) {
+      void this.moveSibling(queued.direction).catch(() => false);
+    } else {
+      this.emit();
     }
   }
 
   private resetNavigation() {
     this.readAhead.direction = "next";
     this.moving = null;
-    this.pendingTurn = null;
-    this.pinnedSiblingObservationPending = false;
+    this.clearPendingTurn();
   }
 
   setDetailsOpen(detailsOpen: boolean) {
@@ -753,7 +805,8 @@ export class PreviewExperienceController {
     return {
       ...this.stateValue,
       navigation: previewSiblingNavigationState(this.siblingNavigationValue, this.stateValue.source),
-      navigationBusy: this.moving !== null
+      navigationBusy: this.moving !== null || !!this.pendingTurn?.queued,
+      awaitingSibling: this.pendingTurn !== null
     };
   }
 }

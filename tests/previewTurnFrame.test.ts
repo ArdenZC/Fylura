@@ -39,6 +39,65 @@ it.each(["<img>", "<button>Test</button>", "<span id=old>id</span>", "<div data-
   expect(layer.childElementCount).toBe(0);
 });
 
+it("keeps fitted slide text and decoded picture pixels without copying a live URL", () => {
+  const { card, layer, page } = visibleWord();
+  page.className = "zc-layout-slide";
+  page.innerHTML = '<div class="zc-slide-text" data-slide-fit="auto"><p>Result</p></div>'
+    + '<span class="zc-office-picture"><img alt="" draggable="false" src="blob:picture" style="width:120%;left:-10%"></span>';
+  const image = page.querySelector("img")!;
+  Object.defineProperties(image, {
+    complete: { value: true }, naturalWidth: { value: 2500 }, naturalHeight: { value: 1250 }
+  });
+  image.getBoundingClientRect = () => new DOMRect(0, 0, 2400, 1200);
+  const drawImage = vi.fn();
+  const context = vi.spyOn(HTMLCanvasElement.prototype, "getContext")
+    .mockReturnValue({ drawImage } as unknown as CanvasRenderingContext2D);
+  try {
+    expect(copyVisiblePages(card, area, layer)).toBe(true);
+    expect(drawImage).toHaveBeenCalledWith(image, 0, 0, 1200, 600);
+    expect(layer.querySelector("canvas")?.style.left).toBe("-10%");
+    expect(layer.querySelector("p")?.textContent).toBe("Result");
+    expect(layer.innerHTML).not.toContain("blob:");
+    expect(layer.querySelector("img")).toBeNull();
+    expect(card.contains(image)).toBe(true);
+    layer.replaceChildren();
+    drawImage.mockImplementationOnce(() => { throw new Error("disposed"); });
+    expect(copyVisiblePages(card, area, layer)).toBe(false);
+    image.setAttribute("data-token", "invalid");
+    expect(copyVisiblePages(card, area, layer)).toBe(false);
+    expect(layer.childElementCount).toBe(0);
+  } finally {
+    context.mockRestore();
+  }
+});
+
+it("only holds the visible first rows of an unscrolled plain grid", () => {
+  const { card, layer } = visibleWord();
+  const sheet = document.createElement("div");
+  sheet.className = "zc-preview-sheet zc-layout-sheet";
+  sheet.innerHTML = '<table data-grid-lines="true"><thead><tr><th scope="col">A</th></tr></thead>'
+    + '<tbody><tr><td>First</td></tr><tr><td>Offscreen</td></tr></tbody></table>';
+  card.querySelector(".zc-preview-reader-body")!.replaceChildren(sheet);
+  Object.defineProperties(sheet, { clientHeight: { value: 360 }, offsetWidth: { value: 700 } });
+  sheet.getBoundingClientRect = () => area;
+  Object.defineProperty(sheet.querySelector("tbody tr:last-child"), "offsetTop", { value: 362 });
+  expect(copyVisiblePages(card, area, layer)).toBe(true);
+  expect(layer.textContent).toBe("AFirst");
+  layer.replaceChildren();
+  Object.defineProperty(sheet, "scrollWidth", { value: 940, configurable: true });
+  expect(copyVisiblePages(card, area, layer)).toBe(false);
+  Object.defineProperty(sheet, "scrollWidth", { value: 0 });
+  sheet.scrollTop = 20;
+  expect(copyVisiblePages(card, area, layer)).toBe(false);
+  sheet.scrollTop = 0;
+  sheet.querySelector("td")!.rowSpan = 2;
+  expect(copyVisiblePages(card, area, layer)).toBe(false);
+  sheet.querySelector("td")!.rowSpan = 1;
+  sheet.appendChild(document.createElement("div")).className = "zc-sheet-picture";
+  expect(copyVisiblePages(card, area, layer)).toBe(false);
+  expect(layer.childElementCount).toBe(0);
+});
+
 it("copies only visible PDF canvases within the pixel cap and frees a failed paint", () => {
   const node = document.createElement("canvas");
   const drawImage = vi.fn();

@@ -152,7 +152,7 @@ button.zc-office-mode:hover,
   width: auto;
   height: auto;
 }
-.zc-office-picture :is(img, svg) {
+.zc-office-picture :is(img, svg, canvas) {
   display: block;
   position: absolute;
   max-width: none;
@@ -207,8 +207,20 @@ button.zc-office-mode:hover,
   padding-right: .2em;
   text-indent: 0;
 }
-.zc-office-page:has(.zc-layout-sheet) .zc-preview-reader-body {
-  height: 100%;
+/* Keep Find outside the sheet scrollport. A second scrollable parent lets
+   the sticky toolbar cover column headings or the last matching row. */
+.zc-office-page:has(> .zc-preview-reader-body > .zc-layout-sheet) {
+  display: flex;
+  flex-direction: column;
+  overflow: clip;
+}
+.zc-office-page:has(.zc-layout-sheet) > .zc-preview-reader-tools {
+  position: static;
+  flex: none;
+}
+.zc-office-page:has(.zc-layout-sheet) > .zc-preview-reader-body {
+  flex: 1 1 0;
+  min-width: 0;
   min-height: 0;
 }
 .zc-office-page:has(.zc-layout-slide) .zc-preview-reader-body {

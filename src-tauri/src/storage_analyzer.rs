@@ -27,6 +27,8 @@ use std::{
 use tauri::{AppHandle, Emitter, Manager, Runtime, State, WebviewWindow};
 
 pub(crate) mod usage;
+#[cfg(windows)]
+mod windows_usage;
 
 const LARGE_FILE_THRESHOLD: u64 = 100 * 1024 * 1024;
 const LARGE_DIR_THRESHOLD: u64 = 500 * 1024 * 1024;
@@ -3362,8 +3364,16 @@ where
             context.denied_paths.push(normalize_path(&root));
             continue;
         }
-        total_size =
-            total_size.saturating_add(scan_path_stats(&root, &mut context, &mut on_progress).size);
+        #[cfg(windows)]
+        let Some(usage_only) = windows_usage::inherited_mode(&root) else {
+            context.denied_paths.push(normalize_path(&root));
+            continue;
+        };
+        #[cfg(not(windows))]
+        let usage_only = false;
+        total_size = total_size.saturating_add(
+            scan_path_stats(&root, &mut context, &mut on_progress, usage_only).size,
+        );
     }
 
     context.emit_progress(&mut on_progress, true)?;
@@ -3704,7 +3714,12 @@ impl ScanPathStats {
     }
 }
 
-fn scan_path_stats<F>(path: &Path, context: &mut ScanContext, on_progress: &mut F) -> ScanPathStats
+fn scan_path_stats<F>(
+    path: &Path,
+    context: &mut ScanContext,
+    on_progress: &mut F,
+    usage_only: bool,
+) -> ScanPathStats
 where
     F: FnMut(StorageCleanupProgress) -> Result<(), String>,
 {
@@ -3733,17 +3748,16 @@ where
     }
 
     #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        use windows_sys::Win32::Storage::FileSystem::{
-            FILE_ATTRIBUTE_OFFLINE, FILE_ATTRIBUTE_REPARSE_POINT,
-        };
-        if metadata.file_attributes() & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_OFFLINE) != 0
-        {
+    let usage_only = match windows_usage::observation(path, &metadata) {
+        windows_usage::Observation::Skip => {
             context.denied_paths.push(normalize_path(path));
             return ScanPathStats::default();
         }
-    }
+        windows_usage::Observation::MeasureOnly => true,
+        windows_usage::Observation::Ordinary => {
+            usage_only || (metadata.is_file() && !windows_usage::exclusive_file(path, &metadata))
+        }
+    };
 
     #[cfg(target_os = "macos")]
     if crate::platform::macos::package::is_package(path) {
@@ -3787,7 +3801,8 @@ where
             size,
             latest_modified: metadata.modified().ok(),
             ownership: temp_ownership(&metadata),
-            has_special_entry: !matches!(temp_entry_kind(&metadata), TempEntryKind::RegularFile),
+            has_special_entry: usage_only
+                || !matches!(temp_entry_kind(&metadata), TempEntryKind::RegularFile),
         };
         if let Some(usage) = &mut context.usage {
             usage.file(path, metadata.len());
@@ -3808,7 +3823,7 @@ where
         size: 0,
         latest_modified: metadata.modified().ok(),
         ownership: temp_ownership(&metadata),
-        has_special_entry: false,
+        has_special_entry: usage_only,
     };
     let entries = match fs::read_dir(path) {
         Ok(entries) => entries,
@@ -3830,7 +3845,12 @@ where
             break;
         }
         match entry {
-            Ok(entry) => stats.include(scan_path_stats(&entry.path(), context, on_progress)),
+            Ok(entry) => stats.include(scan_path_stats(
+                &entry.path(),
+                context,
+                on_progress,
+                usage_only,
+            )),
             Err(error) => {
                 if let Some(usage) = &mut context.usage {
                     usage.record_error(&error);
@@ -3855,6 +3875,12 @@ fn maybe_record_candidate(
     stats: ScanPathStats,
     context: &mut ScanContext,
 ) {
+    // A parent must not turn a measured cloud subtree or skipped entry
+    // back into a movable candidate. Ordinary siblings remain independent.
+    #[cfg(windows)]
+    if stats.has_special_entry {
+        return;
+    }
     let size = stats.size;
     if size == 0 || context.scan_roots.contains(&normalize_for_compare(path)) {
         return;
@@ -5346,7 +5372,7 @@ fn is_forbidden_storage_path(path: &Path, excluded_paths: &[PathBuf]) -> bool {
     excluded_paths
         .iter()
         .any(|excluded| is_same_or_child(&lower, &normalize_for_compare(excluded)))
-        || (!is_current_user_temp_path(path) && is_system_path_text(&lower))
+        || (is_system_path_text(&lower) && !is_current_user_temp_path(path))
         || is_fylura_safe_trash_path_text(&lower)
         || lower.contains("/programdata")
         || lower.contains("/startlan/zen canvas")

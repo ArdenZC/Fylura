@@ -1,5 +1,7 @@
 # Fylura Project Status
 
+2026-12-30 · A watcher event during a running scan now records the need for reconciliation together with the new revision. Windows storage analysis includes verified local Cloud Files in logical usage only. Provider subtrees, sparse files, shared files and their containing directories do not authorize cleanup through these measurements. Rankings still count each path. Physical allocation, real provider behavior and large-tree throughput remain unverified.
+
 2026-12-30 · Windows Global Index repairs eligible directory moves in bounded pages. Deploy the desktop and service together, since older v7 peers reject the new continuation response. Policy changes cancel the previous operation. Search continuations recheck authorization scope and result order. Storage maintenance reuses SQLite pages for eligible unreferenced deletions, with no schema migration or guarantee of a smaller database file.
 
 The Windows installer checks ownership, access and links before service registration and startup. Restore now validates cleanup batches on demand and exposes irreversible recovery choices only where the backend supports them. ZIP operations check availability and destination capacity. macOS Quick Look resolves its parent view on the main thread. Installed service compatibility, real cloud providers, Apple Silicon, native recovery and update signing remain unverified.

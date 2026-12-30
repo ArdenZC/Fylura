@@ -32,14 +32,33 @@ pub fn is_cloud_tag(tag: u32) -> bool {
     tag & !0x0000_f000 == 0x9000_001a
 }
 
-pub fn reparse_tag(path: &Path) -> io::Result<u32> {
+fn path_attribute_tag(path: &Path) -> io::Result<FILE_ATTRIBUTE_TAG_INFO> {
     let file = fs::OpenOptions::new()
         .access_mode(FILE_READ_ATTRIBUTES)
         .custom_flags(
             FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_OPEN_NO_RECALL,
         )
         .open(path)?;
-    handle_tag(&file)
+    attribute_tag_info(&file)
+}
+
+pub fn reparse_tag(path: &Path) -> io::Result<u32> {
+    Ok(path_attribute_tag(path)?.ReparseTag)
+}
+
+/// Admit only fully local Cloud Files for metadata measurement. Recheck
+/// attributes together with the tag on the same non-following handle.
+pub(crate) fn local_cloud_entry(path: &Path, directory: bool) -> bool {
+    use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_DIRECTORY;
+    let Ok(info) = path_attribute_tag(path) else {
+        return false;
+    };
+    let attributes = info.FileAttributes;
+    (attributes & FILE_ATTRIBUTE_DIRECTORY != 0) == directory
+        && attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
+        && !needs_download(attributes)
+        && is_cloud_tag(info.ReparseTag)
+        && ensure_placeholder_availability(placeholder_state(attributes, info.ReparseTag)).is_ok()
 }
 
 fn attribute_tag_info(file: &fs::File) -> io::Result<FILE_ATTRIBUTE_TAG_INFO> {

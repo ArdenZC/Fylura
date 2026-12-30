@@ -1982,6 +1982,16 @@ impl Database {
             r#"
             UPDATE scan_roots
             SET watcher_revision = watcher_revision + 1,
+                -- A running scan already captured its watcher revision. Even
+                -- an exact event cannot make that older snapshot current.
+                -- Queued runs capture the new revision when claimed.
+                needs_reconciliation = CASE
+                    WHEN active_run_id IS NOT NULL AND EXISTS (
+                        SELECT 1 FROM scan_runs
+                        WHERE id = scan_roots.active_run_id AND status = 'running'
+                    ) THEN 1
+                    ELSE needs_reconciliation
+                END,
                 watcher_last_event_at = ?1,
                 watcher_last_error_code = NULL,
                 watcher_last_error_message = NULL,
@@ -8318,6 +8328,29 @@ mod tests {
         assert_eq!(root_health.watcher_applied_revision, 1);
         assert!(!root_health.needs_reconciliation);
         assert_eq!(root_health.health_status, "healthy");
+
+        // A second scan starts healthy. Only a change after the snapshot
+        // was claimed must invalidate it, even after exact event publication.
+        let next = db
+            .admit_managed_scan(&request(&root, "watcher-full-reconcile-2"))
+            .unwrap();
+        let apply_event = || {
+            let batch = db.begin_watcher_revision(&root_id).unwrap().unwrap();
+            assert!(db
+                .complete_watcher_revision(&root_id, batch.watcher_revision)
+                .unwrap());
+            db.get_scan_root_health(Some(&root_id), None).unwrap()
+        };
+        assert!(!apply_event().needs_reconciliation);
+        let running = db.claim_queued_scan_run(&next.runs[0].id).unwrap();
+        assert_eq!(running.dto.watcher_revision_at_start, 2);
+        let pending = apply_event();
+        assert_eq!(pending.watcher_applied_revision, 3);
+        assert!(pending.needs_reconciliation);
+        assert_eq!(
+            pending.active_run_id.as_deref(),
+            Some(running.dto.id.as_str())
+        );
     }
 
     #[test]

@@ -1439,9 +1439,21 @@ fn preview_external_open_requires_a_current_managed_preview() {
     let snapshot = runtime.start_preview(request.clone()).unwrap();
     let open = super::types::PreviewOpenExternalRequest {
         preview_id,
-        request_id: snapshot.request_id,
-        source_version: snapshot.source_version.unwrap(),
+        request_id: snapshot.request_id.clone(),
+        source_version: snapshot.source_version.clone().unwrap(),
     };
+    // Quick Look does not grant external open. Simulate a failed attachment
+    // so the same managed PDF reaches the authorized metadata fallback.
+    #[cfg(target_os = "macos")]
+    if crate::platform::macos::native_preview::available() {
+        let presentation = native_presentation_for_snapshot(&snapshot);
+        assert!(!snapshot.effective_capabilities.can_open_external);
+        assert!(runtime.resolve_preview_launch_path(&open).is_err());
+        let fallback = runtime
+            .native_preview_attach_failed(&snapshot, &presentation, "test_attach_failed".into())
+            .expect("managed PDF fallback");
+        assert!(fallback.effective_capabilities.can_open_external);
+    }
     assert_eq!(
         runtime
             .resolve_preview_launch_path(&open)

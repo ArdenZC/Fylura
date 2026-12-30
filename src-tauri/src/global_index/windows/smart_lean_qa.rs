@@ -5,7 +5,7 @@ use crate::{
     db::Database,
     global_index::{
         coverage::{bind_rule, CoverageMode},
-        GlobalEntryInput,
+        GlobalEntryInput, SourceOperationRoute,
     },
 };
 use serde_json::{json, Value};

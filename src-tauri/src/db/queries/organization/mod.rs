@@ -5113,6 +5113,9 @@ pub(crate) mod tests {
         std::fs::create_dir_all(&fixture).expect("mixed decision directory");
         let decisions = ["accepted", "edited", "kept", "undecided"];
         for (index, decision) in decisions.iter().enumerate() {
+            // macOS checks the source file's volume against the target directory.
+            let source = fixture.join(format!("source-{decision}.txt"));
+            std::fs::write(source, b"0123456789").expect("mixed decision source");
             seed_live_group_item(&db, decision, index as i64 + 1, &fixture);
         }
         let mutations = decisions

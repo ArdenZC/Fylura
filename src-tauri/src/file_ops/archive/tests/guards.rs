@@ -160,12 +160,26 @@ fn extraction_budgets_expanded_bytes_after_resolving_conflicts() {
 
     access::FREE_BYTES.set(Some(payload.len() as u64));
     assert_eq!(extract(ZipConflictPolicy::Skip).unwrap().len(), 1);
+    // Publishing the first file may create a private retirement directory
+    // on macOS. Neither conflict path may add an output or a staging file.
+    let inventory = || {
+        fs::read_dir(&destination)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    let published = inventory();
+    let mut expected = std::collections::BTreeSet::from([std::ffi::OsString::from("report.txt")]);
+    if cfg!(target_os = "macos") && destination.join(".fylura-retirement").is_dir() {
+        expected.insert(".fylura-retirement".into());
+    }
+    assert_eq!(published, expected);
     access::FREE_BYTES.set(Some(0));
     assert!(extract(ZipConflictPolicy::Skip).unwrap().is_empty());
     assert_eq!(
         extract(ZipConflictPolicy::KeepBoth).unwrap_err(),
         "storage_insufficient_space"
     );
-    assert_eq!(fs::read_dir(&destination).unwrap().count(), 1);
+    assert_eq!(inventory(), published);
     assert_eq!(fs::read(destination.join("report.txt")).unwrap(), payload);
 }

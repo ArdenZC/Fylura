@@ -619,6 +619,25 @@ describe("W4-04 package NSIS lifecycle", () => {
     expect(admission).toContain('StrCpy $ZC_PREEXISTING_PRODUCT_VALID 0');
   });
 
+  it("tests the protected per-machine default without placing the service under runner temp", () => {
+    const verifier = fs.readFileSync(nsisLifecycleRuntimeScriptPath, "utf8");
+    const generated = buildFyluraNsisTemplate(fs.readFileSync(upstreamPath, "utf8"));
+    expect(generated).toContain('StrCpy $INSTDIR "$PROGRAMFILES64\\${PRODUCTNAME}"');
+    expect(verifier).toContain("[Environment+SpecialFolder]::ProgramFiles");
+    expect(verifier).toContain("$installDir = Join-Path $programFiles 'Fylura'");
+    expect(verifier).toContain("return Invoke-CurrentUserProcess $installer @('/S')");
+    expect(verifier).not.toContain("/D=");
+    const preflight = verifier.slice(0, verifier.indexOf("$failedInstall = Install"));
+    expect(preflight).toContain("Refusing a pre-existing Fylura program directory");
+    expect(preflight).toContain("Refusing a pre-existing Fylura installation marker");
+    const conflict = verifier.slice(preflight.length, verifier.indexOf("$fresh = Install"));
+    expect(conflict).toContain("Test-Path -LiteralPath $installDir -PathType Container");
+    expect(conflict).toContain("[IO.FileAttributes]::ReparsePoint");
+    expect(conflict).toContain("[IO.Directory]::Delete($installDir, $false)");
+    expect(conflict).not.toContain("-Recurse");
+    expect(verifier).toContain("if ($script:taskRootCreated -and (Test-Path -LiteralPath $taskRoot))");
+  });
+
   it("runs focused destructive uninstall coverage directly in the disposable hosted VM", () => {
     const verifier = fs.readFileSync(nsisLifecycleRuntimeScriptPath, "utf8");
     const workflow = fs.readFileSync(path.join(repositoryRoot, ".github", "workflows", "ci.yml"), "utf8");

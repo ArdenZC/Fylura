@@ -10,12 +10,16 @@ use std::{
 };
 
 fn open_candidate_database() -> (Database, PathBuf) {
+    open_candidate_database_for(&test_volume())
+}
+
+fn open_candidate_database_for(volume: &GlobalVolume) -> (Database, PathBuf) {
     let path = test_db_path();
     let db = Database::open(&path).expect("open isolated filename-search database");
-    db.upsert_global_volume(&test_volume())
+    db.upsert_global_volume(volume)
         .expect("insert authorized source");
     db.update_global_volume_state(
-        "gv_test",
+        &volume.id,
         INDEX_STATUS_READY,
         None,
         None,
@@ -527,17 +531,28 @@ fn transient_filename_catalog_keeps_existing_managed_link_during_rebuild() {
 
 #[test]
 fn fallback_rebuild_preserves_stale_postings_and_batches_only_new_rows() {
-    let (db, _path) = open_candidate_database();
+    // The owned fallback path checks absolute paths using the host's Path
+    // semantics, even though the operation models a Windows MFT source.
+    let mut volume = test_volume();
+    if cfg!(unix) {
+        volume.mount_path = "/Global".into();
+    }
+    let root = PathBuf::from(&volume.mount_path);
+    let (db, _path) = open_candidate_database_for(&volume);
     let mut reused = fixture_entry(
         "gv_test",
-        r"C:\Global\before.txt",
+        &root.join("before.txt").to_string_lossy(),
         "before.txt",
         "txt",
         Some(1),
         false,
     );
     reused.platform_file_id = "mac:dev:1:ino:1".into();
-    let stale = test_entry(r"C:\Global\stale.txt", "stale.txt", false);
+    let stale = test_entry(
+        &root.join("stale.txt").to_string_lossy(),
+        "stale.txt",
+        false,
+    );
     db.upsert_global_entries_batch(&[reused.clone(), stale])
         .unwrap();
     db.mark_global_entries_stale_for_volume("gv_test").unwrap();
@@ -546,8 +561,12 @@ fn fallback_rebuild_preserves_stale_postings_and_batches_only_new_rows() {
         .begin_initial_global_source_fts_bulk_build_owned_timed(&owner)
         .unwrap();
     assert!(started);
-    let changed = test_entry(r"C:\Global\added.txt", "added.txt", false);
-    reused.path = r"C:\Global\after.txt".into();
+    let changed = test_entry(
+        &root.join("added.txt").to_string_lossy(),
+        "added.txt",
+        false,
+    );
+    reused.path = root.join("after.txt").to_string_lossy().into_owned();
     reused.name = "after.txt".into();
     db.upsert_mft_fallback_batch(&[reused, changed], &owner)
         .unwrap();

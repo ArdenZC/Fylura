@@ -81,7 +81,9 @@ function Invoke-CurrentUserProcess([string]$FilePath, [string[]]$Arguments) {
     }
 }
 function Install {
-    return Invoke-CurrentUserProcess $installer @('/S', "/D=$installDir")
+    # Use the package's protected per-machine default. RUNNER_TEMP is for
+    # test data only and cannot be trusted to host a LocalSystem binary.
+    return Invoke-CurrentUserProcess $installer @('/S')
 }
 function Invoke-Uninstaller([string[]]$UninstallArgs) {
     return Invoke-CurrentUserProcess $uninstaller $UninstallArgs
@@ -215,7 +217,7 @@ function Assert-Uninstalled([string]$phase) {
 }
 function Seed-Autostart {
     New-Item -Path $runKey, $startupApproved -Force | Out-Null
-    New-ItemProperty -LiteralPath $runKey -Name 'Fylura' -PropertyType String -Value "$main --background" -Force | Out-Null
+    New-ItemProperty -LiteralPath $runKey -Name 'Fylura' -PropertyType String -Value $startupCommand -Force | Out-Null
     New-ItemProperty -LiteralPath $startupApproved -Name 'Fylura' -PropertyType Binary -Value ([byte[]](2,0,0,0,0,0,0,0,0,0,0,0)) -Force | Out-Null
     New-ItemProperty -LiteralPath $runKey -Name $foreignStartup -PropertyType String -Value $foreignCommand -Force | Out-Null
     New-ItemProperty -LiteralPath $startupApproved -Name $foreignStartup -PropertyType Binary -Value $foreignApproval -Force | Out-Null
@@ -225,7 +227,7 @@ function Assert-Autostart([bool]$FyluraPresent) {
     $r = Get-ItemProperty -LiteralPath $runKey -ErrorAction SilentlyContinue
     $a = Get-ItemProperty -LiteralPath $startupApproved -ErrorAction SilentlyContinue
     if ($FyluraPresent) {
-        Assert-Condition ($r.Fylura -eq "$main --background") 'Fylura startup command changed.'
+        Assert-Condition ($r.Fylura -eq $startupCommand) 'Fylura startup command changed.'
         Assert-Condition ($null -ne $a.PSObject.Properties['Fylura']) 'Fylura StartupApproved entry is missing.'
     } else {
         $viewSnapshot = foreach ($view in @([Microsoft.Win32.RegistryView]::Registry64, [Microsoft.Win32.RegistryView]::Registry32)) {
@@ -256,7 +258,7 @@ function Assert-Autostart([bool]$FyluraPresent) {
 }
 function Cleanup-Autostart {
     if (-not $script:autostartSeeded) { return }
-    foreach ($x in @(@{Path=$runKey;Name='Fylura';Value="$main --background"}, @{Path=$runKey;Name=$foreignStartup;Value=$foreignCommand})) {
+    foreach ($x in @(@{Path=$runKey;Name='Fylura';Value=$startupCommand}, @{Path=$runKey;Name=$foreignStartup;Value=$foreignCommand})) {
         $p = Get-ItemProperty -LiteralPath $x.Path -ErrorAction SilentlyContinue
         $v = if ($null -ne $p) { $p.PSObject.Properties[$x.Name] } else { $null }
         if ($null -ne $v -and [string]$v.Value -eq $x.Value) { Remove-ItemProperty -LiteralPath $x.Path -Name $x.Name -ErrorAction SilentlyContinue }
@@ -280,8 +282,10 @@ $data = Join-Path $appDataRoot 'com.startlan.fylura'
 $cache = Join-Path $localAppDataRoot 'com.startlan.fylura'
 $legacyData = Join-Path $appDataRoot 'com.startlan.zencanvas'
 $taskRoot = Join-Path $runnerTemp "fylura-nsis-runtime-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
-$installDir = Join-Path $taskRoot 'install'
+$programFiles = [Environment]::GetFolderPath([Environment+SpecialFolder]::ProgramFiles)
+$installDir = Join-Path $programFiles 'Fylura'
 $main = Join-Path $installDir 'fylura.exe'
+$startupCommand = '"' + $main + '" --background'
 $uninstaller = Join-Path $installDir 'uninstall.exe'
 $service = 'FyluraGlobalIndex'
 $serviceKey = "Registry::HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Services\$service"
@@ -303,6 +307,7 @@ $foreignApproval = [byte[]](2,0,0,0,0,0,0,0,0,0,0,0)
 $script:autostartSeeded = $false
 $script:legacyServiceCreated = $false
 $script:appDataFixtureCreated = $false
+$script:taskRootCreated = $false
 
 function Remove-LegacyServiceFixture {
     if (-not $script:legacyServiceCreated) { return }
@@ -320,6 +325,10 @@ try {
     Assert-Condition ([Security.Principal.WindowsPrincipal]::new($id).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) 'Lifecycle verification requires an elevated hosted runner.'
     Assert-Condition (Test-Path -LiteralPath $installer -PathType Leaf) 'NSIS installer is missing.'
     Assert-Condition (-not (Test-Path -LiteralPath $taskRoot)) 'Refusing a pre-existing lifecycle fixture directory.'
+    Assert-Condition ([Environment]::Is64BitProcess -and [IO.Path]::IsPathFullyQualified($programFiles)) 'Expected the native 64-bit Program Files directory.'
+    Assert-Condition (-not (Test-Path -LiteralPath $installDir)) 'Refusing a pre-existing Fylura program directory.'
+    # RestorePreviousInstallLocation would override the default target.
+    Assert-Condition (-not (Test-Path -LiteralPath 'Registry::HKEY_LOCAL_MACHINE\SOFTWARE\Startlan\Fylura')) 'Refusing a pre-existing Fylura installation marker.'
     Assert-Condition (-not (Test-Path -LiteralPath $serviceKey) -and -not (Test-Path -LiteralPath $legacyServiceKey)) 'Refusing a pre-existing Fylura or legacy service.'
     Assert-Condition (@(Get-FyluraUninstallEntries).Count -eq 0) 'Refusing to run over an existing Fylura installation.'
     Assert-Condition (-not (Test-Path -LiteralPath $data) -and -not (Test-Path -LiteralPath $cache) -and -not (Test-Path -LiteralPath $legacyData)) 'Refusing to alter existing application data.'
@@ -331,6 +340,7 @@ try {
     Assert-Condition ($null -eq $a -or ($null -eq $a.PSObject.Properties['Fylura'] -and $null -eq $a.PSObject.Properties[$foreignStartup])) 'Refusing to overwrite existing StartupApproved values.'
 
     New-Item -ItemType Directory -Path $taskRoot | Out-Null
+    $script:taskRootCreated = $true
     Seed-Autostart
     Record-Phase 'preflight' @{ disposableHostedVm = $true; elevated = $true; userDataAbsent = $true }
 
@@ -341,16 +351,17 @@ try {
     $before = (Get-ItemProperty -LiteralPath $legacyServiceKey -Name ImagePath).ImagePath
     $failedInstall = Install
     Assert-Condition ($failedInstall -ne 0) 'Installer did not reject a legacy-service conflict.'
+    Assert-Condition (Test-Path -LiteralPath $installDir -PathType Container) 'Installer did not prepare the default Program Files directory before the legacy-service check.'
     Assert-Condition (-not (Test-Path -LiteralPath $main) -and -not (Test-Path -LiteralPath $serviceKey)) 'Conflict rollback left Fylura installed.'
     Assert-Condition (@(Get-FyluraUninstallEntries).Count -eq 0) 'Conflict rollback left an uninstall entry.'
     Assert-Condition ((Get-ItemProperty -LiteralPath $legacyServiceKey -Name ImagePath).ImagePath -eq $before) 'Conflict rollback changed the legacy service.'
     Record-Phase 'legacy-service-conflict-rollback' @{ installerExitCode = $failedInstall; legacyServicePreserved = $true }
     Remove-LegacyServiceFixture
-    if (Test-Path -LiteralPath $installDir) {
-        $resolvedInstallDir = [IO.Path]::GetFullPath($installDir)
-        Assert-Condition ([IO.Path]::GetDirectoryName($resolvedInstallDir).Equals([IO.Path]::GetFullPath($taskRoot), [StringComparison]::OrdinalIgnoreCase)) 'Refusing to clear an install directory outside the task-owned fixture.'
-        Remove-Item -LiteralPath $resolvedInstallDir -Recurse -Force
-    }
+    # The conflict occurs after path preparation but before payload extraction.
+    # Require an ordinary, empty directory. Never recursively delete program files.
+    $prepared = Get-Item -LiteralPath $installDir -Force
+    Assert-Condition ($prepared.Parent.FullName.Equals($programFiles, [StringComparison]::OrdinalIgnoreCase) -and -not ($prepared.Attributes -band [IO.FileAttributes]::ReparsePoint)) 'Refusing to clear an unexpected installation directory.'
+    [IO.Directory]::Delete($installDir, $false)
 
     $fresh = Install
     Assert-Condition ($fresh -eq 0) "Fresh install failed with exit code $fresh."
@@ -506,7 +517,7 @@ if row is None or "qa_alpha" not in row[0] or "qa_beta" not in row[0]: raise Sys
         Remove-Credentials
         Remove-LegacyServiceFixture
         if ($script:appDataFixtureCreated) { Remove-Item -LiteralPath $data, $cache, $legacyData -Recurse -Force -ErrorAction SilentlyContinue }
-        if (Test-Path -LiteralPath $taskRoot) {
+        if ($script:taskRootCreated -and (Test-Path -LiteralPath $taskRoot)) {
             $resolved = [IO.Path]::GetFullPath($taskRoot)
             Assert-Condition ([IO.Path]::GetDirectoryName($resolved).Equals($runnerTemp, [StringComparison]::OrdinalIgnoreCase)) 'Refusing to remove a fixture outside RUNNER_TEMP.'
             Remove-Item -LiteralPath $resolved -Recurse -Force -ErrorAction SilentlyContinue

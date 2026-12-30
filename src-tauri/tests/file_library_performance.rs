@@ -601,21 +601,53 @@ fn assert_query_plans(conn: &Connection) {
     let scope_path = ROOT_PATH.replace('\'', "''");
     let slash_descendants = format!("{ROOT_PATH}/*").replace('\'', "''");
     let backslash_descendants = format!("{ROOT_PATH}\\*").replace('\'', "''");
-    for (name, order) in [
-        ("modified_desc", "f.mtime DESC, f.id ASC"),
-        ("modified_asc", "f.mtime ASC, f.id ASC"),
-        ("name_asc", "f.name COLLATE NOCASE ASC, f.id ASC"),
-        ("name_desc", "f.name COLLATE NOCASE DESC, f.id ASC"),
-        ("size_desc", "f.size DESC, f.id ASC"),
-        ("confidence_desc", "f.confidence DESC, f.id ASC"),
+    for (name, index, order) in [
+        (
+            "modified_desc",
+            "idx_library_files_modified",
+            "f.mtime DESC, f.id ASC",
+        ),
+        (
+            "modified_asc",
+            "idx_library_files_modified",
+            "f.mtime ASC, f.id ASC",
+        ),
+        (
+            "name_asc",
+            "idx_library_files_name",
+            "f.name COLLATE NOCASE ASC, f.id ASC",
+        ),
+        (
+            "name_desc",
+            "idx_library_files_name",
+            "f.name COLLATE NOCASE DESC, f.id ASC",
+        ),
+        (
+            "size_desc",
+            "idx_library_files_size",
+            "f.size DESC, f.id ASC",
+        ),
+        (
+            "confidence_desc",
+            "idx_library_files_confidence",
+            "f.confidence DESC, f.id ASC",
+        ),
     ] {
         let sql = format!(
-            "EXPLAIN QUERY PLAN SELECT f.id FROM files AS f WHERE f.is_stale = 0 AND (f.path = '{scope_path}' OR f.path GLOB '{slash_descendants}' OR f.path GLOB '{backslash_descendants}') ORDER BY {order} LIMIT 51"
+            "EXPLAIN QUERY PLAN SELECT f.id FROM files AS f INDEXED BY {index} WHERE f.is_stale = 0 AND (f.path = '{scope_path}' OR f.path GLOB '{slash_descendants}' OR f.path GLOB '{backslash_descendants}') ORDER BY {order} LIMIT 51"
         );
-        println!(
-            "Task 05 scoped query plan {name}={:?}",
-            explain_plan(conn, &sql)
+        let plan = explain_plan(conn, &sql);
+        assert!(
+            plan.iter().any(|detail| detail.contains(index)),
+            "scoped {name} query must use its bounded page-order index: {plan:?}"
         );
+        assert!(
+            !plan
+                .iter()
+                .any(|detail| detail.contains("USE TEMP B-TREE FOR ORDER BY")),
+            "scoped {name} query must not sort all matching rows: {plan:?}"
+        );
+        println!("Task 05 scoped query plan {name}={plan:?}");
     }
 
     let modified_plan = explain_plan(

@@ -818,6 +818,7 @@ impl Database {
             tag_invalid,
             true,
             !defer_count,
+            true,
         )?;
         let row_sql = format!(
             "{} SELECT f.id, f.name, f.path, f.extension, f.size, f.mtime, f.ctime, f.is_dir, f.file_type, f.purpose, f.lifecycle, f.risk_level, f.confidence, (EXISTS (SELECT 1 FROM active_duplicate_membership AS adm WHERE adm.file_id = f.id)) AS is_duplicate, f.requires_confirmation, f.is_stale, {}, (SELECT COALESCE(json_group_array(json_object('id', t.id, 'displayName', t.display_name, 'colorToken', t.color_token)), '[]') FROM (SELECT t.id, t.display_name, t.color_token FROM file_user_tags AS fut JOIN user_tags AS t ON t.id = fut.tag_id WHERE fut.file_id = f.id ORDER BY t.normalized_name COLLATE NOCASE, t.id LIMIT {}) AS t), (SELECT COUNT(*) FROM file_user_tags AS fut WHERE fut.file_id = f.id) FROM {} WHERE {} ORDER BY {} LIMIT ?",
@@ -1415,6 +1416,7 @@ fn build_query_parts(
     tag_invalid: bool,
     include_rank: bool,
     materialize_fts: bool,
+    force_sort_index: bool,
 ) -> Result<QueryParts, DbError> {
     let mut ctes = String::new();
     let mut params = Vec::new();
@@ -1440,7 +1442,21 @@ fn build_query_parts(
         params.push(SqlValue::Text(fts_query));
         "files AS f JOIN fts_matches AS fm ON fm.rowid = f.rowid".to_string()
     } else {
-        "files AS f".to_string()
+        // The root scope expands to several path predicates (exact path plus
+        // slash and backslash descendants). SQLite otherwise prefers the
+        // path index and sorts every matching row into a temporary B-tree.
+        // File Library pages are ordered and bounded, so walk the matching
+        // sort index and apply the scope/filter predicates until the page is
+        // full. These names are a closed mapping to indexes installed by the
+        // File Library schema migration.
+        if force_sort_index {
+            format!(
+                "files AS f INDEXED BY {}",
+                library_sort_index(&canonical.spec.sort)
+            )
+        } else {
+            "files AS f".to_string()
+        }
     };
     let mut conditions = vec!["f.is_stale = 0".to_string(), format!("({})", scope.clause)];
     params.extend(scope.params.clone());
@@ -1484,7 +1500,16 @@ fn build_library_count_query(
             spec: count_spec,
             fingerprint: String::new(),
         };
-        let parts = build_query_parts(conn, &count_canonical, scope, None, false, false, true)?;
+        let parts = build_query_parts(
+            conn,
+            &count_canonical,
+            scope,
+            None,
+            false,
+            false,
+            true,
+            false,
+        )?;
         let any_placeholders = std::iter::repeat_n("?", any_tags.len())
             .collect::<Vec<_>>()
             .join(",");
@@ -1515,7 +1540,16 @@ fn build_library_count_query(
         return Ok((sql, params));
     }
 
-    let parts = build_query_parts(conn, canonical, scope, None, tag_invalid, false, true)?;
+    let parts = build_query_parts(
+        conn,
+        canonical,
+        scope,
+        None,
+        tag_invalid,
+        false,
+        true,
+        false,
+    )?;
     let sql = format!(
         "{} SELECT COUNT(*) FROM {} WHERE {}",
         parts.ctes, parts.from, parts.where_clause
@@ -1704,6 +1738,16 @@ pub(super) fn order_clause(sort: &FileLibrarySortV2, has_text: bool) -> String {
         LibrarySortKind::Size => format!("f.size {direction}, f.id ASC"),
         LibrarySortKind::Confidence => format!("f.confidence {direction}, f.id ASC"),
         LibrarySortKind::Relevance => "f.mtime DESC, f.id ASC".to_string(),
+    }
+}
+
+fn library_sort_index(sort: &FileLibrarySortV2) -> &'static str {
+    match sort.kind {
+        LibrarySortKind::Modified | LibrarySortKind::Relevance => "idx_library_files_modified",
+        LibrarySortKind::Created => "idx_library_files_created",
+        LibrarySortKind::Name => "idx_library_files_name",
+        LibrarySortKind::Size => "idx_library_files_size",
+        LibrarySortKind::Confidence => "idx_library_files_confidence",
     }
 }
 
@@ -1928,6 +1972,7 @@ fn validate_cursor_authority(
         tag_invalid,
         true,
         cursor.total_count >= 0,
+        false,
     )?;
     let sql = format!(
         "{} SELECT f.mtime, f.ctime, f.name, f.size, f.confidence, {} \

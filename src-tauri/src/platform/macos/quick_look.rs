@@ -40,10 +40,14 @@ const MAX_THUMBNAIL_SIZE: u32 = 2048;
 const HELPER_TIMEOUT: Duration = Duration::from_secs(8);
 #[cfg(target_os = "macos")]
 const QUICK_LOOK_STAGE_HEADROOM_BYTES: u64 = 64 * 1024 * 1024;
+#[cfg(any(test, target_os = "macos"))]
+mod stage_policy;
 #[cfg(target_os = "macos")]
-const STALE_PENDING_AGE: Duration = Duration::from_secs(10 * 60);
+mod staging;
 #[cfg(target_os = "macos")]
-const MAX_STALE_PENDING_ENTRIES: usize = 128;
+use staging::{cleanup_stale_pending_at, Stage};
+#[cfg(not(target_os = "macos"))]
+type Stage = ();
 
 pub const MAX_QUICK_LOOK_STAGE_BYTES: u64 = 256 * 1024 * 1024;
 pub const QUICK_LOOK_SOURCE_TOO_LARGE: &str = "macos_quick_look_source_too_large";
@@ -60,37 +64,6 @@ struct PreviewSourceSnapshot {
     handle: File,
     name: OsString,
     identity: crate::fs_safety::ExpectedFileIdentity,
-}
-
-#[cfg(target_os = "macos")]
-struct PendingQuickLookGuard {
-    path: Option<PathBuf>,
-}
-
-#[cfg(target_os = "macos")]
-impl PendingQuickLookGuard {
-    fn new(path: PathBuf) -> Self {
-        Self { path: Some(path) }
-    }
-
-    fn disarm(mut self) -> PathBuf {
-        self.path
-            .take()
-            .expect("pending Quick Look guard must own its path")
-    }
-}
-
-#[cfg(target_os = "macos")]
-impl Drop for PendingQuickLookGuard {
-    fn drop(&mut self) {
-        if let Some(path) = self.path.take() {
-            if let Err(error) = fs::remove_dir_all(path) {
-                if error.kind() != std::io::ErrorKind::NotFound {
-                    eprintln!("{QUICK_LOOK_PENDING_CLEANUP_FAILED}:{error}");
-                }
-            }
-        }
-    }
 }
 
 #[cfg(target_os = "macos")]
@@ -265,7 +238,12 @@ impl MacThumbnailService {
             return Err("macos_quick_look_thumbnail_unavailable".to_string());
         }
         check_gated_state(is_cancelled, Some(deadline))?;
-        if logical_cache_key.is_empty() || logical_cache_key.len() > 128 {
+        if logical_cache_key.is_empty()
+            || logical_cache_key.len() > 128
+            || !logical_cache_key
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+        {
             return Err("macos_quick_look_cache_key_invalid".to_string());
         }
         let safe_name = Path::new(source_name)
@@ -277,39 +255,23 @@ impl MacThumbnailService {
         ensure_cache_dir(&self.cache_dir)?;
         ensure_staging_space(&self.cache_dir, bytes.len() as u64)?;
 
-        let staging_root = self
-            .cache_dir
-            .join(format!(".gated-{}", uuid::Uuid::new_v4()));
-        fs::create_dir(&staging_root)
-            .map_err(|error| format!("macos_quick_look_gated_stage_create_failed:{error}"))?;
-        let guard = PendingQuickLookGuard::new(staging_root.clone());
-        set_private_directory(&staging_root)?;
-        let staged_path = staging_root.join(safe_name);
-        use std::os::unix::fs::OpenOptionsExt;
-        let staged = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&staged_path)
-            .map_err(|error| format!("macos_quick_look_gated_stage_open_failed:{error}"))?;
-        set_private_file(&staged_path)?;
-        write_gated_stage(staged, bytes, is_cancelled, Some(deadline))?;
-
-        match self.request_internal(
-            &staged_path,
+        let mut stage = Stage::create(
+            &self.cache_dir,
+            OsStr::new(safe_name),
+            bytes.len() as u64,
+            true,
+        )?;
+        write_gated_stage(&mut stage.source, bytes, is_cancelled, Some(deadline))?;
+        stage.verify_for_helper()?;
+        self.request_internal(
+            &stage.source_path(),
             size,
             request_id,
             Some(logical_cache_key.to_string()),
-            Some(staging_root),
+            Some(stage),
             Some(helper_path),
             Some(deadline),
-        ) {
-            Ok(job) => {
-                drop(guard.disarm());
-                Ok(job)
-            }
-            Err(error) => Err(error),
-        }
+        )
     }
 
     #[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
@@ -323,7 +285,7 @@ impl MacThumbnailService {
         size: u32,
         request_id: &str,
         logical_cache_key: Option<String>,
-        cleanup_root: Option<PathBuf>,
+        stage: Option<Stage>,
         helper_path: Option<&Path>,
         deadline: Option<std::time::Instant>,
     ) -> Result<MacThumbnailJob, String> {
@@ -356,12 +318,11 @@ impl MacThumbnailService {
             let cache_path = self.cache_dir.join(format!("{key}.png"));
             reject_cache_symlink(&cache_path)?;
             if is_usable_cache_file(&cache_path, self.max_bytes) {
-                if let Some(root) = cleanup_root.as_ref() {
-                    let _ = fs::remove_dir_all(root);
-                }
                 return Ok(MacThumbnailJob::ready(cache_path));
             }
-            ensure_staging_space(&self.cache_dir, snapshot.identity.size)?;
+            if stage.is_none() {
+                ensure_staging_space(&self.cache_dir, snapshot.identity.size)?;
+            }
 
             let cancel = Arc::new(AtomicBool::new(false));
             let mut active = self
@@ -390,11 +351,9 @@ impl MacThumbnailService {
             let source_handle = snapshot.handle;
             let source_name = snapshot.name;
             let source_identity = snapshot.identity;
-            let pending_dir = cache_dir.join(format!(".pending-{key}-{}", uuid::Uuid::new_v4()));
             let worker_cancel = Arc::clone(&cancel);
             let worker_key = key.clone();
             let worker_request_id = request_id.to_string();
-            let worker_cleanup_root = cleanup_root.clone();
             let worker_helper_path = helper_path.clone();
             let worker = thread::Builder::new()
                 .name("fylura-macos-quick-look".to_string())
@@ -404,7 +363,7 @@ impl MacThumbnailService {
                         &source_path,
                         &source_name,
                         &source_identity,
-                        &pending_dir,
+                        stage,
                         &cache_dir,
                         &worker_key,
                         size,
@@ -415,9 +374,6 @@ impl MacThumbnailService {
                         HELPER_TIMEOUT,
                         deadline,
                     );
-                    if let Some(root) = worker_cleanup_root {
-                        let _ = fs::remove_dir_all(root);
-                    }
                     if let Ok(mut active) = active.lock() {
                         active.remove(&worker_request_id);
                     }
@@ -433,9 +389,6 @@ impl MacThumbnailService {
                 Err(error) => {
                     if let Ok(mut active) = self.active.lock() {
                         active.remove(request_id);
-                    }
-                    if let Some(root) = cleanup_root {
-                        let _ = fs::remove_dir_all(root);
                     }
                     Err(error)
                 }
@@ -531,112 +484,38 @@ fn initialize_cache_namespace(cache_dir: &Path) {
             eprintln!("macos_quick_look_cache_namespace_init_failed:{error}");
             return;
         }
-        cleanup_stale_pending(cache_dir);
+        cleanup_stale_pending_at(cache_dir, std::time::SystemTime::now());
     }
     #[cfg(not(target_os = "macos"))]
     let _ = cache_dir;
 }
 
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-fn ensure_cache_dir(cache_dir: &Path) -> Result<(), String> {
-    if let Ok(metadata) = fs::symlink_metadata(cache_dir) {
-        if metadata.file_type().is_symlink() || !metadata.is_dir() {
-            return Err("macos_quick_look_cache_directory_not_safe".to_string());
-        }
-        #[cfg(target_os = "macos")]
-        set_private_directory(cache_dir)?;
-        return Ok(());
-    }
-    fs::create_dir_all(cache_dir)
-        .map_err(|error| format!("macos_quick_look_cache_create_failed:{error}"))?;
-    let metadata = fs::symlink_metadata(cache_dir)
-        .map_err(|error| format!("macos_quick_look_cache_stat_failed:{error}"))?;
-    if metadata.file_type().is_symlink() || !metadata.is_dir() {
-        return Err("macos_quick_look_cache_directory_not_safe".to_string());
-    }
-    #[cfg(target_os = "macos")]
-    set_private_directory(cache_dir)?;
-    Ok(())
-}
-
 #[cfg(target_os = "macos")]
-fn set_private_directory(path: &Path) -> Result<(), String> {
-    fs::set_permissions(path, fs::Permissions::from_mode(0o700))
+fn ensure_cache_dir(cache_dir: &Path) -> Result<(), String> {
+    crate::fs_safety::path_guard::create_directory_chain_no_links(cache_dir)
+        .map_err(|error| format!("macos_quick_look_cache_create_failed:{error}"))?;
+    staging::open_cache(cache_dir)
+        .and_then(|dir| dir.set_permissions(fs::Permissions::from_mode(0o700)))
         .map_err(|error| format!("macos_quick_look_cache_permissions_failed:{error}"))
 }
 
 #[cfg(target_os = "macos")]
 fn set_private_file(path: &Path) -> Result<(), String> {
-    fs::set_permissions(path, fs::Permissions::from_mode(0o600))
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    let file = File::options()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
+        .open(path)
+        .map_err(|error| format!("macos_quick_look_cache_file_open_failed:{error}"))?;
+    let metadata = file
+        .metadata()
+        .map_err(|error| format!("macos_quick_look_cache_file_stat_failed:{error}"))?;
+    if !metadata.is_file() || metadata.uid() != unsafe { libc::geteuid() } || metadata.nlink() != 1
+    {
+        return Err("macos_quick_look_cache_entry_not_safe".to_string());
+    }
+    file.set_permissions(fs::Permissions::from_mode(0o600))
         .map_err(|error| format!("macos_quick_look_cache_file_permissions_failed:{error}"))
-}
-
-#[cfg(target_os = "macos")]
-fn cleanup_stale_pending(cache_dir: &Path) {
-    cleanup_stale_pending_at(cache_dir, std::time::SystemTime::now());
-}
-
-#[cfg(target_os = "macos")]
-fn cleanup_stale_pending_at(cache_dir: &Path, now: std::time::SystemTime) {
-    let Ok(entries) = fs::read_dir(cache_dir) else {
-        return;
-    };
-    let mut inspected = 0usize;
-    for entry in entries.flatten() {
-        if inspected >= MAX_STALE_PENDING_ENTRIES {
-            break;
-        }
-        let path = entry.path();
-        if path.parent() != Some(cache_dir)
-            || !path
-                .file_name()
-                .and_then(|name| name.to_str())
-                .is_some_and(|name| name.starts_with(".pending-"))
-        {
-            continue;
-        }
-        inspected += 1;
-        let Ok(metadata) = fs::symlink_metadata(&path) else {
-            continue;
-        };
-        let old_enough = metadata
-            .modified()
-            .ok()
-            .and_then(|modified| now.duration_since(modified).ok())
-            .is_some_and(|age| age >= STALE_PENDING_AGE);
-        if !old_enough {
-            continue;
-        }
-        let result = if metadata.file_type().is_symlink() || metadata.is_file() {
-            fs::remove_file(&path)
-        } else if metadata.is_dir() {
-            fs::remove_dir_all(&path)
-        } else {
-            Ok(())
-        };
-        if let Err(error) = result {
-            eprintln!("{QUICK_LOOK_PENDING_CLEANUP_FAILED}:{error}");
-        }
-    }
-}
-
-#[cfg(target_os = "macos")]
-fn ensure_pending_path(cache_dir: &Path, pending_dir: &Path) -> Result<(), String> {
-    let is_direct_child = pending_dir.parent() == Some(cache_dir)
-        && pending_dir
-            .file_name()
-            .and_then(|name| name.to_str())
-            .is_some_and(|name| name.starts_with(".pending-"));
-    if !is_direct_child {
-        return Err("macos_quick_look_pending_path_not_safe".to_string());
-    }
-    if let Ok(metadata) = fs::symlink_metadata(pending_dir) {
-        if metadata.file_type().is_symlink() || !metadata.is_dir() {
-            return Err("macos_quick_look_pending_path_not_safe".to_string());
-        }
-        return Err("macos_quick_look_pending_already_exists".to_string());
-    }
-    Ok(())
 }
 
 #[cfg(target_os = "macos")]
@@ -691,7 +570,10 @@ fn is_usable_cache_file(path: &Path, max_bytes: u64) -> bool {
 fn is_private_cache_file(metadata: &fs::Metadata) -> bool {
     #[cfg(target_os = "macos")]
     {
+        use std::os::unix::fs::MetadataExt;
         metadata.permissions().mode() & 0o077 == 0
+            && metadata.nlink() == 1
+            && metadata.uid() == unsafe { libc::geteuid() }
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -717,7 +599,7 @@ fn cache_key(path: &Path, size: u32, identity: &crate::fs_safety::ExpectedFileId
 
 #[cfg(target_os = "macos")]
 fn write_gated_stage(
-    mut staged: File,
+    staged: &mut File,
     bytes: &[u8],
     is_cancelled: &dyn Fn() -> bool,
     deadline: Option<Instant>,
@@ -773,7 +655,7 @@ fn generate_thumbnail(
     source_path: &Path,
     source_name: &OsStr,
     expected_identity: &crate::fs_safety::ExpectedFileIdentity,
-    pending_dir: &Path,
+    stage: Option<Stage>,
     cache_dir: &Path,
     key: &str,
     size: u32,
@@ -789,29 +671,28 @@ fn generate_thumbnail(
 
     let size_arg = size.to_string();
     check_native_state(cancel, deadline)?;
-    ensure_staging_space(cache_dir, expected_identity.size)?;
-    ensure_pending_path(cache_dir, pending_dir)?;
-    let _pending = PendingQuickLookGuard::new(pending_dir.to_path_buf());
-    fs::create_dir(pending_dir)
-        .map_err(|error| format!("macos_quick_look_pending_create_failed:{error}"))?;
-    set_private_directory(pending_dir)?;
-    let source_dir = pending_dir.join("source");
-    let output_dir = pending_dir.join("output");
-    fs::create_dir(&source_dir)
-        .map_err(|error| format!("macos_quick_look_source_dir_failed:{error}"))?;
-    set_private_directory(&source_dir)?;
-    fs::create_dir(&output_dir)
-        .map_err(|error| format!("macos_quick_look_output_dir_failed:{error}"))?;
-    set_private_directory(&output_dir)?;
-    let staged_source = source_dir.join(source_name);
-    copy_preview_source(
-        source_handle,
-        source_path,
-        &staged_source,
-        expected_identity,
-        cancel,
-        deadline,
-    )?;
+    let stage = if let Some(stage) = stage {
+        // The caller already wrote bytes obtained through the thumbnail read gate.
+        // Keep the original locked stage instead of making another source copy.
+        revalidate_preview_source(source_handle, source_path, expected_identity)?;
+        stage
+    } else {
+        ensure_staging_space(cache_dir, expected_identity.size)?;
+        let mut stage = Stage::create(cache_dir, source_name, expected_identity.size, false)?;
+        copy_preview_source(
+            source_handle,
+            source_path,
+            &mut stage.source,
+            expected_identity,
+            cancel,
+            deadline,
+        )?;
+        stage
+    };
+    let output_dir = stage.output_path();
+    let staged_source = stage.source_path();
+    stage.verify_for_helper()?;
+    check_native_state(cancel, deadline)?;
     let mut child = Command::new(helper_path)
         .args(["-t", "-s"])
         .arg(size_arg)
@@ -850,6 +731,7 @@ fn generate_thumbnail(
     }
     check_native_state(cancel, deadline)?;
 
+    stage.verify_for_helper()?;
     let generated = fs::read_dir(&output_dir)
         .map_err(|error| format!("macos_quick_look_thumbnail_output_failed:{error}"))?
         .filter_map(Result::ok)
@@ -869,12 +751,9 @@ fn generate_thumbnail(
     let cache_path = cache_dir.join(format!("{key}.png"));
     reject_cache_symlink(&cache_path)?;
     if !is_usable_cache_file(&cache_path, max_bytes) {
+        set_private_file(&generated)?;
         fs::rename(&generated, &cache_path)
             .map_err(|error| format!("macos_quick_look_thumbnail_cache_commit_failed:{error}"))?;
-        if let Err(error) = set_private_file(&cache_path) {
-            let _ = fs::remove_file(&cache_path);
-            return Err(error);
-        }
     }
     trim_cache(cache_dir, max_entries, max_bytes, &cache_path);
     Ok(cache_path)
@@ -884,7 +763,7 @@ fn generate_thumbnail(
 fn copy_preview_source(
     source_handle: &File,
     source_path: &Path,
-    staged_source: &Path,
+    staged: &mut File,
     expected_identity: &crate::fs_safety::ExpectedFileIdentity,
     cancel: &AtomicBool,
     deadline: Option<Instant>,
@@ -898,16 +777,6 @@ fn copy_preview_source(
     source
         .seek(SeekFrom::Start(0))
         .map_err(|error| format!("macos_quick_look_source_seek_failed:{error}"))?;
-    let mut options = fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let mut staged = options
-        .open(staged_source)
-        .map_err(|error| format!("macos_quick_look_source_stage_failed:{error}"))?;
     let mut buffer = [0_u8; 1024 * 1024];
     let mut bytes_written = 0_u64;
     loop {
@@ -922,6 +791,9 @@ fn copy_preview_source(
         if bytes_written > MAX_QUICK_LOOK_STAGE_BYTES {
             return Err(QUICK_LOOK_SOURCE_TOO_LARGE.to_string());
         }
+        if bytes_written > expected_identity.size {
+            return Err(QUICK_LOOK_SOURCE_IDENTITY_CHANGED.to_string());
+        }
         staged
             .write_all(&buffer[..read])
             .map_err(|error| format!("macos_quick_look_source_stage_write_failed:{error}"))?;
@@ -930,15 +802,22 @@ fn copy_preview_source(
         .sync_all()
         .map_err(|error| format!("macos_quick_look_source_stage_sync_failed:{error}"))?;
     check_native_state(cancel, deadline)?;
-    drop(staged);
 
+    revalidate_preview_source(source_handle, source_path, expected_identity)
+}
+
+#[cfg(target_os = "macos")]
+fn revalidate_preview_source(
+    source_handle: &File,
+    source_path: &Path,
+    expected_identity: &crate::fs_safety::ExpectedFileIdentity,
+) -> Result<(), String> {
     let actual = crate::fs_safety::capture_identity_from_handle(source_handle, source_path, None)
         .map_err(|error| format!("macos_quick_look_source_identity_failed:{error}"))?;
     if !crate::fs_safety::identity_matches(expected_identity, &actual) {
         return Err(QUICK_LOOK_SOURCE_IDENTITY_CHANGED.to_string());
     }
-    ensure_preview_path_binding(source_handle, source_path)?;
-    Ok(())
+    ensure_preview_path_binding(source_handle, source_path)
 }
 
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -950,7 +829,12 @@ fn trim_cache(cache_dir: &Path, max_entries: usize, max_bytes: u64, keep: &Path)
         .filter_map(|entry| {
             let path = entry.path();
             let metadata = fs::symlink_metadata(&path).ok()?;
-            if !metadata.is_file() || metadata.file_type().is_symlink() || path == keep {
+            if path.extension().is_none_or(|ext| ext != "png")
+                || !metadata.is_file()
+                || metadata.file_type().is_symlink()
+                || !is_private_cache_file(&metadata)
+                || path == keep
+            {
                 return None;
             }
             Some((path, metadata.len(), metadata.modified().ok()))
@@ -986,9 +870,8 @@ mod tests {
     use super::{
         cleanup_stale_pending_at, copy_preview_source, ensure_cache_dir,
         ensure_preview_path_binding, generate_thumbnail, is_usable_cache_file, set_private_file,
-        MacThumbnailService, PendingQuickLookGuard, MAX_QUICK_LOOK_STAGE_BYTES,
+        stage_policy::STALE_PENDING_AGE, MacThumbnailService, Stage, MAX_QUICK_LOOK_STAGE_BYTES,
         QUICK_LOOK_SOURCE_TOO_LARGE, QUICK_LOOK_THUMBNAIL_CANCELLED, QUICK_LOOK_THUMBNAIL_TIMEOUT,
-        STALE_PENDING_AGE,
     };
     use crate::fs_safety::ExpectedFileIdentity;
     #[cfg(target_os = "macos")]
@@ -1104,6 +987,7 @@ mod tests {
     fn cache_trim_preserves_the_keep_file_even_when_it_exceeds_limits() {
         let root = test_root("trim-keep-over-limit");
         let keep = write_cache_entry(&root, "keep.png", b"larger-than-limit", UNIX_EPOCH);
+        let unrelated = write_cache_entry(&root, ".gated-foreign", b"x", UNIX_EPOCH);
         let other = write_cache_entry(
             &root,
             "other.png",
@@ -1115,6 +999,7 @@ mod tests {
 
         assert!(keep.exists());
         assert!(!other.exists());
+        assert!(unrelated.exists());
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -1128,6 +1013,8 @@ mod tests {
 
         let path = root.join(name);
         std::fs::write(&path, contents).expect("cache entry");
+        #[cfg(target_os = "macos")]
+        set_private_file(&path).expect("private cache entry");
         OpenOptions::new()
             .write(true)
             .open(&path)
@@ -1164,20 +1051,21 @@ mod tests {
     fn oversized_source_is_rejected_before_staging() {
         let root = test_root("budget");
         let source = root.join("source.txt");
-        let staged = root.join("staged.txt");
+        let mut staged = std::fs::File::create(root.join("empty")).expect("staging descriptor");
         std::fs::write(&source, b"small").expect("source");
         let handle = std::fs::File::open(&source).expect("open source");
         let error = copy_preview_source(
             &handle,
             &source,
-            &staged,
+            &mut staged,
             &test_identity(MAX_QUICK_LOOK_STAGE_BYTES + 1),
             &std::sync::atomic::AtomicBool::new(false),
             None,
         )
         .expect_err("oversized source must fail closed");
         assert_eq!(error, QUICK_LOOK_SOURCE_TOO_LARGE);
-        assert!(!staged.exists());
+        assert_eq!(staged.metadata().expect("staging metadata").len(), 0);
+        assert_no_staging_residue(&root);
         std::fs::remove_dir_all(root).expect("cleanup");
     }
 
@@ -1185,31 +1073,108 @@ mod tests {
     #[test]
     fn pending_guard_removes_private_staging_on_drop() {
         let root = test_root("guard");
-        let pending = root.join(".pending-guard");
-        std::fs::create_dir(&pending).expect("pending");
-        std::fs::write(pending.join("source"), b"private").expect("staged source");
-        {
-            let _guard = PendingQuickLookGuard::new(pending.clone());
-        }
-        assert!(!pending.exists());
+        ensure_cache_dir(&root).expect("cache");
+        let guard =
+            Stage::create(&root, std::ffi::OsStr::new("data.pdf"), 4, false).expect("stage");
+        let staged = guard.source_path();
+        assert!(staged.exists());
+        drop(guard);
+        assert!(!staged.parent().unwrap().exists());
         std::fs::remove_dir_all(root).expect("cleanup");
     }
 
     #[cfg(target_os = "macos")]
     #[test]
-    fn startup_cleanup_removes_only_old_pending_entries() {
+    fn startup_cleanup_keeps_unmarked_and_active_stages() {
         let root = test_root("stale");
-        let stale = root.join(".pending-stale");
-        let unrelated = root.join("not-pending");
-        std::fs::create_dir(&stale).expect("stale");
+        ensure_cache_dir(&root).expect("cache");
+        let unrelated = root.join(format!(".pending-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir(&unrelated).expect("unrelated");
+        let live = Stage::create(&root, std::ffi::OsStr::new("data.pdf"), 4, true).expect("stage");
         cleanup_stale_pending_at(
             &root,
-            std::time::SystemTime::now() + STALE_PENDING_AGE + std::time::Duration::from_secs(1),
+            SystemTime::now() + STALE_PENDING_AGE + Duration::from_secs(1),
         );
-        assert!(!stale.exists());
+        assert!(live.source_path().exists());
         assert!(unrelated.exists());
+        drop(live);
         std::fs::remove_dir_all(root).expect("cleanup");
+    }
+
+    #[cfg(target_os = "macos")]
+    fn interrupted_stage(cache: &Path, gated: bool) -> PathBuf {
+        use std::{ffi::OsStr, fs, io::Write};
+        let mut stage =
+            Stage::create(cache, OsStr::new("sensitive.pdf"), 16, gated).expect("stage");
+        stage.source.write_all(b"partial").expect("stage write");
+        let path = stage.source_path();
+        let original = path.parent().expect("stage root");
+        let detached = cache.join("detached");
+        // A name rebind prevents Drop from cleaning the original. Once the
+        // descriptors close, put the intact fixture back for startup recovery.
+        fs::rename(original, &detached).expect("detach");
+        drop(stage);
+        fs::rename(&detached, original).expect("restore fixture");
+        path
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn restart_reaps_only_expired_sources_and_leaves_unknown_children() {
+        use std::fs;
+        let cache = test_root("restart");
+        ensure_cache_dir(&cache).expect("cache");
+        let gated = interrupted_stage(&cache, true);
+        let pending = interrupted_stage(&cache, false);
+        let extra = pending.parent().unwrap().join("unknown");
+        fs::write(&extra, b"unowned").expect("extra");
+        cleanup_stale_pending_at(&cache, SystemTime::now());
+        assert!(gated.exists() && pending.exists());
+        cleanup_stale_pending_at(
+            &cache,
+            SystemTime::now() + STALE_PENDING_AGE + Duration::from_secs(1),
+        );
+        assert!(!gated.parent().unwrap().exists());
+        assert!(!pending.exists());
+        assert_eq!(fs::read(extra).expect("preserved"), b"unowned");
+        // Retained, unknown children cannot pin an already retired source reservation.
+        let reservation = Stage::create(
+            &cache,
+            std::ffi::OsStr::new("data.bin"),
+            MAX_QUICK_LOOK_STAGE_BYTES,
+            false,
+        )
+        .expect("released source budget");
+        assert!(Stage::create(&cache, std::ffi::OsStr::new("more.bin"), 1, true).is_err());
+        drop(reservation);
+        fs::remove_dir_all(cache).expect("cleanup");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn restart_rejects_replaced_hardlinked_and_symlinked_sources() {
+        use std::{fs, os::unix::fs::symlink};
+        let cache = test_root("restart-identity");
+        ensure_cache_dir(&cache).expect("cache");
+        let replaced = interrupted_stage(&cache, false);
+        let linked = interrupted_stage(&cache, true);
+        let redirected = interrupted_stage(&cache, false);
+        fs::rename(&replaced, cache.join("original")).expect("move");
+        fs::write(&replaced, b"foreign").expect("replace");
+        set_private_file(&replaced).expect("private replacement");
+        fs::hard_link(&linked, cache.join("second")).expect("link");
+        fs::remove_file(&redirected).expect("remove fixture");
+        symlink(&replaced, &redirected).expect("symlink");
+        let alias = cache.join(format!(".gated-{}", uuid::Uuid::new_v4()));
+        symlink(linked.parent().unwrap(), &alias).expect("stage link");
+        cleanup_stale_pending_at(
+            &cache,
+            SystemTime::now() + STALE_PENDING_AGE + Duration::from_secs(1),
+        );
+        assert_eq!(fs::read(replaced).expect("replacement"), b"foreign");
+        assert_eq!(fs::read(linked).expect("hardlink"), b"partial");
+        assert!(redirected.is_symlink() && alias.is_symlink());
+        fs::remove_dir_all(cache).expect("cleanup");
     }
 
     #[cfg(target_os = "macos")]
@@ -1246,7 +1211,7 @@ mod tests {
     fn canceled_copy_cleans_pending_directory() {
         let root = test_root("cancel");
         let source = root.join("source.txt");
-        let pending = root.join(".pending-cancel");
+        ensure_cache_dir(&root).expect("cache");
         std::fs::write(&source, b"small").expect("source");
         let handle = std::fs::File::open(&source).expect("open source");
         let identity = crate::fs_safety::capture_identity_from_handle(&handle, &source, None)
@@ -1257,7 +1222,7 @@ mod tests {
             &source,
             source.file_name().expect("source name"),
             &identity,
-            &pending,
+            None,
             &root,
             "cancel-key",
             256,
@@ -1270,7 +1235,7 @@ mod tests {
         )
         .expect_err("cancelled copy");
         assert_eq!(error, QUICK_LOOK_THUMBNAIL_CANCELLED);
-        assert!(!pending.exists());
+        assert_no_staging_residue(&root);
         std::fs::remove_dir_all(root).expect("cleanup");
     }
 
@@ -1279,7 +1244,7 @@ mod tests {
     fn helper_spawn_failure_cleans_pending_directory() {
         let root = test_root("helper-failure");
         let source = root.join("source.txt");
-        let pending = root.join(".pending-helper-failure");
+        ensure_cache_dir(&root).expect("cache");
         std::fs::write(&source, b"small").expect("source");
         let handle = std::fs::File::open(&source).expect("open source");
         let identity = crate::fs_safety::capture_identity_from_handle(&handle, &source, None)
@@ -1289,7 +1254,7 @@ mod tests {
             &source,
             source.file_name().expect("source name"),
             &identity,
-            &pending,
+            None,
             &root,
             "helper-failure-key",
             256,
@@ -1302,7 +1267,7 @@ mod tests {
         )
         .expect_err("helper spawn failure");
         assert!(error.starts_with("macos_quick_look_helper_start_failed:"));
-        assert!(!pending.exists());
+        assert_no_staging_residue(&root);
         std::fs::remove_dir_all(root).expect("cleanup");
     }
 
@@ -1312,7 +1277,7 @@ mod tests {
         let root = test_root("success");
         let source = root.join("source.txt");
         let helper = root.join("qlmanage-test");
-        let pending = root.join(".pending-success");
+        ensure_cache_dir(&root).expect("cache");
         std::fs::write(&source, b"small").expect("source");
         std::fs::write(
             &helper,
@@ -1329,7 +1294,7 @@ mod tests {
             &source,
             source.file_name().expect("source name"),
             &identity,
-            &pending,
+            None,
             &root,
             "success-key",
             256,
@@ -1342,7 +1307,7 @@ mod tests {
         )
         .expect("thumbnail");
         assert!(cache.exists());
-        assert!(!pending.exists());
+        assert_no_staging_residue(&root);
         std::fs::remove_dir_all(root).expect("cleanup");
     }
 
@@ -1354,15 +1319,14 @@ mod tests {
     }
 
     #[cfg(target_os = "macos")]
-    fn assert_no_gated_residue(root: &Path) {
+    fn assert_no_staging_residue(root: &Path) {
         assert!(std::fs::read_dir(root)
             .expect("cache root")
             .filter_map(Result::ok)
             .all(|entry| {
-                !entry
-                    .file_name()
-                    .to_str()
-                    .is_some_and(|name| name.starts_with(".gated-"))
+                !entry.file_name().to_str().is_some_and(|name| {
+                    name.starts_with(".gated-") || name.starts_with(".pending-")
+                })
             }));
     }
 
@@ -1402,7 +1366,7 @@ done
             .expect("gated request");
         let output = job.join_until(|| false, deadline).expect("gated result");
         assert!(output.exists());
-        assert_no_gated_residue(&root);
+        assert_no_staging_residue(&root);
         std::fs::remove_dir_all(root).expect("cleanup");
     }
 
@@ -1430,7 +1394,7 @@ done
             .join_until(|| false, deadline)
             .expect_err("helper failure");
         assert_eq!(error, "macos_quick_look_thumbnail_failed");
-        assert_no_gated_residue(&root);
+        assert_no_staging_residue(&root);
         std::fs::remove_dir_all(root).expect("cleanup");
     }
 
@@ -1461,7 +1425,7 @@ done
             .join_until(|| true, deadline)
             .expect_err("cancelled helper");
         assert_eq!(error, QUICK_LOOK_THUMBNAIL_CANCELLED);
-        assert_no_gated_residue(&root);
+        assert_no_staging_residue(&root);
         std::fs::remove_dir_all(root).expect("cleanup");
     }
 
@@ -1492,7 +1456,7 @@ done
             .join_until(|| false, deadline)
             .expect_err("timed out helper");
         assert_eq!(error, QUICK_LOOK_THUMBNAIL_TIMEOUT);
-        assert_no_gated_residue(&root);
+        assert_no_staging_residue(&root);
         std::fs::remove_dir_all(root).expect("cleanup");
     }
 

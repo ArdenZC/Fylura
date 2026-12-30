@@ -2562,39 +2562,41 @@ impl Database {
     ) -> Result<bool, DbError> {
         let mut conn = self.conn()?;
         let transaction = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let changed = Self::mark_global_entry_stale_tx(&transaction, entry_id, owner)?;
+        transaction.commit()?;
+        Ok(changed)
+    }
+
+    pub(super) fn mark_global_entry_stale_tx(
+        transaction: &Transaction<'_>,
+        entry_id: &str,
+        owner: Option<&SourceOperationOwner>,
+    ) -> Result<bool, DbError> {
         if let Some(owner) = owner {
-            ensure_source_operation_owner_tx(&transaction, owner)?;
+            ensure_source_operation_owner_tx(transaction, owner)?;
+            // This write transaction pins both the operation and entry. Check
+            // membership by primary key once, even for an already stale row
+            // whose dependent work might still need retiring.
+            let belongs = transaction.query_row(
+                "SELECT EXISTS(SELECT 1 FROM global_entries WHERE id = ?1 AND volume_id = ?2)",
+                params![entry_id, owner.volume_id],
+                |row| row.get::<_, bool>(0),
+            )?;
+            if !belongs {
+                return Ok(false);
+            }
         }
         let now = unix_now();
-        let changed = if let Some(owner) = owner {
-            transaction.execute(
-                "UPDATE global_entries SET is_stale = 1, scope_decision = 'deleted' WHERE id = ?1 AND volume_id = ?2 AND (is_stale = 0 OR scope_decision = 'minimal_ancestor')",
-                params![entry_id, owner.volume_id],
-            )?
-        } else {
-            transaction.execute(
-                "UPDATE global_entries SET is_stale = 1, scope_decision = 'deleted' WHERE id = ?1 AND (is_stale = 0 OR scope_decision = 'minimal_ancestor')",
-                params![entry_id],
-            )?
-        };
-        let volume_guard = owner.map(|owner| owner.volume_id.as_str());
-        transaction.execute(
-            "UPDATE managed_entries SET enabled = 0, updated_at = ?2 WHERE global_entry_id = ?1 AND (?3 IS NULL OR global_entry_id IN (SELECT id FROM global_entries WHERE volume_id = ?3))",
-            params![entry_id, now, volume_guard],
+        let changed = transaction.execute(
+            "UPDATE global_entries SET is_stale = 1, scope_decision = 'deleted'
+             WHERE id = ?1 AND (is_stale = 0 OR scope_decision = 'minimal_ancestor')",
+            params![entry_id],
         )?;
         transaction.execute(
-            "UPDATE ai_jobs SET status = 'stale', completed_at = ?2, last_error = 'global_entry_stale' WHERE global_entry_id = ?1 AND (?3 IS NULL OR global_entry_id IN (SELECT id FROM global_entries WHERE volume_id = ?3)) AND status IN ('pending', 'running')",
-            params![entry_id, now, volume_guard],
+            "UPDATE managed_entries SET enabled = 0, updated_at = ?2 WHERE global_entry_id = ?1",
+            params![entry_id, now],
         )?;
-        transaction.execute(
-            "UPDATE ai_job_items SET status = 'stale', updated_at = ?2, last_error = 'global_entry_stale' WHERE global_entry_id = ?1 AND (?3 IS NULL OR global_entry_id IN (SELECT id FROM global_entries WHERE volume_id = ?3)) AND status IN ('pending', 'running')",
-            params![entry_id, now, volume_guard],
-        )?;
-        transaction.execute(
-            "UPDATE ai_analysis_state SET status = 'stale', last_error = 'global_entry_stale', updated_at = ?2 WHERE global_entry_id = ?1 AND (?3 IS NULL OR global_entry_id IN (SELECT id FROM global_entries WHERE volume_id = ?3))",
-            params![entry_id, now, volume_guard],
-        )?;
-        transaction.commit()?;
+        retire_entry_ai_work(transaction, entry_id, now, EntryRetirement::Stale)?;
         Ok(changed > 0)
     }
 
@@ -3433,6 +3435,47 @@ pub(crate) fn enqueue_managed_ai_for_library_files(
     Ok((queued, has_eligible_pending_work))
 }
 
+enum EntryRetirement {
+    Stale,
+    Directory,
+}
+
+fn retire_entry_ai_work(
+    transaction: &Transaction<'_>,
+    entry_id: &str,
+    now: i64,
+    cause: EntryRetirement,
+) -> Result<(), DbError> {
+    let (reason, include_completed) = match cause {
+        EntryRetirement::Stale => ("global_entry_stale", false),
+        EntryRetirement::Directory => ("global_entry_is_directory", true),
+    };
+    transaction.execute(
+        "UPDATE ai_jobs SET status = 'stale', completed_at = ?2, last_error = ?3
+         WHERE global_entry_id = ?1
+           AND (status IN ('pending', 'running') OR (?4 AND status = 'completed'))",
+        params![entry_id, now, reason, include_completed],
+    )?;
+    // Start at the entry's jobs, then probe UNIQUE(job_id, global_entry_id).
+    // An outer status predicate makes SQLite walk every pending item instead.
+    transaction.execute(
+        "UPDATE ai_job_items SET status = 'stale', updated_at = ?2, last_error = ?3
+         WHERE rowid IN (
+             SELECT item.rowid FROM ai_jobs job CROSS JOIN ai_job_items item
+               ON item.job_id = job.id AND item.global_entry_id = job.global_entry_id
+             WHERE job.global_entry_id = ?1
+               AND (item.status IN ('pending', 'running') OR (?4 AND item.status = 'completed'))
+         )",
+        params![entry_id, now, reason, include_completed],
+    )?;
+    transaction.execute(
+        "UPDATE ai_analysis_state SET status = 'stale', last_error = ?3, updated_at = ?2
+         WHERE global_entry_id = ?1",
+        params![entry_id, now, reason],
+    )?;
+    Ok(())
+}
+
 /// Returns true only when this entry creates or reactivates scope-eligible pending work.
 pub(crate) fn enqueue_ai_jobs_for_entry_with_scopes(
     transaction: &Transaction<'_>,
@@ -3469,19 +3512,12 @@ pub(crate) fn enqueue_ai_jobs_for_entry_with_scopes(
         )?;
 
     if entry.is_directory {
-        let now = unix_now();
-        transaction.execute(
-                "UPDATE ai_jobs SET status = 'stale', completed_at = ?2, last_error = 'global_entry_is_directory' WHERE global_entry_id = ?1 AND status IN ('pending', 'running', 'completed')",
-                params![entry_id, now],
-            )?;
-        transaction.execute(
-                "UPDATE ai_job_items SET status = 'stale', updated_at = ?2, last_error = 'global_entry_is_directory' WHERE global_entry_id = ?1 AND status IN ('pending', 'running', 'completed')",
-                params![entry_id, now],
-            )?;
-        transaction.execute(
-                "UPDATE ai_analysis_state SET status = 'stale', last_error = 'global_entry_is_directory', updated_at = ?2 WHERE global_entry_id = ?1",
-                params![entry_id, now],
-            )?;
+        retire_entry_ai_work(
+            transaction,
+            entry_id,
+            unix_now(),
+            EntryRetirement::Directory,
+        )?;
         return Ok(false);
     }
     let now = unix_now();
@@ -3490,7 +3526,10 @@ pub(crate) fn enqueue_ai_jobs_for_entry_with_scopes(
             params![entry_id, now, fingerprint],
         )?;
     transaction.execute(
-            "UPDATE ai_job_items SET status = 'stale', updated_at = ?2, last_error = 'input_fingerprint_changed' WHERE global_entry_id = ?1 AND job_id IN (SELECT id FROM ai_jobs WHERE input_fingerprint <> ?3)",
+            "UPDATE ai_job_items SET status = 'stale', updated_at = ?2, last_error = 'input_fingerprint_changed'
+             WHERE global_entry_id = ?1 AND job_id IN (
+                 SELECT id FROM ai_jobs WHERE global_entry_id = ?1 AND input_fingerprint <> ?3
+             ) AND (status <> 'stale' OR last_error IS NOT 'input_fingerprint_changed')",
             params![entry_id, now, fingerprint],
         )?;
     let existing: Option<(String, String)> = transaction

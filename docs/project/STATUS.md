@@ -1,5 +1,9 @@
 # Fylura Project Status
 
+2026-12-30 · A single entry change looks up the volume owner once per transaction and retires AI work by entry and job. After the fairness threshold the scheduler reserves capacity for eligible queued background work, including under reduced power budgets. Browse uses adaptive paging for sorted and filtered directories and shares append-only positions within each enumeration. Immutable row snapshots still copy earlier pages.
+
+On macOS, Quick Look stages one copy per request. Recovery checks private ownership, physical identity, age and activity before removing an abandoned source. Unattributed legacy files and unknown helper output are retained. Installed throughput, power behavior and Apple Silicon recovery remain unverified. Release still requires native acceptance and signing.
+
 2026-12-30 · Browse retains the native identity of published entries. Opening a replacement requires refreshing the listing. The system clipboard bridge checks the generation of the last transfer before reusing its tickets. PDF rendering mounts only a window of pages. Each WebView limits concurrent thumbnail requests to four and pending Blob releases to 32 MiB, 96 items and ten seconds. Platform clipboard interoperability, installed performance and visual behavior remain unverified.
 
 2026-12-30 · Global Search can continue one- and two-character filename matches and advanced name filters across bounded windows. Compact filename builds tolerate unrelated commits, keep canonical IDs in binary form and back off for 15 minutes on capacity errors. A changed snapshot uses current SQLite matches. The 112 MiB projection budget is unchanged. Published volumes with unresolved coverage remain incomplete without showing an active job. A filtered result page no longer changes the status of the underlying sources.

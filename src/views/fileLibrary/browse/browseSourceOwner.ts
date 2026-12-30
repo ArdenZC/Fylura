@@ -28,6 +28,7 @@ import type {
   BrowsePresentationEntry
 } from "../presentation/contracts";
 import { mountedLocations, networkAvailabilityFromBrowseError } from "../navigation/mountedLocations";
+import { browseEntrySnapshot, emptyBrowseSnapshot, projectBrowseSelection } from "./browseEntrySnapshot";
 import { filteredSelection, invertLoadedSelection, mergeMarqueeSelection } from "./browseSelection";
 import { useBrowseSearchFocus, type SearchFocusState } from "./useBrowseSearchFocus";
 
@@ -244,11 +245,12 @@ export function useBrowseSourceOwner({
   const [enumerationError, setEnumerationError] = useState(false);
   const [showLocationPicker, setShowLocationPicker] = useState(target === null);
   const [activePage, setActivePage] = useState<BrowsePage | null>(null);
-  const [entries, setEntries] = useState<BrowsePresentationEntry[]>([]);
+  const [snapshot, setSnapshot] = useState(emptyBrowseSnapshot);
+  const { entries, indexOf } = snapshot;
   const pageMerger = useRef<ReturnType<typeof createBrowsePageMerger> | null>(null);
   const clearEntries = useCallback(() => {
     pageMerger.current = null;
-    setEntries([]);
+    setSnapshot(emptyBrowseSnapshot);
   }, []);
   const initialBrowseQuery = state.workspace.session.presentation.browseQuery ?? { text: null, entryKind: "all" as const };
   const [query, setQuery] = useState<BrowseQuerySpecV1>(
@@ -298,10 +300,10 @@ export function useBrowseSourceOwner({
   const locationLoadStartedRef = useRef(false);
   const breadcrumbChainsRef = useRef<Map<string, readonly BrowseBreadcrumb[]>>(new Map());
   const breadcrumbSessionRef = useRef<string | null>(null);
-  const entriesRef = useRef(entries);
+  const snapshotRef = useRef(snapshot);
   const focusedIdRef = useRef(focusedId);
   const hasMoreRef = useRef(false);
-  entriesRef.current = entries;
+  snapshotRef.current = snapshot;
   focusedIdRef.current = focusedId;
   hasMoreRef.current = activePage?.nextCursor !== undefined;
 
@@ -479,19 +481,23 @@ export function useBrowseSourceOwner({
   }, [controller]);
 
   const mergePage = useCallback((
-    page: BrowsePage,
+    batch: BrowsePage | BrowseNextPageScanResult,
     generation: number,
     expectedTargetKey: string,
     expectedSessionId: string | null
   ) => {
-    if (expectedSessionId !== null && page.sessionId !== expectedSessionId) return null;
+    const pages = "pages" in batch ? batch.pages : [batch];
+    const page = pages.at(-1);
+    if (!page || (expectedSessionId !== null && pages.some(item => item.sessionId !== expectedSessionId))) return null;
     if (generationRef.current !== generation || !isExpectedBrowseTarget(expectedTargetKey, expectedSessionId)) return null;
     // Publish only after the target/generation checks. Never mutate the
     // deduplication state inside a replayable React state updater.
     pageMerger.current ??= createBrowsePageMerger();
-    const merged = pageMerger.current(page.entries);
+    // A search continuation can already contain several provider pages.
+    // Publish one immutable array, keeping the last real page as the cursor.
+    const merged = pageMerger.current(batch.entries);
     setActivePage(page);
-    setEntries(merged.entries);
+    if (merged.added.length) setSnapshot(merged);
     const pending = filterSelectionRef.current;
     // Filtered enumerations may yield empty cursor pages before the first hit.
     // Never add selections as the user later scrolls through additional pages.
@@ -504,11 +510,13 @@ export function useBrowseSourceOwner({
       selectionAnchorRef.current = first;
       setFocusedId(first);
     }
-    const located = observeSearch(page, generation, showHidden);
-    if (located) {
-      setSelectedIds(new Set([located]));
-      publishFocus(located);
-      selectionAnchorRef.current = located;
+    for (const observed of pages) {
+      const located = observeSearch(observed, generation, showHidden);
+      if (located) {
+        setSelectedIds(new Set([located]));
+        publishFocus(located);
+        selectionAnchorRef.current = located;
+      }
     }
     setEnumerationState(browseEnumerationStateForPage(page));
     setEnumerationError(false);
@@ -848,8 +856,10 @@ export function useBrowseSourceOwner({
     loadingPageRef.current = activePage;
     setEnumerationState("loading_more");
     try {
-      const ordinaryPageSize = searchFocus === null && !isQueryActive
-        ? nextBrowsePageSize(entriesRef.current.length)
+      // Sorted and filtered results grow just like an ordinary listing.
+      // Keep the dedicated search-focus budget and manual resume size intact.
+      const ordinaryPageSize = searchFocus === null
+        ? nextBrowsePageSize(snapshotRef.current.entries.length)
         : BROWSE_PAGE_SIZE;
       const scan = await scanNextBrowsePages({
         loadPage: (moreInBatch) => controller.workspace.nextPage(locateSize || ordinaryPageSize, {
@@ -871,13 +881,9 @@ export function useBrowseSourceOwner({
         setEnumerationError(true);
         return [];
       }
-      const added: BrowsePresentationEntry[] = [];
-      for (const page of scan.pages) {
-        const rows = mergePage(page, generation, expectedTargetKey, expectedSessionId);
-        if (rows === null) return [];
-        added.push(...rows);
-      }
-      if (scan.pages.length > 0) recordNetworkBrowseResult(expectedSessionId, "available");
+      const added = mergePage(scan, generation, expectedTargetKey, expectedSessionId);
+      if (!added) return [];
+      recordNetworkBrowseResult(expectedSessionId, "available");
       return added;
     } catch (error) {
       if (generationRef.current === generation && isExpectedBrowseTarget(expectedTargetKey, expectedSessionId)) {
@@ -905,9 +911,10 @@ export function useBrowseSourceOwner({
   }, [loadNextPageEntries]);
 
   const moveFocus = useCallback(async (direction: "previous" | "next") => {
-    const currentEntries = entriesRef.current;
+    const current = snapshotRef.current;
+    const currentEntries = current.entries;
     const currentId = focusedIdRef.current;
-    const currentIndex = currentEntries.findIndex((entry) => entry.entryRef.entryId === currentId);
+    const currentIndex = current.indexOf(sessionId, currentId);
     if (currentIndex < 0) return false;
     const step = direction === "next" ? 1 : -1;
     for (let i = currentIndex + step; i >= 0 && i < currentEntries.length; i += step) {
@@ -929,7 +936,7 @@ export function useBrowseSourceOwner({
       return false;
     }
     const next = newlyLoaded.find(entry => showHidden || !entry.isHidden)
-      ?? entriesRef.current.slice(currentIndex + 1).find(entry => showHidden || !entry.isHidden);
+      ?? snapshotRef.current.entries.slice(currentIndex + 1).find(entry => showHidden || !entry.isHidden);
     if (next === undefined || next.entryRef.browseSessionId !== sessionId) return false;
     setFocusedId(next.entryRef.entryId);
     return true;
@@ -1026,8 +1033,8 @@ export function useBrowseSourceOwner({
   }, [controller, sessionId, target]);
 
   const selectEntry = useCallback((entryId: string, intent: BrowseSelectionIntent) => {
-    const index = entries.findIndex((entry) => entry.entryRef.entryId === entryId);
-    if (index < 0 || sessionId === null || entries[index].entryRef.browseSessionId !== sessionId) return;
+    const index = indexOf(sessionId, entryId);
+    if (index < 0) return;
     if (directorySelection && intent === "toggle") {
       setDirectorySelection((current) => {
         if (!current || current.snapshotId !== directorySelection.snapshotId) return current;
@@ -1051,13 +1058,13 @@ export function useBrowseSourceOwner({
         return next;
       }
       const anchor = selectionAnchorRef.current;
-      const anchorIndex = anchor === null ? index : entries.findIndex((entry) => entry.entryRef.entryId === anchor);
+      const anchorIndex = anchor === null ? index : indexOf(sessionId, anchor);
       if (anchorIndex < 0) return new Set([entryId]);
       return new Set(entries.slice(Math.min(anchorIndex, index), Math.max(anchorIndex, index) + 1).map((entry) => entry.entryRef.entryId));
     }, intent === "replace");
     setFocusedId(entryId);
     if (intent !== "range") selectionAnchorRef.current = entryId;
-  }, [clearDirectorySelection, directorySelection, entries, sessionId, setFocusedId]);
+  }, [clearDirectorySelection, directorySelection, entries, indexOf, sessionId, setFocusedId]);
 
   const currentPageIds = useMemo(
     () => (activePage?.entries ?? [])
@@ -1080,14 +1087,14 @@ export function useBrowseSourceOwner({
   const selectCurrentPage = useCallback(() => {
     if (sessionId === null) return;
     clearDirectorySelection();
-    const loaded = new Set(entries
-      .filter((entry) => entry.entryRef.browseSessionId === sessionId && (showHidden || !entry.isHidden))
-      .map((entry) => entry.entryRef.entryId));
-    const page = currentPageIds.filter((entryId) => loaded.has(entryId));
+    const page = currentPageIds.filter((entryId) => {
+      const index = indexOf(sessionId, entryId);
+      return index >= 0 && (showHidden || !entries[index].isHidden);
+    });
     setSelectedIds(new Set(page));
     setFocusedId(page[0] ?? null);
     selectionAnchorRef.current = page[0] ?? null;
-  }, [clearDirectorySelection, currentPageIds, entries, sessionId, setFocusedId, showHidden]);
+  }, [clearDirectorySelection, currentPageIds, entries, indexOf, sessionId, setFocusedId, showHidden]);
 
   const selectAllDirectory = useCallback(() => {
     if (!sessionId || !currentPathRef) return;
@@ -1169,17 +1176,9 @@ export function useBrowseSourceOwner({
     () => activePage === null ? null : adaptBrowsePageCollection(activePage),
     [activePage]
   );
-  const projectedSelectedIds = useMemo(() => {
-    if (!directorySelection) return selectedIds;
-    return new Set(entries
-      .filter((entry) => entry.entryRef.browseSessionId === directorySelection.sessionId
-        && (directorySelection.includeHidden || !entry.isHidden)
-        && !directorySelection.excludedEntryIds.has(entry.entryRef.entryId))
-      .map((entry) => entry.entryRef.entryId));
-  }, [directorySelection, entries, selectedIds]);
-  const selectedEntryRefs = useMemo(
-    () => entries.filter((entry) => projectedSelectedIds.has(entry.entryRef.entryId)).map((entry) => entry.entryRef),
-    [entries, projectedSelectedIds]
+  const { ids: projectedSelectedIds, refs: selectedEntryRefs } = useMemo(
+    () => projectBrowseSelection(snapshot, sessionId, selectedIds, directorySelection),
+    [directorySelection, selectedIds, sessionId, snapshot]
   );
 
   useEffect(() => {
@@ -1225,8 +1224,7 @@ export function useBrowseSourceOwner({
   }, [controller, invalidateEnumerationRequests]);
   const selectIds = useCallback((ids: readonly string[], intent: "replace" | "add" = "replace") => {
     stopSearch();
-    const live = new Set(entries.map((e) => e.entryRef.entryId));
-    const matching = ids.filter((id) => live.has(id));
+    const matching = ids.filter((id) => indexOf(sessionId, id) >= 0);
     if (directorySelection && intent === "add") {
       if (!matching.length) return;
       setDirectorySelection((current) => {
@@ -1244,7 +1242,7 @@ export function useBrowseSourceOwner({
     const focusId = matching.at(-1) ?? null;
     if (focusId !== null) setFocusedId(focusId);
     if (matching.length) selectionAnchorRef.current = matching[0];
-  }, [clearDirectorySelection, directorySelection, entries, setFocusedId, stopSearch]);
+  }, [clearDirectorySelection, directorySelection, indexOf, sessionId, setFocusedId, stopSearch]);
 
   return {
     locations,
@@ -1311,26 +1309,35 @@ export function useBrowseSourceOwner({
   } satisfies BrowseSourceOwner;
 }
 
-/** One pane and enumeration only. Keep opaque IDs separate, never rebuild
- * the entire prefix of the directory just to admit another 32 entries. */
+/** One append-only position index per pane and enumeration. The same index
+ * deduplicates opaque refs and resolves selection without scanning old pages. */
 export function createBrowsePageMerger() {
-  const seen = new Map<string, Set<string>>();
-  let entries: BrowsePresentationEntry[] = [];
+  const positions = new Map<string, Map<string, number>>();
+  let snapshot = emptyBrowseSnapshot;
   return (incoming: readonly BrowseEntry[]) => {
     const added: BrowsePresentationEntry[] = [];
-    for (const entry of incoming) {
-      const { browseSessionId, entryId } = entry.ref;
-      let ids = seen.get(browseSessionId);
-      if (!ids) {
-        ids = new Set();
-        seen.set(browseSessionId, ids);
+    try {
+      for (const entry of incoming) {
+        const { browseSessionId, entryId } = entry.ref;
+        let ids = positions.get(browseSessionId);
+        if (!ids) {
+          ids = new Map();
+          positions.set(browseSessionId, ids);
+        }
+        if (ids.has(entryId)) continue;
+        const row = adaptBrowseEntry(entry);
+        ids.set(entryId, snapshot.entries.length + added.length);
+        added.push(row);
       }
-      if (ids.has(entryId)) continue;
-      added.push(adaptBrowseEntry(entry));
-      ids.add(entryId);
+      if (added.length) snapshot = browseEntrySnapshot(snapshot.entries.concat(added), positions);
+    } catch (error) {
+      // A failed page must not reserve positions that a retry could reuse.
+      for (const { entryRef } of added) {
+        positions.get(entryRef.browseSessionId)?.delete(entryRef.entryId);
+      }
+      throw error;
     }
-    if (added.length) entries = entries.concat(added);
-    return { entries, added };
+    return { ...snapshot, added };
   };
 }
 

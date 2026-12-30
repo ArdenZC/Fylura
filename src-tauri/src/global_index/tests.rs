@@ -1,3 +1,4 @@
+mod entry_invalidation;
 #[path = "tests/filename_search_candidate.rs"]
 mod filename_search_candidate;
 

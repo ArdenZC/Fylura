@@ -115,7 +115,7 @@ fn run_query_matrix(row_count: usize, label: &str) {
             basic(LibrarySortKind::Confidence, LibrarySortDirection::Desc),
         ),
     ] {
-        let (elapsed, response) = measure_query(&db, name, spec.clone(), None);
+        let (elapsed, response) = measure_stable_query(&db, name, spec.clone(), None);
         assert_eq!(response.version, 2);
         assert_eq!(response.files.len(), PAGE_SIZE as usize);
         common_timings.push(elapsed);
@@ -575,13 +575,14 @@ fn measure_stable_query(
     // Warm the same SQLite plan/page set once, then gate on a timed execution.
     // This removes cold-cache noise from the p95 gate without changing the
     // product threshold or hiding a slow steady-state query.
-    let _ = db.query_file_library_v2(FileQueryRequestV2 {
+    db.query_file_library_v2(FileQueryRequestV2 {
         version: 2,
         request_id: format!("task05-benchmark-warmup-{label}"),
         query: query.clone(),
         page_size: PAGE_SIZE,
         cursor: cursor.clone(),
-    });
+    })
+    .unwrap_or_else(|error| panic!("Task 05 warmup query {label} failed: {error}"));
     measure_query(db, label, query, cursor)
 }
 

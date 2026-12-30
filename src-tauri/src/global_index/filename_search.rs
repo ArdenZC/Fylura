@@ -3565,8 +3565,12 @@ impl super::pages::Overlay for ActiveTransientFilenameCatalogs {
                 }
                 let e = entry(index);
                 if let Some((q, tier)) = literal {
-                    let name = catalog.strings.get(e.normalized_name as usize);
-                    let ext = catalog.strings.get(e.normalized_extension as usize);
+                    let name = super::search::canonical::nfc(
+                        catalog.strings.get(e.normalized_name as usize),
+                    );
+                    let ext = super::search::canonical::nfc(
+                        catalog.strings.get(e.normalized_extension as usize),
+                    );
                     let possible = match tier {
                         0 => name == q,
                         1 => name.starts_with(q),

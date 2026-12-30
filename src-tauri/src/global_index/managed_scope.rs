@@ -239,6 +239,7 @@ impl Database {
             },
         )?;
         Ok(AiManagementStatus {
+            worker_state: None,
             enabled_scope_count,
             managed_entry_count,
             pending_job_count,

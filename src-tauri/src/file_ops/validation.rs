@@ -126,6 +126,7 @@ pub(crate) fn rename_file_with_identity(
     ensure_not_safe_trash_operation(&target)?;
 
     if fs::symlink_metadata(&target).is_ok()
+        && !crate::fs_safety::case_alias(&source, &target)
         && !(cfg!(target_os = "macos") && same_macos_namespace_entry(&source, &target))
     {
         return Err(FileMutationError::Validation(
@@ -343,6 +344,14 @@ pub(crate) fn validate_target_path_with_parent_policy(
     path: &Path,
     allow_create_parent: bool,
 ) -> Result<PathBuf, String> {
+    validate_operation_target(path, allow_create_parent, None)
+}
+
+pub(crate) fn validate_operation_target(
+    path: &Path,
+    allow_create_parent: bool,
+    rename_source: Option<&Path>,
+) -> Result<PathBuf, String> {
     if !path.is_absolute() {
         return Err(FileOpError::RelativePath.to_string());
     }
@@ -356,7 +365,9 @@ pub(crate) fn validate_target_path_with_parent_policy(
         return Err(FileOpError::UnsafePathTraversal.to_string());
     }
     ensure_not_safe_trash_operation(path)?;
-    if fs::symlink_metadata(path).is_ok() {
+    if fs::symlink_metadata(path).is_ok()
+        && !rename_source.is_some_and(|source| crate::fs_safety::case_alias(source, path))
+    {
         return Err(FileOpError::TargetExists.to_string());
     }
 

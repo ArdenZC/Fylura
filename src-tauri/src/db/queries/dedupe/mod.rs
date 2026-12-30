@@ -1675,16 +1675,14 @@ fn scope_file_filter(
     let mut values = Vec::new();
     for path in paths {
         let path = trim_trailing_path_separators(&path).to_string();
-        let escaped = path
-            .replace('~', "~~")
-            .replace('%', "~%")
-            .replace('_', "~_");
-        clauses.push(
-            "(f.path = ? OR f.path LIKE ? ESCAPE '~' OR f.path LIKE ? ESCAPE '~')".to_string(),
-        );
-        values.push(rusqlite::types::Value::Text(path));
-        values.push(rusqlite::types::Value::Text(format!("{escaped}/%")));
-        values.push(rusqlite::types::Value::Text(format!("{escaped}\\%")));
+        clauses.push("(f.path = ? OR f.path GLOB ? OR f.path GLOB ?)".to_string());
+        values.push(rusqlite::types::Value::Text(path.clone()));
+        values.push(rusqlite::types::Value::Text(super::descendant_glob(
+            &path, '/',
+        )));
+        values.push(rusqlite::types::Value::Text(super::descendant_glob(
+            &path, '\\',
+        )));
     }
     Ok((clauses.join(" OR "), values))
 }

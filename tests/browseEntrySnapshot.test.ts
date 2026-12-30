@@ -38,6 +38,29 @@ describe("Browse snapshots", () => {
     expect(createBrowsePageMerger()([entry(2)]).indexOf(sessionId, "2")).toBe(0);
   });
 
+  it("publishes read-only page views with stable hidden offsets across block boundaries", () => {
+    const merge = createBrowsePageMerger();
+    const rows = Array.from({ length: 255 }, (_, i) => entry(i));
+    rows[0].isHidden = true;
+    const first = merge(rows);
+    const next = merge([entry(254), entry(255), { ...entry(256), isHidden: true }, entry(257)]);
+    expect(next.entries.slice(254).map(row => row.entryRef.entryId)).toEqual(["254", "255", "256", "257"]);
+    expect(next.nonHidden.slice(-3).map(row => row.entryRef.entryId)).toEqual(["254", "255", "257"]);
+    expect(next.visibleIndex(255)).toBe(254);
+    expect(next.visibleIndex(256)).toBe(-1);
+    expect(next.visibleIndex(257)).toBe(255);
+    expect(first.visibleIndex(255)).toBe(-1);
+    expect(first.nonHidden.at(-1)).toBe(next.entries[254]);
+    expect(first.entries[255]).toBeUndefined();
+    expect(255 in first.entries).toBe(false);
+    expect(Object.keys(first.entries)).toHaveLength(255);
+    expect([...first.nonHidden]).toEqual(first.entries.filter(row => !row.isHidden));
+    expect(Reflect.set(first.entries, "length", 0)).toBe(false);
+    expect(Reflect.set(first.entries, "1", first.entries[2])).toBe(false);
+    expect(Reflect.deleteProperty(first.entries, "1")).toBe(false);
+    expect(first.entries[1]).toBe(next.nonHidden[0]);
+  });
+
   it("does not bind unpublished IDs to a later row after a malformed page fails", () => {
     const merge = createBrowsePageMerger();
     const first = merge([entry(1)]);
@@ -58,6 +81,7 @@ describe("Browse snapshots", () => {
     const sparse = new Set(["49", "1", "missing", "2"]);
     const selection = projectBrowseSelection({ ...snapshot, indexOf }, sessionId, sparse, null);
     expect(indexOf).toHaveBeenCalledTimes(sparse.size);
+    expect(selection.selectedEntries).toEqual([snapshot.entries[1], snapshot.entries[2], snapshot.entries[49]]);
     expect(selection.refs).toEqual([rows[1].ref, rows[2].ref, rows[49].ref]);
     const all = new Set(rows.map(row => row.ref.entryId).reverse());
     expect(projectBrowseSelection(snapshot, sessionId, all, null).refs).toEqual(rows.map(row => row.ref));
@@ -116,12 +140,12 @@ describe("Browse snapshots", () => {
       expect(sizes).toEqual([32]);
       const initial = source.entries;
       await act(async () => source.selectIds(["31", "0"]));
-      let publishedRows = initial.length;
+      const snapshots = [initial];
       while (source.hasMore && sizes.length < 500) {
         const before = source.loadedCount;
         await act(async () => { await source.loadNextPage(); });
         expect(source.loadedCount).toBeGreaterThan(before);
-        publishedRows += source.loadedCount;
+        snapshots.push(source.entries);
       }
       expect(source.knownCount).toBe(count);
       expect(source.loadedCount).toBe(count);
@@ -129,8 +153,18 @@ describe("Browse snapshots", () => {
       expect(source.entries[31]).toBe(initial[31]);
       expect(source.selectedEntryRefs).toEqual([initial[0].entryRef, initial[31].entryRef]);
       expect(Math.max(...sizes)).toBeLessThanOrEqual(256);
-      // Publishing every 32 rows would materialize 156,300,000 array slots.
-      expect(publishedRows).toBeLessThan(20_000_000);
+      // Retain every publication and check both ends after all pages arrive.
+      expect(snapshots).toHaveLength(sizes.length);
+      expect(snapshots.length).toBeLessThan(450);
+      let end = 0;
+      for (const [i, snapshot] of snapshots.entries()) {
+        end = Math.min(count, end + sizes[i]);
+        expect(snapshot.length).toBe(end);
+        expect(snapshot[0]).toBe(initial[0]);
+        expect(snapshot.at(-1)).toBe(source.entries[end - 1]);
+        expect(snapshot[end]).toBeUndefined();
+      }
+      expect(source.selectedEntries).toEqual([initial[0], initial[31]]);
       await act(async () => source.selectCurrentPage());
       expect(source.selectedEntryRefs.map(ref => ref.entryId)).toEqual(source.currentPageIds);
       expect(source.currentPageIds.at(-1)).toBe("99999");

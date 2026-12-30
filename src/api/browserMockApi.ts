@@ -3731,6 +3731,7 @@ function updateMockManagedScope(request?: UpdateManagedScopePolicyRequest): Mana
 function mockAiManagementStatus(): AiManagementStatus {
   const enabledScopes = mockManagedScopeState.filter((scope) => scope.enabled);
   return {
+    workerState: "running",
     enabledScopeCount: enabledScopes.length,
     managedEntryCount: enabledScopes.length,
     pendingJobCount: 0,

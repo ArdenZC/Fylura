@@ -326,7 +326,7 @@ export function managementMock(command: string, request: any, resolve: (ref: Ent
       const preview = { id: `op-transfer-mock-${++serial}`, fileId: ticketId, operation_type: operationType, source_path: ticket.path, target_path: target, old_name: ticket.name, new_name: name, reason: "Browser fixture manual transfer", status: "pending", risk_level: "Normal", confidence: 1, requires_confirmation: true, suggested_action: suggestedAction, is_executable: !conflict, operationFingerprint: `mock-${serial}` } as OperationPreview;
       return { ticketId, skipped, preview: conflict ? null : preview, error: conflict ? "transfer_target_exists" : null };
     });
-    const preview = { id: `preview-${++serial}`, destinationDirectory: request.destinationDirectory, rows };
+    const preview = { expandsHardLinks: false, id: `preview-${++serial}`, destinationDirectory: request.destinationDirectory, rows };
     previews.set(preview.id, preview); return preview;
   }
   if (command.endsWith("_execute")) {

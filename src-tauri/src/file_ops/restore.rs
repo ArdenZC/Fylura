@@ -388,7 +388,11 @@ pub(crate) fn restore_operation_log_with_observer(
     if let Err(error) = validate_restore_claim_path(&source, &restore_claim_path) {
         return mark_restore_manual_review(log, format!("claim_identity_mismatch: {error}"));
     }
-    let target = match validate_target_path(&PathBuf::from(&log.path_before)) {
+    let target = match super::validation::validate_operation_target(
+        Path::new(&log.path_before),
+        false,
+        (log.operation_type == "rename").then_some(source.as_path()),
+    ) {
         Ok(path) => path,
         Err(error) => return mark_restore_failed(log, error),
     };

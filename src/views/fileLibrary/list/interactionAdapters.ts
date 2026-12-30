@@ -42,7 +42,7 @@ type BrowseInteractionSource = Pick<
   | "invertSelection"
   | "clearSelection"
   | "setFocusedId"
->;
+> & { focusedIndex?: number };
 
 /**
  * Creates a component-facing Library projection. It delegates every state
@@ -103,7 +103,7 @@ export function createBrowseInteractionProjection(
 ): BrowseInteractionProjection {
   const focusedIndex = source.focusedId === null
     ? -1
-    : source.entries.findIndex((entry) => entry.entryRef.entryId === source.focusedId);
+    : source.focusedIndex ?? source.entries.findIndex((entry) => entry.entryRef.entryId === source.focusedId);
   const rowCount = source.collection?.provenance.completion === "complete"
     && source.collection.provenance.knownCount !== undefined
     ? Math.max(source.entries.length, source.collection.provenance.knownCount)

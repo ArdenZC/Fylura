@@ -1280,13 +1280,11 @@ pub(crate) fn resolve_scope(
             |row| row.get(0),
         )?;
         let path = normalize_path_text(&path);
-        let escaped = escape_like_pattern(&path);
-        clauses.push(
-            "(f.path = ? OR f.path LIKE ? ESCAPE '~' OR f.path LIKE ? ESCAPE '~')".to_string(),
-        );
-        params.push(SqlValue::Text(path));
-        params.push(SqlValue::Text(format!("{escaped}/%")));
-        params.push(SqlValue::Text(format!("{escaped}\\%")));
+
+        clauses.push("(f.path = ? OR f.path GLOB ? OR f.path GLOB ?)".to_string());
+        params.push(SqlValue::Text(path.clone()));
+        params.push(SqlValue::Text(super::descendant_glob(&path, '/')));
+        params.push(SqlValue::Text(super::descendant_glob(&path, '\\')));
     }
     let clause = if clauses.is_empty() {
         "1 = 0".to_string()
@@ -2442,17 +2440,6 @@ pub(super) fn map_saved_view_write_error(error: rusqlite::Error) -> DbError {
     } else {
         DbError::Sqlite(error)
     }
-}
-
-fn escape_like_pattern(value: &str) -> String {
-    let mut result = String::with_capacity(value.len());
-    for ch in value.chars() {
-        if matches!(ch, '~' | '%' | '_') {
-            result.push('~');
-        }
-        result.push(ch);
-    }
-    result
 }
 
 impl Database {

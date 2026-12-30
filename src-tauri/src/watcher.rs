@@ -1576,7 +1576,7 @@ fn process_backend_payload<R: Runtime>(
                     );
                     should_reconcile = true;
                 } else if !db
-                    .complete_watcher_revision(&root_id, batch.watcher_revision)
+                    .complete_applied_watcher_batch(&batch, &result)
                     .unwrap_or(false)
                 {
                     let _ = db.mark_watcher_reconciliation(

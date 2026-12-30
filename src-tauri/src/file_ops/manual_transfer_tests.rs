@@ -1855,6 +1855,71 @@ fn u1_skipped_same_name_does_not_reserve_a_batch_destination() {
     assert!(!target.join("original.txt").exists());
 }
 
+#[cfg(windows)]
+#[test]
+fn windows_directory_preview_counts_each_hard_link_and_warns() {
+    let f = Fixture::new();
+    let runtime = runtime(&f);
+    let source = f.root.join("drop-source");
+    fs::create_dir_all(source.join("nested/deeper")).unwrap();
+    fs::write(source.join("root.txt"), b"root bytes").unwrap();
+    fs::write(source.join("nested/deeper/child.txt"), b"nested bytes").unwrap();
+    fs::hard_link(source.join("root.txt"), source.join("nested/link.txt")).unwrap();
+    let tickets = runtime
+        .capture_transfer(CaptureRequest {
+            refs: vec![],
+            selection: None,
+            release_ids: vec![],
+            external_paths: vec![normalize_path(&source)],
+        })
+        .unwrap();
+    assert_eq!(tickets.len(), 1);
+    assert!(tickets[0].is_directory);
+    assert_eq!(tickets[0].relative_path, "drop-source");
+
+    let destination = f.root.join("destination");
+    fs::create_dir(&destination).unwrap();
+    let plan = preview(
+        &runtime,
+        tickets.iter().map(|ticket| ticket.id.clone()).collect(),
+        &destination,
+        TransferAction::Copy,
+        vec![],
+        vec![],
+    );
+    assert!(plan.expands_hard_links);
+    assert!(plan.rows[0].error.is_none());
+    assert_eq!(copy_size_for_test(&source), 32);
+    let request = runtime
+        .take_transfer(TransferExecuteRequest {
+            preview_id: plan.id,
+            confirmed: true,
+        })
+        .unwrap();
+    let result = execute_moves_with_persistence(&f.db, request).unwrap();
+    assert_eq!(
+        result.logs[0].status, "success",
+        "{:?}",
+        result.logs[0].error_message
+    );
+    let dest = destination.join("drop-source");
+    let identity = |p: &Path| crate::fs_safety::capture_source_object_identity(p).unwrap();
+    let original = identity(&source.join("root.txt"));
+    assert_eq!(original.link_count, Some(2));
+    let copy = identity(&dest.join("root.txt"));
+    let alias = identity(&dest.join("nested/link.txt"));
+    assert_eq!((copy.link_count, alias.link_count), (Some(1), Some(1)));
+    assert_ne!(copy.physical_key, alias.physical_key);
+    assert_ne!(copy.physical_key, original.physical_key);
+    assert_eq!(
+        fs::read(dest.join("nested/link.txt")).unwrap(),
+        b"root bytes"
+    );
+    runtime.dispose();
+    drop(runtime);
+    f.finish();
+}
+
 #[test]
 fn fl20_external_directory_copy_preserves_nested_paths_and_rejects_stale_tree_preview() {
     let f = Fixture::new();
@@ -3898,3 +3963,48 @@ fn s08_retry_rechecks_journal_status_identity_and_absent_target() {
 mod replacement_recovery;
 #[cfg(windows)]
 mod resume;
+
+#[cfg(windows)]
+#[test]
+fn windows_case_only_browse_folder_round_trip() {
+    let f = Fixture::new();
+    let runtime = runtime(&f);
+    let source = f.root.join("TestFolder");
+    let target = f.root.join("TESTFolder");
+    fs::create_dir(&source).unwrap();
+    fs::write(source.join("payload.txt"), b"payload").unwrap();
+    let ticket = capture_named(&runtime, &f.root, "TestFolder");
+    let plan = preview_named(
+        &runtime,
+        vec![ticket.id.clone()],
+        &f.root,
+        TransferAction::Rename,
+        Some("TESTFolder"),
+    );
+    assert!(plan.rows[0].error.is_none(), "{:?}", plan.rows[0].error);
+    let request = runtime
+        .take_transfer(TransferExecuteRequest {
+            preview_id: plan.id,
+            confirmed: true,
+        })
+        .unwrap();
+    let result = execute_moves_with_persistence(&f.db, request).unwrap();
+    assert_eq!(
+        result.logs[0].status, "success",
+        "{:?}",
+        result.logs[0].error_message
+    );
+    assert_eq!(
+        target.canonicalize().unwrap().file_name(),
+        target.file_name()
+    );
+    let restored =
+        restore_moves_with_persistence(&f.db, RestoreMovesRequest { logs: result.logs }).unwrap();
+    assert_eq!(restored.restored, 1, "{:?}", restored.logs[0].restore_error);
+    assert_eq!(
+        source.canonicalize().unwrap().file_name(),
+        source.file_name()
+    );
+    assert_eq!(fs::read(source.join("payload.txt")).unwrap(), b"payload");
+    runtime.dispose();
+}

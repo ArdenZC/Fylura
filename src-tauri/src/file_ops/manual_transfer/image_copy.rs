@@ -144,6 +144,7 @@ fn prepare(rt: &FileWorkspaceRuntime, request: ImageCopy) -> Result<TransferPrev
         },
     );
     Ok(TransferPreview {
+        expands_hard_links: false,
         id,
         destination_directory,
         rows: vec![row],

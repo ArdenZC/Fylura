@@ -269,7 +269,7 @@ export function FileManagementToolbar({ docked = false, panePlaces }: {
   const activeOperationKind = useOperationQueueStore((store) => store.activeOperationKind);
   const operationCanceling = useOperationQueueStore((store) => store.isOperationCanceling);
   const operationTaskBatches = useMemo(() => groupOperationLogs(operationLogs).slice(0, 12), [operationLogs]);
-  const selectedBrowseEntries = surface?.browseSource?.entries.filter((entry) =>
+  const selectedBrowseEntries = surface?.browseSource?.selectedEntries ?? surface?.browseSource?.entries.filter((entry) =>
     surface.browseSource?.selectedIds.has(entry.entryRef.entryId)
   ) ?? [];
   const [renameRange, setRenameRange] = useState<{ signature: string; index: number }>();
@@ -860,6 +860,7 @@ export function FileManagementToolbar({ docked = false, panePlaces }: {
         },
         execute: async (acceptedPlan) => {
           executionPreview.current = acceptedPlan;
+          if (acceptedPlan.expandsHardLinks) setNotice(t("fmHardLinkCopies"));
           useOperationQueueStore.setState({ activeOperationKind: "execute", isOperationCanceling: false, operationProgress: null });
           if (transferCancelRequested()) throw Error("transfer_cancelled");
           executionSent.current = true;
@@ -1017,7 +1018,8 @@ export function FileManagementToolbar({ docked = false, panePlaces }: {
       const needsReview = result.logs.some((log) => log.status === "manual_review" || log.status === "pending");
       setNotice(needsReview ? t("fmTaskNeedsReview")
         : transferCancelRequested() && result.logs.some((log) => log.status !== "success") ? t("fmCancelled")
-          : batch && (batch.failed > 0 || batch.skipped > 0) ? t(taskBatchStatus(batch, false)) : t("fmFinished"));
+          : batch && (batch.failed > 0 || batch.skipped > 0) ? t(taskBatchStatus(batch, false))
+            : acceptedPlan.expandsHardLinks ? t("fmHardLinkCopies") : t("fmFinished"));
       previewController.close("escape");
       const affectedSurface = intent.sourcePaneId ? useFileManagementStore.getState().surfaces[intent.sourcePaneId]?.read() : currentSurface();
       if (!directoryBulk && !basketBulk && intent.tickets.length > 0 && (!intent.sourceContextKey || transferSourceContextKey(affectedSurface) === intent.sourceContextKey)) affectedSurface?.clear();
@@ -1226,6 +1228,7 @@ export function FileManagementToolbar({ docked = false, panePlaces }: {
             else await previewController.closeForFileOperation();
           },
           execute: plan => {
+            if (plan.expandsHardLinks) setNotice(t("fmHardLinkCopies"));
             const request = {previewId:plan.id, confirmed:true};
             return store.transferPriority ? api.executeTransfer(request, undefined, true) : api.executeTransfer(request);
           },
@@ -1246,7 +1249,8 @@ export function FileManagementToolbar({ docked = false, panePlaces }: {
         if (outcome.kind !== "executed") throw Error(outcome.kind === "failed" ? outcome.errors[0] : "transfer_preview_stale");
         const { logs } = outcome.result;
         if (mounted.current) {
-          setNotice(logs.every(log => log.status === "success") ? t("fmFinished") : t("fmTaskNeedsReview"));
+          setNotice(!logs.every(log => log.status === "success") ? t("fmTaskNeedsReview")
+            : outcome.preview.expandsHardLinks ? t("fmHardLinkCopies") : t("fmFinished"));
           useFileManagementStore.setState({results:logs});
         }
         const directories = [outcome.preview.destinationDirectory, ...claimed.map(ticket => parentPath(ticket.path))];

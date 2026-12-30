@@ -148,7 +148,10 @@ export function BrowseMode({ locationRow, contextOpen, navigationHint }: { locat
     source.setFocusedId(entry.entryRef.entryId);
     previewController.open(previewSourceFromEntry(entry, source.collection), trigger);
   });
-  const visibleEntries = useMemo(() => showHidden ? source.entries : source.entries.filter((entry) => !entry.isHidden), [showHidden, source.entries]);
+  const { visibleEntries, visibleFocusedIndex } = source;
+  const visibleSelection = useMemo(() => showHidden
+    ? source.selectedEntries : source.selectedEntries.filter(entry => !entry.isHidden),
+  [showHidden, source.selectedEntries]);
   // Size is only summed when every selected entry is loaded and reports a
   // size; a partial sum would misstate how much is selected.
   // Retains the entries of folders the pane has already visited so an ancestor
@@ -198,11 +201,10 @@ export function BrowseMode({ locationRow, contextOpen, navigationHint }: { locat
 
   const selectedSize = useMemo(() => {
     if (source.selectedCount === 0) return null;
-    const selected = visibleEntries.filter((entry) => source.selectedIds.has(entry.entryRef.entryId));
-    if (selected.length !== source.selectedCount) return null;
-    if (selected.some((entry) => entry.size === undefined)) return null;
-    return selected.reduce((total, entry) => total + (entry.size ?? 0), 0);
-  }, [source.selectedCount, source.selectedIds, visibleEntries]);
+    if (visibleSelection.length !== source.selectedCount) return null;
+    if (visibleSelection.some((entry) => entry.size === undefined)) return null;
+    return visibleSelection.reduce((total, entry) => total + (entry.size ?? 0), 0);
+  }, [source.selectedCount, visibleSelection]);
 
   const folderTotalSize = useMemo(() => {
     return folderDirectFileSize({
@@ -229,12 +231,13 @@ export function BrowseMode({ locationRow, contextOpen, navigationHint }: { locat
   const interactionSource = useMemo(() => ({
     ...source,
     entries: visibleEntries,
+    focusedIndex: visibleFocusedIndex,
     collection: visibleCollection,
     selectCurrentPage: source.selectCurrentPage,
     invertSelection: () => source.selectIds(visibleEntries
       .filter((entry) => !source.selectedIds.has(entry.entryRef.entryId))
       .map((entry) => entry.entryRef.entryId)),
-  }), [source, visibleEntries, visibleCollection]);
+  }), [source, visibleEntries, visibleFocusedIndex, visibleCollection]);
   const interaction = useMemo(() => createBrowseInteractionProjection(interactionSource), [interactionSource]);
 
   const changeHiddenVisibility = useCallback((next: boolean) => {
@@ -245,15 +248,13 @@ export function BrowseMode({ locationRow, contextOpen, navigationHint }: { locat
     }
     setShowHidden(next);
   }, [source.clearSelection, source.entries, source.focusedId, source.setFocusedId]);
-  const focusedPreviewSource = useMemo(() => {
-    const entry = source.entries.find((item) => item.entryRef.entryId === source.focusedId);
-    if (!showHidden && entry?.isHidden) return null;
-    return previewSourceFromEntry(entry, source.collection);
-  }, [showHidden, source.collection, source.entries, source.focusedId]);
+  const focusedPreviewSource = useMemo(() =>
+    previewSourceFromEntry(visibleEntries[visibleFocusedIndex], source.collection),
+  [visibleEntries, visibleFocusedIndex, source.collection]);
 
   const siblingNavigation = useMemo(() => {
     if (focusedPreviewSource === null) return null;
-    const currentIndex = visibleEntries.findIndex((entry) => entry.entryRef.entryId === source.focusedId);
+    const currentIndex = visibleFocusedIndex;
     if (currentIndex < 0) return null;
     return createPreviewSiblingNavigation({
       source: "browse",
@@ -268,7 +269,7 @@ export function BrowseMode({ locationRow, contextOpen, navigationHint }: { locat
       },
       move: source.moveFocus
     });
-  }, [focusedPreviewSource, visibleEntries, visibleCollection, source.focusedId, source.hasMore, source.moveFocus]);
+  }, [focusedPreviewSource, visibleEntries, visibleCollection, visibleFocusedIndex, source.hasMore, source.moveFocus]);
 
   useEffect(() => {
     previewController.observeSource(focusedPreviewSource);
@@ -399,16 +400,16 @@ export function BrowseMode({ locationRow, contextOpen, navigationHint }: { locat
   useRegisterFileLibraryCommandBarSurface(hideFolderTools ? null : "browse", browseSearch, browseSearchInputRef, true, browseActions, source.loadedCount, browseFilterBadges);
 
   const selectedPreviewEntries = useMemo(() => selectedWindow(
-    visibleEntries.filter(entry => source.selectedIds.has(entry.entryRef.entryId)),
+    visibleSelection,
     entry => entry.entryRef.entryId === source.focusedId
-  ), [source.selectedIds, source.focusedId, visibleEntries]);
+  ), [visibleSelection, source.focusedId]);
   const { previewSelected, handleSpace } = useWorkspacePreview(previewController, focusedPreviewSource, siblingNavigation, selectedPreviewEntries.flatMap((entry) => {
     const projected = previewSourceFromEntry(entry, source.collection);
     return projected ? [projected] : [];
   }), source.selectedIds.size > selectedPreviewEntries.length);
 
   const contextProjection = createBrowseContextProjection({
-    entries: visibleEntries,
+    entries: visibleSelection,
     selectedIds: source.selectedIds,
     directorySelectionCount: source.directorySelection ? source.selectedCount : null,
     locationLabel: source.browse?.location.displayName ?? t("fileLibraryModeBrowse"),

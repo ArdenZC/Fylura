@@ -255,6 +255,31 @@ const COMMANDS: &[&str] = &[
 ];
 
 fn main() {
+    // libtest has no dynamic skip. Separate real-device probes from the
+    // always-on local contracts and let Cargo recount them when fixtures change.
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+        for (flag, variable) in [
+            ("has_icloud_fixture", "ZEN_CANVAS_ICLOUD_FIXTURE"),
+            (
+                "has_file_provider_fixture",
+                "ZEN_CANVAS_FILE_PROVIDER_FIXTURE",
+            ),
+            (
+                "has_external_apfs_fixture",
+                "ZEN_CANVAS_EXTERNAL_APFS_FIXTURE",
+            ),
+            ("has_exfat_fixture", "ZEN_CANVAS_EXFAT_FIXTURE"),
+            ("has_network_fixture", "ZEN_CANVAS_NETWORK_VOLUME_FIXTURE"),
+            ("has_cross_volume_fixture", "FYLURA_EXTERNAL_APFS_FIXTURE"),
+        ] {
+            println!("cargo:rustc-check-cfg=cfg({flag})");
+            println!("cargo:rerun-if-env-changed={variable}");
+            if std::env::var_os(variable).is_some() {
+                println!("cargo:rustc-cfg={flag}");
+            }
+        }
+    }
+
     tauri_build::try_build(
         tauri_build::Attributes::new()
             .app_manifest(tauri_build::AppManifest::new().commands(COMMANDS)),

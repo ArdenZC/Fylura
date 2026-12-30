@@ -220,6 +220,7 @@ impl TransferPreviewRequest {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TransferPreview {
+    pub expands_hard_links: bool,
     pub id: String,
     pub destination_directory: String,
     pub rows: Vec<TransferRow>,
@@ -1076,6 +1077,7 @@ impl FileWorkspaceRuntime {
             let target = Path::new(&operation.target_path);
             if path_entry_exists(target)? {
                 return Ok(TransferPreview {
+                    expands_hard_links: false,
                     id: new_job_id("transfer-preview"),
                     destination_directory: normalize_path(&directory),
                     rows: vec![TransferRow {
@@ -1113,6 +1115,7 @@ impl FileWorkspaceRuntime {
                 },
             );
             return Ok(TransferPreview {
+                expands_hard_links: false,
                 id,
                 destination_directory: normalize_path(&directory),
                 rows: vec![TransferRow {
@@ -1189,7 +1192,7 @@ impl FileWorkspaceRuntime {
         }
         let directory = self.resolve_transfer_destination(&request)?;
         ensure_general_file_operation_allowed(&directory)?;
-        let mut checked_trees = HashMap::<PathBuf, Result<String, String>>::new();
+        let mut checked_trees = HashMap::<PathBuf, Result<DirectoryFacts, String>>::new();
         let mut trees = Vec::new();
         for source in sources.iter().filter_map(|(_, source)| source.as_ref()) {
             if let Some(guard) = &source.tree_guard {
@@ -1211,8 +1214,8 @@ impl FileWorkspaceRuntime {
         let mut operations = Vec::new();
         let mut rows = Vec::new();
         let mut reserved = HashSet::new();
-        // Windows streaming regular-file transfers need at least these known
-        // bytes. Directories/metadata and concurrent quota changes remain
+        // Windows copies reserve logical bytes per path, including hard links.
+        // Metadata, sparse allocation and concurrent quota changes remain
         // checked by actual writes. Do not apply logical-size rejection to
         // macOS clone/sparse copies, which need not allocate that payload.
         #[cfg(windows)]
@@ -1223,6 +1226,10 @@ impl FileWorkspaceRuntime {
             .and_then(|identity| identity.platform_volume_id);
         #[cfg(windows)]
         let mut reserved_copy_bytes = 0u64;
+        #[cfg(windows)]
+        let mut expands_hard_links = false;
+        #[cfg(not(windows))]
+        let expands_hard_links = false;
         for (id, source) in sources {
             let skipped = request.skip.contains(&id);
             let source = match source {
@@ -1391,7 +1398,10 @@ impl FileWorkspaceRuntime {
                     if reserved_collision {
                         return Err("transfer_target_exists".into());
                     }
-                    if target_exists {
+                    let case_change = request.action == TransferAction::Rename
+                        && request.ticket_ids.len() == 1
+                        && crate::fs_safety::case_alias(source_path, &target);
+                    if target_exists && !case_change {
                         if !request.overwrite.contains(&id)
                             || !matches!(
                                 request.action,
@@ -1421,23 +1431,36 @@ impl FileWorkspaceRuntime {
                         }
                     }
                 }
-                let validated_tree_fingerprint = source
+                let checked = source
                     .tree_guard
                     .as_ref()
                     .and_then(|guard| checked_trees.get(&guard.root))
-                    .and_then(|result| result.as_ref().ok())
-                    .map(String::as_str);
+                    .and_then(|result| result.as_ref().ok());
+                #[cfg(windows)]
+                let copies_payload = matches!(
+                    request.action,
+                    TransferAction::Copy | TransferAction::Duplicate
+                ) || request.action == TransferAction::Move
+                    && source.identity.platform_volume_id != destination_volume;
+                // Browse tickets may not have an existing tree guard. Collect
+                // the byte estimate in the walk that binds the operation ID.
+                #[cfg(windows)]
+                let extra = if copies_payload && source.ticket.is_directory && checked.is_none() {
+                    Some(directory_facts(source_path)?)
+                } else {
+                    None
+                };
+                #[cfg(windows)]
+                let checked = checked.or(extra.as_ref());
+                let validated_tree_fingerprint = checked.map(|facts| facts.fingerprint.as_str());
                 #[cfg(windows)]
                 let required_bytes = {
-                    let copies_payload = matches!(
-                        request.action,
-                        TransferAction::Copy | TransferAction::Duplicate
-                    ) || request.action == TransferAction::Move
-                        && source.identity.platform_volume_id != destination_volume;
-                    let bytes = if copies_payload && !source.ticket.is_directory {
-                        source.identity.size
-                    } else {
+                    let bytes = if !copies_payload {
                         0
+                    } else if source.ticket.is_directory {
+                        checked.ok_or("transfer_source_tree_changed")?.bytes
+                    } else {
+                        source.identity.size
                     };
                     let required = reserved_copy_bytes
                         .checked_add(bytes)
@@ -1449,10 +1472,13 @@ impl FileWorkspaceRuntime {
                 // tree. Reuse that verified fingerprint to bind the new
                 // operation ID instead of repeating the full walk.
                 let mut planned = if merge_directory {
-                    if validated_tree_fingerprint.is_none() {
+                    if source.tree_guard.is_none() {
                         trees.push(TreeGuard {
                             root: source_path.to_path_buf(),
-                            fingerprint: directory_tree_snapshot(source_path)?,
+                            fingerprint: match validated_tree_fingerprint {
+                                Some(fingerprint) => fingerprint.to_string(),
+                                None => directory_tree_snapshot(source_path)?,
+                            },
                         });
                     }
                     build_directory_merge_operations(
@@ -1507,6 +1533,9 @@ impl FileWorkspaceRuntime {
                 #[cfg(windows)]
                 {
                     reserved_copy_bytes = required_bytes;
+                    expands_hard_links |= copies_payload
+                        && source.ticket.is_directory
+                        && checked.is_some_and(|facts| facts.has_links);
                 }
                 for operation in planned {
                     if matches!(
@@ -1564,6 +1593,7 @@ impl FileWorkspaceRuntime {
             );
         }
         Ok(TransferPreview {
+            expands_hard_links,
             id,
             destination_directory: normalize_path(&directory),
             rows,
@@ -1649,13 +1679,21 @@ impl FileWorkspaceRuntime {
         }
         let mut validated_trees = HashMap::<String, String>::new();
         for guard in &plan.trees {
-            validated_trees.insert(normalize_path(&guard.root), validate_tree_guard(guard)?);
+            validated_trees.insert(
+                normalize_path(&guard.root),
+                validate_tree_guard(guard)?.fingerprint,
+            );
         }
         for operation in &plan.operations {
             if matches!(
                 operation.operation_type.as_str(),
                 "copy" | "duplicate" | "move" | "rename"
             ) && path_entry_exists(Path::new(&operation.target_path))?
+                && !(operation.operation_type == "rename"
+                    && crate::fs_safety::case_alias(
+                        Path::new(&operation.source_path),
+                        Path::new(&operation.target_path),
+                    ))
             {
                 return Err("transfer_target_exists".into());
             }
@@ -3331,6 +3369,23 @@ pub(crate) fn complete_browse_selection_batch(
 }
 
 pub(crate) fn directory_tree_snapshot(root: &Path) -> Result<String, String> {
+    Ok(directory_facts(root)?.fingerprint)
+}
+
+struct DirectoryFacts {
+    fingerprint: String,
+    #[cfg(windows)]
+    bytes: u64,
+    #[cfg(windows)]
+    has_links: bool,
+}
+
+#[cfg(all(test, windows))]
+pub(super) fn copy_size_for_test(root: &Path) -> u64 {
+    directory_facts(root).unwrap().bytes
+}
+
+fn directory_facts(root: &Path) -> Result<DirectoryFacts, String> {
     directory_tree_snapshot_checked(root, |path| {
         #[cfg(windows)]
         super::validation::operation_source_metadata(path)?;
@@ -3341,13 +3396,13 @@ pub(crate) fn directory_tree_snapshot(root: &Path) -> Result<String, String> {
 }
 
 pub(super) fn zip_tree_snapshot(root: &Path) -> Result<String, String> {
-    directory_tree_snapshot_checked(root, archive::check_source_ready)
+    Ok(directory_tree_snapshot_checked(root, archive::check_source_ready)?.fingerprint)
 }
 
 fn directory_tree_snapshot_checked(
     root: &Path,
     check_entry: fn(&Path) -> Result<(), String>,
-) -> Result<String, String> {
+) -> Result<DirectoryFacts, String> {
     check_entry(root)?;
     let root_identity = crate::fs_safety::capture_source_object_identity(root)
         .map_err(|error| error.to_string())?;
@@ -3370,10 +3425,20 @@ fn directory_tree_snapshot_checked(
         root_namespace.platform_volume_id.as_deref(),
         check_entry,
     )?;
-    Ok(snapshot.finish())
+    Ok(DirectoryFacts {
+        #[cfg(windows)]
+        bytes: snapshot.bytes,
+        #[cfg(windows)]
+        has_links: snapshot.has_links,
+        fingerprint: snapshot.finish(),
+    })
 }
 
 struct TransferTreeSnapshot {
+    #[cfg(windows)]
+    bytes: u64,
+    #[cfg(windows)]
+    has_links: bool,
     records: Vec<String>,
     unordered: Option<crate::fs_safety::identity::OrderIndependentDigest>,
     name_budget: crate::fs_safety::identity::DirectoryEntryNameBudget,
@@ -3383,6 +3448,10 @@ struct TransferTreeSnapshot {
 impl TransferTreeSnapshot {
     fn new() -> Self {
         Self {
+            #[cfg(windows)]
+            bytes: 0,
+            #[cfg(windows)]
+            has_links: false,
             records: Vec::new(),
             unordered: None,
             name_budget: crate::fs_safety::identity::DirectoryEntryNameBudget::default(),
@@ -3493,6 +3562,15 @@ fn collect_directory_tree(
             )?;
         } else if path.is_file() {
             validate_source_path(&path)?;
+            #[cfg(windows)]
+            {
+                // The Windows copy path materializes each name independently.
+                snapshot.bytes = snapshot
+                    .bytes
+                    .checked_add(identity.size)
+                    .ok_or("storage_insufficient_space")?;
+                snapshot.has_links |= physical_identity.link_count.is_some_and(|n| n > 1);
+            }
             snapshot.push(
                 format!("{relative_display}:file:{physical_identity:?}:{identity:?}"),
                 *entry_count,
@@ -3504,10 +3582,10 @@ fn collect_directory_tree(
     Ok(())
 }
 
-fn validate_tree_guard(guard: &TreeGuard) -> Result<String, String> {
-    let fingerprint = directory_tree_snapshot(&guard.root)?;
-    if fingerprint == guard.fingerprint {
-        Ok(fingerprint)
+fn validate_tree_guard(guard: &TreeGuard) -> Result<DirectoryFacts, String> {
+    let facts = directory_facts(&guard.root)?;
+    if facts.fingerprint == guard.fingerprint {
+        Ok(facts)
     } else {
         Err("transfer_source_tree_changed".into())
     }
@@ -3579,7 +3657,7 @@ fn validate_independent_renames(
             return Err("transfer_target_exists".into());
         }
     }
-    if !originals.is_disjoint(&targets) {
+    if !(cfg!(windows) && sources.len() == 1) && !originals.is_disjoint(&targets) {
         return Err("transfer_target_exists".into());
     }
     Ok(())

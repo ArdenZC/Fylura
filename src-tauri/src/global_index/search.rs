@@ -1,3 +1,5 @@
+pub(super) mod canonical;
+
 #[cfg(test)]
 #[path = "tests/extension_single_key_tests.rs"]
 mod extension_single_key_tests;
@@ -266,7 +268,15 @@ fn search_global_entries_candidates_on_connection(
     let target = target.min(MAX_TIER_CANDIDATES);
     // SQLite lower() only folds ASCII. Use the same key as the persisted
     // name, cursor and continuation before separating exact and prefix hits.
-    let (mut results, mut seen) = search_fast_tiers(conn, &query.to_lowercase(), target)?;
+    let lowered = query.to_lowercase();
+    let (mut results, mut seen) = if !query.is_ascii() && canonical::forms(&lowered).len() > 1 {
+        // Apply LIMIT after uniting equivalent keys in each ordered tier.
+        let rows = super::pages::canonical_fast_candidates(conn, query, target as usize)?;
+        let seen = rows.iter().map(|row| row.id.clone()).collect();
+        (rows, seen)
+    } else {
+        search_fast_tiers(conn, &lowered, target)?
+    };
 
     if results.len() < target as usize && short_literal(query) {
         if has_searchable_fts_source(conn)? {
@@ -322,7 +332,7 @@ fn search_global_entries_candidates_on_connection(
 }
 
 pub(super) fn short_literal(query: &str) -> bool {
-    !query.is_empty() && !query.contains('\0') && query.chars().nth(2).is_none()
+    !query.is_empty() && !query.contains('\0') && canonical::nfc(query).chars().nth(2).is_none()
 }
 
 pub(super) fn has_searchable_fts_source(conn: &Connection) -> Result<bool, DbError> {
@@ -380,14 +390,17 @@ pub(crate) fn complete_transient_catalog_search(
     filename_search: &FilenameSearchManager,
     prepared: PreparedTransientCatalogSearch,
 ) -> Result<Vec<GlobalSearchResult>, DbError> {
-    let transient = filename_search
-        .search_active_transient_catalogs(
+    let mut transient = Vec::new();
+    for form in canonical::forms(&prepared.query) {
+        if let Some(rows) = filename_search.search_active_transient_catalogs(
             &prepared.active_catalogs,
-            &prepared.query,
+            &form,
             prepared.target,
             0,
-        )
-        .unwrap_or_default();
+        ) {
+            transient.extend(rows);
+        }
+    }
     let merged = merge_transient_results(
         &prepared.query,
         prepared.durable_candidates,
@@ -449,12 +462,12 @@ fn merge_transient_results(
         by_id.entry(result.id.clone()).or_insert(result);
     }
     let short = short_literal(query);
-    let query = query.to_lowercase();
+    let query = canonical::key(query);
     let mut ranked = by_id
         .into_values()
         .map(|result| {
-            let name = result.name.to_lowercase();
-            let extension = result.extension.to_lowercase();
+            let name = canonical::key(&result.name);
+            let extension = canonical::key(&result.extension);
             let path = result.path.to_lowercase();
             let tier = if name == query {
                 0
@@ -1367,7 +1380,15 @@ fn extension_prefix_upper_bound(query: &str) -> Option<String> {
 // Let the trigram tokenizer perform its own case folding. Rust lowercasing
 // can change the number of code points and thus the indexed trigrams.
 pub(super) fn fts_phrase(query: &str) -> String {
-    format!("\"{}\"", query.replace('"', "\"\""))
+    let quote = |s: &str| format!("\"{}\"", s.replace('"', "\"\""));
+    if query.is_ascii() {
+        return quote(query);
+    }
+    canonical::forms(query)
+        .iter()
+        .map(|s| quote(s))
+        .collect::<Vec<_>>()
+        .join(" OR ")
 }
 
 fn search_fts(

@@ -752,10 +752,18 @@ pub async fn update_managed_scope_policy<R: Runtime>(
 }
 
 #[tauri::command]
-pub async fn get_ai_management_status(
+pub async fn get_ai_management_status<R: Runtime>(
+    app: tauri::AppHandle<R>,
     db: State<'_, Database>,
 ) -> Result<AiManagementStatus, String> {
-    managed_db_task(db.inner().clone(), move |db| db.ai_management_status()).await
+    use tauri::Manager;
+    let mut status =
+        managed_db_task(db.inner().clone(), move |db| db.ai_management_status()).await?;
+    status.worker_state = Some(
+        app.try_state::<super::ManagedAiWorker>()
+            .map_or(ManagedWorkerState::Unavailable, |worker| worker.state()),
+    );
+    Ok(status)
 }
 
 fn global_index_database_error(error: DbError) -> String {

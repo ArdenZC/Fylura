@@ -48,7 +48,7 @@ existing Main-only capture/preview/confirm/execute permission boundary.
 | `add_managed_scope` | `main_state_mutation` | main | Add an explicit AI-managed scope | default | yes | managed scope isolation tests |
 | `remove_managed_scope` | `main_state_mutation` | main | Remove an AI-managed scope | default | yes | managed scope isolation tests |
 | `update_managed_scope_policy` | `main_state_mutation` | main | Update AI processing policy for a scope | default | yes | managed scope isolation tests |
-| `get_ai_management_status` | `read_only` | main | Read AI-managed queue status | default | no | managed scope isolation tests |
+| `get_ai_management_status` | `read_only` | main | Read AI-managed queue status and worker recovery / availability | default | no | managed scope isolation tests |
 | `get_paged_files` | `read_only` | main | Read file library | default | no | capability allow-list |
 | `query_file_library_v2` | `read_only` | main | Read the durable File Library query snapshot | default | no | File Library V2 query tests |
 | `resolve_file_library_exact_count_v2` | `read_only` | main | Resolve a deferred exact count bound to the canonical query snapshot | default | no | File Library V2 deferred-count tests |
@@ -69,7 +69,7 @@ existing Main-only capture/preview/confirm/execute permission boundary.
 | `file_workspace_basket_clear` | `main_state_mutation` | main | Clear persisted basket entries on explicit user request | default | yes | basket lifecycle tests |
 | `file_workspace_basket_reconcile_moves` | `main_state_mutation` | main | Update persisted basket location only from a successful journaled Move log and matching destination physical identity | default | yes | basket move reconciliation tests |
 | `file_workspace_sync_plan` | `main_state_mutation` | main | Compare two Browse-bound local roots. Resume a pending scan with its single-use cursor. Only a completed scan can prepare Transfer or Safe Trash previews. No execution. | default | yes | S06 tree sync |
-| `file_workspace_transfer_preview` | `main_state_mutation` | main | Prepare session-bound, same-folder PNG image copy or identity-bound manual Copy/Move previews and non-overwrite conflicts, reject overlapping Browse roots for sync Copy and folder creation | default | yes | U1 transfer regressions |
+| `file_workspace_transfer_preview` | `main_state_mutation` | main | Prepare session-bound, same-folder PNG image copy or identity-bound manual Copy/Move previews with Windows hard-link expansion notice and non-overwrite conflicts, reject overlapping Browse roots for sync Copy and folder creation | default | yes | U1 transfer regressions |
 | `file_workspace_transfer_tasks` | `read_only` | main | Project scheduled tasks with first source and destination, item progress and queue order | default | yes | Transfer queue tests |
 | `file_workspace_transfer_control` | `main_state_mutation` | main | Reorder or cancel a queued or active preview-bound Transfer, pause at item boundaries, resume or pace streaming copies | default | yes | Transfer control regression |
 | `file_workspace_transfer_execute` | `filesystem_mutation` | main | Execute confirmed opaque preview through existing cancellation, journal and reconciliation. PNG creates revalidate the active preview and original before publishing without replacement. Duplicate review additionally revalidates group revision, keeper, copy identities and full hashes before Safe Trash | default | yes | U1 transfer regressions |

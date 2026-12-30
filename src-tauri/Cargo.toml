@@ -73,6 +73,7 @@ csv = "1.4"
 dirs = "5"
 flate2 = "1"
 gif = { version = "0.14.2", default-features = false, features = ["std"] }
+icu_normalizer = { version = "2.2", default-features = false, features = ["compiled_data"] }
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "bmp", "webp", "tiff"] }
 heifer = { version = "1.11", default-features = false, features = ["heic", "avif"] }
 resvg = { version = "0.51", default-features = false, features = ["text", "system-fonts"] }

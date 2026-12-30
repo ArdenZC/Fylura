@@ -1570,6 +1570,7 @@ export interface ManagedScope {
 }
 
 export interface AiManagementStatus {
+  workerState?: "recovering" | "running" | "unavailable";
   enabledScopeCount: number;
   managedEntryCount: number;
   pendingJobCount: number;

@@ -243,7 +243,17 @@ pub struct ManagedEntry {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
+pub enum ManagedWorkerState {
+    Recovering,
+    Running,
+    Unavailable,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub struct AiManagementStatus {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worker_state: Option<ManagedWorkerState>,
     pub enabled_scope_count: i64,
     pub managed_entry_count: i64,
     pub pending_job_count: i64,

@@ -560,7 +560,13 @@ fn atomic_move_noreplace_with_claim_path_and_observer_uncoordinated(
         }
     }
     let target_exists = std::fs::symlink_metadata(target).is_ok();
-    if target_exists && !(cfg!(target_os = "macos") && same_macos_namespace_entry(source, target)) {
+    if target_exists
+        && !(cfg!(target_os = "macos") && same_macos_namespace_entry(source, target))
+        && !(matches!(
+            operation,
+            AtomicMoveOperation::Rename | AtomicMoveOperation::Restore
+        ) && super::case_alias(source, target))
+    {
         return Err(AtomicMoveError::TargetExists);
     }
     // Windows reparse points must not enter a mutation path. On macOS the

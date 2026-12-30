@@ -24,6 +24,7 @@ pub fn reconcile_pending_operation_journal(db: &Database) -> Result<usize, Strin
             operation_journal_path_state(before, |path| journal_identity_matches(&log, path));
         let after_state =
             operation_journal_path_state(after, |path| journal_target_identity_matches(&log, path));
+        let (before_state, after_state) = rename_path_states(&log, before_state, after_state);
         let claim_state = claim.map_or(OperationJournalPathState::Missing, |path| {
             operation_journal_path_state(path, |candidate| {
                 journal_identity_matches(&log, candidate)
@@ -242,6 +243,11 @@ pub fn reconcile_pending_operation_journal(db: &Database) -> Result<usize, Strin
             let after_state = operation_journal_path_state(after, |path| {
                 operation_restore_identity_matches(&log, path)
             });
+            let observed_after = after_state;
+            let (before_state, after_state) = rename_path_states(&log, before_state, after_state);
+            let source_path_reappeared = source_path_reappeared
+                && !(observed_after == OperationJournalPathState::Matches
+                    && after_state == OperationJournalPathState::Missing);
             let claim_state = claim.map_or(OperationJournalPathState::Missing, |path| {
                 operation_journal_path_state(path, |candidate| {
                     restore_claim_identity_matches(&log, candidate)
@@ -1050,6 +1056,8 @@ pub(crate) fn operation_restore_final_identity_check(
     }
     let source = Path::new(&log.path_after);
     match fs::symlink_metadata(source) {
+        Ok(_) if log.operation_type == "rename"
+            && crate::fs_safety::case_alias(Path::new(&log.path_before), source) => {}
         Ok(_) => {
             return Err(crate::recovery::RecoveryFailure::new(
                 crate::recovery::RecoveryErrorCode::RestoreSourcePathReappeared,
@@ -1121,4 +1129,24 @@ pub(crate) fn classify_operation_journal_path_state(
         Err(error) if error.kind() == io::ErrorKind::NotFound => OperationJournalPathState::Missing,
         Err(_) => OperationJournalPathState::Unreadable,
     }
+}
+
+// Both paths can resolve after a case-only rename. Count a spelling as absent
+// only after both identity checks and an exact on-disk name check succeeded.
+fn rename_path_states(
+    log: &OperationLogDto,
+    before: OperationJournalPathState,
+    after: OperationJournalPathState,
+) -> (OperationJournalPathState, OperationJournalPathState) {
+    use OperationJournalPathState::{Matches, Missing};
+    if log.operation_type == "rename" && before == Matches && after == Matches {
+        let (a, b) = (Path::new(&log.path_before), Path::new(&log.path_after));
+        if crate::fs_safety::case_alias(a, b) {
+            return (Matches, Missing);
+        }
+        if crate::fs_safety::case_alias(b, a) {
+            return (Missing, Matches);
+        }
+    }
+    (before, after)
 }

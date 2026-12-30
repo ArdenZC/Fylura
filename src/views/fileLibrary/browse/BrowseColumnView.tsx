@@ -72,12 +72,13 @@ export function BrowseColumnView({
     const cached = isCurrent ? source.entries : cachedColumns.get(crumb.pathRef.id) ?? null;
     const entries = cached === null
       ? null
+      : isCurrent && source.visibleEntries ? source.visibleEntries
       : showHidden ? cached : cached.filter((entry) => !entry.isHidden);
     return { crumb, index, isCurrent, entries, rawCount: cached?.length ?? 0 };
   });
   const currentColumn = columns.at(-1);
-  const selectedFiles = currentColumn?.entries?.filter((entry) =>
-    entry.entryKind === "file" && source.selectedIds.has(entry.entryRef.entryId)) ?? [];
+  const selectedFiles = (source.selectedEntries ?? currentColumn?.entries ?? []).filter((entry) =>
+    entry.entryKind === "file" && (showHidden || !entry.isHidden) && source.selectedIds.has(entry.entryRef.entryId));
   // Finder only shows the preview column for a single selected file. A folder
   // selection or a multi-selection keeps the columns alone; the Inspector
   // still owns the full selection summary.

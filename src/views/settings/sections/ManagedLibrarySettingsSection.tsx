@@ -33,6 +33,11 @@ export function ManagedLibrarySettingsSection({
 }: ManagedLibrarySettingsSectionProps) {
   return (
     <SettingsSection id="settings-managed-scopes" title={t("managedScopesTitle")} description={t("managedScopesDesc")}>
+      {aiManagementStatus?.workerState === "unavailable" || aiManagementStatus?.workerState === "recovering" ? (
+        <SettingsInlineMessage tone="warning" role="status">
+          {t(aiManagementStatus.workerState === "unavailable" ? "managedWorkerUnavailable" : "managedWorkerRecovering")}
+        </SettingsInlineMessage>
+      ) : null}
       <SettingsInlineMessage tone="info" role="status">
         <span>{policyText(aiManagementStatus?.policySummary)}</span>
       </SettingsInlineMessage>

@@ -1,7 +1,7 @@
 use super::super::queries::{scoped_files_sql_with_extra_where, ScopedFilesSql};
 use super::super::*;
 use super::{
-    builtin_rules::{classify_builtin, days_since_unix, legacy_builtin_classification_rules},
+    builtin_rules::{classify_builtin, legacy_builtin_classification_rules},
     naming::{build_suggested_name, build_target_path, OrganizeRootConfig},
 };
 use crate::settings::AppSettings;
@@ -331,14 +331,14 @@ impl Database {
         settings: &AppSettings,
         expected_library_revision: Option<i64>,
     ) -> Result<(RuleExecutionSummary, i64), DbError> {
-        let rule_version = classification_version_for_rules(all_rules, settings)?;
+        let inputs = ClassificationInputs::new(all_rules, settings, current_unix_seconds())?;
         let mut conn = self.conn()?;
         let mut pages = ClassificationPages::new(&conn, scoped, mode)?;
         let mut summary = empty_classification_summary();
         let mut published_batches = 0_i64;
         while let Some(mut batch) = pages.next(&conn)? {
             summary.scanned += batch.len() as i64;
-            batch.retain(|row| should_classify_file(row, &rule_version));
+            batch.retain(|row| should_classify_file(row, &inputs));
             if batch.is_empty() {
                 continue;
             }
@@ -346,7 +346,7 @@ impl Database {
                 &mut conn,
                 &batch,
                 all_rules,
-                &rule_version,
+                &inputs,
                 settings,
                 expected_library_revision.map(|rev| rev.saturating_add(published_batches)),
             )?;
@@ -506,7 +506,8 @@ fn classification_version_for_rules(
 ) -> Result<String, DbError> {
     let rules_version = rule_version_for_rules(rules)?;
     let payload = format!(
-        "{rules_version}:tie_break=id-v1:classification=v2:folder_naming_language={}:organize_root_mode={:?}:organize_root_path={}",
+        "{rules_version}:tie_break=id-v1:classification=v3:legacy={}:folder_naming_language={}:organize_root_mode={:?}:organize_root_path={}",
+        settings.use_legacy_builtin_classification_rules,
         settings.folder_naming_language,
         settings.organize_root_mode,
         settings.organize_root_path.as_deref().unwrap_or_default()
@@ -529,14 +530,81 @@ struct RuleExecutionSnapshot {
     library_revision: i64,
 }
 
-fn should_classify_file(row: &IndexedFileRow, rule_version: &str) -> bool {
+// Freeze one evaluation instant for paging, filtering and publication. The
+// persisted 64-hex version remains an engine marker. Older versions naturally
+// trigger one refresh, without changing the rule catalog or user corrections.
+struct ClassificationInputs {
+    version: String,
+    evaluated_at: i64,
+    age_boundaries: Vec<i64>,
+    reads_risk: bool,
+}
+
+impl ClassificationInputs {
+    fn new(rules: &[Rule], settings: &AppSettings, evaluated_at: i64) -> Result<Self, DbError> {
+        let mut age_boundaries = Vec::new();
+        if settings.use_legacy_builtin_classification_rules {
+            // classify_builtin uses inclusive cutoffs at 14, 30 and 180 days.
+            age_boundaries.extend([15, 31, 181]);
+        }
+        let mut reads_risk = false;
+        for condition in rules
+            .iter()
+            .filter(|rule| rule.enabled)
+            .flat_map(|rule| &rule.groups)
+            .flat_map(|group| &group.conditions)
+        {
+            reads_risk |= condition.field.as_str() == "risk_level";
+            let days = json_value_to_i64(&condition.value);
+            match condition.operator.as_str() {
+                "olderThanDays" => age_boundaries.push(days.saturating_add(1)),
+                "newerThanDays" => age_boundaries.push(days),
+                _ => {}
+            }
+        }
+        age_boundaries.sort_unstable();
+        age_boundaries.dedup();
+        Ok(Self {
+            version: classification_version_for_rules(rules, settings)?,
+            evaluated_at,
+            age_boundaries,
+            reads_risk,
+        })
+    }
+
+    fn fingerprint(&self, row: &IndexedFileRow, risk: &str) -> String {
+        let age = age_in_days(self.evaluated_at, row.mtime);
+        let interval = self.age_boundaries.partition_point(|&day| day <= age);
+        let mut hash = blake3::Hasher::new();
+        for value in [
+            self.version.as_str(),
+            &row.path,
+            &row.name,
+            &row.extension,
+            &normalized_file_type(row),
+            risk,
+        ] {
+            hash.update(&(value.len() as u64).to_le_bytes());
+            hash.update(value.as_bytes());
+        }
+        hash.update(&[u8::from(row.is_dir), u8::from(row.is_duplicate)]);
+        hash.update(&(interval as u64).to_le_bytes());
+        hash.finalize().to_hex().to_string()
+    }
+}
+
+fn age_in_days(now: i64, mtime: i64) -> i64 {
+    now.saturating_sub(mtime).max(0) / 86_400
+}
+
+fn should_classify_file(row: &IndexedFileRow, inputs: &ClassificationInputs) -> bool {
     if row_has_protected_classification(row) {
         return false;
     }
     row.last_classified_at == 0
-        || row.classified_rule_version != rule_version
         || row.last_classified_mtime != row.mtime
         || row.last_classified_size != row.size
+        || row.classified_rule_version != inputs.fingerprint(row, &row.risk_level)
 }
 
 fn row_has_protected_classification(row: &IndexedFileRow) -> bool {
@@ -578,13 +646,13 @@ fn execute_classification_batch(
     conn: &mut Connection,
     batch: &[IndexedFileRow],
     all_rules: &[Rule],
-    rule_version: &str,
+    inputs: &ClassificationInputs,
     settings: &AppSettings,
     expected_library_revision: Option<i64>,
 ) -> Result<RuleExecutionSummary, DbError> {
     let mut updated = 0_i64;
     let mut needs_confirmation = 0_i64;
-    let classified_at = current_unix_seconds();
+    let classified_at = inputs.evaluated_at;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     // A new page can see concurrent library changes. Reject such a page before
     // it can publish anything outside the confirmed V2 snapshot.
@@ -622,11 +690,22 @@ fn execute_classification_batch(
                   AND is_stale = ?23 AND classification_status = ?24
                   AND lifecycle = ?25 AND name = ?26 COLLATE BINARY
                   AND extension = ?27 COLLATE BINARY AND ctime = ?28
+                  AND is_dir = ?29 AND file_type = ?30 AND risk_level = ?31
+                  AND EXISTS (SELECT 1 FROM active_duplicate_membership AS dg
+                              WHERE dg.file_id = files.id) = ?32
                 "#,
         )?;
 
         for row in batch {
-            let classification = classify_indexed_file(row, all_rules, settings)?;
+            let classification = classify_indexed_file_at(row, all_rules, settings, classified_at)?;
+            // An explicit risk condition consumes the pre-write value. Otherwise
+            // the engine's own risk assignment must not force a second pass.
+            let risk = if inputs.reads_risk {
+                &row.risk_level
+            } else {
+                &classification.risk_level
+            };
+            let fingerprint = inputs.fingerprint(row, risk);
             // The selection snapshot can predate a user correction, a rename
             // or another writer's classification. Compare at write time.
             let changed = stmt.execute(params![
@@ -645,7 +724,7 @@ fn execute_classification_batch(
                 classification.matched_rules,
                 bool_to_i64(classification.requires_confirmation),
                 classified_at,
-                rule_version,
+                fingerprint,
                 row.mtime,
                 row.size,
                 row.matched_rules,
@@ -657,7 +736,11 @@ fn execute_classification_batch(
                 row.lifecycle,
                 row.name,
                 row.extension,
-                row.ctime
+                row.ctime,
+                row.is_dir,
+                row.file_type,
+                row.risk_level,
+                row.is_duplicate
             ])?;
             if changed == 1 {
                 updated += 1;
@@ -686,8 +769,18 @@ pub(crate) fn classify_indexed_file(
     all_rules: &[Rule],
     settings: &AppSettings,
 ) -> Result<ClassificationUpdate, DbError> {
+    classify_indexed_file_at(row, all_rules, settings, current_unix_seconds())
+}
+
+fn classify_indexed_file_at(
+    row: &IndexedFileRow,
+    all_rules: &[Rule],
+    settings: &AppSettings,
+    evaluated_at: i64,
+) -> Result<ClassificationUpdate, DbError> {
     let file_type = normalized_file_type(row);
-    let safety = classify_builtin(row, &file_type);
+    let age_days = age_in_days(evaluated_at, row.mtime);
+    let safety = classify_builtin(row, &file_type, age_days);
     let builtin = if settings.use_legacy_builtin_classification_rules {
         safety.clone()
     } else {
@@ -699,7 +792,7 @@ pub(crate) fn classify_indexed_file(
     let mut candidates = all_rules
         .iter()
         .filter_map(|rule| {
-            evaluate_rule(rule, row, &file_type)
+            evaluate_rule(rule, row, &file_type, age_days)
                 .then_some((rule.weight + rule.priority * 0.1, rule))
         })
         .collect::<Vec<_>>();
@@ -820,14 +913,14 @@ fn matched_rule_marker(rule: &Rule) -> String {
     }
 }
 
-fn evaluate_rule(rule: &Rule, row: &IndexedFileRow, file_type: &str) -> bool {
+fn evaluate_rule(rule: &Rule, row: &IndexedFileRow, file_type: &str, age_days: i64) -> bool {
     if !rule.enabled || rule.groups.is_empty() {
         return false;
     }
     let results = rule
         .groups
         .iter()
-        .map(|group| evaluate_group(group, row, file_type))
+        .map(|group| evaluate_group(group, row, file_type, age_days))
         .collect::<Vec<_>>();
     match &rule.root_operator {
         RuleOperator::And => results.iter().all(|value| *value),
@@ -836,14 +929,19 @@ fn evaluate_rule(rule: &Rule, row: &IndexedFileRow, file_type: &str) -> bool {
     }
 }
 
-fn evaluate_group(group: &RuleConditionGroup, row: &IndexedFileRow, file_type: &str) -> bool {
+fn evaluate_group(
+    group: &RuleConditionGroup,
+    row: &IndexedFileRow,
+    file_type: &str,
+    age_days: i64,
+) -> bool {
     if group.conditions.is_empty() {
         return false;
     }
     let results = group
         .conditions
         .iter()
-        .map(|condition| evaluate_condition(condition, row, file_type))
+        .map(|condition| evaluate_condition(condition, row, file_type, age_days))
         .collect::<Vec<_>>();
     match &group.operator {
         RuleOperator::Or => results.iter().any(|value| *value),
@@ -852,7 +950,12 @@ fn evaluate_group(group: &RuleConditionGroup, row: &IndexedFileRow, file_type: &
     }
 }
 
-fn evaluate_condition(condition: &RuleCondition, row: &IndexedFileRow, file_type: &str) -> bool {
+fn evaluate_condition(
+    condition: &RuleCondition,
+    row: &IndexedFileRow,
+    file_type: &str,
+    age_days: i64,
+) -> bool {
     let raw = condition_value(&condition.field, row, file_type);
     let expected = json_value_to_string(&condition.value).trim().to_lowercase();
     if expected.is_empty() {
@@ -866,8 +969,8 @@ fn evaluate_condition(condition: &RuleCondition, row: &IndexedFileRow, file_type
         }
         "greaterThan" => raw.parse::<f64>().unwrap_or(0.0) > json_value_to_f64(&condition.value),
         "lessThan" => raw.parse::<f64>().unwrap_or(0.0) < json_value_to_f64(&condition.value),
-        "olderThanDays" => days_since_unix(row.mtime) > json_value_to_i64(&condition.value),
-        "newerThanDays" => days_since_unix(row.mtime) < json_value_to_i64(&condition.value),
+        "olderThanDays" => age_days > json_value_to_i64(&condition.value),
+        "newerThanDays" => age_days < json_value_to_i64(&condition.value),
         operator => matches_rule_text(&raw, operator, &expected),
     }
 }
@@ -1094,6 +1197,35 @@ mod concurrent_classification_tests {
     }
 
     #[test]
+    fn incremental_inputs_follow_path_and_age_without_overwriting_user_corrections() {
+        let dir = TestDir::new();
+        let db = dir.database();
+        seed_files(&db, 1);
+        let conn = db.conn().unwrap();
+        let mut pages =
+            ClassificationPages::new(&conn, scoped_files_sql(None), RuleExecutionMode::InboxOnly)
+                .unwrap();
+        let mut row = pages.next(&conn).unwrap().unwrap().remove(0);
+        let settings = AppSettings {
+            use_legacy_builtin_classification_rules: true,
+            ..Default::default()
+        };
+        let snapshot =
+            |age: i64| ClassificationInputs::new(&[], &settings, 3 + 86_400 * age).unwrap();
+        let inputs = snapshot(13);
+        row.last_classified_at = 1;
+        row.last_classified_size = row.size;
+        row.last_classified_mtime = row.mtime;
+        row.classified_rule_version = inputs.fingerprint(&row, &row.risk_level);
+        assert!(!should_classify_file(&row, &snapshot(14)));
+        assert!(should_classify_file(&row, &snapshot(15)));
+        row.path = "/other/same.txt".into();
+        assert!(should_classify_file(&row, &inputs));
+        row.matched_rules = r#"["user_correction"]"#.into();
+        assert!(!should_classify_file(&row, &inputs));
+    }
+
+    #[test]
     fn inbox_scope_and_paths_work_with_one_pool_slot_available() {
         let dir = TestDir::new();
         let db = dir.database();
@@ -1208,7 +1340,7 @@ mod concurrent_classification_tests {
             &mut conn,
             &batch,
             &[],
-            "stale",
+            &ClassificationInputs::new(&[], &AppSettings::default(), 1).unwrap(),
             &AppSettings::default(),
             Some(revision),
         )
@@ -1246,7 +1378,7 @@ mod concurrent_classification_tests {
         let settings = AppSettings::default();
         let mut a = legacy_builtin_classification_rules()
             .into_iter()
-            .find(|rule| evaluate_rule(rule, &row, "Document"))
+            .find(|rule| evaluate_rule(rule, &row, "Document", 1))
             .expect("matching rule");
         a.id = "a".into();
         let mut b = a.clone();
@@ -1265,8 +1397,15 @@ mod concurrent_classification_tests {
             [],
         )
         .unwrap();
-        let result =
-            execute_classification_batch(&mut conn, &[row], &[], "stale", &settings, None).unwrap();
+        let result = execute_classification_batch(
+            &mut conn,
+            &[row],
+            &[],
+            &ClassificationInputs::new(&[], &settings, 1).unwrap(),
+            &settings,
+            None,
+        )
+        .unwrap();
         assert_eq!(
             (result.updated, result.skipped, result.needs_confirmation),
             (0, 1, 0)

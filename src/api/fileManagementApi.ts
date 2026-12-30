@@ -15,7 +15,7 @@ export interface PersistentBasketEntry {
 }
 export interface PersistentBasketPage { entries: PersistentBasketEntry[]; total: number }
 export interface TransferPreviewRow { ticketId: string; preview: OperationPreview | null; error: string | null; skipped: boolean }
-export interface TransferPreview { id: string; destinationDirectory: string; rows: TransferPreviewRow[] }
+export interface TransferPreview { expandsHardLinks?: boolean; id: string; destinationDirectory: string; rows: TransferPreviewRow[] }
 export interface SavedPlace { id: string; name: string; routingHint: string; favorite: boolean; visitedAt: number; unavailable: boolean; current?: boolean }
 export type KnownLocationKind = "folder" | "volume" | "cloud_provider";
 export type VolumeAvailability = "unknown" | "available" | "connected_unverified" | "permission_required" | "offline";

@@ -1322,7 +1322,7 @@ impl Database {
         let conn = self.conn()?;
         let placeholders = vec!["?"; root_ids.len()].join(",");
         let sql = format!(
-            "SELECT f.id, f.path, f.size, f.mtime, f.is_stale, fp.identity_status, fp.platform_kind, fp.platform_volume_id, fp.platform_file_id, fp.physical_key, fp.size, fp.modified_ns, fp.full_hash, fp.fingerprint_status, fp.revision FROM files AS f LEFT JOIN file_fingerprints AS fp ON fp.file_id = f.id WHERE f.is_dir = 0 AND f.is_stale = 0 AND f.size >= ? AND EXISTS (SELECT 1 FROM scan_roots AS r WHERE r.id IN ({placeholders}) AND r.enabled = 1 AND r.source_kind = 'file_library' AND (f.path = r.normalized_path OR f.path LIKE r.normalized_path || '/%' OR f.path LIKE r.normalized_path || '\\%')) ORDER BY f.size DESC, f.path COLLATE NOCASE ASC"
+            "SELECT f.id, f.path, f.size, f.mtime, f.is_stale, fp.identity_status, fp.platform_kind, fp.platform_volume_id, fp.platform_file_id, fp.physical_key, fp.size, fp.modified_ns, fp.full_hash, fp.fingerprint_status, fp.revision FROM files AS f LEFT JOIN file_fingerprints AS fp ON fp.file_id = f.id WHERE f.is_dir = 0 AND f.is_stale = 0 AND f.size >= ? AND EXISTS (SELECT 1 FROM scan_roots AS sr WHERE sr.id IN ({placeholders}) AND sr.enabled = 1 AND sr.source_kind = 'file_library' AND {SCAN_ROOT_CONTAINS_FILE}) ORDER BY f.size DESC, f.path COLLATE NOCASE ASC"
         );
         let mut values = Vec::<rusqlite::types::Value>::with_capacity(root_ids.len() + 1);
         values.push(minimum_size.into());
@@ -1753,14 +1753,10 @@ pub(crate) fn invalidate_analysis_findings_for_root_tx(
     root_path: &str,
 ) -> Result<usize, DbError> {
     let root = trim_trailing_path_separators(root_path);
-    let escaped = root
-        .replace('~', "~~")
-        .replace('%', "~%")
-        .replace('_', "~_");
     let now = current_unix_seconds();
     tx.execute(
-        "UPDATE analysis_findings SET status = 'stale', stale_at = ?1, revision = revision + 1, updated_at = ?1 WHERE status = 'active' AND path_snapshot IS NOT NULL AND (path_snapshot = ?2 OR path_snapshot LIKE ?3 ESCAPE '~' OR path_snapshot LIKE ?4 ESCAPE '~')",
-        params![now, root, format!("{escaped}/%"), format!("{escaped}\\%")],
+        "UPDATE analysis_findings SET status = 'stale', stale_at = ?1, revision = revision + 1, updated_at = ?1 WHERE status = 'active' AND path_snapshot IS NOT NULL AND (path_snapshot = ?2 OR path_snapshot GLOB ?3 OR path_snapshot GLOB ?4)",
+        params![now, root, descendant_glob(root, '/'), descendant_glob(root, '\\')],
     )
     .map_err(DbError::from)
 }

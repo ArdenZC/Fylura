@@ -813,7 +813,14 @@ fn validate_archive_path_types(
 // Publication still uses atomic no-replace on the destination filesystem.
 fn reservation_key(path: &Path) -> PathBuf {
     if cfg!(any(windows, target_os = "macos")) {
-        PathBuf::from(path.to_string_lossy().to_lowercase())
+        // Only the reservation key is normalized. Keep the selected
+        // output name and atomic no-replace publication unchanged.
+        let folded = path.to_string_lossy().to_lowercase();
+        PathBuf::from(
+            icu_normalizer::ComposingNormalizerBorrowed::new_nfc()
+                .normalize(&folded)
+                .as_ref(),
+        )
     } else {
         path.to_owned()
     }
@@ -1452,6 +1459,8 @@ mod tests {
                 ("ä.txt", b"two"),
                 ("Doc/A.txt", b"three"),
                 ("doc/a.txt", b"four"),
+                ("Café.txt", b"five"),
+                ("Cafe\u{301}.txt", b"six"),
             ],
         );
         let dest = temp.path().join("out");
@@ -1466,8 +1475,12 @@ mod tests {
             |_| {},
         )
         .unwrap();
-        assert_eq!(files.len(), 4);
-        for (path, expected) in files.iter().zip(["one", "two", "three", "four"]) {
+        assert_eq!(files.len(), 6);
+        assert_ne!(reservation_key(&files[4]), reservation_key(&files[5]));
+        for (path, expected) in files
+            .iter()
+            .zip(["one", "two", "three", "four", "five", "six"])
+        {
             assert_eq!(fs::read_to_string(path).unwrap(), expected);
         }
     }

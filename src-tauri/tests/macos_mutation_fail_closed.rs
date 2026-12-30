@@ -921,28 +921,23 @@ fn macos_expanded_adversarial_attack_matrix_reports_zero_wrong_commit_or_loss() 
 }
 
 #[test]
+#[cfg_attr(
+    not(has_cross_volume_fixture),
+    ignore = "NOT VERIFIED - FYLURA_EXTERNAL_APFS_FIXTURE not provided"
+)]
 fn macos_cross_volume_source_mutation_is_rejected_when_real_fixture_is_provided() {
     use fylura_tauri::fs_safety::source_claim::{
         lock_claim_test_hooks, set_claim_test_hook, ClaimTestPoint,
     };
     use std::os::unix::fs::MetadataExt;
 
-    let Some(fixture_root) =
-        std::env::var_os("FYLURA_EXTERNAL_APFS_FIXTURE").map(std::path::PathBuf::from)
-    else {
-        println!(
-            "macOS cross-volume source mutation: SKIPPED — REAL FIXTURE NOT PROVIDED; NOT VERIFIED — fixture unavailable env=FYLURA_EXTERNAL_APFS_FIXTURE"
-        );
-        return;
-    };
-    if !fixture_root.exists() {
-        println!(
-            "macOS cross-volume source mutation: SKIPPED — REAL FIXTURE NOT PROVIDED; NOT VERIFIED — fixture unavailable missing_path={}"
-            ,
-            fixture_root.display()
-        );
-        return;
-    }
+    let fixture_root = std::env::var_os("FYLURA_EXTERNAL_APFS_FIXTURE")
+        .map(std::path::PathBuf::from)
+        .expect("NOT VERIFIED - FYLURA_EXTERNAL_APFS_FIXTURE not provided");
+    assert!(
+        fixture_root.is_absolute() && fixture_root.exists(),
+        "NOT VERIFIED - invalid FYLURA_EXTERNAL_APFS_FIXTURE"
+    );
     let external_root = if fixture_root.is_dir() {
         fixture_root
     } else {
@@ -971,12 +966,9 @@ fn macos_cross_volume_source_mutation_is_rejected_when_real_fixture_is_provided(
         .expect("target volume metadata")
         .dev();
     if source_device == target_device {
-        println!(
-            "macOS cross-volume source mutation: SKIPPED — REAL FIXTURE NOT PROVIDED; NOT VERIFIED — fixture unavailable different volume not established"
-        );
         fs::remove_dir_all(&fixture).expect("remove same-volume fixture");
         fs::remove_dir_all(&target_root).expect("remove target fixture");
-        return;
+        panic!("NOT VERIFIED - cross-volume fixture is on the same device");
     }
 
     let _serial = lock_claim_test_hooks();

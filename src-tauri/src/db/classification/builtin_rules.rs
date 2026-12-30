@@ -1,6 +1,5 @@
 use super::super::*;
 use serde_json::Value;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 pub(crate) fn legacy_builtin_classification_rules() -> Vec<Rule> {
     vec![
@@ -394,10 +393,13 @@ pub(crate) fn legacy_builtin_classification_rules() -> Vec<Rule> {
     ]
 }
 
-pub(super) fn classify_builtin(row: &IndexedFileRow, file_type: &str) -> BuiltinClassification {
+pub(super) fn classify_builtin(
+    row: &IndexedFileRow,
+    file_type: &str,
+    age_days: i64,
+) -> BuiltinClassification {
     let haystack = format!("{} {}", row.name, row.path).to_lowercase();
     let name = row.name.to_lowercase();
-    let age_days = days_since_unix(row.mtime);
 
     if row.is_dir {
         return BuiltinClassification {
@@ -980,14 +982,6 @@ fn extract_study_context(name: &str) -> String {
         })
         .map(|part| part.to_ascii_uppercase())
         .unwrap_or_else(|| "Study".to_string())
-}
-
-pub(super) fn days_since_unix(mtime: i64) -> i64 {
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_secs() as i64)
-        .unwrap_or(mtime);
-    ((now - mtime).max(0)) / 86_400
 }
 
 fn system_rule(

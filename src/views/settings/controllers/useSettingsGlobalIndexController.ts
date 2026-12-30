@@ -65,6 +65,31 @@ export function useSettingsGlobalIndexController({ t, showStatus, watchProgress 
     };
   }, []);
 
+  // Startup can outlast the first settings read. Only poll the queue while
+  // it is recovering, without tying a queue read failure to index progress.
+  useEffect(() => {
+    if (aiManagementStatus?.workerState !== "recovering") return;
+    let disposed = false;
+    let timer: number;
+    async function refresh() {
+      const ticket = revision.current;
+      try {
+        if (!document.hidden) {
+          const status = await tauriApi.getAiManagementStatus();
+          if (!disposed && ticket === revision.current) {
+            setAiManagementStatus(status);
+            if (status.workerState !== "recovering") return;
+          }
+        }
+      } catch {
+        // Retry temporary database contention without clearing queue state.
+      }
+      if (!disposed) timer = window.setTimeout(refresh, 5_000);
+    }
+    timer = window.setTimeout(refresh, 3_000);
+    return () => { disposed = true; window.clearTimeout(timer); };
+  }, [aiManagementStatus?.workerState]);
+
   useEffect(() => {
     if (!watchProgress || isUpdatingGlobalIndex || globalIndexLoadState !== "loaded") return;
     let disposed = false;

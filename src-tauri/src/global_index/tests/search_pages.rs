@@ -839,3 +839,33 @@ fn mixed_tiers_match_independent_order_with_overlaps_denials_and_null_dates() {
 
 #[path = "phonetic_probe.rs"]
 mod phonetic_probe;
+
+#[test]
+fn canonical_spelling_preserves_distinct_entries_and_filters_denied_sources() {
+    let db = fixture(5);
+    for (id, name) in [
+        (0, "résumé"),
+        (1, "résumé"),
+        (2, "re\u{301}sume\u{301}"),
+        (3, "résumé.txt"),
+        (4, "other"),
+        (5, "resume"),
+    ] {
+        db.execute("UPDATE global_entries SET name=?1,name_normalized=?1, path='/docs/'||?1, modified_at_fs=42 WHERE id=printf('%06d',?2)",rusqlite::params![name,id]).unwrap();
+    }
+    db.execute_batch("INSERT INTO global_entries_fts(rowid,name,extension,path) SELECT rowid,name,extension,path FROM global_entries").unwrap();
+    for q in ["résumé", "re\u{301}sume\u{301}", "RÉSUMÉ"] {
+        let rows = search::search_global_entries_on_connection(&db, q, 10, 0).unwrap();
+        assert_eq!(
+            rows.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(),
+            ["000001", "000002", "000003"],
+            "{q}"
+        );
+        assert_eq!(rows[1].name, "re\u{301}sume\u{301}");
+        assert!(rows[1].path.ends_with(&rows[1].name));
+    }
+    for q in ["ré", "re\u{301}"] {
+        let rows = search::search_global_entries_on_connection(&db, q, 10, 0).unwrap();
+        assert_eq!(rows.len(), 3);
+    }
+}

@@ -1260,11 +1260,15 @@ pub(crate) fn settings_owned_watcher_roots(
 
 #[derive(Debug, Clone)]
 pub(crate) struct WatcherRevisionStart {
+    // CAS guard only. Missing after a restart, so interrupted work stays stale.
+    healthy_before: Option<i64>,
+    root_id: String,
     pub watcher_revision: i64,
 }
 
 #[derive(Debug, Clone, Default)]
 pub(crate) struct WatcherMutationResult {
+    unchanged_batch: Option<(String, i64)>,
     pub upserted_paths: Vec<String>,
     pub reconciliation_required: bool,
     pub warning: Option<String>,
@@ -2006,6 +2010,14 @@ impl Database {
             self.wake_automation_triggers();
             return Ok(None);
         }
+        let healthy_before = tx
+            .query_row(
+                "SELECT revision FROM dedupe_authority_state
+             WHERE id=1 AND status='healthy' AND last_authoritative_run_id IS NOT NULL",
+                [],
+                |row| row.get::<_, i64>(0),
+            )
+            .optional()?;
         // A new watcher revision makes the previously published global
         // duplicate universe incomplete until the batch is applied.
         bump_dedupe_authority_tx(&tx, "rebuild_required")?;
@@ -2014,6 +2026,8 @@ impl Database {
             params![root_id],
             |row| {
                 Ok(WatcherRevisionStart {
+                    healthy_before,
+                    root_id: root_id.to_owned(),
                     watcher_revision: row.get(2)?,
                 })
             },
@@ -2023,10 +2037,41 @@ impl Database {
         Ok(Some(result))
     }
 
+    pub(crate) fn complete_applied_watcher_batch(
+        &self,
+        batch: &WatcherRevisionStart,
+        result: &WatcherMutationResult,
+    ) -> Result<bool, DbError> {
+        let unchanged = result
+            .unchanged_batch
+            .as_ref()
+            .is_some_and(|(root, revision)| {
+                root == &batch.root_id && *revision == batch.watcher_revision
+            });
+        self.finish_watcher_revision(
+            &batch.root_id,
+            batch.watcher_revision,
+            batch
+                .healthy_before
+                .filter(|_| unchanged)
+                .and_then(|rev| rev.checked_add(1)),
+        )
+    }
+
+    #[cfg(test)]
     pub(crate) fn complete_watcher_revision(
         &self,
         root_id: &str,
         batch_revision: i64,
+    ) -> Result<bool, DbError> {
+        self.finish_watcher_revision(root_id, batch_revision, None)
+    }
+
+    fn finish_watcher_revision(
+        &self,
+        root_id: &str,
+        batch_revision: i64,
+        expected_invalidation: Option<i64>,
     ) -> Result<bool, DbError> {
         let mut conn = self.conn()?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -2057,7 +2102,24 @@ impl Database {
             params![batch_revision, now, root_id],
         )?;
         if changed > 0 {
-            bump_dedupe_authority_tx(&tx, "rebuild_required")?;
+            // Only undo our own temporary invalidation. Another root, a
+            // concurrent publication or a real file change consumes the CAS.
+            // Never restore an old revision, group or review decision.
+            let restored = if let Some(expected) = expected_invalidation {
+                tx.execute(
+                    "UPDATE dedupe_authority_state SET status='healthy', revision=revision+1, updated_at=?1
+                     WHERE id=1 AND revision=?2 AND status='rebuild_required'
+                     AND last_authoritative_run_id IS NOT NULL AND NOT EXISTS (
+                        SELECT 1 FROM scan_roots WHERE enabled=1 AND source_kind='file_library'
+                          AND (health_status <> 'healthy' OR needs_reconciliation <> 0
+                               OR watcher_rule_recovery_required <> 0 OR watcher_revision <> watcher_applied_revision))",
+                    params![now,expected])? == 1
+            } else {
+                false
+            };
+            if !restored {
+                bump_dedupe_authority_tx(&tx, "rebuild_required")?;
+            }
         }
         tx.commit()?;
         self.wake_automation_triggers();
@@ -2405,7 +2467,10 @@ impl Database {
                 )? > 0;
             }
         }
-        invalidate_stale_files_in_transaction(&tx)?;
+        if filesystem_changed {
+            invalidate_stale_files_in_transaction(&tx)?;
+        }
+
         if !files.is_empty() || !stale_paths.is_empty() {
             super::library::bump_library_query_revision_in_transaction(&tx)?;
         }
@@ -2417,6 +2482,12 @@ impl Database {
             self.wake_automation_triggers();
         }
         Ok(WatcherMutationResult {
+            unchanged_batch: (!filesystem_changed
+                && !reconciliation_required
+                && warning.is_none()
+                && rename_paths.is_empty()
+                && directory_paths.is_empty())
+            .then(|| (root_id.to_owned(), expected_watcher_revision)),
             upserted_paths,
             reconciliation_required,
             warning,
@@ -2777,8 +2848,8 @@ impl Database {
                     WHERE f.is_stale = 0
                       AND f.last_seen_at < ?1
                       AND (
-                          f.path = ?2 OR f.path LIKE ?3 ESCAPE '~'
-                          OR f.path = ?4 OR f.path LIKE ?5 ESCAPE '~'
+                          f.path = ?2 OR f.path GLOB ?3
+                          OR f.path = ?4 OR f.path GLOB ?5
                       )
                       AND NOT EXISTS (
                           SELECT 1 FROM scan_seen AS seen
@@ -4590,14 +4661,9 @@ fn insert_scan_errors_tx(
 fn root_patterns(root: &str) -> (String, String, String, String) {
     let slash = root.replace('\\', "/");
     let backslash = slash.replace('/', "\\");
-    let escaped_slash = escape_like_pattern_local(&slash);
-    let escaped_backslash = escape_like_pattern_local(&backslash);
-    (
-        slash.clone(),
-        format!("{escaped_slash}/%"),
-        backslash.clone(),
-        format!("{escaped_backslash}\\%"),
-    )
+    let first = super::descendant_glob(&slash, '/');
+    let second = super::descendant_glob(&backslash, '\\');
+    (slash, first, backslash, second)
 }
 
 fn ignored_subtree_like_patterns(root: &str) -> Vec<String> {

@@ -731,6 +731,7 @@ impl Database {
 
 #[derive(Clone)]
 pub struct ManagedAiWorker {
+    recovered: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
     wake: SyncSender<()>,
     handle: Arc<Mutex<Option<JoinHandle<()>>>>,
@@ -773,6 +774,8 @@ impl ManagedAiWorker {
     ) -> std::io::Result<Self> {
         let stop = Arc::new(AtomicBool::new(false));
         let stop_for_thread = stop.clone();
+        let recovered = Arc::new(AtomicBool::new(false));
+        let worker_recovered = recovered.clone();
         let (wake, receiver) = mpsc::sync_channel(1);
         let wake_for_thread = wake.clone();
         let scheduler_for_thread = Arc::clone(&scheduler);
@@ -784,6 +787,7 @@ impl ManagedAiWorker {
                 run_worker(
                     db,
                     stop_for_thread,
+                    worker_recovered,
                     receiver,
                     wake_for_thread,
                     idle_ready,
@@ -791,11 +795,28 @@ impl ManagedAiWorker {
                 )
             })?;
         Ok(Self {
+            recovered,
             stop,
             wake,
             handle: Arc::new(Mutex::new(Some(handle))),
             scheduler,
         })
+    }
+
+    pub(super) fn state(&self) -> super::ManagedWorkerState {
+        use super::ManagedWorkerState;
+        if self.stop.load(Ordering::Acquire)
+            || !self
+                .handle
+                .lock()
+                .is_ok_and(|handle| handle.as_ref().is_some_and(|h| !h.is_finished()))
+        {
+            ManagedWorkerState::Unavailable
+        } else if self.recovered.load(Ordering::Acquire) {
+            ManagedWorkerState::Running
+        } else {
+            ManagedWorkerState::Recovering
+        }
     }
 
     pub fn shutdown(&self) {
@@ -833,6 +854,7 @@ impl Drop for ActiveJob {
 fn run_worker(
     db: Database,
     stop: Arc<AtomicBool>,
+    recovered: Arc<AtomicBool>,
     wake_rx: Receiver<()>,
     wake_tx: SyncSender<()>,
     idle_ready: Option<SyncSender<()>>,
@@ -843,6 +865,7 @@ fn run_worker(
     let mut delay = Duration::from_millis(250);
     while !stop.load(Ordering::Acquire) {
         if db.reset_running_managed_ai_jobs().is_ok() {
+            recovered.store(true, Ordering::Release);
             break;
         }
         eprintln!("Managed AI startup recovery deferred, retrying");
@@ -1959,9 +1982,9 @@ mod tests {
                     'semantic-e2e-root', ?1, 'Semantic E2E', 'file_library',
                     1, 'healthy', 1, 0, 1, 1
                  )",
-                rusqlite::params![crate::global_index::models::normalize_path(&path_text(
-                    &managed_root
-                ))],
+                // Persist the same spelling as scan admission. The global search
+                // lookup key lowercases on Windows and is not a File Library root.
+                rusqlite::params![crate::db::scan::normalize_scan_root_path(&managed_text)],
             )
             .expect("insert healthy File Library root");
         }
@@ -2300,10 +2323,20 @@ mod tests {
     fn idle_worker_shutdown_uses_an_explicit_wake() {
         let test_dir = TestDatabaseDirectory::new();
         let db = Database::open(test_dir.database_path()).expect("open worker database");
-        let worker = ManagedAiWorker::start(db.clone()).unwrap();
+        let (worker, idle) = ManagedAiWorker::start_for_test(db.clone());
+        idle.recv_timeout(Duration::from_secs(5))
+            .expect("worker recovered");
+        assert_eq!(
+            worker.state(),
+            crate::global_index::ManagedWorkerState::Running
+        );
         let started_at = Instant::now();
         worker.shutdown();
         assert!(started_at.elapsed() < Duration::from_secs(1));
+        assert_eq!(
+            worker.state(),
+            crate::global_index::ManagedWorkerState::Unavailable
+        );
         drop(worker);
         drop(db);
     }

@@ -351,6 +351,34 @@ describe("settings component system", () => {
     expect([...container.querySelectorAll("button")].some((button) => button.textContent?.includes("Start indexing"))).toBe(false);
   });
 
+  it("refreshes a recovering worker independently and stops when recovery ends", async () => {
+    vi.useFakeTimers();
+    try {
+      globalIndexApiMocks.getGlobalIndexStatus.mockResolvedValue(globalIndexStatus());
+      globalIndexApiMocks.listGlobalIndexSources.mockResolvedValue([]);
+      globalIndexApiMocks.listManagedScopes.mockResolvedValue([]);
+      globalIndexApiMocks.getAiManagementStatus.mockResolvedValueOnce({ workerState: "recovering" })
+        .mockRejectedValueOnce(new Error("busy")).mockResolvedValue({ workerState: "running" });
+      const showStatus = vi.fn();
+      function Harness() {
+        const { aiManagementStatus } = useSettingsGlobalIndexController({ t: makeTranslator("en"), showStatus, watchProgress: false });
+        return <div>{aiManagementStatus?.workerState}</div>;
+      }
+      await act(async () => root.render(<Harness />));
+      expect(container.textContent).toBe("recovering");
+      await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
+      expect(container.textContent).toBe("recovering");
+      await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+      expect(container.textContent).toBe("running");
+      await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+      expect(globalIndexApiMocks.getAiManagementStatus).toHaveBeenCalledTimes(3);
+      expect(globalIndexApiMocks.getGlobalIndexStatus).toHaveBeenCalledTimes(1);
+      expect(showStatus).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("tracks indexing progress only in the visible group without reloading policies or starting an operation", async () => {
     vi.useFakeTimers();
     try {

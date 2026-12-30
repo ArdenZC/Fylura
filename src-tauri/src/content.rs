@@ -3626,11 +3626,10 @@ where
         "SELECT f.id, f.path, f.name, f.extension, f.size, f.mtime, f.is_dir,
                 f.content_hash,
                 (SELECT sr.id FROM scan_roots sr WHERE sr.source_kind='file_library'
-                 AND (f.path=sr.normalized_path
-                      OR f.path LIKE sr.normalized_path || '/%'
-                      OR f.path LIKE sr.normalized_path || '\\%')
+                 AND {contains_file}
                  ORDER BY length(sr.normalized_path) DESC LIMIT 1)
-         FROM files f WHERE {clause} ORDER BY f.id{limit_sql}"
+         FROM files f WHERE {clause} ORDER BY f.id{limit_sql}",
+        contains_file = crate::db::SCAN_ROOT_CONTAINS_FILE
     );
     let mut stmt = conn.prepare(&sql)?;
     let mut rows = stmt.query(params_from_iter(params.iter()))?;

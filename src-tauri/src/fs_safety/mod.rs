@@ -1,4 +1,6 @@
 pub mod atomic_move;
+mod spelling;
+pub(crate) use spelling::case_alias;
 #[cfg(windows)]
 pub mod copy_commit;
 pub mod identity;

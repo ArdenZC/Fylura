@@ -28,7 +28,7 @@ import type {
   BrowsePresentationEntry
 } from "../presentation/contracts";
 import { mountedLocations, networkAvailabilityFromBrowseError } from "../navigation/mountedLocations";
-import { browseEntrySnapshot, emptyBrowseSnapshot, projectBrowseSelection } from "./browseEntrySnapshot";
+import { browseEntrySnapshot, createBrowseRows, emptyBrowseSnapshot, projectBrowseSelection } from "./browseEntrySnapshot";
 import { filteredSelection, invertLoadedSelection, mergeMarqueeSelection } from "./browseSelection";
 import { useBrowseSearchFocus, type SearchFocusState } from "./useBrowseSearchFocus";
 
@@ -70,6 +70,9 @@ export interface BrowseSourceOwner {
   readonly currentPathRef: BrowsePathRef | null;
   readonly breadcrumbs: readonly BrowseBreadcrumb[];
   readonly entries: readonly BrowsePresentationEntry[];
+  readonly visibleEntries: readonly BrowsePresentationEntry[];
+  readonly visibleFocusedIndex: number;
+  readonly selectedEntries: readonly BrowsePresentationEntry[];
   readonly collection: BrowsePresentationCollectionContext | null;
   readonly query: BrowseQuerySpecV1;
   readonly queryText: string;
@@ -1176,7 +1179,7 @@ export function useBrowseSourceOwner({
     () => activePage === null ? null : adaptBrowsePageCollection(activePage),
     [activePage]
   );
-  const { ids: projectedSelectedIds, refs: selectedEntryRefs } = useMemo(
+  const { ids: projectedSelectedIds, refs: selectedEntryRefs, selectedEntries } = useMemo(
     () => projectBrowseSelection(snapshot, sessionId, selectedIds, directorySelection),
     [directorySelection, selectedIds, sessionId, snapshot]
   );
@@ -1244,6 +1247,7 @@ export function useBrowseSourceOwner({
     if (matching.length) selectionAnchorRef.current = matching[0];
   }, [clearDirectorySelection, directorySelection, indexOf, sessionId, setFocusedId, stopSearch]);
 
+  const focusedIndex = indexOf(sessionId, focusedId);
   return {
     locations,
     locationState,
@@ -1259,6 +1263,9 @@ export function useBrowseSourceOwner({
     currentPathRef,
     breadcrumbs,
     entries,
+    visibleEntries: showHidden ? entries : snapshot.nonHidden,
+    visibleFocusedIndex: showHidden ? focusedIndex : snapshot.visibleIndex(focusedIndex),
+    selectedEntries,
     collection,
     query,
     queryText: query.text ?? "",
@@ -1313,6 +1320,7 @@ export function useBrowseSourceOwner({
  * deduplicates opaque refs and resolves selection without scanning old pages. */
 export function createBrowsePageMerger() {
   const positions = new Map<string, Map<string, number>>();
+  const append = createBrowseRows();
   let snapshot = emptyBrowseSnapshot;
   return (incoming: readonly BrowseEntry[]) => {
     const added: BrowsePresentationEntry[] = [];
@@ -1329,7 +1337,7 @@ export function createBrowsePageMerger() {
         ids.set(entryId, snapshot.entries.length + added.length);
         added.push(row);
       }
-      if (added.length) snapshot = browseEntrySnapshot(snapshot.entries.concat(added), positions);
+      if (added.length) snapshot = browseEntrySnapshot(append(added), positions);
     } catch (error) {
       // A failed page must not reserve positions that a retry could reuse.
       for (const { entryRef } of added) {

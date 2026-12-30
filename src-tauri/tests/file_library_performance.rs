@@ -19,7 +19,7 @@ const COMPLEX_QUERY_P95_LIMIT_MS: f64 = 150.0;
 const UPPER_COMMON_QUERY_P95_LIMIT_MS: f64 = 150.0;
 
 use support::performance_fixture::{
-    benchmark_insert_request, seed_library_for_benchmark, TAG_A, TAG_B,
+    benchmark_insert_request, seed_library_for_benchmark, ROOT_PATH, TAG_A, TAG_B,
 };
 
 fn drop_source_writer_schema_for_historical_fixture(conn: &Connection) {
@@ -598,6 +598,26 @@ fn benchmark_path(label: &str) -> PathBuf {
 }
 
 fn assert_query_plans(conn: &Connection) {
+    let scope_path = ROOT_PATH.replace('\'', "''");
+    let slash_descendants = format!("{ROOT_PATH}/*").replace('\'', "''");
+    let backslash_descendants = format!("{ROOT_PATH}\\*").replace('\'', "''");
+    for (name, order) in [
+        ("modified_desc", "f.mtime DESC, f.id ASC"),
+        ("modified_asc", "f.mtime ASC, f.id ASC"),
+        ("name_asc", "f.name COLLATE NOCASE ASC, f.id ASC"),
+        ("name_desc", "f.name COLLATE NOCASE DESC, f.id ASC"),
+        ("size_desc", "f.size DESC, f.id ASC"),
+        ("confidence_desc", "f.confidence DESC, f.id ASC"),
+    ] {
+        let sql = format!(
+            "EXPLAIN QUERY PLAN SELECT f.id FROM files AS f WHERE f.is_stale = 0 AND (f.path = '{scope_path}' OR f.path GLOB '{slash_descendants}' OR f.path GLOB '{backslash_descendants}') ORDER BY {order} LIMIT 51"
+        );
+        println!(
+            "Task 05 scoped query plan {name}={:?}",
+            explain_plan(conn, &sql)
+        );
+    }
+
     let modified_plan = explain_plan(
         conn,
         "EXPLAIN QUERY PLAN SELECT id FROM files WHERE is_stale = 0 ORDER BY mtime DESC, id LIMIT 50",

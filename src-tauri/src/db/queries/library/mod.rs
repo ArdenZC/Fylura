@@ -731,6 +731,10 @@ impl Database {
         &self,
         request: FileQueryRequestV2,
     ) -> Result<FileQueryResponseV2, DbError> {
+        #[cfg(feature = "performance-test-tauri")]
+        let performance_request_id = request.request_id.clone();
+        #[cfg(feature = "performance-test-tauri")]
+        let performance_started = std::time::Instant::now();
         validate_query_request(&request)?;
         let (spec, _json, fingerprint) = canonicalize_file_query_spec(request.query)?;
         let canonical = CanonicalQuery {
@@ -770,14 +774,26 @@ impl Database {
             ));
         }
 
+        #[cfg(feature = "performance-test-tauri")]
+        let count_decision_started = std::time::Instant::now();
         let tag_invalid = query_has_missing_tags(&tx, &canonical.spec.filters)?;
         let defer_count = cursor.as_ref().is_some_and(|cursor| cursor.total_count < 0)
             || (cursor.is_none()
                 && query_supports_deferred_count(&canonical.spec)
                 && active_library_rows_exceed_deferred_threshold(&tx)?);
+        #[cfg(feature = "performance-test-tauri")]
+        let count_decision_ms = count_decision_started.elapsed().as_secs_f64() * 1000.0;
+        #[cfg(feature = "performance-test-tauri")]
+        let count_started = std::time::Instant::now();
+        #[cfg(feature = "performance-test-tauri")]
+        let mut count_cache_hit = false;
         let total_count = if defer_count {
             None
         } else if let Some(cached) = self.cached_library_count(revision, &count_key) {
+            #[cfg(feature = "performance-test-tauri")]
+            {
+                count_cache_hit = true;
+            }
             Some(cached)
         } else {
             let (count_sql, count_params) =
@@ -789,6 +805,8 @@ impl Database {
             self.cache_library_count(revision, count_key, total_count);
             Some(total_count)
         };
+        #[cfg(feature = "performance-test-tauri")]
+        let count_ms = count_started.elapsed().as_secs_f64() * 1000.0;
         if let Some(cursor) = cursor.as_ref() {
             validate_cursor_authority(&tx, &canonical, &scope, cursor, tag_invalid, total_count)?;
         }
@@ -812,11 +830,15 @@ impl Database {
         );
         let mut row_params = parts.params.clone();
         row_params.push(SqlValue::Integer(i64::from(request.page_size) + 1));
+        #[cfg(feature = "performance-test-tauri")]
+        let page_started = std::time::Instant::now();
         let mut summaries = {
             let mut stmt = tx.prepare(&row_sql)?;
             let rows = stmt.query_map(params_from_iter(row_params.iter()), summary_from_row)?;
             rows.collect::<Result<Vec<_>, _>>()?
         };
+        #[cfg(feature = "performance-test-tauri")]
+        let page_ms = page_started.elapsed().as_secs_f64() * 1000.0;
         let has_more = summaries.len() > usize::try_from(request.page_size).unwrap_or(0);
         if has_more {
             summaries.truncate(usize::try_from(request.page_size).unwrap_or(0));
@@ -860,6 +882,14 @@ impl Database {
             if let Some(path) = summary.native_path.take() {
                 summary.native_semantics = native_semantics_for_path(&path);
             }
+        }
+        #[cfg(feature = "performance-test-tauri")]
+        if performance_request_id.starts_with("task05-benchmark") {
+            eprintln!(
+                "[task05-query-phase] id={performance_request_id} decision_ms={count_decision_ms:.3} count_ms={count_ms:.3} count_cache_hit={count_cache_hit} page_ms={page_ms:.3} total_ms={:.3} rows={}",
+                performance_started.elapsed().as_secs_f64() * 1000.0,
+                summaries.len()
+            );
         }
         Ok(FileQueryResponseV2 {
             version: LIBRARY_QUERY_VERSION,

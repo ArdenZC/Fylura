@@ -557,6 +557,13 @@ struct QueryParts {
     order: String,
 }
 
+#[derive(Debug, Clone, Copy)]
+struct QueryPartsOptions {
+    include_rank: bool,
+    materialize_fts: bool,
+    force_sort_index: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct LibraryCursor {
@@ -816,9 +823,11 @@ impl Database {
             &scope,
             cursor.as_ref(),
             tag_invalid,
-            true,
-            !defer_count,
-            true,
+            QueryPartsOptions {
+                include_rank: true,
+                materialize_fts: !defer_count,
+                force_sort_index: true,
+            },
         )?;
         let row_sql = format!(
             "{} SELECT f.id, f.name, f.path, f.extension, f.size, f.mtime, f.ctime, f.is_dir, f.file_type, f.purpose, f.lifecycle, f.risk_level, f.confidence, (EXISTS (SELECT 1 FROM active_duplicate_membership AS adm WHERE adm.file_id = f.id)) AS is_duplicate, f.requires_confirmation, f.is_stale, {}, (SELECT COALESCE(json_group_array(json_object('id', t.id, 'displayName', t.display_name, 'colorToken', t.color_token)), '[]') FROM (SELECT t.id, t.display_name, t.color_token FROM file_user_tags AS fut JOIN user_tags AS t ON t.id = fut.tag_id WHERE fut.file_id = f.id ORDER BY t.normalized_name COLLATE NOCASE, t.id LIMIT {}) AS t), (SELECT COUNT(*) FROM file_user_tags AS fut WHERE fut.file_id = f.id) FROM {} WHERE {} ORDER BY {} LIMIT ?",
@@ -1414,9 +1423,7 @@ fn build_query_parts(
     scope: &ResolvedScope,
     cursor: Option<&LibraryCursor>,
     tag_invalid: bool,
-    include_rank: bool,
-    materialize_fts: bool,
-    force_sort_index: bool,
+    options: QueryPartsOptions,
 ) -> Result<QueryParts, DbError> {
     let mut ctes = String::new();
     let mut params = Vec::new();
@@ -1426,12 +1433,12 @@ fn build_query_parts(
                 "library_query_text_invalid".to_string(),
             ));
         };
-        let rank_projection = if include_rank {
+        let rank_projection = if options.include_rank {
             ", bm25(files_fts, 6.0, 1.5) AS rank"
         } else {
             ""
         };
-        let materialization = if materialize_fts {
+        let materialization = if options.materialize_fts {
             "MATERIALIZED"
         } else {
             "NOT MATERIALIZED"
@@ -1449,7 +1456,7 @@ fn build_query_parts(
         // sort index and apply the scope/filter predicates until the page is
         // full. These names are a closed mapping to indexes installed by the
         // File Library schema migration.
-        if force_sort_index {
+        if options.force_sort_index {
             format!(
                 "files AS f INDEXED BY {}",
                 library_sort_index(&canonical.spec.sort)
@@ -1506,9 +1513,11 @@ fn build_library_count_query(
             scope,
             None,
             false,
-            false,
-            true,
-            false,
+            QueryPartsOptions {
+                include_rank: false,
+                materialize_fts: true,
+                force_sort_index: false,
+            },
         )?;
         let any_placeholders = std::iter::repeat_n("?", any_tags.len())
             .collect::<Vec<_>>()
@@ -1546,9 +1555,11 @@ fn build_library_count_query(
         scope,
         None,
         tag_invalid,
-        false,
-        true,
-        false,
+        QueryPartsOptions {
+            include_rank: false,
+            materialize_fts: true,
+            force_sort_index: false,
+        },
     )?;
     let sql = format!(
         "{} SELECT COUNT(*) FROM {} WHERE {}",
@@ -1970,9 +1981,11 @@ fn validate_cursor_authority(
         scope,
         None,
         tag_invalid,
-        true,
-        cursor.total_count >= 0,
-        false,
+        QueryPartsOptions {
+            include_rank: true,
+            materialize_fts: cursor.total_count >= 0,
+            force_sort_index: false,
+        },
     )?;
     let sql = format!(
         "{} SELECT f.mtime, f.ctime, f.name, f.size, f.confidence, {} \

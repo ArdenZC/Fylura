@@ -22,13 +22,16 @@ pub fn get_content_catalog_revision<R: Runtime>(
 }
 
 #[tauri::command]
-pub fn set_content_scope_policy<R: Runtime>(
+pub async fn set_content_scope_policy<R: Runtime>(
     window: WebviewWindow<R>,
     db: State<'_, Database>,
     request: SetContentScopePolicyRequest,
 ) -> Result<ContentScopePolicyDto, String> {
     require_main_window(&window)?;
-    db.set_content_scope_policy(request)
+    let db = db.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || db.set_content_scope_policy(request))
+        .await
+        .map_err(|_| "set_content_scope_policy_task_failed".to_string())?
         .map_err(|error| error.to_string())
 }
 
@@ -234,24 +237,30 @@ pub async fn rebuild_content_artifact<R: Runtime>(
 }
 
 #[tauri::command]
-pub fn delete_content_artifact<R: Runtime>(
+pub async fn delete_content_artifact<R: Runtime>(
     window: WebviewWindow<R>,
     db: State<'_, Database>,
     request: ContentArtifactMutationRequest,
 ) -> Result<bool, String> {
     require_main_window(&window)?;
-    db.delete_content_artifact(request)
+    let db = db.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || db.delete_content_artifact(request))
+        .await
+        .map_err(|_| "delete_content_artifact_task_failed".to_string())?
         .map_err(|error| error.to_string())
 }
 
 #[tauri::command]
-pub fn purge_content_scope<R: Runtime>(
+pub async fn purge_content_scope<R: Runtime>(
     window: WebviewWindow<R>,
     db: State<'_, Database>,
     request: PurgeContentScopeRequest,
 ) -> Result<i64, String> {
     require_main_window(&window)?;
-    db.purge_content_scope(request)
+    let db = db.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || db.purge_content_scope(request))
+        .await
+        .map_err(|_| "purge_content_scope_task_failed".to_string())?
         .map_err(|error| error.to_string())
 }
 

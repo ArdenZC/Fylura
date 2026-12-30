@@ -414,13 +414,16 @@ pub async fn analyze_organization_plan_items<R: Runtime>(
 }
 
 #[tauri::command]
-pub fn get_organization_plan_dry_run<R: Runtime>(
+pub async fn get_organization_plan_dry_run<R: Runtime>(
     window: WebviewWindow<R>,
     db: State<'_, Database>,
     request: OrganizationPlanSelectionRequest,
 ) -> Result<OrganizationPlanDryRunDto, String> {
     require_main_window(&window)?;
-    db.get_organization_plan_dry_run(request)
+    let db = db.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || db.get_organization_plan_dry_run(request))
+        .await
+        .map_err(|_| "get_organization_plan_dry_run_task_failed".to_string())?
         .map_err(command_error)
 }
 

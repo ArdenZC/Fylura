@@ -98,25 +98,35 @@ pub fn take_windows_folder_request<R: Runtime>(
 }
 
 #[tauri::command]
-pub fn get_windows_file_manager_status<R: Runtime>(
+pub async fn get_windows_file_manager_status<R: Runtime>(
     window: WebviewWindow<R>,
 ) -> Result<FileManagerStatus, String> {
     require_main_window(&window)?;
-    integration(None)
+    tauri::async_runtime::spawn_blocking(move || integration(None))
+        .await
+        .map_err(|_| "file_manager_unavailable".to_string())?
 }
 
 #[tauri::command]
-pub fn set_windows_file_manager<R: Runtime>(
+pub async fn set_windows_file_manager<R: Runtime>(
     window: WebviewWindow<R>,
     enabled: bool,
 ) -> Result<FileManagerStatus, String> {
     require_main_window(&window)?;
-    integration(Some(enabled))
+    tauri::async_runtime::spawn_blocking(move || integration(Some(enabled)))
+        .await
+        .map_err(|_| "file_manager_unavailable".to_string())?
 }
 
 fn integration(change: Option<bool>) -> Result<FileManagerStatus, String> {
     #[cfg(windows)]
     if !cfg!(feature = "native-qa") {
+        // Keep reads and writes ordered across the entire transaction and
+        // association-change notification, without blocking the UI thread.
+        static SERIAL: Mutex<()> = Mutex::new(());
+        let _guard = SERIAL
+            .lock()
+            .map_err(|_| "file_manager_unavailable".to_string())?;
         return registry::integration(change).map_err(|_| "file_manager_unavailable".to_string());
     }
     let _ = change;

@@ -917,8 +917,12 @@ pub fn sync_launch_at_login_from_system(
 }
 
 #[tauri::command]
-pub fn get_settings(db: State<'_, Database>) -> Result<VersionedAppSettings, String> {
-    get_versioned_app_settings(&db).map_err(|error| error.to_string())
+pub async fn get_settings(db: State<'_, Database>) -> Result<VersionedAppSettings, String> {
+    let db = db.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || get_versioned_app_settings(&db))
+        .await
+        .map_err(|_| "get_settings_task_failed".to_string())?
+        .map_err(|error| error.to_string())
 }
 
 fn settings_save_failure_code(error: &SettingsError) -> SettingsSaveFailureCode {
@@ -1027,37 +1031,50 @@ fn save_settings_with_watcher_reload(
 }
 
 #[tauri::command]
-pub fn save_settings<R: Runtime>(
+pub async fn save_settings<R: Runtime>(
     app: AppHandle<R>,
     window: WebviewWindow<R>,
     db: State<'_, Database>,
-    watcher_manager: State<'_, FileWatcherManager>,
-    scan_jobs: State<'_, ScanJobManager>,
-    dedupe_jobs: State<'_, DedupeJobManager>,
     request: SaveSettingsRequest,
 ) -> Result<VersionedAppSettings, String> {
     require_main_window(&window)
         .map_err(|_| SettingsSaveFailureCode::UnknownFailure.as_error_message())?;
-    let launch_at_login = app.autolaunch();
-    save_settings_with_watcher_reload(&db, &request, &*launch_at_login, |settings| {
-        reload_file_watcher_for_settings_with_stage(
-            app.clone(),
-            &watcher_manager,
-            &db,
-            &scan_jobs,
-            &dedupe_jobs,
-            settings,
-        )
+    let db = db.inner().clone();
+    // Acquire app-owned managers on the worker. The versioned transaction,
+    // watcher reload and any compensation stay under one save lock.
+    tauri::async_runtime::spawn_blocking(move || {
+        use tauri::Manager;
+        let unavailable = || SettingsSaveFailureCode::UnknownFailure.as_error_message();
+        let watcher_manager = app
+            .try_state::<FileWatcherManager>()
+            .ok_or_else(unavailable)?;
+        let scan_jobs = app.try_state::<ScanJobManager>().ok_or_else(unavailable)?;
+        let dedupe_jobs = app
+            .try_state::<DedupeJobManager>()
+            .ok_or_else(unavailable)?;
+        let launch_at_login = app.autolaunch();
+        save_settings_with_watcher_reload(&db, &request, &*launch_at_login, |settings| {
+            reload_file_watcher_for_settings_with_stage(
+                app.clone(),
+                &watcher_manager,
+                &db,
+                &scan_jobs,
+                &dedupe_jobs,
+                settings,
+            )
+        })
+        .map_err(|failure| {
+            let message = failure.as_error_message();
+            if failure.is_watcher_failure()
+                || failure == SettingsSaveFailureCode::RollbackReconciliationFailure
+            {
+                emit_file_watcher_error(&app, message.clone());
+            }
+            message
+        })
     })
-    .map_err(|failure| {
-        let message = failure.as_error_message();
-        if failure.is_watcher_failure()
-            || failure == SettingsSaveFailureCode::RollbackReconciliationFailure
-        {
-            emit_file_watcher_error(&app, message.clone());
-        }
-        message
-    })
+    .await
+    .map_err(|_| SettingsSaveFailureCode::UnknownFailure.as_error_message())?
 }
 
 #[cfg(test)]

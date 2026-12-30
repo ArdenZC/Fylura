@@ -662,6 +662,18 @@ describe("Tauri command permission contract", () => {
 
   it("dispatches content, plan, reveal and credential work off the UI thread", () => {
     const operations = {
+      set_content_scope_policy: ["set_content_scope_policy"],
+      delete_content_artifact: ["delete_content_artifact"],
+      purge_content_scope: ["purge_content_scope"],
+      get_organization_plan_dry_run: ["get_organization_plan_dry_run"],
+      run_automation_intent_manual: ["run_automation_intent_manual"],
+      preview_rule_proposal: ["preview_rule_proposal"],
+      resolve_rule_proposal_exact_impact: ["resolve_rule_proposal_exact_impact"],
+      apply_rule_proposal: ["apply_rule_proposal"],
+      get_windows_file_manager_status: ["integration"],
+      set_windows_file_manager: ["integration"],
+      get_settings: ["get_versioned_app_settings"],
+      save_settings: ["save_settings_with_watcher_reload"],
       preview_content: ["preview_content"],
       start_content_run: ["start_content_run_with_manager"],
       rebuild_content_artifact: ["rebuild_content_artifact"],
@@ -682,7 +694,11 @@ describe("Tauri command permission contract", () => {
         expect(work, call).toBeGreaterThan(-1);
         expect(dispatch, command).toBeGreaterThan(-1);
         if (contract.guard === "require_main_window") {
-          expect(body.slice(0, dispatch), command).toContain("require_main_window(&window)?");
+          if (command === "save_settings") {
+            expect(body.slice(0, dispatch)).toMatch(/require_main_window\(&window\)\s*\.map_err\([\s\S]*?\)\?;/);
+          } else {
+            expect(body.slice(0, dispatch), command).toContain("require_main_window(&window)?");
+          }
         }
       }
     }

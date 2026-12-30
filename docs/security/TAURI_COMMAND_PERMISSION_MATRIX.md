@@ -19,7 +19,7 @@ existing Main-only capture/preview/confirm/execute permission boundary.
 | `update_automation_intent` | `main_state_mutation` | main | PM-02B Trigger V2 Intent CAS/reset or manual plan generation for any enabled trigger; reserved automatic keys rejected; no filesystem execution | default | no | PM-02A/PM-02B + command permission tests |
 | `set_automation_intent_enabled` | `main_state_mutation` | main | PM-02B Trigger V2 Intent CAS/reset or manual plan generation for any enabled trigger; reserved automatic keys rejected; no filesystem execution | default | no | PM-02A/PM-02B + command permission tests |
 | `archive_automation_intent` | `main_state_mutation` | main | PM-02B Trigger V2 Intent CAS/reset or manual plan generation for any enabled trigger; reserved automatic keys rejected; no filesystem execution | default | no | PM-02A/PM-02B + command permission tests |
-| `run_automation_intent_manual` | `main_state_mutation` | main | PM-02B Trigger V2 Intent CAS/reset or manual plan generation for any enabled trigger; reserved automatic keys rejected; no filesystem execution | default | no | PM-02A/PM-02B + command permission tests |
+| `run_automation_intent_manual` | `main_state_mutation` | main | Generate a manual plan on a worker for an enabled trigger under PM-02B Trigger V2 CAS. Reject reserved automatic keys and perform no filesystem execution. | default | no | PM-02A/PM-02B + command permission tests |
 | `init_db` | `main_state_mutation` | main | Initialize database | default | yes | command permission contract |
 | `insert_file` | `main_state_mutation` | main | Write indexed file | default | yes | command permission contract |
 | `remove_files_by_paths` | `main_state_mutation` | main | Remove index rows | default | yes | command permission contract |
@@ -150,7 +150,7 @@ compatibility contract.
 | `cancel_organization_plan` | `main_state_mutation` | main | Cancel a non-terminal plan with revision CAS | default | yes | organization plan state tests |
 | `delete_organization_plan` | `main_state_mutation` | main | Delete a confirmed terminal plan with revision CAS | default | yes | organization plan retention tests |
 | `analyze_organization_plan_items` | `main_state_mutation` | main | Enqueue legacy managed-scope items, or analyze one explicitly consented one-off Plan source through the configured provider with identity/policy revalidation; metadata only, no automatic root/index registration | default | yes | organization managed-AI adapter tests |
-| `get_organization_plan_dry_run` | `read_only` | main | Build a live metadata-only authoritative dry run by plan and item IDs | default | no | organization dry-run tests |
+| `get_organization_plan_dry_run` | `read_only` | main | Build a live metadata-only authoritative dry run by plan and item IDs on a background worker | default | no | organization dry-run tests |
 | `execute_organization_plan` | `filesystem_mutation` | main | Execute a confirmed non-stale dry run through the existing operation journal | default | yes | organization execution and recovery tests |
 | `get_operation_previews_for_scope` | `read_only` | main | Read preview data | default | no | capability allow-list |
 | `get_stats_summary` | `read_only` | main | Read statistics | default | no | capability allow-list |
@@ -170,7 +170,7 @@ compatibility contract.
 | `execute_authoritative_rules_for_paths` | `main_state_mutation` | main | Run canonical persisted rules for watcher paths | default | yes | watcher canonical-classifier contract |
 | `get_content_scope_policy` | `read_only` | main | Read the consent policy for one durable File Library root | default | yes | content policy/CAS tests |
 | `get_content_catalog_revision` | `read_only` | main | Read the schema34 content catalog revision used by keyset search cursors | default | yes | content catalog/search tests |
-| `set_content_scope_policy` | `main_state_mutation` | main | Change one root's content consent and invalidate its artifacts under policy CAS | default | yes | content policy/CAS tests |
+| `set_content_scope_policy` | `main_state_mutation` | main | Change one root's content consent and invalidate its artifacts under policy CAS on a background worker | default | yes | content policy/CAS tests |
 | `preview_content` | `read_only` | main | Build a bounded, backend-authoritative content preview from durable scope/selection IDs | default | yes | content preview/privacy tests |
 | `start_content_run` | `main_state_mutation` | main | Confirm and materialize a bounded local extraction run; source files remain unchanged | default | yes | content run/identity tests |
 | `get_content_run` | `read_only` | main | Read one durable content run by opaque ID | default | yes | content lifecycle tests |
@@ -182,8 +182,8 @@ compatibility contract.
 | `get_content_artifact` | `read_only` | main | Read bounded content facts by durable file ID | default | yes | artifact identity/privacy tests |
 | `query_content_artifacts` | `read_only` | main | Search current managed Content Artifacts with scope IDs and keyset cursor | default | yes | managed content FTS tests |
 | `rebuild_content_artifact` | `main_state_mutation` | main | Confirm and rebuild one identity-bound artifact | default | yes | rebuild/stale tests |
-| `delete_content_artifact` | `main_state_mutation` | main | Confirmed SQL-only deletion of one artifact/FTS fact, never its source file | default | yes | delete safety tests |
-| `purge_content_scope` | `main_state_mutation` | main | Confirmed deletion of content facts/runs for a durable managed scope | default | yes | purge/source safety tests |
+| `delete_content_artifact` | `main_state_mutation` | main | Delete one confirmed artifact and its FTS fact on a worker. Leave the source file intact. | default | yes | delete safety tests |
+| `purge_content_scope` | `main_state_mutation` | main | Confirmed deletion of content facts/runs for a durable managed scope on a background worker | default | yes | purge/source safety tests |
 | `understand_content_artifacts` | `main_state_mutation` | main | Confirmed, sequential provider understanding for at most 20 current artifacts; payload is bounded text only | default | yes | provider privacy/envelope tests |
 | `create_rule_proposal` | `main_state_mutation` | main | Persist a draft, claim one interactive generation owner and store only validated canonical output | default | yes | proposal lifecycle/AI boundary tests |
 | `regenerate_rule_proposal` | `main_state_mutation` | main | Regenerate an eligible proposal under revision/target CAS | default | yes | owner/cancel/latest-wins tests |
@@ -192,11 +192,11 @@ compatibility contract.
 | `cancel_rule_proposal` | `main_state_mutation` | main | Cancel an eligible proposal and signal its process-local request owner | default | yes | cancel/late-response tests |
 | `delete_rule_proposal` | `main_state_mutation` | main | Delete only a confirmed terminal proposal under revision CAS | default | yes | terminal retention tests |
 | `replace_rule_proposal_candidate` | `main_state_mutation` | main | Recanonicalize, revalidate and refingerprint a manually edited candidate | default | yes | correction/stale-preview tests |
-| `preview_rule_proposal` | `read_only` | main | Compute bounded metadata-only exact/deferred impact in a managed scope | default | yes | impact truthfulness tests |
-| `resolve_rule_proposal_exact_impact` | `read_only` | main | Resolve an opaque bound impact token to an exact count | default | yes | token/stale tests |
-| `apply_rule_proposal` | `main_state_mutation` | main | Atomically apply an exact, confirmed proposal as a disabled user rule | default | yes | Apply CAS/atomicity/no-file-mutation tests |
-| `get_settings` | `read_only` | main/search | Read app settings | default/search-window | no | capability allow-list |
-| `save_settings` | `main_state_mutation` | main | Write settings and watcher state | default | yes | command permission contract |
+| `preview_rule_proposal` | `read_only` | main | Compute bounded metadata-only exact/deferred impact in a managed scope on a background worker | default | yes | impact truthfulness tests |
+| `resolve_rule_proposal_exact_impact` | `read_only` | main | Resolve an opaque bound impact token to an exact count on a background worker | default | yes | token/stale tests |
+| `apply_rule_proposal` | `main_state_mutation` | main | Atomically apply an exact, confirmed proposal as a disabled user rule on a background worker | default | yes | Apply CAS/atomicity/no-file-mutation tests |
+| `get_settings` | `read_only` | main/search | Read app settings on a background worker | default/search-window | no | capability allow-list |
+| `save_settings` | `main_state_mutation` | main | Write settings and watcher state on a background worker | default | yes | command permission contract |
 | `get_ai_settings` | `read_only` | main | Read AI metadata | default | no | command permission contract |
 | `get_ai_feature_readiness` | `read_only` | main | Read the current provider, Managed AI scope and Cleanup readiness projection | default | no | readiness projection contract |
 | `save_ai_settings` | `credential_mutation` | main | Credential store plus metadata | default | yes | credential transaction tests |
@@ -226,8 +226,8 @@ compatibility contract.
 | `register_global_search_hotkey` | `main_state_mutation` | main | Register global shortcut | default | yes | command permission contract |
 | `check_app_update` | `read_only` | main | Read stable release metadata from the fixed Fylura repository | default | no | command permission contract |
 | `install_app_update` | `main_state_mutation` | main | Recheck newer stable release, require native confirmation and verify version-bound signature before install | default | yes | command permission contract |
-| `get_windows_file_manager_status` | `read_only` | main | Read per-user Windows folder integration | default | no | command permission contract |
-| `set_windows_file_manager` | `main_state_mutation` | main | Apply or restore the three fixed current-user Shell entries | default | yes | command permission contract |
+| `get_windows_file_manager_status` | `read_only` | main | Read per-user Windows folder integration on a background worker | default | no | command permission contract |
+| `set_windows_file_manager` | `main_state_mutation` | main | Apply or restore the three fixed current-user Shell entries on a background worker | default | yes | command permission contract |
 | `take_windows_folder_request` | `main_state_mutation` | main | Consume a transient Browse navigation request | default | yes | command permission contract |
 | `start_managed_scan` | `main_state_mutation` | main | Start durable File Library scan session | default | yes | command permission contract |
 | `cancel_scan_run` | `main_state_mutation` | main | Request durable scan run cancellation | default | yes | command permission contract |

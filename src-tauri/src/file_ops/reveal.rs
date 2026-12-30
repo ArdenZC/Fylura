@@ -14,7 +14,7 @@ pub(crate) async fn reveal_local_path(path: String) -> Result<(), String> {
 }
 
 #[cfg(windows)]
-fn validate_local_reveal_path(path: &str) -> Result<(), String> {
+pub(crate) fn validate_local_reveal_path(path: &str) -> Result<(), String> {
     use crate::path_identity::validate_windows_path_text;
     use std::path::{Component, Prefix};
     validate_windows_path_text(path)?;

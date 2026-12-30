@@ -216,7 +216,6 @@ pub(super) fn pdf_text_extraction_with_limits_and_hook(
     }
     let mut accumulator = PdfTextAccumulator::new(policy.max_chars.max(0) as usize);
     let mut objects = 0_usize;
-    let mut pages = 0_i64;
     let mut decompressed = 0_usize;
     let mut streams = Vec::<Vec<u8>>::new();
     let mut graph = pdf_pages::Graph::new();
@@ -248,30 +247,16 @@ pub(super) fn pdf_text_extraction_with_limits_and_hook(
             return blocked("content_pdf_object_limit_exceeded");
         }
         let object = &bytes[obj_start..endobj];
-        // An earlier trailer indicates another revision. A linear scan must
-        // not mix old pages with the latest revision.
-        if bytes[offset..obj_start].windows(5).any(|w| w == b"%%EOF") {
-            return blocked("content_pdf_ambiguous_revision");
-        }
         match oversized_uncompressed_pdf_cmap_stream(object, deadline, cancel) {
             Ok(true) => return blocked("content_pdf_cmap_decoded_byte_limit_exceeded"),
             Ok(false) => {}
             Err(stop) => return Ok(pdf_stop_extraction(stop)),
         }
 
-        let is_page = match contains_pdf_type_page_bounded(object, deadline, cancel) {
-            Ok(value) => value,
-            Err(stop) => return Ok(pdf_stop_extraction(stop)),
-        };
-        if is_page {
-            pages = pages.saturating_add(1);
-            if pages > policy.max_pages {
-                return blocked("content_pdf_page_limit_exceeded");
-            }
-        }
         let mut local = 0_usize;
         let mut header = object;
         let mut stream_index = None;
+        let mut raw = None;
         while let Some(stream_rel) =
             match find_pdf_keyword_bounded(object, b"stream", local, deadline, cancel) {
                 Ok(value) => value,
@@ -291,6 +276,7 @@ pub(super) fn pdf_text_extraction_with_limits_and_hook(
                     Err(stop) => return Ok(pdf_stop_extraction(stop)),
                 };
             let stream = &object[data_start..endstream];
+            raw = Some(stream);
             if stream.len() > policy.max_bytes.max(0) as usize {
                 return blocked("content_decompressed_byte_limit_exceeded");
             }
@@ -339,22 +325,38 @@ pub(super) fn pdf_text_extraction_with_limits_and_hook(
             }
             local = endstream.saturating_add(b"endstream".len());
         }
-        if let Err(stop) = graph.insert(obj_start, header, stream_index) {
+        if let Err(stop) = graph.insert(
+            obj_start,
+            endobj + b"endobj".len(),
+            header,
+            stream_index,
+            raw,
+        ) {
             return Ok(pdf_stop_extraction(stop));
         }
         offset = endobj.saturating_add(b"endobj".len());
     }
-    if objects == 0 || pages == 0 {
+    if objects == 0 {
         return blocked("content_pdf_invalid");
     }
-    let selected = match graph.pages(bytes, offset, deadline, cancel) {
+    let selected = match graph.pages(bytes, &streams, policy.max_pages, deadline, cancel) {
         Ok(value) => value,
         Err(stop) => return Ok(pdf_stop_extraction(stop)),
     };
     let mut maps = pdf_pages::Maps::new();
     let mut cmap_decoded_bytes = 0_usize;
     let mut entries = 0;
+    // Do not interpret stale revision streams as Unicode maps.
+    let mut used = vec![false; streams.len()];
+    for page in &selected {
+        for &index in page.streams.iter().chain(page.fonts.values()) {
+            used[index] = true;
+        }
+    }
     for (index, stream) in streams.iter().enumerate() {
+        if !used[index] {
+            continue;
+        }
         let has_bfchar = match find_pdf_token_bounded(stream, b"beginbfchar", 0, deadline, cancel) {
             Ok(value) => value.is_some(),
             Err(stop) => return Ok(pdf_stop_extraction(stop)),
@@ -649,23 +651,6 @@ pub(super) fn contains_pdf_token_bounded(
     cancel: Option<&AtomicBool>,
 ) -> Result<bool, PdfStop> {
     Ok(find_pdf_token_bounded(bytes, token, 0, deadline, cancel)?.is_some())
-}
-
-pub(super) fn contains_pdf_type_page_bounded(
-    bytes: &[u8],
-    deadline: Instant,
-    cancel: Option<&AtomicBool>,
-) -> Result<bool, PdfStop> {
-    let Some(type_start) = find_pdf_token_bounded(bytes, b"/Type", 0, deadline, cancel)? else {
-        return Ok(false);
-    };
-    let remainder = &bytes[type_start + b"/Type".len()..];
-    let Some(page_start) = find_pdf_token_bounded(remainder, b"/Page", 0, deadline, cancel)? else {
-        return Ok(false);
-    };
-    Ok(remainder
-        .get(page_start + b"/Page".len())
-        .is_none_or(|character| !character.is_ascii_alphabetic()))
 }
 
 pub(super) fn pdf_stream_data_start(bytes: &[u8], mut index: usize) -> usize {

@@ -23,9 +23,9 @@ export function useWindowsFolderHandoff(active: boolean, failure: string) {
     const report = () => { if (!disposed) useAppStore.getState().showError(failure); };
     const drain = () => {
       chain = chain.then(async () => {
-        if (disposed) return;
+        if (disposed || useHandoff.getState().request) return;
         // Keep destructive confirmations and the search overlay in front. The
-        // inbox retains the newest intent until the active modal is dismissed.
+        // inbox retains all pending intents until the active modal is dismissed.
         if (document.documentElement.classList.contains("zc-modal-depth")) {
           if (!waiting) {
             waiting = new MutationObserver(drain);
@@ -37,17 +37,22 @@ export function useWindowsFolderHandoff(active: boolean, failure: string) {
         waiting = undefined;
         const request = await tauriApi.takeWindowsFolderRequest();
         if (!request || disposed) return;
-        // Win+E brings the existing workspace forward without navigating away.
-        useHandoff.setState({ request: request.path ? request : null });
         useAppStore.getState().setView("library");
+        // Only one navigation may be active. Win+E brings the workspace
+        // forward without consuming a pending folder's turn.
+        if (request.path) useHandoff.setState({ request });
+        else drain();
       }).catch(report);
     };
+    const stopDrain = useHandoff.subscribe((next, previous) => {
+      if (previous.request && !next.request && useAppStore.getState().view === "library") drain();
+    });
     // Listen before taking the initial request so a warm launch cannot slip between them.
     void tauriApi.onWindowsFolderAvailable(drain).then(remove => {
       if (disposed) remove();
       else unsubscribe = remove;
     }).catch(report).then(drain);
-    return () => { disposed = true; waiting?.disconnect(); stop(); unsubscribe?.(); };
+    return () => { disposed = true; waiting?.disconnect(); stopDrain(); stop(); unsubscribe?.(); };
   }, [active, failure]);
 }
 

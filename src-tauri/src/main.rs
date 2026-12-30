@@ -132,6 +132,13 @@ fn main() {
         std::process::exit(1);
     }
 
+    // Handle Explorer-only folders in the invoking process, before a resident
+    // instance can consume the command line. Never put network paths in Browse.
+    #[cfg(all(windows, not(feature = "native-qa")))]
+    if fylura_tauri::windows_file_manager::route_shell_folder(&launch_args) {
+        return;
+    }
+
     let background_launch = fylura_tauri::app_control::is_background_launch_args(&launch_args);
 
     let startup_aborted = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));

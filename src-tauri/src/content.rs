@@ -86,7 +86,7 @@ const CONTENT_VERSION: i32 = 1;
 const EXTRACTOR_VERSION: &str = "content-extractor-v1";
 const XLSX_VERSION: &str = "content-xlsx-visible-values-v3";
 const PPTX_VERSION: &str = "content-pptx-visible-slides-v2";
-const PDF_VERSION: &str = "content-pdf-page-streams-v2";
+const PDF_VERSION: &str = "content-pdf-xref-pages-v3";
 
 fn extractor_version(family: &str) -> &'static str {
     match family {

@@ -3,10 +3,12 @@
 //! must not fall back to scraping every stream in physical file order.
 use super::{pdf_budget_check, PdfStop, PDF_MAX_OBJECTS, PDF_MAX_TEMP_BUFFER_BYTES};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     sync::atomic::AtomicBool,
     time::Instant,
 };
+
+mod xref;
 
 const AMBIGUOUS: PdfStop = PdfStop::Limit("content_pdf_ambiguous_revision");
 type Ref = (usize, usize);
@@ -100,6 +102,7 @@ fn parse<'a>(input: &mut &'a [u8], budget: &mut usize, depth: usize) -> Result<V
                     break;
                 }
                 if !key.starts_with(b"/")
+                    || key.contains(&b'#')
                     || fields
                         .insert(key, parse(input, budget, depth + 1)?)
                         .is_some()
@@ -138,13 +141,14 @@ fn parse<'a>(input: &mut &'a [u8], budget: &mut usize, depth: usize) -> Result<V
 }
 
 struct Object<'a> {
-    offset: usize,
     value: Value<'a>,
     stream: Option<usize>,
+    raw: Option<&'a [u8]>,
 }
 
 pub(super) struct Graph<'a> {
     objects: HashMap<Ref, Object<'a>>,
+    physical: BTreeMap<usize, (Ref, usize, Object<'a>)>,
     remaining: usize,
 }
 
@@ -152,6 +156,7 @@ impl<'a> Graph<'a> {
     pub(super) fn new() -> Self {
         Self {
             objects: HashMap::new(),
+            physical: BTreeMap::new(),
             remaining: PDF_MAX_OBJECTS * 8,
         }
     }
@@ -159,8 +164,10 @@ impl<'a> Graph<'a> {
     pub(super) fn insert(
         &mut self,
         offset: usize,
+        end: usize,
         mut header: &'a [u8],
         stream: Option<usize>,
+        raw: Option<&'a [u8]>,
     ) -> Result<(), PdfStop> {
         if header.len() > PDF_MAX_TEMP_BUFFER_BYTES {
             return Err(PdfStop::Limit("content_pdf_object_limit_exceeded"));
@@ -175,82 +182,44 @@ impl<'a> Graph<'a> {
             return Err(PdfStop::Invalid);
         }
         let value = parse(&mut header, &mut self.remaining, 0)?;
-        if matches!(value.kind(), b"/ObjStm" | b"/XRef")
-            || self
-                .objects
-                .insert(
-                    (id, generation),
-                    Object {
-                        offset,
-                        value,
-                        stream,
-                    },
-                )
-                .is_some()
-        {
+        if !header.trim_ascii().is_empty() {
             return Err(AMBIGUOUS);
         }
+        if let Some(data) = raw {
+            if let Some(Value::Atom(length)) = value.field(b"/Length") {
+                let extra = data
+                    .get(number(length).ok_or(AMBIGUOUS)?..)
+                    .ok_or(AMBIGUOUS)?;
+                if !matches!(extra, b"" | b"\n" | b"\r" | b"\r\n") {
+                    return Err(AMBIGUOUS);
+                }
+            } else if matches!(value.kind(), b"/XRef" | b"/ObjStm") {
+                return Err(AMBIGUOUS);
+            }
+        }
+        self.physical.insert(
+            offset,
+            ((id, generation), end, Object { value, stream, raw }),
+        );
         Ok(())
     }
 
-    fn root(&mut self, bytes: &[u8], offset: usize) -> Result<Ref, PdfStop> {
-        let mut tail = bytes[offset..].trim_ascii_start();
-        if tail.is_empty() {
-            // The simple, trailerless input accepted by the bounded extractor
-            // still needs one catalog and a complete, non-cyclic page tree.
-            let mut catalogs = self
-                .objects
-                .iter()
-                .filter(|(_, obj)| obj.value.kind() == b"/Catalog");
-            let id = *catalogs.next().ok_or(AMBIGUOUS)?.0;
-            return if catalogs.next().is_none() {
-                Ok(id)
-            } else {
-                Err(AMBIGUOUS)
-            };
-        }
-        let xref = bytes.len() - tail.len();
-        if tail.len() > PDF_MAX_TEMP_BUFFER_BYTES * 2 || token(&mut tail) != Some(b"xref") {
-            return Err(AMBIGUOUS);
-        }
-        let mut entries = PDF_MAX_OBJECTS + 1;
-        let mut active = HashSet::new();
-        loop {
-            let start = token(&mut tail).ok_or(AMBIGUOUS)?;
-            if start == b"trailer" {
-                break;
-            }
-            let base = number(start).ok_or(AMBIGUOUS)?;
-            let count = token(&mut tail).and_then(number).ok_or(AMBIGUOUS)?;
-            entries = entries.checked_sub(count).ok_or(AMBIGUOUS)?;
-            for i in 0..count {
-                let pos = token(&mut tail).and_then(number).ok_or(AMBIGUOUS)?;
-                let gen_id = token(&mut tail).and_then(number).ok_or(AMBIGUOUS)?;
-                match token(&mut tail) {
-                    Some(b"f") => continue,
-                    Some(b"n") => {
-                        let id = (base.checked_add(i).ok_or(AMBIGUOUS)?, gen_id);
-                        if self.objects.get(&id).is_none_or(|obj| obj.offset != pos)
-                            || !active.insert(id)
-                        {
-                            return Err(AMBIGUOUS);
-                        }
-                    }
-                    _ => return Err(AMBIGUOUS),
-                }
-            }
-        }
-        self.objects.retain(|id, _| active.contains(id));
-        let trailer = parse(&mut tail, &mut self.remaining, 0)?;
-        if trailer.field(b"/Prev").is_some()
-            || trailer.field(b"/XRefStm").is_some()
-            || token(&mut tail) != Some(b"startxref")
-            || token(&mut tail).and_then(number) != Some(xref)
-            || tail.trim_ascii() != b"%%EOF"
+    fn text_stream(&self, id: Ref) -> Result<usize, PdfStop> {
+        let obj = self.get(id)?;
+        if matches!(obj.value.kind(), b"/ObjStm" | b"/XRef")
+            || obj.value.field(b"/DecodeParms").is_some()
         {
             return Err(AMBIGUOUS);
         }
-        trailer.field(b"/Root").ok_or(AMBIGUOUS)?.reference()
+        let length = self
+            .resolve(obj.value.field(b"/Length").ok_or(AMBIGUOUS)?)?
+            .integer()?;
+        let extra = obj.raw.and_then(|raw| raw.get(length..)).ok_or(AMBIGUOUS)?;
+        if !matches!(extra, b"" | b"\n" | b"\r" | b"\r\n") {
+            return Err(AMBIGUOUS);
+        }
+        obj.value.check_filter()?;
+        obj.stream.ok_or(AMBIGUOUS)
     }
 
     fn get(&self, id: Ref) -> Result<&Object<'a>, PdfStop> {
@@ -266,12 +235,14 @@ impl<'a> Graph<'a> {
 
     pub(super) fn pages(
         &mut self,
-        bytes: &[u8],
-        offset: usize,
+        bytes: &'a [u8],
+        streams: &'a [Vec<u8>],
+        max_pages: i64,
         deadline: Instant,
         cancel: Option<&AtomicBool>,
     ) -> Result<Vec<Page<'a>>, PdfStop> {
-        let root = self.root(bytes, offset)?;
+        let root = self.select_revision(bytes, streams, deadline, cancel)?;
+        let mut count = 0;
         let catalog = &self.get(root)?.value;
         if catalog.kind() != b"/Catalog" {
             return Err(AMBIGUOUS);
@@ -282,7 +253,7 @@ impl<'a> Graph<'a> {
         let mut pages = Vec::new();
         let mut remaining = PDF_MAX_OBJECTS;
         while let Some((id, inherited)) = stack.pop() {
-            pdf_budget_check(offset, bytes.len(), deadline, cancel)?;
+            pdf_budget_check(visited.len(), bytes.len(), deadline, cancel)?;
             if !visited.insert(id) {
                 return Err(AMBIGUOUS);
             }
@@ -300,6 +271,10 @@ impl<'a> Graph<'a> {
                     }
                 }
                 b"/Page" => {
+                    count += 1;
+                    if count > max_pages {
+                        return Err(PdfStop::Limit("content_pdf_page_limit_exceeded"));
+                    }
                     let Some(contents) = node.field(b"/Contents") else {
                         continue;
                     };
@@ -310,8 +285,7 @@ impl<'a> Graph<'a> {
                     };
                     remaining = remaining.checked_sub(refs.len()).ok_or(AMBIGUOUS)?;
                     for value in refs {
-                        page.streams
-                            .push(self.get(value.reference()?)?.stream.ok_or(AMBIGUOUS)?);
+                        page.streams.push(self.text_stream(value.reference()?)?);
                     }
                     if let Some(resources) = resources {
                         if let Some(fonts) = self.resolve(resources)?.field(b"/Font") {
@@ -321,8 +295,7 @@ impl<'a> Graph<'a> {
                             remaining = remaining.checked_sub(map.len()).ok_or(AMBIGUOUS)?;
                             for (name, font) in map {
                                 if let Some(mapping) = self.resolve(font)?.field(b"/ToUnicode") {
-                                    let index =
-                                        self.get(mapping.reference()?)?.stream.ok_or(AMBIGUOUS)?;
+                                    let index = self.text_stream(mapping.reference()?)?;
                                     page.fonts.insert(*name, index);
                                 }
                             }
@@ -332,6 +305,9 @@ impl<'a> Graph<'a> {
                 }
                 _ => return Err(AMBIGUOUS),
             }
+        }
+        if count == 0 {
+            return Err(PdfStop::Invalid);
         }
         Ok(pages)
     }
@@ -480,5 +456,107 @@ mod tests {
         ]);
         assert_eq!(cycle.status, "blocked");
         assert!(cycle.text.is_empty());
+    }
+}
+
+// Generated by MuPDF 1.28.5 with use_objstms=1, deflate=True, no_new_id=True.
+// The page tree lives in object stream 7, indexed by cross-reference stream 8.
+#[cfg(test)]
+mod revisions {
+    use super::super::{default_policy, pdf_text_extraction, Extraction};
+    const MODERN: &[u8] = include_bytes!("../../../tests/fixtures/content-s07/modern-objstm.pdf");
+
+    fn extract(data: Vec<u8>) -> Extraction {
+        pdf_text_extraction(data, &default_policy("fixture", 0)).unwrap()
+    }
+
+    fn revision(entry: &str, previous: usize) -> Vec<u8> {
+        let mut bytes = MODERN.to_vec();
+        let pos = bytes.len();
+        bytes.extend_from_slice(
+            b"6 0 obj\n<< /Length 18 >>\nstream\nBT (Current) Tj ET\nendstream\nendobj\n",
+        );
+        let xref = bytes.len();
+        bytes.extend_from_slice(format!("xref\n6 1\n{pos:010} {entry} \ntrailer\n<< /Root 1 0 R /Size 9 /Prev {previous} >>\nstartxref\n{xref}\n%%EOF\n").as_bytes());
+        bytes
+    }
+
+    #[test]
+    fn flate_object_streams_and_incremental_replacements_use_current_text() {
+        assert_eq!(extract(MODERN.to_vec()).text, "Fresh");
+        assert_eq!(extract(revision("00000 n", 524)).text, "Current");
+        let mut policy = default_policy("fixture", 0);
+        policy.max_pages = 0;
+        assert_eq!(
+            pdf_text_extraction(MODERN.to_vec(), &policy)
+                .unwrap()
+                .reason
+                .as_deref(),
+            Some("content_pdf_page_limit_exceeded")
+        );
+    }
+
+    #[test]
+    fn free_entries_generation_changes_and_broken_chains_never_revive_old_text() {
+        for bytes in [
+            revision("00001 f", 524),
+            revision("00001 n", 524),
+            revision("00000 n", 525),
+            revision("00000 n", usize::MAX),
+        ] {
+            let result = extract(bytes);
+            assert_eq!(result.status, "blocked");
+            assert!(result.text.is_empty());
+        }
+    }
+
+    #[test]
+    fn hybrid_table_supplements_free_slots_but_rejects_conflicting_offsets() {
+        let end = MODERN.windows(9).position(|s| s == b"startxref").unwrap();
+        for (entry, expected) in [("0000000000 65535 f", "Fresh"), ("0000000010 00000 n", "")] {
+            let mut bytes = MODERN[..end].to_vec();
+            bytes.extend_from_slice(format!("xref\n2 1\n{entry} \ntrailer\n<< /Size 9 /Root 1 0 R /XRefStm 524 >>\nstartxref\n{end}\n%%EOF\n").as_bytes());
+            assert_eq!(extract(bytes).text, expected);
+        }
+    }
+
+    #[test]
+    fn skipped_revision_and_cycle_cannot_restore_text() {
+        for mut bytes in [revision("00001 f", 524), MODERN.to_vec()] {
+            let end = bytes.len();
+            let prev = if end == MODERN.len() { end } else { 524 };
+            bytes.extend_from_slice(format!("xref\n0 1\n0000000000 65535 f \ntrailer\n<< /Size 9 /Root 1 0 R /Prev {prev} >>\nstartxref\n{end}\n%%EOF\n").as_bytes());
+            let result = extract(bytes);
+            assert_eq!(result.status, "blocked");
+            assert!(result.text.is_empty());
+        }
+    }
+
+    #[test]
+    fn linearized_first_page_table_follows_forward_prev_to_main_table() {
+        let mut pdf = String::from("%PDF-1.7\n");
+        let linear = pdf.len();
+        pdf.push_str("5 0 obj\n<< /Linearized 1 >>\nendobj\n");
+        let first = pdf.len();
+        pdf.push_str(&format!("xref\n5 1\n{linear:010} 00000 n \ntrailer\n<< /Size 6 /Root 1 0 R /Prev MAIN >>\nstartxref\n0\n%%EOF\n"));
+        let mut offsets = String::new();
+        for (i, value) in [
+            "<< /Type/Catalog /Pages 2 0 R >>",
+            "<< /Type/Pages /Kids [3 0 R] >>",
+            "<< /Type/Page /Contents 4 0 R >>",
+            "<< /Length 18 >>\nstream\nBT (Current) Tj ET\nendstream",
+        ]
+        .iter()
+        .enumerate()
+        {
+            offsets.push_str(&format!("{:010} 00000 n \n", pdf.len()));
+            pdf.push_str(&format!("{} 0 obj\n{value}\nendobj\n", i + 1));
+        }
+        let main = pdf.len();
+        pdf.push_str(&format!("xref\n0 5\n0000000000 65535 f \n{offsets}trailer\n<< /Size 5 >>\nstartxref\n{first}\n%%EOF\n"));
+        assert_eq!(
+            extract(pdf.replace("MAIN", &format!("{main:04}")).into_bytes()).text,
+            "Current"
+        );
     }
 }

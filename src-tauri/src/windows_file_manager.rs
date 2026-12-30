@@ -1,13 +1,18 @@
 //! Per-user Windows folder routing. No paths are carried by window events.
 use crate::window_auth::require_main_window;
 use serde::Serialize;
+use std::collections::VecDeque;
 use std::sync::Mutex;
 use tauri::{Runtime, State, WebviewWindow};
 
 #[cfg(any(test, windows))]
 mod associations;
+#[cfg(any(test, all(windows, not(feature = "native-qa"))))]
+mod explorer;
 #[cfg(windows)]
 mod registry;
+#[cfg(all(windows, not(feature = "native-qa")))]
+pub use explorer::route_shell_folder;
 
 const OPEN_FILES: &str = "--fylura-open-files";
 const OPEN_FOLDER: &str = "--fylura-open-folder";
@@ -42,28 +47,34 @@ pub(crate) fn parse_launch(args: &[String]) -> Option<FolderRequest> {
     Some(FolderRequest { path })
 }
 
-// Last request wins while the app is starting or restoring its saved panes.
-pub struct FolderInbox(Mutex<Option<FolderRequest>>);
+// Retain pending requests in arrival order during startup, modal prompts and
+// pane restoration. Bound memory even if another process floods the inbox.
+const MAX_PENDING: usize = 128;
+pub struct FolderInbox(Mutex<VecDeque<FolderRequest>>);
 
 impl FolderInbox {
     pub fn new(args: &[String]) -> Self {
-        Self(Mutex::new(parse_launch(args)))
+        Self(Mutex::new(parse_launch(args).into_iter().collect()))
     }
 
     pub fn receive(&self, args: &[String]) -> bool {
         let Some(request) = parse_launch(args) else {
             return false;
         };
-        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = Some(request);
+        let mut pending = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if pending.len() >= MAX_PENDING {
+            return false;
+        }
+        pending.push_back(request);
         true
     }
 
     pub fn pending(&self) -> bool {
-        self.0.lock().unwrap_or_else(|e| e.into_inner()).is_some()
+        !self.0.lock().unwrap_or_else(|e| e.into_inner()).is_empty()
     }
 
     fn take(&self) -> Option<FolderRequest> {
-        self.0.lock().unwrap_or_else(|e| e.into_inner()).take()
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).pop_front()
     }
 }
 
@@ -155,6 +166,7 @@ mod tests {
         assert!(inbox.receive(&args(&[OPEN_FILES])));
         assert!(inbox.pending());
         assert!(inbox.receive(&args(&[OPEN_FOLDER, r"D:\Work."])));
+        assert_eq!(inbox.take().unwrap().path, None);
         assert_eq!(inbox.take().unwrap().path.as_deref(), Some(r"D:\Work"));
         assert!(!inbox.pending());
     }

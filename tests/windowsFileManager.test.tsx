@@ -105,6 +105,20 @@ describe("Windows folder integration", () => {
     expect(remove).toHaveBeenCalledTimes(api.onWindowsFolderAvailable.mock.calls.length);
   });
 
+  it("drains a burst in order after restore even when notifications were coalesced", async () => {
+    api.takeWindowsFolderRequest
+      .mockResolvedValueOnce({ path: "D:\\first" })
+      .mockResolvedValueOnce({ path: null })
+      .mockResolvedValueOnce({ path: "E:\\second" });
+    await act(async () => root.render(<Bridge ready={false} />));
+    await act(async () => { notify(); notify(); });
+    expect(api.takeWindowsFolderRequest).toHaveBeenCalledTimes(1);
+    expect(owner.openBrowse).not.toHaveBeenCalled();
+    await act(async () => root.render(<Bridge ready />));
+    expect(owner.openBrowse.mock.calls.map(call => call[0].routingHint)).toEqual(["D:\\first", "E:\\second"]);
+    expect(api.takeWindowsFolderRequest).toHaveBeenCalledTimes(4);
+  });
+
   it("leaves search alone, respects a modal and brings the workspace forward for Win+E", async () => {
     await act(async () => root.render(<Bridge ready active={false} />));
     expect(api.onWindowsFolderAvailable).not.toHaveBeenCalled();

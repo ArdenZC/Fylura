@@ -34,8 +34,8 @@ existing Main-only capture/preview/confirm/execute permission boundary.
 | `rebuild_global_index_source` | `main_state_mutation` | main | Rebuild one global index source | default | yes | command permission contract |
 | `set_global_index_source_enabled` | `main_state_mutation` | main | Enable or disable one global index source | default | yes | command permission contract |
 | `authorize_global_index_source` | `main_state_mutation` | main | Record explicit full-volume consent before enabling a supported Windows NTFS source | default | yes | command permission contract |
-| `open_global_search_result` | `read_only` | main/search | Open a global search result | default/search-window | no | global search navigation tests |
-| `reveal_global_search_result` | `read_only` | main/search | Reveal a global search result | default/search-window | no | global search navigation tests |
+| `open_global_search_result` | `read_only` | main/search | Revalidate ID off-thread in main/search, open ordinary folders and allowed document types, otherwise reveal | default/search-window | no | global search navigation tests |
+| `reveal_global_search_result` | `read_only` | main/search | Revalidate ID off-thread in main/search and reveal the resolved result | default/search-window | no | global search navigation tests |
 | `list_managed_scopes` | `read_only` | main | Read AI-managed scopes | default | no | managed scope isolation tests |
 | `add_managed_scope` | `main_state_mutation` | main | Add an explicit AI-managed scope | default | yes | managed scope isolation tests |
 | `remove_managed_scope` | `main_state_mutation` | main | Remove an AI-managed scope | default | yes | managed scope isolation tests |

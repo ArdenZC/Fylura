@@ -10,7 +10,7 @@ use std::path::PathBuf;
 
 // Never turn a generic metadata fallback into an executable, link or script launcher.
 // This narrows the source capability and is checked again on the actual path.
-pub(super) fn supports_preview_open(path: &std::path::Path) -> bool {
+pub(crate) fn supports_preview_open(path: &std::path::Path) -> bool {
     const TYPES: &str = "mp4 m4v mov webm mkv avi wmv flv mpg mpeg ogv mts m2ts 3gp \
         mp3 wav wave flac ogg oga opus m4a aac weba aif aiff wma alac m4b \
         jpg jpeg jpe png webp gif heic heif avif bmp tiff tif ico svg \
@@ -23,6 +23,14 @@ pub(super) fn supports_preview_open(path: &std::path::Path) -> bool {
                 .split_ascii_whitespace()
                 .any(|e| e.eq_ignore_ascii_case(ext))
         })
+}
+
+#[cfg(windows)]
+pub(crate) fn open_search_path(
+    path: &std::path::Path,
+    revalidate: impl Fn() -> Result<(), String>,
+) -> Result<(), String> {
+    native::launch(path, BrowseLaunchAction::Open, revalidate)
 }
 
 impl FileWorkspaceRuntime {

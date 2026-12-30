@@ -15,6 +15,9 @@ mod connected_locations;
 mod folder;
 mod known_locations;
 mod launch;
+#[cfg(windows)]
+pub(crate) use launch::open_search_path;
+pub(crate) use launch::supports_preview_open;
 mod location;
 pub mod media;
 pub(crate) mod places;

@@ -56,10 +56,17 @@ fn replace_claim_before_identity_check(point: ClaimTestPoint, _source: &Path, cl
 }
 
 fn native_cleanup_candidate(root: &Path, case_name: &str, payload: &[u8]) -> StorageCandidate {
-    let source = root.join(case_name).join("node_modules");
+    // Unverified node_modules trees require review. Use a recognized cache
+    // outside TEMP so each injected fault reaches the production journal.
+    let source = root.join(case_name).join(".cargo/registry/cache");
     fs::create_dir_all(source.join("package")).expect("create Safe Trash case");
     fs::write(source.join("package").join("index.js"), payload).expect("write Safe Trash case");
-    classify_candidate_for_test(&source, payload.len() as u64)
+    let candidate = classify_candidate_for_test(&source, payload.len() as u64);
+    assert!(
+        candidate.trash_allowed,
+        "ineligible Safe Trash fixture {case_name}"
+    );
+    candidate
 }
 
 fn cleanup_item(db: &Database, item_id: &str) -> CleanupTrashItem {

@@ -72,10 +72,24 @@ pub fn capture_source_object_identity(
     capture_identity(path, true, true)
 }
 
-/// Managed Scan and Watcher exclude all reparse points. Capture the attributes
-/// and native ID from the same object, even if the enumerated name was reused.
+/// Browse and cleanup callers require an ordinary object here.
 pub(crate) fn capture_managed_observation(
     path: &Path,
+) -> Result<(fs::Metadata, PhysicalFileIdentity), PhysicalIdentityError> {
+    capture_observation(path, false)
+}
+
+/// Managed Scan and Watcher can publish metadata for a fully local Cloud
+/// Files object. Recheck locality on the handle supplying the native ID.
+pub(crate) fn capture_library_observation(
+    path: &Path,
+) -> Result<(fs::Metadata, PhysicalFileIdentity), PhysicalIdentityError> {
+    capture_observation(path, true)
+}
+
+fn capture_observation(
+    path: &Path,
+    allow_local_cloud: bool,
 ) -> Result<(fs::Metadata, PhysicalFileIdentity), PhysicalIdentityError> {
     #[cfg(windows)]
     let file = open_attributes(path).map_err(physical_io_error)?;
@@ -83,9 +97,26 @@ pub(crate) fn capture_managed_observation(
     let metadata = file.metadata()?;
     #[cfg(not(windows))]
     let metadata = fs::symlink_metadata(path).map_err(physical_io_error)?;
-    if metadata.file_type().is_symlink() || is_reparse_point(&metadata) {
+    if metadata.file_type().is_symlink() {
         return Err(PhysicalIdentityError::UnsupportedLink);
     }
+    #[cfg(windows)]
+    {
+        use crate::platform::windows::cloud_metadata;
+        if allow_local_cloud && cloud_metadata::metadata_needs_download(&metadata) {
+            return Err(PhysicalIdentityError::Io(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "cloud_file_requires_download",
+            )));
+        }
+        if is_reparse_point(&metadata)
+            && !(allow_local_cloud && cloud_metadata::local_cloud_handle(&file, metadata.is_dir()))
+        {
+            return Err(PhysicalIdentityError::UnsupportedLink);
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = allow_local_cloud;
     if !metadata.is_file() && !metadata.is_dir() {
         return Err(PhysicalIdentityError::UnsupportedType);
     }

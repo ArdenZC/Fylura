@@ -1,5 +1,5 @@
 use super::*;
-use crate::path_filter::{metadata_is_link_or_reparse, ManagedPathFilter};
+use crate::path_filter::{managed_entry, ManagedEntry, ManagedPathFilter};
 use rusqlite::{params, types::Value as SqlValue, Connection, OptionalExtension, Row};
 use serde::Serialize;
 use std::{
@@ -445,10 +445,15 @@ fn collect_upsert_requests_for_path(
     {
         return Ok(());
     }
-    if !path_filter.direct_path_has_no_links(&path)? {
-        return Err(DbError::Validation(
-            "Bulk upsert cannot follow a linked ancestor inside the selected root.".into(),
-        ));
+    match path_filter.direct_path(&path)? {
+        ManagedEntry::Allowed => {}
+        #[cfg(windows)]
+        ManagedEntry::Unavailable(_) => return Ok(()),
+        ManagedEntry::Unsupported(_) => {
+            return Err(DbError::Validation(
+                "Bulk upsert cannot follow a linked ancestor inside the selected root.".into(),
+            ))
+        }
     }
     let mut stack = vec![path];
 
@@ -473,7 +478,7 @@ fn collect_upsert_requests_for_path(
             Err(error) => return Err(DbError::Io(error)),
         };
         if path_filter.excludes(&path_buf, metadata.is_dir())
-            || metadata_is_link_or_reparse(&metadata)
+            || managed_entry(&path_buf, &metadata) != ManagedEntry::Allowed
         {
             continue;
         }
@@ -928,7 +933,10 @@ mod tests {
                 .expect("create junction under selected root");
             assert!(output.status.success(), "junction creation: {output:?}");
             let metadata = fs::symlink_metadata(&linked).expect("read junction metadata");
-            assert!(metadata_is_link_or_reparse(&metadata));
+            assert_eq!(
+                managed_entry(&linked, &metadata),
+                ManagedEntry::Unsupported(&linked)
+            );
             assert_ne!(metadata.file_attributes() & 0x400, 0);
             eprintln!(
                 "issue375 Windows junction created: absolute paths with spaces; reparse attributes={:#x}",

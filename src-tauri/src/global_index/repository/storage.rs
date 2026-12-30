@@ -8,13 +8,16 @@ use std::time::{Duration, Instant};
 const SCAN_ROWS: i64 = 256;
 const MAX_DELETIONS: usize = 64;
 const MAX_TEXT_BYTES: i64 = 64 * 1024;
-const MAX_UNINDEXED_CHILDREN: i64 = 128;
+// Bound work on v52, which lacks two leading FK indexes. Larger child
+// tables reduce the number of attempted deletes, including referenced rows.
+const CHILD_PROBE_ROWS: i64 = 65_536;
 const LAST_SEEN_GRACE_SECONDS: i64 = 7 * 24 * 60 * 60;
 
 // idx_global_entries_volume ends in the implicit rowid. Scan a *window*
 // before filtering so a million protected ancestors cannot force a full scan.
 const SCAN: &str = "
-    SELECT rowid, CASE WHEN scope_decision='deleted' AND is_directory=0
+    SELECT rowid, CASE WHEN is_directory=0 AND (scope_decision='deleted'
+                    OR (scope_decision='unseen' AND last_seen_at < ?5))
                         AND last_seen_at BETWEEN 1 AND ?3
         THEN length(CAST(name AS BLOB)) + length(CAST(path AS BLOB))
              + length(CAST(extension AS BLOB)) ELSE 0 END
@@ -28,7 +31,8 @@ const SCAN: &str = "
 // maintains the external-content FTS index in this same transaction.
 const DELETE_UNREFERENCED: &str = "
     DELETE FROM global_entries
-    WHERE rowid=?1 AND volume_id=?2 AND is_stale=1 AND scope_decision='deleted'
+    WHERE rowid=?1 AND volume_id=?2 AND is_stale=1 AND is_directory=0
+      AND (scope_decision='deleted' OR (scope_decision='unseen' AND last_seen_at < ?3))
       AND NOT EXISTS (SELECT 1 FROM managed_scopes WHERE global_entry_id=global_entries.id)
       AND NOT EXISTS (SELECT 1 FROM managed_entries WHERE global_entry_id=global_entries.id)
       AND NOT EXISTS (SELECT 1 FROM ai_analysis_state WHERE global_entry_id=global_entries.id)
@@ -55,7 +59,8 @@ impl Database {
         {
             return;
         }
-        let result = self.maintain_index_without_wait(conn, owner);
+        let result =
+            self.maintain_index_without_wait(conn, owner, Self::SQLITE_JOURNAL_RETAIN_BYTES as u64);
         if let Err(error) = conn.busy_timeout(Duration::from_millis(timeout.into())) {
             log::warn!(target: "global_index::repository", "restoring SQLite busy timeout failed: {error}");
         }
@@ -68,10 +73,11 @@ impl Database {
         &self,
         conn: &mut Connection,
         owner: &SourceOperationOwner,
+        wal_limit: u64,
     ) -> rusqlite::Result<()> {
-        if !self.trim_recyclable_wal(conn, Self::SQLITE_JOURNAL_RETAIN_BYTES as u64)? {
-            return Ok(());
-        }
+        // A pinned WAL affects reclamation of the sidecar only. A separate
+        // no-wait transaction can still reclaim a bounded set of stale rows.
+        self.trim_recyclable_wal(conn, wal_limit)?;
         let cursor = self
             .stale_index_scan_positions
             .lock()
@@ -94,21 +100,27 @@ impl Database {
                   AND coverage_pending=0 AND rebuild_intent_revision=rebuild_completed_revision)
               AND (SELECT user_version FROM pragma_user_version)=52
               AND (SELECT foreign_keys FROM pragma_foreign_keys)=1
-              AND NOT EXISTS (SELECT 1 FROM global_entries WHERE volume_id=?1
-                  AND scope_decision='undetermined' AND is_stale=0)
               AND NOT EXISTS (SELECT 1 FROM global_volumes WHERE fts_bulk_build=1)
               AND NOT EXISTS (SELECT 1 FROM global_fts_bulk_delete_guard)
-              AND NOT EXISTS (SELECT 1 FROM global_index_generations WHERE volume_id=?1)
-              AND NOT EXISTS (SELECT 1 FROM managed_scopes LIMIT 1 OFFSET ?3)
-              AND NOT EXISTS (SELECT 1 FROM ai_job_items LIMIT 1 OFFSET ?3)",
-            params![owner.volume_id, owner.revision, MAX_UNINDEXED_CHILDREN],
+              AND NOT EXISTS (SELECT 1 FROM global_index_generations WHERE volume_id=?1)",
+            params![owner.volume_id, owner.revision],
             |r| r.get::<_, bool>(0),
         )?;
         if !eligible {
             return Ok(());
         }
-        // These two child tables lack leading global_entry_id indexes. The
-        // OFFSET guards above also bound SQLite's implicit FK lookups.
+        // Never retire the only evidence of an interrupted baseline. Unseen
+        // files must predate a successful full rebuild with a live successor.
+        // Unknown coverage and ancestor rows are not deletion candidates.
+        let successor: i64 = tx.query_row(
+            "SELECT CASE WHEN EXISTS(SELECT 1 FROM (
+                SELECT scope_decision FROM global_entries INDEXED BY idx_global_entries_volume
+                WHERE volume_id=?1 AND is_stale=0 LIMIT 256
+             ) WHERE scope_decision='include') THEN last_full_index_at ELSE 0 END
+             FROM global_volumes WHERE id=?1",
+            [&owner.volume_id],
+            |r| r.get(0),
+        )?;
         let window = tx
             .prepare_cached(SCAN)?
             .query_map(
@@ -116,7 +128,8 @@ impl Database {
                     owner.volume_id,
                     cursor,
                     unix_now().saturating_sub(LAST_SEEN_GRACE_SECONDS),
-                    SCAN_ROWS
+                    SCAN_ROWS,
+                    successor
                 ],
                 |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)),
             )?
@@ -125,10 +138,12 @@ impl Database {
         let mut deleted = 0;
         let mut bytes_left = MAX_TEXT_BYTES;
         if !window.is_empty() {
+            let mut probes = CHILD_PROBE_ROWS;
+            let mut cost = None;
             let mut delete = tx.prepare_cached(DELETE_UNREFERENCED)?;
             for &(rowid, bytes) in &window {
                 if deleted == MAX_DELETIONS
-                    || (deleted > 0 && started.elapsed() >= Duration::from_millis(20))
+                    || (cost.is_some() && started.elapsed() >= Duration::from_millis(20))
                 {
                     break;
                 }
@@ -136,7 +151,24 @@ impl Database {
                     if bytes > bytes_left {
                         break;
                     }
-                    deleted += delete.execute(params![rowid, owner.volume_id])?;
+                    // Only sample once there is a candidate. Account for
+                    // both explicit reference lookups and SQLite FK checks.
+                    let rows = match cost {
+                        Some(rows) => rows,
+                        None => {
+                            let rows: i64 = tx.query_row(
+                                "SELECT (SELECT COUNT(*) FROM (SELECT 1 FROM managed_scopes LIMIT ?1))
+                                 + (SELECT COUNT(*) FROM (SELECT 1 FROM ai_job_items LIMIT ?1))",
+                                [CHILD_PROBE_ROWS + 1], |r| r.get(0))?;
+                            cost = Some(rows);
+                            rows
+                        }
+                    };
+                    if rows > probes {
+                        break;
+                    }
+                    probes -= rows;
+                    deleted += delete.execute(params![rowid, owner.volume_id, successor])?;
                     bytes_left -= bytes;
                 }
                 next = rowid;

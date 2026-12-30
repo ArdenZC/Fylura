@@ -3,7 +3,12 @@ use super::FileManagerStatus;
 use std::io;
 use std::path::Path;
 use windows_sys::Win32::UI::Shell::{SHChangeNotify, SHCNE_ASSOCCHANGED, SHCNF_IDLIST};
-use winreg::{enums::*, transaction::Transaction, types::ToRegValue, RegKey, RegValue};
+use winreg::{
+    enums::*,
+    transaction::Transaction,
+    types::{FromRegValue, ToRegValue},
+    RegKey, RegValue,
+};
 
 const UNINSTALL: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Fylura";
 
@@ -56,11 +61,30 @@ fn read(key: &str, name: &str, transaction: Option<&Transaction>) -> io::Result<
     optional(key.get_raw_value(name))
 }
 
+// Require an exact REG_SZ encoding and exact argument template. Installation
+// paths are already compared without ASCII case in installed_exe().
+fn matches_entry(raw: &RegValue, expected: &str) -> bool {
+    if *raw == expected.to_reg_value() {
+        return true;
+    }
+    let Some((path, suffix)) = expected.strip_prefix('"').and_then(|s| s.split_once('"')) else {
+        return false;
+    };
+    let Ok(actual) = String::from_reg_value(raw) else {
+        return false;
+    };
+    actual.to_reg_value() == *raw
+        && actual
+            .strip_prefix('"')
+            .and_then(|s| s.split_once('"'))
+            .is_some_and(|(other, args)| path.eq_ignore_ascii_case(other) && suffix == args)
+}
+
 fn inspect(routes: &[Route; 3], transaction: Option<&Transaction>) -> io::Result<Vec<Snapshot>> {
     let inspect_entry = |e: &Entry| -> io::Result<Value> {
         Ok(match read(&e.key, e.name, transaction)? {
             None => Value::Missing,
-            Some(raw) if raw == e.value.to_reg_value() => Value::Exact,
+            Some(raw) if matches_entry(&raw, &e.value) => Value::Exact,
             Some(_) => Value::Foreign,
         })
     };
@@ -148,4 +172,30 @@ pub(super) fn integration(change: Option<bool>) -> io::Result<FileManagerStatus>
         };
     }
     Ok(status(&routes, &inspect(&routes, None)?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_path_case_may_vary_in_a_raw_shell_command() {
+        let expected = &routes(r"C:\Program Files\Fylura\fylura.exe")[0]
+            .command
+            .value;
+        let other = expected.replace(r"C:\Program Files", r"c:\PROGRAM FILES");
+        assert!(matches_entry(&other.to_reg_value(), expected));
+        assert!(!matches_entry(
+            &other.replace("open-folder", "OPEN-FOLDER").to_reg_value(),
+            expected
+        ));
+        assert!(!matches_entry(
+            &other.replace("fylura.exe", "other.exe").to_reg_value(),
+            expected
+        ));
+        let mut malformed = other.to_reg_value();
+        malformed.bytes.extend_from_slice(&[0, 0]);
+        assert!(!matches_entry(&malformed, expected));
+        assert!(!matches_entry(&"fylura.open".to_reg_value(), "Fylura.open"));
+    }
 }

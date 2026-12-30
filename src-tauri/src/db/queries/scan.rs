@@ -8,8 +8,8 @@ use super::library_identity::{
 use super::*;
 use crate::ids::new_job_id;
 use crate::path_filter::{
-    generated_dir_variant_bases, legacy_ignored_dir_names, managed_protected_roots,
-    metadata_is_link_or_reparse, ManagedPathFilter,
+    generated_dir_variant_bases, legacy_ignored_dir_names, managed_entry, managed_protected_roots,
+    ManagedEntry, ManagedPathFilter,
 };
 use rusqlite::{
     params, params_from_iter, types::Value as SqlValue, Connection, OptionalExtension, Row,
@@ -2281,17 +2281,29 @@ impl Database {
             if path_filter.excludes(&path, path.is_dir()) {
                 continue;
             }
-            if !path_filter.direct_path_has_no_links(&path)? {
-                reconciliation_required = true;
-                warning =
-                    Some("Linked ancestor in watcher path requires reconciliation.".to_string());
-                continue;
+            match path_filter.direct_path(&path)? {
+                ManagedEntry::Allowed => {}
+                #[cfg(windows)]
+                ManagedEntry::Unavailable(blocked) => {
+                    // The walker omits non-local subtrees. Reconcile a transition
+                    // from previously indexed rows, not every provider event.
+                    reconciliation_required |= rename_paths.contains(&normalized)
+                        || unavailable_path_has_live_rows(&tx, blocked)?;
+                    continue;
+                }
+                ManagedEntry::Unsupported(_) => {
+                    reconciliation_required = true;
+                    warning = Some(
+                        "Linked ancestor in watcher path requires reconciliation.".to_string(),
+                    );
+                    continue;
+                }
             }
             if directory_paths.contains(&normalized) {
                 pending_paths.insert(normalized.clone());
             }
             match fs::symlink_metadata(&path) {
-                Ok(metadata) if metadata_is_link_or_reparse(&metadata) => {
+                Ok(metadata) if managed_entry(&path, &metadata) != ManagedEntry::Allowed => {
                     reconciliation_required = true;
                     warning = Some(
                         "Symlink or reparse-point watcher event requires reconciliation."
@@ -4022,6 +4034,20 @@ fn root_revision_owned_after_watcher_change(
         || record.current_watcher_revision != record.dto.watcher_revision_at_start
 }
 
+#[cfg(windows)]
+fn unavailable_path_has_live_rows(
+    conn: &rusqlite::Connection,
+    blocked: &Path,
+) -> rusqlite::Result<bool> {
+    let prefix = normalize_scan_root_path(&blocked.to_string_lossy());
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM files WHERE is_stale = 0 AND
+          (path = ?1 OR (path >= ?1 || '/' AND path < ?1 || '0')))",
+        [&prefix],
+        |row| row.get(0),
+    )
+}
+
 pub(super) fn watcher_path_within_root(root: &str, path: &str) -> bool {
     let root = root_identity_key(&normalize_scan_root_path(root));
     let path = root_identity_key(&normalize_scan_root_path(path));
@@ -4088,9 +4114,9 @@ fn refresh_managed_observation(
     file: &mut InsertFileRequest,
     owner_kind: &str,
 ) -> Result<Option<crate::fs_safety::PhysicalFileIdentity>, DbError> {
-    use crate::fs_safety::{physical::capture_managed_observation, PhysicalIdentityError};
+    use crate::fs_safety::{physical::capture_library_observation, PhysicalIdentityError};
 
-    let capture = || capture_managed_observation(Path::new(&file.path));
+    let capture = || capture_library_observation(Path::new(&file.path));
     #[cfg(all(test, feature = "performance-test-tauri"))]
     let observation = with_managed_scan_source_identity_capture(capture);
     #[cfg(not(all(test, feature = "performance-test-tauri")))]
@@ -7234,6 +7260,29 @@ mod tests {
                 .status,
             "interrupted"
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn managed_cloud_watcher_does_not_rescan_an_unindexed_placeholder() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE files(path TEXT, is_stale INTEGER);
+            INSERT INTO files VALUES ('F:/cloud/a/b.txt', 0), ('F:/cloud/ab', 0),
+                                     ('F:/cloud/stale', 1);",
+        )
+        .unwrap();
+        let live = |name| unavailable_path_has_live_rows(&conn, Path::new(name)).unwrap();
+        assert!(live("F:/cloud/a/b.txt"));
+        assert!(live("F:/cloud/a"));
+        assert!(!live("F:/cloud/stale"));
+        assert!(!live("F:/cloud/other"));
+        conn.execute(
+            "UPDATE files SET is_stale=1 WHERE path='F:/cloud/a/b.txt'",
+            [],
+        )
+        .unwrap();
+        assert!(!live("F:/cloud/a"));
     }
 
     #[test]

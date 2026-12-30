@@ -110,7 +110,7 @@ fn ready_publication_preserves_all_business_references_and_recovery_rows() {
             SELECT 'job',id,'scope','fingerprint','local','completed',1 FROM global_entries WHERE size=4;
         INSERT INTO ai_job_items(id,job_id,global_entry_id,status,created_at,updated_at)
             SELECT 'item','job',id,'stale',1,1 FROM global_entries WHERE size=5;
-        UPDATE global_entries SET scope_decision='unseen' WHERE size=6;
+        UPDATE global_entries SET scope_decision='unseen',last_seen_at=10 WHERE size=6;
         UPDATE global_entries SET scope_decision='minimal_ancestor',is_directory=1 WHERE size=7;
         UPDATE global_entries SET scope_decision='undetermined' WHERE size=8;
         UPDATE global_entries SET last_seen_at=unixepoch() WHERE size=9;
@@ -146,6 +146,60 @@ fn ready_publication_preserves_all_business_references_and_recovery_rows() {
         1
     );
     assert_consistent(&conn);
+}
+
+#[test]
+fn live_unknown_rows_and_ai_history_do_not_block_unreferenced_stale_files() {
+    let (_cleanup, db, owner) = fixture(263);
+    let mut conn = db.conn().unwrap();
+    conn.execute_batch("
+        UPDATE global_entries SET scope_decision='undetermined' WHERE size=0;
+        UPDATE global_entries SET scope_decision='unseen' WHERE size=262;
+        INSERT INTO managed_scopes(id,path,enabled,created_at,updated_at)
+            SELECT 'scope'||size,path,0,1,1 FROM global_entries WHERE size BETWEEN 2 AND 261;
+        INSERT INTO ai_jobs(id,global_entry_id,managed_scope_id,input_fingerprint,provider,status,created_at)
+            SELECT 'job',id,'scope2','fingerprint','local','completed',1 FROM global_entries WHERE size=0;
+        INSERT INTO ai_job_items(id,job_id,global_entry_id,status,created_at,updated_at)
+            SELECT 'item'||size,'job',id,'stale',1,1 FROM global_entries WHERE size BETWEEN 2 AND 261;
+    ").unwrap();
+    db.maintain_index_storage(&mut conn, &owner);
+    assert_eq!(
+        scalar(&conn, "SELECT COUNT(*) FROM global_entries WHERE size=1"),
+        0
+    );
+    assert_eq!(
+        scalar(&conn, "SELECT COUNT(*) FROM global_entries WHERE size=262"),
+        1
+    );
+    conn.execute(
+        "UPDATE global_entries SET scope_decision='include' WHERE size=0",
+        [],
+    )
+    .unwrap();
+    for _ in 0..12 {
+        db.maintain_index_storage(&mut conn, &owner);
+    }
+    assert_eq!(
+        scalar(&conn, "SELECT COUNT(*) FROM global_entries WHERE size>=262"),
+        0
+    );
+    assert_eq!(
+        scalar(&conn, "SELECT COUNT(*) FROM global_entries WHERE size<262"),
+        261
+    );
+    assert_eq!(scalar(&conn, "SELECT COUNT(*) FROM ai_job_items"), 260);
+    assert_consistent(&conn);
+}
+
+#[test]
+fn unseen_only_baseline_is_not_collected() {
+    let (_cleanup, db, owner) = fixture(4);
+    let mut conn = db.conn().unwrap();
+    conn.execute_batch("UPDATE global_entries SET is_stale=1,scope_decision='unseen'")
+        .unwrap();
+    db.maintain_index_storage(&mut conn, &owner);
+    assert_eq!(scalar(&conn, "SELECT COUNT(*) FROM global_entries"), 5);
+    assert!(db.has_retired_mft_baseline(&owner.volume_id).unwrap());
 }
 
 #[test]
@@ -199,6 +253,27 @@ fn protected_or_busy_sources_defer_without_losing_work_or_connection_policy() {
     assert_eq!(scalar(&conn, "SELECT COUNT(*) FROM global_entries"), 1);
     assert_eq!(scalar(&conn, "PRAGMA busy_timeout"), 173);
     assert_consistent(&conn);
+}
+
+#[test]
+fn pinned_wal_allows_bounded_collection_without_changing_reader_snapshot() {
+    let (_cleanup, db, owner) = fixture(1);
+    let mut reader = db.conn().unwrap();
+    let mut writer = db.conn().unwrap();
+    writer.busy_timeout(Duration::ZERO).unwrap();
+    let snapshot = reader.transaction().unwrap();
+    let count = "SELECT COUNT(*) FROM global_entries";
+    assert_eq!(scalar(&snapshot, count), 2);
+    writer
+        .execute("UPDATE global_entries SET last_seen_at=15 WHERE size=0", [])
+        .unwrap();
+    assert!(!db.trim_recyclable_wal(&writer, 1).unwrap());
+    db.maintain_index_without_wait(&mut writer, &owner, 1)
+        .unwrap();
+    assert_eq!(scalar(&writer, count), 1);
+    assert_eq!(scalar(&snapshot, count), 2);
+    snapshot.commit().unwrap();
+    assert_consistent(&writer);
 }
 
 #[test]
@@ -265,14 +340,14 @@ fn bounded_windows_pass_protected_rows_and_free_pages_for_reuse() {
     let (_cleanup, db, owner) = fixture(2_048);
     let mut conn = db.conn().unwrap();
     conn.execute(
-        "UPDATE global_entries SET scope_decision='unseen' WHERE size BETWEEN 1 AND ?1",
+        "UPDATE global_entries SET scope_decision='undetermined' WHERE size BETWEEN 1 AND ?1",
         [SCAN_ROWS],
     )
     .unwrap();
     let plan = conn
         .query_row(
             &format!("EXPLAIN QUERY PLAN {SCAN}"),
-            params![owner.volume_id, 0, 10, SCAN_ROWS],
+            params![owner.volume_id, 0, 10, SCAN_ROWS, 0],
             |r| r.get::<_, String>(3),
         )
         .unwrap();

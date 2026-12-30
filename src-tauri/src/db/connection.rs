@@ -843,6 +843,9 @@ fn configure_connection(conn: &mut Connection) -> rusqlite::Result<()> {
 }
 
 #[cfg(test)]
+pub(super) use pool_tests::TestDatabaseDirectory;
+
+#[cfg(test)]
 mod pool_tests {
     use super::*;
     use std::{
@@ -854,10 +857,10 @@ mod pool_tests {
 
     static NEXT_TEST_DIR: AtomicU64 = AtomicU64::new(0);
 
-    struct TestDatabaseDirectory(PathBuf);
+    pub(in crate::db) struct TestDatabaseDirectory(PathBuf);
 
     impl TestDatabaseDirectory {
-        fn new() -> Self {
+        pub(in crate::db) fn new() -> Self {
             let counter = NEXT_TEST_DIR.fetch_add(1, Ordering::Relaxed);
             let nonce = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
@@ -871,7 +874,7 @@ mod pool_tests {
             Self(path)
         }
 
-        fn database_path(&self) -> PathBuf {
+        pub(in crate::db) fn database_path(&self) -> PathBuf {
             self.0.join("database.sqlite3")
         }
     }

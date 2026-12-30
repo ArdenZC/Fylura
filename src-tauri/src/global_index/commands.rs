@@ -3,8 +3,7 @@ use super::models::*;
 use crate::db::{Database, DbError};
 use crate::window_auth::require_main_window;
 use std::fs;
-#[cfg(not(target_os = "macos"))]
-use std::process::Command;
+
 use tauri::{Runtime, State, WebviewWindow};
 
 use super::{
@@ -625,23 +624,84 @@ pub async fn authorize_global_index_source<R: Runtime>(
 }
 
 #[tauri::command]
-pub fn open_global_search_result(db: State<'_, Database>, entry_id: String) -> Result<(), String> {
-    let entry = revalidated_global_entry(db.inner(), &entry_id)?;
-    open_path(&entry.path)
-}
-
-#[tauri::command]
-pub async fn reveal_global_search_result(
+pub async fn open_global_search_result<R: Runtime>(
+    window: WebviewWindow<R>,
     db: State<'_, Database>,
     entry_id: String,
 ) -> Result<(), String> {
-    let db = db.inner().clone();
+    activate_result(window.label(), db.inner().clone(), entry_id, true).await
+}
+
+#[tauri::command]
+pub async fn reveal_global_search_result<R: Runtime>(
+    window: WebviewWindow<R>,
+    db: State<'_, Database>,
+    entry_id: String,
+) -> Result<(), String> {
+    activate_result(window.label(), db.inner().clone(), entry_id, false).await
+}
+
+fn check_search_window(label: &str) -> Result<(), String> {
+    match label {
+        crate::window_auth::MAIN_WINDOW_LABEL | crate::window_auth::SEARCH_WINDOW_LABEL => Ok(()),
+        _ => Err("global_search_window_required".into()),
+    }
+}
+
+async fn activate_result(
+    label: &str,
+    db: Database,
+    entry_id: String,
+    open: bool,
+) -> Result<(), String> {
+    check_search_window(label)?;
     tauri::async_runtime::spawn_blocking(move || {
         let entry = revalidated_global_entry(&db, &entry_id)?;
-        crate::file_ops::reveal_path(entry.path)
+        let path = std::path::Path::new(&entry.path);
+        if !path.is_absolute() {
+            return Err("global_search_path_outside_source".into());
+        }
+        #[cfg(windows)]
+        crate::file_ops::validate_local_reveal_path(&entry.path)?;
+        if !open || !can_open_result(path, entry.is_directory) {
+            return crate::file_ops::reveal_path(entry.path);
+        }
+        #[cfg(windows)]
+        {
+            crate::file_workspace::integration::open_search_path(path, || {
+                let current = revalidated_global_entry(&db, &entry_id)?;
+                if current.path != entry.path
+                    || current.is_directory != entry.is_directory
+                    || current.platform_file_id != entry.platform_file_id
+                {
+                    return Err("global_search_result_identity_changed".into());
+                }
+                Ok(())
+            })
+        }
+        #[cfg(target_os = "macos")]
+        {
+            crate::platform::macos::finder::open_path(path)
+        }
+        #[cfg(not(any(windows, target_os = "macos")))]
+        {
+            Err("global_search_open_unsupported".into())
+        }
     })
     .await
-    .map_err(|_| "reveal_task_failed".to_string())?
+    .map_err(|_| "global_search_activation_failed".to_string())?
+}
+
+fn can_open_result(path: &std::path::Path, directory: bool) -> bool {
+    if directory {
+        // Finder may launch a package when asked to open its directory.
+        return !cfg!(target_os = "macos") || path.extension().is_none();
+    }
+    crate::file_workspace::integration::supports_preview_open(path)
+        && !["docm", "xlsm", "pptm"].iter().any(|ext| {
+            path.extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case(ext))
+        })
 }
 
 async fn managed_db_task<T: Send + 'static>(
@@ -862,16 +922,22 @@ fn live_native_file_id(path: &str, _metadata: &fs::Metadata) -> Option<String> {
     use std::fs::OpenOptions;
     use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
     use windows_sys::Win32::Storage::FileSystem::{
-        GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, FILE_FLAG_BACKUP_SEMANTICS,
-        FILE_FLAG_OPEN_REPARSE_POINT,
+        GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_REPARSE_POINT,
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_NO_RECALL, FILE_FLAG_OPEN_REPARSE_POINT,
+        FILE_READ_ATTRIBUTES, FILE_READ_DATA,
     };
     let file = OpenOptions::new()
-        .read(true)
-        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        // Retain the caller's read-access check without reading file data.
+        .access_mode(FILE_READ_DATA | FILE_READ_ATTRIBUTES)
+        .custom_flags(
+            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_OPEN_NO_RECALL,
+        )
         .open(path)
         .ok()?;
     let mut info = unsafe { std::mem::zeroed::<BY_HANDLE_FILE_INFORMATION>() };
-    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0
+        || info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
+    {
         return None;
     }
     let file_id = (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow);
@@ -883,42 +949,43 @@ fn live_native_file_id(_path: &str, _metadata: &fs::Metadata) -> Option<String> 
     None
 }
 
-fn open_path(path: &str) -> Result<(), String> {
-    if path.trim().is_empty() {
-        return Err("global_search_path_empty".to_string());
-    }
-    #[cfg(target_os = "windows")]
-    {
-        Command::new("explorer.exe")
-            .arg(path)
-            .spawn()
-            .map(|_| ())
-            .map_err(|error| format!("global_search_open_failed: {error}"))
-    }
-    #[cfg(target_os = "macos")]
-    {
-        crate::platform::macos::finder::open_path(std::path::Path::new(path))
-    }
-    #[cfg(all(unix, not(target_os = "macos")))]
-    {
-        Command::new("xdg-open")
-            .arg(path)
-            .spawn()
-            .map(|_| ())
-            .map_err(|error| format!("global_search_open_failed: {error}"))
-    }
-    #[cfg(not(any(windows, unix)))]
-    {
-        Err("global_search_open_unsupported".to_string())
-    }
-}
-
 #[cfg(all(test, any(windows, target_os = "macos")))]
 mod search_focus_tests;
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn activation_is_window_bound_and_reveals_unknown_or_executable_types() {
+        for label in ["main", "search"] {
+            check_search_window(label).unwrap();
+        }
+        for label in ["", "preview", "search-1"] {
+            assert!(check_search_window(label).is_err());
+        }
+        for name in [
+            "a.exe",
+            "a.bat",
+            "a.lnk",
+            "a.PS1",
+            "a.CMD",
+            "a.pdf.exe",
+            "a.url",
+            "a.XLSM",
+            "a",
+            "a.command",
+            "a.scpt",
+            "a.desktop",
+        ] {
+            assert!(
+                !can_open_result(std::path::Path::new(name), false),
+                "{name}"
+            );
+        }
+        assert!(can_open_result(std::path::Path::new("资料, 1.PDF"), false));
+        assert!(can_open_result(std::path::Path::new("a,b"), true));
+    }
 
     fn volume(id: &str, mount_path: &str, updated_at: i64) -> GlobalVolume {
         let mut volume = crate::global_index::tests::test_volume();

@@ -123,22 +123,25 @@ impl ManagedPathFilter {
     /// chain inside the selected root before applying a file or absence fact.
     /// Ancestors above an explicitly selected root keep existing platform rules
     /// (in particular macOS's trusted /var and /tmp aliases).
-    pub(crate) fn direct_path_has_no_links(&self, path: &Path) -> std::io::Result<bool> {
+    pub(crate) fn direct_path<'a>(&self, path: &'a Path) -> std::io::Result<ManagedEntry<'a>> {
         let Some(root) = self.root.as_ref() else {
-            return Ok(true);
+            return Ok(ManagedEntry::Allowed);
         };
-        for ancestor in path
+        let chain = path
             .ancestors()
             .take_while(|ancestor| within(&normalize(ancestor), root))
-        {
+            .collect::<Vec<_>>();
+        for ancestor in chain.into_iter().rev() {
             match std::fs::symlink_metadata(ancestor) {
-                Ok(metadata) if metadata_is_link_or_reparse(&metadata) => return Ok(false),
-                Ok(_) => {}
+                Ok(metadata) => match managed_entry(ancestor, &metadata) {
+                    ManagedEntry::Allowed => {}
+                    other => return Ok(other),
+                },
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
                 Err(error) => return Err(error),
             }
         }
-        Ok(true)
+        Ok(ManagedEntry::Allowed)
     }
 
     pub(crate) fn excludes(&self, path: &Path, is_dir: bool) -> bool {
@@ -284,20 +287,38 @@ fn protected_path(path: &Path) -> bool {
         .any(|root| within(&normalized, root))
 }
 
-/// Keep the same no-link/no-junction rule in traversal, direct upsert and Watcher.
-pub(crate) fn metadata_is_link_or_reparse(metadata: &std::fs::Metadata) -> bool {
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum ManagedEntry<'a> {
+    Allowed,
+    #[cfg(windows)]
+    Unavailable(&'a Path),
+    Unsupported(&'a Path),
+}
+
+/// Namespace metadata only. Content reads, operations and cleanup have
+/// independent eligibility checks.
+pub(crate) fn managed_entry<'a>(path: &'a Path, metadata: &std::fs::Metadata) -> ManagedEntry<'a> {
     if metadata.file_type().is_symlink() {
-        return true;
+        return ManagedEntry::Unsupported(path);
     }
     #[cfg(windows)]
     {
+        use crate::platform::windows::cloud_metadata;
         use std::os::windows::fs::MetadataExt;
-        metadata.file_attributes() & 0x400 != 0
+        use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+        let attributes = metadata.file_attributes();
+        if attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            match cloud_metadata::cloud_entry_locality(path, metadata.is_dir()) {
+                None => return ManagedEntry::Unsupported(path),
+                Some(false) => return ManagedEntry::Unavailable(path),
+                Some(true) => {}
+            }
+        }
+        if cloud_metadata::needs_download(attributes) {
+            return ManagedEntry::Unavailable(path);
+        }
     }
-    #[cfg(not(windows))]
-    {
-        false
-    }
+    ManagedEntry::Allowed
 }
 
 /// Real-product fixtures must be ordinary user paths, not the OS AppData/cache
@@ -360,12 +381,18 @@ mod tests {
             std::fs::write(outside.join("fact.txt"), b"outside selected root").unwrap();
             std::os::unix::fs::symlink(&outside, selected.join("Windows")).unwrap();
             let filter = ManagedPathFilter::new(&selected);
-            assert!(!filter
-                .direct_path_has_no_links(&selected.join("Windows/fact.txt"))
-                .unwrap());
-            assert!(!filter
-                .direct_path_has_no_links(&selected.join("Windows/missing.txt"))
-                .unwrap());
+            assert!(matches!(
+                filter
+                    .direct_path(&selected.join("Windows/fact.txt"))
+                    .unwrap(),
+                ManagedEntry::Unsupported(_)
+            ));
+            assert!(matches!(
+                filter
+                    .direct_path(&selected.join("Windows/missing.txt"))
+                    .unwrap(),
+                ManagedEntry::Unsupported(_)
+            ));
             std::fs::remove_dir_all(&fixture).unwrap();
         }
         for protected in managed_protected_roots() {

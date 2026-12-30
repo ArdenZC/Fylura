@@ -1181,8 +1181,14 @@ mod concurrent_classification_tests {
 
         // A concurrent writer can checkpoint the entire WAL between pages,
         // even while the first batch and its pooled connection are alive.
-        let mut other = db.conn().unwrap();
-        other.busy_timeout(std::time::Duration::ZERO).unwrap();
+        // Keep the writer outside r2d2. Leasing another slot can trigger a
+        // background idle connection's schema read during the checkpoint.
+        // A cursor pinned by pages cannot clear within this wait because its
+        // connection and page iterator stay alive on this very thread.
+        let mut other = rusqlite::Connection::open(db.path()).unwrap();
+        other
+            .busy_timeout(std::time::Duration::from_secs(1))
+            .unwrap();
         let tx = other.transaction().unwrap();
         tx.execute(
             "INSERT INTO files (id,path,name) VALUES ('later','/paged/later','later')",

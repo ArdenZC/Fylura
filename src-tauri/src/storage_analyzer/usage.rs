@@ -29,6 +29,9 @@ pub(crate) struct StorageUsage {
     pub(super) file_rank: Ranking,
     #[serde(skip)]
     pub(super) folder_rank: Ranking,
+    #[cfg(windows)]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(super) inspect_only: Vec<super::windows_usage::Inspection>,
     pub direct_bytes: u64,
     pub directory_count: u64,
     pub logical_bytes: u64,

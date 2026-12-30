@@ -8,13 +8,19 @@ use crate::fs_safety::{capture_browse_identity, PhysicalFileIdentity, PhysicalPl
 use serde::{Deserialize, Serialize};
 use std::{
     io::{Read, Write},
+    os::windows::io::AsRawHandle,
     path::{Path, PathBuf},
 };
+
+mod lifetime;
 
 const IPC_VERSION: u32 = 1;
 const MAX_ITEMS: usize = 256;
 const MAX_PATH_UNITS: usize = 32_767;
-const MAX_IPC_BYTES: u64 = 8 * 1024 * 1024;
+pub(crate) const MAX_IPC_BYTES: u64 = 8 * 1024 * 1024;
+// JSON whitespace keeps the single-line response readable by v1 callers.
+// From this point a timeout no longer proves that termination is safe.
+pub(crate) const INVOKING: u8 = b' ';
 const COMMAND_ID_FIRST: u32 = 1;
 const COMMAND_ID_LAST: u32 = 0x7fff;
 
@@ -73,18 +79,42 @@ pub fn run_helper() -> i32 {
     if args.as_slice() != [std::ffi::OsStr::new("--fylura-shell-menu-v1")] {
         return 2;
     }
-    let response = match read_request() {
-        Ok(request) => show_native_menu(request),
-        Err(error) => HelperMenuResponse {
-            selected: false,
-            error: Some(error),
-        },
-    };
-    if let Ok(payload) = serde_json::to_vec(&response) {
-        let _ = std::io::stdout().write_all(&payload);
-        let _ = std::io::stdout().write_all(b"\n");
+    // Do this before loading any COM server or third-party Shell extension.
+    for handle in [
+        std::io::stdin().as_raw_handle(),
+        std::io::stdout().as_raw_handle(),
+        std::io::stderr().as_raw_handle(),
+    ] {
+        if !handle.is_null() && !disable_inheritance(handle) {
+            return 2;
+        }
     }
-    i32::from(response.error.is_some())
+    let result = read_request()
+        .map_err(|error| (false, error))
+        .and_then(|request| show_menu(&request));
+    match result {
+        Ok(true) => {} // Already acknowledged before pumping the STA.
+        Ok(false) => write_reply(false, None),
+        Err((selected, error)) => {
+            write_reply(selected, Some(error));
+            return 1;
+        }
+    }
+    0
+}
+
+fn disable_inheritance(handle: std::os::windows::io::RawHandle) -> bool {
+    use windows_sys::Win32::Foundation::{SetHandleInformation, HANDLE_FLAG_INHERIT};
+    unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0) != 0 }
+}
+
+fn write_reply(selected: bool, error: Option<String>) {
+    if let Ok(mut payload) = serde_json::to_vec(&HelperMenuResponse { selected, error }) {
+        payload.push(b'\n');
+        let mut stdout = std::io::stdout().lock();
+        let _ = stdout.write_all(&payload);
+        let _ = stdout.flush();
+    }
 }
 
 fn read_request() -> Result<HelperMenuRequest, String> {
@@ -161,19 +191,6 @@ fn identity_matches(entry: &HelperMenuEntry) -> Result<bool, String> {
         && HelperIdentity::from(&identity) == entry.identity)
 }
 
-fn show_native_menu(request: HelperMenuRequest) -> HelperMenuResponse {
-    match show_menu(&request) {
-        Ok(selected) => HelperMenuResponse {
-            selected,
-            error: None,
-        },
-        Err((selected, error)) => HelperMenuResponse {
-            selected,
-            error: Some(error),
-        },
-    }
-}
-
 #[cfg(windows)]
 fn show_menu(request: &HelperMenuRequest) -> Result<bool, (bool, String)> {
     use std::{ffi::OsStr, os::windows::ffi::OsStrExt};
@@ -182,10 +199,7 @@ fn show_menu(request: &HelperMenuRequest) -> Result<bool, (bool, String)> {
         Win32::{
             Foundation::{HWND, POINT},
             Graphics::Gdi::HBRUSH,
-            System::{
-                Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED},
-                LibraryLoader::GetModuleHandleW,
-            },
+            System::LibraryLoader::GetModuleHandleW,
             UI::{
                 HiDpi::{SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2},
                 Shell::{
@@ -220,17 +234,8 @@ fn show_menu(request: &HelperMenuRequest) -> Result<bool, (bool, String)> {
         return Err((false, "shell_menu_owner_unavailable".into()));
     }
 
-    let com = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
-    if com.0 < 0 {
-        return Err((false, "shell_menu_com_initialization_failed".into()));
-    }
-    struct ComGuard;
-    impl Drop for ComGuard {
-        fn drop(&mut self) {
-            unsafe { CoUninitialize() };
-        }
-    }
-    let _com = ComGuard;
+    let host = lifetime::ShellHost::start()
+        .map_err(|_| (false, "shell_menu_com_initialization_failed".into()))?;
 
     let previous_dpi =
         unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
@@ -331,13 +336,16 @@ fn show_menu(request: &HelperMenuRequest) -> Result<bool, (bool, String)> {
         )
     }
     .map_err(|_| (false, "shell_menu_window_init_failed".into()))?;
-    struct WindowGuard(HWND);
+    struct WindowGuard(HWND, Option<Box<MenuMessageHandler>>);
     impl Drop for WindowGuard {
         fn drop(&mut self) {
+            // DestroyWindow can synchronously re-enter the window procedure.
+            // Clear the callback first and keep its allocation alive throughout.
+            unsafe { SetWindowLongPtrW(self.0, GWLP_USERDATA, 0) };
             let _ = unsafe { DestroyWindow(self.0) };
         }
     }
-    let _window = WindowGuard(window);
+    let mut window_guard = WindowGuard(window, None);
 
     // The helper owns the actual menu HWND and therefore also owns the
     // IContextMenu callback/message loop. The app HWND is only its owner for
@@ -348,8 +356,10 @@ fn show_menu(request: &HelperMenuRequest) -> Result<bool, (bool, String)> {
             .map_err(|_| (false, "shell_menu_extension_unavailable".into()))?;
     let menu3 = context.cast::<IContextMenu3>().ok();
     let menu2 = context.cast::<IContextMenu2>().ok();
-    let handler = MenuMessageHandler { menu3, menu2 };
-    let handler_ptr = &handler as *const MenuMessageHandler as isize;
+    let handler = window_guard
+        .1
+        .insert(Box::new(MenuMessageHandler { menu3, menu2 }));
+    let handler_ptr = handler.as_ref() as *const MenuMessageHandler as isize;
     unsafe { SetWindowLongPtrW(window, GWLP_USERDATA, handler_ptr) };
 
     let query = unsafe {
@@ -391,6 +401,16 @@ fn show_menu(request: &HelperMenuRequest) -> Result<bool, (bool, String)> {
         return Err((true, "shell_menu_command_invalid".into()));
     }
 
+    // Do not start a verb if the caller already abandoned the menu. Send
+    // this before revalidation to avoid adding I/O to the TOCTOU window.
+    {
+        let mut stdout = std::io::stdout().lock();
+        stdout
+            .write_all(&[INVOKING])
+            .and_then(|()| stdout.flush())
+            .map_err(|_| (true, "shell_menu_helper_wait_failed".into()))?;
+    }
+
     // Re-resolve the physical identities after the native menu closes, as
     // close as possible to handing the selected Shell verb to Windows.
     if request
@@ -417,8 +437,13 @@ fn show_menu(request: &HelperMenuRequest) -> Result<bool, (bool, String)> {
         context
             .InvokeCommand((&invoke as *const CMINVOKECOMMANDINFOEX).cast::<CMINVOKECOMMANDINFO>())
     };
-    restore_foreground(owner, previous_foreground);
+    if unsafe { GetForegroundWindow() } == window {
+        restore_foreground(owner, previous_foreground);
+    }
     result.map_err(|_| (true, "shell_menu_command_failed".into()))?;
+    lifetime::flush_owned_clipboard().map_err(|_| (true, "shell_menu_command_failed".into()))?;
+    write_reply(true, None);
+    host.pump_until_idle();
     Ok(true)
 }
 
@@ -527,6 +552,25 @@ pub fn helper_response(bytes: &[u8]) -> Result<(bool, Option<String>), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn helper_removes_inheritance_from_pipe_handles() {
+        use windows_sys::Win32::Foundation::{
+            GetHandleInformation, SetHandleInformation, HANDLE_FLAG_INHERIT,
+        };
+        let (_read, write) = std::io::pipe().unwrap();
+        let handle = write.as_raw_handle();
+        let mut flags = 0;
+        unsafe {
+            assert_ne!(
+                SetHandleInformation(handle, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT),
+                0
+            );
+            assert!(disable_inheritance(handle));
+            assert_ne!(GetHandleInformation(handle, &mut flags), 0);
+        }
+        assert_eq!(flags & HANDLE_FLAG_INHERIT, 0);
+    }
 
     #[test]
     fn helper_ipc_rejects_unknown_fields_and_invalid_identity() {

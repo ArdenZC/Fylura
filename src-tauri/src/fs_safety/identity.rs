@@ -114,17 +114,24 @@ pub fn capture_identity(
         }
     })?;
     let (size, sample_hash, full_hash) = if metadata.is_file() {
+        #[cfg(windows)]
+        {
+            let handle = crate::platform::windows::cloud_metadata::open_transfer_content(path)?;
+            return capture_identity_from_handle(&handle, path, cancel);
+        }
+        #[cfg(not(windows))]
         hash_file(path, metadata.len(), cancel)?
     } else if metadata.is_dir() {
         hash_directory(path, cancel)?
     } else {
         return Err(IdentityError::UnsupportedFileType);
     };
+    let (platform_volume_id, platform_file_id) = platform_ids(path, &metadata);
     Ok(ExpectedFileIdentity {
         size,
         modified_ns: modified_ns(&metadata),
-        platform_volume_id: platform_volume_id(path, &metadata),
-        platform_file_id: platform_file_id(path, &metadata),
+        platform_volume_id,
+        platform_file_id,
         sample_hash: Some(sample_hash),
         full_hash: Some(full_hash),
     })
@@ -132,6 +139,25 @@ pub fn capture_identity(
 
 /// Captures only namespace metadata.  Unlike `capture_identity`, this never
 /// opens a regular file for content reads and never walks a directory tree.
+#[cfg(windows)]
+pub fn capture_namespace_identity_only(
+    path: &Path,
+    cancel: Option<&AtomicBool>,
+) -> Result<ExpectedFileIdentity, IdentityError> {
+    if is_cancelled(cancel) {
+        return Err(IdentityError::Cancelled);
+    }
+    let handle = windows_identity_handle(path).map_err(|e| {
+        if e.kind() == io::ErrorKind::NotFound {
+            IdentityError::SourceMissing
+        } else {
+            IdentityError::Io(e)
+        }
+    })?;
+    capture_namespace_identity_from_handle(&handle, path, cancel)
+}
+
+#[cfg(not(windows))]
 pub fn capture_namespace_identity_only(
     path: &Path,
     cancel: Option<&AtomicBool>,
@@ -248,6 +274,7 @@ pub fn ensure_supported_entry(path: &Path) -> Result<(), IdentityError> {
     Ok(())
 }
 
+#[cfg(not(windows))]
 fn hash_file(
     path: &Path,
     size: u64,
@@ -522,6 +549,9 @@ pub(crate) fn capture_namespace_identity_from_handle(
             return Err(IdentityError::Io(io::Error::last_os_error()));
         }
         let metadata = handle.metadata()?;
+        if !(metadata.is_file() || metadata.is_dir() || metadata.file_type().is_symlink()) {
+            return Err(IdentityError::UnsupportedFileType);
+        }
         Ok(NamespaceIdentity {
             size: (u64::from(info.nFileSizeHigh) << 32) | u64::from(info.nFileSizeLow),
             modified_ns: modified_ns(&metadata),
@@ -640,7 +670,7 @@ fn hash_directory_at(
         }
         let child_path = entry.path();
         let child_metadata = fs::symlink_metadata(&child_path)?;
-        let child_volume = platform_volume_id(&child_path, &child_metadata);
+        let (child_volume, child_file_id) = platform_ids(&child_path, &child_metadata);
         if root_volume.is_some() && child_volume.as_deref() != root_volume {
             return Err(IdentityError::ContentReadRejected(
                 "nested_volume_entry_unsupported",
@@ -653,7 +683,7 @@ fn hash_directory_at(
                 size,
                 modified_ns: modified_ns(&child_metadata),
                 platform_volume_id: child_volume,
-                platform_file_id: platform_file_id(&child_path, &child_metadata),
+                platform_file_id: child_file_id,
                 sample_hash: Some(sample_hash),
                 full_hash: Some(full_hash),
             }
@@ -853,7 +883,7 @@ fn hash_directory_child(
     entry_count: &mut usize,
 ) -> Result<DirectoryChildIdentity, IdentityError> {
     let child_metadata = fs::symlink_metadata(child_path)?;
-    let child_volume = platform_volume_id(child_path, &child_metadata);
+    let (child_volume, child_file_id) = platform_ids(child_path, &child_metadata);
     if root_volume.is_some() && child_volume.as_deref() != root_volume {
         return Err(IdentityError::ContentReadRejected(
             "nested_volume_entry_unsupported",
@@ -872,7 +902,7 @@ fn hash_directory_child(
                 size,
                 modified_ns: modified_ns(&child_metadata),
                 platform_volume_id: child_volume,
-                platform_file_id: platform_file_id(child_path, &child_metadata),
+                platform_file_id: child_file_id,
                 sample_hash: Some(sample_hash),
                 full_hash: Some(full_hash),
             },
@@ -1021,8 +1051,17 @@ fn platform_file_id(_path: &Path, metadata: &fs::Metadata) -> Option<String> {
 }
 
 #[cfg(windows)]
-fn platform_file_id(path: &Path, _metadata: &fs::Metadata) -> Option<String> {
-    windows_file_identity(path).map(|(_, file)| file)
+fn platform_ids(path: &Path, _metadata: &fs::Metadata) -> (Option<String>, Option<String>) {
+    windows_file_identity(path)
+        .map(|(volume, file)| (Some(volume), Some(file)))
+        .unwrap_or_default()
+}
+#[cfg(not(windows))]
+fn platform_ids(path: &Path, metadata: &fs::Metadata) -> (Option<String>, Option<String>) {
+    (
+        platform_volume_id(path, metadata),
+        platform_file_id(path, metadata),
+    )
 }
 
 #[cfg(not(any(unix, windows)))]
@@ -1031,20 +1070,27 @@ fn platform_file_id(_path: &Path, _metadata: &fs::Metadata) -> Option<String> {
 }
 
 #[cfg(windows)]
-fn windows_file_identity(path: &Path) -> Option<(String, String)> {
+fn windows_identity_handle(path: &Path) -> io::Result<File> {
     use std::fs::OpenOptions;
-    use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+    use std::os::windows::fs::OpenOptionsExt;
     use windows_sys::Win32::Storage::FileSystem::{
-        GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, FILE_FLAG_BACKUP_SEMANTICS,
-        FILE_FLAG_OPEN_NO_RECALL, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_NO_RECALL, FILE_FLAG_OPEN_REPARSE_POINT,
+        FILE_READ_ATTRIBUTES,
     };
-    let file = OpenOptions::new()
+    OpenOptions::new()
         .access_mode(FILE_READ_ATTRIBUTES)
         .custom_flags(
             FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_OPEN_NO_RECALL,
         )
         .open(path)
-        .ok()?;
+}
+#[cfg(windows)]
+fn windows_file_identity(path: &Path) -> Option<(String, String)> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
+    };
+    let file = windows_identity_handle(path).ok()?;
     let mut info = unsafe { std::mem::zeroed::<BY_HANDLE_FILE_INFORMATION>() };
     let success = unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) };
     if success == 0 {

@@ -183,6 +183,36 @@ pub(crate) struct FingerprintRow {
     pub revision: i64,
 }
 
+impl FingerprintRow {
+    fn matches_completed_observation(
+        &self,
+        candidate: &DedupeCandidate,
+        identity: &PhysicalFileIdentity,
+    ) -> bool {
+        identity.physical_key.is_some()
+            && identity.modified_ns.is_some()
+            && self.identity_status == "verified"
+            && self.fingerprint_status == "complete"
+            && self.full_hash.is_some()
+            && self.error_code.is_none()
+            && self.error_message.is_none()
+            && self.path_snapshot == candidate.path
+            && self.size == candidate.size
+            && u64::try_from(self.size).ok() == Some(identity.size)
+            && self.modified_ns == identity.modified_ns
+            && self.physical_key == identity.physical_key
+            && self.platform_kind == identity.platform_kind.as_str()
+            && self.platform_volume_id == identity.platform_volume_id
+            && self.platform_file_id == identity.platform_file_id
+            && self.link_count == identity.link_count.and_then(|v| i64::try_from(v).ok())
+            && self.prehash_algorithm == "blake3-head-tail"
+            && self.prehash_version == 1
+            && self.prehash_sample_bytes == 4096
+            && self.full_hash_algorithm == "blake3"
+            && self.full_hash_version == 1
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub(crate) struct DedupeCheckpoint {
     pub phase: String,
@@ -710,6 +740,15 @@ impl Database {
         identity: &PhysicalFileIdentity,
     ) -> Result<FingerprintRow, DbError> {
         let mut conn = self.conn()?;
+        // Completed fingerprints have no pending hash write to fence. Preserve
+        // their capture timestamp and library cursors when the fresh physical
+        // observation matches in every field. A miss must re-read under the
+        // writer lock, never update from the optimistic snapshot.
+        if let Some(row) = query_fingerprint(&conn, &candidate.file_id)?
+            .filter(|row| row.matches_completed_observation(candidate, identity))
+        {
+            return Ok(row);
+        }
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let old = query_fingerprint(&tx, &candidate.file_id)?;
         let same_identity = old.as_ref().is_some_and(|row| {
@@ -1937,8 +1976,13 @@ mod tests {
             .is_some());
     }
 
-    #[test]
-    fn fingerprint_write_cas_rejects_stale_revision_for_prehash_and_full_hash() {
+    fn fingerprint_cas_fixture() -> (
+        TestDatabaseDirectory,
+        Database,
+        DedupeCandidate,
+        PhysicalFileIdentity,
+        FingerprintCas,
+    ) {
         let directory = TestDatabaseDirectory::new();
         let db = Database::open(directory.database_path()).expect("database");
         db.insert_file(InsertFileRequest {
@@ -1981,6 +2025,45 @@ mod tests {
             physical_key: identity.physical_key.clone(),
             expected_revision: fingerprint.revision,
         };
+        (directory, db, candidate, identity, cas)
+    }
+
+    #[test]
+    fn completed_fingerprint_preserves_library_cursor_until_link_count_changes() {
+        let (_directory, db, candidate, identity, cas) = fingerprint_cas_fixture();
+        assert_eq!(db.save_full_hash(&[(cas, "full-hash".into())]).unwrap(), 1);
+        let revision = || -> i64 {
+            db.conn()
+                .unwrap()
+                .query_row(
+                    "SELECT revision FROM library_query_state WHERE singleton_id=1",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap()
+        };
+        let before = revision();
+        let verified = db.get_fingerprint(&candidate.file_id).unwrap().unwrap();
+        let unchanged = db.upsert_physical_identity(&candidate, &identity).unwrap();
+        assert_eq!(unchanged.revision, verified.revision);
+        assert_eq!(revision(), before);
+        let changed = db
+            .upsert_physical_identity(
+                &candidate,
+                &PhysicalFileIdentity {
+                    link_count: Some(2),
+                    ..identity
+                },
+            )
+            .unwrap();
+        assert_eq!(changed.link_count, Some(2));
+        assert!(changed.revision > verified.revision);
+        assert!(revision() > before);
+    }
+
+    #[test]
+    fn fingerprint_write_cas_rejects_stale_revision_for_prehash_and_full_hash() {
+        let (_directory, db, _candidate, _identity, cas) = fingerprint_cas_fixture();
         let conn = db.conn().expect("connection");
         conn.execute(
             "UPDATE file_fingerprints SET revision = revision + 1 WHERE file_id = '/tmp/cas.txt'",

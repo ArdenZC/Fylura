@@ -7,6 +7,7 @@ use std::{
     time::{Duration, Instant},
 };
 use tauri::{AppHandle, Manager, Runtime, State, WebviewWindow};
+use tauri_plugin_dialog::DialogExt;
 
 use crate::{
     exit_intent::ExitIntentState, settings::DEFAULT_SEARCH_HOTKEY, window_auth::require_main_window,
@@ -1218,18 +1219,85 @@ pub fn trace_resident_lifecycle<R: Runtime>(app: &AppHandle<R>, stage: &str, det
     );
 }
 
-pub fn exit_app<R: Runtime>(app: &AppHandle<R>) {
-    app.state::<ExitIntentState>().record_explicit_exit();
+/// Used by normal ExitRequested and by the updater, which can bypass it.
+/// No mutation worker can enter once shutdown has been reserved.
+pub fn shutdown_resident_owners<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
+    if let Some(lifecycle) =
+        app.try_state::<crate::platform::macos::lifecycle::MacLifecycleController>()
+    {
+        lifecycle.stop();
+    }
+    if let Some(automation) = app.try_state::<crate::db::AutomationTriggerCoordinator>() {
+        automation.shutdown();
+        #[cfg(feature = "native-qa")]
+        trace_resident_lifecycle(app, "automation_shutdown", "");
+    }
+    let watcher = if let Some(watcher) = app.try_state::<crate::watcher::FileWatcherManager>() {
+        crate::watcher::suspend_file_watcher_for_lifecycle(
+            app.clone(),
+            watcher.inner(),
+            app.state::<crate::db::Database>().inner(),
+            app.state::<crate::ScanJobManager>().inner(),
+            app.state::<crate::dedupe::DedupeJobManager>().inner(),
+        )
+        .map(|_| ())
+    } else {
+        Ok(())
+    };
+    if let Some(jobs) = app.try_state::<crate::ScanJobManager>() {
+        jobs.cancel_all();
+    }
+    if let Some(jobs) = app.try_state::<crate::dedupe::DedupeJobManager>() {
+        jobs.cancel_all();
+    }
+    if let Some(jobs) = app.try_state::<crate::analysis::AnalysisRunManager>() {
+        jobs.cancel_all();
+    }
+    if let Some(classification) = app.try_state::<crate::AIClassificationCancellationToken>() {
+        classification.cancel_for_lifecycle();
+    }
+    if let Some(worker) = app.try_state::<crate::global_index::ManagedAiWorker>() {
+        worker.shutdown();
+        #[cfg(feature = "native-qa")]
+        trace_resident_lifecycle(app, "managed_ai_shutdown", "");
+    }
+    let index =
+        if let Some(coordinator) = app.try_state::<crate::global_index::GlobalIndexCoordinator>() {
+            coordinator.shutdown().map_err(|error| error.to_string())
+        } else {
+            Ok(())
+        };
+    #[cfg(feature = "native-qa")]
+    if index.is_ok() {
+        trace_resident_lifecycle(app, "global_index_shutdown", "");
+    }
+    watcher.and(index).map_err(|error| {
+        eprintln!("Background shutdown not confirmed: {error}");
+        app.dialog().message("后台任务尚未停止，已暂停文件操作。请稍后再次退出。\nBackground tasks are still stopping. File operations are paused. Try quitting again shortly.").title("Fylura").show(|_| {});
+        "shutdown_not_confirmed".to_string()
+    })
+}
+
+fn request_quit<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
+    app.state::<ExitIntentState>().reserve_shutdown(false)?;
     #[cfg(feature = "native-qa")]
     trace_resident_lifecycle(app, "explicit_quit", "");
     app.exit(0);
+    Ok(())
+}
+
+pub fn exit_app<R: Runtime>(app: &AppHandle<R>) {
+    if let Err(error) = request_quit(app) {
+        if error == "file_operations_active" {
+            app.dialog().message("请先完成或取消正在进行的文件任务，再退出。\nFinish or cancel file tasks before quitting.").title("Fylura").show(|_| {});
+        }
+    }
 }
 
 #[tauri::command]
 pub fn quit_app<R: Runtime>(window: WebviewWindow<R>, app: AppHandle<R>) -> Result<(), String> {
     require_main_window(&window)?;
-    exit_app(&app);
-    Ok(())
+    request_quit(&app)
 }
 
 #[cfg(feature = "desktop-runtime")]

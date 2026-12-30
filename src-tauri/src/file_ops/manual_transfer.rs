@@ -3646,6 +3646,7 @@ pub(crate) async fn execute_registered<R: Runtime>(
     if !request.confirmed {
         return Err("transfer_confirmation_required".into());
     }
+    let file_task = cancel.exit_intent.begin_file_task()?;
     let admission = {
         let state = runtime
             .inner
@@ -3668,6 +3669,7 @@ pub(crate) async fn execute_registered<R: Runtime>(
     let token = cancel.clone();
     let app_data_dir = app.path().app_data_dir().ok();
     tauri::async_runtime::spawn_blocking(move || {
+        let _file_task = file_task;
         admission.acquire(&token)?;
         let cancel_flag = admission.cancel.clone();
         let (tree_step, ordinary, image_copy) = runtime

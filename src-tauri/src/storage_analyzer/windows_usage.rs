@@ -35,10 +35,101 @@ pub(super) fn observation(path: &Path, metadata: &fs::Metadata) -> Observation {
     })
 }
 
+// Session-only observations. These never enter the cleanup candidate map.
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct Inspection {
+    pub path: String,
+    bytes: u64,
+    allocated_bytes: Option<u64>,
+}
+
+pub(super) fn inspect(
+    usage: &mut super::usage::StorageUsage,
+    path: &Path,
+    bytes: u64,
+    metadata: &fs::Metadata,
+) {
+    if bytes == 0 {
+        return;
+    }
+    let sparse = metadata.is_file() && metadata.file_attributes() & FILE_ATTRIBUTE_SPARSE_FILE != 0;
+    if !(sparse
+        || (metadata.is_dir() && super::is_generated_dir_name(path))
+        || (metadata.is_file() && bytes >= super::LARGE_FILE_THRESHOLD))
+    {
+        return;
+    }
+    let Some(text) = path.to_str() else {
+        return;
+    };
+    let rows = &mut usage.inspect_only;
+    let index =
+        rows.partition_point(|r| r.bytes > bytes || (r.bytes == bytes && r.path.as_str() < text));
+    if index < 8 {
+        rows.insert(
+            index,
+            Inspection {
+                path: text.to_owned(),
+                bytes,
+                allocated_bytes: if sparse {
+                    sparse_allocation(path, metadata)
+                } else {
+                    None
+                },
+            },
+        );
+        rows.truncate(8);
+    }
+}
+
+fn sparse_allocation(path: &Path, observed: &fs::Metadata) -> Option<u64> {
+    use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+    use windows_sys::Win32::Storage::FileSystem::{
+        FileCompressionInfo, GetFileInformationByHandleEx, FILE_COMPRESSION_INFO,
+        FILE_FLAG_OPEN_NO_RECALL, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
+    };
+    if observed.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        return None;
+    }
+    let file = fs::OpenOptions::new()
+        .access_mode(FILE_READ_ATTRIBUTES)
+        .custom_flags(FILE_FLAG_OPEN_NO_RECALL | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)
+        .ok()?;
+    let current = file.metadata().ok()?;
+    if !current.is_file()
+        || current.file_attributes() != observed.file_attributes()
+        || current.len() != observed.len()
+        || current.last_write_time() != observed.last_write_time()
+    {
+        return None;
+    }
+    let mut info = FILE_COMPRESSION_INFO::default();
+    // SAFETY: the open handle and correctly sized output remain live for this call.
+    let ok = unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle(),
+            FileCompressionInfo,
+            std::ptr::from_mut(&mut info).cast(),
+            std::mem::size_of_val(&info) as u32,
+        )
+    };
+    if ok == 0 {
+        return None;
+    }
+    u64::try_from(info.CompressedFileSize).ok()
+}
+
 // A path-based ranking deliberately counts aliases. A cleanup estimate
 // must not promise those bytes while any other hard link might survive.
 // Reuse the metadata-only observation used by the watcher, never hash data.
+#[cfg(test)]
+thread_local! { static LINK_CHECKS: std::cell::Cell<usize> = const {std::cell::Cell::new(0)}; }
+
 pub(super) fn exclusive_file(path: &Path, observed: &fs::Metadata) -> bool {
+    #[cfg(test)]
+    LINK_CHECKS.with(|c| c.set(c.get() + 1));
     crate::fs_safety::physical::capture_managed_observation(path).is_ok_and(|(current, id)| {
         current.is_file()
             && current.file_attributes() == observed.file_attributes()
@@ -108,9 +199,15 @@ mod tests {
             &fs::symlink_metadata(&source).unwrap()
         ));
         fs::hard_link(&source, cache.join("alias.js")).unwrap();
+        for n in 0..32 {
+            fs::write(root.join(format!("note-{n}.txt")), b"1").unwrap();
+        }
+        LINK_CHECKS.with(|c| c.set(0));
         let analysis = super::super::analyze_storage_roots(vec![root.clone()], Vec::new()).unwrap();
+        // Only the alias under the generated output is a potential cleanup member.
+        assert_eq!(LINK_CHECKS.with(|c| c.get()), 1);
         let usage = analysis.usage.unwrap();
-        assert_eq!((usage.logical_bytes, usage.file_count), (14, 2));
+        assert_eq!((usage.logical_bytes, usage.file_count), (46, 34));
         assert_eq!(analysis.reclaimable_estimate, 0);
         assert!(analysis.candidates.is_empty());
         fs::remove_dir_all(root).unwrap();
@@ -145,8 +242,12 @@ mod tests {
             cancelled: false,
             last_emit: Instant::now(),
         };
-        let stats = scan_path_stats(&cloud, &mut context, &mut |_| Ok(()), true);
+        let stats = scan_path_stats(&cloud, &mut context, &mut |_| Ok(()), true, false);
         assert_eq!(stats.size, 7);
+        let rows = &context.usage.as_ref().unwrap().inspect_only;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(Path::new(&rows[0].path), cache);
+        assert_eq!(rows[0].allocated_bytes, None);
         assert!(stats.has_special_entry);
         let usage = context.usage.as_ref().unwrap();
         assert_eq!(
@@ -159,9 +260,9 @@ mod tests {
             ..Default::default()
         };
         parent.include(stats);
-        maybe_record_candidate(&root.join("node_modules"), true, parent, &mut context);
+        assert!(candidate_for_stats(&root.join("node_modules"), true, parent, &context).is_none());
         assert!(context.candidates.is_empty());
-        scan_path_stats(&cache, &mut context, &mut |_| Ok(()), false);
+        scan_path_stats(&cache, &mut context, &mut |_| Ok(()), false, false);
         assert!(!context.candidates.is_empty());
         fs::remove_dir_all(root).unwrap();
     }

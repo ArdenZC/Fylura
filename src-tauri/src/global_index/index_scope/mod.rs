@@ -7,7 +7,7 @@ mod tests;
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
-pub(crate) use windows::reserved_tree;
+pub(crate) use windows::{matching_ancestor, reserved_tree};
 
 use serde::{Deserialize, Serialize};
 

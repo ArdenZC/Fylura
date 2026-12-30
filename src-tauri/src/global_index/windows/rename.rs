@@ -45,12 +45,12 @@ impl RenamePlan {
             return Ok(None);
         };
         let policy = coverage::load_policy(conn)?;
-        if policy.mode == CoverageMode::Custom
-            || !same_directory(volume, &old, &new)
+        if !same_directory(volume, &old, &new)
+            || (policy.mode == CoverageMode::Custom && !stable_scope(&policy, volume, &old, &new))
             // Smart Lean may omit individual bytecode files in an otherwise
             // visible __pycache__ directory. A new name could reveal them.
-            || (policy.mode == CoverageMode::SmartLean
-                && old.name == "__pycache__" && old.name != new.name)
+            || (policy.mode != CoverageMode::BroadCoverage
+                && old.name.eq_ignore_ascii_case("__pycache__") && old.name != new.name)
         {
             return Ok(None);
         }
@@ -66,9 +66,32 @@ impl RenamePlan {
         let Some(mount) = mount else { return Ok(None) };
         if ![&old, &new].iter().all(|dir| {
             let path = Path::new(&dir.path);
-            path.starts_with(&mount) && !coverage::reserved_tree(path, Path::new(&mount), true)
+            Path::new(&mount).is_absolute()
+                && Path::new(&mount).parent().is_none()
+                && coverage::matching_ancestor(path, Path::new(&mount)).is_some()
+                && !coverage::reserved_tree(path, Path::new(&mount), true)
         }) {
             return Ok(None);
+        }
+        // A keyset scan visits only one spelling. Do not strand live descendants
+        // from a previous build that used the other Windows namespace.
+        for dir in [&old, &new] {
+            let alternate = dir
+                .path_normalized
+                .strip_prefix("//?/")
+                .map(str::to_owned)
+                .unwrap_or_else(|| format!("//?/{}", dir.path_normalized));
+            if conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM global_entries INDEXED BY idx_global_entries_path_normalized
+                 WHERE volume_id=?1 AND path_normalized=?2
+                 AND (is_stale=0 OR scope_decision='minimal_ancestor'))
+                 OR EXISTS(SELECT 1 FROM global_entries INDEXED BY idx_global_entries_path_normalized
+                 WHERE volume_id=?1 AND path_normalized>=?3 AND path_normalized<?4
+                 AND (is_stale=0 OR scope_decision='minimal_ancestor'))",
+                params![volume, alternate, format!("{alternate}/"), format!("{alternate}0")],
+                |r| r.get::<_,bool>(0))? {
+                return Ok(None);
+            }
         }
         // Neither a different live object at either spelling nor a third
         // live link to this directory is a proven old/new pair.
@@ -304,6 +327,29 @@ fn ntfs_id(id: &str) -> bool {
     matches!(id.len(), 16 | 32) && id.bytes().all(|c| c.is_ascii_hexdigit())
 }
 
+// Moving a rule itself or crossing any rule requires rebuilding omitted
+// descendants. Disjoint rules do not invalidate the normal page revalidation.
+fn stable_scope(
+    policy: &coverage::CoveragePolicy,
+    volume: &str,
+    old: &GlobalEntry,
+    new: &GlobalEntry,
+) -> bool {
+    let (a, b) = (Path::new(&old.path), Path::new(&new.path));
+    policy
+        .rules
+        .iter()
+        .filter(|rule| rule.source_id == volume)
+        .all(|rule| {
+            let boundary = Path::new(&rule.path);
+            visibility::local_drive_path(&rule.path)
+                && coverage::matching_ancestor(boundary, a).is_none()
+                && coverage::matching_ancestor(boundary, b).is_none()
+                && (coverage::matching_ancestor(a, boundary).is_some()
+                    == coverage::matching_ancestor(b, boundary).is_some())
+        })
+}
+
 fn same_directory(volume: &str, old: &GlobalEntry, new: &GlobalEntry) -> bool {
     let valid = |dir: &GlobalEntry| {
         dir.volume_id == volume
@@ -332,25 +378,22 @@ fn same_directory(volume: &str, old: &GlobalEntry, new: &GlobalEntry) -> bool {
         && old.is_stale == new.is_stale
         && old.platform_file_id == new.platform_file_id
         && (old.parent_platform_file_id == new.parent_platform_file_id)
-            == (Path::new(&old.path).parent() == Path::new(&new.path).parent())
-        && !old
-            .path_normalized
-            .starts_with(&format!("{}/", new.path_normalized))
-        && !new
-            .path_normalized
-            .starts_with(&format!("{}/", old.path_normalized))
+            == matches!((Path::new(&old.path).parent(),Path::new(&new.path).parent()), (Some(a),Some(b)) if coverage::matching_ancestor(a,b)==Some(a))
+        && !proper_descendant(&old.path, &new.path)
+        && !proper_descendant(&new.path, &old.path)
+}
+
+fn proper_descendant(path: &str, base: &str) -> bool {
+    let path = Path::new(path);
+    coverage::matching_ancestor(path, Path::new(base)).is_some_and(|p| p != path)
 }
 
 fn remap(entry: &mut GlobalEntryInput, from: &GlobalEntry, new: &GlobalEntry) -> bool {
     let path = Path::new(&entry.path);
-    let Ok(relative) = path.strip_prefix(&from.path).or_else(|error| {
-        // A crash during a case-only rename leaves both spellings in one range.
-        if from.path_normalized == new.path_normalized {
-            path.strip_prefix(&new.path)
-        } else {
-            Err(error)
-        }
-    }) else {
+    let Some(ancestor) = coverage::matching_ancestor(path, Path::new(&from.path)) else {
+        return false;
+    };
+    let Ok(relative) = path.strip_prefix(ancestor) else {
         return false;
     };
     if entry.source_provider != PROVIDER_WINDOWS_MFT_USN

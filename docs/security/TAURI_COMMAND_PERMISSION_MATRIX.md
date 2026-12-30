@@ -2,6 +2,14 @@
 
 `src-tauri/build.rs` is the single generated AppManifest input. Its `COMMANDS` list must stay byte-for-byte complete with the `tauri::generate_handler!` list in `src-tauri/src/main.rs`. The `default` capability is attached only to `main`; `search-window` receives only the read-only/window-internal subset below.
 
+Rust dispatch also admits app commands only from main or, for the ten commands
+granted in search.json, search. Other window labels are rejected. The internal
+guard column describes additional checks inside individual commands.
+Quit and update installation reject active or queued file mutations. Installation
+requires a verified download and acknowledged worker shutdown. Operation
+preview lookups by scope, selection or file IDs run off the command thread
+with unchanged permissions.
+
 U3 extends the existing Browse start/change-refresh query with optional `sort`
 (field/direction/foldersFirst) and Browse pages with cumulative `skippedEntries`.
 Sorting is read-only, session-scoped and bounded to 20,000 raw children; cursor

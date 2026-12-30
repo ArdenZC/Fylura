@@ -106,6 +106,10 @@ describe("PM-02A Intent-first workspace", () => {
     vi.mocked(automationApi.listAutomationRuns).mockResolvedValue([{ ...run, requiresPlanRefresh: true, queuedAnalysisCount: 1 }]); await render();
     expect(button("Intents").getAttribute("aria-pressed")).toBe("true");
     expect(document.body.textContent).toContain("Analysis requested"); expect(document.body.textContent).toContain("Refresh the plan in Organize");
+    vi.mocked(automationApi.listAutomationRuns).mockResolvedValue([{ ...run, triggerKind: "managed_scope_change", requiresPlanRefresh: true, queuedAnalysisCount: 9, analysisBlockerCode: "managed_scope_missing" }]);
+    await click("Refresh");
+    expect(document.body.textContent).toContain("Files queued for partial analysis · 9");
+    expect(document.body.textContent).toContain("Wait for indexing");
     vi.mocked(automationApi.listAutomationRuns).mockResolvedValue([{ ...run, status: "blocked", requiresPlanRefresh: true, analysisBlockerCode: "managed_cloud_ai_consent_required" }]); await click("Refresh");
     expect(document.body.textContent).toContain("Needs attention"); expect(document.body.textContent).toContain("cloud consent settings");
     vi.mocked(automationApi.listAutomationRuns).mockResolvedValue([{ ...run, status: "blocked", requiresPlanRefresh: true, analysisBlockerCode: "automation_analysis_admission_unconfirmed" }]); await click("Refresh");

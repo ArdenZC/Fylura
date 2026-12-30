@@ -224,17 +224,27 @@ pub struct OperationProgressPayload {
 
 #[derive(Clone, Default)]
 pub struct OperationCancellationToken {
+    pub(crate) exit_intent: crate::exit_intent::ExitIntentState,
     pub(crate) cancel: Arc<AtomicBool>,
     pub(crate) running: Arc<AtomicBool>,
 }
 
 impl OperationCancellationToken {
+    pub fn for_app(exit_intent: &crate::exit_intent::ExitIntentState) -> Self {
+        Self {
+            exit_intent: exit_intent.clone(),
+            ..Default::default()
+        }
+    }
+
     pub(crate) fn begin(&self) -> Result<OperationRunGuard, String> {
+        let file_task = self.exit_intent.begin_file_task()?;
         self.running
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Relaxed)
             .map_err(|_| "Another file operation is already running.".to_string())?;
         self.cancel.store(false, Ordering::Release);
         Ok(OperationRunGuard {
+            _file_task: file_task,
             running: Arc::clone(&self.running),
         })
     }
@@ -246,6 +256,7 @@ impl OperationCancellationToken {
 }
 
 pub(crate) struct OperationRunGuard {
+    _file_task: crate::exit_intent::FileTaskGuard,
     running: Arc<AtomicBool>,
 }
 

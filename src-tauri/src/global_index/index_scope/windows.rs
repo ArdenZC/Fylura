@@ -41,7 +41,7 @@ fn same_prefix(left: Prefix<'_>, right: Prefix<'_>) -> bool {
 
 /// Return the candidate ancestor with the same complete components. The
 /// caller checks its identity before treating it as the same directory.
-pub(super) fn matching_ancestor<'a>(path: &'a Path, boundary: &Path) -> Option<&'a Path> {
+pub(crate) fn matching_ancestor<'a>(path: &'a Path, boundary: &Path) -> Option<&'a Path> {
     let mut components = path.components();
     for expected in boundary.components() {
         let matches = match (components.next()?, expected) {
@@ -61,13 +61,17 @@ pub(super) fn matching_ancestor<'a>(path: &'a Path, boundary: &Path) -> Option<&
 /// account. Stop at the drive root before probing descendants. Neither a UNC
 /// share nor a folder elsewhere with the same name is a volume boundary.
 pub(crate) fn reserved_tree(path: &Path, root: &Path, directory: bool) -> bool {
-    if root.parent().is_some()
+    if !root.is_absolute()
+        || root.parent().is_some()
         || !matches!(root.components().next(), Some(Component::Prefix(p))
             if matches!(p.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)))
     {
         return false;
     }
-    let Ok(relative) = path.strip_prefix(root) else {
+    let Some(ancestor) = matching_ancestor(path, root) else {
+        return false;
+    };
+    let Ok(relative) = path.strip_prefix(ancestor) else {
         return false;
     };
     let mut parts = relative.components();

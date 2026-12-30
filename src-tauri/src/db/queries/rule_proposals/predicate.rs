@@ -12,33 +12,6 @@ pub(super) fn compile_candidate_predicate(
     conn: &Connection,
     candidate: &CanonicalRuleAstV1,
 ) -> Result<CompiledPredicate, DbError> {
-    // Keep the common exact extension query on the existing binary index.
-    if let Some(ext) = indexed_extension(candidate) {
-        let count = 1_usize << ext.len();
-        let mut params = Vec::with_capacity(count);
-        for mask in 0..count {
-            let spelling = ext
-                .chars()
-                .enumerate()
-                .map(|(i, c)| {
-                    if mask & (1 << i) == 0 {
-                        c.to_ascii_lowercase()
-                    } else {
-                        c.to_ascii_uppercase()
-                    }
-                })
-                .collect();
-            params.push(SqlValue::Text(spelling));
-        }
-        let slots = std::iter::repeat_n("?", count)
-            .collect::<Vec<_>>()
-            .join(",");
-        return Ok(CompiledPredicate {
-            sql: format!("(f.extension IN ({slots}) AND f.is_dir = 0)"),
-            params,
-        });
-    }
-
     // SQLite's lower() only handles ASCII. Evaluate text with the same Rust
     // functions as execution, before SQL COUNT, ORDER BY and LIMIT. No user
     // values or candidate state are retained on the pooled connection.
@@ -86,25 +59,44 @@ pub(super) fn compile_candidate_predicate(
     Ok(CompiledPredicate { sql, params })
 }
 
-// Only a single necessary condition is safe to lift out of nested AND/OR
-// groups. Bound fan-out at 16 and exclude the virtual extension "folder".
-// The Kelvin sign also lowercases to ASCII 'k', so keep those on Rust's path.
-fn indexed_extension(candidate: &CanonicalRuleAstV1) -> Option<&str> {
-    let [group] = candidate.groups.as_slice() else {
+// Replace only the equality leaf, preserving its position inside AND/OR.
+// Enumerate every binary spelling or fall back to the Rust matcher as a unit.
+fn indexed_extension(expected: &str, params: &mut Vec<SqlValue>) -> Option<String> {
+    const MAX_SPELLINGS: usize = 128;
+    const MAX_INDEXED_PARAMS: usize = 512;
+    if expected == "folder" || !expected.is_ascii() {
         return None;
-    };
-    let [condition] = group.conditions.as_slice() else {
-        return None;
-    };
-    let ext = condition.value.as_str()?;
-    (matches!(candidate.root_operator.as_str(), "AND" | "OR")
-        && matches!(group.operator.as_str(), "AND" | "OR")
-        && condition.field.as_str() == "extension"
-        && condition.operator.as_str() == "equals"
-        && (1..=4).contains(&ext.len())
-        && !ext.contains(['k', 'K'])
-        && ext.bytes().all(|b| b.is_ascii_alphabetic()))
-    .then_some(ext)
+    }
+    let mut count = 1;
+    for byte in expected.bytes() {
+        count *= match byte {
+            b'k' => 3, // Both K and the Kelvin sign lowercase to k.
+            b'a'..=b'z' => 2,
+            _ => 1,
+        };
+        if count > MAX_SPELLINGS || params.len() + count > MAX_INDEXED_PARAMS {
+            return None;
+        }
+    }
+    for mut variant in 0..count {
+        let spelling = expected
+            .chars()
+            .map(|c| {
+                if !c.is_ascii_alphabetic() {
+                    return c;
+                }
+                let choices = if c == 'k' { 3 } else { 2 };
+                let index = variant % choices;
+                variant /= choices;
+                [c, c.to_ascii_uppercase(), 'K'][index]
+            })
+            .collect();
+        params.push(SqlValue::Text(spelling));
+    }
+    let slots = std::iter::repeat_n("?", count)
+        .collect::<Vec<_>>()
+        .join(",");
+    Some(format!("(f.extension IN ({slots}) AND f.is_dir = 0)"))
 }
 
 fn compile_condition(
@@ -146,8 +138,14 @@ fn compile_condition(
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .ok_or_else(|| DbError::Validation("rule_condition_value_invalid".to_string()))?;
+            let expected = expected.to_lowercase();
+            if condition.field.as_str() == "extension" && condition.operator.as_str() == "equals" {
+                if let Some(sql) = indexed_extension(&expected, params) {
+                    return Ok(sql);
+                }
+            }
             params.push(SqlValue::Text(condition.operator.as_str().to_string()));
-            params.push(SqlValue::Text(expected.to_lowercase()));
+            params.push(SqlValue::Text(expected));
             Ok(format!("fylura_rule_text({expression}, ?, ?)"))
         }
         "greaterThan" | "olderThanDays" => {

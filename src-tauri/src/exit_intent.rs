@@ -1,7 +1,7 @@
 //! Process-local intent for distinguishing resident window teardown from an
 //! actual application exit.
 
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ExitRequestedAction {
@@ -21,12 +21,29 @@ struct ExitIntentLedger {
     stay_resident_pending: bool,
     explicit_exit_pending: bool,
     shutdown_started: bool,
+    owners_stopped: bool,
+    installing: bool,
+    file_tasks: usize,
 }
 
 /// Runtime-only state. It is deliberately not persisted or shared with the UI.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct ExitIntentState {
-    ledger: Mutex<ExitIntentLedger>,
+    ledger: Arc<Mutex<ExitIntentLedger>>,
+}
+
+/// Owned by the worker through the final journal write, even if its invoking
+/// window goes away. This does not replace the operation or recovery owners.
+pub(crate) struct FileTaskGuard(ExitIntentState);
+
+impl Drop for FileTaskGuard {
+    fn drop(&mut self) {
+        self.0
+            .ledger
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .file_tasks -= 1;
+    }
 }
 
 /// Tracks an internal WebView destruction until it succeeds or is abandoned.
@@ -87,7 +104,46 @@ impl ExitIntentState {
         ledger.stay_resident_pending = false;
     }
 
-    /// Mark a user-visible Quit action before asking Tauri to exit.
+    pub(crate) fn begin_file_task(&self) -> Result<FileTaskGuard, String> {
+        let mut ledger = self.ledger.lock().map_err(|_| "exit_state_unavailable")?;
+        if ledger.explicit_exit_pending || ledger.installing || ledger.shutdown_started {
+            return Err("app_shutting_down".into());
+        }
+        ledger.file_tasks += 1;
+        Ok(FileTaskGuard(self.clone()))
+    }
+
+    /// No check-then-exit gap. The same mutex closes admission before Tauri
+    /// can take its fallback process-exit path or the updater launches NSIS.
+    pub(crate) fn reserve_shutdown(&self, installing: bool) -> Result<(), String> {
+        let mut ledger = self.ledger.lock().map_err(|_| "exit_state_unavailable")?;
+        if ledger.file_tasks != 0 {
+            return Err("file_operations_active".into());
+        }
+        if ledger.installing
+            || ledger.shutdown_started
+            || (installing && ledger.explicit_exit_pending)
+        {
+            return Err("app_shutting_down".into());
+        }
+        ledger.installing = installing;
+        ledger.explicit_exit_pending = true;
+        ledger.stay_resident_pending = false;
+        Ok(())
+    }
+
+    /// A failed stop keeps admission closed. A second Quit retries the stop.
+    pub fn finish_shutdown(&self, stopped: bool) {
+        let mut ledger = self
+            .ledger
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        ledger.installing = false;
+        ledger.shutdown_started = stopped;
+        ledger.owners_stopped = stopped;
+    }
+
+    #[cfg(any(test, feature = "native-qa"))]
     pub fn record_explicit_exit(&self) {
         let mut ledger = self
             .ledger
@@ -97,11 +153,10 @@ impl ExitIntentState {
         ledger.stay_resident_pending = false;
     }
 
-    pub fn exit_requested_action(&self, code: Option<i32>) -> ExitRequestedAction {
-        let mut ledger = self
-            .ledger
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+    fn decide(ledger: &mut ExitIntentLedger, code: Option<i32>) -> ExitRequestedAction {
+        if ledger.installing || ledger.file_tasks != 0 {
+            return ExitRequestedAction::StayResident;
+        }
         if code.is_some() || ledger.explicit_exit_pending || ledger.shutdown_started {
             ledger.explicit_exit_pending = true;
             ledger.stay_resident_pending = false;
@@ -114,33 +169,40 @@ impl ExitIntentState {
         }
     }
 
-    /// Keep the Tauri side effect tied to the same intent decision used by the
-    /// deterministic contract tests.
+    #[cfg(test)]
+    pub fn exit_requested_action(&self, code: Option<i32>) -> ExitRequestedAction {
+        Self::decide(&mut self.ledger.lock().unwrap(), code)
+    }
+
     pub fn dispatch_exit_requested(
         &self,
         code: Option<i32>,
         prevent_exit: impl FnOnce(),
-        shutdown_resident_owners: impl FnOnce(),
+        start_shutdown: impl FnOnce(),
     ) -> ExitRequestedAction {
-        let action = self.exit_requested_action(code);
-        match action {
-            ExitRequestedAction::StayResident => prevent_exit(),
-            ExitRequestedAction::Exit => {
-                let first_shutdown = {
-                    let mut ledger = self
-                        .ledger
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    let first = !ledger.shutdown_started;
-                    ledger.shutdown_started = true;
-                    first
-                };
-                if first_shutdown {
-                    shutdown_resident_owners();
-                }
+        let first_shutdown = {
+            let mut ledger = self
+                .ledger
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if ledger.owners_stopped {
+                return ExitRequestedAction::Exit;
             }
+            let start = Self::decide(&mut ledger, code) == ExitRequestedAction::Exit
+                && !ledger.shutdown_started;
+            if start {
+                ledger.explicit_exit_pending = true;
+                ledger.shutdown_started = true;
+            }
+            start
+        };
+        // The event loop must keep processing native callbacks while worker
+        // joins are pending. Only an acknowledged second request may exit.
+        prevent_exit();
+        if first_shutdown {
+            start_shutdown();
         }
-        action
+        ExitRequestedAction::StayResident
     }
 
     fn finish_internal_teardown(&self, accepted: bool) {
@@ -317,9 +379,14 @@ mod tests {
                     shutdowns.fetch_add(1, Ordering::SeqCst);
                 },
             ),
-            ExitRequestedAction::Exit
+            ExitRequestedAction::StayResident
         );
-        assert_eq!(prevented.load(Ordering::SeqCst), 1);
+        assert_eq!(prevented.load(Ordering::SeqCst), 2);
+        assert_eq!(
+            state.dispatch_exit_requested(Some(0), || {}, || panic!("concurrent stop")),
+            ExitRequestedAction::StayResident
+        );
+        state.finish_shutdown(true);
         state.dispatch_exit_requested(
             Some(0),
             || panic!("quit prevented"),
@@ -328,5 +395,58 @@ mod tests {
             },
         );
         assert_eq!(shutdowns.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn pending_or_active_workers_block_quit_update_and_native_exit_until_last_drop() {
+        let state = ExitIntentState::default();
+        let running = state.begin_file_task().unwrap();
+        let waiting = state.begin_file_task().unwrap();
+        for task in [running, waiting] {
+            assert!(state.reserve_shutdown(false).is_err());
+            assert!(state.reserve_shutdown(true).is_err());
+            for code in [None, Some(0)] {
+                assert_eq!(
+                    state.dispatch_exit_requested(code, || {}, || panic!("premature shutdown")),
+                    ExitRequestedAction::StayResident
+                );
+            }
+            drop(task);
+        }
+        state.reserve_shutdown(true).unwrap();
+        assert!(state.begin_file_task().is_err());
+        assert!(state.reserve_shutdown(false).is_err());
+        assert_eq!(
+            state.dispatch_exit_requested(Some(0), || {}, || panic!()),
+            ExitRequestedAction::StayResident
+        );
+        state.finish_shutdown(true);
+        assert!(state.begin_file_task().is_err());
+        assert_eq!(
+            state.dispatch_exit_requested(Some(0), || panic!(), || panic!("double shutdown")),
+            ExitRequestedAction::Exit
+        );
+    }
+
+    #[test]
+    fn unconfirmed_shutdown_keeps_writes_closed_and_quit_retries() {
+        let state = ExitIntentState::default();
+        state.reserve_shutdown(false).unwrap();
+        assert!(state.begin_file_task().is_err());
+        assert!(state.reserve_shutdown(true).is_err());
+        assert_eq!(
+            state.dispatch_exit_requested(None, || {}, || state.finish_shutdown(false)),
+            ExitRequestedAction::StayResident
+        );
+        assert!(state.begin_file_task().is_err());
+        state.reserve_shutdown(false).unwrap();
+        assert_eq!(
+            state.dispatch_exit_requested(None, || {}, || state.finish_shutdown(true)),
+            ExitRequestedAction::StayResident
+        );
+        assert_eq!(
+            state.dispatch_exit_requested(None, || panic!(), || panic!()),
+            ExitRequestedAction::Exit
+        );
     }
 }

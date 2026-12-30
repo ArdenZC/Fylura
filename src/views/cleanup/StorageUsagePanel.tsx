@@ -61,6 +61,17 @@ export function StorageUsageContent({ usage, finishedAt, language, disabled, onC
       </div>
     </header>
     <p className={quietText}>{finishedAt ? new Date(finishedAt * 1000).toLocaleString(language) + " · " : ""}{t.snapshot}</p>
+    {!!usage.inspectOnly?.length && <details className="min-w-0 text-xs">
+      <summary className="cursor-pointer py-1">{t.inspect} · {usage.inspectOnly.length}</summary>
+      {usage.inspectOnly.map(entry => <div key={entry.path} className="flex min-w-0 flex-wrap items-center gap-2 py-1">
+        <span className="min-w-0 flex-1 basis-40 truncate" title={displayPathWithoutNamespace(entry.path)}>{displayPathWithoutNamespace(entry.path)}</span>
+        <span>{t.logical} {formatBytes(entry.bytes)}</span>
+        {entry.allocatedBytes != null && <span>{t.allocated} {formatBytes(entry.allocatedBytes)}</span>}
+        {onReveal && <Button variant="ghost" size="compact" disabled={disabled} onClick={() => onReveal(entry.path)}>
+          <MapPin size={14} aria-hidden="true" />{t.reveal}
+        </Button>}
+      </div>)}
+    </details>}
     {usage.skipped > 0 && <p className="text-xs text-[var(--zc-warning-text)]" role="status">
       {t.partial} {usage.skipped} · {t.denied} {usage.permissionDenied} · {t.unknown}
     </p>}

@@ -31,7 +31,8 @@ pub(super) fn check_destination(path: &Path, bytes: u64) -> Result<(), String> {
 // Use the conservative raw DEFLATE bound for unknown stream parameters.
 // ZIP inputs have already passed the aggregate 100 GiB admission limit.
 pub(super) fn deflate_bound(size: u64) -> u64 {
-    size + size.div_ceil(8) + size.div_ceil(64) + 5
+    let sync_markers = size / super::DEFLATE_FLUSH_INTERVAL;
+    size + size.div_ceil(8) + size.div_ceil(64) + 5 + 6 * sync_markers
 }
 
 pub(super) fn check_creation_space(parent: &Path, entries: &[SourceEntry]) -> Result<(), String> {

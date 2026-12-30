@@ -245,3 +245,60 @@ fn ambiguous_parents_scope_changes_or_reparse_points_require_recovery() {
     .unwrap();
     assert!(RenamePlan::start(&db, "v", &old, &new).unwrap().is_none());
 }
+
+#[test]
+fn custom_move_revalidates_disjoint_rules_but_never_moves_a_boundary() {
+    for (boundary, allowed) in [
+        (r"Z:\unrelated", true),
+        (r"\\?\z:\ONE", false),
+        (r"Z:\two", false),
+        (OLD, false),
+        (r"z:\one\archive[1]%_\inside", false),
+    ] {
+        let (db, old, new) = fixture(SECOND, NEW);
+        let policy = coverage::CoveragePolicy {
+            mode: CoverageMode::Custom,
+            rules: vec![coverage::CoverageRule {
+                source_id: "v".into(),
+                stable_volume_id: "v".into(),
+                path: boundary.into(),
+                directory_identity: "id".into(),
+                include: false,
+            }],
+            ..Default::default()
+        };
+        db.execute(
+            "INSERT INTO app_settings VALUES ('global_index_coverage_v1',?1)",
+            [serde_json::to_string(&policy).unwrap()],
+        )
+        .unwrap();
+        let plan = RenamePlan::start(&db, "v", &old, &new).unwrap();
+        assert_eq!(plan.is_some(), allowed, "{boundary}");
+        if let Some(mut plan) = plan {
+            insert(
+                &db,
+                "0001000000000041",
+                ROOT,
+                r"Z:\ONE\archive[1]%_\x",
+                false,
+            );
+            let batch = next(&mut plan, &db).unwrap();
+            assert!(batch
+                .observations
+                .iter()
+                .any(|e| e.path == format!(r"{NEW}\x")));
+        }
+    }
+}
+#[test]
+fn mixed_namespace_subtree_cannot_skip_the_other_key_range() {
+    let (db, old, new) = fixture(SECOND, NEW);
+    insert(
+        &db,
+        "0001000000000041",
+        ROOT,
+        &format!(r"\\?\{OLD}\x"),
+        false,
+    );
+    assert!(RenamePlan::start(&db, "v", &old, &new).unwrap().is_none());
+}

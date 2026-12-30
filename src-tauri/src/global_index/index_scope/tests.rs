@@ -232,6 +232,16 @@ fn windows_reserved_directories_only_match_the_drive_root() {
     let root = Path::new(r"Q:\");
     for name in ["$RECYCLE.BIN", "system volume information", "$eXtend"] {
         assert!(reserved_tree(&root.join(name), root, true));
+        assert!(reserved_tree(
+            &Path::new(r"\\?\q:\").join(name).join("child"),
+            root,
+            false
+        ));
+        assert!(!reserved_tree(
+            &Path::new(r"\\?\r:\").join(name),
+            root,
+            true
+        ));
         assert!(reserved_tree(&root.join(name).join("entry"), root, false));
         assert!(!reserved_tree(&root.join(name), root, false));
         assert!(!reserved_tree(&root.join("user").join(name), root, true));

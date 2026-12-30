@@ -578,6 +578,7 @@ export interface StorageRankedEntry {
 }
 
 export interface StorageUsage {
+  inspectOnly?: { path: string; bytes: number; allocatedBytes: number | null }[];
   directBytes: number;
   directoryCount: number;
   logicalBytes: number;

@@ -564,6 +564,7 @@ const contractByCommand = new Map(contracts.map((contract) => [contract.command,
 
 describe("Tauri command permission contract", () => {
   it("keeps AppManifest and invoke_handler command sets identical", () => {
+    expect(mainSource).toMatch(/\.invoke_handler\(\s*fylura_tauri::window_auth::guarded_handler\(\s*tauri::generate_handler!\[/);
     expect(manifest).toEqual(handler);
     expect(new Set(manifest).size).toBe(manifest.length);
   });
@@ -662,10 +663,21 @@ describe("Tauri command permission contract", () => {
 
   it("dispatches content, plan, reveal and credential work off the UI thread", () => {
     const operations = {
+      get_content_scope_policy: ["get_content_scope_policy"],
+      get_content_catalog_revision: ["get_content_catalog_revision"],
+      get_content_run: ["get_content_run"],
+      list_content_runs: ["list_content_runs"],
+      get_active_content_run_for_file: ["get_active_content_run_for_file"],
+      cancel_content_run: ["cancel_content_run"],
+      query_content_run_items: ["query_content_run_items"],
+      get_content_artifact: ["get_readable_content_artifact"],
       set_content_scope_policy: ["set_content_scope_policy"],
       delete_content_artifact: ["delete_content_artifact"],
       purge_content_scope: ["purge_content_scope"],
       get_organization_plan_dry_run: ["get_organization_plan_dry_run"],
+      get_operation_previews_for_scope: ["get_operation_previews_for_scope"],
+      get_operation_previews_for_selection: ["get_operation_previews_for_selection"],
+      get_operation_previews_by_file_ids: ["get_operation_previews_by_file_ids"],
       run_automation_intent_manual: ["run_automation_intent_manual"],
       preview_rule_proposal: ["preview_rule_proposal"],
       resolve_rule_proposal_exact_impact: ["resolve_rule_proposal_exact_impact"],

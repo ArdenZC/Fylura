@@ -571,6 +571,14 @@ fn observe_batch_with_context(
         .iter()
         .map(|entry| {
             let path = Path::new(&entry.path);
+            // Use the observation's spelling only for equivalent volume roots.
+            // Directory authorizations still require their exact anchor.
+            #[cfg(windows)]
+            let root = if root.is_absolute() && root.parent().is_none() {
+                windows::matching_ancestor(path, root).unwrap_or(root)
+            } else {
+                root
+            };
             if entry.volume_id != source.id
                 || !path.is_absolute()
                 || !path.starts_with(root)

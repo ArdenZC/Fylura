@@ -186,14 +186,52 @@ pub async fn install_app_update<R: Runtime>(
     if !confirmed {
         return Ok(false);
     }
-    update
-        .download_and_install(|_, _| {}, || {})
+    // Download and verify before stopping any owners. A task can start
+    // during confirmation or download, so reserve immediately before install.
+    let bytes = update
+        .download(|_, _| {}, || {})
         .await
         .map_err(|_| "update_install_failed")?;
-    #[cfg(target_os = "macos")]
-    window.app_handle().restart();
-    #[cfg(not(target_os = "macos"))]
-    Ok(true)
+    let app = window.app_handle().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let intent = app.state::<crate::exit_intent::ExitIntentState>();
+        if let Err(error) = intent.reserve_shutdown(true) {
+            if error == "file_operations_active" {
+                let message = if chinese {
+                    "请先完成或取消正在进行的文件任务，再安装更新。"
+                } else {
+                    "Finish or cancel file tasks before installing the update."
+                };
+                app.dialog().message(message).title("Fylura").show(|_| {});
+                return Ok(false);
+            }
+            return Err(error);
+        }
+        if let Err(error) = crate::app_control::shutdown_resident_owners(&app) {
+            intent.finish_shutdown(false);
+            return Err(error);
+        }
+        // Windows can terminate the process inside install(). Other targets
+        // must restart explicitly. A failed launch also needs a fresh runtime
+        // because the resident workers have already been joined.
+        let installed = update.install(bytes).is_ok();
+        if !installed {
+            let message = if chinese {
+                "安装失败。Fylura 将重新启动。"
+            } else {
+                "Installation failed. Fylura will restart."
+            };
+            app.dialog()
+                .message(message)
+                .title("Fylura")
+                .blocking_show();
+        }
+        intent.finish_shutdown(true);
+        app.request_restart();
+        Ok(installed)
+    })
+    .await
+    .map_err(|_| "update_install_failed")?
 }
 
 #[cfg(test)]

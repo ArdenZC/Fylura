@@ -298,7 +298,9 @@ fn main() {
             ) {
                 eprintln!("Dedupe dispatch recovery failed (non-fatal): {error}");
             }
-            app.manage(OperationCancellationToken::default());
+            app.manage(OperationCancellationToken::for_app(
+                &app.state::<fylura_tauri::exit_intent::ExitIntentState>(),
+            ));
             app.manage(AIClassificationCancellationToken::default());
             app.manage(FileWatcherManager::default());
             app.manage(fylura_tauri::storage_analyzer::CleanupRestoreState::default());
@@ -519,7 +521,7 @@ fn main() {
             qualification_startup_checkpoint("setup_complete");
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![
+        .invoke_handler(fylura_tauri::window_auth::guarded_handler(tauri::generate_handler![
             fylura_tauri::db::init_db,
             fylura_tauri::db::insert_file,
             fylura_tauri::db::remove_files_by_paths,
@@ -773,7 +775,7 @@ fn main() {
             fylura_tauri::storage_analyzer::preview_restore_cleanup_trash,
             fylura_tauri::storage_analyzer::restore_cleanup_trash_items,
             fylura_tauri::storage_analyzer::cancel_cleanup_restore
-        ])
+        ]))
         .build(tauri::generate_context!());
     let application = match application {
         Ok(application) => application,
@@ -817,62 +819,31 @@ fn main() {
                 let shutdown_invoked = std::cell::Cell::new(false);
                 let action = exit_intent.dispatch_exit_requested(
                     code,
-                    || {
-                        api.prevent_exit();
-                        #[cfg(feature = "native-qa")]
-                        fylura_tauri::app_control::trace_resident_lifecycle(
-                            app,
-                            "exit_action",
-                            "action=StayResident prevent_exit=true shutdown=false",
-                        );
-                    },
+                    || api.prevent_exit(),
                     || {
                         #[cfg(feature = "native-qa")]
-                        {
-                            shutdown_invoked.set(true);
-                            fylura_tauri::app_control::trace_resident_lifecycle(
-                                app,
-                                "exit_action",
-                                "action=Exit prevent_exit=false shutdown=true",
-                            );
-                        }
-                        if let Some(automation) =
-                            app.try_state::<fylura_tauri::db::AutomationTriggerCoordinator>()
-                        {
-                            automation.shutdown();
-                            #[cfg(feature = "native-qa")]
-                            fylura_tauri::app_control::trace_resident_lifecycle(
-                                app,
-                                "automation_shutdown",
-                                "",
-                            );
-                        }
-                        if let Some(coordinator) = app.try_state::<GlobalIndexCoordinator>() {
-                            if let Err(error) = coordinator.shutdown() {
-                                eprintln!("Global index shutdown failed (non-fatal): {error}");
+                        shutdown_invoked.set(true);
+                        let app = app.clone();
+                        tauri::async_runtime::spawn_blocking(move || {
+                            let stopped =
+                                fylura_tauri::app_control::shutdown_resident_owners(&app).is_ok();
+                            app.state::<fylura_tauri::exit_intent::ExitIntentState>()
+                                .finish_shutdown(stopped);
+                            if stopped {
+                                app.exit(code.unwrap_or(0));
                             }
-                        }
-                        #[cfg(feature = "native-qa")]
-                        fylura_tauri::app_control::trace_resident_lifecycle(
-                            app,
-                            "global_index_shutdown",
-                            "",
-                        );
-                        if let Some(worker) = app.try_state::<ManagedAiWorker>() {
-                            worker.shutdown();
-                            #[cfg(feature = "native-qa")]
-                            fylura_tauri::app_control::trace_resident_lifecycle(
-                                app,
-                                "managed_ai_shutdown",
-                                "",
-                            );
-                        }
-                        if let Some(lifecycle) = app.try_state::<
-                                fylura_tauri::platform::macos::lifecycle::MacLifecycleController,
-                            >() {
-                                lifecycle.stop();
-                            }
+                        });
                     },
+                );
+                #[cfg(feature = "native-qa")]
+                fylura_tauri::app_control::trace_resident_lifecycle(
+                    app,
+                    "exit_action",
+                    &format!(
+                        "action={action:?} prevent_exit={} shutdown={}",
+                        action == fylura_tauri::exit_intent::ExitRequestedAction::StayResident,
+                        shutdown_invoked.get()
+                    ),
                 );
                 #[cfg(feature = "native-qa")]
                 fylura_tauri::app_control::trace_resident_lifecycle(

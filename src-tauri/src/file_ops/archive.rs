@@ -22,6 +22,9 @@ const MAX_ENTRY_NAME_BYTES: usize = 4 * 1024;
 const MAX_EXPANDED_BYTES: u64 = 100 * 1024 * 1024 * 1024;
 const MAX_COMPRESSION_RATIO: u64 = 1_000;
 const IO_BUFFER_BYTES: usize = 64 * 1024;
+// A DEFLATE match can encode 258 bytes in two bits. End blocks periodically
+// so that even a stream of zeros fits the unchanged extraction ratio budget.
+const DEFLATE_FLUSH_INTERVAL: u64 = 64 * 1024;
 
 #[derive(Clone, Debug)]
 pub(crate) struct ZipSource {
@@ -169,6 +172,7 @@ pub(crate) fn create_zip(
                     .start_file(name, options.large_file(large))
                     .map_err(|error| format!("zip_create_failed: {error}"))?;
                 let mut remaining = before.size;
+                let mut next_flush = DEFLATE_FLUSH_INTERVAL;
                 loop {
                     check_cancel(cancel)?;
                     let read = input
@@ -183,6 +187,12 @@ pub(crate) fn create_zip(
                     writer
                         .write_all(&buffer[..read])
                         .map_err(|error| format!("zip_write_failed: {error}"))?;
+                    if remaining != 0 && before.size - remaining >= next_flush {
+                        writer
+                            .flush()
+                            .map_err(|error| format!("zip_write_failed: {error}"))?;
+                        next_flush += DEFLATE_FLUSH_INTERVAL;
+                    }
                     processed_bytes = processed_bytes.saturating_add(read as u64);
                     progress(ZipProgress {
                         phase: "compressing".into(),
@@ -306,7 +316,7 @@ pub(crate) fn extract_zip(
         }
         let path = safe_archive_path(&entry_name, entry.is_dir())?;
         if path_types
-            .insert(path.clone(), entry.is_dir())
+            .insert(reservation_key(&path), entry.is_dir())
             .is_some_and(|previous_is_dir| previous_is_dir != entry.is_dir())
         {
             return Err("zip_entry_type_mismatch".into());
@@ -688,8 +698,8 @@ fn checked_expanded_bytes(total: u64, size: u64, compressed: Option<u64>) -> Res
     Ok(expanded)
 }
 
-fn unique_source_root(name: &str, seen: &mut HashSet<String>) -> Result<String, String> {
-    if seen.insert(name.to_string()) {
+fn unique_source_root(name: &str, seen: &mut HashSet<PathBuf>) -> Result<String, String> {
+    if seen.insert(reservation_key(Path::new(name))) {
         return Ok(name.to_string());
     }
     let path = Path::new(name);
@@ -704,7 +714,7 @@ fn unique_source_root(name: &str, seen: &mut HashSet<String>) -> Result<String, 
             None => format!("{stem} ({index})"),
         };
         super::validation::validate_safe_file_name(&candidate)?;
-        if seen.insert(candidate.clone()) {
+        if seen.insert(reservation_key(Path::new(&candidate))) {
             return Ok(candidate);
         }
     }
@@ -798,8 +808,8 @@ fn validate_archive_path_types(
     Ok(())
 }
 
-// Reserve case variants conservatively on both desktop targets. The
-// original ZIP spelling remains the key for resolving directory children.
+// Use one key for type checks, directory mappings and reservations.
+// The first spelling remains the name on disk for all directory children.
 // Publication still uses atomic no-replace on the destination filesystem.
 fn reservation_key(path: &Path) -> PathBuf {
     if cfg!(any(windows, target_os = "macos")) {
@@ -835,25 +845,27 @@ fn resolve_extract_conflicts(
         let mut original_prefix = PathBuf::new();
         for (index, part) in parts.iter().enumerate() {
             original_prefix.push(part);
+            let prefix_key = reservation_key(&original_prefix);
             let last = index + 1 == parts.len();
             let dir_component = !last || entry.is_directory;
-            if blocked_directories.contains(&original_prefix) {
+            if blocked_directories.contains(&prefix_key) {
                 skip = true;
                 break;
             }
-            if let Some(existing) = directory_map.get(&original_prefix) {
+            if let Some(existing) = directory_map.get(&prefix_key) {
                 mapped = existing.clone();
                 continue;
             }
             let mut candidate = part.clone();
             let mut candidate_path = mapped.join(&candidate);
             if dir_component {
-                let occupied = path_exists(&root.join(&candidate_path))?
-                    || reserved.contains(&reservation_key(&candidate_path));
+                let target = root.join(&candidate_path);
+                let occupied = reserved.contains(&reservation_key(&candidate_path))
+                    || directory_conflict(&target, policy)?;
                 if occupied {
                     match policy {
                         ZipConflictPolicy::Skip => {
-                            blocked_directories.insert(original_prefix);
+                            blocked_directories.insert(prefix_key);
                             skip = true;
                             break;
                         }
@@ -871,7 +883,7 @@ fn resolve_extract_conflicts(
                     }
                 }
                 reserved.insert(reservation_key(&candidate_path));
-                directory_map.insert(original_prefix.clone(), candidate_path.clone());
+                directory_map.insert(prefix_key, candidate_path.clone());
                 mapped = candidate_path;
             } else {
                 candidate_path = mapped.join(&candidate);
@@ -906,6 +918,25 @@ fn resolve_extract_conflicts(
         resolved.push(entry);
     }
     Ok(resolved)
+}
+
+// Skip conflicts at the leaf. Only a verified ordinary directory can be
+// reused as a parent, never a file, symlink or other redirection.
+fn directory_conflict(target: &Path, policy: ZipConflictPolicy) -> Result<bool, String> {
+    match fs::symlink_metadata(target) {
+        Ok(metadata)
+            if policy == ZipConflictPolicy::Skip
+                && metadata.is_dir()
+                && !metadata.file_type().is_symlink() =>
+        {
+            validate_destination_directory(target)?;
+            check_source_ready(target)?;
+            Ok(false)
+        }
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error.to_string()),
+    }
 }
 
 fn unique_component(
@@ -1109,6 +1140,7 @@ mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
 
     mod guards;
+    mod roundtrip;
 
     struct TestDir(PathBuf);
 

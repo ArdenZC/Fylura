@@ -1,7 +1,18 @@
 //! Metadata only. Never ask the archive library to extract, follow a link,
 //! open a volume or write an entry. All source reads use PreviewArchiveReader.
 use super::*;
-use std::io::{BufRead, BufReader};
+use std::io::BufReader;
+
+// sevenz-rust2 0.30's public metadata API charges the header and the
+// ArchiveEntry vector *before* allocating it, for both plain and encoded
+// headers. Its explicit count parameter is private. Round down to KiB so
+// even an all-empty vector cannot exceed the inspection budget. Names,
+// dictionaries and stream maps can exhaust the budget earlier.
+const SEVEN_Z_HEADER_KIB: usize =
+    MAX_ZIP_ENTRIES_INSPECTED * std::mem::size_of::<sevenz_rust2::ArchiveEntry>() / 1024;
+const _: () = assert!(SEVEN_Z_HEADER_KIB > 0 && SEVEN_Z_HEADER_KIB <= 32 * 1024);
+const TAR_BLOCK_BYTES: usize = 512;
+const MAX_EXPANDED_TAR_BYTES: u64 = 32 << 20;
 
 pub(super) fn hint(snapshot: &PreviewSourceSnapshot) -> Option<&'static str> {
     let extension = snapshot
@@ -89,32 +100,18 @@ pub(super) fn list(
             }
         }
         "7z" => {
-            let archive = sevenz_rust2::Archive::read_with_memory_limit(
-                &mut input,
-                &sevenz_rust2::Password::empty(),
-                32 * 1024,
-            )
-            .map_err(|_| invalid)?;
-            for (index, e) in archive.files.iter().enumerate() {
-                if !directory.add(ArchiveEntryMetadata {
-                    name: e.name.clone(),
-                    is_directory: e.is_directory,
-                    compressed_size: e.compressed_size,
-                    uncompressed_size: e.size,
-                    compression_method: "7z".into(),
-                    encrypted: archive.is_file_encrypted(index),
-                })? {
-                    break;
-                }
-            }
+            list_seven_z(&mut input, &mut directory)?;
         }
         "tar" => {
-            if input.fill_buf().map_err(|_| invalid)?.len() < 512 {
-                return Err(invalid);
-            }
+            input
+                .read_exact(&mut [0; TAR_BLOCK_BYTES])
+                .map_err(|_| invalid)?;
+            input
+                .seek_relative(-(TAR_BLOCK_BYTES as i64))
+                .map_err(|_| invalid)?;
             let mut tar = tar::Archive::new(input);
             let entries = tar.entries_with_seek().map_err(|_| invalid)?;
-            list_tar(entries, &mut directory)?;
+            list_tar(entries, &mut directory, None)?;
         }
         "tgz" | "gz" => {
             let decoder = flate2::bufread::GzDecoder::new(input);
@@ -124,13 +121,24 @@ pub(super) fn list(
                 .map(|s| String::from_utf8_lossy(s).into_owned())
                 .unwrap_or_else(|| "gzip".into());
             // Compressed tar needs linear scanning. Bound the expanded stream too.
-            let mut decoded = BufReader::new(decoder.take(32 << 20));
-            let bytes = decoded.fill_buf().map_err(|_| invalid)?;
-            if format == "tgz" || bytes.get(257..262) == Some(b"ustar") {
+            let mut decoded = decoder.take(MAX_EXPANDED_TAR_BYTES);
+            // Even a valid header may arrive across several DEFLATE blocks.
+            // Replay the prefix exactly once, within the same expanded budget.
+            let mut prefix = Vec::with_capacity(TAR_BLOCK_BYTES);
+            decoded
+                .by_ref()
+                .take(TAR_BLOCK_BYTES as u64)
+                .read_to_end(&mut prefix)
+                .map_err(|_| invalid)?;
+            if format == "tgz" || prefix.get(257..262) == Some(b"ustar") {
                 format = "tgz";
-                let mut tar = tar::Archive::new(&mut decoded);
-                list_tar(tar.entries().map_err(|_| invalid)?, &mut directory)?;
-                if decoded.get_ref().limit() == 0 {
+                let mut tar = tar::Archive::new(prefix.as_slice().chain(&mut decoded));
+                list_tar(
+                    tar.entries().map_err(|_| invalid)?,
+                    &mut directory,
+                    Some(MAX_EXPANDED_TAR_BYTES),
+                )?;
+                if decoded.limit() == 0 {
                     directory
                         .builder
                         .set_limit(ArchiveLimitReason::SourceReadLimit);
@@ -165,9 +173,43 @@ pub(super) fn list(
     })
 }
 
+fn list_seven_z(
+    input: &mut (impl Read + Seek),
+    directory: &mut Directory<'_>,
+) -> Result<(), PreviewProviderError> {
+    let archive = match sevenz_rust2::Archive::read_with_memory_limit(
+        input,
+        &sevenz_rust2::Password::empty(),
+        SEVEN_Z_HEADER_KIB,
+    ) {
+        Ok(archive) => archive,
+        Err(sevenz_rust2::Error::MaxMemLimited { .. }) => {
+            directory
+                .builder
+                .set_limit(ArchiveLimitReason::MetadataLimit);
+            return Ok(());
+        }
+        Err(_) => return Err(PreviewProviderError::CorruptSource),
+    };
+    for (index, e) in archive.files.iter().enumerate() {
+        if !directory.add(ArchiveEntryMetadata {
+            name: e.name.clone(),
+            is_directory: e.is_directory,
+            compressed_size: e.compressed_size,
+            uncompressed_size: e.size,
+            compression_method: "7z".into(),
+            encrypted: archive.is_file_encrypted(index),
+        })? {
+            break;
+        }
+    }
+    Ok(())
+}
+
 fn list_tar<R: Read>(
     entries: tar::Entries<'_, R>,
     dir: &mut Directory<'_>,
+    expanded_limit: Option<u64>,
 ) -> Result<(), PreviewProviderError> {
     for entry in entries {
         let Ok(e) = entry else {
@@ -188,6 +230,19 @@ fn list_tar<R: Read>(
         })? {
             break;
         }
+        // A linear skip to this entry's end would exhaust the gzip budget.
+        // Report the known limit without decoding a large payload first.
+        // A sparse file's logical size does not describe its stored extent.
+        if !e.header().entry_type().is_gnu_sparse()
+            && expanded_limit
+                .is_some_and(|limit| e.raw_file_position().saturating_add(size) >= limit)
+        {
+            dir.builder.set_limit(ArchiveLimitReason::SourceReadLimit);
+            break;
+        }
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests;

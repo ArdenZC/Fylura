@@ -1158,9 +1158,13 @@ pub async fn move_cleanup_candidates_to_safe_trash<R: Runtime>(
     db: State<'_, Database>,
 ) -> Result<CleanupExecutionResult, String> {
     require_main_window(&window)?;
+    let file_task = app
+        .state::<crate::exit_intent::ExitIntentState>()
+        .begin_file_task()?;
     let app_data_dir = app.path().app_data_dir().ok();
     let database = db.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
+        let _file_task = file_task;
         execute_analysis_cleanup_selections(
             &database,
             &job_id,
@@ -1655,6 +1659,9 @@ pub async fn restore_cleanup_trash_items<R: Runtime>(
     state: State<'_, CleanupRestoreState>,
 ) -> Result<CleanupRestoreResult, String> {
     require_main_window(&window)?;
+    let file_task = app
+        .state::<crate::exit_intent::ExitIntentState>()
+        .begin_file_task()?;
     let job_id = job_id.unwrap_or_else(|| new_job_id("cleanup-restore"));
     let cancel_flag = state.start_job(job_id.clone())?;
     let state = state.inner().clone();
@@ -1662,6 +1669,7 @@ pub async fn restore_cleanup_trash_items<R: Runtime>(
     let db = db.inner().clone();
     let job_id_for_join = job_id.clone();
     let result = tauri::async_runtime::spawn_blocking(move || {
+        let _file_task = file_task;
         let emitter = TauriCleanupRestoreProgressEmitter::new(app);
         let mut guard = CleanupRestoreJobGuard::new(state, job_id.clone());
         let result = restore_cleanup_trash_items_for_db_with_progress(
@@ -3372,7 +3380,15 @@ where
         #[cfg(not(windows))]
         let usage_only = false;
         total_size = total_size.saturating_add(
-            scan_path_stats(&root, &mut context, &mut on_progress, usage_only).size,
+            scan_path_stats(
+                &root,
+                &mut context,
+                &mut on_progress,
+                usage_only,
+                #[cfg(windows)]
+                false,
+            )
+            .size,
         );
     }
 
@@ -3719,6 +3735,7 @@ fn scan_path_stats<F>(
     context: &mut ScanContext,
     on_progress: &mut F,
     usage_only: bool,
+    #[cfg(windows)] check_descendants: bool,
 ) -> ScanPathStats
 where
     F: FnMut(StorageCleanupProgress) -> Result<(), String>,
@@ -3754,9 +3771,7 @@ where
             return ScanPathStats::default();
         }
         windows_usage::Observation::MeasureOnly => true,
-        windows_usage::Observation::Ordinary => {
-            usage_only || (metadata.is_file() && !windows_usage::exclusive_file(path, &metadata))
-        }
+        windows_usage::Observation::Ordinary => usage_only,
     };
 
     #[cfg(target_os = "macos")]
@@ -3806,9 +3821,24 @@ where
         };
         if let Some(usage) = &mut context.usage {
             usage.file(path, metadata.len());
+            #[cfg(windows)]
+            if usage_only {
+                windows_usage::inspect(usage, path, size, &metadata);
+            }
         }
         let _ = context.record_progress(path, size, on_progress);
-        maybe_record_candidate(path, false, stats, context);
+        let candidate = candidate_for_stats(path, false, stats, context);
+        #[cfg(windows)]
+        if !stats.has_special_entry
+            && (check_descendants || candidate.is_some())
+            && !windows_usage::exclusive_file(path, &metadata)
+        {
+            return ScanPathStats {
+                has_special_entry: true,
+                ..stats
+            };
+        }
+        context.candidates.extend(candidate);
         return stats;
     }
 
@@ -3819,6 +3849,16 @@ where
         return ScanPathStats::default();
     }
 
+    // Directory eligibility is name/scope based. Size alone can only add a
+    // reveal-only review. Verify every member of a potentially movable tree,
+    // including zero-byte files which cannot be individual candidates.
+    #[cfg(windows)]
+    let check_descendants = check_descendants
+        || (!usage_only
+            && !context.scan_roots.contains(&normalize_for_compare(path))
+            && (context.root_kind_for(path) == CleanupRootKind::SystemTemp
+                || is_generated_dir_name(path)
+                || classify_candidate_without_temp_text(path, 0).trash_allowed));
     let mut stats = ScanPathStats {
         size: 0,
         latest_modified: metadata.modified().ok(),
@@ -3850,6 +3890,8 @@ where
                 context,
                 on_progress,
                 usage_only,
+                #[cfg(windows)]
+                check_descendants,
             )),
             Err(error) => {
                 if let Some(usage) = &mut context.usage {
@@ -3862,28 +3904,41 @@ where
     }
     if let Some(usage) = &mut context.usage {
         usage.directory(path, previous_bytes);
+        #[cfg(windows)]
+        if usage_only {
+            windows_usage::inspect(usage, path, stats.size, &metadata);
+        }
     }
 
     let _ = context.record_progress(path, 0, on_progress);
-    maybe_record_candidate(path, true, stats, context);
+    if let Some(candidate) = candidate_for_stats(path, true, stats, context) {
+        #[cfg(windows)]
+        if candidate.trash_allowed && !check_descendants {
+            return ScanPathStats {
+                has_special_entry: true,
+                ..stats
+            };
+        }
+        context.candidates.push(candidate);
+    }
     stats
 }
 
-fn maybe_record_candidate(
+fn candidate_for_stats(
     path: &Path,
     is_dir: bool,
     stats: ScanPathStats,
-    context: &mut ScanContext,
-) {
+    context: &ScanContext,
+) -> Option<StorageCandidate> {
     // A parent must not turn a measured cloud subtree or skipped entry
     // back into a movable candidate. Ordinary siblings remain independent.
     #[cfg(windows)]
     if stats.has_special_entry {
-        return;
+        return None;
     }
     let size = stats.size;
     if size == 0 || context.scan_roots.contains(&normalize_for_compare(path)) {
-        return;
+        return None;
     }
 
     let root_kind = context.root_kind_for(path);
@@ -3900,9 +3955,7 @@ fn maybe_record_candidate(
     let known_candidate = candidate.tier != CleanupTier::Review || candidate.trash_allowed;
     let review_candidate = candidate.tier == CleanupTier::Review && is_large;
 
-    if known_candidate || review_candidate || is_generated_dir_name(path) {
-        context.candidates.push(candidate);
-    }
+    (known_candidate || review_candidate || is_generated_dir_name(path)).then_some(candidate)
 }
 
 #[cfg(target_os = "macos")]

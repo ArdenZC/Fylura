@@ -1045,6 +1045,11 @@ pub async fn save_settings<R: Runtime>(
     tauri::async_runtime::spawn_blocking(move || {
         use tauri::Manager;
         let unavailable = || SettingsSaveFailureCode::UnknownFailure.as_error_message();
+        let _save = app
+            .try_state::<crate::exit_intent::ExitIntentState>()
+            .ok_or_else(unavailable)?
+            .begin_file_task()
+            .map_err(|_| unavailable())?;
         let watcher_manager = app
             .try_state::<FileWatcherManager>()
             .ok_or_else(unavailable)?;

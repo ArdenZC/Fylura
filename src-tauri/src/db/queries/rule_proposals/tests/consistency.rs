@@ -1,5 +1,60 @@
 use super::*;
 
+#[test]
+fn compound_extension_uses_binary_index_without_losing_case_variants_or_or_branches() {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(
+        "CREATE TABLE files(extension TEXT NOT NULL, is_dir INTEGER NOT NULL, size INTEGER);
+         CREATE INDEX idx_files_extension ON files(extension);
+         INSERT INTO files VALUES ('other',0,12),('other',0,5);",
+    )
+    .unwrap();
+    for (expected, spelling, indexed) in [
+        ("mp4", "Mp4", true),
+        ("7z", "7Z", true),
+        ("sqlite3", "SqLiTe3", true),
+        ("mkv", "MKv", true),
+        ("lock", "LocK", true),
+        ("éxt", "ÉXT", false),
+        ("abcdefgh", "AbCdEfGh", false),
+    ] {
+        conn.execute("DELETE FROM files WHERE extension <> 'other'", [])
+            .unwrap();
+        conn.execute(
+            "INSERT INTO files VALUES (?1,0,12), (?1,0,5), (?1,1,12), (?2,0,12)",
+            params![spelling, expected],
+        )
+        .unwrap();
+        let mut draft = extension_draft(None);
+        draft.groups[0].conditions[0].value = Value::String(expected.into());
+        draft.groups[0].conditions.push(RuleConditionDraftV2 {
+            field: "size".into(),
+            operator: "greaterThan".into(),
+            value: Value::Number(10.into()),
+        });
+        for (op, count) in [("AND", 2), ("OR", 5)] {
+            draft.groups[0].operator = op.into();
+            let candidate = canonicalize_rule_draft_v2(draft.clone()).unwrap().candidate;
+            let compiled = compile_candidate_predicate(&conn, &candidate).unwrap();
+            let sql = format!("SELECT COUNT(*) FROM files f WHERE {}", compiled.sql);
+            let actual: i64 = conn
+                .query_row(&sql, params_from_iter(&compiled.params), |r| r.get(0))
+                .unwrap();
+            assert_eq!(actual, count, "{expected} {op}");
+            if op == "AND" && indexed {
+                let plan: String = conn
+                    .query_row(
+                        &format!("EXPLAIN QUERY PLAN {sql}"),
+                        params_from_iter(&compiled.params),
+                        |r| r.get(3),
+                    )
+                    .unwrap();
+                assert!(plan.contains("idx_files_extension"), "{expected}: {plan}");
+            }
+        }
+    }
+}
+
 fn preview(db: &Database, proposal: &RuleProposalDto) -> RuleProposalImpactDto {
     db.preview_rule_proposal(PreviewRuleProposalRequest {
         proposal_id: proposal.id.clone(),

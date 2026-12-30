@@ -664,9 +664,8 @@ fn run_durable_dedupe_inner(
     let mut prehash_buckets = HashMap::<(i64, String), Vec<usize>>::new();
     for (index, subject) in subjects.iter().enumerate() {
         let bucket_key = if subject.size < PREHASH_MIN_SIZE {
-            // Small files intentionally skip the sample stage and proceed to
-            // one full read.  They must never be pruned by an empty or
-            // synthetic prehash bucket.
+            // After collapsing hard links, two different physical subjects of
+            // the same size are still needed to justify a full read.
             "__small_file_full_hash__".to_string()
         } else {
             subject.prehash.clone()
@@ -687,7 +686,7 @@ fn run_durable_dedupe_inner(
         .fold(0_i64, i64::saturating_add);
     let mut hash_indexes = Vec::new();
     for indexes in prehash_buckets.values() {
-        if indexes.len() > 1 || subjects[indexes[0]].size < PREHASH_MIN_SIZE {
+        if indexes.len() > 1 {
             hash_indexes.extend(
                 indexes
                     .iter()

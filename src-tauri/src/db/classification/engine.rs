@@ -1,10 +1,13 @@
+use super::super::queries::{scoped_files_sql_with_extra_where, ScopedFilesSql};
 use super::super::*;
 use super::{
     builtin_rules::{classify_builtin, days_since_unix, legacy_builtin_classification_rules},
     naming::{build_suggested_name, build_target_path, OrganizeRootConfig},
 };
 use crate::settings::AppSettings;
-use rusqlite::{params, params_from_iter, Connection};
+use rusqlite::{
+    params, params_from_iter, types::Value as SqlValue, Connection, TransactionBehavior,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -40,11 +43,12 @@ impl Database {
             &classification_version,
         )?;
         let scope = self.resolve_authoritative_rule_scope(&request.scope)?;
-        let summary = self.execute_active_rules_for_scope_with_settings(
-            &scope,
-            &active_rules,
+        let (summary, owned_library_revision_delta) = self.classify_selected_files(
+            scoped_files_sql(Some(&scope)),
             request.mode,
+            &active_rules,
             &settings,
+            Some(snapshot.library_revision),
         )?;
         // Revalidate catalog/settings/rule/scope authority after the write
         // batches. The library revision is intentionally allowed to advance
@@ -61,15 +65,8 @@ impl Database {
             &after_rules,
             &after_version,
         )?;
-        // Each non-empty classification batch advances the File Library
-        // revision once.  Account for those owned writes explicitly so a
-        // concurrent scan/library mutation cannot be hidden by the normal
-        // classification publication revision bump.
-        let owned_library_revision_delta = if summary.updated == 0 {
-            0
-        } else {
-            (summary.updated + CLASSIFY_BATCH_SIZE as i64 - 1) / CLASSIFY_BATCH_SIZE as i64
-        };
+        // Sparse pages and rows rejected by the write-time checks can make
+        // the number of commits differ from ceil(updated / batch size).
         if after_catalog.revision != catalog.revision
             || after.library_revision
                 != snapshot
@@ -224,8 +221,7 @@ impl Database {
         &self,
         rules: Vec<Rule>,
     ) -> Result<RuleExecutionSummary, DbError> {
-        let settings = crate::settings::get_app_settings(self)?;
-        self.execute_rules_on_inbox_with_settings(rules, &settings)
+        self.execute_rules_for_scope(&LibraryScope::All, rules)
     }
 
     pub fn execute_rules_for_scope(
@@ -264,185 +260,14 @@ impl Database {
         mode: RuleExecutionMode,
         settings: &AppSettings,
     ) -> Result<RuleExecutionSummary, DbError> {
-        let rule_version = classification_version_for_rules(all_rules, settings)?;
-        let scoped = scoped_files_sql(Some(scope));
-        let selection_filter = match mode {
-            RuleExecutionMode::InboxOnly => {
-                "f.id NOT GLOB 'zen-canvas-source:*:epoch:*' AND f.lifecycle = 'Inbox'"
-            }
-            RuleExecutionMode::AllChangedOrRuleChanged => {
-                "f.id NOT GLOB 'zen-canvas-source:*:epoch:*'"
-            }
-        };
-        let lifecycle_filter = format!("WHERE {selection_filter}");
-        let sql = format!(
-            r#"
-                WITH {},
-                dup_groups AS (
-                    SELECT file_id, size, content_hash
-                    FROM active_duplicate_membership
-                )
-                SELECT f.id, f.path, f.name, f.extension, f.size, f.mtime, f.ctime, f.is_dir, f.state_code,
-                       f.file_type, f.purpose, f.lifecycle, f.context, f.risk_level, f.suggested_action,
-                       f.suggested_target_path, f.suggested_name, f.confidence, f.classification_reason,
-                       f.classification_status, f.matched_rules, f.requires_confirmation, f.content_hash,
-                       (dg.file_id IS NOT NULL) AS is_duplicate,
-                       f.is_stale, f.last_seen_at, f.last_classified_at, f.classified_rule_version,
-                       f.last_classified_mtime, f.last_classified_size
-                FROM scoped_files AS f
-                LEFT JOIN dup_groups AS dg
-                  ON dg.file_id = f.id
-                {}
-                ORDER BY f.mtime DESC, f.name COLLATE NOCASE ASC
-                "#,
-            scoped.cte, lifecycle_filter
-        );
-        let read_conn = self.conn()?;
-        let mut write_conn = self.conn()?;
-        let mut stmt = read_conn.prepare(&sql)?;
-        let mut rows = stmt.query(params_from_iter(scoped.params.iter()))?;
-
-        let mut scanned = 0_i64;
-        let mut updated = 0_i64;
-        let mut skipped = 0_i64;
-        let mut needs_confirmation = 0_i64;
-        let mut batch = Vec::with_capacity(CLASSIFY_BATCH_SIZE);
-
-        while let Some(row) = rows.next()? {
-            let row = indexed_file_from_row(row)?;
-            scanned += 1;
-            if !should_classify_file(&row, &rule_version) {
-                skipped += 1;
-                continue;
-            }
-
-            batch.push(row);
-
-            if batch.len() == CLASSIFY_BATCH_SIZE {
-                let batch_summary = execute_classification_batch(
-                    &mut write_conn,
-                    &batch,
-                    all_rules,
-                    &rule_version,
-                    settings,
-                )?;
-                updated += batch_summary.updated;
-                skipped += batch_summary.skipped;
-                needs_confirmation += batch_summary.needs_confirmation;
-                batch.clear();
-            }
-        }
-
-        if !batch.is_empty() {
-            let batch_summary = execute_classification_batch(
-                &mut write_conn,
-                &batch,
-                all_rules,
-                &rule_version,
-                settings,
-            )?;
-            updated += batch_summary.updated;
-            skipped += batch_summary.skipped;
-            needs_confirmation += batch_summary.needs_confirmation;
-        }
-
-        Ok(RuleExecutionSummary {
-            scanned,
-            updated,
-            skipped,
-            needs_confirmation,
-            failed_batches: None,
-            failed_files: None,
-            warning: None,
-        })
-    }
-
-    fn execute_rules_on_inbox_with_settings(
-        &self,
-        rules: Vec<Rule>,
-        settings: &AppSettings,
-    ) -> Result<RuleExecutionSummary, DbError> {
-        let all_rules = active_rules_for_manual_rules(rules, settings);
-        let rule_version = classification_version_for_rules(&all_rules, settings)?;
-        let read_conn = self.conn()?;
-        let mut write_conn = self.conn()?;
-        let mut stmt = read_conn.prepare(
-            r#"
-                WITH dup_groups AS (
-                    SELECT file_id, size, content_hash
-                    FROM active_duplicate_membership
-                )
-                SELECT f.id, f.path, f.name, f.extension, f.size, f.mtime, f.ctime, f.is_dir, f.state_code,
-                       f.file_type, f.purpose, f.lifecycle, f.context, f.risk_level, f.suggested_action,
-                       f.suggested_target_path, f.suggested_name, f.confidence, f.classification_reason,
-                       f.classification_status, f.matched_rules, f.requires_confirmation, f.content_hash,
-                       (dg.file_id IS NOT NULL) AS is_duplicate,
-                       f.is_stale, f.last_seen_at, f.last_classified_at, f.classified_rule_version,
-                       f.last_classified_mtime, f.last_classified_size
-                FROM files AS f
-                LEFT JOIN dup_groups AS dg
-                  ON dg.file_id = f.id
-                WHERE f.id NOT GLOB 'zen-canvas-source:*:epoch:*'
-                  AND f.lifecycle = 'Inbox'
-                  AND f.is_stale = 0
-                ORDER BY f.mtime DESC, f.name COLLATE NOCASE ASC
-                "#,
-        )?;
-        let mut rows = stmt.query([])?;
-
-        let mut scanned = 0_i64;
-        let mut updated = 0_i64;
-        let mut skipped = 0_i64;
-        let mut needs_confirmation = 0_i64;
-        let mut batch = Vec::with_capacity(CLASSIFY_BATCH_SIZE);
-
-        while let Some(row) = rows.next()? {
-            let row = indexed_file_from_row(row)?;
-            scanned += 1;
-            if !should_classify_file(&row, &rule_version) {
-                skipped += 1;
-                continue;
-            }
-
-            batch.push(row);
-
-            if batch.len() == CLASSIFY_BATCH_SIZE {
-                let batch_summary = execute_classification_batch(
-                    &mut write_conn,
-                    &batch,
-                    &all_rules,
-                    &rule_version,
-                    settings,
-                )?;
-                updated += batch_summary.updated;
-                skipped += batch_summary.skipped;
-                needs_confirmation += batch_summary.needs_confirmation;
-                batch.clear();
-            }
-        }
-
-        if !batch.is_empty() {
-            let batch_summary = execute_classification_batch(
-                &mut write_conn,
-                &batch,
-                &all_rules,
-                &rule_version,
-                settings,
-            )?;
-            updated += batch_summary.updated;
-            skipped += batch_summary.skipped;
-            needs_confirmation += batch_summary.needs_confirmation;
-        }
-
-        Ok(RuleExecutionSummary {
-            scanned,
-            updated,
-            skipped,
-            needs_confirmation,
-            failed_batches: None,
-            failed_files: None,
-            warning: None,
-        })
+        self.classify_selected_files(
+            scoped_files_sql(Some(scope)),
+            mode,
+            all_rules,
+            settings,
+            None,
+        )
+        .map(|(summary, _)| summary)
     }
 
     pub fn execute_rules_for_paths(
@@ -472,101 +297,150 @@ impl Database {
     ) -> Result<RuleExecutionSummary, DbError> {
         let target_paths = classification_path_candidates(paths, 500);
         if target_paths.is_empty() {
-            return Ok(RuleExecutionSummary {
-                scanned: 0,
-                updated: 0,
-                skipped: 0,
-                needs_confirmation: 0,
-                failed_batches: None,
-                failed_files: None,
-                warning: None,
-            });
+            return Ok(empty_classification_summary());
         }
-        let rule_version = classification_version_for_rules(all_rules, settings)?;
         let placeholders = std::iter::repeat_n("?", target_paths.len())
             .collect::<Vec<_>>()
             .join(", ");
-        let sql = format!(
-            r#"
-            WITH dup_groups AS (
-                SELECT file_id, size, content_hash
-                FROM active_duplicate_membership
-            )
-            SELECT f.id, f.path, f.name, f.extension, f.size, f.mtime, f.ctime, f.is_dir, f.state_code,
-                   f.file_type, f.purpose, f.lifecycle, f.context, f.risk_level, f.suggested_action,
-                   f.suggested_target_path, f.suggested_name, f.confidence, f.classification_reason,
-                   f.classification_status, f.matched_rules, f.requires_confirmation, f.content_hash,
-                   (dg.file_id IS NOT NULL) AS is_duplicate,
-                   f.is_stale, f.last_seen_at, f.last_classified_at, f.classified_rule_version,
-                   f.last_classified_mtime, f.last_classified_size
-            FROM files AS f
-            LEFT JOIN dup_groups AS dg
-              ON dg.file_id = f.id
-            WHERE f.id NOT GLOB 'zen-canvas-source:*:epoch:*'
-              AND f.lifecycle = 'Inbox'
-              AND f.is_stale = 0
-              AND f.path IN ({placeholders})
-            ORDER BY f.mtime DESC, f.name COLLATE NOCASE ASC
-            "#
+        // Resolve the bounded path set through its unique index first. Without
+        // this subquery SQLite can choose an ordered scan of the entire Inbox.
+        let mut scoped = scoped_files_sql_with_extra_where(
+            None,
+            Some(&format!(
+                "f.rowid IN (SELECT rowid FROM files WHERE path IN ({placeholders}))"
+            )),
         );
-        let read_conn = self.conn()?;
-        let mut write_conn = self.conn()?;
-        let mut stmt = read_conn.prepare(&sql)?;
-        let rows = stmt.query_map(params_from_iter(target_paths.iter()), indexed_file_from_row)?;
+        scoped
+            .params
+            .extend(target_paths.into_iter().map(SqlValue::Text));
+        self.classify_selected_files(
+            scoped,
+            RuleExecutionMode::InboxOnly,
+            all_rules,
+            settings,
+            None,
+        )
+        .map(|(summary, _)| summary)
+    }
 
-        let mut scanned = 0_i64;
-        let mut updated = 0_i64;
-        let mut skipped = 0_i64;
-        let mut needs_confirmation = 0_i64;
-        let mut batch = Vec::with_capacity(CLASSIFY_BATCH_SIZE);
-
-        for row in rows {
-            let row = row?;
-            scanned += 1;
-            if !should_classify_file(&row, &rule_version) {
-                skipped += 1;
+    fn classify_selected_files(
+        &self,
+        scoped: ScopedFilesSql,
+        mode: RuleExecutionMode,
+        all_rules: &[Rule],
+        settings: &AppSettings,
+        expected_library_revision: Option<i64>,
+    ) -> Result<(RuleExecutionSummary, i64), DbError> {
+        let rule_version = classification_version_for_rules(all_rules, settings)?;
+        let mut conn = self.conn()?;
+        let mut pages = ClassificationPages::new(&conn, scoped, mode)?;
+        let mut summary = empty_classification_summary();
+        let mut published_batches = 0_i64;
+        while let Some(mut batch) = pages.next(&conn)? {
+            summary.scanned += batch.len() as i64;
+            batch.retain(|row| should_classify_file(row, &rule_version));
+            if batch.is_empty() {
                 continue;
             }
-
-            batch.push(row);
-
-            if batch.len() == CLASSIFY_BATCH_SIZE {
-                let batch_summary = execute_classification_batch(
-                    &mut write_conn,
-                    &batch,
-                    all_rules,
-                    &rule_version,
-                    settings,
-                )?;
-                updated += batch_summary.updated;
-                skipped += batch_summary.skipped;
-                needs_confirmation += batch_summary.needs_confirmation;
-                batch.clear();
-            }
-        }
-
-        if !batch.is_empty() {
-            let batch_summary = execute_classification_batch(
-                &mut write_conn,
+            let result = execute_classification_batch(
+                &mut conn,
                 &batch,
                 all_rules,
                 &rule_version,
                 settings,
+                expected_library_revision.map(|rev| rev.saturating_add(published_batches)),
             )?;
-            updated += batch_summary.updated;
-            skipped += batch_summary.skipped;
-            needs_confirmation += batch_summary.needs_confirmation;
+            if result.updated > 0 {
+                published_batches += 1;
+            }
+            summary.updated += result.updated;
+            summary.needs_confirmation += result.needs_confirmation;
         }
+        summary.skipped = summary.scanned - summary.updated;
+        Ok((summary, published_batches))
+    }
+}
 
-        Ok(RuleExecutionSummary {
-            scanned,
-            updated,
-            skipped,
-            needs_confirmation,
-            failed_batches: None,
-            failed_files: None,
-            warning: None,
+fn empty_classification_summary() -> RuleExecutionSummary {
+    RuleExecutionSummary {
+        scanned: 0,
+        updated: 0,
+        skipped: 0,
+        needs_confirmation: 0,
+        failed_batches: None,
+        failed_files: None,
+        warning: None,
+    }
+}
+
+// rowid is a local seek key only. Classification changes lifecycle and other
+// fields, so OFFSET over the remaining Inbox would skip rows. Bound the scan
+// at its initial end and continue to use file identity and CAS for every write.
+struct ClassificationPages {
+    sql: String,
+    params: Vec<SqlValue>,
+    first_rowid: i64,
+    last_rowid: Option<i64>,
+}
+
+impl ClassificationPages {
+    fn new(
+        conn: &Connection,
+        scoped: ScopedFilesSql,
+        mode: RuleExecutionMode,
+    ) -> Result<Self, DbError> {
+        let lifecycle = match mode {
+            RuleExecutionMode::InboxOnly => "AND f.lifecycle = 'Inbox'",
+            RuleExecutionMode::AllChangedOrRuleChanged => "",
+        };
+        let sql = format!(
+            r#"
+            WITH {}
+            SELECT f.id, f.path, f.name, f.extension, f.size, f.mtime, f.ctime, f.is_dir, f.state_code,
+                   f.file_type, f.purpose, f.lifecycle, f.context, f.risk_level, f.suggested_action,
+                   f.suggested_target_path, f.suggested_name, f.confidence, f.classification_reason,
+                   f.classification_status, f.matched_rules, f.requires_confirmation, f.content_hash,
+                   EXISTS (SELECT 1 FROM active_duplicate_membership AS dg WHERE dg.file_id = f.id),
+                   f.is_stale, f.last_seen_at, f.last_classified_at, f.classified_rule_version,
+                   f.last_classified_mtime, f.last_classified_size, f.rowid AS classification_rowid
+            FROM scoped_files AS f
+            WHERE f.id NOT GLOB 'zen-canvas-source:*:epoch:*'
+              {lifecycle}
+              AND f.rowid BETWEEN ? AND ?
+            ORDER BY f.rowid
+            LIMIT {CLASSIFY_BATCH_SIZE}
+            "#,
+            scoped.cte
+        );
+        Ok(Self {
+            sql,
+            params: scoped.params,
+            first_rowid: i64::MIN,
+            last_rowid: conn.query_row("SELECT max(rowid) FROM files", [], |row| row.get(0))?,
         })
+    }
+
+    // Only owned rows leave this function. No SQLite cursor or read transaction
+    // can hold a WAL read mark across the next classification commit.
+    fn next(&mut self, conn: &Connection) -> Result<Option<Vec<IndexedFileRow>>, DbError> {
+        let Some(end) = self.last_rowid else {
+            return Ok(None);
+        };
+        let bounds = [SqlValue::Integer(self.first_rowid), SqlValue::Integer(end)];
+        let mut stmt = conn.prepare_cached(&self.sql)?;
+        let mut rows = stmt.query(params_from_iter(self.params.iter().chain(&bounds)))?;
+        let mut batch = Vec::with_capacity(CLASSIFY_BATCH_SIZE);
+        let mut last = self.first_rowid;
+        while let Some(row) = rows.next()? {
+            last = row.get("classification_rowid")?;
+            batch.push(indexed_file_from_row(row)?);
+        }
+        if batch.len() == CLASSIFY_BATCH_SIZE && last < end {
+            self.first_rowid = last + 1;
+        } else {
+            self.last_rowid = None;
+        }
+        Ok((!batch.is_empty()).then_some(batch))
     }
 }
 
@@ -706,11 +580,21 @@ fn execute_classification_batch(
     all_rules: &[Rule],
     rule_version: &str,
     settings: &AppSettings,
+    expected_library_revision: Option<i64>,
 ) -> Result<RuleExecutionSummary, DbError> {
     let mut updated = 0_i64;
     let mut needs_confirmation = 0_i64;
     let classified_at = current_unix_seconds();
-    let tx = conn.transaction()?;
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    // A new page can see concurrent library changes. Reject such a page before
+    // it can publish anything outside the confirmed V2 snapshot.
+    if let Some(expected) = expected_library_revision {
+        if current_library_revision(&tx)? != expected {
+            return Err(DbError::Validation(
+                "rule_execution_snapshot_stale".to_string(),
+            ));
+        }
+    }
     {
         let mut stmt = tx.prepare(
             r#"
@@ -1173,11 +1057,168 @@ fn json_value_to_i64(value: &Value) -> i64 {
 mod concurrent_classification_tests {
     use super::*;
 
+    struct TestDir(std::path::PathBuf);
+
+    impl TestDir {
+        fn new() -> Self {
+            let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join(".tmp-tests")
+                .join(format!("classification-{}", uuid::Uuid::new_v4()));
+            std::fs::create_dir_all(&root).unwrap();
+            Self(root)
+        }
+
+        fn database(&self) -> Database {
+            Database::open(self.0.join("db.sqlite")).unwrap()
+        }
+    }
+
+    impl Drop for TestDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn seed_files(db: &Database, count: usize) {
+        // Equal names and timestamps exercise page boundaries. Include zero
+        // and negative rowids, which are valid for the files table.
+        db.conn()
+            .unwrap()
+            .execute(
+                "WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n < ?1)
+             INSERT INTO files (rowid,id,path,name,extension,size,mtime,ctime)
+             SELECT n-2,'item-'||n,'/paged/'||n||'/same.txt','same.txt','txt',20,3,3 FROM seq",
+                [count as i64],
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn inbox_scope_and_paths_work_with_one_pool_slot_available() {
+        let dir = TestDir::new();
+        let db = dir.database();
+        seed_files(&db, 3);
+        let mut slots = 0;
+        db.for_each_test_connection(|_| {
+            slots += 1;
+            Ok(())
+        })
+        .unwrap();
+        let _held = (1..slots).map(|_| db.conn().unwrap()).collect::<Vec<_>>();
+
+        let paths = db
+            .execute_rules_for_paths(&["/paged/1/same.txt".into()], vec![])
+            .unwrap();
+        assert_eq!((paths.scanned, paths.updated), (1, 1));
+        let scope = db
+            .execute_rules_for_scope(
+                &LibraryScope::Roots {
+                    roots: vec!["/paged/2".into()],
+                },
+                vec![],
+            )
+            .unwrap();
+        assert_eq!((scope.scanned, scope.updated), (1, 1));
+        let inbox = db.execute_rules_on_inbox(vec![]).unwrap();
+        assert_eq!(inbox.updated, 1);
+    }
+
+    #[test]
+    fn v2_counts_sparse_publications_and_skips_fully_classified_pages() {
+        let dir = TestDir::new();
+        let db = dir.database();
+        let total = 2 * CLASSIFY_BATCH_SIZE + 3;
+        seed_files(&db, total);
+        db.conn()
+            .unwrap()
+            .execute_batch(
+                r#"INSERT INTO scan_roots (id, normalized_path, display_name, source_kind, enabled,
+                    health_status, needs_reconciliation, watcher_rule_recovery_required,
+                    watcher_revision, watcher_applied_revision, created_at, updated_at)
+               VALUES ('paged', '/paged', 'paged', 'file_library', 1, 'healthy', 0, 0, 0, 0, 1, 1);
+               UPDATE files SET matched_rules='["user_correction"]' WHERE rowid % 2 = 0;"#,
+            )
+            .unwrap();
+        let revision = || current_library_revision(&db.conn().unwrap()).unwrap();
+        let before = revision();
+        let request = ExecuteRulesForScopeV2Request {
+            scope: FileLibraryScopeV2::Roots {
+                scan_root_ids: vec!["paged".into()],
+            },
+            mode: RuleExecutionMode::AllChangedOrRuleChanged,
+            expected_catalog_revision: db.get_rule_catalog_state().unwrap().revision,
+            confirmed: true,
+        };
+        let first = db
+            .execute_rules_for_scope_v2(request.clone())
+            .unwrap()
+            .summary;
+        assert_eq!(first.scanned, total as i64);
+        assert_eq!(first.skipped, (total / 2) as i64);
+        assert_eq!(first.updated, first.scanned - first.skipped);
+        assert_eq!(revision(), before + 3);
+
+        let second = db.execute_rules_for_scope_v2(request).unwrap().summary;
+        assert_eq!(
+            (second.scanned, second.updated, second.skipped),
+            (total as i64, 0, total as i64)
+        );
+        assert_eq!(revision(), before + 3);
+    }
+
+    #[test]
+    fn page_releases_wal_and_stale_v2_writes_fail_before_publication() {
+        let dir = TestDir::new();
+        let db = dir.database();
+        seed_files(&db, CLASSIFY_BATCH_SIZE + 1);
+        let mut conn = db.conn().unwrap();
+        let revision = current_library_revision(&conn).unwrap();
+        let mut pages =
+            ClassificationPages::new(&conn, scoped_files_sql(None), RuleExecutionMode::InboxOnly)
+                .unwrap();
+        let batch = pages.next(&conn).unwrap().unwrap();
+        assert_eq!(batch.len(), CLASSIFY_BATCH_SIZE);
+
+        // A concurrent writer can checkpoint the entire WAL between pages,
+        // even while the first batch and its pooled connection are alive.
+        let mut other = db.conn().unwrap();
+        other.busy_timeout(std::time::Duration::ZERO).unwrap();
+        let tx = other.transaction().unwrap();
+        tx.execute(
+            "INSERT INTO files (id,path,name) VALUES ('later','/paged/later','later')",
+            [],
+        )
+        .unwrap();
+        crate::db::bump_library_query_revision_in_transaction(&tx).unwrap();
+        tx.commit().unwrap();
+        let checkpoint: (i64, i64, i64) = other
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })
+            .unwrap();
+        assert_eq!(checkpoint, (0, 0, 0));
+
+        let error = execute_classification_batch(
+            &mut conn,
+            &batch,
+            &[],
+            "stale",
+            &AppSettings::default(),
+            Some(revision),
+        )
+        .unwrap_err();
+        assert_eq!(error.to_string(), "rule_execution_snapshot_stale");
+        assert_eq!(current_library_revision(&conn).unwrap(), revision + 1);
+        let tail = pages.next(&conn).unwrap().unwrap();
+        assert_eq!(tail.len(), 1);
+        assert_eq!(tail[0].id, format!("item-{}", CLASSIFY_BATCH_SIZE + 1));
+        assert!(pages.next(&conn).unwrap().is_none());
+    }
+
     #[test]
     fn stale_batch_preserves_correction_and_ignores_input_order_for_ties() {
-        let path =
-            std::env::temp_dir().join(format!("classification-{}.sqlite", uuid::Uuid::new_v4()));
-        let db = Database::open(&path).unwrap();
+        let dir = TestDir::new();
+        let db = dir.database();
         let mut conn = db.conn().unwrap();
         conn.execute(
             "INSERT INTO files (id,path,name,extension,size,mtime,ctime,is_dir,state_code)
@@ -1219,7 +1260,7 @@ mod concurrent_classification_tests {
         )
         .unwrap();
         let result =
-            execute_classification_batch(&mut conn, &[row], &[], "stale", &settings).unwrap();
+            execute_classification_batch(&mut conn, &[row], &[], "stale", &settings, None).unwrap();
         assert_eq!(
             (result.updated, result.skipped, result.needs_confirmation),
             (0, 1, 0)
@@ -1229,8 +1270,5 @@ mod concurrent_classification_tests {
                 .unwrap(),
             "user"
         );
-        drop(conn);
-        drop(db);
-        let _ = std::fs::remove_file(path);
     }
 }

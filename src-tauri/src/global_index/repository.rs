@@ -9,8 +9,10 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod storage;
+
 static LOCAL_GLOBAL_INDEX_OPERATIONS: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
-const INITIAL_MFT_WAL_SIZE_LIMIT_BYTES: i64 = 64 * 1024 * 1024;
+const INITIAL_MFT_WAL_SIZE_LIMIT_BYTES: i64 = Database::SQLITE_JOURNAL_RETAIN_BYTES;
 const INITIAL_MFT_FTS_BUILD_BATCH_SIZE: i64 = 8_192;
 const INITIAL_MFT_WRITER_CACHE_KIB: i64 = 128 * 1024;
 const INITIAL_MFT_LARGE_SOURCE_THRESHOLD: usize = 16_384;
@@ -151,7 +153,7 @@ pub(crate) struct TransientMftCatalogWriteRequest<'a> {
     pub cancellation: &'a super::coordinator::SourceCancellation,
 }
 
-fn ensure_index_persistence_active(cancelled: bool) -> Result<(), DbError> {
+pub(super) fn ensure_index_persistence_active(cancelled: bool) -> Result<(), DbError> {
     if cancelled {
         return Err(DbError::Validation(
             "global_index_persistence_cancelled".into(),
@@ -191,6 +193,7 @@ impl SourceOperationState {
 #[derive(Debug, Clone)]
 pub(crate) struct GlobalSearchSnapshot {
     pub filename_first: bool,
+    pub cursor_scope: String,
     pub results: Vec<GlobalSearchResult>,
     pub source_health: Vec<GlobalSearchSourceHealth>,
     pub source_revision: String,
@@ -1150,7 +1153,7 @@ impl Database {
         incremental_sync_at: Option<i64>,
         complete_rebuild_intent: bool,
     ) -> Result<bool, DbError> {
-        let conn = self.conn()?;
+        let mut conn = self.conn()?;
         let changed = conn.execute(
             r#"
             UPDATE global_volumes
@@ -1185,6 +1188,11 @@ impl Database {
         )?;
         if changed == 1 {
             unregister_local_global_index_operation(&owner.operation_id);
+            if status == INDEX_STATUS_READY && error.is_none() {
+                // The source has committed. Maintenance can defer independently
+                // and must never turn a published operation into a failed one.
+                self.maintain_index_storage(&mut conn, owner);
+            }
         }
         Ok(changed == 1)
     }
@@ -2476,13 +2484,27 @@ impl Database {
         self.mark_global_entries_stale_for_volume_inner(volume_id, None)
     }
 
+    #[cfg(test)]
     pub(crate) fn mark_global_entries_stale_for_volume_owned(
         &self,
         owner: &SourceOperationOwner,
     ) -> Result<usize, DbError> {
-        if let Some(count) = self.retire_coverage_for_rebuild(owner)? {
+        self.mark_global_entries_stale_for_volume_cancellable(owner, &Default::default())
+    }
+
+    pub(crate) fn mark_global_entries_stale_for_volume_cancellable(
+        &self,
+        owner: &SourceOperationOwner,
+        token: &super::coordinator::SourceCancellation,
+    ) -> Result<usize, DbError> {
+        if let Some(count) = self.retire_coverage_for_rebuild(
+            owner,
+            || token.is_cancelled(),
+            || token.wait_for_handoff(Duration::from_millis(1)),
+        )? {
             return Ok(count);
         }
+        ensure_index_persistence_active(token.is_cancelled())?;
         self.mark_global_entries_stale_for_volume_inner(&owner.volume_id, Some(owner))
     }
 
@@ -2718,6 +2740,7 @@ impl Database {
             if let Some(prepared) = prepared {
                 let (source_health, source_revision, enabled_rows) =
                     load_snapshot_source_health(&transaction)?;
+                let cursor_scope = super::pages::cursor_scope(&transaction, None)?;
                 let index_status = with_transient_catalog_progress(
                     global_index_status_with_total(&transaction, enabled_rows)?,
                     &transaction,
@@ -2733,6 +2756,7 @@ impl Database {
                 )?;
                 return Ok(GlobalSearchSnapshot {
                     filename_first: false,
+                    cursor_scope,
                     results,
                     source_health,
                     source_revision,
@@ -2783,6 +2807,7 @@ impl Database {
                         );
                         Ok(Some(GlobalSearchSnapshot {
                             filename_first: true,
+                            cursor_scope: super::pages::cursor_scope(transaction, None)?,
                             results,
                             source_health,
                             source_revision,
@@ -2803,6 +2828,7 @@ impl Database {
             super::search::search_global_entries_on_connection(&transaction, query, limit, offset)?;
         let (source_health, source_revision, enabled_rows) =
             load_snapshot_source_health(&transaction)?;
+        let cursor_scope = super::pages::cursor_scope(&transaction, None)?;
         let index_status = with_transient_catalog_progress(
             global_index_status_with_total(&transaction, enabled_rows)?,
             &transaction,
@@ -2811,6 +2837,7 @@ impl Database {
         transaction.commit()?;
         Ok(GlobalSearchSnapshot {
             filename_first: false,
+            cursor_scope,
             results,
             source_health,
             source_revision,
@@ -3119,6 +3146,7 @@ pub(crate) fn diagnostic_snapshot_with_prepared_facts(
     let index_status = global_index_status_with_total(conn, rows)?;
     Ok(GlobalSearchSnapshot {
         filename_first: false,
+        cursor_scope: super::pages::cursor_scope(conn, None)?,
         results,
         source_health,
         source_revision,
@@ -3306,6 +3334,7 @@ pub(crate) fn diagnostic_compare_snapshot_queries_on_connection(
     Ok((
         GlobalSearchSnapshot {
             filename_first: false,
+            cursor_scope: super::pages::cursor_scope(conn, None)?,
             results: results.clone(),
             source_health: original_source_health.source_health,
             source_revision: original_source_health.source_revision,
@@ -3313,6 +3342,7 @@ pub(crate) fn diagnostic_compare_snapshot_queries_on_connection(
         },
         GlobalSearchSnapshot {
             filename_first: false,
+            cursor_scope: super::pages::cursor_scope(conn, None)?,
             results,
             source_health: candidate_source_health.source_health,
             source_revision: candidate_source_health.source_revision,

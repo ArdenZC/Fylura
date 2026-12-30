@@ -123,6 +123,22 @@ fn filter_batch(
 }
 
 pub(crate) fn readable(entry: &mut GlobalEntryInput) -> bool {
+    refresh_entry(entry, false)
+}
+
+// A rename may carry attributes copied from a much older observation. Do
+// not treat a now-reparsed object as evidence for its original subtree.
+pub(crate) fn readable_for_rename(entry: &mut GlobalEntryInput) -> bool {
+    refresh_entry(entry, true)
+}
+
+pub(crate) fn readable_rename_parent(path: &str, volume: &str, id: &str) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    readable_metadata(path, volume, id, true)
+        .is_some_and(|metadata| metadata.file_attributes() & 0x400 == 0)
+}
+
+fn refresh_entry(entry: &mut GlobalEntryInput, rename: bool) -> bool {
     let Some(metadata) = readable_metadata(
         &entry.path,
         &entry.volume_id,
@@ -131,6 +147,16 @@ pub(crate) fn readable(entry: &mut GlobalEntryInput) -> bool {
     ) else {
         return false;
     };
+    if rename {
+        use std::os::windows::fs::MetadataExt;
+        let attributes = metadata.file_attributes();
+        if attributes & 0x400 != 0 {
+            return false;
+        }
+        entry.file_attributes = i64::from(attributes);
+        entry.is_hidden = attributes & 0x2 != 0;
+        entry.is_system = attributes & 0x4 != 0;
+    }
     entry.size = logical_size(&metadata);
     // A USN record's timestamp describes a change, not file creation.
     entry.created_at_fs = unix_seconds(metadata.created());
@@ -217,7 +243,7 @@ pub(crate) fn readable_size(
 
 // Reject non-drive paths, traversal components and alternate data streams
 // before opening paths recovered from a previous catalogue or parent lookup.
-fn local_drive_path(path: &str) -> bool {
+pub(crate) fn local_drive_path(path: &str) -> bool {
     let local = path.strip_prefix(r"\\?\").unwrap_or(path);
     let bytes = local.as_bytes();
     bytes.len() >= 3

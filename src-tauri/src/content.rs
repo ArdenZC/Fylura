@@ -11,8 +11,8 @@ use crate::{
         provider::AIProvider,
         schema::{AIChatMessage, AIChatRequest, AIProviderKind, AIProviderOptions},
         settings::{
-            get_ai_settings_for_db, normalize_ai_settings, provider_for_settings,
-            validate_ai_settings,
+            ai_settings_revision_on, get_ai_settings_for_db_with_revision, normalize_ai_settings,
+            provider_for_settings, validate_ai_settings,
         },
         trace::{AITraceContext, AITraceOperation},
     },
@@ -917,35 +917,38 @@ impl Database {
         manager: Option<&ContentRunManager>,
     ) -> Result<ContentRunDto, DbError> {
         validate_start_request(&request)?;
-        let mut conn = self.conn()?;
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let snapshot = build_content_snapshot(
-            &tx,
-            ContentPreviewRequest {
-                version: request.version,
-                request_id: request.request_id.clone(),
-                scope: request.scope.clone(),
-                selection_file_ids: request.selection_file_ids.clone(),
-                mode: request.mode.clone(),
-                expected_library_revision: request.expected_library_revision,
-                expected_policy_revisions: request.expected_policy_revisions.clone(),
-                provider_mode: request.provider_mode.clone(),
-            },
-        )?;
-        let selected_file_ids = snapshot
-            .candidates
-            .iter()
-            .map(|candidate| candidate.id.clone())
-            .collect::<Vec<_>>();
-        let preview = snapshot.preview;
-        if !request.confirmed || preview.preview_fingerprint != request.preview_fingerprint {
-            return Err(DbError::Validation(
-                "content_preview_confirmation_or_revision_required".into(),
-            ));
-        }
+        let confirmed_snapshot = |conn: &Connection| -> Result<ContentSnapshot, DbError> {
+            let snapshot = build_content_snapshot(
+                conn,
+                ContentPreviewRequest {
+                    version: request.version,
+                    request_id: request.request_id.clone(),
+                    scope: request.scope.clone(),
+                    selection_file_ids: request.selection_file_ids.clone(),
+                    mode: request.mode.clone(),
+                    expected_library_revision: request.expected_library_revision,
+                    expected_policy_revisions: request.expected_policy_revisions.clone(),
+                    provider_mode: request.provider_mode.clone(),
+                },
+            )?;
+            if !request.confirmed
+                || snapshot.preview.preview_fingerprint != request.preview_fingerprint
+            {
+                return Err(DbError::Validation(
+                    "content_preview_confirmation_or_revision_required".into(),
+                ));
+            }
+            Ok(snapshot)
+        };
         let provider_requested =
             matches!(request.mode.as_str(), "understand" | "local_and_understand");
-        if provider_requested {
+        // Check the confirmed selection before accessing credentials. Return the
+        // lease first: a credential migration or concurrent save may need a writer.
+        let provider_settings_revision = if provider_requested {
+            let preview = {
+                let conn = self.conn()?;
+                confirmed_snapshot(&conn)?.preview
+            };
             if request.provider_mode != "existing_interactive_provider" {
                 return Err(DbError::Validation(
                     "content_provider_not_configured_for_this_run".into(),
@@ -956,13 +959,33 @@ impl Database {
                     "content_understanding_item_limit_exceeded".into(),
                 ));
             }
-            let settings = normalize_ai_settings(get_ai_settings_for_db(self)?);
-            if !content_provider_is_configured(&settings) {
+            let (settings, revision) = get_ai_settings_for_db_with_revision(self)?;
+            if !content_provider_is_configured(&normalize_ai_settings(settings)) {
                 return Err(DbError::Validation(
                     "content_provider_not_configured_for_this_run".into(),
                 ));
             }
+            Some(revision)
+        } else {
+            None
+        };
+        let mut conn = self.conn()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        // The transaction must still see the same preview and provider.
+        let snapshot = confirmed_snapshot(&tx)?;
+        if let Some(revision) = &provider_settings_revision {
+            if ai_settings_revision_on(&tx)? != *revision {
+                return Err(DbError::Validation(
+                    "content_provider_configuration_changed".into(),
+                ));
+            }
         }
+        let selected_file_ids = snapshot
+            .candidates
+            .iter()
+            .map(|candidate| candidate.id.clone())
+            .collect::<Vec<_>>();
+        let preview = snapshot.preview;
         if preview.exact_count > MAX_ITEMS as i64
             || snapshot.candidates.len() != preview.exact_count as usize
         {
@@ -1051,7 +1074,6 @@ impl Database {
         )?;
         tx.commit()?;
 
-        let conn = self.conn()?;
         conn.execute(
             "UPDATE content_runs SET status='running', revision=revision+1, updated_at=?2
              WHERE id=?1 AND status='ready'",
@@ -1082,7 +1104,7 @@ impl Database {
                 }
             }
             if !artifact_ids.is_empty() {
-                self.understand_content_artifacts_with_cancellation(
+                self.understand_content_artifacts_with_controls(
                     UnderstandContentArtifactsRequest {
                         version: CONTENT_VERSION,
                         artifact_ids,
@@ -1094,7 +1116,10 @@ impl Database {
                             .map(|run| run.revision),
                         confirmed: request.confirmed,
                     },
-                    &run_cancellation,
+                    None,
+                    None,
+                    Some(&run_cancellation),
+                    provider_settings_revision.as_deref(),
                 )?;
             }
             return self.get_content_run(&run_id);
@@ -1705,6 +1730,7 @@ impl Database {
             },
         )?
         .preview;
+        drop(conn);
         let run_request = StartContentRunRequest {
             version: CONTENT_VERSION,
             request_id: format!("rebuild-{}", uuid::Uuid::new_v4()),
@@ -1958,7 +1984,13 @@ impl Database {
         request: UnderstandContentArtifactsRequest,
         cancellation: &CancellationToken,
     ) -> Result<ContentUnderstandingResultDto, DbError> {
-        self.understand_content_artifacts_with_controls(request, None, None, Some(cancellation))
+        self.understand_content_artifacts_with_controls(
+            request,
+            None,
+            None,
+            Some(cancellation),
+            None,
+        )
     }
 
     #[cfg(test)]
@@ -1973,6 +2005,7 @@ impl Database {
             provider_override,
             before_provider_send,
             None,
+            None,
         )
     }
 
@@ -1982,6 +2015,7 @@ impl Database {
         provider_override: Option<&dyn AIProvider>,
         before_provider_send: Option<&dyn Fn()>,
         cancellation: Option<&CancellationToken>,
+        expected_settings_revision: Option<&str>,
     ) -> Result<ContentUnderstandingResultDto, DbError> {
         let run_id = request
             .run_id
@@ -2023,10 +2057,14 @@ impl Database {
         // Resolve and validate every provider dependency before claiming the
         // durable run owner. A malformed/disabled provider must be retryable
         // without leaving a committed owner or advancing the run revision.
-        let settings =
-            normalize_ai_settings(get_ai_settings_for_db(self).map_err(|_| {
-                DbError::Validation("content_provider_configuration_invalid".into())
-            })?);
+        let (settings, settings_revision) = get_ai_settings_for_db_with_revision(self)
+            .map_err(|_| DbError::Validation("content_provider_configuration_invalid".into()))?;
+        if expected_settings_revision.is_some_and(|revision| revision != settings_revision) {
+            return Err(DbError::Validation(
+                "content_provider_configuration_changed".into(),
+            ));
+        }
+        let settings = normalize_ai_settings(settings);
         if !content_provider_is_configured(&settings) {
             return Err(DbError::Validation(
                 "content_provider_not_configured_for_this_run".into(),
@@ -2222,6 +2260,7 @@ impl Database {
                     &policy,
                     &run_claim,
                     &item_claim,
+                    &settings_revision,
                 ) {
                     blocked += 1;
                     first_reason.get_or_insert_with(|| content_error_code(&error));
@@ -2610,6 +2649,7 @@ impl Database {
         policy: &ContentScopePolicyDto,
         run_claim: &ProviderRunClaim,
         item_claim: &ProviderItemClaim,
+        settings_revision: &str,
     ) -> Result<(), DbError> {
         let root_id = artifact
             .root_id
@@ -2670,6 +2710,11 @@ impl Database {
         {
             return Err(DbError::Validation(
                 "content_artifact_revision_conflict".into(),
+            ));
+        }
+        if ai_settings_revision_on(&conn)? != settings_revision {
+            return Err(DbError::Validation(
+                "content_provider_configuration_changed".into(),
             ));
         }
         Ok(())
@@ -2773,6 +2818,7 @@ impl Database {
             policy.policy_revision,
             policy,
         )?;
+        drop(conn);
         let extraction = extract_candidate(&candidate, policy, &root_path)?;
         if extraction.status != "completed" {
             return Err(DbError::Validation(
@@ -3078,14 +3124,16 @@ impl Database {
                 match expected {
                     Ok(expected) => {
                         let conn = self.conn()?;
-                        match revalidate_content_boundary(
+                        let boundary = revalidate_content_boundary(
                             &conn,
                             candidate,
                             request.expected_library_revision,
                             expected.root_revision,
                             expected.policy_revision,
                             &policy,
-                        ) {
+                        );
+                        drop(conn);
+                        match boundary {
                             Ok(root_path) => extract_candidate_with_pdf_hook(
                                 candidate,
                                 &policy,
@@ -4447,6 +4495,7 @@ fn decode_cursor(value: &str) -> Result<(i64, String), DbError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ai::settings::get_ai_settings_for_db;
     use crate::scheduler::{PermissiveResourcePolicy, ResourceCapacities, SchedulerConfig};
     use std::io::Write;
     use std::sync::{
@@ -6700,6 +6749,57 @@ mod tests {
     }
 
     #[test]
+    fn provider_settings_change_after_extraction_blocks_send() {
+        let (db, db_path, root, run_id, artifact_id, _, _) =
+            provider_settings_fixture("changed-before-send");
+        let mut disabled = get_ai_settings_for_db(&db).unwrap();
+        disabled.enabled = false;
+        let provider = CountingProvider {
+            invocations: Arc::new(AtomicUsize::new(0)),
+        };
+        let result = db
+            .understand_content_artifacts_with_seams(
+                provider_settings_request(&run_id, &artifact_id),
+                Some(&provider),
+                Some(&|| overwrite_ai_settings_for_test(&db, &disabled)),
+            )
+            .unwrap();
+        assert_eq!(provider.invocations.load(Ordering::SeqCst), 0);
+        assert_eq!(result.processed_count, 0);
+        assert_eq!(result.blocked_count, 1);
+        assert_eq!(
+            result.reason.as_deref(),
+            Some("content_provider_configuration_changed")
+        );
+        cleanup_provider_settings_fixture(db, db_path, root);
+    }
+
+    #[test]
+    fn provider_settings_change_during_local_run_rejects_new_provider_before_claim() {
+        let (db, db_path, root, run_id, artifact_id, _, _) =
+            provider_settings_fixture("changed-after-local-run");
+        let (mut settings, revision) = get_ai_settings_for_db_with_revision(&db).unwrap();
+        settings.model = "new-model".into();
+        overwrite_ai_settings_for_test(&db, &settings);
+        let provider = CountingProvider {
+            invocations: Arc::new(AtomicUsize::new(0)),
+        };
+        let error = db
+            .understand_content_artifacts_with_controls(
+                provider_settings_request(&run_id, &artifact_id),
+                Some(&provider),
+                None,
+                None,
+                Some(&revision),
+            )
+            .expect_err("a provider change requires a fresh confirmation");
+        assert_eq!(error.to_string(), "content_provider_configuration_changed");
+        assert_eq!(provider.invocations.load(Ordering::SeqCst), 0);
+        assert_eq!(db.get_content_run(&run_id).unwrap().revision, 1);
+        cleanup_provider_settings_fixture(db, db_path, root);
+    }
+
+    #[test]
     fn provider_settings_invalid_before_claim_leaves_no_owner() {
         let (db, db_path, root, run_id, artifact_id, item_id, _) =
             provider_settings_fixture("invalid-before-claim");
@@ -7946,6 +8046,15 @@ mod tests {
             })
             .unwrap();
         assert_eq!(preview.supported_count, 1);
+        // Concurrent commands can leave just one lease for the whole run,
+        // including the nested local run started by a rebuild.
+        let mut slots = 0;
+        db.for_each_test_connection(|_| {
+            slots += 1;
+            Ok(())
+        })
+        .unwrap();
+        let held = (1..slots).map(|_| db.conn().unwrap()).collect::<Vec<_>>();
         let run = db
             .start_content_run(StartContentRunRequest {
                 version: CONTENT_VERSION,
@@ -8017,6 +8126,7 @@ mod tests {
             .unwrap();
         assert_eq!(failed_rebuild.status, "stale");
         assert_eq!(failed_rebuild.summary, old_summary);
+        drop(held);
         drop(db);
         let _ = std::fs::remove_file(db_path);
         let _ = std::fs::remove_dir_all(root);

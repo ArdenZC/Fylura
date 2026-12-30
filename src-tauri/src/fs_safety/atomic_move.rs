@@ -1272,6 +1272,10 @@ fn atomic_replace_uncoordinated(
     {
         return Err(AtomicMoveError::TargetIdentityChanged);
     }
+    // A second spelling or hard link can denote the source itself. Check
+    // the live namespace before preparing or claiming any backup, including
+    // when the caller supplied a previously captured source identity.
+    ensure_distinct_replacement(source, &target_identity, cancel)?;
     // The backup name must be derivable from the durable operation paths after
     // a restart.  The preview operation id is not persisted independently of
     // the batch log, so including it here would make replacement recovery
@@ -1402,6 +1406,27 @@ fn atomic_replace_uncoordinated(
             error,
         )),
     }
+}
+
+pub(crate) fn ensure_distinct_replacement(
+    source: &Path,
+    target: &identity::ExpectedFileIdentity,
+    cancel: Option<&AtomicBool>,
+) -> Result<(), AtomicMoveError> {
+    let current =
+        identity::capture_namespace_identity_only(source, cancel).map_err(map_identity_error)?;
+    let (Some(source_volume), Some(source_file), Some(target_volume), Some(target_file)) = (
+        current.platform_volume_id.as_ref(),
+        current.platform_file_id.as_ref(),
+        target.platform_volume_id.as_ref(),
+        target.platform_file_id.as_ref(),
+    ) else {
+        return Err(AtomicMoveError::AtomicSourceBindingUnsupported);
+    };
+    if source_volume == target_volume && source_file == target_file {
+        return Err(AtomicMoveError::TargetExists);
+    }
+    Ok(())
 }
 
 fn rollback_replacement(
@@ -1845,6 +1870,39 @@ mod tests {
         assert!(
             enforce_target_volume_policy("source-volume", "source-volume", true, false).is_ok()
         );
+    }
+
+    #[test]
+    fn replacement_rejects_same_object_before_preparing_backup() {
+        let root = fixture("replacement-alias");
+        let source = root.join("report.pdf");
+        let link = root.join("other.pdf");
+        fs::write(&source, b"original").unwrap();
+        fs::hard_link(&source, &link).unwrap();
+        let expected = identity::capture_identity(&source, None).unwrap();
+        for target in [&source, &link, &root.join("Report.pdf")] {
+            let mut events = Vec::new();
+            let error = atomic_replace_with_claim_path_and_observer(
+                &source,
+                target,
+                Some(&expected),
+                None,
+                None,
+                "replacement-alias",
+                Some(&mut |event| {
+                    events.push(event);
+                    Ok(())
+                }),
+            )
+            .expect_err("source cannot be its own backup");
+            assert!(matches!(error, AtomicMoveError::TargetExists), "{error}");
+            assert!(events.is_empty(), "a backup was prepared: {events:?}");
+            assert!(!replacement_backup_path(&source, target).exists());
+            assert_eq!(fs::read(&source).unwrap(), b"original");
+            assert_eq!(fs::read(&link).unwrap(), b"original");
+            assert_eq!(fs::read_dir(&root).unwrap().count(), 2);
+        }
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

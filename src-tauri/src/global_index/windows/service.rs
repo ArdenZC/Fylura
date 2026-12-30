@@ -121,6 +121,11 @@ pub enum IndexServiceEvent {
 #[serde(rename_all = "snake_case", tag = "response")]
 #[serde(deny_unknown_fields)]
 pub enum IndexServiceLookupResponse {
+    // A distinct tag is deliberate. A pre-continuation v7 peer must reject
+    // the frame, never mistake an intermediate page for a completed repair.
+    ReconcilePending {
+        lookup_id: String,
+    },
     Reconciled {
         lookup_id: String,
         applied: bool,
@@ -594,6 +599,8 @@ pub(crate) struct IndexServiceAdmission<'a> {
     fault: Option<String>,
     lookup_sequence: u64,
     owned_entries: std::collections::VecDeque<String>,
+    pending_directory: Option<(String, String)>,
+    directory_rejected: bool,
 }
 
 // v7 uses a request-bound, strictly increasing sequence. A journal replay
@@ -617,6 +624,8 @@ impl<'a> IndexServiceAdmission<'a> {
             fault: None,
             lookup_sequence: 0,
             owned_entries: Default::default(),
+            pending_directory: None,
+            directory_rejected: false,
         }
     }
 
@@ -722,6 +731,22 @@ impl<'a> IndexServiceAdmission<'a> {
         if volume.is_some_and(|id| id != &source.id) {
             return Err(Self::reject("foreign volume event"));
         }
+        if let Some((old, new)) = &self.pending_directory {
+            if !matches!(&event, IndexServiceEvent::ReconcileDirectory { old_id, new_id, .. }
+                if old_id == old && new_id == new)
+            {
+                return Err(Self::reject("interleaved directory reconciliation"));
+            }
+        }
+        if self.directory_rejected
+            && !matches!(
+                &event,
+                IndexServiceEvent::VolumeEntriesStale { .. }
+                    | IndexServiceEvent::SourceState { .. }
+            )
+        {
+            return Err(Self::reject("unreconciled directory change"));
+        }
         let full = !matches!(
             self.request.command,
             IndexServiceCommand::ResumeIncrementalSync { .. }
@@ -766,21 +791,30 @@ impl<'a> IndexServiceAdmission<'a> {
                 old_id,
                 new_id,
             } => {
+                use crate::global_index::coordinator::DirectoryReconciliation;
                 if full
                     || !self.provider
                     || self.checkpoint
                     || self.stale
                     || !self.accept_lookup(&lookup_id)
                     || old_id == new_id
-                    || !self.take_entry(&old_id)
-                    || !self.take_entry(&new_id)
+                    || (self.pending_directory.is_none()
+                        && (!self.take_entry(&old_id) || !self.take_entry(&new_id)))
                 {
                     return Err(Self::reject("unproven directory reconciliation"));
                 }
-                let applied = sink.reconcile_directory(&volume_id, &old_id, &new_id)?;
+                let result = sink.reconcile_directory(&volume_id, &old_id, &new_id)?;
+                if result == DirectoryReconciliation::Pending {
+                    self.pending_directory = Some((old_id, new_id));
+                    return Ok(Some(IndexServiceLookupResponse::ReconcilePending {
+                        lookup_id,
+                    }));
+                }
+                self.pending_directory = None;
+                self.directory_rejected = result == DirectoryReconciliation::RebuildRequired;
                 return Ok(Some(IndexServiceLookupResponse::Reconciled {
                     lookup_id,
-                    applied,
+                    applied: !self.directory_rejected,
                 }));
             }
             IndexServiceEvent::EntryStale { entry_id } => {
@@ -1205,6 +1239,7 @@ mod named_pipe {
             };
             let lookup_id = match &response {
                 IndexServiceLookupResponse::ParentPath { lookup_id, .. }
+                | IndexServiceLookupResponse::ReconcilePending { lookup_id }
                 | IndexServiceLookupResponse::Reconciled { lookup_id, .. }
                 | IndexServiceLookupResponse::Entry { lookup_id, .. } => lookup_id,
             };

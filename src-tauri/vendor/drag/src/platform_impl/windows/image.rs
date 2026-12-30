@@ -64,7 +64,9 @@ fn decoder_to_hbitmap(decoder: IWICBitmapDecoder) -> Result<HBITMAP> {
         let mut height: u32 = 0;
         frame.GetSize(&mut width, &mut height)?;
 
-        let mut pixel_buf: Vec<u8> = vec![0; (width * height * 4) as usize];
+        // This is a drag thumbnail, not the full-size source image.
+        let bytes = bitmap_bytes(width, height).ok_or(crate::Error::ImageNotFound)?;
+        let mut pixel_buf = vec![0; bytes];
         let pixel_format = frame.GetPixelFormat()?;
         if pixel_format != GUID_WICPixelFormat32bppPBGRA {
             let bitmap_source = WICConvertBitmapSource(&GUID_WICPixelFormat32bppPBGRA, &frame)?;
@@ -73,12 +75,34 @@ fn decoder_to_hbitmap(decoder: IWICBitmapDecoder) -> Result<HBITMAP> {
             frame.CopyPixels(std::ptr::null(), width * 4, &mut pixel_buf)?;
         }
 
-        Ok(CreateBitmap(
+        let bitmap = CreateBitmap(
             width as i32,
             height as i32,
             1,
             32,
             Some(pixel_buf.as_ptr() as *const c_void),
-        ))
+        );
+        if bitmap.is_invalid() {
+            return Err(crate::Error::ImageNotFound);
+        }
+        Ok(bitmap)
+    }
+}
+
+fn bitmap_bytes(width: u32, height: u32) -> Option<usize> {
+    let bytes = width.checked_mul(height)?.checked_mul(4)?;
+    (1..=16 * 1024 * 1024)
+        .contains(&bytes)
+        .then_some(bytes as usize)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn bounds_thumbnail_allocation_before_decoding() {
+        assert_eq!(super::bitmap_bytes(128, 128), Some(65536));
+        for (w, h) in [(0, 7), (3000, 3000), (u32::MAX, 2), (1 << 30, 1)] {
+            assert!(super::bitmap_bytes(w, h).is_none());
+        }
     }
 }

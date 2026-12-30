@@ -1,5 +1,9 @@
 # Fylura Project Status
 
+2026-12-30 · Windows Global Index repairs eligible directory moves in bounded pages. Deploy the desktop and service together, since older v7 peers reject the new continuation response. Policy changes cancel the previous operation. Search continuations recheck authorization scope and result order. Storage maintenance reuses SQLite pages for eligible unreferenced deletions, with no schema migration or guarantee of a smaller database file.
+
+The Windows installer checks ownership, access and links before service registration and startup. Restore now validates cleanup batches on demand and exposes irreversible recovery choices only where the backend supports them. ZIP operations check availability and destination capacity. macOS Quick Look resolves its parent view on the main thread. Installed service compatibility, real cloud providers, Apple Silicon, native recovery and update signing remain unverified.
+
 2026-12-30 · A single entry change looks up the volume owner once per transaction and retires AI work by entry and job. After the fairness threshold the scheduler reserves capacity for eligible queued background work, including under reduced power budgets. Browse uses adaptive paging for sorted and filtered directories and shares append-only positions within each enumeration. Immutable row snapshots still copy earlier pages.
 
 On macOS, Quick Look stages one copy per request. Recovery checks private ownership, physical identity, age and activity before removing an abandoned source. Unattributed legacy files and unknown helper output are retained. Installed throughput, power behavior and Apple Silicon recovery remain unverified. Release still requires native acceptance and signing.

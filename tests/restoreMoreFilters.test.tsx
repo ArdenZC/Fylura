@@ -66,6 +66,31 @@ async function flushFrame() {
   });
 }
 
+function cleanupBatch(id: string, names: string[]) {
+  const createdAt = "1710000000000";
+  return {
+    id, createdAt,
+    items: names.map((name) => ({
+      id: `${id}-${name}`, batchId: id, name, originalPath: `/${name}`, trashPath: `/trash/${name}`,
+      status: "moved", size: 7, movedAt: createdAt, restoredAt: null, message: null
+    }))
+  };
+}
+
+function preview(batch: ReturnType<typeof cleanupBatch>, canRestore = true) {
+  return {
+    batchId: batch.id,
+    items: batch.items.map((item) => ({
+      ...item, canRestore: canRestore && item.status === "moved", blockingReason: canRestore ? null : "conflict"
+    }))
+  };
+}
+
+async function refreshTrash() {
+  await act(async () => { window.dispatchEvent(new CustomEvent("zc:trash-refresh")); });
+  await flush();
+}
+
 describe("Restore More filters", () => {
   beforeEach(() => {
     (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -76,9 +101,10 @@ describe("Restore More filters", () => {
     });
     apiMocks.getOperationLogs.mockResolvedValue([]);
     apiMocks.listCleanupTrashBatches.mockResolvedValue([]);
-    apiMocks.previewRestoreCleanupTrash.mockResolvedValue({ items: [] });
+    apiMocks.previewRestoreCleanupTrash.mockReset();
     useOperationQueueStore.setState({
       operationLogs: [],
+      requestedCleanupBatchId: null,
       selectedOperationIds: new Set(),
       restoreIntent: null,
       restoreError: "",
@@ -103,8 +129,8 @@ describe("Restore More filters", () => {
   });
 
   it("requires an affirmative Safe Trash preview and refreshes both sources without counting restored items", async () => {
-    const item = { id: "one", batchId: "trash", name: "cache", originalPath: "/cache", status: "moved", size: 7, movedAt: "1710000000000" };
-    const batch = { id: "trash", createdAt: item.movedAt, items: [item, { ...item, id: "two", status: "restored" }] };
+    const batch = cleanupBatch("trash", ["cache", "done"]);
+    batch.items[1].status = "restored";
     const counts = vi.fn((event: Event) => (event as CustomEvent<number>).detail);
     window.addEventListener("zc:cleanup-trash-count", counts);
     try {
@@ -117,25 +143,85 @@ describe("Restore More filters", () => {
       await flush();
       expect(counts).toHaveReturnedWith(1);
       expect(container.querySelectorAll(".zc-trash-table-row")).toHaveLength(1);
-      const restore = () => container.querySelector<HTMLButtonElement>(".zc-trash-restore-btn")!;
-      expect(restore().disabled).toBe(true);
-      expect(restore().getAttribute("aria-description")).toBe(t("cleanupPreviewUnavailable"));
-      const refresh = async () => {
-        await act(async () => { window.dispatchEvent(new CustomEvent("zc:trash-refresh")); });
-        await flush();
-      };
-      apiMocks.previewRestoreCleanupTrash.mockResolvedValue({ items: [{ ...item, canRestore: false, blockingReason: "conflict" }] });
-      await refresh();
-      expect(restore().disabled).toBe(true);
+      const action = () => container.querySelector<HTMLButtonElement>(".zc-trash-restore-btn")!;
+      const checkbox = () => container.querySelector<HTMLInputElement>('.zc-trash-table-row input[type="checkbox"]')!;
+      expect(apiMocks.previewRestoreCleanupTrash).not.toHaveBeenCalled();
+      expect(action().textContent).toBe(t("cleanupPreviewCheck"));
+      expect(action().getAttribute("aria-description")).toBe(t("cleanupPreviewPending"));
+      expect(checkbox().disabled).toBe(true);
+      apiMocks.previewRestoreCleanupTrash.mockResolvedValue(preview(batch, false));
+      await act(async () => action().click());
+      expect(action().textContent).toBe(t("safeTrashRestoreItem"));
+      expect(action().disabled).toBe(true);
       expect(container.textContent).toContain(t("historyCleanupConflict"));
-      apiMocks.previewRestoreCleanupTrash.mockResolvedValue({ items: [{ ...item, canRestore: true }] });
-      await refresh();
-      expect(restore().disabled).toBe(false);
+      apiMocks.previewRestoreCleanupTrash.mockResolvedValue(preview(batch));
+      await refreshTrash();
+      expect(apiMocks.previewRestoreCleanupTrash).toHaveBeenCalledTimes(1);
+      expect(checkbox().disabled).toBe(true);
+      await act(async () => action().click());
+      expect(action().textContent).toBe(t("safeTrashRestoreItem"));
+      expect(action().disabled).toBe(false);
+      await act(async () => checkbox().click());
+      expect(container.querySelector("[data-history-selection-bar]")).not.toBeNull();
+      await refreshTrash();
+      expect(checkbox().disabled).toBe(true);
+      expect(container.querySelector("[data-history-selection-bar]")).toBeNull();
+      expect(apiMocks.previewRestoreCleanupTrash).toHaveBeenCalledTimes(2);
       expect(apiMocks.getOperationLogs).toHaveBeenCalledTimes(3);
       expect(apiMocks.listCleanupTrashBatches).toHaveBeenCalledTimes(3);
     } finally {
       window.removeEventListener("zc:cleanup-trash-count", counts);
     }
+  });
+
+  it("only checks the requested batch, deduplicates in-flight requests and drops late results on refresh", async () => {
+    const first = cleanupBatch("first", ["one", "two"]);
+    const second = cleanupBatch("second", ["other"]);
+    let finish!: (result: ReturnType<typeof preview>) => void;
+    apiMocks.listCleanupTrashBatches.mockResolvedValue([first, second]);
+    apiMocks.previewRestoreCleanupTrash.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+    await act(async () => root.render(<ChromeProvider value={chrome}><RestoreView safeTrashOnly /></ChromeProvider>));
+    await flush();
+    const actions = () => [...container.querySelectorAll<HTMLButtonElement>(".zc-trash-restore-btn")];
+    expect(apiMocks.previewRestoreCleanupTrash).not.toHaveBeenCalled();
+    await act(async () => { actions()[0].click(); actions()[1].click(); });
+    expect(apiMocks.previewRestoreCleanupTrash.mock.calls).toEqual([[first.id]]);
+    expect(actions().map((action) => action.disabled)).toEqual([true, true, false]);
+    expect(actions()[0].getAttribute("aria-description")).toBe(t("cleanupPreviewLoading"));
+    await refreshTrash();
+    apiMocks.previewRestoreCleanupTrash.mockResolvedValueOnce(preview(first, false));
+    await act(async () => actions()[1].click());
+    await act(async () => finish(preview(first)));
+    expect(actions().map((action) => action.disabled)).toEqual([true, true, false]);
+    expect(actions()[0].getAttribute("aria-description")).toBe(t("historyCleanupConflict"));
+    expect(actions()[2].getAttribute("aria-description")).toBe(t("cleanupPreviewPending"));
+    expect(apiMocks.previewRestoreCleanupTrash.mock.calls).toEqual([[first.id], [first.id]]);
+  });
+
+  it("opens cleanup history without verifying and retries a failed batch without preloading its neighbors", async () => {
+    const first = cleanupBatch("first", ["one"]);
+    const second = cleanupBatch("second", ["other"]);
+    apiMocks.listCleanupTrashBatches.mockResolvedValue([first, second]);
+    apiMocks.previewRestoreCleanupTrash.mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValueOnce(preview(second))
+      .mockResolvedValueOnce(preview(first));
+    useOperationQueueStore.setState({ requestedCleanupBatchId: first.id });
+    await act(async () => root.render(<ChromeProvider value={chrome}><RestoreView /></ChromeProvider>));
+    await flush();
+    const inspector = () => container.querySelector('[data-cleanup-batch-id="first"]')!;
+    const verify = (text: string) => [...inspector().querySelectorAll("button")].find((button) => button.textContent === text)!;
+    expect(inspector().textContent).toContain(t("cleanupPreviewPending"));
+    expect(apiMocks.previewRestoreCleanupTrash).not.toHaveBeenCalled();
+    await act(async () => verify(t("cleanupPreviewBatch")).click());
+    expect(inspector().textContent).toContain(t("cleanupPreviewFailed"));
+    await act(async () => verify(t("cleanupPreviewRetry")).click());
+    expect(inspector().querySelector<HTMLInputElement>("input")?.disabled).toBe(true);
+    await act(async () => verify(t("cleanupPreviewRetry")).click());
+    expect(inspector().querySelector<HTMLInputElement>("input")?.disabled).toBe(false);
+    expect(container.querySelector('[data-cleanup-history-batch-id="first"]')?.textContent).toContain(`1 ${t("restorable")}`);
+    expect(container.querySelector('[data-cleanup-history-batch-id="second"]')?.textContent).toContain(t("cleanupPreviewPending"));
+    expect(apiMocks.listCleanupTrashBatches).toHaveBeenCalledOnce();
+    expect(apiMocks.previewRestoreCleanupTrash.mock.calls).toEqual([[first.id], [first.id], [first.id]]);
   });
 
   it("closes More filters, updates the filter, and restores focus to the trigger", async () => {

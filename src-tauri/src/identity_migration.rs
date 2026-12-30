@@ -3,7 +3,10 @@
 //! rollback copy; SQLite's backup API folds any committed WAL state into the
 //! new database instead of copying live sidecars.
 
-use rusqlite::{backup::Backup, Connection};
+use rusqlite::{
+    backup::{Backup, StepResult},
+    Connection,
+};
 use std::{
     ffi::{OsStr, OsString},
     fs::{self, OpenOptions},
@@ -143,6 +146,32 @@ fn migrate_legacy_database_with_process_state(
     Ok(())
 }
 
+// The legacy app has already been checked for inactivity. There is no
+// writer to throttle on a successful step. Retain the full integrity pass.
+fn copy_snapshot_pages(
+    mut step: impl FnMut() -> rusqlite::Result<StepResult>,
+    mut wait: impl FnMut(Duration),
+) -> Result<(), String> {
+    let mut blocked_since = None;
+    loop {
+        match step().map_err(|error| format!("identity_migration_sqlite_backup_failed: {error}"))? {
+            StepResult::Done => return Ok(()),
+            StepResult::More => {
+                blocked_since = None;
+                std::thread::yield_now();
+            }
+            StepResult::Busy | StepResult::Locked => {
+                let since = blocked_since.get_or_insert_with(std::time::Instant::now);
+                if since.elapsed() >= Duration::from_secs(30) {
+                    return Err("identity_migration_sqlite_backup_busy".into());
+                }
+                wait(Duration::from_millis(25));
+            }
+            _ => return Err("identity_migration_sqlite_backup_unknown_state".into()),
+        }
+    }
+}
+
 fn create_verified_snapshot(source_path: &Path, target_path: &Path) -> Result<(), String> {
     let source = Connection::open_with_flags(
         source_path,
@@ -159,9 +188,7 @@ fn create_verified_snapshot(source_path: &Path, target_path: &Path) -> Result<()
     {
         let backup = Backup::new(&source, &mut target)
             .map_err(|error| format!("identity_migration_backup_could_not_start: {error}"))?;
-        backup
-            .run_to_completion(128, Duration::from_millis(25), None)
-            .map_err(|error| format!("identity_migration_sqlite_backup_failed: {error}"))?;
+        copy_snapshot_pages(|| backup.step(128), std::thread::sleep)?;
     }
 
     let integrity: String = target
@@ -652,6 +679,17 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn identity_migration_waits_for_contention_only_and_requires_done() {
+        use StepResult::{Busy, Done, Locked, More};
+        let mut results = [More, More, Busy, Locked, More, More, Done].into_iter();
+        let mut delays = Vec::new();
+        copy_snapshot_pages(|| Ok(results.next().unwrap()), |delay| delays.push(delay)).unwrap();
+        assert_eq!(delays, [Duration::from_millis(25); 2]);
+        assert!(results.next().is_none());
+        assert!(copy_snapshot_pages(|| Err(rusqlite::Error::InvalidQuery), |_| panic!()).is_err());
     }
 
     #[test]

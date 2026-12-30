@@ -9,7 +9,9 @@ use super::service::{
     IndexServiceLookupResponse, IndexServiceRequest, IndexServiceResponse,
 };
 use super::{volumes, DirectWindowsGlobalIndexProvider};
-use crate::global_index::coordinator::{GlobalIndexError, GlobalIndexProvider, GlobalIndexSink};
+use crate::global_index::coordinator::{
+    DirectoryReconciliation, GlobalIndexError, GlobalIndexProvider, GlobalIndexSink,
+};
 use crate::global_index::models::{
     GlobalEntry, GlobalEntryInput, GlobalSourceDescriptor, GlobalVolume, INDEX_STATUS_PAUSED,
     INDEX_STATUS_READY, PROVIDER_WINDOWS_MFT_USN, PROVIDER_WINDOWS_RECURSIVE_FALLBACK,
@@ -663,7 +665,7 @@ impl GlobalIndexSink for PipeSink<'_> {
         volume_id: &str,
         old_id: &str,
         new_id: &str,
-    ) -> Result<bool, GlobalIndexError> {
+    ) -> Result<DirectoryReconciliation, GlobalIndexError> {
         self.ensure_running()?;
         let lookup_id = self.next_lookup()?;
         self.connection
@@ -679,7 +681,14 @@ impl GlobalIndexSink for PipeSink<'_> {
             .read_lookup_response(&lookup_id)
             .map_err(Self::lookup_error)?
         {
-            IndexServiceLookupResponse::Reconciled { applied, .. } => Ok(applied),
+            IndexServiceLookupResponse::ReconcilePending { .. } => {
+                Ok(DirectoryReconciliation::Pending)
+            }
+            IndexServiceLookupResponse::Reconciled { applied, .. } => Ok(if applied {
+                DirectoryReconciliation::Applied
+            } else {
+                DirectoryReconciliation::RebuildRequired
+            }),
             _ => Err(Self::lookup_error("unexpected directory response".into())),
         }
     }

@@ -47,6 +47,7 @@ Var ZC_PREVIEW_THREADING_PRESENT
 Var ZC_PREVIEW_HANDLER_PRESENT
 Var ZC_PREVIEW_INPROC_PATH_PRESENT
 Var ZC_MAIN_BINARY_FILENAME
+!include "${__FILEDIR__}\service-path-authority.nsh"
 Var ZC_UNINSTALLER_REGISTRY_KEY
 Var ZC_MANUFACTURER_PRODUCT_KEY
 Var ZC_INDEX_SERVICE_CREATED
@@ -698,6 +699,11 @@ Function RestoreZenCanvasPreexistingService
         Return
       ${EndIf}
       DetailPrint "Restoring the preexisting Fylura Global Index service after the failed repair..."
+      !insertmacro ZC_CHECK_SERVICE_PATH "" "$INSTDIR" "service"
+      ${If} $ZC_PATH_OK != 1
+        StrCpy $ZC_POSTINSTALL_SERVICE_CLEAN 0
+        Return
+      ${EndIf}
       nsExec::ExecToStack '"$SYSDIR\sc.exe" start "${ZC_INDEX_SERVICE_NAME}"'
       Pop $0
       Pop $1
@@ -1672,6 +1678,11 @@ Function un.RestoreZenCanvasOriginalService
         StrCpy $ZC_UNINSTALL_SERVICE_CLEAN 0
         Return
       ${EndIf}
+      !insertmacro ZC_CHECK_SERVICE_PATH "un." "$INSTDIR" "service"
+      ${If} $ZC_PATH_OK != 1
+        StrCpy $ZC_UNINSTALL_SERVICE_CLEAN 0
+        Return
+      ${EndIf}
       nsExec::ExecToStack '"$SYSDIR\sc.exe" start "${ZC_INDEX_SERVICE_NAME}"'
       Pop $0
       Pop $1
@@ -2270,6 +2281,10 @@ Function EnsureZenCanvasIndexServiceRunning
   ${If} $ZC_INDEX_SERVICE_OWNERSHIP != 1
     Return
   ${EndIf}
+  !insertmacro ZC_CHECK_SERVICE_PATH "" "$INSTDIR" "service"
+  ${If} $ZC_PATH_OK != 1
+    Return
+  ${EndIf}
   nsExec::ExecToStack '"$SYSDIR\sc.exe" start "${ZC_INDEX_SERVICE_NAME}"'
   Pop $0
   Pop $1
@@ -2302,6 +2317,11 @@ Function InstallZenCanvasIndexService
   ${EndIf}
 
   ${If} $ZC_INDEX_SERVICE_OWNERSHIP == 0
+    !insertmacro ZC_CHECK_SERVICE_PATH "" "$INSTDIR" "service"
+    ${If} $ZC_PATH_OK != 1
+      StrCpy $ZC_POSTINSTALL_FAILURE_REASON "$(ZCServicePathDenied)"
+      Call FailZenCanvasPostInstall
+    ${EndIf}
     nsExec::ExecToStack '"$SYSDIR\sc.exe" create "${ZC_INDEX_SERVICE_NAME}" binPath= "\"$INSTDIR\$ZC_MAIN_BINARY_FILENAME\" --index-service" start= auto obj= LocalSystem DisplayName= "Fylura Global Index"'
     Pop $0
     Pop $1
@@ -2351,6 +2371,7 @@ index_service_main_binary_missing:
 FunctionEnd
 
 !macro NSIS_HOOK_PREINSTALL
+  !insertmacro ZC_REQUIRE_SERVICE_PATH "" "$INSTDIR" "prepare"
   StrCpy $ZC_MAIN_BINARY_FILENAME "${MAINBINARYNAME}.exe"
   StrCpy $ZC_UNINSTALLER_REGISTRY_KEY "${UNINSTKEY}"
   StrCpy $ZC_MANUFACTURER_PRODUCT_KEY "${MANUPRODUCTKEY}"

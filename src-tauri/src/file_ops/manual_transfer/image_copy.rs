@@ -140,6 +140,7 @@ fn prepare(rt: &FileWorkspaceRuntime, request: ImageCopy) -> Result<TransferPrev
             ticket_ids: vec![],
             operations: vec![operation],
             trees: vec![],
+            merge_directories: vec![],
         },
     );
     Ok(TransferPreview {

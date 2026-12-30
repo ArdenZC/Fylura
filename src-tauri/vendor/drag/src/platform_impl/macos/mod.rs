@@ -140,10 +140,14 @@ pub fn start_drag<W: HasWindowHandle, F: Fn(DragResult, CursorPosition) + Send +
 ) -> crate::Result<()> {
     if let Ok(RawWindowHandle::AppKit(w)) = handle.window_handle().map(|h| h.as_raw()) {
         unsafe {
-            let mtm = MainThreadMarker::new_unchecked();
+            let mtm = MainThreadMarker::new().ok_or(crate::Error::UnsupportedWindowHandle)?;
             let ns_view = &*(w.ns_view.as_ptr() as *const NSView);
-            let window = ns_view.window().expect("Failed to get window");
-            let content_view = window.contentView().expect("Failed to get contentView");
+            let window = ns_view
+                .window()
+                .ok_or(crate::Error::UnsupportedWindowHandle)?;
+            let content_view = window
+                .contentView()
+                .ok_or(crate::Error::UnsupportedWindowHandle)?;
 
             let current_position: NSPoint = window.mouseLocationOutsideOfEventStream();
 
@@ -162,7 +166,7 @@ pub fn start_drag<W: HasWindowHandle, F: Fn(DragResult, CursorPosition) + Send +
                     NSImage::initWithData(NSImage::alloc(), &data)
                 }
             };
-            let img = img.expect("Failed to create NSImage");
+            let img = img.ok_or(crate::Error::ImageNotFound)?;
             let image_size: NSSize = img.size();
             let image_rect = NSRect::new(
                 NSPoint::new(
@@ -227,7 +231,7 @@ pub fn start_drag<W: HasWindowHandle, F: Fn(DragResult, CursorPosition) + Send +
                 0,
                 1,
                 1.0
-            ).expect("Failed to create NSEvent");
+            ).ok_or(crate::Error::FailedToStartDrag)?;
 
             let source = DragRsSource::new(on_drop_callback, &options, mtm);
 

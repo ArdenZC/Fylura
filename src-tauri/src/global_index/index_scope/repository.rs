@@ -207,7 +207,10 @@ impl Database {
     pub(crate) fn retire_coverage_for_rebuild(
         &self,
         owner: &super::super::repository::SourceOperationOwner,
+        cancelled: impl Fn() -> bool,
+        mut handoff: impl FnMut(),
     ) -> Result<Option<usize>, DbError> {
+        use super::super::repository::ensure_index_persistence_active;
         let pending: bool = self.conn()?.query_row(
             "SELECT coverage_pending FROM global_volumes WHERE id=?1",
             [&owner.volume_id],
@@ -218,8 +221,10 @@ impl Database {
         }
         let mut total = 0;
         loop {
+            ensure_index_persistence_active(cancelled())?;
             let mut conn = self.conn()?;
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            ensure_index_persistence_active(cancelled())?;
             super::super::repository::ensure_source_operation_owner_tx(&tx, owner)?;
             let ids = {
                 let mut stmt = tx.prepare(
@@ -243,8 +248,15 @@ impl Database {
             tx.execute("UPDATE global_entries SET is_stale=1,scope_decision='unseen' WHERE id IN (SELECT value FROM json_each(?1))",[&json])?;
             // Retain every FK/user correction/analysis row. Existing AI/Managed
             // authorities are not rewritten by an Index Scope retirement.
+            ensure_index_persistence_active(cancelled())?;
             total += ids.len();
             tx.commit()?;
+            drop(conn);
+            // A long retirement must not hold a pool slot or the writer
+            // during the handoff. Keep the durable stale markers on pause.
+            if ids.len() == 512 {
+                handoff();
+            }
         }
         Ok(Some(total))
     }

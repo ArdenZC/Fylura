@@ -1,6 +1,8 @@
 //! Deterministic tests of the production client exchange and admission validator.
 use super::*;
-use crate::global_index::coordinator::{GlobalIndexError, GlobalIndexSink};
+use crate::global_index::coordinator::{
+    DirectoryReconciliation, GlobalIndexError, GlobalIndexSink,
+};
 use crate::global_index::models::*;
 use std::collections::VecDeque;
 
@@ -248,6 +250,8 @@ pub(crate) struct Sink {
     lookup: Option<GlobalEntry>,
     pub(crate) renamed: Option<GlobalEntry>,
     pub(crate) reconciled: usize,
+    pub(crate) pending_pages: usize,
+    pub(crate) parents: std::collections::HashMap<String, String>,
 }
 impl Sink {
     pub(crate) fn set_lookup(&mut self, entry: GlobalEntry) {
@@ -267,7 +271,7 @@ impl GlobalIndexSink for Sink {
         volume: &str,
         old: &str,
         new: &str,
-    ) -> Result<bool, GlobalIndexError> {
+    ) -> Result<DirectoryReconciliation, GlobalIndexError> {
         let accepted = self
             .lookup
             .as_ref()
@@ -276,8 +280,15 @@ impl GlobalIndexSink for Sink {
                 .renamed
                 .as_ref()
                 .is_some_and(|row| row.id == new && row.volume_id == volume);
-        self.reconciled += usize::from(accepted);
-        Ok(accepted)
+        if !accepted {
+            return Ok(DirectoryReconciliation::RebuildRequired);
+        }
+        if self.pending_pages != 0 {
+            self.pending_pages -= 1;
+            return Ok(DirectoryReconciliation::Pending);
+        }
+        self.reconciled += 1;
+        Ok(DirectoryReconciliation::Applied)
     }
     fn write_batch(&mut self, entries: &[GlobalEntryInput]) -> Result<usize, GlobalIndexError> {
         self.write()?;
@@ -311,9 +322,9 @@ impl GlobalIndexSink for Sink {
     fn resolve_parent_path(
         &mut self,
         _: &str,
-        _: &str,
+        parent: &str,
     ) -> Result<Option<String>, GlobalIndexError> {
-        Ok(None)
+        Ok(self.parents.get(parent).cloned())
     }
     fn find_entry_by_id(&mut self, _id: &str) -> Result<Option<GlobalEntry>, GlobalIndexError> {
         Ok(self.lookup.clone())
@@ -684,6 +695,112 @@ fn directory_repair_is_bound_to_incremental_admission_and_two_proven_ids() {
         assert_eq!(sink.batch_writes, 0);
         assert_eq!(sink.volume_stale_writes, 0);
     }
+}
+
+#[test]
+fn reconcile_pending_is_not_a_completed_v7_response() {
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "snake_case", tag = "response", deny_unknown_fields)]
+    enum PreviousReply {
+        Reconciled { lookup_id: String, applied: bool },
+        ParentPath,
+        Entry,
+    }
+    let pending = IndexServiceLookupResponse::ReconcilePending {
+        lookup_id: "r1:3".into(),
+    };
+    let wire = serde_json::to_vec(&pending).unwrap();
+    assert!(serde_json::from_slice::<PreviousReply>(&wire).is_err());
+    assert_eq!(
+        serde_json::from_slice::<IndexServiceLookupResponse>(&wire).unwrap(),
+        pending
+    );
+    let done = IndexServiceLookupResponse::Reconciled {
+        lookup_id: "r1:4".into(),
+        applied: true,
+    };
+    assert!(matches!(
+        serde_json::from_slice::<PreviousReply>(&serde_json::to_vec(&done).unwrap()),
+        Ok(PreviousReply::Reconciled { lookup_id, applied: true }) if lookup_id == "r1:4"
+    ));
+}
+
+#[test]
+fn directory_repair_binds_all_pages_to_the_admitted_pair_and_blocks_early_checkpoint() {
+    let req = request(false);
+    let mut admission = IndexServiceAdmission::new(&req);
+    let mut sink = Sink::default();
+    let old = owned_entry();
+    let mut new = old.clone();
+    new.id = "new".into();
+    sink.set_lookup(old.clone());
+    sink.renamed = Some(new.clone());
+    sink.pending_pages = 1;
+    admission.apply(&mut sink, marker()).unwrap();
+    admission.apply(&mut sink, provider()).unwrap();
+    admission.remember_entry(old.id.clone());
+    admission.remember_entry(new.id.clone());
+    let page = |seq, destination: &str| IndexServiceEvent::ReconcileDirectory {
+        lookup_id: lookup_key(&req.request_id, seq),
+        volume_id: "v".into(),
+        old_id: old.id.clone(),
+        new_id: destination.into(),
+    };
+    assert!(matches!(
+        admission.apply(&mut sink, page(1, "new")),
+        Ok(Some(IndexServiceLookupResponse::ReconcilePending { .. }))
+    ));
+    assert!(admission.owned_entries.is_empty());
+    for invalid in [checkpoint(), page(1, "new"), page(2, "foreign"), stale()] {
+        assert!(matches!(
+            admission.apply(&mut sink, invalid),
+            Err(IndexServiceCallError::Protocol(_))
+        ));
+    }
+    assert_eq!(sink.reconciled, 0);
+    assert!(matches!(
+        admission.apply(&mut sink, page(2, "new")),
+        Ok(Some(IndexServiceLookupResponse::Reconciled {
+            applied: true,
+            ..
+        }))
+    ));
+    assert!(admission.pending_directory.is_none());
+    assert_eq!(sink.reconciled, 1);
+    assert!(matches!(
+        admission.apply(&mut sink, page(3, "new")),
+        Err(IndexServiceCallError::Protocol(_))
+    ));
+    admission.apply(&mut sink, checkpoint()).unwrap();
+}
+
+#[test]
+fn directory_repair_rejection_cannot_be_followed_by_successful_checkpoint() {
+    let req = request(false);
+    let mut admission = IndexServiceAdmission::new(&req);
+    let mut sink = Sink::default();
+    admission.apply(&mut sink, marker()).unwrap();
+    admission.apply(&mut sink, provider()).unwrap();
+    admission.remember_entry("old".into());
+    admission.remember_entry("new".into());
+    let page = IndexServiceEvent::ReconcileDirectory {
+        lookup_id: lookup_key(&req.request_id, 1),
+        volume_id: "v".into(),
+        old_id: "old".into(),
+        new_id: "new".into(),
+    };
+    assert!(matches!(
+        admission.apply(&mut sink, page),
+        Ok(Some(IndexServiceLookupResponse::Reconciled {
+            applied: false,
+            ..
+        }))
+    ));
+    assert!(matches!(
+        admission.apply(&mut sink, checkpoint()),
+        Err(IndexServiceCallError::Protocol(_))
+    ));
+    admission.apply(&mut sink, stale()).unwrap();
 }
 
 #[test]

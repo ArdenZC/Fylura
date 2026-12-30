@@ -207,6 +207,29 @@ struct AccessState {
     disposed: bool,
 }
 
+impl AccessState {
+    fn claimed_native_record(
+        &self,
+        request: &NativePreviewAccessResolveRequest,
+    ) -> Result<&AccessRecord, NativePreviewAccessError> {
+        if self.disposed {
+            return Err(NativePreviewAccessError::Disposed);
+        }
+        self.records
+            .get(&request.token)
+            .filter(|record| {
+                !record.revoked
+                    && record.native_claims > 0
+                    && record.expires_at > Instant::now()
+                    && record.session_id == request.session_id
+                    && record.request_id == request.request_id
+                    && record.source_version == request.source_version
+                    && record.host == request.host
+            })
+            .ok_or(NativePreviewAccessError::InvalidOrStale)
+    }
+}
+
 pub(crate) struct NativePreviewAccessRegistry {
     root: PathBuf,
     read_gate: Arc<MaterializationReadGate>,
@@ -611,25 +634,22 @@ impl NativePreviewAccessRegistry {
         self.prune_expired();
         let (path, expected_bytes) = {
             let state = lock(&self.state);
-            if state.disposed {
-                return Err(NativePreviewAccessError::Disposed);
-            }
-            let record = state
-                .records
-                .get(&request.token)
-                .ok_or(NativePreviewAccessError::InvalidOrStale)?;
-            if record.revoked
-                || record.native_claims == 0
-                || record.session_id != request.session_id
-                || record.request_id != request.request_id
-                || record.source_version != request.source_version
-                || record.host != request.host
-            {
-                return Err(NativePreviewAccessError::InvalidOrStale);
-            }
+            let record = state.claimed_native_record(request)?;
             (record.staged_path.clone(), record.bytes)
         };
         validate_staged_path(&path, expected_bytes)
+    }
+
+    /// Recheck a queued resize of an already bound view after the worker has
+    /// validated the staged file. Do not open, refresh or bind a file with
+    /// this check. The main thread never prunes staging or reads metadata here.
+    #[cfg(any(target_os = "macos", test))]
+    pub(crate) fn recheck_native_geometry(
+        &self,
+        request: &NativePreviewAccessResolveRequest,
+    ) -> Result<(), NativePreviewAccessError> {
+        validate_resolve_request(request)?;
+        lock(&self.state).claimed_native_record(request).map(|_| ())
     }
 
     fn release_claim(&self, token: &str) {

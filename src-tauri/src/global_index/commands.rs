@@ -9,7 +9,7 @@ use tauri::{Runtime, State, WebviewWindow};
 
 use super::{
     conditions::Matcher,
-    pages::{Plan, Position},
+    pages::{cursor_scope, Plan, Position},
     repository,
 };
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -90,7 +90,7 @@ pub async fn search_global_entries<R: Runtime>(
         }
         search_page(
             &db,
-            &coordinator,
+            || (coordinator.status(), coordinator.provider_status().ok()),
             request_id,
             normalized_query,
             &request,
@@ -122,7 +122,7 @@ fn readable(row: &mut GlobalSearchResult) -> bool {
 
 fn search_page(
     db: &Database,
-    coordinator: &GlobalIndexCoordinator,
+    status: impl FnOnce() -> (Result<GlobalIndexStatus, GlobalIndexError>, Option<String>),
     request_id: String,
     normalized_query: String,
     request: &GlobalSearchRequest,
@@ -133,7 +133,8 @@ fn search_page(
     let filters = &request.filters;
     let matcher = Matcher::compile(&normalized_query, filters)?;
     let token = request.cursor.as_deref().filter(|s| s.starts_with("s3-"));
-    let generation = db.filename_search.search_revision();
+    let entry_revision = db.filename_search.search_revision();
+    let transient_revision = db.filename_search.transient_revision();
     let transient = db.global_index_has_transient_catalog();
     let advanced = filters != &SearchFilters::default()
         && !(filters.mode.as_deref() == Some("literal")
@@ -169,16 +170,19 @@ fn search_page(
             &db.filename_search,
         )
         .map_err(global_index_database_error)?;
+        let scope =
+            cursor_scope(&tx, filters.source_id.as_deref()).map_err(global_index_database_error)?;
         let mut pos = Position::resume(
             token,
             &normalized_query,
             filters,
-            &source_revision,
-            generation,
+            &scope,
+            transient_revision,
         )?;
         if pos.offset != offset {
             return Err("global_search_cursor_stale".into());
         }
+        pos.bind_snapshot(entry_revision, &source_revision, offset);
         let plan = Plan {
             query: &normalized_query,
             filters,
@@ -240,6 +244,7 @@ fn search_page(
         let cursor = more.then(|| pos.save()).transpose()?;
         let snapshot = repository::GlobalSearchSnapshot {
             filename_first: false,
+            cursor_scope: scope,
             results,
             source_health,
             source_revision,
@@ -264,10 +269,11 @@ fn search_page(
             None,
             &normalized_query,
             filters,
-            &snapshot.source_revision,
-            generation,
+            &snapshot.cursor_scope,
+            transient_revision,
         )?;
-        if let Some(row) = snapshot.results.last() {
+        pos.bind_snapshot(entry_revision, &snapshot.source_revision, offset);
+        for row in &snapshot.results {
             pos.following_fast_page(row, &normalized_query, snapshot.filename_first);
         }
         snapshot.results = filter_live_transient_search_results(db, snapshot.results);
@@ -283,10 +289,21 @@ fn search_page(
     if cancelled() {
         return Err("global_search_superseded".into());
     }
-    if generation != db.filename_search.search_revision() && (token.is_some() || transient) {
+    // Check authorization after releasing the page's read snapshot. A write
+    // to an unrelated entry can wait for the next page's prefix check.
+    let current_scope = {
+        let mut conn = db.conn().map_err(global_index_database_error)?;
+        let tx = conn
+            .transaction()
+            .map_err(|_| "global_search_page_failed")?;
+        cursor_scope(&tx, filters.source_id.as_deref()).map_err(global_index_database_error)?
+    };
+    if current_scope != snapshot.cursor_scope
+        || transient_revision != db.filename_search.transient_revision()
+    {
         return Err("global_search_cursor_stale".into());
     }
-    let coordinator_status_result = coordinator.status();
+    let (coordinator_status_result, provider_status) = status();
     let coordinator_database_busy = coordinator_status_result
         .as_ref()
         .err()
@@ -311,7 +328,7 @@ fn search_page(
         index_status.last_error = Some("global_index_database_busy".to_string());
         index_status.collection_complete = false;
     }
-    index_status.provider_status = coordinator.provider_status().ok();
+    index_status.provider_status = provider_status;
     let has_enabled_sources = snapshot.source_health.iter().any(|source| source.enabled);
     if transient {
         index_status.collection_complete = false;
@@ -614,12 +631,17 @@ pub fn open_global_search_result(db: State<'_, Database>, entry_id: String) -> R
 }
 
 #[tauri::command]
-pub fn reveal_global_search_result(
+pub async fn reveal_global_search_result(
     db: State<'_, Database>,
     entry_id: String,
 ) -> Result<(), String> {
-    let entry = revalidated_global_entry(db.inner(), &entry_id)?;
-    crate::file_ops::reveal_in_folder(entry.path)
+    let db = db.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let entry = revalidated_global_entry(&db, &entry_id)?;
+        crate::file_ops::reveal_path(entry.path)
+    })
+    .await
+    .map_err(|_| "reveal_task_failed".to_string())?
 }
 
 async fn managed_db_task<T: Send + 'static>(
@@ -1060,6 +1082,120 @@ mod tests {
             cursor: None,
             filters: Default::default(),
         }
+    }
+
+    #[test]
+    fn n18_paging_survives_unrelated_writes_and_expires_on_scope_or_prefix_changes() {
+        let root = std::env::temp_dir().join(format!("n18-paging-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&root).unwrap();
+        let db = Database::open(root.join("isolated.sqlite3")).unwrap();
+        let mut volume = crate::global_index::tests::test_volume();
+        volume.provider = PROVIDER_RECURSIVE_FALLBACK.into();
+        volume.index_status = INDEX_STATUS_READY.into();
+        db.upsert_global_volume(&volume).unwrap();
+        db.conn()
+            .unwrap()
+            .execute_batch(
+                "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<257)
+             INSERT INTO global_entries(id,volume_id,platform_file_id,name,name_normalized,
+                path,path_normalized,extension,size,modified_at_fs,source_provider,last_seen_at)
+             SELECT printf('%04d',i),'gv_test',printf('native:%04d',i),
+                'report.pdf','report.pdf','/report.pdf','/report.pdf','pdf',i,
+                CASE WHEN i<=100 THEN 2 END,'recursive_fallback',1 FROM n;",
+            )
+            .unwrap();
+        let fetch = |req: &GlobalSearchRequest| {
+            let (id, query, offset) = validate_global_search_request(req)?;
+            search_page(
+                &db,
+                || {
+                    (
+                        db.global_index_status().map_err(GlobalIndexError::Database),
+                        None,
+                    )
+                },
+                id,
+                query,
+                req,
+                offset,
+                || false,
+            )
+        };
+        let mut req = request("paging", "report");
+        req.limit = 11;
+        let mut hits = Vec::new();
+        let mut first_cursor = None;
+        let mut previous_health = None;
+        for n in 0..30 {
+            let page = fetch(&req).unwrap();
+            assert_ne!(previous_health.as_ref(), Some(&page.source_revision));
+            previous_health = Some(page.source_revision);
+            hits.extend(page.results.into_iter().map(|r| r.size));
+            let Some(cursor) = page.next_cursor else {
+                break;
+            };
+            req.cursor = Some(cursor);
+            req.offset = page.next_offset.unwrap();
+            first_cursor.get_or_insert_with(|| req.clone());
+            let conn = db.conn().unwrap();
+            conn.execute(
+                "UPDATE global_volumes SET updated_at=updated_at+1 WHERE id='gv_test'",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO global_entries(id,volume_id,platform_file_id,name,name_normalized,
+                    path,path_normalized,extension,modified_at_fs,source_provider,last_seen_at)
+                 VALUES (printf('noise%04d',?1),'gv_test',printf('noise:%04d',?1),
+                    'noise.txt','noise.txt','/noise.txt','/noise.txt','txt',99,'recursive_fallback',?1+5)",
+                [n],
+            ).unwrap();
+        }
+        assert_eq!(hits, (1..=257).collect::<Vec<_>>());
+        let first_cursor = first_cursor.unwrap();
+        let stale = |request: &GlobalSearchRequest| {
+            assert_eq!(fetch(request).unwrap_err(), "global_search_cursor_stale");
+        };
+        let mut wrong = first_cursor.clone();
+        wrong.filters.extension = Some("pdf".into());
+        stale(&wrong);
+        wrong = first_cursor.clone();
+        wrong.offset += 1;
+        stale(&wrong);
+        assert_eq!(fetch(&first_cursor).unwrap().results[0].size, 12);
+        db.conn()
+            .unwrap()
+            .execute(
+                "UPDATE global_entries SET modified_at_fs=100 WHERE id='0257'",
+                [],
+            )
+            .unwrap();
+        stale(&first_cursor);
+        db.conn()
+            .unwrap()
+            .execute(
+                "UPDATE global_entries SET modified_at_fs=NULL WHERE id='0257'",
+                [],
+            )
+            .unwrap();
+        assert!(fetch(&first_cursor).is_ok());
+        for field in [
+            "coverage_pending=1",
+            "fts_bulk_build=1",
+            "scope_authorization_state='not_authorized'",
+            "enabled=0",
+        ] {
+            let conn = db.conn().unwrap();
+            conn.execute(&format!("UPDATE global_volumes SET {field}"), [])
+                .unwrap();
+            drop(conn);
+            stale(&first_cursor);
+            db.conn().unwrap().execute(
+                "UPDATE global_volumes SET coverage_pending=0,fts_bulk_build=0,scope_authorization_state='authorized',enabled=1", []
+            ).unwrap();
+        }
+        drop(db);
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

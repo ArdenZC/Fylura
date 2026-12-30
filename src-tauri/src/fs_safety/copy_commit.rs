@@ -2177,6 +2177,8 @@ fn windows_handle_entry_info(handle: &File) -> Result<WindowsHandleEntryInfo, At
     if unsafe { GetFileInformationByHandle(handle.as_raw_handle(), &mut info) } == 0 {
         return Err(AtomicMoveError::Io(io::Error::last_os_error()));
     }
+    cloud_metadata::ensure_tree_entry_available(handle, info.dwFileAttributes)
+        .map_err(AtomicMoveError::Io)?;
     Ok(WindowsHandleEntryInfo {
         is_directory: info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY != 0,
         unsupported_reparse: cloud_metadata::unsupported_reparse_handle(handle)
@@ -2298,6 +2300,9 @@ fn open_windows_child_for_tree(
         } else {
             FILE_READ_DATA
         };
+    // FILE_OPEN_NO_RECALL is not a valid directory option on NTFS.
+    // Inspect the reparse point itself and check availability on the handle
+    // before traversing a child or reading its data.
     let options = FILE_OPEN_REPARSE_POINT
         | FILE_SYNCHRONOUS_IO_NONALERT
         | if is_directory {

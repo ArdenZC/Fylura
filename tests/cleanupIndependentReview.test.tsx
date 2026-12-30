@@ -1064,6 +1064,68 @@ describe("Cleanup independent review behavior", () => {
     expect(button(t("storageCleanupPreviewSelectedSafeTrash")).disabled).toBe(false);
   });
 
+  it("bounds Safe finding reads before and after AI while preserving every required check", async () => {
+    const run = makeRun("run-selected-safe-bounded", "completed", 0, { safeCount: 50 });
+    const findings = Array.from({ length: run.safeCount }, (_, index) => makeSafeFinding(run, index));
+    const ids = findings.map((finding) => finding.id);
+    const before = deferred<void>();
+    const after = deferred<void>();
+    const analyzeCleanupCandidatesWithAI = vi.fn(async () => []);
+    const getAnalysisFinding = vi.fn(async (id: string) => {
+      const phase = analyzeCleanupCandidatesWithAI.mock.calls.length ? after : before;
+      await phase.promise;
+      if (id === ids[4]) throw new Error("unavailable");
+      if (id === ids[5]) return findings[0];
+      if (id === ids[6]) return { ...findings[6], runId: "wrong-run" };
+      return findings[ids.indexOf(id)];
+    });
+    const api = commonApi(run, {
+      listAnalysisRuns: async () => [run],
+      listAnalysisFindings: async () => ({ findings, nextCursor: null, limit: 100 }),
+      getAnalysisFinding,
+      analyzeCleanupCandidatesWithAI
+    });
+    await act(async () => root.render(createElement(CleanupView, { api, t })));
+    await flush();
+    await selectAllSafe();
+    await act(async () => button(t("storageCleanupAISelectedAnalyze")).click());
+    expect(getAnalysisFinding).toHaveBeenCalledTimes(4);
+    expect(analyzeCleanupCandidatesWithAI).not.toHaveBeenCalled();
+    await act(async () => before.resolve());
+    const eligible = ids.filter((_, index) => index < 4 || index > 6);
+    expect(analyzeCleanupCandidatesWithAI).toHaveBeenCalledWith(run.id, eligible);
+    expect(getAnalysisFinding).toHaveBeenCalledTimes(ids.length + 4);
+    await act(async () => after.resolve());
+    expect(getAnalysisFinding.mock.calls.map(([id]) => id)).toEqual([...ids, ...eligible]);
+    expect(container.textContent).toContain("评估请求完成");
+  });
+
+  it("stops scheduling Safe item reads if canceled before AI submission", async () => {
+    const run = makeRun("run-selected-safe-cancel-reads", "completed", 0, { safeCount: 8 });
+    const findings = Array.from({ length: run.safeCount }, (_, index) => makeSafeFinding(run, index));
+    const gate = deferred<void>();
+    const getAnalysisFinding = vi.fn(async (id: string) => {
+      await gate.promise;
+      return findings.find((finding) => finding.id === id);
+    });
+    const analyzeCleanupCandidatesWithAI = vi.fn();
+    const api = commonApi(run, {
+      listAnalysisRuns: async () => [run],
+      listAnalysisFindings: async () => ({ findings, nextCursor: null, limit: 100 }),
+      getAnalysisFinding,
+      analyzeCleanupCandidatesWithAI
+    });
+    await act(async () => root.render(createElement(CleanupView, { api, t })));
+    await flush();
+    await selectAllSafe();
+    await act(async () => button(t("storageCleanupAISelectedAnalyze")).click());
+    expect(getAnalysisFinding).toHaveBeenCalledTimes(4);
+    await act(async () => button(t("storageCleanupAISelectedCancel")).click());
+    await act(async () => gate.resolve());
+    expect(getAnalysisFinding).toHaveBeenCalledTimes(4);
+    expect(analyzeCleanupCandidatesWithAI).not.toHaveBeenCalled();
+  });
+
   it("localizes the backend current-assessment gate and never exposes the finding id", async () => {
     const run = makeRun("run-current-assessment-gate", "completed", 0, { safeCount: 1 });
     const safe = makeSafeFinding(run, 0);
@@ -1101,7 +1163,9 @@ describe("Cleanup independent review behavior", () => {
     const findings = Array.from({ length: 60 }, (_, index) => makeAcknowledgedFinding(run, index));
     const batch = deferred<AnalysisFinding[]>();
     const analyzeCleanupCandidatesWithAI = vi.fn(() => batch.promise);
+    const getAnalysisFinding = vi.fn(async (id: string) => findings.find((finding) => finding.id === id));
     const api = commonApi(run, {
+      getAnalysisFinding,
       listAnalysisRuns: async () => [run],
       getAnalysisRun: async () => run,
       listAnalysisFindings: async (request: { tier?: string }) => ({
@@ -1123,6 +1187,7 @@ describe("Cleanup independent review behavior", () => {
     await act(async () => batch.resolve([]));
     await flush(20);
 
+    expect(getAnalysisFinding.mock.calls.map(([id]) => id)).toEqual(findings.slice(0, 50).map((finding) => finding.id));
     expect(analyzeCleanupCandidatesWithAI).toHaveBeenCalledOnce();
     expect(container.textContent).toContain("重新核验已停止");
     expect(container.textContent).not.toContain("重新核验完成");

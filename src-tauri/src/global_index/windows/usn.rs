@@ -3,7 +3,9 @@ use super::mft::{
     MftRecord,
 };
 use super::{mft, volumes::volume_device_path};
-use crate::global_index::coordinator::{GlobalIndexError, GlobalIndexSink};
+use crate::global_index::coordinator::{
+    DirectoryReconciliation, GlobalIndexError, GlobalIndexSink,
+};
 use crate::global_index::models::{
     GlobalEntry, GlobalEntryInput, GlobalSourceDescriptor, PROVIDER_WINDOWS_MFT_USN,
 };
@@ -171,7 +173,7 @@ fn apply_records(
             // adjacent pair for the same physical directory. Split or
             // ambiguous events cannot safely advance the checkpoint.
             if let Some(next) = records.next_if(|next| rename_pair(&record, next)) {
-                if try_directory_pair(source, sink, &record, &next)? {
+                if try_directory_pair(source, sink, &record, &next, cancel)? {
                     // A close can repeat NEW_NAME for the same handle.
                     // Consume only the immediately adjacent duplicate.
                     records.next_if(|close| {
@@ -231,9 +233,15 @@ fn rename_pair(old: &MftRecord, new: &MftRecord) -> bool {
     old.reason & mask == USN_REASON_RENAME_OLD_NAME
         && new.reason & mask == USN_REASON_RENAME_NEW_NAME
         && new.attributes & 0x10 != 0
+        && (old.attributes | new.attributes) & 0x400 == 0
+        && !mft::is_ntfs_root_reference(&old.file_reference)
         && old.file_reference == new.file_reference
-        && old.parent_reference == new.parent_reference
-        && old.name != new.name
+        && (old.parent_reference != new.parent_reference || old.name != new.name)
+        && [old, new].into_iter().all(|record| {
+            record.file_reference != record.parent_reference
+                && !matches!(record.name.as_str(), "" | "." | "..")
+                && !record.name.contains([':', '\\', '/', '\0', '\u{fffd}'])
+        })
 }
 
 fn try_directory_pair(
@@ -241,9 +249,22 @@ fn try_directory_pair(
     sink: &mut dyn GlobalIndexSink,
     old: &MftRecord,
     new: &MftRecord,
+    cancel: &AtomicBool,
 ) -> Result<bool, GlobalIndexError> {
     let volume = &source.volume;
     let Some(new_path) = resolve_change_path(source, sink, new)? else {
+        return Ok(false);
+    };
+    // A move can cross a protected boundary without changing the basename.
+    // Never infer its old location from the destination parent.
+    let old_path = if old.parent_reference == new.parent_reference {
+        std::path::Path::new(&new_path)
+            .with_file_name(&old.name)
+            .to_string_lossy()
+            .into_owned()
+    } else if let Some(path) = resolve_change_path(source, sink, old)? {
+        path
+    } else {
         return Ok(false);
     };
     let old_entry = sink.find_entry_by_identity(
@@ -255,16 +276,25 @@ fn try_directory_pair(
     let root = std::path::Path::new(&volume.mount_path);
     let path = std::path::Path::new(&new_path);
     // The system-reserved boundary is independent of the user's scope
-    // mode. Never skip a legacy visible entry, a move or a boundary crossing.
+    // mode. Never skip a legacy visible entry or a boundary crossing.
     let reserved =
         |path: &std::path::Path| crate::global_index::coverage::reserved_tree(path, root, true);
-    if old_entry.as_ref().is_none_or(|row| row.is_stale)
-        && reserved(path)
-        && reserved(&path.with_file_name(&old.name))
-    {
-        return Ok(true);
+    if reserved(path) || reserved(std::path::Path::new(&old_path)) {
+        return Ok(reserved(path)
+            && reserved(std::path::Path::new(&old_path))
+            && old_entry
+                .as_ref()
+                .is_none_or(|row| row.is_stale && row.path == old_path));
     }
-    let Some(previous) = old_entry.filter(|entry| entry.is_directory) else {
+    let matches_record = |entry: &GlobalEntry, record: &MftRecord, path: &str| {
+        entry.is_directory
+            && entry.volume_id == volume.id
+            && entry.platform_file_id == record.file_reference
+            && entry.parent_platform_file_id == record.parent_reference
+            && entry.name == record.name
+            && entry.path == path
+    };
+    let Some(previous) = old_entry.filter(|entry| matches_record(entry, old, &old_path)) else {
         return Ok(false);
     };
     // The service projects this through the original caller's token. Reading
@@ -278,11 +308,20 @@ fn try_directory_pair(
         &new.name,
     )?;
     let Some(updated) = updated.filter(|entry| {
-        entry.is_directory && entry.is_stale == previous.is_stale && entry.path == input.path
+        matches_record(entry, new, &input.path) && entry.is_stale == previous.is_stale
     }) else {
         return Ok(false);
     };
-    sink.reconcile_directory(&volume.id, &previous.id, &updated.id)
+    loop {
+        if cancel.load(Ordering::Acquire) {
+            return Err(GlobalIndexError::Paused);
+        }
+        match sink.reconcile_directory(&volume.id, &previous.id, &updated.id)? {
+            DirectoryReconciliation::Pending => continue,
+            DirectoryReconciliation::Applied => return Ok(true),
+            DirectoryReconciliation::RebuildRequired => return Ok(false),
+        }
+    }
 }
 
 pub(crate) fn require_rebuild<T>(
@@ -543,6 +582,89 @@ mod tests {
         ] {
             let mut sink = Sink::default();
             assert!(apply_records(&descriptor, &mut sink, page, &AtomicBool::new(false)).unwrap());
+            assert_eq!((sink.writes, sink.reconciled), (0, 0));
+        }
+    }
+
+    #[test]
+    fn directory_move_with_same_name_uses_both_parent_references_and_finishes_all_pages() {
+        use super::super::service::p1_tests::{owned_entry, source, Sink};
+        let descriptor = GlobalSourceDescriptor { volume: source() };
+        let mut old = directory("相册", USN_REASON_RENAME_OLD_NAME);
+        old.parent_reference = "0001000000000041".into();
+        let mut new = directory("相册", USN_REASON_RENAME_NEW_NAME);
+        new.parent_reference = "0001000000000042".into();
+        let mut previous = owned_entry();
+        previous.is_directory = true;
+        previous.platform_file_id = old.file_reference.clone();
+        previous.parent_platform_file_id = old.parent_reference.clone();
+        previous.name = old.name.clone();
+        previous.path = r"Z:\a\相册".into();
+        let mut current = previous.clone();
+        current.id = "new".into();
+        current.parent_platform_file_id = new.parent_reference.clone();
+        current.path = r"Z:\b\相册".into();
+        let mut sink = Sink::default();
+        sink.parents
+            .insert(old.parent_reference.clone(), r"Z:\a".into());
+        sink.parents
+            .insert(new.parent_reference.clone(), r"Z:\b".into());
+        sink.set_lookup(previous.clone());
+        sink.renamed = Some(current);
+        sink.pending_pages = 3;
+        assert!(!apply_records(
+            &descriptor,
+            &mut sink,
+            vec![old.clone(), new.clone()],
+            &AtomicBool::new(false)
+        )
+        .unwrap());
+        assert_eq!(
+            (sink.batch_writes, sink.reconciled, sink.pending_pages),
+            (1, 1, 0)
+        );
+
+        let mut invalid = Sink::default();
+        invalid.parents = sink.parents;
+        previous.path = r"Z:\different\相册".into();
+        invalid.set_lookup(previous);
+        assert!(apply_records(
+            &descriptor,
+            &mut invalid,
+            vec![old, new],
+            &AtomicBool::new(false)
+        )
+        .unwrap());
+        assert_eq!((invalid.batch_writes, invalid.reconciled), (0, 0));
+    }
+
+    #[test]
+    fn directory_move_skips_only_when_both_actual_parents_are_reserved() {
+        use super::super::service::p1_tests::{source, Sink};
+        let descriptor = GlobalSourceDescriptor { volume: source() };
+        let mut old = directory("cache", USN_REASON_RENAME_OLD_NAME);
+        old.parent_reference = "0001000000000041".into();
+        let mut new = directory("cache", USN_REASON_RENAME_NEW_NAME);
+        new.parent_reference = "0001000000000042".into();
+        for (from, to, rebuild) in [
+            (r"Z:\$Recycle.Bin\a", r"Z:\$Recycle.Bin\b", false),
+            (r"Z:\work", r"Z:\$Recycle.Bin\b", true),
+            (r"Z:\$Recycle.Bin\a", r"Z:\work", true),
+        ] {
+            let mut sink = Sink::default();
+            sink.parents
+                .insert(old.parent_reference.clone(), from.into());
+            sink.parents.insert(new.parent_reference.clone(), to.into());
+            assert_eq!(
+                apply_records(
+                    &descriptor,
+                    &mut sink,
+                    vec![old.clone(), new.clone()],
+                    &AtomicBool::new(false)
+                )
+                .unwrap(),
+                rebuild
+            );
             assert_eq!((sink.writes, sink.reconciled), (0, 0));
         }
     }

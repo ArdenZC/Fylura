@@ -3,6 +3,7 @@
 //! not paths, managed imports, a clipboard filesystem or a second work queue.
 use super::*;
 mod clipboard;
+mod conflicts;
 pub(crate) mod image_copy;
 pub use image_copy::TransferPreviewIntent;
 mod retry;
@@ -59,6 +60,7 @@ struct TransferPlan {
     ticket_ids: Vec<String>,
     operations: Vec<OperationPreviewRequest>,
     trees: Vec<TreeGuard>,
+    merge_directories: Vec<conflicts::MergeDirectories>,
 }
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -925,20 +927,24 @@ impl FileWorkspaceRuntime {
         sources
             .into_iter()
             .map(|source| {
-                let path = validate_transfer_source_path(Path::new(&source.ticket.path))?;
+                let path = Path::new(&source.ticket.path);
+                archive::check_source_ready(path)?;
+                let path = validate_transfer_source_path(path)?;
                 if path.is_dir() != source.ticket.is_directory
                     || file_namespace_fingerprint(&path)? != source.identity
                 {
                     return Err("transfer_source_changed".into());
                 }
-                if let Some(guard) = source.tree_guard.as_ref() {
-                    validate_tree_guard(guard)?;
-                }
                 let directory_tree_fingerprint = source
                     .ticket
                     .is_directory
-                    .then(|| directory_tree_snapshot(&path))
+                    .then(|| zip_tree_snapshot(&path))
                     .transpose()?;
+                if source.tree_guard.as_ref().is_some_and(|guard| {
+                    directory_tree_fingerprint.as_ref() != Some(&guard.fingerprint)
+                }) {
+                    return Err("transfer_source_tree_changed".into());
+                }
                 Ok(archive::ZipSource {
                     path,
                     identity: source.identity,
@@ -962,7 +968,9 @@ impl FileWorkspaceRuntime {
         if source.ticket.is_directory {
             return Err("zip_archive_must_be_file".into());
         }
-        let path = validate_transfer_source_path(Path::new(&source.ticket.path))?;
+        let path = Path::new(&source.ticket.path);
+        archive::check_source_ready(path)?;
+        let path = validate_transfer_source_path(path)?;
         if !path
             .extension()
             .is_some_and(|extension| extension.eq_ignore_ascii_case("zip"))
@@ -1101,6 +1109,7 @@ impl FileWorkspaceRuntime {
                     ticket_ids: Vec::new(),
                     operations: vec![operation.clone()],
                     trees: Vec::new(),
+                    merge_directories: Vec::new(),
                 },
             );
             return Ok(TransferPreview {
@@ -1197,6 +1206,8 @@ impl FileWorkspaceRuntime {
                 }
             }
         }
+        let selected_paths = conflicts::SelectedPaths::new(&request, &sources);
+        let mut merge_directories = Vec::new();
         let mut operations = Vec::new();
         let mut rows = Vec::new();
         let mut reserved = HashSet::new();
@@ -1237,10 +1248,15 @@ impl FileWorkspaceRuntime {
                 if file_namespace_fingerprint(Path::new(&source.ticket.path))? != source.identity {
                     return Err("transfer_source_changed".into());
                 }
-                if source
-                    .tree_guard
-                    .as_ref()
-                    .is_some_and(|guard| directory.starts_with(&guard.root))
+                // Browse and basket tickets are also used for namespace-only
+                // actions. Their capture need not have walked the source tree.
+                if source.ticket.is_directory
+                    && matches!(
+                        request.action,
+                        TransferAction::Copy | TransferAction::Move | TransferAction::Duplicate
+                    )
+                    && PathBuf::from(transfer_target_key(&directory))
+                        .starts_with(transfer_target_key(Path::new(&source.ticket.path)))
                 {
                     return Err("transfer_directory_into_itself".into());
                 }
@@ -1282,6 +1298,7 @@ impl FileWorkspaceRuntime {
                     return Err("transfer_rename_name_unchanged".into());
                 }
                 let source_path = Path::new(&source.ticket.path);
+                selected_paths.check_source(source_path)?;
                 let target_for_name = |name: &str| -> Result<PathBuf, String> {
                     if request.action == TransferAction::Rename {
                         validate_safe_file_name(name)?;
@@ -1396,12 +1413,11 @@ impl FileWorkspaceRuntime {
                             return Err("transfer_conflict_type_mismatch".into());
                         }
                         if source_metadata.is_dir() {
+                            selected_paths.check_merge_target(&target)?;
                             merge_directory = true;
                         } else {
-                            overwrite_identity = Some(
-                                crate::fs_safety::capture_namespace_identity_only(&target, None)
-                                    .map_err(|error| error.to_string())?,
-                            );
+                            overwrite_identity =
+                                Some(conflicts::replacement_identity(source_path, &target)?);
                         }
                     }
                 }
@@ -1433,12 +1449,19 @@ impl FileWorkspaceRuntime {
                 // tree. Reuse that verified fingerprint to bind the new
                 // operation ID instead of repeating the full walk.
                 let mut planned = if merge_directory {
+                    if validated_tree_fingerprint.is_none() {
+                        trees.push(TreeGuard {
+                            root: source_path.to_path_buf(),
+                            fingerprint: directory_tree_snapshot(source_path)?,
+                        });
+                    }
                     build_directory_merge_operations(
                         &source.file_id,
                         source_path,
                         &target,
                         &directory,
                         request.action,
+                        &mut merge_directories,
                     )?
                 } else {
                     let mut operation = make_operation_with_tree_fingerprint(
@@ -1536,6 +1559,7 @@ impl FileWorkspaceRuntime {
                     ticket_ids: request.ticket_ids,
                     operations,
                     trees,
+                    merge_directories,
                 },
             );
         }
@@ -1620,11 +1644,21 @@ impl FileWorkspaceRuntime {
                 }
             }
         }
+        for pair in &plan.merge_directories {
+            pair.revalidate()?;
+        }
         let mut validated_trees = HashMap::<String, String>::new();
         for guard in &plan.trees {
             validated_trees.insert(normalize_path(&guard.root), validate_tree_guard(guard)?);
         }
         for operation in &plan.operations {
+            if matches!(
+                operation.operation_type.as_str(),
+                "copy" | "duplicate" | "move" | "rename"
+            ) && path_entry_exists(Path::new(&operation.target_path))?
+            {
+                return Err("transfer_target_exists".into());
+            }
             let tree_fingerprint = validated_trees
                 .get(&operation.source_path)
                 .map(String::as_str);
@@ -1784,13 +1818,7 @@ fn validate_transfer_source_path(path: &Path) -> Result<PathBuf, String> {
     {
         return Err(FileOpError::UnsafePathTraversal.to_string());
     }
-    let metadata = std::fs::symlink_metadata(path).map_err(|error| {
-        if error.kind() == std::io::ErrorKind::NotFound {
-            FileOpError::SourceMissing.to_string()
-        } else {
-            FileOpError::Io(error).to_string()
-        }
-    })?;
+    let metadata = super::validation::operation_source_metadata(path)?;
     if metadata.is_dir() {
         let directory =
             VerifiedDirectory::open_existing(path).map_err(|error| error.to_string())?;
@@ -1864,9 +1892,11 @@ fn snapshot(
         action,
         TransferAction::Copy | TransferAction::Move | TransferAction::Duplicate
     ) && source_is_directory
-        && canonical_root.starts_with(&source)
     {
-        return Err("transfer_directory_into_itself".into());
+        if canonical_root.starts_with(&source) {
+            return Err("transfer_directory_into_itself".into());
+        }
+        validate_sync_directories(&source, target)?;
     }
     let nearest_identity = if matches!(
         action,
@@ -1997,6 +2027,7 @@ fn build_directory_merge_operations(
     target_root: &Path,
     destination_root: &Path,
     action: TransferAction,
+    merge_directories: &mut Vec<conflicts::MergeDirectories>,
 ) -> Result<Vec<OperationPreviewRequest>, String> {
     fn visit(
         file_id: &str,
@@ -2005,12 +2036,22 @@ fn build_directory_merge_operations(
         destination_root: &Path,
         action: TransferAction,
         output: &mut Vec<OperationPreviewRequest>,
+        merge_directories: &mut Vec<conflicts::MergeDirectories>,
     ) -> Result<(), String> {
+        if merge_directories.len() >= LIMIT {
+            return Err("transfer_operation_limit_1000".into());
+        }
+        #[cfg(windows)]
+        ensure_transfer_source_content_ready(source_dir)?;
+        merge_directories.push(conflicts::MergeDirectories::capture(
+            source_dir, target_dir,
+        )?);
         let mut entries = std::fs::read_dir(source_dir)
             .map_err(|error| error.to_string())?
             .collect::<Result<Vec<_>, _>>()
             .map_err(|error| error.to_string())?;
         entries.sort_by_key(|entry| entry.file_name());
+        let mut targets = HashSet::new();
         for entry in entries {
             if output.len() >= LIMIT {
                 return Err("transfer_operation_limit_1000".into());
@@ -2022,6 +2063,9 @@ fn build_directory_merge_operations(
                 .map_err(|_| "transfer_target_invalid")?;
             validate_safe_file_name(&name)?;
             let target = target_dir.join(&name);
+            if !targets.insert(transfer_target_key(&target)) {
+                return Err("transfer_target_exists".into());
+            }
             let source_metadata =
                 std::fs::symlink_metadata(&source).map_err(|error| error.to_string())?;
             if !source_metadata.is_dir() && !source_metadata.is_file() {
@@ -2036,14 +2080,20 @@ fn build_directory_merge_operations(
                         return Err("transfer_conflict_type_mismatch".into());
                     }
                     if source_metadata.is_dir() {
-                        visit(file_id, &source, &target, destination_root, action, output)?;
+                        visit(
+                            file_id,
+                            &source,
+                            &target,
+                            destination_root,
+                            action,
+                            output,
+                            merge_directories,
+                        )?;
                         if action == TransferAction::Move {
                             output.push(make_empty_directory_trash_operation(&source)?);
                         }
                     } else {
-                        let identity =
-                            crate::fs_safety::capture_namespace_identity_only(&target, None)
-                                .map_err(|error| error.to_string())?;
+                        let identity = conflicts::replacement_identity(&source, &target)?;
                         let mut operation =
                             make_operation(file_id, &source, destination_root, &target, action)?;
                         operation.operation_type = match action {
@@ -2080,6 +2130,7 @@ fn build_directory_merge_operations(
         destination_root,
         action,
         &mut operations,
+        merge_directories,
     )?;
     Ok(operations)
 }
@@ -2390,9 +2441,9 @@ fn revalidate_with_tree_fingerprint(
         return Err("operation_preview_stale".into());
     }
     if let Some(expected) = overwrite_identity.as_ref() {
-        let actual = crate::fs_safety::capture_namespace_identity_only(
+        let actual = conflicts::replacement_identity(
+            Path::new(&operation.source_path),
             Path::new(&operation.target_path),
-            None,
         )
         .map_err(|_| "transfer_target_changed")?;
         if !crate::fs_safety::identity_matches(expected, &actual) {
@@ -3222,7 +3273,7 @@ pub(crate) fn complete_browse_selection_batch(
     let mut source_retirement_root_creations = HashSet::new();
     for log in logs.iter().filter(|log| log.status == "success") {
         let log_source = Path::new(&log.path_before);
-        let key = transfer_target_key(log_source);
+        let key = transfer_source_key(log_source);
         if matches!(
             log.operation_type.as_str(),
             "move" | "move_to_trash" | "move_to_system_trash"
@@ -3253,7 +3304,7 @@ pub(crate) fn complete_browse_selection_batch(
         let Some(origin) = &source.browse_selection else {
             continue;
         };
-        let key = transfer_target_key(Path::new(&source.ticket.path));
+        let key = transfer_source_key(Path::new(&source.ticket.path));
         let successful_removal = successful_removals.contains(&key);
         let creates_safe_trash_root = safe_trash_root_creations.contains(&key);
         let creates_source_retirement_root = source_retirement_root_creations.contains(&key);
@@ -3280,6 +3331,24 @@ pub(crate) fn complete_browse_selection_batch(
 }
 
 pub(crate) fn directory_tree_snapshot(root: &Path) -> Result<String, String> {
+    directory_tree_snapshot_checked(root, |path| {
+        #[cfg(windows)]
+        super::validation::operation_source_metadata(path)?;
+        #[cfg(not(windows))]
+        let _ = path;
+        Ok(())
+    })
+}
+
+pub(super) fn zip_tree_snapshot(root: &Path) -> Result<String, String> {
+    directory_tree_snapshot_checked(root, archive::check_source_ready)
+}
+
+fn directory_tree_snapshot_checked(
+    root: &Path,
+    check_entry: fn(&Path) -> Result<(), String>,
+) -> Result<String, String> {
+    check_entry(root)?;
     let root_identity = crate::fs_safety::capture_source_object_identity(root)
         .map_err(|error| error.to_string())?;
     if !root.is_dir() {
@@ -3299,6 +3368,7 @@ pub(crate) fn directory_tree_snapshot(root: &Path) -> Result<String, String> {
         &mut entry_count,
         &mut snapshot,
         root_namespace.platform_volume_id.as_deref(),
+        check_entry,
     )?;
     Ok(snapshot.finish())
 }
@@ -3381,14 +3451,20 @@ fn collect_directory_tree(
     entry_count: &mut usize,
     snapshot: &mut TransferTreeSnapshot,
     root_volume: Option<&str>,
+    check_entry: fn(&Path) -> Result<(), String>,
 ) -> Result<(), String> {
     if depth >= EXTERNAL_TREE_DEPTH_LIMIT {
         return Err("transfer_directory_depth_limit".into());
     }
+    #[cfg(windows)]
+    ensure_transfer_source_content_ready(directory)?;
     for entry in std::fs::read_dir(directory).map_err(|error| error.to_string())? {
         *entry_count = (*entry_count).saturating_add(1);
         let entry = entry.map_err(|error| error.to_string())?;
         let path = entry.path();
+        // ZIP needs local bytes. Reject placeholders before validating
+        // a file's canonical path or descending into a provider directory.
+        check_entry(&path)?;
         let physical_identity = crate::fs_safety::capture_source_object_identity(&path)
             .map_err(|error| error.to_string())?;
         let identity = file_namespace_fingerprint(&path)?;
@@ -3406,7 +3482,15 @@ fn collect_directory_tree(
                 format!("{relative_display}:directory:{physical_identity:?}:{identity:?}"),
                 *entry_count,
             )?;
-            collect_directory_tree(root, &path, depth + 1, entry_count, snapshot, root_volume)?;
+            collect_directory_tree(
+                root,
+                &path,
+                depth + 1,
+                entry_count,
+                snapshot,
+                root_volume,
+                check_entry,
+            )?;
         } else if path.is_file() {
             validate_source_path(&path)?;
             snapshot.push(
@@ -3511,6 +3595,16 @@ fn validate_sync_directories(source: &Path, target: &Path) -> Result<(), String>
 }
 
 fn transfer_target_key(path: &Path) -> String {
+    // The destination may be a case-insensitive APFS volume. Do not use
+    // this conservative reservation key to attribute source-side removals.
+    if cfg!(any(windows, target_os = "macos")) {
+        crate::path_identity::normalize_for_compare(path).to_lowercase()
+    } else {
+        normalize_path(path)
+    }
+}
+
+fn transfer_source_key(path: &Path) -> String {
     let normalized = normalize_path(path);
     if cfg!(windows) {
         normalized.to_lowercase()
@@ -3841,16 +3935,12 @@ pub(crate) async fn extract_zip_registered<R: Runtime>(
             },
         );
         let mut last_progress_at = std::time::Instant::now();
-        let mut same_name_directory_created = false;
         let result = reconciliation::with_reconciliation_wake(&app, db, &paths, || {
-            if same_name_target {
-                same_name_directory_created = archive::ensure_extract_destination(&destination)?;
-                archive::validate_destination_directory(&destination)?;
-            }
             archive::extract_zip(
                 &source.path,
                 &source.identity,
                 &destination,
+                same_name_target,
                 request.conflict_policy,
                 &cancel_flag,
                 |progress| {
@@ -3861,16 +3951,6 @@ pub(crate) async fn extract_zip_registered<R: Runtime>(
                 },
             )
         });
-        let result = match result {
-            Err(error)
-                if same_name_directory_created && !error.starts_with("zip_extract_partial:") =>
-            {
-                Err(format!(
-                    "zip_extract_partial:destination_folder_created:{error}"
-                ))
-            }
-            result => result,
-        };
         match result {
             Ok(_) => {
                 emit_terminal_zip_progress(&emitter, &batch_id, "completed");

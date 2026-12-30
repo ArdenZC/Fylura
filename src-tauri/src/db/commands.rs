@@ -143,16 +143,21 @@ pub fn get_file_library_selection_summary<R: Runtime>(
 }
 
 #[tauri::command]
-pub fn reveal_file_library_entry<R: Runtime>(
+pub async fn reveal_file_library_entry<R: Runtime>(
     window: WebviewWindow<R>,
     db: State<'_, Database>,
     file_id: String,
 ) -> Result<(), String> {
     require_main_window(&window)?;
-    let path = db
-        .resolve_file_library_path(&file_id)
-        .map_err(command_error)?;
-    crate::file_ops::reveal_in_folder(path)
+    let db = db.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let path = db
+            .resolve_file_library_path(&file_id)
+            .map_err(command_error)?;
+        crate::file_ops::reveal_path(path)
+    })
+    .await
+    .map_err(|_| "library_reveal_task_failed".to_string())?
 }
 
 #[tauri::command]
@@ -244,23 +249,28 @@ pub fn delete_library_saved_view<R: Runtime>(
 }
 
 #[tauri::command]
-pub fn create_organization_plan<R: Runtime>(
+pub async fn create_organization_plan<R: Runtime>(
     window: WebviewWindow<R>,
     db: State<'_, Database>,
     runtime: State<'_, crate::file_workspace::integration::FileWorkspaceRuntimeOwner>,
     request: CreateOrganizationPlanCommand,
 ) -> Result<OrganizationPlanDto, String> {
     require_main_window(&window)?;
+    let db = db.inner().clone();
     match request {
         CreateOrganizationPlanCommand::Managed(request) => {
-            db.create_organization_plan(request).map_err(command_error)
+            tauri::async_runtime::spawn_blocking(move || db.create_organization_plan(request))
         }
         CreateOrganizationPlanCommand::OneOff(request) => {
             let runtime = runtime.acquire_for_window(&window)?;
-            db.create_one_off_organization_plan(request, &runtime)
-                .map_err(command_error)
+            tauri::async_runtime::spawn_blocking(move || {
+                db.create_one_off_organization_plan(request, &runtime)
+            })
         }
     }
+    .await
+    .map_err(|_| "organization_plan_creation_task_failed".to_string())?
+    .map_err(command_error)
 }
 
 #[tauri::command]

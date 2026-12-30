@@ -43,6 +43,14 @@ pub enum GlobalIndexError {
     Paused,
 }
 
+#[cfg(windows)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DirectoryReconciliation {
+    Pending,
+    Applied,
+    RebuildRequired,
+}
+
 pub trait GlobalIndexSink: Send {
     #[cfg(windows)]
     fn reconcile_directory(
@@ -50,8 +58,8 @@ pub trait GlobalIndexSink: Send {
         _volume_id: &str,
         _old_id: &str,
         _new_id: &str,
-    ) -> Result<bool, GlobalIndexError> {
-        Ok(false)
+    ) -> Result<DirectoryReconciliation, GlobalIndexError> {
+        Ok(DirectoryReconciliation::RebuildRequired)
     }
 
     fn defer_initial_mft_metadata(&self, _volume_id: &str) -> bool {
@@ -463,10 +471,24 @@ impl GlobalIndexCoordinator {
     ) -> Result<(), GlobalIndexError> {
         let mut rules = Some(rules);
         let mut committed = false;
+        let mut service_operation = None;
         let lifecycle_result = self.provider.update_coverage_lifecycle(&mut || {
+            // Capture only the old operation. A successor can start after the
+            // policy commits and must not inherit this cancellation.
+            let previous = self
+                .state
+                .lock()
+                .map_err(|_| GlobalIndexError::Provider("coordinator state lock poisoned".into()))?
+                .active_source
+                .as_ref()
+                .map(|(_, token)| token.clone());
             self.db
                 .save_global_index_coverage(expected, mode, rules.take().unwrap_or_default())?;
             committed = true;
+            if let Some(token) = previous {
+                token.cancel();
+                service_operation = token.service_operation.get().cloned();
+            }
             Ok(true)
         });
         if !committed {
@@ -476,6 +498,13 @@ impl GlobalIndexCoordinator {
         let mut recovery_errors = Vec::new();
         if let Err(error) = lifecycle_result {
             recovery_errors.push(error.to_string());
+        }
+        // Do not hold a publication gate, DB lease or coordinator lock
+        // while calling the service. Never pause another session's work.
+        if let Some(target) = service_operation {
+            if let Err(error) = self.provider.cancel_service_operation(&target) {
+                recovery_errors.push(error.to_string());
+            }
         }
         if let Err(error) = self.start() {
             recovery_errors.push(format!("recovery worker start failed: {error}"));
@@ -662,6 +691,8 @@ struct SourceOperationContext {
     route: SourceOperationRoute,
     provider: String,
     scope_observation: super::coverage::ObservationCache,
+    #[cfg(windows)]
+    pending_rename: Option<super::windows::rename::RenamePlan>,
 }
 
 #[derive(Debug, Default)]
@@ -796,6 +827,8 @@ impl<'a> DatabaseIndexSink<'a> {
                 route,
                 provider: source.provider.clone(),
                 scope_observation: super::coverage::ObservationCache::default(),
+                #[cfg(windows)]
+                pending_rename: None,
             },
         );
         self.write_timings
@@ -1141,44 +1174,79 @@ impl GlobalIndexSink for DatabaseIndexSink<'_> {
         volume_id: &str,
         old_id: &str,
         new_id: &str,
-    ) -> Result<bool, GlobalIndexError> {
+    ) -> Result<DirectoryReconciliation, GlobalIndexError> {
+        use super::windows::{rename::RenamePlan, service::visibility};
+        use DirectoryReconciliation::{Applied, Pending, RebuildRequired};
+        self.cancellation.check()?;
         let owner = self.owner(volume_id)?.clone();
-        if !self
-            .operation_context
-            .get(volume_id)
-            .is_some_and(|context| context.kind == SourceOperationKind::Incremental)
-        {
-            return Ok(false);
-        }
-        let Some(plan) = super::windows::rename::prepare(&self.db, volume_id, old_id, new_id)?
-        else {
-            return Ok(false);
+        let Some(context) = self.operation_context.get_mut(volume_id).filter(|context| {
+            context.kind == SourceOperationKind::Incremental
+                && context.provider == PROVIDER_WINDOWS_MFT_USN
+        }) else {
+            return Ok(RebuildRequired);
         };
-        let entries = plan.entries;
-        if !entries.is_empty() {
-            let (decisions, _, _) = self
-                .db
-                .preflight_global_entries_batch_owned(
-                    &entries,
-                    &owner,
-                    &mut super::coverage::ObservationCache::default(),
-                )
+        // No SQLite reader or writer is held while opening user paths.
+        let (plan, mut batch) = {
+            let mut conn = self.db.conn()?;
+            let tx = conn.transaction().map_err(DbError::from)?;
+            super::repository::ensure_source_operation_owner_tx(&tx, &owner)
                 .map_err(Self::map_owned_write_error)?;
-            if !decisions.iter().all(|decision| {
-                matches!(
-                    (plan.ancestors_only, decision),
-                    (false, super::coverage::Decision::Include)
-                        | (true, super::coverage::Decision::MinimalAncestor(_))
-                )
-            }) {
-                return Ok(false);
-            }
-            self.write_batch(&entries)?;
+            let mut plan = match context.pending_rename.take() {
+                Some(plan) if plan.matches(volume_id, old_id, new_id) => plan,
+                Some(_) => return Ok(RebuildRequired),
+                None => {
+                    let Some(plan) = RenamePlan::start(&tx, volume_id, old_id, new_id)? else {
+                        return Ok(RebuildRequired);
+                    };
+                    plan
+                }
+            };
+            let Some(batch) = plan.next_batch(&tx, self.db.path())? else {
+                return Ok(RebuildRequired);
+            };
+            (plan, batch)
+        };
+        if !plan.parents_readable() {
+            return Ok(RebuildRequired);
         }
-        // A crash before either write finishes leaves the old USN cursor in
-        // place. Never retire the old directory before updating its children.
+        for entry in &mut batch.observations {
+            self.cancellation.check()?;
+            if !visibility::readable_for_rename(entry) {
+                return Ok(RebuildRequired);
+            }
+        }
+        let (decisions, revision, _) = self
+            .db
+            .preflight_global_entries_batch_owned(
+                &batch.observations,
+                &owner,
+                &mut super::coverage::ObservationCache::default(),
+            )
+            .map_err(Self::map_owned_write_error)?;
+        if !plan.admits(&batch, &decisions, revision) {
+            return Ok(RebuildRequired);
+        }
+        let updates = batch.updates();
+        if !updates.is_empty() && self.write_batch(updates)? != updates.len() {
+            return Ok(RebuildRequired);
+        }
+        {
+            let conn = self.db.conn()?;
+            if !batch.published(&conn)? {
+                return Ok(RebuildRequired);
+            }
+        }
+        if !batch.complete {
+            self.operation_context
+                .get_mut(volume_id)
+                .ok_or_else(|| {
+                    GlobalIndexError::ServiceProtocol("missing directory replay context".into())
+                })?
+                .pending_rename = Some(plan);
+            return Ok(Pending);
+        }
         self.mark_entry_stale(old_id)?;
-        Ok(true)
+        Ok(Applied)
     }
 
     fn defer_initial_mft_metadata(&self, volume_id: &str) -> bool {
@@ -1540,6 +1608,16 @@ impl GlobalIndexSink for DatabaseIndexSink<'_> {
         journal_id: Option<&str>,
         journal_cursor: Option<&str>,
     ) -> Result<(), GlobalIndexError> {
+        #[cfg(windows)]
+        if self
+            .operation_context
+            .get(volume_id)
+            .is_some_and(|context| context.pending_rename.is_some())
+        {
+            return Err(GlobalIndexError::ServiceProtocol(
+                "checkpoint during directory reconciliation".into(),
+            ));
+        }
         let owner = self.owner(volume_id)?.clone();
         self.flush_deferred_initial_mft(volume_id, &owner)?;
         self.cancellation.check()?;
@@ -1627,7 +1705,7 @@ impl GlobalIndexSink for DatabaseIndexSink<'_> {
         self.cancellation.check()?;
         let owner = self.owner(volume_id)?;
         self.db
-            .mark_global_entries_stale_for_volume_owned(owner)
+            .mark_global_entries_stale_for_volume_cancellable(owner, &self.cancellation)
             .map_err(Self::map_owned_write_error)?;
         if self.should_defer_initial_mft(volume_id) {
             self.db
@@ -2667,7 +2745,7 @@ mod tests {
 
     #[test]
     fn coverage_change_reports_committed_state_when_provider_lifecycle_release_fails() {
-        struct LifecycleFailureProvider;
+        struct LifecycleFailureProvider(Arc<Mutex<Vec<String>>>);
         impl GlobalIndexProvider for LifecycleFailureProvider {
             fn discover_sources(&self) -> Result<Vec<GlobalSourceDescriptor>, GlobalIndexError> {
                 Err(GlobalIndexError::Provider(
@@ -2699,6 +2777,10 @@ mod tests {
             fn shutdown(&self) -> Result<(), GlobalIndexError> {
                 Ok(())
             }
+            fn cancel_service_operation(&self, id: &str) -> Result<(), GlobalIndexError> {
+                self.0.lock().unwrap().push(id.to_owned());
+                Ok(())
+            }
             fn update_coverage_lifecycle(
                 &self,
                 update: &mut dyn FnMut() -> Result<bool, GlobalIndexError>,
@@ -2716,11 +2798,28 @@ mod tests {
         volume.enabled = true;
         db.upsert_global_volume(&volume)
             .expect("seed authorized source");
+        let cancelled = Arc::new(Mutex::new(Vec::new()));
         let coordinator = GlobalIndexCoordinator::with_provider(
             db.clone(),
-            Arc::new(LifecycleFailureProvider),
+            Arc::new(LifecycleFailureProvider(cancelled.clone())),
             Arc::new(GlobalIndexWakeSlot::default()),
         );
+
+        let previous = Arc::new(SourceCancellation::default());
+        previous
+            .service_operation
+            .set("old-coverage".into())
+            .unwrap();
+        coordinator.state.lock().unwrap().active_source =
+            Some((volume.id.clone(), previous.clone()));
+        let stale = coordinator.set_coverage_policy(
+            0,
+            crate::global_index::coverage::CoverageMode::BroadCoverage,
+            vec![],
+        );
+        assert!(stale.is_err());
+        assert!(!previous.is_cancelled());
+        assert!(cancelled.lock().unwrap().is_empty());
 
         let error = coordinator
             .set_coverage_policy(
@@ -2732,6 +2831,8 @@ mod tests {
         assert!(error
             .to_string()
             .contains("global_index_change_committed_recovery_pending"));
+        assert!(previous.is_cancelled());
+        assert_eq!(*cancelled.lock().unwrap(), ["old-coverage"]);
         coordinator.pause().expect("stop isolated provider worker");
 
         let snapshot = db.global_index_coverage().expect("read committed policy");

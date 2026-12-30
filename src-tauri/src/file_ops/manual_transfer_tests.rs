@@ -3563,6 +3563,7 @@ fn transfer_destination_browse_binding_rejects_another_directory_or_rebound_root
 }
 
 mod background;
+mod conflicts;
 mod duplicate_review;
 
 #[test]

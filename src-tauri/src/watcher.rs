@@ -1034,6 +1034,9 @@ fn stop_watcher(
 ) {
     stop_requested.store(true, Ordering::Release);
     let _ = tx.try_send(WatcherInput::Stop);
+    // The event channel wakes an idle receiver. Backoff parks the same
+    // dedicated worker without draining or discarding incoming events.
+    handle.thread().unpark();
     let _ = handle.join();
 }
 
@@ -1124,29 +1127,56 @@ fn signal_overflow(burst_active: &AtomicBool, signal: &AtomicBool) {
     }
 }
 
-pub(crate) fn bounded_retry<T, E, Operation, Delay>(
+pub(crate) fn bounded_retry<T, E>(
     max_attempts: usize,
-    mut operation: Operation,
-    mut delay: Delay,
-) -> Result<T, E>
-where
-    Operation: FnMut() -> Result<T, E>,
-    Delay: FnMut(usize),
-{
-    let attempts = max_attempts.max(1);
-    let mut last_error = None;
-    for attempt in 0..attempts {
+    operation: impl FnMut() -> Result<T, E>,
+    mut delay: impl FnMut(usize),
+) -> Result<T, E> {
+    bounded_retry_while(max_attempts, operation, |attempt| {
+        delay(attempt);
+        true
+    })
+}
+
+fn bounded_retry_while<T, E>(
+    max_attempts: usize,
+    mut operation: impl FnMut() -> Result<T, E>,
+    mut wait_to_retry: impl FnMut(usize) -> bool,
+) -> Result<T, E> {
+    let mut attempt = 0;
+    loop {
         match operation() {
             Ok(value) => return Ok(value),
             Err(error) => {
-                last_error = Some(error);
-                if attempt + 1 < attempts {
-                    delay(attempt);
+                if attempt + 1 >= max_attempts || !wait_to_retry(attempt) {
+                    return Err(error);
                 }
+                attempt += 1;
             }
         }
     }
-    Err(last_error.expect("bounded retry always records an error"))
+}
+
+fn retry_watcher_while_running<T>(
+    stop_requested: &AtomicBool,
+    max_attempts: usize,
+    delays: &[Duration],
+    operation: impl FnMut() -> Result<T, DbError>,
+) -> Result<T, DbError> {
+    if stop_requested.load(Ordering::Acquire) {
+        return Err(DbError::Validation("watcher_stopped".into()));
+    }
+    bounded_retry_while(max_attempts, operation, |attempt| {
+        let deadline = Instant::now() + delays[attempt.min(delays.len() - 1)];
+        while !stop_requested.load(Ordering::Acquire) {
+            let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+                return true;
+            };
+            // A spurious wake must not shorten the backoff.
+            thread::park_timeout(remaining);
+        }
+        false
+    })
 }
 
 /// Pending work is bounded by the configured roots. A dropped event with no
@@ -1309,7 +1339,15 @@ fn run_backend_watcher_loop<R: Runtime>(
         }
         if pending.gap.is_none() {
             if let Some(payload) = coalesce_payloads(payloads) {
-                process_backend_payload(&app, &db, &jobs, &dedupe_jobs, payload, &mut pending);
+                process_backend_payload(
+                    &app,
+                    &db,
+                    &jobs,
+                    &dedupe_jobs,
+                    payload,
+                    &mut pending,
+                    &stop_requested,
+                );
             }
         }
     }
@@ -1322,7 +1360,11 @@ fn process_backend_payload<R: Runtime>(
     dedupe_jobs: &DedupeJobManager,
     payload: FileWatchEvent,
     pending: &mut PendingWatcherRecovery,
+    stop_requested: &AtomicBool,
 ) {
+    if stop_requested.load(Ordering::Acquire) {
+        return;
+    }
     native_qa_watcher_trace("coalesced_payload", || {
         let paths = payload
             .paths
@@ -1342,7 +1384,12 @@ fn process_backend_payload<R: Runtime>(
             extended_prefix_count,
         )
     });
-    let Ok(configs) = retry_watcher_admission(|| db.list_watcher_root_configs()) else {
+    let Ok(configs) = retry_watcher_while_running(stop_requested, 3, &WATCHER_RETRY_DELAYS, || {
+        db.list_watcher_root_configs()
+    }) else {
+        if stop_requested.load(Ordering::Acquire) {
+            return;
+        }
         // The event cannot be assigned without the current root list. Prefer
         // durable reconciliation over silently discarding an unknown subset.
         pending.gap = Some((
@@ -1379,6 +1426,9 @@ fn process_backend_payload<R: Runtime>(
     let mut roots_requiring_reconciliation = HashSet::new();
 
     for path in paths {
+        if stop_requested.load(Ordering::Acquire) {
+            return;
+        }
         let matches = configs
             .iter()
             .filter(|root| path_within_root(&root.path, &path))
@@ -1418,7 +1468,10 @@ fn process_backend_payload<R: Runtime>(
     }
 
     for (root_id, paths) in ambiguous {
-        let batch = match begin_watcher_batch(app, db, &root_id) {
+        if stop_requested.load(Ordering::Acquire) {
+            return;
+        }
+        let batch = match begin_watcher_batch(app, db, &root_id, stop_requested) {
             Ok(Some(batch)) => batch,
             Ok(None) => continue,
             Err(()) => {
@@ -1436,11 +1489,14 @@ fn process_backend_payload<R: Runtime>(
     }
 
     for (root_id, mut paths) in grouped {
+        if stop_requested.load(Ordering::Acquire) {
+            return;
+        }
         let oversized = paths.len() > WATCHER_BATCH_LIMIT;
         if oversized {
             paths.truncate(WATCHER_BATCH_LIMIT);
         }
-        let batch = match begin_watcher_batch(app, db, &root_id) {
+        let batch = match begin_watcher_batch(app, db, &root_id, stop_requested) {
             Ok(Some(batch)) => batch,
             Ok(None) => continue,
             Err(()) => {
@@ -1460,6 +1516,7 @@ fn process_backend_payload<R: Runtime>(
             &paths,
             &directory_paths,
             &payload.rename_paths,
+            stop_requested,
         );
         match result {
             Ok(result) => {
@@ -1478,8 +1535,22 @@ fn process_backend_payload<R: Runtime>(
                     emit_file_watcher_error(app, warning.to_string());
                 }
                 if !result.upserted_paths.is_empty() {
-                    match execute_rules_for_paths_with_retry(db, &result.upserted_paths) {
+                    match execute_rules_for_paths_with_retry(
+                        db,
+                        &result.upserted_paths,
+                        stop_requested,
+                    ) {
                         Ok(_) => {}
+                        Err(_) if stop_requested.load(Ordering::Acquire) => {
+                            // Exact mutations already committed. Keep rule recovery
+                            // pending even if the next scan sees unchanged files.
+                            let _ = db.mark_watcher_reconciliation(
+                                &root_id,
+                                "watcher_rule_failure",
+                                "Watcher stopped before rule processing completed.",
+                            );
+                            return;
+                        }
                         Err(error) => {
                             let message = error.to_string();
                             rule_warning = Some(message.clone());
@@ -1519,6 +1590,9 @@ fn process_backend_payload<R: Runtime>(
                     let _ = db.record_watcher_warning(&root_id, "watcher_rule_failure", &message);
                 }
             }
+            // Do not publish the unapplied revision. The handoff gap or
+            // startup reconciliation will pick it up.
+            Err(_) if stop_requested.load(Ordering::Acquire) => return,
             Err(error) => {
                 native_qa_watcher_trace("exact_mutation_result", || {
                     format!("root_id={root_id} result=error")
@@ -1537,7 +1611,7 @@ fn process_backend_payload<R: Runtime>(
         }
     }
 
-    if !roots_requiring_reconciliation.is_empty() {
+    if !stop_requested.load(Ordering::Acquire) && !roots_requiring_reconciliation.is_empty() {
         if let Err(error) = crate::scanner::schedule_watcher_reconciliation_roots(
             app.clone(),
             db.clone(),
@@ -1592,9 +1666,12 @@ fn apply_watcher_exact_mutations_with_retry(
     paths: &[String],
     directory_paths: &HashSet<String>,
     rename_paths: &HashSet<String>,
+    stop_requested: &AtomicBool,
 ) -> Result<crate::db::scan::WatcherMutationResult, DbError> {
-    bounded_retry(
+    retry_watcher_while_running(
+        stop_requested,
         WATCHER_MAX_ATTEMPTS,
+        &WATCHER_RETRY_DELAYS,
         || {
             db.apply_watcher_mutations(
                 root_id,
@@ -1604,39 +1681,32 @@ fn apply_watcher_exact_mutations_with_retry(
                 rename_paths,
             )
         },
-        |attempt| {
-            let delay = WATCHER_RETRY_DELAYS[attempt.min(WATCHER_RETRY_DELAYS.len() - 1)];
-            thread::sleep(delay);
-        },
     )
 }
 
 fn execute_rules_for_paths_with_retry(
     db: &Database,
     paths: &[String],
+    stop_requested: &AtomicBool,
 ) -> Result<crate::db::RuleExecutionSummary, DbError> {
-    bounded_retry(
+    retry_watcher_while_running(
+        stop_requested,
         WATCHER_RULE_MAX_ATTEMPTS,
+        &WATCHER_RULE_RETRY_DELAYS,
         || db.execute_authoritative_rules_for_paths(paths),
-        |attempt| {
-            let delay = WATCHER_RULE_RETRY_DELAYS[attempt.min(WATCHER_RULE_RETRY_DELAYS.len() - 1)];
-            thread::sleep(delay);
-        },
     )
-}
-
-fn retry_watcher_admission<T>(operation: impl FnMut() -> Result<T, DbError>) -> Result<T, DbError> {
-    bounded_retry(3, operation, |attempt| {
-        thread::sleep(WATCHER_RETRY_DELAYS[attempt])
-    })
 }
 
 fn begin_watcher_batch<R: Runtime>(
     app: &AppHandle<R>,
     db: &Database,
     root_id: &str,
+    stop_requested: &AtomicBool,
 ) -> Result<Option<crate::db::scan::WatcherRevisionStart>, ()> {
-    match retry_watcher_admission(|| db.begin_watcher_revision(root_id)) {
+    match retry_watcher_while_running(stop_requested, 3, &WATCHER_RETRY_DELAYS, || {
+        db.begin_watcher_revision(root_id)
+    }) {
+        Err(_) if stop_requested.load(Ordering::Acquire) => Ok(None),
         Ok(Some(batch)) => {
             native_qa_watcher_trace("begin_watcher_revision", || {
                 format!(
@@ -1668,7 +1738,11 @@ fn mark_all_roots_for_reconciliation<R: Runtime>(
     error_code: &str,
     message: &str,
 ) {
-    match retry_watcher_admission(|| db.record_watcher_gap(None, error_code, message)) {
+    match bounded_retry(
+        3,
+        || db.record_watcher_gap(None, error_code, message),
+        |attempt| thread::sleep(WATCHER_RETRY_DELAYS[attempt]),
+    ) {
         Ok(roots) => {
             for root_id in roots {
                 emit_root_status(app, db, &root_id, None);
@@ -3005,6 +3079,7 @@ mod tests {
                     &dedupe_jobs,
                     payload,
                     &mut PendingWatcherRecovery::default(),
+                    &AtomicBool::new(false),
                 );
             }
         }
@@ -3021,6 +3096,7 @@ mod tests {
             &dedupe_jobs,
             ordinary_payload,
             &mut PendingWatcherRecovery::default(),
+            &AtomicBool::new(false),
         );
 
         let project_after = db
@@ -3169,6 +3245,7 @@ mod tests {
             &dedupe_jobs,
             payload,
             &mut PendingWatcherRecovery::default(),
+            &AtomicBool::new(false),
         );
 
         let reconciled =
@@ -3386,6 +3463,47 @@ mod tests {
             after.watcher_last_error_code.as_deref(),
             Some("permission_required")
         );
+    }
+
+    #[test]
+    fn watcher_stop_interrupts_retry_backoff_even_with_a_full_event_queue() {
+        let (tx, _rx) = mpsc::sync_channel(1);
+        tx.send(WatcherInput::Notify(Ok(Event::default()))).unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let worker_stop = Arc::clone(&stop);
+        let (started_tx, started_rx) = mpsc::channel();
+        let (finished_tx, finished_rx) = mpsc::channel();
+        let worker = thread::spawn(move || {
+            let mut calls = 0;
+            let result =
+                retry_watcher_while_running(&worker_stop, 3, &[Duration::from_secs(30)], || {
+                    calls += 1;
+                    started_tx.send(()).unwrap();
+                    Err::<(), _>(DbError::Validation("transient_failure".into()))
+                });
+            finished_tx
+                .send((calls, result.unwrap_err().to_string()))
+                .unwrap();
+        });
+
+        started_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert!(finished_rx.recv_timeout(Duration::from_millis(25)).is_err());
+        let stopper = thread::spawn(move || stop_watcher(tx, stop, worker));
+        let (calls, error) = finished_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("stop must wake the parked retry without waiting for the deadline");
+        stopper.join().unwrap();
+        assert_eq!(calls, 1);
+        assert_eq!(error, "transient_failure");
+    }
+
+    #[test]
+    fn watcher_stop_prevents_starting_a_new_rule_or_mutation_attempt() {
+        let stop = AtomicBool::new(true);
+        let result = retry_watcher_while_running::<()>(&stop, 3, &WATCHER_RETRY_DELAYS, || {
+            panic!("a stopped session cannot begin new work");
+        });
+        assert_eq!(result.unwrap_err().to_string(), "watcher_stopped");
     }
 
     #[test]

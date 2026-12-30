@@ -1793,3 +1793,51 @@ fn in_source_cmake_build_never_excludes_the_project_sources() {
         ]
     );
 }
+
+#[test]
+fn coverage_retirement_yields_between_committed_batches_and_resumes_after_cancellation() {
+    use std::cell::Cell;
+    let f = Fixture::new();
+    f.db.conn()
+        .unwrap()
+        .execute(
+            "WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i<1025)
+         INSERT INTO global_entries(id,volume_id,platform_file_id,name,name_normalized,
+          path,path_normalized,extension,size,modified_at_fs,source_provider,last_seen_at)
+         SELECT printf('item%04d',i),?1,printf('file%04d',i),'a.txt','a.txt',
+           '/docs/a.txt','/docs/a.txt','txt',i,1,'recursive_fallback',1 FROM seq",
+            [&f.source.id],
+        )
+        .unwrap();
+    f.db.save_global_index_coverage(1, CoverageMode::BroadCoverage, vec![])
+        .unwrap();
+    let owner = f.owner();
+    let cancelled = Cell::new(false);
+    let error =
+        f.db.retire_coverage_for_rebuild(
+            &owner,
+            || cancelled.get(),
+            || {
+                let conn = f.db.conn().unwrap();
+                conn.execute_batch("BEGIN IMMEDIATE; ROLLBACK;").unwrap();
+                cancelled.set(true);
+            },
+        )
+        .unwrap_err();
+    assert!(error
+        .to_string()
+        .contains("global_index_persistence_cancelled"));
+    let inactive = || {
+        f.db.conn().unwrap().query_row(
+        "SELECT count(*) FROM global_entries WHERE volume_id=?1 AND is_stale=1 AND scope_decision='unseen'",
+        [&f.source.id], |r|r.get::<_,i64>(0)).unwrap()
+    };
+    assert_eq!(inactive(), 512);
+    assert!(f.db.global_index_coverage().unwrap().sources[0].pending);
+    assert_eq!(
+        f.db.mark_global_entries_stale_for_volume_owned(&owner)
+            .unwrap(),
+        513
+    );
+    assert_eq!(inactive(), 1025);
+}

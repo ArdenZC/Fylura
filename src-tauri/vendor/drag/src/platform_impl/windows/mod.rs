@@ -108,12 +108,12 @@ impl IDropSource_Impl for DummyDropSource {
 impl DataObject {
     // This will be used for sharing text between applications
     #[allow(dead_code)]
-    fn new(files: Vec<PathBuf>) -> Self {
+    fn new(files: Vec<PathBuf>) -> Result<Self> {
         unsafe {
-            Self {
+            Ok(Self {
                 files,
-                inner_shell_obj: SHCreateDataObject(None, None, None).unwrap(),
-            }
+                inner_shell_obj: SHCreateDataObject(None, None, None)?,
+            })
         }
     }
 
@@ -235,17 +235,11 @@ pub fn start_drag<W: HasWindowHandle, F: Fn(DragResult, CursorPosition) + Send +
                     paths.push(dunce::canonicalize(f)?);
                 }
 
-                let data_object: IDataObject = get_file_data_object(&paths).unwrap();
+                let data_object: IDataObject = get_file_data_object(&paths)?;
                 let drop_source: IDropSource = DropSource::new().into();
 
                 unsafe {
-                    if let Some(drag_image) = get_drag_image(image) {
-                        if let Ok(helper) =
-                            create_instance::<IDragSourceHelper>(&CLSID_DragDropHelper)
-                        {
-                            let _ = helper.InitializeFromBitmap(&drag_image, &data_object);
-                        }
-                    }
+                    set_drag_image(image, &data_object);
 
                     let mut out_dropeffect = DROPEFFECT::default();
                     let effect = match options.mode {
@@ -276,17 +270,11 @@ pub fn start_drag<W: HasWindowHandle, F: Fn(DragResult, CursorPosition) + Send +
 
                 let paths = vec![dunce::canonicalize("./")?];
 
-                let data_object: IDataObject = get_file_data_object(&paths).unwrap();
+                let data_object: IDataObject = get_file_data_object(&paths)?;
                 let drop_source: IDropSource = DummyDropSource::new().into();
 
                 unsafe {
-                    if let Some(drag_image) = get_drag_image(image) {
-                        if let Ok(helper) =
-                            create_instance::<IDragSourceHelper>(&CLSID_DragDropHelper)
-                        {
-                            let _ = helper.InitializeFromBitmap(&drag_image, &data_object);
-                        }
-                    }
+                    set_drag_image(image, &data_object);
 
                     let mut out_dropeffect = DROPEFFECT::default();
                     let drop_result = DoDragDrop(
@@ -309,6 +297,16 @@ pub fn start_drag<W: HasWindowHandle, F: Fn(DragResult, CursorPosition) + Send +
         Ok(())
     } else {
         Err(crate::Error::UnsupportedWindowHandle)
+    }
+}
+
+fn set_drag_image(image: Image, data: &IDataObject) {
+    // Only allocate a bitmap after obtaining the helper. InitializeFromBitmap
+    // takes ownership when called, so do not also delete it here.
+    if let Ok(helper) = create_instance::<IDragSourceHelper>(&CLSID_DragDropHelper) {
+        if let Some(drag_image) = get_drag_image(image) {
+            let _ = unsafe { helper.InitializeFromBitmap(&drag_image, data) };
+        }
     }
 }
 
@@ -344,8 +342,9 @@ fn get_drag_image(image: Image) -> Option<SHDRAGIMAGE> {
 }
 
 fn get_hglobal(size: usize, buffer: Vec<u16>) -> Result<HGLOBAL> {
-    let handle = unsafe { GlobalAlloc(GMEM_FIXED, size).unwrap() };
-    let ptr = unsafe { GlobalLock(handle) };
+    // A fixed HGLOBAL is the buffer pointer itself and needs no lock.
+    let handle = unsafe { GlobalAlloc(GMEM_FIXED | GMEM_ZEROINIT, size)? };
+    let ptr = handle.0;
 
     let header = ptr as *mut DROPFILES;
     unsafe {
@@ -356,8 +355,7 @@ fn get_hglobal(size: usize, buffer: Vec<u16>) -> Result<HGLOBAL> {
             ptr.add(std::mem::size_of::<DROPFILES>()),
             buffer.len() * 2,
         );
-        GlobalUnlock(handle)
-    }?;
+    }
     Ok(handle)
 }
 
@@ -365,26 +363,45 @@ pub fn create_instance<T: Interface + ComInterface>(clsid: &GUID) -> Result<T> {
     unsafe { CoCreateInstance(clsid, None, CLSCTX_ALL) }
 }
 
-fn get_file_data_object(paths: &[PathBuf]) -> Option<IDataObject> {
-    unsafe {
-        let shell_item_array = get_shell_item_array(paths).unwrap();
-        shell_item_array.BindToHandler(None, &BHID_DataObject).ok()
+fn get_file_data_object(paths: &[PathBuf]) -> crate::Result<IDataObject> {
+    if paths.is_empty() {
+        return Err(crate::Error::FailedToStartDrag);
+    }
+    let items = paths
+        .iter()
+        .map(|path| ShellItem::parse(path))
+        .collect::<crate::Result<Vec<_>>>()?;
+    let list: Vec<_> = items.iter().map(|item| item.0.cast_const()).collect();
+    let array: IShellItemArray = unsafe { SHCreateShellItemArrayFromIDLists(&list)? };
+    Ok(unsafe { array.BindToHandler(None, &BHID_DataObject)? })
+}
+
+// Keep every PIDL alive until the shell has created the array, including
+// on a partial parse failure. Avoid ILCreateFromPathW's MAX_PATH input.
+struct ShellItem(*mut Common::ITEMIDLIST);
+
+impl ShellItem {
+    fn parse(path: &Path) -> crate::Result<Self> {
+        let wide: Vec<u16> = path.as_os_str().encode_wide().chain(once(0)).collect();
+        let mut item = std::ptr::null_mut();
+        unsafe {
+            windows::Win32::UI::Shell::SHParseDisplayName(
+                PCWSTR::from_raw(wide.as_ptr()),
+                None,
+                &mut item,
+                0,
+                None,
+            )?;
+        }
+        if item.is_null() {
+            return Err(crate::Error::FailedToStartDrag);
+        }
+        Ok(Self(item))
     }
 }
 
-fn get_shell_item_array(paths: &[PathBuf]) -> Option<IShellItemArray> {
-    unsafe {
-        let list: Vec<*const Common::ITEMIDLIST> = paths
-            .iter()
-            .map(|path| get_file_item_id(path).cast_const())
-            .collect();
-        SHCreateShellItemArrayFromIDLists(&list).ok()
-    }
-}
-
-fn get_file_item_id(path: &Path) -> *mut Common::ITEMIDLIST {
-    unsafe {
-        let wide_path: Vec<u16> = path.as_os_str().encode_wide().chain(once(0)).collect();
-        windows::Win32::UI::Shell::ILCreateFromPathW(PCWSTR::from_raw(wide_path.as_ptr()))
+impl Drop for ShellItem {
+    fn drop(&mut self) {
+        unsafe { CoTaskMemFree(Some(self.0.cast())) };
     }
 }

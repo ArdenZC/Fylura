@@ -265,7 +265,7 @@ compatibility contract.
 | `get_dedupe_authority` | `read_only` | main | Read the global duplicate authority watermark | default | no | authority tests |
 | `set_analysis_finding_decision` | `main_state_mutation` | main | Persist a triage decision with CAS | default | yes | decision tests |
 | `revalidate_analysis_finding` | `main_state_mutation` | main | Revalidate a finding identity and stale state | default | yes | cleanup safety tests |
-| `reveal_in_folder` | `read_only` | main | Open containing folder | default | no | command permission contract |
+| `reveal_in_folder` | `read_only` | main | Reveal an absolute path from the main window, restricted to drive paths on Windows | default | no | command permission contract |
 | `get_operation_previews_by_file_ids` | `read_only` | main | Read operation previews for exact File Library file IDs | default | no | operation queue exact-selection tests |
 | `get_manual_move_operation_preview` | `read_only` | main | Preview an explicit file-ID/destination/basename same-volume move without filesystem mutation | default | no | manual move authority tests |
 | `get_manual_rename_operation_preview` | `read_only` | main | Preview an explicit file-ID/basename rename without filesystem mutation | default | no | manual rename authority tests |
@@ -280,7 +280,7 @@ compatibility contract.
 | `get_storage_cleanup_scan_status` | `read_only` | main | Read cleanup status | default | no | capability allow-list |
 | `get_storage_cleanup_candidate_page` | `read_only` | main | Read cleanup candidates | default | no | capability allow-list |
 | `cancel_storage_cleanup_scan` | `main_state_mutation` | main | Cancel cleanup scan | default | yes | cleanup cancel tests |
-| `reveal_storage_candidate` | `read_only` | main | Open candidate folder | default | no | command permission contract |
+| `reveal_storage_candidate` | `read_only` | main | Reveal a storage candidate from the main window with the same path validation as reveal_in_folder | default | no | command permission contract |
 | `preview_cleanup_candidates` | `read_only` | main | Build cleanup preview | default | no | preview tests |
 | `preview_cleanup_operations` | `read_only` | main | Preview qualified and refused Finding selections for app-owned Safe Trash | default | no | preview tests |
 | `move_cleanup_candidates_to_safe_trash` | `filesystem_mutation` | main | Revalidate selections, journal Safe Trash and return Finding-bound outcomes/batch | default | yes | cleanup safety tests |

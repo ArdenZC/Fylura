@@ -33,26 +33,35 @@ pub fn set_content_scope_policy<R: Runtime>(
 }
 
 #[tauri::command]
-pub fn preview_content<R: Runtime>(
+pub async fn preview_content<R: Runtime>(
     window: WebviewWindow<R>,
     db: State<'_, Database>,
     request: ContentPreviewRequest,
 ) -> Result<ContentPreviewDto, String> {
     require_main_window(&window)?;
-    db.preview_content(request)
+    let db = db.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || db.preview_content(request))
+        .await
+        .map_err(|_| "content_preview_task_failed".to_string())?
         .map_err(|error| error.to_string())
 }
 
 #[tauri::command]
-pub fn start_content_run<R: Runtime>(
+pub async fn start_content_run<R: Runtime>(
     window: WebviewWindow<R>,
     db: State<'_, Database>,
     manager: State<'_, ContentRunManager>,
     request: StartContentRunRequest,
 ) -> Result<ContentRunDto, String> {
     require_main_window(&window)?;
-    db.start_content_run_with_manager(request, manager.inner())
-        .map_err(|error| error.to_string())
+    let db = db.inner().clone();
+    let manager = manager.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        db.start_content_run_with_manager(request, &manager)
+    })
+    .await
+    .map_err(|_| "content_run_task_failed".to_string())?
+    .map_err(|error| error.to_string())
 }
 
 #[tauri::command]
@@ -211,13 +220,16 @@ pub async fn query_content_artifacts<R: Runtime>(
 }
 
 #[tauri::command]
-pub fn rebuild_content_artifact<R: Runtime>(
+pub async fn rebuild_content_artifact<R: Runtime>(
     window: WebviewWindow<R>,
     db: State<'_, Database>,
     request: ContentArtifactMutationRequest,
 ) -> Result<ContentArtifactDto, String> {
     require_main_window(&window)?;
-    db.rebuild_content_artifact(request)
+    let db = db.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || db.rebuild_content_artifact(request))
+        .await
+        .map_err(|_| "content_rebuild_task_failed".to_string())?
         .map_err(|error| error.to_string())
 }
 
@@ -244,13 +256,19 @@ pub fn purge_content_scope<R: Runtime>(
 }
 
 #[tauri::command]
-pub fn understand_content_artifacts<R: Runtime>(
+pub async fn understand_content_artifacts<R: Runtime>(
     window: WebviewWindow<R>,
     db: State<'_, Database>,
     manager: State<'_, ContentRunManager>,
     request: UnderstandContentArtifactsRequest,
 ) -> Result<ContentUnderstandingResultDto, String> {
     require_main_window(&window)?;
-    db.understand_content_artifacts_with_manager(request, manager.inner())
-        .map_err(|error| error.to_string())
+    let db = db.inner().clone();
+    let manager = manager.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        db.understand_content_artifacts_with_manager(request, &manager)
+    })
+    .await
+    .map_err(|_| "content_understanding_task_failed".to_string())?
+    .map_err(|error| error.to_string())
 }

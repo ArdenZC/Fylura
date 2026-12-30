@@ -24,6 +24,21 @@ import {
   summarizeCleanupRestore
 } from "./restoreIntentResolver";
 
+async function readRestoreAuthorities(batchIds: readonly string[], stillCurrent: () => boolean) {
+  const authorities = new Map<string, CleanupPreviewAuthority>();
+  // Revalidate every selected batch, but don't queue more tree reads once the intent expires.
+  for (const batchId of batchIds) {
+    const preview = await tauriApi.previewRestoreCleanupTrash(batchId);
+    if (!stillCurrent()) return null;
+    if (preview.batchId !== batchId) throw new Error("cleanup_restore_preview_mismatch");
+    for (const item of preview.items) {
+      if (item.batchId !== batchId || authorities.has(item.id)) throw new Error("cleanup_restore_preview_mismatch");
+      authorities.set(item.id, { state: "ready", preview: item });
+    }
+  }
+  return authorities;
+}
+
 export async function prepareCleanupRestoreIntent(
   { get, set }: OperationQueueControllerContext,
   items: readonly CleanupTrashItem[]
@@ -36,12 +51,9 @@ export async function prepareCleanupRestoreIntent(
   if (!selectedIds.length) return null;
   try {
     const batchIds = [...new Set(items.map((item) => item.batchId).filter(Boolean))];
-    const previews = await Promise.all(batchIds.map((batchId) => tauriApi.previewRestoreCleanupTrash(batchId)));
-    if (get().restorePreparationId !== preparation) return null;
-    const authorities = new Map<string, CleanupPreviewAuthority>();
-    for (const preview of previews) {
-      for (const item of preview.items) authorities.set(item.id, { state: "ready", preview: item });
-    }
+    const stillCurrent = () => get().restorePreparationId === preparation;
+    const authorities = await readRestoreAuthorities(batchIds, stillCurrent);
+    if (!authorities || !stillCurrent()) return null;
     const resolution = resolveCleanupRestoreSelection(items, selectedIds, authorities);
     const intent = {
       ...createRestoreExecutionIntent(
@@ -87,12 +99,8 @@ export async function confirmCleanupRestore(
   if (!available()) return expired;
   try {
     const batchIds = [...(intent.batchIds ?? [])];
-    const previews = await Promise.all(batchIds.map((batchId) => tauriApi.previewRestoreCleanupTrash(batchId)));
-    if (!available()) return expired;
-    const authorities = new Map<string, CleanupPreviewAuthority>();
-    for (const preview of previews) {
-      for (const item of preview.items) authorities.set(item.id, { state: "ready", preview: item });
-    }
+    const authorities = await readRestoreAuthorities(batchIds, available);
+    if (!authorities || !available()) return expired;
     const authoritativeItems = [...intent.selectedIds]
       .map((id) => authorities.get(id)?.preview)
       .filter((item): item is CleanupRestorePreviewItem => Boolean(item));

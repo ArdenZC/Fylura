@@ -77,6 +77,32 @@ import { StorageUsageContent } from "./StorageUsagePanel";
 import { storageCopy } from "./storageUsageCopy";
 
 const FINDING_VIRTUALIZATION_THRESHOLD = 20;
+// Keep the provider batch size independent of the number of concurrent SQLite reads.
+const FINDING_READ_CONCURRENCY = 4;
+
+async function readReviewFindings(
+  api: CleanupApi,
+  runId: string,
+  ids: readonly string[],
+  stillCurrent: () => boolean
+): Promise<(AnalysisFinding | null)[]> {
+  const findings = Array<AnalysisFinding | null>(ids.length).fill(null);
+  let next = 0;
+  async function readNext() {
+    while (next < ids.length && stillCurrent()) {
+      const index = next++;
+      const id = ids[index];
+      try {
+        const finding = await api.getAnalysisFinding?.(id);
+        if (isAnalysisFinding(finding) && finding.id === id && finding.runId === runId) findings[index] = finding;
+      } catch {
+        // Preserve the failed slot so the caller invalidates just that selection.
+      }
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(FINDING_READ_CONCURRENCY, ids.length) }, readNext));
+  return findings;
+}
 
 type Props = {
   initialRoots?: string[];
@@ -887,17 +913,14 @@ function StorageCleanupPanel({
     ) => {
       if (!ownsSettlement()) return false;
       if (!findingIds.length) return true;
-      const readbacks = await Promise.allSettled(findingIds.map(async (id) => {
-        if (!api.getAnalysisFinding) return null;
-        return api.getAnalysisFinding(id);
-      }));
+      // A canceled provider call may already have published any subset of this batch.
+      const readbacks = await readReviewFindings(api, reviewRunId, findingIds, ownsSettlement);
       if (!ownsSettlement()) return false;
       const authoritative: AnalysisFinding[] = [];
       const failedReadbackIds: string[] = [];
-      readbacks.forEach((result, index) => {
-        const id = findingIds[index];
-        if (result.status === "fulfilled" && result.value && isAnalysisFinding(result.value)) authoritative.push(result.value);
-        else failedReadbackIds.push(id);
+      readbacks.forEach((finding, index) => {
+        if (finding) authoritative.push(finding);
+        else failedReadbackIds.push(findingIds[index]);
       });
       readbackFailed += failedReadbackIds.length;
       if (authoritative.length) reconcileUpdatedFindings(authoritative);
@@ -959,15 +982,13 @@ function StorageCleanupPanel({
           { processed, total: ids.length }
         ));
         if (isSelectedSafeAssessment) {
-          const beforeAnalysis = await Promise.allSettled(batch.map((id) => api.getAnalysisFinding!(id)));
+          const beforeAnalysis = await readReviewFindings(api, reviewRunId, batch, ownsOperation);
           if (stopAfterCancellation()) return;
           if (!ownsOperation()) return;
           const eligible: AnalysisFinding[] = [];
           const rejectedIds: string[] = [];
-          beforeAnalysis.forEach((result, index) => {
-            const finding = result.status === "fulfilled" ? result.value : null;
-            if (finding && isAnalysisFinding(finding) && finding.runId === reviewRunId
-              && finding.tier === "safe" && isFindingSelectable(finding)) {
+          beforeAnalysis.forEach((finding, index) => {
+            if (finding?.tier === "safe" && isFindingSelectable(finding)) {
               eligible.push(finding);
             } else {
               rejectedIds.push(batch[index]);

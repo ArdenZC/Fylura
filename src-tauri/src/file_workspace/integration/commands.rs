@@ -96,7 +96,7 @@ pub async fn file_workspace_browse_reveal<R: Runtime>(
     let runtime = runtime.acquire_for_window(&window)?;
     spawn_runtime(runtime.clone(), "workspace_browse_reveal", move |runtime| {
         let path = runtime.resolve_browse_reveal_path(request)?;
-        crate::file_ops::reveal_in_folder(
+        crate::file_ops::reveal_path(
             path.to_str()
                 .ok_or("workspace_reveal_path_unrepresentable")?
                 .to_string(),

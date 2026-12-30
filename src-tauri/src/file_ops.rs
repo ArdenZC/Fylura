@@ -7,8 +7,6 @@ use crate::{
 };
 #[cfg(all(test, windows))]
 use std::io::Read;
-#[cfg(not(target_os = "macos"))]
-use std::process::Command as ProcessCommand;
 #[cfg(feature = "native-qa")]
 use std::{cell::RefCell, collections::BTreeMap};
 use std::{
@@ -692,26 +690,12 @@ pub fn execute_moves_core_with_progress(
 }
 
 #[command]
-pub fn reveal_in_folder(path: String) -> Result<(), String> {
-    let trimmed = path.trim();
-    if trimmed.is_empty() {
-        return Err("Path cannot be empty.".to_string());
-    }
-
-    #[cfg(target_os = "macos")]
-    {
-        crate::platform::macos::finder::reveal_path(Path::new(trimmed))
-    }
-
-    #[cfg(not(target_os = "macos"))]
-    {
-        let command = build_reveal_command(Path::new(trimmed))?;
-        ProcessCommand::new(command.program)
-            .args(&command.args)
-            .spawn()
-            .map(|_| ())
-            .map_err(|error| format!("Failed to reveal path in file manager: {error}"))
-    }
+pub async fn reveal_in_folder<R: Runtime>(
+    window: WebviewWindow<R>,
+    path: String,
+) -> Result<(), String> {
+    require_main_window(&window)?;
+    reveal_local_path(path).await
 }
 
 #[command]
@@ -805,6 +789,25 @@ pub async fn restore_moves<R: Runtime>(
 
 const RECOVERY_ACTION_FILE_ID: &str = "__zen_canvas_recovery_action__";
 
+fn check_recovery_action_capability(action: &str) -> Result<(), String> {
+    // Source retirement uses the same quarantine as permanent deletion.
+    // Reject unavailable actions before probing the source or journaling.
+    if !crate::runtime_capabilities::PERMANENT_DELETE_AVAILABLE
+        && matches!(
+            action,
+            "delete"
+                | "delete_recovery_item"
+                | "delete-recovery-item"
+                | "retry_cleanup"
+                | "retry_source_retirement"
+                | "retry-source-retirement"
+        )
+    {
+        return Err("permanent_delete_unsupported".to_string());
+    }
+    Ok(())
+}
+
 #[command]
 pub async fn resolve_operation_recovery<R: Runtime>(
     window: WebviewWindow<R>,
@@ -814,6 +817,8 @@ pub async fn resolve_operation_recovery<R: Runtime>(
     request: RecoveryActionRequest,
 ) -> Result<RecoveryActionResult, String> {
     require_main_window(&window)?;
+    let action = request.action.trim().to_ascii_lowercase();
+    check_recovery_action_capability(&action)?;
     let db = db.inner().clone();
     let original = db
         .get_operation_log_by_id(&request.log_id)
@@ -827,7 +832,6 @@ pub async fn resolve_operation_recovery<R: Runtime>(
     {
         return Err("recovery_action_requires_manual_review".to_string());
     }
-    let action = request.action.trim().to_ascii_lowercase();
     let retry_source_cleanup = source_cleanup_recovery
         && matches!(
             action.as_str(),
@@ -1685,6 +1689,26 @@ mod tests {
         assert!(source.exists());
         assert_eq!(operation_log_count(&db), 0);
         cleanup_preview_fixture(db, db_path, root);
+    }
+
+    #[test]
+    fn recovery_delete_and_cleanup_aliases_require_quarantine() {
+        for action in [
+            "delete",
+            "delete_recovery_item",
+            "delete-recovery-item",
+            "retry_cleanup",
+            "retry_source_retirement",
+            "retry-source-retirement",
+        ] {
+            assert_eq!(
+                super::check_recovery_action_capability(action).unwrap_err(),
+                "permanent_delete_unsupported"
+            );
+        }
+        for action in ["move", "keep_both", "keep-both"] {
+            assert!(super::check_recovery_action_capability(action).is_ok());
+        }
     }
 
     #[test]
@@ -3813,32 +3837,6 @@ mod tests {
         assert_eq!(page.files[0].path, normalize_path(&source));
         assert_eq!(page.files[0].name, "missing-record.txt");
         assert!(source.exists());
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn build_reveal_command_selects_file_with_windows_explorer() {
-        let command = build_reveal_command(Path::new("C:/Users/example/Documents/sample.txt"))
-            .expect("reveal command");
-
-        assert_eq!(command.program, "explorer");
-        assert_eq!(
-            command.args,
-            vec!["/select,C:\\Users\\example\\Documents\\sample.txt"]
-        );
-    }
-
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn build_reveal_command_selects_file_with_macos_open() {
-        let command = build_reveal_command(Path::new("/Users/example/Documents/sample.txt"))
-            .expect("reveal command");
-
-        assert_eq!(command.program, "/usr/bin/open");
-        assert_eq!(
-            command.args,
-            vec!["-R", "/Users/example/Documents/sample.txt"]
-        );
     }
 
     fn create_authoritative_move_fixture() -> (Database, PathBuf, PathBuf, PathBuf, PathBuf, String)

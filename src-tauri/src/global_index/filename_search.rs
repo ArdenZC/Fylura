@@ -305,6 +305,12 @@ impl FilenameSearchManager {
         self.tracker.search_revision.load(AtomicOrdering::Acquire)
     }
 
+    pub(super) fn transient_revision(&self) -> u64 {
+        self.tracker
+            .transient_revision
+            .load(AtomicOrdering::Acquire)
+    }
+
     pub(crate) fn new(path: impl AsRef<Path>) -> Self {
         Self {
             path: path.as_ref().to_path_buf(),
@@ -334,7 +340,7 @@ impl FilenameSearchManager {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(volume_id.to_owned(), catalog);
         self.tracker
-            .search_revision
+            .transient_revision
             .fetch_add(1, AtomicOrdering::Release);
     }
 
@@ -397,7 +403,7 @@ impl FilenameSearchManager {
         }
         catalog.seek_order.take();
         self.tracker
-            .search_revision
+            .transient_revision
             .fetch_add(1, AtomicOrdering::Release);
         catalog.policy_revision = Some(policy_revision);
         {
@@ -708,7 +714,7 @@ impl FilenameSearchManager {
         }
         catalog.seek_order.take();
         self.tracker
-            .search_revision
+            .transient_revision
             .fetch_add(1, AtomicOrdering::Release);
         for entry in entries {
             let id = entry_id_digest(entry);
@@ -883,7 +889,7 @@ impl FilenameSearchManager {
         if should_remove {
             catalogs.remove(volume_id);
             self.tracker
-                .search_revision
+                .transient_revision
                 .fetch_add(1, AtomicOrdering::Release);
         }
     }
@@ -1116,14 +1122,14 @@ impl FilenameSearchManager {
         self.enabled.load(AtomicOrdering::Acquire)
     }
 
-    // On SQLite-only routes keep just an invalidation stamp. A rollback can
-    // conservatively invalidate a cursor, but never exposes an obsolete row.
+    // A changed stamp calls for validating the consumed candidate prefix.
+    // Source authorization and publication are checked in SQLite separately.
     #[cfg(not(test))]
     pub(crate) fn install_cursor_hook(&self, connection: &mut Connection) -> rusqlite::Result<()> {
         let tracker = Arc::clone(&self.tracker);
         connection.update_hook(Some(
             move |_action: Action, database: &str, table: &str, _rowid: i64| {
-                if database == "main" && matches!(table, "global_entries" | "global_volumes") {
+                if database == "main" && table == "global_entries" {
                     tracker
                         .search_revision
                         .fetch_add(1, AtomicOrdering::Release);
@@ -1669,7 +1675,11 @@ impl FilenameSearchManager {
         // A failed publication must never leave row capture armed.
         let index = result
             .and_then(|index| {
-                connection.pragma_update(None, "mmap_size", 3_000_000_000_i64)?;
+                connection.pragma_update(
+                    None,
+                    "mmap_size",
+                    crate::db::Database::SQLITE_MMAP_BYTES,
+                )?;
                 Ok(index)
             })
             .inspect_err(|_| self.tracker.disable_row_capture())?;
@@ -2383,6 +2393,7 @@ impl MutationLog {
 #[derive(Default)]
 pub(crate) struct MutationTracker {
     search_revision: std::sync::atomic::AtomicU64,
+    transient_revision: std::sync::atomic::AtomicU64,
     state: Mutex<MutationLog>,
     capture_rowids: AtomicBool,
 }
@@ -2403,7 +2414,7 @@ pub(crate) struct ChangeSet {
 
 impl MutationTracker {
     fn record(&self, changes: PendingChanges) {
-        if changes.entries_changed || changes.source_state_changed {
+        if changes.entries_changed {
             self.search_revision.fetch_add(1, AtomicOrdering::Release);
         }
         let mut state = self

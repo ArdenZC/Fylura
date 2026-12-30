@@ -459,10 +459,10 @@
         assert_eq!(journal_mode.to_ascii_lowercase(), "wal");
         assert_eq!(synchronous, 1);
         assert_eq!(temp_store, 2);
-        assert!(
-            (2_000_000_000..=3_000_000_000).contains(&mmap_size),
-            "expected a large mmap_size up to the requested 3GB, got {mmap_size}"
-        );
+        assert_eq!(mmap_size, 64 * 1024 * 1024, "expected the 64 MiB pool mapping budget");
+        let retained: i64 = conn.query_row("PRAGMA journal_size_limit", [], |row| row.get(0))
+            .expect("journal size limit");
+        assert_eq!(retained, 64 * 1024 * 1024);
     }
 
     #[test]

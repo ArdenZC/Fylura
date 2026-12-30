@@ -130,6 +130,24 @@ pub fn unsupported_reparse_handle(file: &fs::File) -> io::Result<bool> {
     )
 }
 
+/// A directory handle must be checked before enumerating it. Unlike
+/// ensure_transfer_content this path must also accept ordinary directories.
+pub(crate) fn ensure_tree_entry_available(file: &fs::File, attributes: u32) -> io::Result<()> {
+    if needs_download(attributes) {
+        return Err(io::Error::new(
+            io::ErrorKind::WouldBlock,
+            "cloud_file_requires_download",
+        ));
+    }
+    if attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        let tag = handle_tag(file)?;
+        if is_cloud_tag(tag) {
+            ensure_placeholder_availability(placeholder_state(attributes, tag))?;
+        }
+    }
+    Ok(())
+}
+
 pub fn metadata_needs_download(metadata: &fs::Metadata) -> bool {
     needs_download(metadata.file_attributes())
 }

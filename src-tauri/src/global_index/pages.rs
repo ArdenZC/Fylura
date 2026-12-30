@@ -9,6 +9,11 @@ use std::time::{Duration, Instant};
 #[path = "search/window.rs"]
 mod window;
 
+#[path = "pages/continuity.rs"]
+mod continuity;
+pub(super) use continuity::cursor_scope;
+use continuity::{Bound, Prefix};
+
 const STALE: &str = "global_search_cursor_stale";
 const MAX_CURSORS: usize = 4096;
 const SCAN_BUDGET: usize = 4096;
@@ -17,6 +22,7 @@ static CURSORS: LazyLock<Mutex<VecDeque<(String, Position)>>> = LazyLock::new(Mu
 #[derive(Clone, Default)]
 pub(super) struct Position {
     fingerprint: [u8; 32],
+    prefix: Prefix,
     tier: u8,
     after: Option<(Option<i64>, String, f64)>,
     pub visible: u32,
@@ -86,6 +92,7 @@ impl Position {
             }
         });
         self.advance(row);
+        self.prefix.include(row);
     }
 }
 
@@ -534,10 +541,29 @@ impl Plan<'_> {
         conn: &Connection,
         pos: &mut Position,
         limit: usize,
+        admit: impl FnMut(&mut GlobalSearchResult) -> bool,
+        cancelled: impl Fn() -> bool,
+        overlay: Option<&dyn Overlay>,
+    ) -> Result<(Vec<GlobalSearchResult>, bool), String> {
+        if pos.prefix.changed {
+            self.revalidate_prefix(conn, pos, &cancelled, overlay)?;
+        }
+        self.scan(conn, pos, Bound::Page(limit), admit, cancelled, overlay)
+    }
+
+    fn scan(
+        &self,
+        conn: &Connection,
+        pos: &mut Position,
+        bound: Bound<'_>,
         mut admit: impl FnMut(&mut GlobalSearchResult) -> bool,
         cancelled: impl Fn() -> bool,
         overlay: Option<&dyn Overlay>,
     ) -> Result<(Vec<GlobalSearchResult>, bool), String> {
+        let limit = match bound {
+            Bound::Page(limit) => limit,
+            Bound::Verify(_) => 0,
+        };
         let mut results = Vec::with_capacity(limit);
         let mut budget = SCAN_BUDGET;
         let start = Instant::now();
@@ -573,6 +599,9 @@ impl Plan<'_> {
         while pos.tier <= last {
             if cancelled() {
                 return Err("global_search_superseded".into());
+            }
+            if bound.reached(pos, None) {
+                return Ok((results, false));
             }
             let mut size = budget.min((limit + 1).max(128));
             let infix = short && pos.tier == 4;
@@ -622,6 +651,9 @@ impl Plan<'_> {
                 if cancelled() {
                     return Err("global_search_superseded".into());
                 }
+                if bound.reached(pos, Some(&candidate)) {
+                    return Ok((results, false));
+                }
                 let (mut row, in_memory) = match candidate {
                     Candidate::Stored(row) => (row, false),
                     Candidate::Transient(row) => (row, true),
@@ -657,6 +689,7 @@ impl Plan<'_> {
                 // admission can replace every displayed filesystem timestamp.
                 let indexed_time = row.modified_at_fs;
                 let accepted = matches
+                    && matches!(bound, Bound::Page(_))
                     && if admit(&mut row) {
                         self.matches_metadata(&row)
                     } else {
@@ -665,6 +698,9 @@ impl Plan<'_> {
                     };
                 if accepted && results.len() == limit {
                     return Ok((results, true));
+                }
+                if matches {
+                    pos.prefix.include(&row);
                 }
                 pos.after = Some((indexed_time, row.id.clone(), row.rank));
                 if accepted {

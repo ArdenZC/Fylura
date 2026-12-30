@@ -373,10 +373,8 @@ const explicitContracts: CommandContract[] = [
     "list_analysis_finding_evidence",
     "get_dedupe_authority",
   ]),
-  ...groupedContracts("READ_ONLY", "none", "src-tauri/src/file_ops.rs", [
-    "reveal_in_folder",
-  ]),
   ...groupedContracts("READ_ONLY", "require_main_window", "src-tauri/src/file_ops.rs", [
+    "reveal_in_folder",
     "request_macos_thumbnail",
     "cancel_macos_thumbnail",
   ]),
@@ -395,10 +393,12 @@ const explicitContracts: CommandContract[] = [
       "file_workspace_preview_snapshot",
     ],
   ),
+  ...groupedContracts("READ_ONLY", "require_main_window", "src-tauri/src/storage_analyzer.rs", [
+    "reveal_storage_candidate",
+  ]),
   ...groupedContracts("READ_ONLY", "none", "src-tauri/src/storage_analyzer.rs", [
     "get_storage_cleanup_scan_status",
     "get_storage_cleanup_candidate_page",
-    "reveal_storage_candidate",
     "preview_cleanup_candidates",
     "preview_cleanup_operations",
     "list_cleanup_trash_batches",
@@ -658,6 +658,34 @@ describe("Tauri command permission contract", () => {
       "target_command guard",
     );
     expect(functionBody(sourceText, "sibling_command")?.body).toContain("require_main_window");
+  });
+
+  it("dispatches content, plan, reveal and credential work off the UI thread", () => {
+    const operations = {
+      preview_content: ["preview_content"],
+      start_content_run: ["start_content_run_with_manager"],
+      rebuild_content_artifact: ["rebuild_content_artifact"],
+      understand_content_artifacts: ["understand_content_artifacts_with_manager"],
+      create_organization_plan: ["create_organization_plan", "create_one_off_organization_plan"],
+      reveal_file_library_entry: ["resolve_file_library_path", "reveal_path"],
+      get_ai_settings: ["get_ai_settings_for_db"],
+      save_ai_settings: ["save_ai_settings_for_db"],
+    };
+    for (const [command, calls] of Object.entries(operations)) {
+      const contract = contractByCommand.get(command)!;
+      const sourceText = readSource(contract.source);
+      const { body } = functionBody(sourceText, command)!;
+      expect(sourceText).toContain("pub async fn " + command);
+      for (const call of calls) {
+        const work = body.indexOf(call + "(");
+        const dispatch = body.lastIndexOf("spawn_blocking(", work);
+        expect(work, call).toBeGreaterThan(-1);
+        expect(dispatch, command).toBeGreaterThan(-1);
+        if (contract.guard === "require_main_window") {
+          expect(body.slice(0, dispatch), command).toContain("require_main_window(&window)?");
+        }
+      }
+    }
   });
 
   it("grants exactly one main capability permission to every registered command", () => {

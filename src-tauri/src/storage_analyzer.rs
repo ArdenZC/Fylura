@@ -1103,8 +1103,12 @@ pub fn get_storage_cleanup_candidate_page(
 }
 
 #[tauri::command]
-pub fn reveal_storage_candidate(path: String) -> Result<(), String> {
-    crate::file_ops::reveal_in_folder(path)
+pub async fn reveal_storage_candidate<R: Runtime>(
+    window: WebviewWindow<R>,
+    path: String,
+) -> Result<(), String> {
+    require_main_window(&window)?;
+    crate::file_ops::reveal_local_path(path).await
 }
 
 #[tauri::command]
@@ -1597,28 +1601,46 @@ fn durable_cleanup_analysis(
 }
 
 #[tauri::command]
-pub fn list_cleanup_trash_batches(
+pub async fn list_cleanup_trash_batches(
     db: State<'_, Database>,
 ) -> Result<Vec<CleanupTrashBatch>, String> {
-    db.list_cleanup_trash_batches()
-        .map_err(|error| error.to_string())
+    let db = db.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        db.list_cleanup_trash_batches()
+            .map_err(|error| error.to_string())
+    })
+    .await
+    .map_err(|error| format!("cleanup_trash_list_task_failed: {error}"))?
 }
 
 #[tauri::command]
-pub fn preview_restore_cleanup_trash(
+pub async fn preview_restore_cleanup_trash(
     batch_id: String,
     db: State<'_, Database>,
 ) -> Result<CleanupRestorePreview, String> {
-    let items = db
-        .cleanup_trash_items_for_batch(&batch_id)
-        .map_err(|error| error.to_string())?;
-    Ok(CleanupRestorePreview {
-        batch_id,
-        items: items
-            .into_iter()
-            .map(cleanup_restore_preview_item)
-            .collect(),
+    // A single batch can require hashing entire trees. Keep the permit with the
+    // worker even when a refresh or navigation abandons the original request.
+    static PREVIEW: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+    let permit = PREVIEW
+        .acquire()
+        .await
+        .map_err(|_| "cleanup_restore_preview_unavailable")?;
+    let db = db.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let _permit = permit;
+        let items = db
+            .cleanup_trash_items_for_batch(&batch_id)
+            .map_err(|error| error.to_string())?;
+        Ok(CleanupRestorePreview {
+            batch_id,
+            items: items
+                .into_iter()
+                .map(cleanup_restore_preview_item)
+                .collect(),
+        })
     })
+    .await
+    .map_err(|error| format!("cleanup_restore_preview_task_failed: {error}"))?
 }
 
 #[tauri::command]

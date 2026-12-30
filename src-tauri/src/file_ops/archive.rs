@@ -1,6 +1,8 @@
 //! Streaming ZIP create/extract helpers. Mutation authority, path validation,
 //! cancellation, and journal ownership stay with the Files workspace.
 
+mod access;
+pub(crate) use access::check_source_ready;
 use serde::Deserialize;
 use std::{
     collections::{HashMap, HashSet},
@@ -48,7 +50,7 @@ pub(crate) struct ZipProgress {
 struct SourceEntry {
     path: PathBuf,
     archive_name: String,
-    is_directory: bool,
+    file_identity: Option<super::FileIdentityFingerprint>,
 }
 
 struct ExtractEntry {
@@ -97,6 +99,7 @@ pub(crate) fn create_zip(
     let mut source_roots = HashSet::new();
     let mut total_bytes = 0u64;
     for source in sources {
+        check_cancel(cancel)?;
         verify_zip_source(source)?;
         if source.path == output {
             return Err("zip_output_is_source".into());
@@ -137,40 +140,35 @@ pub(crate) fn create_zip(
         }
     }
 
+    check_cancel(cancel)?;
+    access::check_creation_space(parent, &entries)?;
+    check_cancel(cancel)?;
     let temp = temp_path_for(&output)?;
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .open(&temp)
+        .map_err(|error| format!("zip_temp_create_failed: {error}"))?;
     let result = (|| {
-        let file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create_new(true)
-            .open(&temp)
-            .map_err(|error| format!("zip_temp_create_failed: {error}"))?;
         let options = SimpleFileOptions::default()
             .compression_method(CompressionMethod::Deflated)
             .compression_level(Some(i64::from(compression_level.clamp(0, 9))));
         let mut writer = ZipWriter::new(file);
-        // Files are streamed, so the writer cannot know the compressed size up
-        // front. ZipWriter upgrades streamed entries when they exceed ZIP32.
-        writer = writer.set_auto_large_file();
         let mut buffer = vec![0; IO_BUFFER_BYTES];
         let mut processed_bytes = 0u64;
         for (index, entry) in entries.iter().enumerate() {
             check_cancel(cancel)?;
             let name = &entry.archive_name;
-            if entry.is_directory {
+            if let Some(before) = &entry.file_identity {
+                let mut input = access::Input::open(&entry.path, before)?;
+                // A seekable writer needs room in the local header for
+                // ZIP64 sizes before the first compressed byte is written.
+                let large = access::deflate_bound(before.size) >= u64::from(u32::MAX);
                 writer
-                    .add_directory(name, options)
+                    .start_file(name, options.large_file(large))
                     .map_err(|error| format!("zip_create_failed: {error}"))?;
-            } else {
-                writer
-                    .start_file(name, options)
-                    .map_err(|error| format!("zip_create_failed: {error}"))?;
-                let mut input = File::open(&entry.path)
-                    .map_err(|error| format!("zip_source_open_failed: {error}"))?;
-                let before = super::file_namespace_fingerprint(&entry.path)?;
-                if !same_identity(&before, &super::file_namespace_fingerprint(&entry.path)?) {
-                    return Err("transfer_source_changed".into());
-                }
+                let mut remaining = before.size;
                 loop {
                     check_cancel(cancel)?;
                     let read = input
@@ -179,6 +177,9 @@ pub(crate) fn create_zip(
                     if read == 0 {
                         break;
                     }
+                    remaining = remaining
+                        .checked_sub(read as u64)
+                        .ok_or("transfer_source_changed")?;
                     writer
                         .write_all(&buffer[..read])
                         .map_err(|error| format!("zip_write_failed: {error}"))?;
@@ -192,9 +193,15 @@ pub(crate) fn create_zip(
                         current_path: entry.path.to_string_lossy().into_owned(),
                     });
                 }
-                if !same_identity(&before, &super::file_namespace_fingerprint(&entry.path)?) {
+                if remaining != 0
+                    || !same_identity(before, &super::file_namespace_fingerprint(&entry.path)?)
+                {
                     return Err("transfer_source_changed".into());
                 }
+            } else {
+                writer
+                    .add_directory(name, options)
+                    .map_err(|error| format!("zip_create_failed: {error}"))?;
             }
             progress(ZipProgress {
                 phase: "compressing".into(),
@@ -237,6 +244,7 @@ pub(crate) fn extract_zip(
     archive_path: &Path,
     expected_identity: &super::FileIdentityFingerprint,
     destination: &Path,
+    same_name_target: bool,
     conflict_policy: ZipConflictPolicy,
     cancel: &AtomicBool,
     mut progress: impl FnMut(ZipProgress),
@@ -245,6 +253,8 @@ pub(crate) fn extract_zip(
         crate::fs_safety::platform_support::ensure_supported_file_mutation()
             .map_err(|error| error.to_string())?;
     }
+    check_cancel(cancel)?;
+    check_source_ready(archive_path)?;
     let archive_path = super::validation::validate_source_path(archive_path)?;
     if !archive_path
         .extension()
@@ -258,8 +268,22 @@ pub(crate) fn extract_zip(
     ) {
         return Err("transfer_source_changed".into());
     }
-    let destination = validate_destination_directory(destination)?;
-    let file = File::open(&archive_path).map_err(|error| error.to_string())?;
+    // Only a requested same-name folder may be missing. Plan and check
+    // space on its verified parent before creating even an empty folder.
+    if same_name_target && same_name_extract_path(&archive_path)? != destination {
+        return Err("zip_destination_path_invalid".into());
+    }
+    let create_folder = same_name_target && !path_exists(destination)?;
+    let destination = if create_folder {
+        destination.to_path_buf()
+    } else {
+        validate_destination_directory(destination)?
+    };
+    check_cancel(cancel)?;
+    let file = std::io::BufReader::with_capacity(
+        IO_BUFFER_BYTES,
+        access::Input::open(&archive_path, expected_identity)?,
+    );
     let mut archive = ZipArchive::new(file).map_err(format_zip_read_error)?;
     if archive.len() > MAX_ARCHIVE_ENTRIES {
         return Err("zip_entry_limit_exceeded".into());
@@ -326,6 +350,29 @@ pub(crate) fn extract_zip(
         .sum::<u64>();
     let mut written = Vec::new();
     let mut created_directories = Vec::new();
+    check_cancel(cancel)?;
+    let volume_path = if create_folder {
+        destination.parent().ok_or("zip_archive_parent_invalid")?
+    } else {
+        &destination
+    };
+    access::check_destination(volume_path, total_bytes)?;
+    check_source_ready(&archive_path)?;
+    if !same_identity(
+        expected_identity,
+        &super::file_namespace_fingerprint(&archive_path)?,
+    ) {
+        return Err("transfer_source_changed".into());
+    }
+    check_cancel(cancel)?;
+    if create_folder {
+        if !ensure_extract_destination(&destination)? {
+            return Err("zip_extract_destination_conflict".into());
+        }
+        validate_destination_directory(&destination)
+            .map_err(|error| format!("zip_extract_partial:destination_folder_created:{error}"))?;
+        created_directories.push(destination.clone());
+    }
     let total_files = resolved.iter().filter(|entry| !entry.is_directory).count();
     let mut processed_bytes = 0u64;
     for (position, entry) in resolved.iter().enumerate() {
@@ -506,6 +553,7 @@ fn extract_failure(
 }
 
 fn verify_zip_source(source: &ZipSource) -> Result<(), String> {
+    check_source_ready(&source.path)?;
     if !same_identity(
         &source.identity,
         &super::file_namespace_fingerprint(&source.path)?,
@@ -513,7 +561,7 @@ fn verify_zip_source(source: &ZipSource) -> Result<(), String> {
         return Err("transfer_source_changed".into());
     }
     if let Some(expected_tree) = source.directory_tree_fingerprint.as_deref() {
-        if super::manual_transfer::directory_tree_snapshot(&source.path)? != expected_tree {
+        if super::manual_transfer::zip_tree_snapshot(&source.path)? != expected_tree {
             return Err("transfer_source_tree_changed".into());
         }
     }
@@ -544,12 +592,13 @@ fn walk_directory(
     if metadata.file_type().is_symlink() || !metadata.is_dir() {
         return Err("zip_symlink_or_special_source_unsupported".into());
     }
+    check_source_ready(directory)?;
     let name = archive_name(relative, true)?;
     if seen.insert(name.clone()) {
         entries.push(SourceEntry {
             path: directory.to_path_buf(),
             archive_name: name,
-            is_directory: true,
+            file_identity: None,
         });
     }
     let mut children = fs::read_dir(directory)
@@ -610,15 +659,20 @@ fn add_source_file(
     if metadata.file_type().is_symlink() || !metadata.is_file() {
         return Err("zip_special_source_unsupported".into());
     }
+    check_source_ready(path)?;
     let name = archive_name(relative, false)?;
     if !seen.insert(name.clone()) {
         return Err("zip_duplicate_source_name".into());
     }
-    *total_bytes = checked_expanded_bytes(*total_bytes, metadata.len(), None)?;
+    let identity = super::file_namespace_fingerprint(path)?;
+    if identity.size != metadata.len() {
+        return Err("transfer_source_changed".into());
+    }
+    *total_bytes = checked_expanded_bytes(*total_bytes, identity.size, None)?;
     entries.push(SourceEntry {
         path: path.to_path_buf(),
         archive_name: name,
-        is_directory: false,
+        file_identity: Some(identity),
     });
     Ok(())
 }
@@ -918,7 +972,7 @@ pub(crate) fn same_name_extract_path(archive_path: &Path) -> Result<PathBuf, Str
     Ok(parent.join(name))
 }
 
-pub(crate) fn ensure_extract_destination(destination: &Path) -> Result<bool, String> {
+fn ensure_extract_destination(destination: &Path) -> Result<bool, String> {
     match fs::symlink_metadata(destination) {
         Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() => {
             Err("zip_extract_destination_conflict".into())
@@ -1054,6 +1108,8 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicBool, Ordering};
 
+    mod guards;
+
     struct TestDir(PathBuf);
 
     impl TestDir {
@@ -1122,6 +1178,7 @@ mod tests {
             &zip_path,
             &super::super::file_namespace_fingerprint(&zip_path).unwrap(),
             &destination,
+            false,
             ZipConflictPolicy::Skip,
             &AtomicBool::new(false),
             |_| {},
@@ -1148,6 +1205,7 @@ mod tests {
             &zip_path,
             &identity,
             &destination,
+            false,
             ZipConflictPolicy::Skip,
             &AtomicBool::new(false),
             |_| {},
@@ -1160,6 +1218,7 @@ mod tests {
             &zip_path,
             &identity,
             &destination,
+            false,
             ZipConflictPolicy::KeepBoth,
             &AtomicBool::new(false),
             |_| {},
@@ -1203,6 +1262,7 @@ mod tests {
             &zip_path,
             &super::super::file_namespace_fingerprint(&zip_path).unwrap(),
             &destination,
+            false,
             ZipConflictPolicy::Skip,
             &AtomicBool::new(false),
             |_| {},
@@ -1233,6 +1293,7 @@ mod tests {
             &zip_path,
             &super::super::file_namespace_fingerprint(&zip_path).unwrap(),
             &destination,
+            false,
             ZipConflictPolicy::Skip,
             &AtomicBool::new(false),
             |_| {},
@@ -1254,6 +1315,7 @@ mod tests {
             &compressed,
             &super::super::file_namespace_fingerprint(&compressed).unwrap(),
             &destination,
+            false,
             ZipConflictPolicy::Skip,
             &AtomicBool::new(false),
             |_| {},
@@ -1267,6 +1329,7 @@ mod tests {
             &corrupt,
             &super::super::file_namespace_fingerprint(&corrupt).unwrap(),
             &destination,
+            false,
             ZipConflictPolicy::Skip,
             &AtomicBool::new(false),
             |_| {},
@@ -1303,6 +1366,7 @@ mod tests {
             &zip_path,
             &super::super::file_namespace_fingerprint(&zip_path).unwrap(),
             &destination,
+            false,
             ZipConflictPolicy::Skip,
             &cancel,
             |progress| {
@@ -1364,6 +1428,7 @@ mod tests {
             &archive,
             &super::super::file_namespace_fingerprint(&archive).unwrap(),
             &dest,
+            false,
             ZipConflictPolicy::KeepBoth,
             &AtomicBool::new(false),
             |_| {},
@@ -1386,6 +1451,7 @@ mod tests {
             &archive,
             &super::super::file_namespace_fingerprint(&archive).unwrap(),
             &dest,
+            false,
             ZipConflictPolicy::Skip,
             &AtomicBool::new(false),
             |progress| {

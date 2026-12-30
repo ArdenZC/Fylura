@@ -291,6 +291,10 @@ fn native_bind_claim_keeps_staging_until_view_owner_releases_it() {
     let claim = registry.claim_for_native_bind(&resolve).unwrap();
     let staged_path = claim.staged_path().to_owned();
     registry.revoke_session("session-1");
+    assert_eq!(
+        registry.recheck_native_geometry(&resolve),
+        Err(NativePreviewAccessError::InvalidOrStale)
+    );
     assert!(
         staged_path.exists(),
         "revoke must not delete under a live claim"
@@ -301,6 +305,40 @@ fn native_bind_claim_keeps_staging_until_view_owner_releases_it() {
     );
     drop(claim);
     assert!(!staged_path.exists());
+    assert_eq!(registry.counts(), (0, 0, 0));
+}
+
+#[test]
+fn native_geometry_requires_a_live_claim_and_exact_unexpired_publication() {
+    let (_fixture, _gate, registry, source, source_version, _resolver) = setup(b"resize");
+    let handle = registry
+        .stage(
+            request(source, source_version.clone(), "request-1"),
+            &context(&source_version),
+        )
+        .unwrap();
+    let resolve = NativePreviewAccessResolveRequest {
+        token: handle.token,
+        session_id: "session-1".to_string(),
+        request_id: "request-1".to_string(),
+        source_version,
+        host: PreviewHostKind::ZenFloating,
+    };
+    let stale = Err(NativePreviewAccessError::InvalidOrStale);
+    assert_eq!(registry.recheck_native_geometry(&resolve), stale);
+    let claim = registry.claim_for_native_bind(&resolve).unwrap();
+    registry.validate_native_bind(&resolve).unwrap();
+    registry.recheck_native_geometry(&resolve).unwrap();
+
+    let other = NativePreviewAccessResolveRequest {
+        request_id: "request-2".to_string(),
+        ..resolve.clone()
+    };
+    assert_eq!(registry.recheck_native_geometry(&other), stale);
+    registry.force_expire_records_for_test();
+    assert_eq!(registry.recheck_native_geometry(&resolve), stale);
+    assert!(claim.staged_path().is_file());
+    drop(claim);
     assert_eq!(registry.counts(), (0, 0, 0));
 }
 

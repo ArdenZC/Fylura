@@ -1,0 +1,305 @@
+use super::*;
+use crate::global_index::{
+    models::{GlobalEntryInput, INDEX_STATUS_READY},
+    tests::test_volume,
+    SourceOperationKind, SourceOperationRoute,
+};
+use std::path::{Path, PathBuf};
+
+struct Cleanup(PathBuf);
+impl Drop for Cleanup {
+    fn drop(&mut self) {
+        for suffix in ["-wal", "-shm", ""] {
+            let mut name = self.0.as_os_str().to_owned();
+            name.push(suffix);
+            let _ = std::fs::remove_file(name);
+        }
+    }
+}
+
+fn fixture(rows: usize) -> (Cleanup, Database, SourceOperationOwner) {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join(".tmp-tests")
+        .join(format!("index-storage-{}.sqlite", uuid::Uuid::new_v4()));
+    let cleanup = Cleanup(path.clone());
+    let db = Database::open(path).unwrap();
+    let mut v = test_volume();
+    v.id = format!("gv_{}", "a".repeat(64));
+    v.index_status = INDEX_STATUS_READY.to_owned();
+    v.last_full_index_at = Some(10);
+    db.upsert_global_volume(&v).unwrap();
+    let entries = (0..=rows)
+        .map(|i| {
+            let name = if i == 0 {
+                "currentdocument.txt".into()
+            } else {
+                format!("retireddocument-{i:06}.txt")
+            };
+            GlobalEntryInput {
+                volume_id: v.id.clone(),
+                platform_file_id: format!("frn:{i}"),
+                parent_platform_file_id: "frn:parent".into(),
+                path: format!("C:/Global/Archive/Synthetic/Reports/{name}"),
+                name,
+                extension: "txt".into(),
+                is_directory: false,
+                size: i as i64,
+                created_at_fs: Some(1),
+                modified_at_fs: Some(2),
+                file_attributes: 0,
+                is_hidden: false,
+                is_system: false,
+                source_provider: v.provider.clone(),
+                last_seen_at: 5,
+            }
+        })
+        .collect::<Vec<_>>();
+    db.upsert_global_entries_batch(&entries).unwrap();
+    db.conn()
+        .unwrap()
+        .execute(
+            "UPDATE global_entries SET is_stale=1, scope_decision='deleted' WHERE size>0",
+            [],
+        )
+        .unwrap();
+    (
+        cleanup,
+        db,
+        SourceOperationOwner {
+            volume_id: v.id,
+            revision: 0,
+            operation_id: String::new(),
+        },
+    )
+}
+
+fn scalar(conn: &Connection, sql: &str) -> i64 {
+    conn.query_row(sql, [], |r| r.get(0)).unwrap()
+}
+
+fn assert_consistent(conn: &Connection) {
+    conn.execute(
+        "INSERT INTO global_entries_fts(global_entries_fts,rank) VALUES('integrity-check',1)",
+        [],
+    )
+    .unwrap();
+    assert_eq!(
+        scalar(conn, "SELECT COUNT(*) FROM pragma_foreign_key_check"),
+        0
+    );
+    assert_eq!(scalar(conn, "SELECT entry_count FROM global_volumes"), 1);
+    assert_eq!(
+        scalar(conn, "SELECT active_rows FROM global_entry_source_facts"),
+        1
+    );
+    assert_eq!(scalar(conn, "SELECT COUNT(*) FROM global_entries_fts WHERE global_entries_fts MATCH 'currentdocument'"), 1);
+}
+
+#[test]
+fn ready_publication_preserves_all_business_references_and_recovery_rows() {
+    let (_cleanup, db, owner) = fixture(11);
+    let conn = db.conn().unwrap();
+    conn.execute_batch("
+        INSERT INTO managed_scopes(id,path,global_entry_id,enabled,created_at,updated_at)
+            SELECT 'scope','C:/Global',id,0,1,1 FROM global_entries WHERE size=1;
+        INSERT INTO managed_entries(id,global_entry_id,managed_scope_id,enabled,created_at,updated_at)
+            SELECT 'link',id,'scope',0,1,1 FROM global_entries WHERE size=2;
+        INSERT INTO ai_analysis_state(global_entry_id,user_corrected,updated_at)
+            SELECT id,1,1 FROM global_entries WHERE size=3;
+        INSERT INTO ai_jobs(id,global_entry_id,managed_scope_id,input_fingerprint,provider,status,created_at)
+            SELECT 'job',id,'scope','fingerprint','local','completed',1 FROM global_entries WHERE size=4;
+        INSERT INTO ai_job_items(id,job_id,global_entry_id,status,created_at,updated_at)
+            SELECT 'item','job',id,'stale',1,1 FROM global_entries WHERE size=5;
+        UPDATE global_entries SET scope_decision='unseen' WHERE size=6;
+        UPDATE global_entries SET scope_decision='minimal_ancestor',is_directory=1 WHERE size=7;
+        UPDATE global_entries SET scope_decision='undetermined' WHERE size=8;
+        UPDATE global_entries SET last_seen_at=unixepoch() WHERE size=9;
+        UPDATE global_entries SET is_directory=1 WHERE size=10;
+    ").unwrap();
+    let v = db.get_global_volume(&owner.volume_id).unwrap().unwrap();
+    let owner = db
+        .claim_global_index_operation(
+            &v,
+            &uuid::Uuid::new_v4().to_string(),
+            SourceOperationKind::Incremental,
+            SourceOperationRoute::Coordinator,
+        )
+        .unwrap()
+        .unwrap();
+    assert!(db
+        .finish_global_index_operation(&owner, INDEX_STATUS_READY, None, None, Some(20), false)
+        .unwrap());
+    assert_eq!(
+        scalar(&conn, "SELECT COUNT(*) FROM global_entries WHERE size<=10"),
+        11
+    );
+    assert_eq!(
+        scalar(&conn, "SELECT COUNT(*) FROM global_entries WHERE size=11"),
+        0
+    );
+    assert_eq!(
+        scalar(&conn, "SELECT user_corrected FROM ai_analysis_state"),
+        1
+    );
+    assert_eq!(
+        scalar(&conn, "SELECT COUNT(global_entry_id) FROM managed_scopes"),
+        1
+    );
+    assert_consistent(&conn);
+}
+
+#[test]
+fn protected_or_busy_sources_defer_without_losing_work_or_connection_policy() {
+    let (_cleanup, db, owner) = fixture(1);
+    let mut conn = db.conn().unwrap();
+    conn.busy_timeout(Duration::from_millis(173)).unwrap();
+    for (block, release) in [
+        ("coverage_pending=1", "coverage_pending=0"),
+        ("fts_bulk_build=1", "fts_bulk_build=0"),
+        ("enabled=0", "enabled=1"),
+        (
+            "scope_authorization_state='not_authorized'",
+            "scope_authorization_state='authorized'",
+        ),
+        ("index_status='paused'", "index_status='ready'"),
+        ("rebuild_intent_revision=1", "rebuild_intent_revision=0"),
+        ("operation_revision=1", "operation_revision=0"),
+        ("operation_owner_id='new-owner'", "operation_owner_id=NULL"),
+    ] {
+        conn.execute(&format!("UPDATE global_volumes SET {block}"), [])
+            .unwrap();
+        db.maintain_index_storage(&mut conn, &owner);
+        assert_eq!(
+            scalar(&conn, "SELECT COUNT(*) FROM global_entries"),
+            2,
+            "{block}"
+        );
+        conn.execute(&format!("UPDATE global_volumes SET {release}"), [])
+            .unwrap();
+    }
+    let mut writer = db.conn().unwrap();
+    let held = writer
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .unwrap();
+    db.maintain_index_storage(&mut conn, &owner);
+    assert_eq!(scalar(&conn, "SELECT COUNT(*) FROM global_entries"), 2);
+    assert_eq!(scalar(&conn, "PRAGMA busy_timeout"), 173);
+    held.rollback().unwrap();
+    conn.execute("INSERT INTO global_index_generations(generation_id,volume_id,stable_volume_id,source_provider,
+        operation_revision,operation_owner_id,rebuild_intent_revision,capture_kind,created_at)
+        SELECT 'draft',id,stable_volume_id,provider,1,'draft-owner',0,'rebuild',1 FROM global_volumes", []).unwrap();
+    db.maintain_index_storage(&mut conn, &owner);
+    assert_eq!(scalar(&conn, "SELECT COUNT(*) FROM global_entries"), 2);
+    conn.execute(
+        "DELETE FROM global_index_generations WHERE generation_id='draft'",
+        [],
+    )
+    .unwrap();
+    db.maintain_index_storage(&mut conn, &owner);
+    assert_eq!(scalar(&conn, "SELECT COUNT(*) FROM global_entries"), 1);
+    assert_eq!(scalar(&conn, "PRAGMA busy_timeout"), 173);
+    assert_consistent(&conn);
+}
+
+#[test]
+fn wal_reclamation_preserves_a_pinned_snapshot_and_retries_without_a_new_write() {
+    let (_cleanup, db, _) = fixture(1);
+    let mut reader = db.conn().unwrap();
+    let writer = db.conn().unwrap();
+    writer.busy_timeout(Duration::ZERO).unwrap();
+    let snapshot = reader.transaction().unwrap();
+    assert_eq!(
+        scalar(
+            &snapshot,
+            "SELECT last_seen_at FROM global_entries WHERE size=0"
+        ),
+        5
+    );
+    writer
+        .execute("UPDATE global_entries SET last_seen_at=15 WHERE size=0", [])
+        .unwrap();
+    let before = sqlite_wal_file_bytes(db.path());
+    assert!(before > 0);
+    assert!(db.trim_recyclable_wal(&writer, before).unwrap());
+    assert_eq!(sqlite_wal_file_bytes(db.path()), before);
+    assert!(!db.trim_recyclable_wal(&writer, 1).unwrap());
+    assert_eq!(
+        scalar(
+            &snapshot,
+            "SELECT last_seen_at FROM global_entries WHERE size=0"
+        ),
+        5
+    );
+    snapshot.commit().unwrap();
+    assert!(db.trim_recyclable_wal(&writer, 1).unwrap());
+    let after = sqlite_wal_file_bytes(db.path());
+    eprintln!("storage_budget pinned_wal_bytes={before} released_wal_bytes={after}");
+    assert_eq!(after, 0);
+    assert_eq!(
+        scalar(
+            &writer,
+            "SELECT last_seen_at FROM global_entries WHERE size=0"
+        ),
+        15
+    );
+    assert_consistent(&writer);
+}
+
+fn measure(conn: &Connection, db: &Database, stage: &str) -> i64 {
+    let entries = scalar(
+        conn,
+        "SELECT sum(pgsize) FROM dbstat WHERE name='global_entries'",
+    );
+    let indexes = scalar(conn, "SELECT sum(pgsize) FROM dbstat WHERE name GLOB 'idx_global_entries_*' OR name GLOB 'sqlite_autoindex_global_entries_*'");
+    let fts = scalar(
+        conn,
+        "SELECT sum(pgsize) FROM dbstat WHERE name GLOB 'global_entries_fts_*'",
+    );
+    eprintln!("storage_budget {stage} entries={entries} secondary_and_primary_indexes={indexes} fts={fts} pages={} free_pages={} page_size={} wal={}",
+        scalar(conn,"PRAGMA page_count"),scalar(conn,"PRAGMA freelist_count"),scalar(conn,"PRAGMA page_size"),sqlite_wal_file_bytes(db.path()));
+    entries + indexes
+}
+
+#[test]
+fn bounded_windows_pass_protected_rows_and_free_pages_for_reuse() {
+    let (_cleanup, db, owner) = fixture(2_048);
+    let mut conn = db.conn().unwrap();
+    conn.execute(
+        "UPDATE global_entries SET scope_decision='unseen' WHERE size BETWEEN 1 AND ?1",
+        [SCAN_ROWS],
+    )
+    .unwrap();
+    let plan = conn
+        .query_row(
+            &format!("EXPLAIN QUERY PLAN {SCAN}"),
+            params![owner.volume_id, 0, 10, SCAN_ROWS],
+            |r| r.get::<_, String>(3),
+        )
+        .unwrap();
+    assert!(
+        plan.contains("idx_global_entries_volume") && plan.contains("rowid>"),
+        "{plan}"
+    );
+    eprintln!("storage_budget fixture_rows=2049 plan={plan}");
+    let initial_bytes = measure(&conn, &db, "before");
+    let mut stale = 2_048;
+    for pass in 0..256 {
+        db.maintain_index_storage(&mut conn, &owner);
+        let remaining = scalar(
+            &conn,
+            "SELECT COUNT(*) FROM global_entries WHERE is_stale=1",
+        );
+        assert!((0..=MAX_DELETIONS as i64).contains(&(stale - remaining)));
+        if pass == 0 {
+            assert_eq!(remaining, stale, "first scan window is fully protected");
+        }
+        stale = remaining;
+        if stale == SCAN_ROWS {
+            break;
+        }
+    }
+    assert_eq!(stale, SCAN_ROWS);
+    assert_eq!(scalar(&conn, "SELECT COUNT(*) FROM global_entries_fts WHERE global_entries_fts MATCH 'retireddocument'"), SCAN_ROWS);
+    assert!(measure(&conn, &db, "after") < initial_bytes);
+    assert_consistent(&conn);
+}

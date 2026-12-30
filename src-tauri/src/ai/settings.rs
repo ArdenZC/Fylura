@@ -1762,22 +1762,32 @@ pub fn list_ai_models_for_settings(settings: AISettings) -> Result<Vec<AIModelIn
 }
 
 #[tauri::command]
-pub fn get_ai_settings(db: State<'_, Database>) -> Result<AISettings, String> {
-    get_ai_settings_for_db(db.inner())
-        .map(public_ai_settings)
-        .map_err(|error| error.to_string())
+pub async fn get_ai_settings(db: State<'_, Database>) -> Result<AISettings, String> {
+    let db = db.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        get_ai_settings_for_db(&db)
+            .map(public_ai_settings)
+            .map_err(|error| error.to_string())
+    })
+    .await
+    .map_err(|_| "ai_settings_task_failed".to_string())?
 }
 
 #[tauri::command]
-pub fn save_ai_settings<R: Runtime>(
+pub async fn save_ai_settings<R: Runtime>(
     window: WebviewWindow<R>,
     db: State<'_, Database>,
     settings: AISettings,
 ) -> Result<AISettings, String> {
     require_main_window(&window)?;
-    save_ai_settings_for_db(db.inner(), &settings)
-        .map(public_ai_settings)
-        .map_err(|error| error.to_string())
+    let db = db.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        save_ai_settings_for_db(&db, &settings)
+            .map(public_ai_settings)
+            .map_err(|error| error.to_string())
+    })
+    .await
+    .map_err(|_| "ai_settings_task_failed".to_string())?
 }
 
 #[tauri::command]
@@ -3009,8 +3019,18 @@ mod validation_tests {
         credentials.set("current-fylura-test-key").unwrap();
         *credentials.legacy_main.lock().unwrap() = Some("old-legacy-test-key".to_string());
 
+        // Legacy migration reads, persists, and rechecks the row. Each step
+        // must return its lease before the next one checks out a connection.
+        let mut slots = 0;
+        db.for_each_test_connection(|_| {
+            slots += 1;
+            Ok(())
+        })
+        .unwrap();
+        let held = (1..slots).map(|_| db.conn().unwrap()).collect::<Vec<_>>();
         let migrated = get_ai_settings_with_store(&db, &credentials)
-            .expect("read the current credential and clear database plaintext");
+            .expect("read the current credential and clear plaintext with one available lease");
+        drop(held);
         assert_eq!(migrated.api_key, "current-fylura-test-key");
         assert_eq!(
             credentials.get().unwrap().as_deref(),

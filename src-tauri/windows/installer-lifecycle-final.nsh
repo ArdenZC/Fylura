@@ -303,6 +303,11 @@ Function ZCPostInstallLifecycleFinal
   StrCpy $ZC_LIFECYCLE_PREVIEW_FAILURE_CLEAN 1
   Call ZCMarkInstallPostGeneratedIntegration
 
+  !insertmacro ZC_CHECK_SERVICE_PATH "" "$INSTDIR" "service"
+  ${If} $ZC_PATH_OK != 1
+    StrCpy $ZC_POSTINSTALL_FAILURE_REASON "$(ZCServicePathDenied)"
+    Call FailZenCanvasPostInstall
+  ${EndIf}
   Call ZCEnsurePostInstallServiceFinal
   Call InstallZenCanvasPreviewHandler
   Call CommitZenCanvasPreviewQuiesce

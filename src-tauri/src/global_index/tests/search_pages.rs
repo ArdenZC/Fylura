@@ -525,6 +525,110 @@ fn assert_single_tail(db: &Connection, query: &str) {
 }
 
 #[test]
+fn n18_bm25_reanchors_an_unchanged_prefix_when_corpus_statistics_drift() {
+    let db = fixture(171);
+    db.execute_batch(
+        "INSERT INTO global_entries_fts(rowid,name,extension,path)
+        SELECT rowid,name,extension,path FROM global_entries;",
+    )
+    .unwrap();
+    let f = SearchFilters::default();
+    let plan = Plan {
+        query: "note",
+        filters: &f,
+        matcher: Matcher::Literal,
+    };
+    let mut pos = Position {
+        bm25: true,
+        ..Default::default()
+    };
+    let mut hits = Vec::new();
+    let mut rank = None;
+    for n in 0..20 {
+        pos.bind_snapshot(n, "same-health", 0);
+        let (page, more) = plan.read(&db, &mut pos, 13, |_| true, || false).unwrap();
+        if let Some(previous) = rank {
+            assert_ne!(previous, page[0].rank);
+        }
+        rank = Some(page[0].rank);
+        hits.extend(page.into_iter().map(|r| r.size));
+        if !more {
+            break;
+        }
+        db.execute("INSERT INTO global_entries_fts(name,extension,path) VALUES ('unrelated long document', 'bin', ?1)", [format!("/tmp/{n}")]).unwrap();
+    }
+    assert_eq!(hits, (1..=171).collect::<Vec<_>>());
+}
+
+#[test]
+fn n18_sparse_scan_tracks_examined_keys_without_repeating_live_admission() {
+    let db = fixture(5200);
+    db.execute_batch(
+        "UPDATE global_entries SET name='采购合同.pdf',name_normalized='采购合同.pdf' WHERE size=5000;
+         CREATE INDEX modified ON global_entries(modified_at_fs DESC);",
+    ).unwrap();
+    let f = SearchFilters::default();
+    let plan = Plan {
+        query: "合同",
+        filters: &f,
+        matcher: Matcher::Literal,
+    };
+    let mut pos = Position::default();
+    pos.bind_snapshot(1, "a", 0);
+    let (first, more) = plan
+        .read(&db, &mut pos, 10, |_| panic!("no hits"), || false)
+        .unwrap();
+    assert!(first.is_empty() && more);
+    db.execute(
+        "UPDATE global_entries SET name='other',name_normalized='other' WHERE size=2",
+        [],
+    )
+    .unwrap();
+    let mut resumed = pos.clone();
+    resumed.bind_snapshot(2, "b", 10);
+    let mut calls = 0;
+    // A large tie is walked in ID order across *all* timestamps, so it
+    // can span multiple scan budgets even when it has few actual hits.
+    let mut hits = Vec::new();
+    let mut exhausted = false;
+    for _ in 0..6 {
+        let before = (resumed.tier, resumed.after.clone());
+        let (page, more) = plan
+            .read(
+                &db,
+                &mut resumed,
+                10,
+                |_| {
+                    calls += 1;
+                    true
+                },
+                || false,
+            )
+            .unwrap();
+        hits.extend(page.into_iter().map(|row| row.size));
+        if !more {
+            exhausted = true;
+            break;
+        }
+        assert_ne!(before, (resumed.tier, resumed.after.clone()));
+    }
+    assert!(exhausted);
+    assert_eq!(calls, 1);
+    assert_eq!(hits, [5000]);
+    db.execute(
+        "UPDATE global_entries SET name='旧合同',name_normalized='旧合同' WHERE size=2",
+        [],
+    )
+    .unwrap();
+    pos.bind_snapshot(3, "b", 10);
+    assert_eq!(
+        plan.read(&db, &mut pos, 10, |_| true, || false)
+            .unwrap_err(),
+        STALE
+    );
+}
+
+#[test]
 fn fts_fallback_preserves_order_across_fast_page_boundary() {
     let db = fixture(170);
     db.execute_batch("INSERT INTO global_entries_fts(rowid,name,extension,path) SELECT rowid,name,extension,path FROM global_entries;").unwrap();

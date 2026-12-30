@@ -446,7 +446,7 @@ pub(crate) fn capture_identity_from_handle(
         let file_id =
             (u64::from(info.nFileIndexHigh) << 32 | u64::from(info.nFileIndexLow)).to_string();
         let volume_id = info.dwVolumeSerialNumber.to_string();
-        let metadata = fs::metadata(path_hint)?;
+        let metadata = handle.metadata()?;
         let is_directory = info.dwFileAttributes
             & windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_DIRECTORY
             != 0;
@@ -582,6 +582,15 @@ fn hash_directory_at(
     if depth >= DIRECTORY_IDENTITY_DEPTH_LIMIT {
         return Err(IdentityError::ContentReadRejected(
             "directory_depth_limit_exceeded",
+        ));
+    }
+    #[cfg(windows)]
+    if crate::platform::windows::cloud_metadata::path_needs_download(
+        path,
+        &fs::symlink_metadata(path)?,
+    ) {
+        return Err(IdentityError::ContentReadRejected(
+            "cloud_file_requires_download",
         ));
     }
     let mut entries_with_names = Vec::new();

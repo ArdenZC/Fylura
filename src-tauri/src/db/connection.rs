@@ -335,11 +335,21 @@ pub struct Database {
     managed_ai_waker: ManagedAiWakeSlot,
     pub(crate) automation_wake: Arc<Mutex<Option<std::sync::Weak<AutomationWake>>>>,
     initial_index_wal_checkpoint_state: Arc<InitialIndexWalCheckpointState>,
+    // Disposable scan hints only. A restart can safely rescan from the first
+    // stale row. The repository rechecks every deletion against live SQLite.
+    pub(crate) stale_index_scan_positions: Arc<Mutex<HashMap<String, i64>>>,
     #[cfg(feature = "native-qa")]
     diagnostic_pool_sampler: Arc<DiagnosticPoolSampler>,
 }
 
 impl Database {
+    // Per handle, including the dedicated filename reader. This limits the
+    // mapped address range, not the resident working set or SQLite page cache.
+    pub(crate) const SQLITE_MMAP_BYTES: i64 = 64 * 1024 * 1024;
+    // Applies when SQLite can recycle a journal. A pinned snapshot may still
+    // require a larger live WAL until its reader releases the old end mark.
+    pub(crate) const SQLITE_JOURNAL_RETAIN_BYTES: i64 = 64 * 1024 * 1024;
+
     pub fn open(path: impl AsRef<Path>) -> Result<Self, DbError> {
         Self::open_with_upgrade_cancellation(path, Arc::new(AtomicBool::new(false)))
     }
@@ -430,6 +440,7 @@ impl Database {
             managed_ai_waker: ManagedAiWakeSlot::default(),
             automation_wake: Arc::new(Mutex::new(None)),
             initial_index_wal_checkpoint_state: Arc::new(InitialIndexWalCheckpointState::default()),
+            stale_index_scan_positions: Default::default(),
             #[cfg(feature = "native-qa")]
             diagnostic_pool_sampler: Arc::new(DiagnosticPoolSampler::default()),
         };
@@ -821,7 +832,12 @@ fn configure_connection(conn: &mut Connection) -> rusqlite::Result<()> {
     conn.pragma_update(None, "synchronous", "NORMAL")?;
     conn.pragma_update(None, "foreign_keys", "ON")?;
     conn.pragma_update(None, "temp_store", "MEMORY")?;
-    conn.pragma_update(None, "mmap_size", 3_000_000_000_i64)?;
+    conn.pragma_update(None, "mmap_size", Database::SQLITE_MMAP_BYTES)?;
+    conn.pragma_update(
+        None,
+        "journal_size_limit",
+        Database::SQLITE_JOURNAL_RETAIN_BYTES,
+    )?;
     conn.busy_timeout(std::time::Duration::from_secs(5))?;
     Ok(())
 }
@@ -952,6 +968,36 @@ mod pool_tests {
             .query_row("SELECT 1", [], |row| row.get::<_, i64>(0))
             .expect("run ordinary query");
         assert_eq!(query_result, 1);
+    }
+
+    #[test]
+    fn storage_budget_covers_pool_and_dedicated_filename_reader() {
+        let dir = TestDatabaseDirectory::new();
+        let db = Database::open_for_writer_qualification(dir.database_path(), true).unwrap();
+        let read = |conn: &Connection, key| {
+            conn.pragma_query_value(None, key, |row| row.get::<_, i64>(0))
+                .unwrap()
+        };
+        db.for_each_test_connection(|conn| {
+            assert!((0..=Database::SQLITE_MMAP_BYTES).contains(&read(conn, "mmap_size")));
+            assert_eq!(
+                read(conn, "journal_size_limit"),
+                Database::SQLITE_JOURNAL_RETAIN_BYTES
+            );
+            assert_eq!(read(conn, "busy_timeout"), 5_000);
+            assert_eq!(read(conn, "wal_autocheckpoint"), 1_000);
+            assert_eq!(read(conn, "synchronous"), 1);
+            assert_eq!(read(conn, "foreign_keys"), 1);
+            Ok(())
+        })
+        .unwrap();
+        db.filename_search.rebuild_now_for_test().unwrap();
+        db.filename_search
+            .with_reader_for_test(|reader| {
+                assert_eq!(read(reader, "query_only"), 1);
+                assert!((0..=Database::SQLITE_MMAP_BYTES).contains(&read(reader, "mmap_size")));
+            })
+            .unwrap();
     }
 
     #[test]

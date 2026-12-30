@@ -67,6 +67,36 @@ describe("cleanup restore confirmation intent", () => {
     });
   });
 
+  it("rechecks selected batches one at a time and stops scheduling when confirmation expires", async () => {
+    const other = item("other", "batch-2");
+    let resume!: () => void;
+    const holdFirst = () => new Promise<CleanupRestorePreview>((resolve) => {
+      resume = () => resolve(preview([first]));
+    });
+    api.previewRestoreCleanupTrash.mockImplementationOnce(holdFirst)
+      .mockResolvedValueOnce(preview([other]))
+      .mockImplementationOnce(holdFirst);
+    const queue = useOperationQueueStore.getState();
+    const preparing = queue.prepareCleanupRestoreIntent([first, other]);
+    expect(api.previewRestoreCleanupTrash.mock.calls).toEqual([[first.batchId]]);
+    resume();
+    const intent = await preparing;
+    expect(intent?.allowedIds).toEqual(new Set([first.id, other.id]));
+    const confirming = queue.confirmCleanupRestore(intent!.sessionId);
+    expect(api.previewRestoreCleanupTrash.mock.calls).toEqual([[first.batchId], [other.batchId], [first.batchId]]);
+    queue.invalidateRestoreIntent();
+    resume();
+    expect((await confirming).status).toBe("rejected");
+    expect(api.previewRestoreCleanupTrash).toHaveBeenCalledTimes(3);
+    expect(api.restoreCleanupTrashItems).not.toHaveBeenCalled();
+  });
+
+  it("rejects a preview for the wrong batch even when it returns an expected item ID", async () => {
+    api.previewRestoreCleanupTrash.mockResolvedValueOnce(preview([item(first.id, "wrong")]));
+    expect(await useOperationQueueStore.getState().prepareCleanupRestoreIntent([first])).toBeNull();
+    expect(useOperationQueueStore.getState().restoreIntent).toBeNull();
+  });
+
   it("cannot restore after dismissal while the native progress listener is pending", async () => {
     api.previewRestoreCleanupTrash.mockResolvedValue(preview([first]));
     const queue = useOperationQueueStore.getState();

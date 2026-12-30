@@ -4,7 +4,7 @@
 //! and opaque owner handles. The retained `QLPreviewView` values live in a
 //! main-thread-only store and are created, updated, detached and released on
 //! that thread. Native Preview Access claims keep the staged snapshot alive
-//! until the view owner has cleared the Quick Look item and removed the view.
+//! until the view owner has closed Quick Look and removed the view.
 
 use super::view::{self, MainThreadDispatcher, NativeViewId};
 use crate::file_workspace::{
@@ -67,6 +67,7 @@ struct CurrentNativeView {
     _access_claim: NativePreviewAccessClaim,
 }
 
+#[derive(Clone)]
 struct ReplacementReservation {
     generation: u64,
     current_identity: Option<NativeViewIdentity>,
@@ -75,49 +76,38 @@ struct ReplacementReservation {
 trait NativeViewDriver: Send + Sync {
     fn create(
         &self,
-        parent_ptr: usize,
         staged_path: &std::path::Path,
         bounds: PreviewNativeBounds,
     ) -> Result<NativeViewId, String>;
 
-    fn update(
-        &self,
-        parent_ptr: usize,
-        view_id: NativeViewId,
-        bounds: PreviewNativeBounds,
-    ) -> Result<(), String>;
+    fn update(&self, view_id: NativeViewId, bounds: PreviewNativeBounds) -> Result<(), String>;
 
-    fn remove(&self, view_id: NativeViewId);
+    fn remove(&self, view_id: NativeViewId) -> Result<(), String>;
 }
 
-struct AppKitNativeViewDriver;
+struct AppKitNativeViewDriver(Box<view::ParentResolver>);
 
 impl NativeViewDriver for AppKitNativeViewDriver {
     fn create(
         &self,
-        parent_ptr: usize,
         staged_path: &std::path::Path,
         bounds: PreviewNativeBounds,
     ) -> Result<NativeViewId, String> {
-        view::create_native_view(parent_ptr, staged_path, bounds)
+        view::create_native_view(&*self.0, staged_path, bounds)
     }
 
-    fn update(
-        &self,
-        parent_ptr: usize,
-        view_id: NativeViewId,
-        bounds: PreviewNativeBounds,
-    ) -> Result<(), String> {
-        view::update_native_view(parent_ptr, view_id, bounds)
+    fn update(&self, view_id: NativeViewId, bounds: PreviewNativeBounds) -> Result<(), String> {
+        view::update_native_view(&*self.0, view_id, bounds)
     }
 
-    fn remove(&self, view_id: NativeViewId) {
-        view::remove_native_view(view_id);
+    fn remove(&self, view_id: NativeViewId) -> Result<(), String> {
+        view::remove_native_view(view_id)
     }
 }
 
 enum NativeBindError {
     Access(NativePreviewAccessError),
+    Stale,
     Presentation(String),
 }
 
@@ -180,14 +170,9 @@ impl MacQuickLookPreviewHost {
         snapshot: &PreviewSnapshotDto,
         presentation: &PreviewNativePresentation,
     ) -> Result<(), NativePreviewAttachError> {
-        validate_presentation(snapshot, presentation).map_err(NativePreviewAttachError::Stale)?;
-        let parent_ptr =
-            view::parent_ptr(window).map_err(NativePreviewAttachError::Presentation)?;
-        let dispatcher = view::dispatcher_for_window(window);
         self.attach_with_dispatcher(
-            parent_ptr,
-            dispatcher,
-            Arc::new(AppKitNativeViewDriver),
+            view::dispatcher_for_window(window),
+            Arc::new(AppKitNativeViewDriver(view::parent_for_window(window))),
             access,
             snapshot,
             presentation,
@@ -197,16 +182,15 @@ impl MacQuickLookPreviewHost {
     #[cfg(feature = "native-qa")]
     pub(crate) fn attach_for_harness(
         &self,
-        parent_ptr: usize,
         access: Arc<NativePreviewAccessRegistry>,
         snapshot: &PreviewSnapshotDto,
         presentation: &PreviewNativePresentation,
     ) -> Result<(), String> {
-        validate_presentation(snapshot, presentation)?;
         self.attach_with_dispatcher(
-            parent_ptr,
             super::native_qa::harness_dispatcher(),
-            Arc::new(AppKitNativeViewDriver),
+            Arc::new(AppKitNativeViewDriver(Box::new(
+                super::native_qa::harness_parent,
+            ))),
             access,
             snapshot,
             presentation,
@@ -216,7 +200,6 @@ impl MacQuickLookPreviewHost {
 
     fn attach_with_dispatcher(
         &self,
-        parent_ptr: usize,
         dispatcher: MainThreadDispatcher,
         driver: Arc<dyn NativeViewDriver>,
         access: Arc<NativePreviewAccessRegistry>,
@@ -229,12 +212,7 @@ impl MacQuickLookPreviewHost {
         // A geometry-only update never resolves the token and never replaces
         // the Quick Look view or refreshes its item.
         if self.current_identity_matches(&identity) {
-            return self.update_geometry_with_dispatcher(
-                parent_ptr,
-                access,
-                snapshot,
-                presentation,
-            );
+            return self.update_geometry_with_dispatcher(access, snapshot, presentation);
         }
 
         let resolve_request = resolve_request(snapshot, presentation);
@@ -258,15 +236,29 @@ impl MacQuickLookPreviewHost {
         let access_for_bind = Arc::clone(&access);
         let bind_request = resolve_request.clone();
         let driver_for_bind = Arc::clone(&driver);
+        let host = self.clone();
+        let pending = reservation.clone();
         let view_id = match view::dispatch_sync(dispatcher.clone(), move || {
             access_for_bind
                 .validate_native_bind(&bind_request)
                 .map_err(NativeBindError::Access)?;
+            if !host.reservation_is_current(&pending) {
+                return Err(NativeBindError::Stale);
+            }
             driver_for_bind
-                .create(parent_ptr, &staged_path, bounds)
+                .create(&staged_path, bounds)
                 .map_err(NativeBindError::Presentation)
         }) {
             Ok(view_id) => view_id,
+            // The same publication may have won the race while queued.
+            Err(NativeBindError::Stale) if self.current_identity_matches(&identity) => {
+                return Ok(())
+            }
+            Err(NativeBindError::Stale) => {
+                return Err(NativePreviewAttachError::Stale(
+                    "macos_quick_look_presentation_stale".to_string(),
+                ));
+            }
             Err(NativeBindError::Access(error)) => {
                 return Err(NativePreviewAttachError::Stale(map_access_error(error)));
             }
@@ -369,19 +361,17 @@ impl MacQuickLookPreviewHost {
     #[cfg(feature = "native-qa")]
     pub(crate) fn update_geometry_for_harness(
         &self,
-        parent_ptr: usize,
         access: Arc<NativePreviewAccessRegistry>,
         snapshot: &PreviewSnapshotDto,
         presentation: &PreviewNativePresentation,
     ) -> Result<(), String> {
         validate_presentation(snapshot, presentation)?;
-        self.update_geometry_with_dispatcher(parent_ptr, access, snapshot, presentation)
+        self.update_geometry_with_dispatcher(access, snapshot, presentation)
             .map_err(NativePreviewAttachError::into_message)
     }
 
     fn update_geometry_with_dispatcher(
         &self,
-        parent_ptr: usize,
         access: Arc<NativePreviewAccessRegistry>,
         snapshot: &PreviewSnapshotDto,
         presentation: &PreviewNativePresentation,
@@ -405,23 +395,35 @@ impl MacQuickLookPreviewHost {
                 Arc::clone(&current.driver),
             )
         };
+        let request = resolve_request(snapshot, presentation);
         access
-            .validate_native_bind(&resolve_request(snapshot, presentation))
+            .validate_native_bind(&request)
             .map_err(|error| NativePreviewAttachError::Stale(map_access_error(error)))?;
+        let host = self.clone();
         let bounds = presentation.bounds;
         match view::dispatch_sync(dispatcher, move || {
-            driver.update(parent_ptr, view_id, bounds)
+            // The owner may have changed or lost access since this resize
+            // was enqueued. Do not hold the host mutex across AppKit.
+            if host.current_view_id() != Some(view_id) {
+                return Err(NativeBindError::Stale);
+            }
+            access.recheck_native_geometry(&request)?;
+            driver
+                .update(view_id, bounds)
+                .map_err(NativeBindError::Presentation)
         }) {
             Ok(()) => Ok(()),
-            Err(error) => {
-                if self.current_identity_matches(&identity) {
-                    Err(NativePreviewAttachError::Presentation(error))
-                } else {
-                    Err(NativePreviewAttachError::Stale(
-                        "macos_quick_look_presentation_stale".to_string(),
-                    ))
-                }
+            Err(NativeBindError::Access(error)) => {
+                Err(NativePreviewAttachError::Stale(map_access_error(error)))
             }
+            Err(NativeBindError::Presentation(error))
+                if self.current_view_id() == Some(view_id) =>
+            {
+                Err(NativePreviewAttachError::Presentation(error))
+            }
+            Err(_) => Err(NativePreviewAttachError::Stale(
+                "macos_quick_look_presentation_stale".to_string(),
+            )),
         }
     }
 
@@ -664,12 +666,9 @@ fn replacement_is_current(
 fn release_native_view(current: CurrentNativeView) -> Result<(), (String, Box<CurrentNativeView>)> {
     let view_id = current.view_id;
     let driver = Arc::clone(&current.driver);
-    match view::dispatch_sync(current.dispatcher.clone(), move || {
-        driver.remove(view_id);
-        Ok(())
-    }) {
+    match view::dispatch_sync(current.dispatcher.clone(), move || driver.remove(view_id)) {
         Ok(()) => {
-            // Drop the claim only after AppKit has cleared the item and
+            // Drop the claim only after AppKit has closed the preview and
             // removed the view, so staging cleanup cannot race Quick Look.
             drop(current);
             Ok(())
@@ -692,7 +691,6 @@ pub(crate) fn available() -> bool {
     view::available()
 }
 
-#[cfg(any(test, feature = "native-qa"))]
 impl MacQuickLookPreviewHost {
     pub(super) fn current_view_id(&self) -> Option<NativeViewId> {
         lock_state(&self.state)
@@ -904,6 +902,7 @@ mod tests {
     #[derive(Default)]
     struct FakeNativeViewDriver {
         next_id: AtomicU64,
+        update_calls: AtomicU64,
         live: Mutex<HashSet<NativeViewId>>,
         create_barrier: Mutex<Option<(mpsc::SyncSender<()>, mpsc::Receiver<()>)>>,
     }
@@ -924,7 +923,6 @@ mod tests {
     impl NativeViewDriver for FakeNativeViewDriver {
         fn create(
             &self,
-            _parent_ptr: usize,
             staged_path: &Path,
             _bounds: PreviewNativeBounds,
         ) -> Result<NativeViewId, String> {
@@ -952,10 +950,10 @@ mod tests {
 
         fn update(
             &self,
-            _parent_ptr: usize,
             view_id: NativeViewId,
             _bounds: PreviewNativeBounds,
         ) -> Result<(), String> {
+            self.update_calls.fetch_add(1, Ordering::Relaxed);
             self.live
                 .lock()
                 .expect("fake native view lock")
@@ -964,11 +962,12 @@ mod tests {
                 .ok_or_else(|| "test_native_view_missing".to_string())
         }
 
-        fn remove(&self, view_id: NativeViewId) {
+        fn remove(&self, view_id: NativeViewId) -> Result<(), String> {
             self.live
                 .lock()
                 .expect("fake native view lock")
                 .remove(&view_id);
+            Ok(())
         }
     }
 
@@ -977,6 +976,73 @@ mod tests {
             task();
             Ok(())
         })
+    }
+
+    #[test]
+    fn queued_creation_after_dispose_never_calls_native_driver() {
+        let (_fixture, registry, version) = access_fixture("queued-create");
+        let request = stage(&registry, "request", &version);
+        let (snapshot, presentation) = native_snapshot(&request);
+        let host = MacQuickLookPreviewHost::new();
+        let closing_host = host.clone();
+        let driver = Arc::new(FakeNativeViewDriver::default());
+        let result = host.attach_with_dispatcher(
+            Arc::new(move |task| {
+                closing_host.dispose()?;
+                task();
+                Ok(())
+            }),
+            driver.clone(),
+            Arc::clone(&registry),
+            &snapshot,
+            &presentation,
+        );
+        assert!(matches!(result, Err(NativePreviewAttachError::Stale(_))));
+        assert_eq!(driver.next_id.load(Ordering::Relaxed), 0);
+        assert_eq!(registry.counts(), (0, 0, 0));
+    }
+
+    #[test]
+    fn queued_resize_rechecks_view_and_access_before_calling_native_driver() {
+        for dispose in [true, false] {
+            let (_fixture, registry, version) = access_fixture("queued-resize");
+            let request = stage(&registry, "request", &version);
+            let (snapshot, presentation) = native_snapshot(&request);
+            let host = MacQuickLookPreviewHost::new();
+            let driver = Arc::new(FakeNativeViewDriver::default());
+            let closing_host = host.clone();
+            let closing_registry = Arc::clone(&registry);
+            let dispatches = AtomicU64::new(0);
+            host.attach_with_dispatcher(
+                Arc::new(move |task| {
+                    // Run teardown after the resize is queued but before its
+                    // callback. Removal itself can reenter this dispatcher.
+                    if dispatches.fetch_add(1, Ordering::Relaxed) == 1 {
+                        if dispose {
+                            closing_host.dispose()?;
+                        } else {
+                            closing_registry.revoke_token_for_native_failure(&request);
+                        }
+                    }
+                    task();
+                    Ok(())
+                }),
+                driver.clone(),
+                Arc::clone(&registry),
+                &snapshot,
+                &presentation,
+            )
+            .expect("attach before queued resize");
+            let mut resized = presentation.clone();
+            resized.bounds.height += 1;
+            let result =
+                host.update_geometry_with_dispatcher(Arc::clone(&registry), &snapshot, &resized);
+            assert!(matches!(result, Err(NativePreviewAttachError::Stale(_))));
+            assert_eq!(driver.update_calls.load(Ordering::Relaxed), 0);
+            host.dispose().expect("finish disposal");
+            assert_eq!(driver.live_count(), 0);
+            assert_eq!(registry.counts(), (0, 0, 0));
+        }
     }
 
     fn one_shot_blocking_dispatcher(
@@ -1084,7 +1150,6 @@ mod tests {
         let access_b = stage(&registry, "request-b", &source_version);
         let (snapshot_b, presentation_b) = native_snapshot(&access_b);
         host.attach_with_dispatcher(
-            0,
             inline_dispatcher(),
             driver.clone(),
             Arc::clone(&registry),
@@ -1119,7 +1184,6 @@ mod tests {
         let presentation_a_for_attach = presentation_a.clone();
         let a_thread = thread::spawn(move || {
             host_a.attach_with_dispatcher(
-                0,
                 inline_dispatcher(),
                 driver_a,
                 registry_a,
@@ -1143,7 +1207,6 @@ mod tests {
         let snapshot_c_for_attach = snapshot_c.clone();
         let c_thread = thread::spawn(move || {
             c_host.attach_with_dispatcher(
-                0,
                 inline_dispatcher(),
                 c_driver,
                 c_registry,
@@ -1208,7 +1271,6 @@ mod tests {
         let presentation_a = presentation.clone();
         let thread_a = thread::spawn(move || {
             host_a.attach_with_dispatcher(
-                0,
                 dispatcher_a,
                 driver_a,
                 registry_a,
@@ -1227,7 +1289,6 @@ mod tests {
         let presentation_b = presentation.clone();
         let thread_b = thread::spawn(move || {
             host_b.attach_with_dispatcher(
-                0,
                 dispatcher_b,
                 driver_b,
                 registry_b,
@@ -1279,7 +1340,6 @@ mod tests {
             Ok(())
         });
         host.attach_with_dispatcher(
-            0,
             dispatcher,
             driver.clone(),
             Arc::clone(&registry),

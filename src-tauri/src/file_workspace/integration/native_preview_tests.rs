@@ -28,6 +28,7 @@ use crate::{
         PreviewOperationContext, PreviewSourceRef, WorkspacePlatform,
     },
     platform::macos::quick_look::MacThumbnailService,
+    scheduler::{SchedulerConfig, WorkScheduler},
 };
 #[cfg(target_os = "macos")]
 use std::path::Path;
@@ -69,6 +70,16 @@ impl Fixture {
             self.root.join("thumbnail-cache"),
         )
         .expect("workspace runtime")
+    }
+
+    fn runtime_with_isolated_scheduler(&self) -> FileWorkspaceRuntime {
+        FileWorkspaceRuntime::new_with_test_scheduler(
+            Database::open(self.root.join("zen-canvas.sqlite3")).expect("database"),
+            MacThumbnailService::new(self.root.join("legacy-thumbnail-cache")),
+            self.root.join("thumbnail-cache"),
+            Arc::new(WorkScheduler::new(SchedulerConfig::default())),
+        )
+        .expect("workspace runtime with isolated scheduler")
     }
 }
 
@@ -805,7 +816,7 @@ fn image_copy_preserves_original_resolution_and_revalidates_before_commit() {
     img.put_pixel(92, 123, Rgba([4, 51, 200, 255]));
     img.save(&file).unwrap();
     let original = fs::read(&file).unwrap();
-    let rt = f.runtime();
+    let rt = f.runtime_with_isolated_scheduler();
     let (_, _, _, source) = open_with_document(&rt, &f, "source.png");
     let preview_id = create_preview(&rt, "image-edit", source);
     let snap = rt
@@ -815,13 +826,16 @@ fn image_copy_preserves_original_resolution_and_revalidates_before_commit() {
         })
         .unwrap();
     let env = snap.representation.unwrap();
-    let PreviewRepresentation::Image {
-        asset_token,
-        original_size,
-        ..
-    } = env.representation
-    else {
-        panic!("missing original image")
+    let (asset_token, original_size) = match &env.representation {
+        PreviewRepresentation::Image {
+            asset_token,
+            original_size,
+            ..
+        } => (asset_token.clone(), *original_size),
+        other => panic!(
+            "expected image preview, got {other:?}; active provider: {:?}; warnings: {:?}",
+            snap.active_provider_id, env.warnings
+        ),
     };
     assert_eq!(original_size, Some([5100, 300]));
     let prepare = |name: &str| {

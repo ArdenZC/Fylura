@@ -164,6 +164,29 @@ impl FileWorkspaceRuntime {
         )
     }
 
+    /// Build a test runtime with a task-owned scheduler. Shared production
+    /// scheduler capacity can be occupied by unrelated parallel tests, which
+    /// would otherwise make provider fallback nondeterministic here.
+    #[cfg(test)]
+    pub(crate) fn new_with_test_scheduler(
+        database: Database,
+        legacy_thumbnail_service: MacThumbnailService,
+        thumbnail_cache_dir: PathBuf,
+        scheduler: Arc<WorkScheduler>,
+    ) -> Result<Self, String> {
+        let native_preview_root = thumbnail_cache_dir.with_file_name("native-preview");
+        let renderer: Arc<dyn ThumbnailRenderer> =
+            Arc::new(MacQuickLookThumbnailRenderer::new(legacy_thumbnail_service));
+        Self::new_with_renderer_using_scheduler(
+            database,
+            renderer,
+            thumbnail_cache_dir,
+            native_preview_root,
+            scheduler,
+            BrowseLimits::default(),
+        )
+    }
+
     pub fn new_with_native_preview_root(
         database: Database,
         legacy_thumbnail_service: MacThumbnailService,

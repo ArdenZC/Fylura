@@ -1880,7 +1880,7 @@ fn require_safe_batch_item_projection(item: &OrganizationPlanItemDto) -> Result<
         && item.risk_level == "Normal"
         && item.confidence >= 0.8
         && !item.requires_confirmation
-        && !paths_cross_volume(&item.source_path_snapshot, &item.proposed_target_path)
+        && !destination_evidence(&item.source_path_snapshot, &item.proposed_target_path).0
         && target_parent_exists
         && !collision
         && item.blocking_code.is_none()
@@ -2826,7 +2826,8 @@ fn build_organization_dry_run(
                 .filter(|path| !path.exists())
                 .map(|path| path.to_string_lossy().to_string())
         };
-        let cross_volume = paths_cross_volume(&item.source_path_snapshot, &final_target);
+        let (cross_volume, parent_evidence) =
+            destination_evidence(&item.source_path_snapshot, &final_target);
         #[cfg(test)]
         let _fingerprint_profile =
             OrganizationExecutionProfileTimer::new("dry_run.fingerprint_and_result_build");
@@ -2846,6 +2847,7 @@ fn build_organization_dry_run(
                     requires_confirmation.to_string(),
                     collision.to_string(),
                     cross_volume.to_string(),
+                    parent_evidence,
                     preview_id.clone().unwrap_or_default(),
                     current
                         .as_ref()
@@ -2952,22 +2954,39 @@ fn selected_plan_items(
     Ok(items)
 }
 
-fn paths_cross_volume(left: &str, right: &str) -> bool {
-    #[cfg(target_os = "macos")]
-    if left.starts_with('/') && right.starts_with('/') {
-        // This is a dry-run risk hint. The execution engine still revalidates
-        // both endpoints independently. Target folders may not exist yet.
-        let source = std::path::Path::new(left);
-        let Some(parent) = std::path::Path::new(right)
-            .ancestors()
-            .skip(1)
-            .find(|path| path.is_dir())
-        else {
-            return true;
+// This is a risk projection, never execution authority. Bind the nearest
+// existing parent to the dry-run fingerprint so a same-path replacement or
+// creation of a previously missing ancestor requires another preview.
+fn destination_evidence(source: &str, target: &str) -> (bool, String) {
+    use std::path::Path;
+    let unknown = || (true, "parent-unverified".to_owned());
+    let Ok(source_id) =
+        crate::fs_safety::physical::capture_source_object_identity(Path::new(source))
+    else {
+        return unknown();
+    };
+    let Some(volume) = source_id.platform_volume_id else {
+        return unknown();
+    };
+    for (depth, parent) in Path::new(target).ancestors().skip(1).enumerate() {
+        match std::fs::symlink_metadata(parent) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Ok(meta) if meta.is_dir() && !meta.is_symlink() => {}
+            _ => return unknown(),
+        }
+        let Ok(bound) = crate::fs_safety::VerifiedDirectory::open_existing(parent) else {
+            return unknown();
         };
-        return crate::platform::macos::volume::same_volume_diagnostic(source, parent)
-            != Some(true);
+        let id = bound.identity();
+        let cross = volume != id.volume_id || namespace_cross_volume(source, target);
+        return (cross, format!("{depth}:{}:{}", id.volume_id, id.file_id));
     }
+    unknown()
+}
+
+// Different UNC shares remain a conservative boundary even when two
+// servers return the same serial. Equal drive letters alone prove nothing.
+fn namespace_cross_volume(left: &str, right: &str) -> bool {
     fn volume(path: &str) -> String {
         let normalized = path.replace('\\', "/").to_ascii_lowercase();
         let unc = normalized.strip_prefix("//?/unc/").or_else(|| {
@@ -2999,13 +3018,34 @@ fn paths_cross_volume(left: &str, right: &str) -> bool {
 pub(crate) mod tests {
     use super::*;
 
+    #[cfg(any(windows, target_os = "macos"))]
+    #[test]
+    fn dry_run_fingerprint_binds_existing_parent_for_missing_targets() {
+        let root = std::env::temp_dir().join(format!("fylura-parent-{}", uuid::Uuid::new_v4()));
+        let parent = root.join("target");
+        std::fs::create_dir_all(&parent).unwrap();
+        let source = root.join("source.txt");
+        std::fs::write(&source, b"test").unwrap();
+        let target = parent.join("missing").join("file.txt");
+        let inspect = || destination_evidence(&source.to_string_lossy(), &target.to_string_lossy());
+        let first = inspect();
+        assert!(!first.0);
+        std::fs::rename(&parent, root.join("original")).unwrap();
+        std::fs::create_dir(&parent).unwrap();
+        assert_ne!(first, inspect());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn dry_run_compares_volume_roots_including_verbatim_and_unc() {
-        assert!(paths_cross_volume(r"\\a\share\f", r"\\a\other\f"));
-        assert!(paths_cross_volume(r"\\a\share\f", r"\\b\share\f"));
-        assert!(!paths_cross_volume(r"\\?\UNC\a\Share\f", r"\\a\share\g"));
-        assert!(!paths_cross_volume(r"\\?\C:\a", r"c:\b"));
-        assert!(paths_cross_volume(r"C:\a", r"D:\b"));
+        assert!(namespace_cross_volume(r"\\a\share\f", r"\\a\other\f"));
+        assert!(namespace_cross_volume(r"\\a\share\f", r"\\b\share\f"));
+        assert!(!namespace_cross_volume(
+            r"\\?\UNC\a\Share\f",
+            r"\\a\share\g"
+        ));
+        assert!(!namespace_cross_volume(r"\\?\C:\a", r"c:\b"));
+        assert!(namespace_cross_volume(r"C:\a", r"D:\b"));
     }
 
     #[test]

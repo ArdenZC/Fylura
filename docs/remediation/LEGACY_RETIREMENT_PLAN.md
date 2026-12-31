@@ -53,6 +53,15 @@ At phase 1 handoff, later work included S-3/T-3 with V-1, S-4, S-5, T-5, R-1, R-
 
 Phase 2 should verify native watcher and installer behavior, profile restart work, and address remaining root-identity and dedupe scope questions before closing the linked issues. Phase 3 owns inventory of dormant generation tables, triggers, FTS structures, shadow artifacts and historical migrations. Preserve active identity data and Schema 52 checks until a separately authorized migration has rollback, future-version and recovery evidence. No change to the live schema or release decision is implied.
 
+### Phase 2 integration after #662
+
+`b8702b58` and `6dbf0caa` have the same Git tree. Replay only the `4d2f10b5..33f23a55` delta on the squash in `33fe5da4`. The NSIS ownership, short path clipboard and dual WAL reader changes stay intact. Never replay this base into phase 3.
+
+- Q-2 at `25011d46` removes both unused feedback commands and the automatic learning writer. The historical data and narrow database correction/confirmation methods remain. Neither the legacy toggle nor malformed enabled learning rows can supply rules or prompt hints. Confirmations and corrections use one write snapshot.
+- Q-1 at `a2360165` moves the unmounted direct-provider batch writer to test-only code. Explicit requests report admission and skip reasons. The persistent worker still owns completion. Inspector detail and plan share a policy-checked semantic projection. A verified manual correction can supply a review target even without a usable provider result. Changes to its classified version require review. Query filter metadata remains separate from advisory semantic detail. No synchronization between stores or new schema.
+- Integration exposed a Windows fixture treating the Unix slash as a volume root and an existing-job refresh regression. The tests use their actual root and require a refresh for work already underway. Windows targeted run before the final debug field check passed 306 with 6 ignored. Frontend typecheck, 2,904 tests, production build, governance and 169 final contract tests passed. npm audit reported zero vulnerabilities. Rust audits completed with pre-existing warnings.
+- Keep native cloud and removable-media evidence, installed application and Apple Silicon recovery open in [#487](https://github.com/ArdenZC/Fylura/issues/487). No real account, credential store or development database used for destructive validation. No merge authorization.
+
 ## Pre-release phase 2
 
 The authorized base is reviewed [#662](https://github.com/ArdenZC/Fylura/pull/662) head `4d2f10b5231c59ecf0f2b927d52e9eee47d8b081`. The last product change is [c05a7698](https://github.com/ArdenZC/Fylura/commit/c05a76985f587811aa28f31da17c28185cb158b7) on [codex/phase2-product-convergence](https://github.com/ArdenZC/Fylura/tree/codex/phase2-product-convergence). Compare the actual phase 1 merge with that base before proposing this branch against master. RELEASE=NO_GO.

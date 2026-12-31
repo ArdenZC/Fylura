@@ -81,6 +81,10 @@ U1 transfer tickets, clipboard/basket, Operation Preview, confirmation, journal 
 History/Restore remain shared through their existing APIs. Only the focused pane
 owns keyboard intent; mutation refresh is routed to affected pane projections.
 
+### Classification consumption
+
+Managed AI admission returns queued and skipped counts with the first blocker. A job needs the current volume, source, membership, provider, fingerprint, matching completed job and item before its assessment can populate Query V2 detail or an Organization Plan. The worker bumps the existing library revision in the completion transaction. List filters and sorts remain deterministic file metadata. Current corrections are review-only inputs. Preview, decision CAS and journal authority remain in force. Historical learned rows have no review evidence and stay outside rule loading and prompts. Rule Repository V2 remains the user rule writer.
+
 ## W1-to-W2 consumer boundary
 
 W1 runtime contracts are not consumer-ready merely because a type or backend command exists. Before W2 shared presentation work, each public producer and consumer proved that it could carry the owning authority and lifetime:

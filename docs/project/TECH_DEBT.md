@@ -32,6 +32,8 @@ TD-012 is therefore now `open`, not `blocked`. It is **not closed** and no asset
 
 See the [phase 2 handoff](../remediation/LEGACY_RETIREMENT_PLAN.md#pre-release-phase-2) for caller counts, scope and checks. The following W2 and W3 entries describe their original decisions.
 
+After #662, integration includes Q-1/Q-2. TD-001 and TD-015 remain retiring pending all applicable gates and independent retirement review. Historical settings still deserialize the old learning preference without activating it.
+
 ## W2-12 debt audit
 
 W2-12 explicitly reviewed TD-015 against its exit condition and **keeps it open**. This is not a W2 release blocker: the canonical application File Library route mounts `FileLibraryWorkspace`, and W2-03 through W2-11 proved the replacement experience and authorities. The debt concerns safe deletion of remaining compatibility modules, not whether File Library 2.0 is the active product route.

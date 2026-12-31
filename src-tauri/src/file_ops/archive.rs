@@ -811,20 +811,7 @@ fn validate_archive_path_types(
 // Use one key for type checks, directory mappings and reservations.
 // The first spelling remains the name on disk for all directory children.
 // Publication still uses atomic no-replace on the destination filesystem.
-fn reservation_key(path: &Path) -> PathBuf {
-    if cfg!(any(windows, target_os = "macos")) {
-        // Only the reservation key is normalized. Keep the selected
-        // output name and atomic no-replace publication unchanged.
-        let folded = path.to_string_lossy().to_lowercase();
-        PathBuf::from(
-            icu_normalizer::ComposingNormalizerBorrowed::new_nfc()
-                .normalize(&folded)
-                .as_ref(),
-        )
-    } else {
-        path.to_owned()
-    }
-}
+use crate::path_identity::reservation_key;
 
 fn resolve_extract_conflicts(
     root: &Path,

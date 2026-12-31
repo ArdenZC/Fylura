@@ -1,4 +1,20 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+/// Conservative destination conflict check only. Never use this to prove object identity.
+pub(crate) fn reservation_key(path: &Path) -> PathBuf {
+    if cfg!(any(windows, target_os = "macos")) {
+        // Only the reservation key is normalized. Keep the selected
+        // output name and atomic no-replace publication unchanged.
+        let folded = path.to_string_lossy().to_lowercase();
+        PathBuf::from(
+            icu_normalizer::ComposingNormalizerBorrowed::new_nfc()
+                .normalize(&folded)
+                .as_ref(),
+        )
+    } else {
+        path.to_owned()
+    }
+}
 
 /// The comparison semantics used for persisted and safety-sensitive paths.
 ///

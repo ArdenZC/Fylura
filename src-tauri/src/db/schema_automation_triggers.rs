@@ -1,10 +1,9 @@
-//! Schema 37 only: preserve Intent/Run history while expanding trigger contracts.
+//! Shared current automation tables, with a separate 36 → 37 data transfer.
 use super::DbError;
 use rusqlite::Connection;
 
-pub(super) fn migrate_automation_triggers(conn: &Connection) -> Result<(), DbError> {
-    conn.execute_batch(r#"
-        CREATE TABLE automation_intents_37 (
+const INTENTS: &str = r#"
+        CREATE TABLE automation_intents (
             id TEXT PRIMARY KEY,
             revision INTEGER NOT NULL CHECK(revision >= 1),
             title TEXT NOT NULL CHECK(length(trim(title)) BETWEEN 1 AND 120),
@@ -39,13 +38,11 @@ pub(super) fn migrate_automation_triggers(conn: &Connection) -> Result<(), DbErr
             enabled INTEGER NOT NULL CHECK(enabled IN (0,1)),
             created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, archived_at INTEGER
         );
-        INSERT INTO automation_intents_37
-            SELECT id,revision,title,workflow_kind,scope_query_json,scope_fingerprint,
-                '{"version":2,"kind":"manual"}',policy_json,enabled,created_at,updated_at,archived_at
-            FROM automation_intents;
-        CREATE TABLE automation_runs_37 (
+"#;
+const RUNS: &str = r#"
+        CREATE TABLE automation_runs (
             id TEXT PRIMARY KEY, request_key TEXT NOT NULL UNIQUE,
-            intent_id TEXT NOT NULL REFERENCES automation_intents_37(id) ON DELETE RESTRICT,
+            intent_id TEXT NOT NULL REFERENCES automation_intents(id) ON DELETE RESTRICT,
             intent_revision INTEGER NOT NULL CHECK(intent_revision>=1),
             trigger_kind TEXT NOT NULL CHECK(trigger_kind IN ('manual','schedule','managed_scope_change')),
             scope_fingerprint TEXT NOT NULL, library_snapshot_revision INTEGER,
@@ -55,16 +52,13 @@ pub(super) fn migrate_automation_triggers(conn: &Connection) -> Result<(), DbErr
             analysis_blocker_code TEXT, error_code TEXT, created_at INTEGER NOT NULL, completed_at INTEGER NOT NULL,
             trigger_context_json TEXT NOT NULL DEFAULT '{"version":1,"kind":"manual"}' CHECK(json_valid(trigger_context_json))
         );
-        INSERT INTO automation_runs_37 SELECT *, '{"version":1,"kind":"manual"}' FROM automation_runs;
-        DROP TABLE automation_runs;
-        DROP TABLE automation_intents;
-        ALTER TABLE automation_intents_37 RENAME TO automation_intents;
-        ALTER TABLE automation_runs_37 RENAME TO automation_runs;
+"#;
+const INDEXES: &str = r#"
         CREATE INDEX idx_automation_intents_active ON automation_intents(archived_at,updated_at DESC,id);
         CREATE INDEX idx_automation_runs_recent ON automation_runs(created_at DESC,id);
         CREATE INDEX idx_automation_runs_intent ON automation_runs(intent_id,created_at DESC,id);
-        ALTER TABLE scan_roots ADD COLUMN library_change_revision INTEGER NOT NULL DEFAULT 0 CHECK(library_change_revision>=0);
-        ALTER TABLE files ADD COLUMN filesystem_observation_key TEXT CHECK(filesystem_observation_key IS NULL OR length(filesystem_observation_key)=64);
+"#;
+const STATE: &str = r#"
         CREATE TABLE automation_trigger_state (
             intent_id TEXT PRIMARY KEY REFERENCES automation_intents(id) ON DELETE RESTRICT,
             intent_revision INTEGER NOT NULL CHECK(intent_revision>=1),
@@ -76,6 +70,41 @@ pub(super) fn migrate_automation_triggers(conn: &Connection) -> Result<(), DbErr
         );
         CREATE INDEX idx_automation_trigger_schedule_due ON automation_trigger_state(next_due_at) WHERE next_due_at IS NOT NULL;
         CREATE INDEX idx_automation_trigger_event_due ON automation_trigger_state(pending_event_due_at_ms) WHERE pending_event_due_at_ms IS NOT NULL;
+"#;
+
+pub(super) fn install(conn: &Connection) -> Result<(), DbError> {
+    for sql in [INTENTS, RUNS, INDEXES, STATE] {
+        conn.execute_batch(sql)?;
+    }
+    Ok(())
+}
+
+pub(super) fn migrate_automation_triggers(conn: &Connection) -> Result<(), DbError> {
+    conn.execute_batch(&INTENTS.replace("automation_intents", "automation_intents_37"))?;
+    conn.execute_batch(r#"
+        INSERT INTO automation_intents_37
+            SELECT id,revision,title,workflow_kind,scope_query_json,scope_fingerprint,
+                '{"version":2,"kind":"manual"}',policy_json,enabled,created_at,updated_at,archived_at
+            FROM automation_intents;
     "#)?;
+    conn.execute_batch(
+        &RUNS
+            .replace("automation_runs", "automation_runs_37")
+            .replace("automation_intents", "automation_intents_37"),
+    )?;
+    conn.execute_batch(r#"
+        INSERT INTO automation_runs_37 SELECT *, '{"version":1,"kind":"manual"}' FROM automation_runs;
+        DROP TABLE automation_runs;
+        DROP TABLE automation_intents;
+        ALTER TABLE automation_intents_37 RENAME TO automation_intents;
+        ALTER TABLE automation_runs_37 RENAME TO automation_runs;
+    "#)?;
+    conn.execute_batch(INDEXES)?;
+    // Pre-ledger upgrades create scan_roots from the current shared DDL.
+    if !conn.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('scan_roots') WHERE name='library_change_revision')",[],|r|r.get::<_,bool>(0))? {
+        conn.execute_batch("ALTER TABLE scan_roots ADD COLUMN library_change_revision INTEGER NOT NULL DEFAULT 0 CHECK(library_change_revision>=0);")?;
+    }
+    conn.execute_batch("ALTER TABLE files ADD COLUMN filesystem_observation_key TEXT CHECK(filesystem_observation_key IS NULL OR length(filesystem_observation_key)=64);")?;
+    conn.execute_batch(STATE)?;
     Ok(())
 }

@@ -1144,6 +1144,7 @@ impl Database {
         unregister_local_global_index_operation(&owner.operation_id);
     }
 
+    #[cfg(test)]
     pub(crate) fn finish_global_index_operation(
         &self,
         owner: &SourceOperationOwner,
@@ -1153,6 +1154,26 @@ impl Database {
         incremental_sync_at: Option<i64>,
         complete_rebuild_intent: bool,
     ) -> Result<bool, DbError> {
+        self.finish_global_index_operation_with_cancel(
+            owner,
+            status,
+            error,
+            (full_index_at, incremental_sync_at),
+            complete_rebuild_intent,
+            &|| false,
+        )
+    }
+
+    pub(crate) fn finish_global_index_operation_with_cancel(
+        &self,
+        owner: &SourceOperationOwner,
+        status: &str,
+        error: Option<&str>,
+        timestamps: (Option<i64>, Option<i64>),
+        complete_rebuild_intent: bool,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<bool, DbError> {
+        let (full_index_at, incremental_sync_at) = timestamps;
         let mut conn = self.conn()?;
         let changed = conn.execute(
             r#"
@@ -1191,7 +1212,7 @@ impl Database {
             if status == INDEX_STATUS_READY && error.is_none() {
                 // The source has committed. Maintenance can defer independently
                 // and must never turn a published operation into a failed one.
-                self.maintain_index_storage(&mut conn, owner);
+                self.maintain_index_storage_cancellable(&mut conn, owner, cancelled);
             }
         }
         Ok(changed == 1)

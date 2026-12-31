@@ -8,9 +8,6 @@ use std::time::{Duration, Instant};
 const SCAN_ROWS: i64 = 256;
 const MAX_DELETIONS: usize = 64;
 const MAX_TEXT_BYTES: i64 = 64 * 1024;
-// Bound work on v52, which lacks two leading FK indexes. Larger child
-// tables reduce the number of attempted deletes, including referenced rows.
-const CHILD_PROBE_ROWS: i64 = 65_536;
 const LAST_SEEN_GRACE_SECONDS: i64 = 7 * 24 * 60 * 60;
 
 // idx_global_entries_volume ends in the implicit rowid. Scan a *window*
@@ -25,7 +22,7 @@ const SCAN: &str = "
     WHERE volume_id=?1 AND is_stale=1 AND rowid>?2
     ORDER BY rowid LIMIT ?4";
 
-// This list covers Schema 52's SET NULL and CASCADE children, including
+// This list covers Schema 53's SET NULL and CASCADE children, including
 // disabled memberships, finished jobs and user corrections. A new schema must
 // review the list before collection resumes. The ordinary DELETE trigger
 // maintains the external-content FTS index in this same transaction.
@@ -33,18 +30,27 @@ const DELETE_UNREFERENCED: &str = "
     DELETE FROM global_entries
     WHERE rowid=?1 AND volume_id=?2 AND is_stale=1 AND is_directory=0
       AND (scope_decision='deleted' OR (scope_decision='unseen' AND last_seen_at < ?3))
-      AND NOT EXISTS (SELECT 1 FROM managed_scopes WHERE global_entry_id=global_entries.id)
+      AND NOT EXISTS (SELECT 1 FROM managed_scopes INDEXED BY idx_managed_scopes_global_entry_id WHERE global_entry_id=global_entries.id)
       AND NOT EXISTS (SELECT 1 FROM managed_entries WHERE global_entry_id=global_entries.id)
       AND NOT EXISTS (SELECT 1 FROM ai_analysis_state WHERE global_entry_id=global_entries.id)
       AND NOT EXISTS (SELECT 1 FROM ai_jobs WHERE global_entry_id=global_entries.id)
-      AND NOT EXISTS (SELECT 1 FROM ai_job_items WHERE global_entry_id=global_entries.id)";
+      AND NOT EXISTS (SELECT 1 FROM ai_job_items INDEXED BY idx_ai_job_items_global_entry_id WHERE global_entry_id=global_entries.id)";
 
 impl Database {
-    pub(super) fn maintain_index_storage(
+    #[cfg(test)]
+    fn maintain_index_storage(&self, conn: &mut Connection, owner: &SourceOperationOwner) {
+        self.maintain_index_storage_cancellable(conn, owner, &|| false);
+    }
+
+    pub(super) fn maintain_index_storage_cancellable(
         &self,
         conn: &mut Connection,
         owner: &SourceOperationOwner,
+        cancelled: &dyn Fn() -> bool,
     ) {
+        if cancelled() {
+            return;
+        }
         // Preserve custom busy handlers (which report a timeout of zero) and
         // the existing large-initial-build checkpoint suppression session.
         let Ok(timeout @ 1..) =
@@ -59,8 +65,12 @@ impl Database {
         {
             return;
         }
-        let result =
-            self.maintain_index_without_wait(conn, owner, Self::SQLITE_JOURNAL_RETAIN_BYTES as u64);
+        let result = self.maintain_index_without_wait(
+            conn,
+            owner,
+            Self::SQLITE_JOURNAL_RETAIN_BYTES as u64,
+            cancelled,
+        );
         if let Err(error) = conn.busy_timeout(Duration::from_millis(timeout.into())) {
             log::warn!(target: "global_index::repository", "restoring SQLite busy timeout failed: {error}");
         }
@@ -74,6 +84,7 @@ impl Database {
         conn: &mut Connection,
         owner: &SourceOperationOwner,
         wal_limit: u64,
+        cancelled: &dyn Fn() -> bool,
     ) -> rusqlite::Result<()> {
         // A pinned WAL affects reclamation of the sidecar only. A separate
         // no-wait transaction can still reclaim a bounded set of stale rows.
@@ -98,15 +109,21 @@ impl Database {
                   AND ((platform='windows' AND scope_authorization_state='authorized')
                     OR (platform='macos' AND scope_authorization_state='not_required'))
                   AND coverage_pending=0 AND rebuild_intent_revision=rebuild_completed_revision)
-              AND (SELECT user_version FROM pragma_user_version)=52
+              AND (SELECT user_version FROM pragma_user_version)=?3
               AND (SELECT foreign_keys FROM pragma_foreign_keys)=1
               AND NOT EXISTS (SELECT 1 FROM global_volumes WHERE fts_bulk_build=1)
               AND NOT EXISTS (SELECT 1 FROM global_fts_bulk_delete_guard)
-              AND NOT EXISTS (SELECT 1 FROM global_index_generations WHERE volume_id=?1)",
-            params![owner.volume_id, owner.revision],
+              AND NOT EXISTS (SELECT 1 FROM sqlite_schema
+                 WHERE lower(name) GLOB 'global_index_generation*')
+              AND NOT EXISTS (
+                SELECT 1 FROM main.sqlite_schema s, pragma_foreign_key_list(s.name) k
+                WHERE s.type='table' AND k.[table]='global_entries' COLLATE NOCASE
+                  AND (s.name NOT IN ('managed_scopes','managed_entries','ai_analysis_state','ai_jobs','ai_job_items')
+                      OR k.[from] IS NOT 'global_entry_id' OR k.[to] IS NOT 'id'))",
+            params![owner.volume_id, owner.revision, 53],
             |r| r.get::<_, bool>(0),
         )?;
-        if !eligible {
+        if !eligible || cancelled() {
             return Ok(());
         }
         // Never retire the only evidence of an interrupted baseline. Unseen
@@ -138,12 +155,14 @@ impl Database {
         let mut deleted = 0;
         let mut bytes_left = MAX_TEXT_BYTES;
         if !window.is_empty() {
-            let mut probes = CHILD_PROBE_ROWS;
-            let mut cost = None;
             let mut delete = tx.prepare_cached(DELETE_UNREFERENCED)?;
             for &(rowid, bytes) in &window {
+                // Drop the whole deferred transaction and leave its hint unchanged.
+                if cancelled() {
+                    return Ok(());
+                }
                 if deleted == MAX_DELETIONS
-                    || (cost.is_some() && started.elapsed() >= Duration::from_millis(20))
+                    || (next != 0 && started.elapsed() >= Duration::from_millis(20))
                 {
                     break;
                 }
@@ -151,28 +170,14 @@ impl Database {
                     if bytes > bytes_left {
                         break;
                     }
-                    // Only sample once there is a candidate. Account for
-                    // both explicit reference lookups and SQLite FK checks.
-                    let rows = match cost {
-                        Some(rows) => rows,
-                        None => {
-                            let rows: i64 = tx.query_row(
-                                "SELECT (SELECT COUNT(*) FROM (SELECT 1 FROM managed_scopes LIMIT ?1))
-                                 + (SELECT COUNT(*) FROM (SELECT 1 FROM ai_job_items LIMIT ?1))",
-                                [CHILD_PROBE_ROWS + 1], |r| r.get(0))?;
-                            cost = Some(rows);
-                            rows
-                        }
-                    };
-                    if rows > probes {
-                        break;
-                    }
-                    probes -= rows;
                     deleted += delete.execute(params![rowid, owner.volume_id, successor])?;
                     bytes_left -= bytes;
                 }
                 next = rowid;
             }
+        }
+        if cancelled() {
+            return Ok(());
         }
         tx.commit()?;
         let mut positions = self

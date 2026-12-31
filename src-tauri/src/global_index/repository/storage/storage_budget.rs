@@ -239,16 +239,15 @@ fn protected_or_busy_sources_defer_without_losing_work_or_connection_policy() {
     assert_eq!(scalar(&conn, "SELECT COUNT(*) FROM global_entries"), 2);
     assert_eq!(scalar(&conn, "PRAGMA busy_timeout"), 173);
     held.rollback().unwrap();
-    conn.execute("INSERT INTO global_index_generations(generation_id,volume_id,stable_volume_id,source_provider,
-        operation_revision,operation_owner_id,rebuild_intent_revision,capture_kind,created_at)
-        SELECT 'draft',id,stable_volume_id,provider,1,'draft-owner',0,'rebuild',1 FROM global_volumes", []).unwrap();
-    db.maintain_index_storage(&mut conn, &owner);
-    assert_eq!(scalar(&conn, "SELECT COUNT(*) FROM global_entries"), 2);
-    conn.execute(
-        "DELETE FROM global_index_generations WHERE generation_id='draft'",
-        [],
+    // Even a newly introduced cascading child must not lose an association.
+    conn.execute_batch(
+        "CREATE TABLE unknown_history(entry TEXT REFERENCES global_entries(id) ON DELETE CASCADE);
+        INSERT INTO unknown_history SELECT id FROM global_entries WHERE size=1",
     )
     .unwrap();
+    db.maintain_index_storage(&mut conn, &owner);
+    assert_eq!(scalar(&conn, "SELECT COUNT(*) FROM unknown_history"), 1);
+    conn.execute_batch("DROP TABLE unknown_history").unwrap();
     db.maintain_index_storage(&mut conn, &owner);
     assert_eq!(scalar(&conn, "SELECT COUNT(*) FROM global_entries"), 1);
     assert_eq!(scalar(&conn, "PRAGMA busy_timeout"), 173);
@@ -268,7 +267,7 @@ fn pinned_wal_allows_bounded_collection_without_changing_reader_snapshot() {
         .execute("UPDATE global_entries SET last_seen_at=15 WHERE size=0", [])
         .unwrap();
     assert!(!db.trim_recyclable_wal(&writer, 1).unwrap());
-    db.maintain_index_without_wait(&mut writer, &owner, 1)
+    db.maintain_index_without_wait(&mut writer, &owner, 1, &|| false)
         .unwrap();
     assert_eq!(scalar(&writer, count), 1);
     assert_eq!(scalar(&snapshot, count), 2);
@@ -279,6 +278,17 @@ fn pinned_wal_allows_bounded_collection_without_changing_reader_snapshot() {
 #[test]
 fn wal_reclamation_preserves_a_pinned_snapshot_and_retries_without_a_new_write() {
     let (_cleanup, db, _) = fixture(1);
+    // Checkout can start an asynchronous min_idle replacement. Its
+    // journal_mode probe is another SQLite reader, so releasing the test
+    // snapshot alone would not establish an idle checkpoint boundary.
+    // Finish configuring every handle before pinning either read mark.
+    db.for_each_test_connection(|conn| {
+        assert!(conn.is_autocommit());
+        assert_eq!(scalar(conn, "PRAGMA foreign_keys"), 1);
+        Ok(())
+    })
+    .unwrap();
+    let mut later_reader = db.conn().unwrap();
     let mut reader = db.conn().unwrap();
     let writer = db.conn().unwrap();
     writer.busy_timeout(Duration::ZERO).unwrap();
@@ -305,7 +315,18 @@ fn wal_reclamation_preserves_a_pinned_snapshot_and_retries_without_a_new_write()
         ),
         5
     );
+    // A second reader at the newer end mark can still prevent TRUNCATE
+    // after the older reader releases. Prove both cases without sleeps,
+    // retry loops, changing the busy timeout or performing another write.
+    let later = later_reader.transaction().unwrap();
+    let observed = "SELECT last_seen_at FROM global_entries WHERE size=0";
+    assert_eq!(scalar(&later, observed), 15);
     snapshot.commit().unwrap();
+    assert!(!db.trim_recyclable_wal(&writer, 1).unwrap());
+    assert_eq!(scalar(&later, observed), 15);
+    assert!(sqlite_wal_file_bytes(db.path()) > 0);
+    later.commit().unwrap();
+    assert_eq!(scalar(&writer, "PRAGMA busy_timeout"), 0);
     assert!(db.trim_recyclable_wal(&writer, 1).unwrap());
     let after = sqlite_wal_file_bytes(db.path());
     eprintln!("storage_budget pinned_wal_bytes={before} released_wal_bytes={after}");
@@ -376,5 +397,43 @@ fn bounded_windows_pass_protected_rows_and_free_pages_for_reuse() {
     assert_eq!(stale, SCAN_ROWS);
     assert_eq!(scalar(&conn, "SELECT COUNT(*) FROM global_entries_fts WHERE global_entries_fts MATCH 'retireddocument'"), SCAN_ROWS);
     assert!(measure(&conn, &db, "after") < initial_bytes);
+    assert_consistent(&conn);
+}
+
+#[test]
+fn large_children_and_cancellation_preserve_references_and_retry_the_same_window() {
+    let (_cleanup, db, owner) = fixture(70);
+    let mut conn = db.conn().unwrap();
+    conn.execute_batch(
+        "WITH RECURSIVE ids(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM ids WHERE i<65537)
+        INSERT INTO managed_scopes(id,path,global_entry_id,created_at,updated_at)
+        SELECT 's'||i,'F:/isolated/'||i,(SELECT id FROM global_entries WHERE size=1),1,1 FROM ids;",
+    )
+    .unwrap();
+    let checks = std::cell::Cell::new(0usize);
+    db.maintain_index_storage_cancellable(&mut conn, &owner, &|| {
+        checks.set(checks.get() + 1);
+        checks.get() >= 10
+    });
+    assert!(checks.get() >= 10);
+    assert_eq!(scalar(&conn, "SELECT COUNT(*) FROM global_entries"), 71);
+    assert!(db.stale_index_scan_positions.lock().unwrap().is_empty());
+    db.maintain_index_storage(&mut conn, &owner);
+    let remaining = scalar(&conn, "SELECT COUNT(*) FROM global_entries");
+    assert!((7..71).contains(&remaining));
+    for _ in 0..70 {
+        if scalar(&conn, "SELECT COUNT(*) FROM global_entries") == 2 {
+            break;
+        }
+        db.maintain_index_storage(&mut conn, &owner);
+    }
+    assert_eq!(scalar(&conn, "SELECT COUNT(*) FROM global_entries"), 2);
+    assert_eq!(
+        scalar(
+            &conn,
+            "SELECT COUNT(*) FROM managed_scopes WHERE global_entry_id IS NOT NULL"
+        ),
+        65537
+    );
     assert_consistent(&conn);
 }

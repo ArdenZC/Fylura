@@ -4,7 +4,13 @@ use serde_json::Value;
 use std::sync::OnceLock;
 
 /// 当前期望的 schema 版本号，每次需要改动 schema 时 +1
-pub(crate) const CURRENT_SCHEMA_VERSION: i32 = 52;
+pub(crate) const CURRENT_SCHEMA_VERSION: i32 = 53;
+pub(super) mod baseline;
+#[cfg(test)]
+mod baseline_tests;
+mod history;
+mod retired;
+
 const CREATE_SYNC_BASELINES: &str = "CREATE TABLE file_workspace_sync_baselines (
 root_pair TEXT NOT NULL,relative_path TEXT NOT NULL,left_state TEXT NOT NULL,right_state TEXT NOT NULL,batch_id TEXT NOT NULL,synced_at INTEGER NOT NULL,PRIMARY KEY(root_pair,relative_path)) WITHOUT ROWID";
 fn ensure_sync_baselines(conn: &Connection, migrating: bool) -> Result<(), DbError> {
@@ -36,6 +42,10 @@ CREATE INDEX IF NOT EXISTS idx_file_workspace_basket_added ON file_workspace_bas
 
 fn ensure_file_workspace_basket_schema(conn: &Connection) -> Result<(), DbError> {
     conn.execute_batch(CREATE_FILE_WORKSPACE_BASKET)?;
+    validate_basket(conn)
+}
+
+fn validate_basket(conn: &Connection) -> Result<(), DbError> {
     let columns = conn
         .prepare("PRAGMA table_info(file_workspace_basket)")?
         .query_map([], |row| row.get::<_, String>(1))?
@@ -310,6 +320,14 @@ pub(crate) fn migrate_with_cancellation(
     conn: &Connection,
     cancel: super::upgrade::UpgradeCancellation,
 ) -> Result<(), DbError> {
+    open_schema(conn, cancel, true)
+}
+
+pub(super) fn open_schema(
+    conn: &Connection,
+    cancel: super::upgrade::UpgradeCancellation,
+    allow_upgrade: bool,
+) -> Result<(), DbError> {
     assert_fts5_available(conn)?;
     // This unlocked read chooses connection resource policy only. The schema
     // decision/future-version check is still repeated under BEGIN IMMEDIATE.
@@ -328,7 +346,12 @@ pub(crate) fn migrate_with_cancellation(
                 "Database schema version {version} is newer than this app supports ({CURRENT_SCHEMA_VERSION})."
             )));
         }
-        if (25..CURRENT_SCHEMA_VERSION).contains(&version) {
+        if !allow_upgrade && version != 0 && version != CURRENT_SCHEMA_VERSION {
+            return Err(DbError::Validation(
+                "Database upgrade pending. Open Fylura normally to start the upgrade.".into(),
+            ));
+        }
+        if (1..CURRENT_SCHEMA_VERSION).contains(&version) {
             let file_backed: bool = conn.query_row(
                 "SELECT length(file)>0 FROM pragma_database_list WHERE name='main'",
                 [],
@@ -339,851 +362,32 @@ pub(crate) fn migrate_with_cancellation(
                 eprintln!("database_upgrade rows={} key_bytes={} facts_key_bytes={} page_size={} page_count={} freelist_pages={} database_reserve={} temporary_reserve={} available_memory={}",resources.active_rows,resources.key_bytes,resources.facts_key_bytes,resources.page_size,resources.page_count,resources.freelist_pages,resources.database_required_bytes,resources.temporary_required_bytes,resources.available_memory_bytes);
             }
         }
-        if version >= 43 {
+        if (43..CURRENT_SCHEMA_VERSION).contains(&version) {
             validate_global_search_covering_indexes(conn)?;
         }
         if version == CURRENT_SCHEMA_VERSION {
-            ensure_sync_baselines(conn, false)?;
-            super::queries::organization::validate_one_off_sources(conn)?;
-            super::schema_global_source_facts::validate(conn)?;
-            super::schema_global_generations::validate(conn)?;
-            validate_library_identity_schema(conn)?;
-            validate_library_source_writer_schema(conn)?;
-            validate_library_source_physical_lookup_index(conn)?;
-            ensure_global_index_schema(conn)?;
-            ensure_global_index_hardening(conn)?;
-            ensure_journal_state_triggers(conn)?;
-            ensure_scan_ledger_schema(conn)?;
-            ensure_watcher_reconciliation_schema(conn)?;
-            ensure_dedupe_schema(conn)?;
-            ensure_analysis_schema(conn)?;
-            ensure_file_library_schema(conn)?;
-            ensure_organization_plan_schema(conn)?;
-            ensure_rule_proposal_schema(conn)?;
-            ensure_content_schema(conn)?;
-            ensure_file_workspace_basket_schema(conn)?;
-            backfill_scan_roots_from_settings(conn)?;
-            return Ok(());
-        }
-        let library_identity_schema_installed = if version < 38 {
-            ensure_library_identity_schema_names_available(conn)?
-        } else if version == 38 {
-            // Schema 38 already required the complete Library identity
-            // foundation. Keep validating it before the 38 -> 39 migration;
-            // otherwise a version bump would silently admit malformed 38
-            // databases that were rejected when 38 was current.
-            validate_library_identity_schema(conn)?;
-            true
-        } else {
-            false
-        };
-        if version < 1 {
-            // 建表 + 基础索引
-            conn.execute_batch(
-                r#"
-            CREATE TABLE IF NOT EXISTS files (
-                id TEXT PRIMARY KEY,
-                path TEXT NOT NULL UNIQUE,
-                name TEXT NOT NULL,
-                extension TEXT NOT NULL DEFAULT '',
-                size INTEGER NOT NULL DEFAULT 0,
-                mtime INTEGER NOT NULL DEFAULT 0,
-                is_dir INTEGER NOT NULL DEFAULT 0 CHECK (is_dir IN (0, 1)),
-                state_code INTEGER NOT NULL DEFAULT 0
-            );
-            CREATE INDEX IF NOT EXISTS idx_files_path ON files(path);
-            CREATE INDEX IF NOT EXISTS idx_files_name ON files(name);
-            CREATE INDEX IF NOT EXISTS idx_files_extension ON files(extension);
-            CREATE INDEX IF NOT EXISTS idx_files_mtime ON files(mtime DESC);
-            "#,
-            )?;
-            set_schema_version(conn, 1)?;
-        }
-        if version < 2 {
-            // 分类字段 + FTS + 触发器
-            execute_column_migrations(
-            conn,
-            &[
-                "ALTER TABLE files ADD COLUMN file_type TEXT NOT NULL DEFAULT 'Other';",
-                "ALTER TABLE files ADD COLUMN purpose TEXT NOT NULL DEFAULT 'Unknown';",
-                "ALTER TABLE files ADD COLUMN lifecycle TEXT NOT NULL DEFAULT 'Inbox';",
-                "ALTER TABLE files ADD COLUMN context TEXT NOT NULL DEFAULT '';",
-                "ALTER TABLE files ADD COLUMN risk_level TEXT NOT NULL DEFAULT 'Normal';",
-                "ALTER TABLE files ADD COLUMN suggested_action TEXT NOT NULL DEFAULT 'Keep';",
-                "ALTER TABLE files ADD COLUMN suggested_target_path TEXT NOT NULL DEFAULT '';",
-                "ALTER TABLE files ADD COLUMN suggested_name TEXT NOT NULL DEFAULT '';",
-                "ALTER TABLE files ADD COLUMN confidence REAL NOT NULL DEFAULT 0.5;",
-                "ALTER TABLE files ADD COLUMN classification_reason TEXT NOT NULL DEFAULT 'Indexed by Fylura Tauri backend.';",
-                "ALTER TABLE files ADD COLUMN matched_rules TEXT NOT NULL DEFAULT '[]';",
-                "ALTER TABLE files ADD COLUMN requires_confirmation INTEGER NOT NULL DEFAULT 0;",
-            ],
-        )?;
-            conn.execute_batch(
-            r#"
-            CREATE INDEX IF NOT EXISTS idx_files_file_type ON files(file_type);
-            CREATE INDEX IF NOT EXISTS idx_files_purpose ON files(purpose);
-            CREATE INDEX IF NOT EXISTS idx_files_lifecycle ON files(lifecycle);
-            CREATE INDEX IF NOT EXISTS idx_files_risk_level ON files(risk_level);
-            CREATE INDEX IF NOT EXISTS idx_files_requires_confirmation ON files(requires_confirmation);
-            "#,
-        )?;
-            ensure_trigram_fts(conn)?;
-            ensure_fts_triggers(conn)?;
-            set_schema_version(conn, 2)?;
-        }
-        if version < 3 {
-            // 新增 ctime 字段（真实创建时间）
-            execute_column_migrations(
-                conn,
-                &["ALTER TABLE files ADD COLUMN ctime INTEGER NOT NULL DEFAULT 0;"],
-            )?;
-            set_schema_version(conn, 3)?;
-        }
-        if version < 4 {
-            conn.execute_batch(
-            r#"
-            CREATE TABLE IF NOT EXISTS operation_batches (
-                id TEXT PRIMARY KEY,
-                created_at INTEGER NOT NULL,
-                status TEXT NOT NULL
-            );
-            CREATE TABLE IF NOT EXISTS operation_logs (
-                id TEXT PRIMARY KEY,
-                batch_id TEXT NOT NULL,
-                operation_type TEXT NOT NULL,
-                source_path TEXT NOT NULL,
-                target_path TEXT NOT NULL,
-                old_name TEXT NOT NULL,
-                new_name TEXT NOT NULL,
-                status TEXT NOT NULL,
-                error_message TEXT,
-                created_at INTEGER NOT NULL,
-                can_undo INTEGER NOT NULL DEFAULT 0,
-                path_before TEXT NOT NULL,
-                path_after TEXT NOT NULL,
-                name_before TEXT NOT NULL,
-                name_after TEXT NOT NULL,
-                can_restore INTEGER NOT NULL DEFAULT 0,
-                restored_at INTEGER,
-                restore_status TEXT NOT NULL DEFAULT 'not_restored',
-                restore_error TEXT
-            );
-            CREATE INDEX IF NOT EXISTS idx_operation_logs_batch_id ON operation_logs(batch_id);
-            CREATE INDEX IF NOT EXISTS idx_operation_logs_created_at ON operation_logs(created_at DESC);
-            CREATE INDEX IF NOT EXISTS idx_operation_logs_restore_status ON operation_logs(restore_status);
-            "#,
-        )?;
-            set_schema_version(conn, 4)?;
-        }
-        if version < 5 {
-            execute_column_migrations(
-                conn,
-                &[
-                    "ALTER TABLE files ADD COLUMN is_stale INTEGER NOT NULL DEFAULT 0;",
-                    "ALTER TABLE files ADD COLUMN last_seen_at INTEGER NOT NULL DEFAULT 0;",
-                ],
-            )?;
-            conn.execute_batch(
-                r#"
-            CREATE INDEX IF NOT EXISTS idx_files_is_stale ON files(is_stale);
-            CREATE INDEX IF NOT EXISTS idx_files_last_seen_at ON files(last_seen_at DESC);
-            "#,
-            )?;
-            set_schema_version(conn, 5)?;
-        }
-        if version < 6 {
-            execute_column_migrations(
-            conn,
-            &[
-                "ALTER TABLE files ADD COLUMN last_classified_at INTEGER NOT NULL DEFAULT 0;",
-                "ALTER TABLE files ADD COLUMN classified_rule_version TEXT NOT NULL DEFAULT '';",
-                "ALTER TABLE files ADD COLUMN last_classified_mtime INTEGER NOT NULL DEFAULT 0;",
-                "ALTER TABLE files ADD COLUMN last_classified_size INTEGER NOT NULL DEFAULT 0;",
-            ],
-        )?;
-            conn.execute_batch(
-            r#"
-            CREATE INDEX IF NOT EXISTS idx_files_classified_version ON files(classified_rule_version);
-            CREATE INDEX IF NOT EXISTS idx_files_last_classified_at ON files(last_classified_at DESC);
-            CREATE INDEX IF NOT EXISTS idx_files_classification_fingerprint ON files(last_classified_mtime, last_classified_size);
-            "#,
-        )?;
-            set_schema_version(conn, 6)?;
-        }
-        if version < 7 {
-            conn.execute_batch(
-                r#"
-            CREATE TABLE IF NOT EXISTS rules (
-                id TEXT PRIMARY KEY,
-                name TEXT NOT NULL,
-                source TEXT NOT NULL DEFAULT 'user',
-                enabled INTEGER NOT NULL DEFAULT 1,
-                priority REAL NOT NULL DEFAULT 0,
-                weight REAL NOT NULL DEFAULT 0,
-                root_operator TEXT NOT NULL DEFAULT 'AND',
-                groups_json TEXT NOT NULL DEFAULT '[]',
-                action_json TEXT NOT NULL DEFAULT '{}',
-                created_at TEXT NOT NULL DEFAULT '',
-                updated_at TEXT NOT NULL DEFAULT ''
-            );
-            CREATE INDEX IF NOT EXISTS idx_rules_source ON rules(source);
-            CREATE INDEX IF NOT EXISTS idx_rules_enabled ON rules(enabled);
-            CREATE INDEX IF NOT EXISTS idx_rules_priority ON rules(priority DESC);
-            "#,
-            )?;
-            set_schema_version(conn, 7)?;
-        }
-        if version < 8 {
-            conn.execute_batch(
-                r#"
-            CREATE TABLE IF NOT EXISTS app_settings (
-                key TEXT PRIMARY KEY,
-                value TEXT NOT NULL
-            );
-            "#,
-            )?;
-            conn.execute(
-                r#"
-            INSERT OR IGNORE INTO app_settings (key, value)
-            VALUES (?1, ?2)
-            "#,
-                params![
-                    crate::settings::APP_SETTINGS_KEY,
-                    crate::settings::default_settings_json()?
-                ],
-            )?;
-            set_schema_version(conn, 8)?;
-        }
-        if version < 9 {
-            execute_column_migrations(
-                conn,
-                &["ALTER TABLE files ADD COLUMN content_hash TEXT NOT NULL DEFAULT '';"],
-            )?;
-            conn.execute_batch(
-                r#"
-            CREATE INDEX IF NOT EXISTS idx_files_dedupe
-            ON files(size, content_hash)
-            WHERE is_dir = 0 AND size > 0;
-            "#,
-            )?;
-            set_schema_version(conn, 9)?;
-        }
-        if version < 10 {
-            execute_column_migrations(
-                conn,
-                &[r#"
-                ALTER TABLE files ADD COLUMN classification_status TEXT NOT NULL DEFAULT 'unclassified'
-                CHECK (classification_status IN ('unclassified', 'classified'));
-            "#],
-            )?;
-            conn.execute(
-                r#"
-            UPDATE files
-            SET classification_status = 'classified'
-            WHERE last_classified_at > 0
-               OR matched_rules <> '[]'
-               OR purpose <> 'Unknown'
-            "#,
-                [],
-            )?;
-            set_schema_version(conn, 10)?;
-        }
-        if version < 11 {
-            conn.execute_batch(
-                r#"
-            CREATE INDEX IF NOT EXISTS idx_files_active_mtime
-            ON files(is_stale, mtime DESC);
-
-            CREATE INDEX IF NOT EXISTS idx_files_lifecycle_mtime
-            ON files(is_stale, lifecycle, mtime DESC);
-
-            CREATE INDEX IF NOT EXISTS idx_files_action_mtime
-            ON files(is_stale, suggested_action, mtime DESC);
-
-            CREATE INDEX IF NOT EXISTS idx_files_review_mtime
-            ON files(is_stale, requires_confirmation, suggested_action, mtime DESC);
-
-            CREATE INDEX IF NOT EXISTS idx_files_risk_mtime
-            ON files(is_stale, risk_level, mtime DESC);
-
-            CREATE INDEX IF NOT EXISTS idx_files_scope_path
-            ON files(is_stale, path);
-            "#,
-            )?;
-            set_schema_version(conn, 11)?;
-        }
-        if version < 12 {
-            ensure_trigram_fts(conn)?;
-            ensure_fts_triggers(conn)?;
-            set_schema_version(conn, 12)?;
-        }
-        if version < 13 {
-            conn.execute_batch(
-                r#"
-            CREATE TABLE IF NOT EXISTS cleanup_trash_batches (
-                id TEXT PRIMARY KEY,
-                created_at TEXT NOT NULL,
-                root TEXT,
-                total_items INTEGER NOT NULL,
-                total_size INTEGER NOT NULL,
-                status TEXT NOT NULL
-            );
-            CREATE TABLE IF NOT EXISTS cleanup_trash_items (
-                id TEXT PRIMARY KEY,
-                batch_id TEXT NOT NULL,
-                original_path TEXT NOT NULL,
-                trash_path TEXT NOT NULL,
-                name TEXT NOT NULL,
-                size INTEGER NOT NULL,
-                moved_at TEXT NOT NULL,
-                restored_at TEXT,
-                status TEXT NOT NULL,
-                message TEXT
-            );
-            CREATE INDEX IF NOT EXISTS idx_cleanup_trash_items_batch_id
-            ON cleanup_trash_items(batch_id);
-            CREATE INDEX IF NOT EXISTS idx_cleanup_trash_batches_created_at
-            ON cleanup_trash_batches(created_at DESC);
-            "#,
-            )?;
-            set_schema_version(conn, 13)?;
-        }
-        if version < 14 {
-            conn.execute_batch(
-                r#"
-            CREATE TABLE IF NOT EXISTS classification_history (
-                id TEXT PRIMARY KEY,
-                file_id TEXT NOT NULL,
-                file_name TEXT NOT NULL,
-                file_path TEXT NOT NULL,
-                extension TEXT NOT NULL DEFAULT '',
-                source TEXT NOT NULL,
-                file_type TEXT NOT NULL,
-                purpose TEXT NOT NULL,
-                lifecycle TEXT NOT NULL,
-                context TEXT NOT NULL DEFAULT '',
-                risk_level TEXT NOT NULL,
-                suggested_action TEXT NOT NULL,
-                suggested_target_path TEXT NOT NULL DEFAULT '',
-                suggested_name TEXT NOT NULL DEFAULT '',
-                confidence REAL NOT NULL DEFAULT 0.5,
-                reason TEXT NOT NULL DEFAULT '',
-                keywords_json TEXT NOT NULL DEFAULT '[]',
-                user_confirmed INTEGER NOT NULL DEFAULT 0,
-                created_at INTEGER NOT NULL
-            );
-            CREATE INDEX IF NOT EXISTS idx_classification_history_file_id
-            ON classification_history(file_id);
-            CREATE INDEX IF NOT EXISTS idx_classification_history_name
-            ON classification_history(file_name);
-            CREATE INDEX IF NOT EXISTS idx_classification_history_confirmed
-            ON classification_history(user_confirmed);
-            CREATE INDEX IF NOT EXISTS idx_classification_history_source
-            ON classification_history(source);
-
-            CREATE TABLE IF NOT EXISTS classification_feedback (
-                id TEXT PRIMARY KEY,
-                file_id TEXT NOT NULL,
-                file_name TEXT NOT NULL,
-                original_json TEXT NOT NULL,
-                corrected_json TEXT NOT NULL,
-                created_at INTEGER NOT NULL
-            );
-            CREATE INDEX IF NOT EXISTS idx_classification_feedback_file_id
-            ON classification_feedback(file_id);
-            "#,
-            )?;
-            set_schema_version(conn, 14)?;
-        }
-        if version < 15 {
-            conn.execute_batch(
-            r#"
-            CREATE TABLE IF NOT EXISTS operation_batches (
-                id TEXT PRIMARY KEY, created_at INTEGER NOT NULL, status TEXT NOT NULL
-            );
-            CREATE TABLE IF NOT EXISTS operation_logs (
-                id TEXT PRIMARY KEY, batch_id TEXT NOT NULL, operation_type TEXT NOT NULL,
-                source_path TEXT NOT NULL, target_path TEXT NOT NULL, old_name TEXT NOT NULL,
-                new_name TEXT NOT NULL, status TEXT NOT NULL, error_message TEXT,
-                created_at INTEGER NOT NULL, can_undo INTEGER NOT NULL DEFAULT 0,
-                path_before TEXT NOT NULL, path_after TEXT NOT NULL, name_before TEXT NOT NULL,
-                name_after TEXT NOT NULL, can_restore INTEGER NOT NULL DEFAULT 0,
-                restored_at INTEGER, restore_status TEXT NOT NULL DEFAULT 'not_restored',
-                restore_error TEXT
-            );
-            CREATE TABLE IF NOT EXISTS cleanup_trash_batches (
-                id TEXT PRIMARY KEY, created_at TEXT NOT NULL, root TEXT,
-                total_items INTEGER NOT NULL, total_size INTEGER NOT NULL, status TEXT NOT NULL
-            );
-            CREATE TABLE IF NOT EXISTS cleanup_trash_items (
-                id TEXT PRIMARY KEY, batch_id TEXT NOT NULL, original_path TEXT NOT NULL,
-                trash_path TEXT NOT NULL, name TEXT NOT NULL, size INTEGER NOT NULL,
-                moved_at TEXT NOT NULL, restored_at TEXT, status TEXT NOT NULL, message TEXT
-            );
-
-            CREATE TRIGGER IF NOT EXISTS operation_logs_batch_guard_insert
-            BEFORE INSERT ON operation_logs
-            WHEN NOT EXISTS (SELECT 1 FROM operation_batches WHERE id = NEW.batch_id)
-            BEGIN SELECT RAISE(ABORT, 'operation log batch does not exist'); END;
-
-            CREATE TRIGGER IF NOT EXISTS operation_logs_status_guard_insert
-            BEFORE INSERT ON operation_logs
-            WHEN NEW.status NOT IN ('pending', 'success', 'failed', 'skipped')
-              OR NEW.restore_status NOT IN ('not_restored', 'pending', 'restored', 'failed', 'unavailable', 'canceled')
-            BEGIN SELECT RAISE(ABORT, 'invalid operation log status'); END;
-
-            CREATE TRIGGER IF NOT EXISTS operation_logs_status_guard_update
-            BEFORE UPDATE OF status, restore_status ON operation_logs
-            WHEN NEW.status NOT IN ('pending', 'success', 'failed', 'skipped')
-              OR NEW.restore_status NOT IN ('not_restored', 'pending', 'restored', 'failed', 'unavailable', 'canceled')
-            BEGIN SELECT RAISE(ABORT, 'invalid operation log status'); END;
-
-            CREATE TRIGGER IF NOT EXISTS cleanup_items_batch_guard_insert
-            BEFORE INSERT ON cleanup_trash_items
-            WHEN NOT EXISTS (SELECT 1 FROM cleanup_trash_batches WHERE id = NEW.batch_id)
-            BEGIN SELECT RAISE(ABORT, 'cleanup item batch does not exist'); END;
-
-            CREATE TRIGGER IF NOT EXISTS cleanup_items_status_guard_insert
-            BEFORE INSERT ON cleanup_trash_items
-            WHEN NEW.status NOT IN ('pending', 'moved', 'restored', 'failed', 'missing')
-            BEGIN SELECT RAISE(ABORT, 'invalid cleanup item status'); END;
-
-            CREATE TRIGGER IF NOT EXISTS cleanup_items_status_guard_update
-            BEFORE UPDATE OF status ON cleanup_trash_items
-            WHEN NEW.status NOT IN ('pending', 'moved', 'restored', 'failed', 'missing')
-            BEGIN SELECT RAISE(ABORT, 'invalid cleanup item status'); END;
-            "#,
-        )?;
-            set_schema_version(conn, 15)?;
-        }
-        if version < 16 {
-            conn.execute_batch(
-            r#"
-            DROP TRIGGER IF EXISTS operation_logs_status_guard_insert;
-            DROP TRIGGER IF EXISTS operation_logs_status_guard_update;
-
-            CREATE TRIGGER operation_logs_status_guard_insert
-            BEFORE INSERT ON operation_logs
-            WHEN NEW.status NOT IN ('pending', 'success', 'failed', 'skipped')
-              OR NEW.restore_status NOT IN ('not_restored', 'pending', 'restored', 'failed', 'unavailable', 'canceled')
-            BEGIN SELECT RAISE(ABORT, 'invalid operation log status'); END;
-
-            CREATE TRIGGER operation_logs_status_guard_update
-            BEFORE UPDATE OF status, restore_status ON operation_logs
-            WHEN NEW.status NOT IN ('pending', 'success', 'failed', 'skipped')
-              OR NEW.restore_status NOT IN ('not_restored', 'pending', 'restored', 'failed', 'unavailable', 'canceled')
-            BEGIN SELECT RAISE(ABORT, 'invalid operation log status'); END;
-            "#,
-        )?;
-            set_schema_version(conn, 16)?;
-        }
-        if version < 17 {
-            conn.execute_batch(
-                "CREATE TABLE IF NOT EXISTS app_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);",
-            )?;
-            execute_column_migrations(
-                conn,
-                &["ALTER TABLE app_settings ADD COLUMN revision INTEGER NOT NULL DEFAULT 0;"],
-            )?;
-            conn.execute(
-                "INSERT OR IGNORE INTO app_settings (key, value, revision) VALUES (?1, ?2, 0)",
-                params![
-                    crate::settings::APP_SETTINGS_KEY,
-                    crate::settings::default_settings_json()?
-                ],
-            )?;
-            set_schema_version(conn, 17)?;
-        }
-        if version < 18 {
-            execute_column_migrations(
-                conn,
-                &[
-                    "ALTER TABLE operation_logs ADD COLUMN source_size INTEGER;",
-                    "ALTER TABLE operation_logs ADD COLUMN source_modified_ns TEXT;",
-                    "ALTER TABLE operation_logs ADD COLUMN source_platform_file_id TEXT;",
-                    "ALTER TABLE operation_logs ADD COLUMN source_quick_hash TEXT;",
-                    "ALTER TABLE operation_logs ADD COLUMN target_platform_file_id TEXT;",
-                ],
-            )?;
-            conn.execute_batch(
-                r#"
-                DROP TRIGGER IF EXISTS operation_logs_status_guard_insert;
-                DROP TRIGGER IF EXISTS operation_logs_status_guard_update;
-                CREATE TRIGGER operation_logs_status_guard_insert
-                BEFORE INSERT ON operation_logs
-                WHEN NEW.status NOT IN ('pending', 'success', 'failed', 'skipped', 'manual_review')
-                  OR NEW.restore_status NOT IN ('not_restored', 'pending', 'restored', 'failed', 'unavailable', 'canceled', 'manual_review')
-                BEGIN SELECT RAISE(ABORT, 'invalid operation log status'); END;
-                CREATE TRIGGER operation_logs_status_guard_update
-                BEFORE UPDATE OF status, restore_status ON operation_logs
-                WHEN NEW.status NOT IN ('pending', 'success', 'failed', 'skipped', 'manual_review')
-                  OR NEW.restore_status NOT IN ('not_restored', 'pending', 'restored', 'failed', 'unavailable', 'canceled', 'manual_review')
-                BEGIN SELECT RAISE(ABORT, 'invalid operation log status'); END;
-                "#,
-            )?;
-            set_schema_version(conn, 18)?;
-        }
-        if version < 19 {
-            execute_column_migrations(
-                conn,
-                &[
-                    "ALTER TABLE cleanup_trash_items ADD COLUMN source_modified_ns TEXT;",
-                    "ALTER TABLE cleanup_trash_items ADD COLUMN source_platform_file_id TEXT;",
-                    "ALTER TABLE cleanup_trash_items ADD COLUMN source_quick_hash TEXT;",
-                    "ALTER TABLE cleanup_trash_items ADD COLUMN trash_modified_ns TEXT;",
-                    "ALTER TABLE cleanup_trash_items ADD COLUMN trash_platform_volume_id TEXT;",
-                    "ALTER TABLE cleanup_trash_items ADD COLUMN trash_platform_file_id TEXT;",
-                    "ALTER TABLE cleanup_trash_items ADD COLUMN trash_quick_hash TEXT;",
-                    "ALTER TABLE cleanup_trash_items ADD COLUMN identity_status TEXT NOT NULL DEFAULT 'legacy_unverified';",
-                ],
-            )?;
-            set_schema_version(conn, 19)?;
-        }
-        if version < 20 {
-            migrate_invalid_rule_domain_values(conn)?;
-            conn.execute(
-                r#"
-                UPDATE operation_logs
-                SET can_restore = 0,
-                    restore_status = 'manual_review',
-                    restore_error = 'manual_review: legacy identity unavailable'
-                WHERE status = 'success'
-                  AND can_restore = 1
-                  AND (
-                    source_size IS NULL
-                    OR source_modified_ns IS NULL
-                    OR source_quick_hash IS NULL
-                    OR target_platform_file_id IS NULL
-                  )
-                "#,
-                [],
-            )?;
-            set_schema_version(conn, 20)?;
-        }
-        if version < 21 {
-            execute_column_migrations(
-                conn,
-                &[
-                    "ALTER TABLE operation_logs ADD COLUMN source_full_hash TEXT;",
-                    "ALTER TABLE operation_logs ADD COLUMN target_full_hash TEXT;",
-                    "ALTER TABLE cleanup_trash_items ADD COLUMN source_full_hash TEXT;",
-                    "ALTER TABLE cleanup_trash_items ADD COLUMN trash_full_hash TEXT;",
-                ],
-            )?;
-            conn.execute(
-                r#"
-                UPDATE operation_logs
-                SET can_restore = 0,
-                    restore_status = 'manual_review',
-                    restore_error = 'manual_review: complete identity unavailable'
-                WHERE status = 'success'
-                  AND can_restore = 1
-                  AND (source_full_hash IS NULL OR target_full_hash IS NULL)
-                "#,
-                [],
-            )?;
-            conn.execute(
-                r#"
-                UPDATE cleanup_trash_items
-                SET identity_status = 'legacy_unverified',
-                    message = COALESCE(message, 'Complete identity is unavailable; manual review is required.')
-                WHERE status = 'moved'
-                  AND (source_full_hash IS NULL OR trash_full_hash IS NULL)
-                "#,
-                [],
-            )?;
-            set_schema_version(conn, 21)?;
-        }
-        if version < 22 {
-            execute_column_migrations(
-                conn,
-                &[
-                    "ALTER TABLE operation_logs ADD COLUMN source_claim_path TEXT;",
-                    "ALTER TABLE operation_logs ADD COLUMN operation_phase TEXT NOT NULL DEFAULT 'completed';",
-                    "ALTER TABLE operation_logs ADD COLUMN claim_created_at TEXT;",
-                    "ALTER TABLE operation_logs ADD COLUMN claim_platform_file_id TEXT;",
-                    "ALTER TABLE operation_logs ADD COLUMN claim_full_hash TEXT;",
-                    "ALTER TABLE cleanup_trash_items ADD COLUMN source_claim_path TEXT;",
-                    "ALTER TABLE cleanup_trash_items ADD COLUMN operation_phase TEXT NOT NULL DEFAULT 'completed';",
-                    "ALTER TABLE cleanup_trash_items ADD COLUMN claim_created_at TEXT;",
-                    "ALTER TABLE cleanup_trash_items ADD COLUMN claim_platform_file_id TEXT;",
-                    "ALTER TABLE cleanup_trash_items ADD COLUMN claim_full_hash TEXT;",
-                ],
-            )?;
-            conn.execute_batch(
-                r#"
-                DROP TRIGGER IF EXISTS operation_logs_phase_guard_insert;
-                DROP TRIGGER IF EXISTS operation_logs_phase_guard_update;
-                CREATE TRIGGER operation_logs_phase_guard_insert
-                BEFORE INSERT ON operation_logs
-                WHEN NEW.operation_phase NOT IN ('prepared', 'source_claimed', 'copying',
-                    'target_committed', 'source_cleanup_pending', 'completed',
-                    'rolled_back', 'manual_review')
-                BEGIN SELECT RAISE(ABORT, 'invalid operation phase'); END;
-                CREATE TRIGGER operation_logs_phase_guard_update
-                BEFORE UPDATE OF operation_phase ON operation_logs
-                WHEN NEW.operation_phase NOT IN ('prepared', 'source_claimed', 'copying',
-                    'target_committed', 'source_cleanup_pending', 'completed',
-                    'rolled_back', 'manual_review')
-                BEGIN SELECT RAISE(ABORT, 'invalid operation phase'); END;
-
-                DROP TRIGGER IF EXISTS cleanup_items_phase_guard_insert;
-                DROP TRIGGER IF EXISTS cleanup_items_phase_guard_update;
-                CREATE TRIGGER cleanup_items_phase_guard_insert
-                BEFORE INSERT ON cleanup_trash_items
-                WHEN NEW.operation_phase NOT IN ('prepared', 'source_claimed', 'copying',
-                    'target_committed', 'source_cleanup_pending', 'completed',
-                    'rolled_back', 'manual_review')
-                BEGIN SELECT RAISE(ABORT, 'invalid cleanup operation phase'); END;
-                CREATE TRIGGER cleanup_items_phase_guard_update
-                BEFORE UPDATE OF operation_phase ON cleanup_trash_items
-                WHEN NEW.operation_phase NOT IN ('prepared', 'source_claimed', 'copying',
-                    'target_committed', 'source_cleanup_pending', 'completed',
-                    'rolled_back', 'manual_review')
-                BEGIN SELECT RAISE(ABORT, 'invalid cleanup operation phase'); END;
-
-                DROP TRIGGER IF EXISTS cleanup_items_status_guard_insert;
-                DROP TRIGGER IF EXISTS cleanup_items_status_guard_update;
-                CREATE TRIGGER cleanup_items_status_guard_insert
-                BEFORE INSERT ON cleanup_trash_items
-                WHEN NEW.status NOT IN ('pending', 'moved', 'restored', 'failed', 'missing',
-                    'manual_review', 'canceled')
-                BEGIN SELECT RAISE(ABORT, 'invalid cleanup item status'); END;
-                CREATE TRIGGER cleanup_items_status_guard_update
-                BEFORE UPDATE OF status ON cleanup_trash_items
-                WHEN NEW.status NOT IN ('pending', 'moved', 'restored', 'failed', 'missing',
-                    'manual_review', 'canceled')
-                BEGIN SELECT RAISE(ABORT, 'invalid cleanup item status'); END;
-                "#,
-            )?;
-            set_schema_version(conn, 22)?;
-        }
-        if version < 23 {
-            execute_column_migrations(
-                conn,
-                &[
-                    "ALTER TABLE operation_logs ADD COLUMN restore_claim_path TEXT;",
-                    "ALTER TABLE operation_logs ADD COLUMN restore_phase TEXT NOT NULL DEFAULT 'idle';",
-                    "ALTER TABLE operation_logs ADD COLUMN restore_claim_created_at TEXT;",
-                    "ALTER TABLE operation_logs ADD COLUMN restore_claim_platform_file_id TEXT;",
-                    "ALTER TABLE operation_logs ADD COLUMN restore_claim_full_hash TEXT;",
-                ],
-            )?;
-            conn.execute(
-                r#"
-                UPDATE operation_logs
-                SET restore_phase = CASE
-                    WHEN restore_status = 'pending' THEN 'prepared'
-                    ELSE 'idle'
-                END
-                WHERE restore_phase IS NULL OR restore_phase = 'idle'
-                "#,
-                [],
-            )?;
-            conn.execute_batch(
-                "CREATE INDEX IF NOT EXISTS idx_operation_logs_restore_phase ON operation_logs(restore_phase);",
-            )?;
-            ensure_journal_state_triggers(conn)?;
-            set_schema_version(conn, 23)?;
-        }
-        if version < 24 {
-            execute_column_migrations(
-                conn,
-                &[
-                    "ALTER TABLE operation_logs ADD COLUMN source_platform_volume_id TEXT;",
-                    "ALTER TABLE operation_logs ADD COLUMN target_platform_volume_id TEXT;",
-                    "ALTER TABLE operation_logs ADD COLUMN claim_platform_volume_id TEXT;",
-                    "ALTER TABLE operation_logs ADD COLUMN restore_claim_platform_volume_id TEXT;",
-                ],
-            )?;
-            set_schema_version(conn, 24)?;
-        }
-        if version < 25 {
-            ensure_global_index_schema(conn)?;
-            set_schema_version(conn, 25)?;
-        }
-        if version < 26 {
-            ensure_global_index_hardening(conn)?;
-            set_schema_version(conn, 26)?;
-        }
-        if version < 27 {
-            ensure_scan_ledger_schema(conn)?;
-            backfill_scan_roots_from_settings(conn)?;
-            set_schema_version(conn, 27)?;
-        }
-        if version < 28 {
-            ensure_watcher_reconciliation_schema(conn)?;
-            set_schema_version(conn, 28)?;
-        }
-        if version < 29 {
-            ensure_dedupe_schema(conn)?;
-            set_schema_version(conn, 29)?;
-        }
-        if version < 30 {
-            ensure_analysis_schema(conn)?;
-            set_schema_version(conn, 30)?;
-        }
-        if version < 31 {
-            ensure_file_library_schema(conn)?;
-            set_schema_version(conn, 31)?;
-        }
-        if version < 32 {
-            ensure_organization_plan_schema(conn)?;
-            set_schema_version(conn, 32)?;
-        }
-        if version < 33 {
-            ensure_rule_proposal_schema(conn)?;
-            set_schema_version(conn, 33)?;
-        }
-        if version < 34 {
-            ensure_content_schema(conn)?;
-            set_schema_version(conn, 34)?;
-        }
-        if version < 35 {
-            migrate_cleanup_identity_encoding(conn)?;
-            set_schema_version(conn, 35)?;
-        }
-        if version < 36 {
-            super::schema_automation::ensure_automation_schema(conn)?;
-            set_schema_version(conn, 36)?;
-        }
-        if version < 37 {
-            super::schema_automation_triggers::migrate_automation_triggers(conn)?;
-            set_schema_version(conn, 37)?;
-        }
-        if version < 38 {
-            if !library_identity_schema_installed {
-                migrate_library_identity_foundation(conn)?;
-            }
-            set_schema_version(conn, 38)?;
-        }
-        if version < 39 {
-            execute_column_migrations(
-                conn,
-                &[
-                    "ALTER TABLE global_volumes ADD COLUMN operation_revision INTEGER NOT NULL DEFAULT 0 CHECK (operation_revision >= 0);",
-                    "ALTER TABLE global_volumes ADD COLUMN operation_owner_id TEXT;",
-                    "ALTER TABLE global_volumes ADD COLUMN operation_owner_pid INTEGER;",
-                    "ALTER TABLE global_volumes ADD COLUMN operation_owner_started_at INTEGER;",
-                    "ALTER TABLE global_volumes ADD COLUMN operation_owner_route TEXT CHECK (operation_owner_route IS NULL OR operation_owner_route IN ('coordinator', 'service', 'direct'));",
-                    "ALTER TABLE global_volumes ADD COLUMN operation_kind TEXT CHECK (operation_kind IS NULL OR operation_kind IN ('initial', 'incremental', 'rebuild'));",
-                    "ALTER TABLE global_volumes ADD COLUMN operation_state TEXT CHECK (operation_state IS NULL OR operation_state IN ('running', 'unknown'));",
-                    "ALTER TABLE global_volumes ADD COLUMN rebuild_intent_revision INTEGER NOT NULL DEFAULT 0 CHECK (rebuild_intent_revision >= 0);",
-                    "ALTER TABLE global_volumes ADD COLUMN rebuild_completed_revision INTEGER NOT NULL DEFAULT 0 CHECK (rebuild_completed_revision >= 0);",
-                ],
-            )?;
-            set_schema_version(conn, 39)?;
-        }
-        if version < 40 {
-            ensure_library_source_writer_schema(conn)?;
-            set_schema_version(conn, 40)?;
-        }
-        if version < 41 {
-            migrate_library_source_physical_lookup_index(conn)?;
-        }
-        if version < 42 {
-            // Check the existing 41 contract before the additive migration.
-            validate_library_identity_schema(conn)?;
-            validate_library_source_writer_schema(conn)?;
-            validate_library_source_physical_lookup_index(conn)?;
-            super::schema_global_generations::install(conn)?;
-            set_schema_version(conn, 42)?;
-        }
-        if version < 43 {
-            guard.check_cancelled()?;
-            migrate_global_search_covering_indexes(conn)?;
-        }
-        if version < 44 {
-            guard.check_cancelled()?;
-            super::schema_global_source_facts::install(conn)?;
-            set_schema_version(conn, 44)?;
-        }
-        if version < 45 {
-            guard.check_cancelled()?;
-            migrate_global_index_scope_authorization(conn)?;
-            set_schema_version(conn, 45)?;
-        }
-        if version < 46 {
-            guard.check_cancelled()?;
-            super::schema_index_coverage::install(conn)?;
-            set_schema_version(conn, 46)?;
-        }
-        if version < 47 {
-            guard.check_cancelled()?;
-            super::queries::organization::install_one_off_sources(conn)?;
-            set_schema_version(conn, 47)?;
-        }
-        if version < 48 {
-            guard.check_cancelled()?;
-            execute_column_migrations(
-                conn,
-                &["ALTER TABLE operation_batches ADD COLUMN item_count INTEGER NOT NULL DEFAULT 0 CHECK (item_count >= 0);"],
-            )?;
-            // All existing operation-log writes were transactional, so the
-            // retained row count is the best complete expected count for
-            // historical batches. Future writes store the count explicitly.
-            conn.execute(
-                r#"
-                UPDATE operation_batches
-                SET item_count = (
-                    SELECT COUNT(*) FROM operation_logs
-                    WHERE operation_logs.batch_id = operation_batches.id
-                )
-                WHERE item_count = 0
-                "#,
-                [],
-            )?;
-            set_schema_version(conn, 48)?;
-        }
-        if version < 49 {
-            guard.check_cancelled()?;
-            ensure_file_workspace_basket_schema(conn)?;
-            set_schema_version(conn, 49)?;
-        }
-        if version < 50 {
-            guard.check_cancelled()?;
-            execute_column_migrations(
-                conn,
-                &["ALTER TABLE operation_batches ADD COLUMN is_complete INTEGER NOT NULL DEFAULT 0 CHECK (is_complete IN (0, 1));"],
-            )?;
-            // Before schema 48, retention pruned individual operation log rows
-            // but kept a batch while any rows remained. Its original size was
-            // not stored. Schema 48 captures the retained count; compare the
-            // first retained timestamp with the batch's original timestamp so
-            // a pruned prefix cannot be mistaken for a complete batch.
-            conn.execute(
-                r#"
-                UPDATE operation_batches
-                SET is_complete = CASE
-                    WHEN item_count > 0
-                     AND item_count = (
-                         SELECT COUNT(*) FROM operation_logs
-                         WHERE operation_logs.batch_id = operation_batches.id
-                     )
-                     AND (
-                         SELECT MIN(created_at) FROM operation_logs
-                         WHERE operation_logs.batch_id = operation_batches.id
-                     ) = operation_batches.created_at
-                    THEN 1 ELSE 0
-                END
-                "#,
-                [],
-            )?;
-            set_schema_version(conn, 50)?;
-        }
-        if version < 51 {
-            guard.check_cancelled()?;
-            ensure_global_index_hardening(conn)?;
-            super::schema_global_source_facts::refresh_filename_first_triggers(conn)?;
-            set_schema_version(conn, 51)?;
-        }
-        if version < 52 {
-            guard.check_cancelled()?;
-            ensure_sync_baselines(conn, true)?;
-            set_schema_version(conn, 52)?;
+            return baseline::validate(conn);
         }
         guard.check_cancelled()?;
-        Ok(())
+        match version {
+            0 => {
+                if conn.query_row("SELECT EXISTS(SELECT 1 FROM main.sqlite_schema WHERE name NOT GLOB 'sqlite_*')", [], |r|r.get::<_,bool>(0))? {
+                    return Err(DbError::Validation("unversioned_nonempty_database".into()));
+                }
+                baseline::install(conn)?;
+            }
+            1..=52 => {
+                if version < 52 {
+                    history::upgrade_to_52(conn, version, &guard)?;
+                }
+                retired::remove(conn, version)?;
+                baseline::upgrade(conn)?;
+            }
+            _ => return Err(DbError::Validation("unknown_schema_version".into())),
+        }
+        guard.check_cancelled()?;
+        baseline::validate(conn)?;
+        set_schema_version(conn, CURRENT_SCHEMA_VERSION)
     })
 }
 
@@ -1207,8 +411,8 @@ fn migrate_global_search_covering_indexes(conn: &Connection) -> Result<(), DbErr
     conn.execute_batch(
         "DROP INDEX IF EXISTS idx_global_entries_active_name_order;
          CREATE INDEX idx_global_entries_active_name_order
-         ON global_entries(name_normalized, modified_at_fs DESC, id ASC, volume_id)
-         WHERE is_stale = 0;
+            ON global_entries(name_normalized, modified_at_fs DESC, id ASC, volume_id)
+            WHERE is_stale = 0;
          CREATE INDEX IF NOT EXISTS idx_global_entries_active_source_facts
          ON global_entries(volume_id, last_seen_at, id)
          WHERE is_stale = 0;",
@@ -1666,7 +870,15 @@ fn ensure_scan_ledger_schema(conn: &Connection) -> Result<(), DbError> {
             last_error_code TEXT,
             last_error_message TEXT,
             created_at INTEGER NOT NULL,
-            updated_at INTEGER NOT NULL
+            updated_at INTEGER NOT NULL,
+            watcher_revision INTEGER NOT NULL DEFAULT 0 CHECK (watcher_revision >= 0),
+            watcher_applied_revision INTEGER NOT NULL DEFAULT 0 CHECK (watcher_applied_revision >= 0),
+            watcher_last_event_at INTEGER,
+            watcher_last_applied_at INTEGER,
+            watcher_last_error_code TEXT,
+            watcher_last_error_message TEXT,
+            watcher_rule_recovery_required INTEGER NOT NULL DEFAULT 0 CHECK (watcher_rule_recovery_required IN (0, 1)),
+            library_change_revision INTEGER NOT NULL DEFAULT 0 CHECK(library_change_revision>=0)
         );
         CREATE INDEX IF NOT EXISTS idx_scan_roots_enabled_health
             ON scan_roots(enabled, health_status, updated_at DESC);
@@ -1757,6 +969,7 @@ fn ensure_scan_ledger_schema(conn: &Connection) -> Result<(), DbError> {
             result_json TEXT,
             created_at INTEGER NOT NULL,
             updated_at INTEGER NOT NULL,
+            watcher_revision_at_start INTEGER NOT NULL DEFAULT 0 CHECK (watcher_revision_at_start >= 0),
             UNIQUE(scan_root_id, generation)
         );
         CREATE UNIQUE INDEX IF NOT EXISTS idx_scan_runs_one_active_per_root
@@ -1826,18 +1039,20 @@ fn ensure_scan_ledger_schema(conn: &Connection) -> Result<(), DbError> {
 }
 
 fn ensure_watcher_reconciliation_schema(conn: &Connection) -> Result<(), DbError> {
-    execute_column_migrations(
-        conn,
-        &[
-            "ALTER TABLE scan_roots ADD COLUMN watcher_revision INTEGER NOT NULL DEFAULT 0 CHECK (watcher_revision >= 0);",
-            "ALTER TABLE scan_roots ADD COLUMN watcher_applied_revision INTEGER NOT NULL DEFAULT 0 CHECK (watcher_applied_revision >= 0);",
-            "ALTER TABLE scan_roots ADD COLUMN watcher_last_event_at INTEGER;",
-            "ALTER TABLE scan_roots ADD COLUMN watcher_last_applied_at INTEGER;",
-            "ALTER TABLE scan_roots ADD COLUMN watcher_last_error_code TEXT;",
-            "ALTER TABLE scan_roots ADD COLUMN watcher_last_error_message TEXT;",
-            "ALTER TABLE scan_runs ADD COLUMN watcher_revision_at_start INTEGER NOT NULL DEFAULT 0 CHECK (watcher_revision_at_start >= 0);",
-        ],
-    )?;
+    if schema_version(conn)? != 0 {
+        execute_column_migrations(
+            conn,
+            &[
+                "ALTER TABLE scan_roots ADD COLUMN watcher_revision INTEGER NOT NULL DEFAULT 0 CHECK (watcher_revision >= 0);",
+                "ALTER TABLE scan_roots ADD COLUMN watcher_applied_revision INTEGER NOT NULL DEFAULT 0 CHECK (watcher_applied_revision >= 0);",
+                "ALTER TABLE scan_roots ADD COLUMN watcher_last_event_at INTEGER;",
+                "ALTER TABLE scan_roots ADD COLUMN watcher_last_applied_at INTEGER;",
+                "ALTER TABLE scan_roots ADD COLUMN watcher_last_error_code TEXT;",
+                "ALTER TABLE scan_roots ADD COLUMN watcher_last_error_message TEXT;",
+                "ALTER TABLE scan_runs ADD COLUMN watcher_revision_at_start INTEGER NOT NULL DEFAULT 0 CHECK (watcher_revision_at_start >= 0);",
+            ],
+        )?;
+    }
     conn.execute_batch(
         r#"
         CREATE INDEX IF NOT EXISTS idx_scan_roots_reconciliation_enabled
@@ -1854,14 +1069,16 @@ fn ensure_watcher_reconciliation_schema(conn: &Connection) -> Result<(), DbError
 /// is kept in the same migration as the dedupe tables so a failed migration
 /// leaves the complete schema-28 ledger untouched.
 fn ensure_dedupe_schema(conn: &Connection) -> Result<(), DbError> {
-    execute_column_migrations(
-        conn,
-        &[r#"
-            ALTER TABLE scan_roots
-            ADD COLUMN watcher_rule_recovery_required INTEGER NOT NULL DEFAULT 0
-            CHECK (watcher_rule_recovery_required IN (0, 1));
-        "#],
-    )?;
+    if schema_version(conn)? != 0 {
+        execute_column_migrations(
+            conn,
+            &[r#"
+                ALTER TABLE scan_roots
+                ADD COLUMN watcher_rule_recovery_required INTEGER NOT NULL DEFAULT 0
+                CHECK (watcher_rule_recovery_required IN (0, 1));
+            "#],
+        )?;
+    }
     conn.execute_batch(
         r#"
         CREATE TABLE IF NOT EXISTS dedupe_runs (
@@ -1910,6 +1127,7 @@ fn ensure_dedupe_schema(conn: &Connection) -> Result<(), DbError> {
             updated_at INTEGER NOT NULL,
             error_code TEXT,
             error_message TEXT,
+            publication_mode TEXT NOT NULL DEFAULT 'diagnostic' CHECK (publication_mode IN ('authoritative', 'diagnostic')),
             UNIQUE(request_key, request_attempt)
         );
         CREATE UNIQUE INDEX IF NOT EXISTS idx_dedupe_runs_one_active_scope
@@ -2043,14 +1261,16 @@ fn ensure_dedupe_schema(conn: &Connection) -> Result<(), DbError> {
 /// duplicate group is retained for compatibility but is not silently promoted
 /// to a healthy global publication.
 fn ensure_analysis_schema(conn: &Connection) -> Result<(), DbError> {
-    execute_column_migrations(
-        conn,
-        &[r#"
-            ALTER TABLE dedupe_runs
-            ADD COLUMN publication_mode TEXT NOT NULL DEFAULT 'diagnostic'
-            CHECK (publication_mode IN ('authoritative', 'diagnostic'));
-        "#],
-    )?;
+    if schema_version(conn)? != 0 {
+        execute_column_migrations(
+            conn,
+            &[r#"
+                ALTER TABLE dedupe_runs
+                ADD COLUMN publication_mode TEXT NOT NULL DEFAULT 'diagnostic'
+                CHECK (publication_mode IN ('authoritative', 'diagnostic'));
+            "#],
+        )?;
+    }
     conn.execute_batch(
         r#"
         CREATE TABLE IF NOT EXISTS dedupe_authority_state (
@@ -2355,7 +1575,20 @@ fn ensure_global_index_schema(conn: &Connection) -> Result<(), DbError> {
             fts_bulk_build INTEGER NOT NULL DEFAULT 0 CHECK (fts_bulk_build IN (0, 1)),
             fts_bulk_cursor INTEGER NOT NULL DEFAULT 0,
             created_at INTEGER NOT NULL,
-            updated_at INTEGER NOT NULL
+            updated_at INTEGER NOT NULL,
+            operation_revision INTEGER NOT NULL DEFAULT 0 CHECK (operation_revision >= 0),
+            operation_owner_id TEXT,
+            operation_owner_pid INTEGER,
+            operation_owner_started_at INTEGER,
+            operation_owner_route TEXT CHECK (operation_owner_route IS NULL OR operation_owner_route IN ('coordinator', 'service', 'direct')),
+            operation_kind TEXT CHECK (operation_kind IS NULL OR operation_kind IN ('initial', 'incremental', 'rebuild')),
+            operation_state TEXT CHECK (operation_state IS NULL OR operation_state IN ('running', 'unknown')),
+            rebuild_intent_revision INTEGER NOT NULL DEFAULT 0 CHECK (rebuild_intent_revision >= 0),
+            rebuild_completed_revision INTEGER NOT NULL DEFAULT 0 CHECK (rebuild_completed_revision >= 0),
+            coverage_pending INTEGER NOT NULL DEFAULT 0,
+            coverage_included INTEGER NOT NULL DEFAULT 0,
+            coverage_excluded INTEGER NOT NULL DEFAULT 0,
+            coverage_undetermined INTEGER NOT NULL DEFAULT 0
         );
         CREATE INDEX IF NOT EXISTS idx_global_volumes_enabled
             ON global_volumes(enabled, index_status);
@@ -2388,7 +1621,8 @@ fn ensure_global_index_schema(conn: &Connection) -> Result<(), DbError> {
             is_system INTEGER NOT NULL DEFAULT 0 CHECK (is_system IN (0, 1)),
             is_stale INTEGER NOT NULL DEFAULT 0 CHECK (is_stale IN (0, 1)),
             source_provider TEXT NOT NULL,
-            last_seen_at INTEGER NOT NULL
+            last_seen_at INTEGER NOT NULL,
+            scope_decision TEXT NOT NULL DEFAULT 'include'
         );
         CREATE INDEX IF NOT EXISTS idx_global_entries_volume
             ON global_entries(volume_id, is_stale);
@@ -2752,7 +1986,8 @@ fn ensure_file_library_schema(conn: &Connection) -> Result<(), DbError> {
             normalized_name TEXT NOT NULL COLLATE NOCASE UNIQUE,
             color_token TEXT NOT NULL DEFAULT 'neutral',
             created_at INTEGER NOT NULL,
-            updated_at INTEGER NOT NULL
+            updated_at INTEGER NOT NULL,
+            revision INTEGER NOT NULL DEFAULT 1
         );
         CREATE INDEX IF NOT EXISTS idx_user_tags_name
             ON user_tags(normalized_name COLLATE NOCASE, id);
@@ -2779,7 +2014,8 @@ fn ensure_file_library_schema(conn: &Connection) -> Result<(), DbError> {
             query_spec_json TEXT NOT NULL,
             position INTEGER NOT NULL DEFAULT 0,
             created_at INTEGER NOT NULL,
-            updated_at INTEGER NOT NULL
+            updated_at INTEGER NOT NULL,
+            revision INTEGER NOT NULL DEFAULT 1
         );
         CREATE INDEX IF NOT EXISTS idx_library_saved_views_position
             ON library_saved_views(position, updated_at DESC, id);
@@ -2799,13 +2035,15 @@ fn ensure_file_library_schema(conn: &Connection) -> Result<(), DbError> {
 /// Task 06 durable organization-plan ledger. The large `files` authority and
 /// the existing operation/cleanup journals are intentionally untouched.
 fn ensure_organization_plan_schema(conn: &Connection) -> Result<(), DbError> {
-    execute_column_migrations(
-        conn,
-        &[
-            "ALTER TABLE user_tags ADD COLUMN revision INTEGER NOT NULL DEFAULT 1;",
-            "ALTER TABLE library_saved_views ADD COLUMN revision INTEGER NOT NULL DEFAULT 1;",
-        ],
-    )?;
+    if schema_version(conn)? != 0 {
+        execute_column_migrations(
+            conn,
+            &[
+                "ALTER TABLE user_tags ADD COLUMN revision INTEGER NOT NULL DEFAULT 1;",
+                "ALTER TABLE library_saved_views ADD COLUMN revision INTEGER NOT NULL DEFAULT 1;",
+            ],
+        )?;
+    }
     conn.execute_batch(
         r#"
         CREATE TABLE IF NOT EXISTS organization_plans (
@@ -2912,20 +2150,22 @@ fn ensure_rule_proposal_schema(conn: &Connection) -> Result<(), DbError> {
     // A few historical test fixtures created only the original id/name pair
     // before the schema-7 rules catalog was introduced. Reconcile every
     // additive catalog column before recreating its indexes.
-    execute_column_migrations(
-        conn,
-        &[
-            "ALTER TABLE rules ADD COLUMN source TEXT NOT NULL DEFAULT 'user';",
-            "ALTER TABLE rules ADD COLUMN enabled INTEGER NOT NULL DEFAULT 1;",
-            "ALTER TABLE rules ADD COLUMN priority REAL NOT NULL DEFAULT 0;",
-            "ALTER TABLE rules ADD COLUMN weight REAL NOT NULL DEFAULT 0;",
-            "ALTER TABLE rules ADD COLUMN root_operator TEXT NOT NULL DEFAULT 'AND';",
-            "ALTER TABLE rules ADD COLUMN groups_json TEXT NOT NULL DEFAULT '[]';",
-            "ALTER TABLE rules ADD COLUMN action_json TEXT NOT NULL DEFAULT '{}';",
-            "ALTER TABLE rules ADD COLUMN created_at TEXT NOT NULL DEFAULT '';",
-            "ALTER TABLE rules ADD COLUMN updated_at TEXT NOT NULL DEFAULT '';",
-        ],
-    )?;
+    if schema_version(conn)? != 0 {
+        execute_column_migrations(
+            conn,
+            &[
+                "ALTER TABLE rules ADD COLUMN source TEXT NOT NULL DEFAULT 'user';",
+                "ALTER TABLE rules ADD COLUMN enabled INTEGER NOT NULL DEFAULT 1;",
+                "ALTER TABLE rules ADD COLUMN priority REAL NOT NULL DEFAULT 0;",
+                "ALTER TABLE rules ADD COLUMN weight REAL NOT NULL DEFAULT 0;",
+                "ALTER TABLE rules ADD COLUMN root_operator TEXT NOT NULL DEFAULT 'AND';",
+                "ALTER TABLE rules ADD COLUMN groups_json TEXT NOT NULL DEFAULT '[]';",
+                "ALTER TABLE rules ADD COLUMN action_json TEXT NOT NULL DEFAULT '{}';",
+                "ALTER TABLE rules ADD COLUMN created_at TEXT NOT NULL DEFAULT '';",
+                "ALTER TABLE rules ADD COLUMN updated_at TEXT NOT NULL DEFAULT '';",
+            ],
+        )?;
+    }
     conn.execute_batch(
         r#"
         CREATE INDEX IF NOT EXISTS idx_rules_source ON rules(source);
@@ -2933,14 +2173,16 @@ fn ensure_rule_proposal_schema(conn: &Connection) -> Result<(), DbError> {
         CREATE INDEX IF NOT EXISTS idx_rules_priority ON rules(priority DESC);
         "#,
     )?;
-    execute_column_migrations(
-        conn,
-        &[
-            "ALTER TABLE rules ADD COLUMN ast_version INTEGER NOT NULL DEFAULT 1;",
-            "ALTER TABLE rules ADD COLUMN revision INTEGER NOT NULL DEFAULT 1;",
-            "ALTER TABLE rules ADD COLUMN origin_proposal_id TEXT;",
-        ],
-    )?;
+    if schema_version(conn)? != 0 {
+        execute_column_migrations(
+            conn,
+            &[
+                "ALTER TABLE rules ADD COLUMN ast_version INTEGER NOT NULL DEFAULT 1;",
+                "ALTER TABLE rules ADD COLUMN revision INTEGER NOT NULL DEFAULT 1;",
+                "ALTER TABLE rules ADD COLUMN origin_proposal_id TEXT;",
+            ],
+        )?;
+    }
     conn.execute_batch(
         r#"
         CREATE TABLE IF NOT EXISTS rule_catalog_state (
@@ -3215,32 +2457,34 @@ fn ensure_content_schema(conn: &Connection) -> Result<(), DbError> {
         );
         "#,
     )?;
-    execute_column_migrations(
-        conn,
-        &[
-            "ALTER TABLE content_runs ADD COLUMN byte_budget INTEGER NOT NULL DEFAULT 0;",
-            "ALTER TABLE content_runs ADD COLUMN char_budget INTEGER NOT NULL DEFAULT 0;",
-            "ALTER TABLE content_runs ADD COLUMN materialized_count INTEGER NOT NULL DEFAULT 0;",
-            "ALTER TABLE content_runs ADD COLUMN skipped_count INTEGER NOT NULL DEFAULT 0;",
-            "ALTER TABLE content_runs ADD COLUMN candidate_fingerprint TEXT NOT NULL DEFAULT '';",
-            "ALTER TABLE content_runs ADD COLUMN candidate_resolver TEXT NOT NULL DEFAULT '';",
-            "ALTER TABLE content_runs ADD COLUMN provider_revision INTEGER NOT NULL DEFAULT 1;",
-            "ALTER TABLE content_runs ADD COLUMN provider_owner TEXT;",
-            "ALTER TABLE content_runs ADD COLUMN provider_confirmed INTEGER NOT NULL DEFAULT 0;",
-            "ALTER TABLE content_runs ADD COLUMN cancel_requested INTEGER NOT NULL DEFAULT 0;",
-            "ALTER TABLE content_run_items ADD COLUMN root_id TEXT;",
-            "ALTER TABLE content_run_items ADD COLUMN source_is_dir INTEGER NOT NULL DEFAULT 0;",
-            "ALTER TABLE content_run_items ADD COLUMN extractor_family TEXT;",
-            "ALTER TABLE content_run_items ADD COLUMN extractor_version TEXT;",
-            "ALTER TABLE content_run_items ADD COLUMN artifact_id TEXT;",
-            "ALTER TABLE content_run_items ADD COLUMN provider_status TEXT NOT NULL DEFAULT 'pending';",
-            "ALTER TABLE content_run_items ADD COLUMN provider_revision INTEGER NOT NULL DEFAULT 1;",
-            "ALTER TABLE content_run_items ADD COLUMN provider_owner TEXT;",
-            "ALTER TABLE content_run_items ADD COLUMN provider_completed_at INTEGER;",
-            "ALTER TABLE content_run_items ADD COLUMN policy_revision INTEGER NOT NULL DEFAULT 1;",
-            "ALTER TABLE content_artifacts ADD COLUMN catalog_revision INTEGER NOT NULL DEFAULT 1;",
-        ],
-    )?;
+    if schema_version(conn)? != 0 {
+        execute_column_migrations(
+            conn,
+            &[
+                "ALTER TABLE content_runs ADD COLUMN byte_budget INTEGER NOT NULL DEFAULT 0;",
+                "ALTER TABLE content_runs ADD COLUMN char_budget INTEGER NOT NULL DEFAULT 0;",
+                "ALTER TABLE content_runs ADD COLUMN materialized_count INTEGER NOT NULL DEFAULT 0;",
+                "ALTER TABLE content_runs ADD COLUMN skipped_count INTEGER NOT NULL DEFAULT 0;",
+                "ALTER TABLE content_runs ADD COLUMN candidate_fingerprint TEXT NOT NULL DEFAULT '';",
+                "ALTER TABLE content_runs ADD COLUMN candidate_resolver TEXT NOT NULL DEFAULT '';",
+                "ALTER TABLE content_runs ADD COLUMN provider_revision INTEGER NOT NULL DEFAULT 1;",
+                "ALTER TABLE content_runs ADD COLUMN provider_owner TEXT;",
+                "ALTER TABLE content_runs ADD COLUMN provider_confirmed INTEGER NOT NULL DEFAULT 0;",
+                "ALTER TABLE content_runs ADD COLUMN cancel_requested INTEGER NOT NULL DEFAULT 0;",
+                "ALTER TABLE content_run_items ADD COLUMN root_id TEXT;",
+                "ALTER TABLE content_run_items ADD COLUMN source_is_dir INTEGER NOT NULL DEFAULT 0;",
+                "ALTER TABLE content_run_items ADD COLUMN extractor_family TEXT;",
+                "ALTER TABLE content_run_items ADD COLUMN extractor_version TEXT;",
+                "ALTER TABLE content_run_items ADD COLUMN artifact_id TEXT;",
+                "ALTER TABLE content_run_items ADD COLUMN provider_status TEXT NOT NULL DEFAULT 'pending';",
+                "ALTER TABLE content_run_items ADD COLUMN provider_revision INTEGER NOT NULL DEFAULT 1;",
+                "ALTER TABLE content_run_items ADD COLUMN provider_owner TEXT;",
+                "ALTER TABLE content_run_items ADD COLUMN provider_completed_at INTEGER;",
+                "ALTER TABLE content_run_items ADD COLUMN policy_revision INTEGER NOT NULL DEFAULT 1;",
+                "ALTER TABLE content_artifacts ADD COLUMN catalog_revision INTEGER NOT NULL DEFAULT 1;",
+            ],
+        )?;
+    }
     require_exact_table_columns(
         conn,
         "content_scope_policies",
@@ -3381,81 +2625,100 @@ fn require_exact_table_columns(
     Ok(())
 }
 
-fn ensure_journal_state_triggers(conn: &Connection) -> Result<(), DbError> {
-    conn.execute_batch(
-        r#"
-        DROP TRIGGER IF EXISTS operation_logs_status_guard_insert;
-        DROP TRIGGER IF EXISTS operation_logs_status_guard_update;
-        CREATE TRIGGER operation_logs_status_guard_insert
+const JOURNAL_GUARDS: &[(&str, &str)] = &[
+    (
+        "operation_logs_status_guard_insert",
+        r#"CREATE TRIGGER operation_logs_status_guard_insert
         BEFORE INSERT ON operation_logs
         WHEN NEW.status NOT IN ('pending', 'success', 'failed', 'skipped', 'manual_review')
           OR NEW.restore_status NOT IN ('not_restored', 'pending', 'restored', 'failed', 'unavailable', 'canceled', 'manual_review')
-        BEGIN SELECT RAISE(ABORT, 'invalid operation log status'); END;
-        CREATE TRIGGER operation_logs_status_guard_update
+        BEGIN SELECT RAISE(ABORT, 'invalid operation log status'); END;"#,
+    ),
+    (
+        "operation_logs_status_guard_update",
+        r#"CREATE TRIGGER operation_logs_status_guard_update
         BEFORE UPDATE OF status, restore_status ON operation_logs
         WHEN NEW.status NOT IN ('pending', 'success', 'failed', 'skipped', 'manual_review')
           OR NEW.restore_status NOT IN ('not_restored', 'pending', 'restored', 'failed', 'unavailable', 'canceled', 'manual_review')
-        BEGIN SELECT RAISE(ABORT, 'invalid operation log status'); END;
-
-        DROP TRIGGER IF EXISTS operation_logs_phase_guard_insert;
-        DROP TRIGGER IF EXISTS operation_logs_phase_guard_update;
-        CREATE TRIGGER operation_logs_phase_guard_insert
+        BEGIN SELECT RAISE(ABORT, 'invalid operation log status'); END;"#,
+    ),
+    (
+        "operation_logs_phase_guard_insert",
+        r#"CREATE TRIGGER operation_logs_phase_guard_insert
         BEFORE INSERT ON operation_logs
         WHEN NEW.operation_phase NOT IN ('prepared', 'source_claimed', 'copying',
             'target_committed', 'source_cleanup_pending', 'completed',
             'rolled_back', 'manual_review')
-        BEGIN SELECT RAISE(ABORT, 'invalid operation phase'); END;
-        CREATE TRIGGER operation_logs_phase_guard_update
+        BEGIN SELECT RAISE(ABORT, 'invalid operation phase'); END;"#,
+    ),
+    (
+        "operation_logs_phase_guard_update",
+        r#"CREATE TRIGGER operation_logs_phase_guard_update
         BEFORE UPDATE OF operation_phase ON operation_logs
         WHEN NEW.operation_phase NOT IN ('prepared', 'source_claimed', 'copying',
             'target_committed', 'source_cleanup_pending', 'completed',
             'rolled_back', 'manual_review')
-        BEGIN SELECT RAISE(ABORT, 'invalid operation phase'); END;
-
-        DROP TRIGGER IF EXISTS operation_logs_restore_phase_guard_insert;
-        DROP TRIGGER IF EXISTS operation_logs_restore_phase_guard_update;
-        CREATE TRIGGER operation_logs_restore_phase_guard_insert
+        BEGIN SELECT RAISE(ABORT, 'invalid operation phase'); END;"#,
+    ),
+    (
+        "operation_logs_restore_phase_guard_insert",
+        r#"CREATE TRIGGER operation_logs_restore_phase_guard_insert
         BEFORE INSERT ON operation_logs
         WHEN NEW.restore_phase NOT IN ('idle', 'prepared', 'source_claimed', 'copying',
             'target_committed', 'source_cleanup_pending', 'completed',
             'rolled_back', 'manual_review')
-        BEGIN SELECT RAISE(ABORT, 'invalid restore phase'); END;
-        CREATE TRIGGER operation_logs_restore_phase_guard_update
+        BEGIN SELECT RAISE(ABORT, 'invalid restore phase'); END;"#,
+    ),
+    (
+        "operation_logs_restore_phase_guard_update",
+        r#"CREATE TRIGGER operation_logs_restore_phase_guard_update
         BEFORE UPDATE OF restore_phase ON operation_logs
         WHEN NEW.restore_phase NOT IN ('idle', 'prepared', 'source_claimed', 'copying',
             'target_committed', 'source_cleanup_pending', 'completed',
             'rolled_back', 'manual_review')
-        BEGIN SELECT RAISE(ABORT, 'invalid restore phase'); END;
-
-        DROP TRIGGER IF EXISTS cleanup_items_status_guard_insert;
-        DROP TRIGGER IF EXISTS cleanup_items_status_guard_update;
-        CREATE TRIGGER cleanup_items_status_guard_insert
+        BEGIN SELECT RAISE(ABORT, 'invalid restore phase'); END;"#,
+    ),
+    (
+        "cleanup_items_status_guard_insert",
+        r#"CREATE TRIGGER cleanup_items_status_guard_insert
         BEFORE INSERT ON cleanup_trash_items
         WHEN NEW.status NOT IN ('pending', 'moved', 'restored', 'failed', 'missing',
             'manual_review', 'canceled')
-        BEGIN SELECT RAISE(ABORT, 'invalid cleanup item status'); END;
-        CREATE TRIGGER cleanup_items_status_guard_update
+        BEGIN SELECT RAISE(ABORT, 'invalid cleanup item status'); END;"#,
+    ),
+    (
+        "cleanup_items_status_guard_update",
+        r#"CREATE TRIGGER cleanup_items_status_guard_update
         BEFORE UPDATE OF status ON cleanup_trash_items
         WHEN NEW.status NOT IN ('pending', 'moved', 'restored', 'failed', 'missing',
             'manual_review', 'canceled')
-        BEGIN SELECT RAISE(ABORT, 'invalid cleanup item status'); END;
-
-        DROP TRIGGER IF EXISTS cleanup_items_phase_guard_insert;
-        DROP TRIGGER IF EXISTS cleanup_items_phase_guard_update;
-        CREATE TRIGGER cleanup_items_phase_guard_insert
+        BEGIN SELECT RAISE(ABORT, 'invalid cleanup item status'); END;"#,
+    ),
+    (
+        "cleanup_items_phase_guard_insert",
+        r#"CREATE TRIGGER cleanup_items_phase_guard_insert
         BEFORE INSERT ON cleanup_trash_items
         WHEN NEW.operation_phase NOT IN ('prepared', 'source_claimed', 'copying',
             'target_committed', 'source_cleanup_pending', 'completed',
             'rolled_back', 'manual_review')
-        BEGIN SELECT RAISE(ABORT, 'invalid cleanup operation phase'); END;
-        CREATE TRIGGER cleanup_items_phase_guard_update
+        BEGIN SELECT RAISE(ABORT, 'invalid cleanup operation phase'); END;"#,
+    ),
+    (
+        "cleanup_items_phase_guard_update",
+        r#"CREATE TRIGGER cleanup_items_phase_guard_update
         BEFORE UPDATE OF operation_phase ON cleanup_trash_items
         WHEN NEW.operation_phase NOT IN ('prepared', 'source_claimed', 'copying',
             'target_committed', 'source_cleanup_pending', 'completed',
             'rolled_back', 'manual_review')
-        BEGIN SELECT RAISE(ABORT, 'invalid cleanup operation phase'); END;
-        "#,
-    )?;
+        BEGIN SELECT RAISE(ABORT, 'invalid cleanup operation phase'); END;"#,
+    ),
+];
+
+fn ensure_journal_state_triggers(conn: &Connection) -> Result<(), DbError> {
+    for &(name, sql) in JOURNAL_GUARDS {
+        conn.execute_batch(&format!("DROP TRIGGER IF EXISTS {name}"))?;
+        conn.execute_batch(sql)?;
+    }
     Ok(())
 }
 
@@ -3762,7 +3025,7 @@ mod issue381_b4_p0_tests {
         conn.execute_batch("DROP TABLE file_workspace_sync_baselines")
             .unwrap();
         migrate(&conn).unwrap();
-        assert_eq!(schema_version(&conn).unwrap(), 52);
+        assert_eq!(schema_version(&conn).unwrap(), CURRENT_SCHEMA_VERSION);
         conn.execute_batch(
             "INSERT INTO file_workspace_sync_baselines VALUES ('pair','file','a','b','batch',1)",
         )
@@ -3780,10 +3043,10 @@ mod issue381_b4_p0_tests {
         conn.execute_batch("DROP TABLE file_workspace_sync_baselines")
             .unwrap();
         assert!(migrate(&conn).is_err());
-        assert_eq!(schema_version(&conn).unwrap(), 52);
-        conn.execute_batch("PRAGMA user_version=53").unwrap();
+        assert_eq!(schema_version(&conn).unwrap(), CURRENT_SCHEMA_VERSION);
+        conn.execute_batch("PRAGMA user_version=54").unwrap();
         assert!(migrate(&conn).is_err());
-        assert_eq!(schema_version(&conn).unwrap(), 53);
+        assert_eq!(schema_version(&conn).unwrap(), 54);
     }
 
     #[test]
@@ -4109,7 +3372,6 @@ mod issue381_b4_p0_tests {
             [],
         )
         .expect("seed legacy file before migration");
-        crate::db::schema_global_generations::drop_for_test(&conn);
         conn.execute_batch(
             "DROP INDEX idx_library_source_physical_lookup; PRAGMA user_version = 40;",
         )
@@ -4396,19 +3658,7 @@ mod issue381_b4_p0_tests {
             |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)),
         ).unwrap();
         assert_eq!(authority, ("legacy".into(), 0, None, 1));
-        super::super::schema_global_generations::validate(conn).unwrap();
-        for table in [
-            "global_index_generations",
-            "global_index_generation_entries",
-            "global_index_generation_fts",
-        ] {
-            assert_eq!(
-                conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r
-                    .get::<_, i64>(0))
-                    .unwrap(),
-                0
-            );
-        }
+        retired::require_absent(conn).unwrap();
         assert!(conn.is_autocommit());
     }
 
@@ -4521,7 +3771,12 @@ mod issue381_b4_p0_tests {
             .unwrap();
         let before = issue441_snapshot(&conn);
         let error = migrate(&conn).unwrap_err();
-        assert!(error.to_string().contains("already exists"), "{error}");
+        assert!(
+            error
+                .to_string()
+                .contains("global_index_schema42_generation_signature_conflict"),
+            "{error}"
+        );
         assert!(conn.is_autocommit());
         assert_eq!(issue441_snapshot(&conn), before);
         assert_eq!(schema_version(&conn).unwrap(), 36);

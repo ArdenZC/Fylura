@@ -292,7 +292,10 @@ impl Database {
         )?;
         let mut roots = statement.query([])?;
         while let Some(row) = roots.next()? {
-            if !self.watcher_coverage.covers(&row.get::<_, String>(0)?) {
+            let path: String = row.get(0)?;
+            if !self.watcher_coverage.covers(&path)
+                || !crate::settings::root_is_verified(conn, &path, false)?
+            {
                 return Ok(false);
             }
         }
@@ -1690,7 +1693,7 @@ fn scope_snapshot(
                     "watcherRevision": row.get::<_, i64>(2)?,
                     "watcherAppliedRevision": row.get::<_, i64>(3)?,
                     "needsReconciliation": row.get::<_, i64>(4)? != 0
-                        || !db.watcher_coverage.covers(&row.get::<_, String>(5)?),
+                        || !db.watcher_coverage.covers(&row.get::<_, String>(5)?) || crate::settings::check_managed_root(conn,&row.get::<_, String>(5)?).is_err(),
                 }))
             },
         )?;

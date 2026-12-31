@@ -756,7 +756,15 @@ fn restart_configured_watcher<R: Runtime>(
     settings: &AppSettings,
 ) -> Result<bool, SettingsWatcherReloadFailure> {
     manager.cancel_reconciliation_retries();
-    let paths = existing_watch_paths_from_default_scan_folders(&settings.default_scan_folders);
+    let mut paths = existing_watch_paths_from_default_scan_folders(&settings.default_scan_folders);
+    if !paths.is_empty() {
+        let conn = db
+            .conn()
+            .map_err(|_| SettingsWatcherReloadFailure::RootSynchronization)?;
+        paths.retain(|path| {
+            crate::settings::root_is_verified(&conn, &path.to_string_lossy(), true).unwrap_or(false)
+        });
+    }
     let changed = manager
         .restart_backend(
             app.clone(),
@@ -770,7 +778,10 @@ fn restart_configured_watcher<R: Runtime>(
         .list_watcher_root_configs()
         .map_err(|_| SettingsWatcherReloadFailure::RootSynchronization)?
     {
-        let registered = db.watcher_coverage.covers(&root.path);
+        let registered = db.watcher_coverage.covers(&root.path)
+            && db.conn().is_ok_and(|c| {
+                crate::settings::root_is_verified(&c, &root.path, true).unwrap_or(false)
+            });
         if !registered {
             if let Some((code, message)) =
                 crate::scanner::watcher_root_unavailable(Path::new(&root.path))

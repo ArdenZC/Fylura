@@ -1487,6 +1487,7 @@ impl Database {
 
         let mut roots_by_key = HashMap::new();
         for effective in effective_roots(&resolved) {
+            crate::settings::check_managed_root(&tx, &effective.path)?;
             let seed = ensure_scan_root_tx(&tx, &effective.path)?;
             if seed.active_run_id.is_some() {
                 return Err(DbError::Validation(format!(
@@ -1691,7 +1692,19 @@ impl Database {
         Ok(rows)
     }
 
-    fn with_listener_health(&self, mut root: ScanRootDto) -> ScanRootDto {
+    fn with_listener_health(&self, conn: &Connection, mut root: ScanRootDto) -> ScanRootDto {
+        if root.enabled
+            && root.source_kind == "file_library"
+            && root.health_status != "missing"
+            && crate::settings::check_managed_root(conn, &root.normalized_path).is_err()
+        {
+            root.needs_reconciliation = true;
+            root.health_status = "permission_required".into();
+            root.watcher_last_error_code = Some("managed_root_reverification_required".into());
+            root.watcher_last_error_message =
+                Some("Verify this folder, then disable and re-enable it in settings.".into());
+            return root;
+        }
         if root.enabled
             && root.source_kind == "file_library"
             && !self.watcher_coverage.covers(&root.normalized_path)
@@ -1738,7 +1751,7 @@ impl Database {
             .collect::<Result<Vec<_>, _>>()?;
         Ok(rows
             .into_iter()
-            .map(|root| self.with_listener_health(root))
+            .map(|root| self.with_listener_health(&conn, root))
             .collect())
     }
 
@@ -1859,7 +1872,7 @@ impl Database {
             params![root_id, normalized_path],
             scan_root_from_row,
         )
-        .map(|root| self.with_listener_health(root))
+        .map(|root| self.with_listener_health(&conn, root))
         .map_err(DbError::from)
     }
 
@@ -2394,6 +2407,7 @@ impl Database {
             params![root_id],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )?;
+        crate::settings::check_managed_root(&tx, &root_path)?;
         if actual_watcher_revision != expected_watcher_revision {
             return Err(DbError::Validation(
                 "Watcher revision is stale; source claims were not applied.".to_string(),
@@ -2558,6 +2572,7 @@ impl Database {
         if filesystem_changed {
             bump_root_change_revision(&tx, root_id)?;
         }
+        crate::settings::check_managed_root(&tx, &root_path)?;
         tx.commit()?;
         if filesystem_changed {
             self.wake_automation_triggers();
@@ -2702,6 +2717,7 @@ impl Database {
         #[cfg(all(test, feature = "performance-test-tauri"))]
         invoke_managed_scan_write_test_hook(run_id, ManagedScanWriteTestPoint::TransactionAcquired);
         let record = load_scan_run_record(&tx, run_id)?;
+        crate::settings::check_managed_root(&tx, &record.dto.root_path)?;
         let ownership_result = validate_worker_ownership(
             &record,
             run_id,
@@ -2860,6 +2876,7 @@ impl Database {
             trace_checkout
         )?;
         let record = load_scan_run_record(&tx, run_id)?;
+        crate::settings::check_managed_root(&tx, &record.dto.root_path)?;
         validate_worker_ownership(
             &record,
             run_id,
@@ -3335,7 +3352,8 @@ impl Database {
         // certify continuous coverage when the native subscription is absent.
         let unmonitored = durable_success
             && requires_listener
-            && !self.watcher_coverage.covers(&record.dto.root_path);
+            && (!self.watcher_coverage.covers(&record.dto.root_path)
+                || crate::settings::check_managed_root(&tx, &record.dto.root_path).is_err());
         let health = if watcher_changed_during_scan || rule_failure_pending || unmonitored {
             "reconciliation_required"
         } else if success {
@@ -5923,6 +5941,56 @@ mod tests {
             elapsed.as_millis(), TEST_BUSY_TIMEOUT_MS, primary_code, extended_code
         );
         fs::remove_dir_all(root).expect("remove managed scan root fixture");
+    }
+
+    #[test]
+    fn managed_root_replacement_requires_new_explicit_grant_even_after_settings_save() {
+        let db = test_db("physical-root");
+        let tmp = crate::path_filter::managed_test_temp_dir().join(new_job_id("physical-root"));
+        fs::create_dir_all(&tmp).unwrap();
+        let root = tmp.join("managed");
+        fs::create_dir(&root).unwrap();
+        let id = watcher_root_id(&db, &root);
+        let path = normalize_scan_root_path(&root.to_string_lossy());
+        assert!(db.watcher_scope_covered(&db.conn().unwrap()).unwrap());
+        fs::rename(&root, tmp.join("original")).unwrap();
+        fs::create_dir(&root).unwrap();
+        let mut saved = crate::settings::get_versioned_app_settings(&db).unwrap();
+        saved.settings.default_scan_folders[0].label = "new label".into();
+        crate::settings::save_app_settings_cas(&db, &saved.settings, saved.revision).unwrap();
+        assert_eq!(
+            db.get_scan_root_health(Some(&id), None)
+                .unwrap()
+                .watcher_last_error_code
+                .as_deref(),
+            Some("managed_root_reverification_required")
+        );
+        assert!(!db.watcher_scope_covered(&db.conn().unwrap()).unwrap());
+        assert!(db
+            .admit_managed_scan(&request(&path, "replacement"))
+            .is_err());
+        assert!(db
+            .apply_watcher_exact_mutations(&id, 0, &[], &HashSet::new())
+            .is_err());
+        for enabled in [false, true] {
+            saved.settings.default_scan_folders[0].enabled = enabled;
+            crate::settings::save_app_settings(&db, &saved.settings).unwrap();
+        }
+        db.admit_managed_scan(&request(&path, "verified")).unwrap();
+        // A legacy JSON entry, including after an unrelated save, is not proof.
+        db.conn()
+            .unwrap()
+            .execute(
+                "UPDATE app_settings SET value=? WHERE key=?",
+                params![
+                    serde_json::to_string(&saved.settings).unwrap(),
+                    crate::settings::APP_SETTINGS_KEY
+                ],
+            )
+            .unwrap();
+        crate::settings::save_app_settings(&db, &saved.settings).unwrap();
+        assert!(!db.watcher_scope_covered(&db.conn().unwrap()).unwrap());
+        fs::remove_dir_all(&tmp).unwrap();
     }
 
     #[test]

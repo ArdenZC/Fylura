@@ -37,7 +37,7 @@ function shouldReplace(previous: WatcherRootStatus | undefined, next: WatcherRoo
   return next.rootRevision === previous.rootRevision
     && next.watcherRevision >= previous.watcherRevision
     && next.needsReconciliation
-    && next.lastErrorCode === "watcher_registration_failed"
+    && (next.lastErrorCode === "managed_root_reverification_required" || (next.lastErrorCode === "watcher_registration_failed" && previous.lastErrorCode !== "managed_root_reverification_required"))
     && previous.lastErrorCode !== next.lastErrorCode;
 }
 

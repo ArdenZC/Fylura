@@ -2138,6 +2138,7 @@ impl Database {
             // concurrent publication or a real file change consumes the CAS.
             // Never restore an old revision, group or review decision.
             let restored = if let Some(expected) = expected_invalidation {
+                self.watcher_scope_covered(&tx)? &&
                 tx.execute(
                     "UPDATE dedupe_authority_state SET status='healthy', revision=revision+1, updated_at=?1
                      WHERE id=1 AND revision=?2 AND status='rebuild_required'

@@ -5,7 +5,7 @@ use crate::{
         DedupeScopeRequest, FingerprintCas, FingerprintRow, PublishOutcome, StartDedupeRunRequest,
         PREHASH_MIN_SIZE, PREHASH_SAMPLE_BYTES,
     },
-    fs_safety::{capture_physical_identity, PhysicalFileIdentity, PhysicalIdentityError},
+    fs_safety::{physical::capture_analysis_identity, PhysicalFileIdentity, PhysicalIdentityError},
     ids::new_job_id,
     scheduler::{AcquireError, CancellationToken, ResourceHints, WorkRequest, WorkScheduler},
     window_auth::require_main_window,
@@ -492,7 +492,7 @@ fn run_durable_dedupe_inner(
             }
             continue;
         }
-        match capture_physical_identity(Path::new(&candidate.path)) {
+        match capture_analysis_identity(Path::new(&candidate.path)) {
             Ok(identity) => {
                 let mut fingerprint = db.upsert_physical_identity(&candidate, &identity)?;
                 if fingerprint.full_hash.is_none() {
@@ -712,7 +712,7 @@ fn run_durable_dedupe_inner(
                 break;
             }
             let subject = &subjects[index];
-            let before = capture_physical_identity(&subject.path);
+            let before = capture_analysis_identity(&subject.path);
             let result = match before {
                 Ok(identity) if identity == subject.members[0].identity => {
                     hasher.hash_file_with_bytes(&subject.path)
@@ -726,7 +726,7 @@ fn run_durable_dedupe_inner(
                 }),
             };
             let result = match result {
-                Ok((hash, bytes_read)) => match capture_physical_identity(&subject.path) {
+                Ok((hash, bytes_read)) => match capture_analysis_identity(&subject.path) {
                     Ok(after) if after == subject.members[0].identity => Ok((hash, bytes_read)),
                     Ok(_) => Err(DedupeError::Db(DbError::Validation(
                         "file_changed_during_hash".to_string(),
@@ -1032,7 +1032,7 @@ fn hash_file_prehash_with_identity(
     expected_size: i64,
     expected_identity: &PhysicalFileIdentity,
 ) -> Result<(String, u64), DedupeError> {
-    match capture_physical_identity(path) {
+    match capture_analysis_identity(path) {
         Ok(identity) if identity == *expected_identity => {}
         Ok(_) => {
             return Err(DedupeError::Db(DbError::Validation(
@@ -1047,7 +1047,7 @@ fn hash_file_prehash_with_identity(
         }
     }
     let result = hash_file_prehash_bytes(path, expected_size)?;
-    match capture_physical_identity(path) {
+    match capture_analysis_identity(path) {
         Ok(identity) if identity == *expected_identity => Ok(result),
         Ok(_) => Err(DedupeError::Db(DbError::Validation(
             "file_changed_during_prehash".to_string(),
@@ -1301,7 +1301,7 @@ fn hash_subject_with_identity(
     expected_identity: &PhysicalFileIdentity,
     cancel_flag: &AtomicBool,
 ) -> Result<(String, u64), DedupeError> {
-    let before = capture_physical_identity(path);
+    let before = capture_analysis_identity(path);
     let result = match before {
         Ok(identity) if identity == *expected_identity => {
             hash_file_blake3_cancellable_with_bytes(path, cancel_flag)
@@ -1314,7 +1314,7 @@ fn hash_subject_with_identity(
             source: std::io::Error::new(std::io::ErrorKind::NotFound, error.to_string()),
         }),
     }?;
-    match capture_physical_identity(path) {
+    match capture_analysis_identity(path) {
         Ok(identity) if identity == *expected_identity => Ok(result),
         Ok(_) => Err(DedupeError::Db(DbError::Validation(
             "file_changed_during_hash".to_string(),
@@ -1894,7 +1894,7 @@ mod job_manager_tests {
     #[test]
     fn hash_worker_qos_seam_runs_once_on_each_worker_thread() {
         let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
-        let expected_identity = capture_physical_identity(&path).expect("manifest identity");
+        let expected_identity = capture_analysis_identity(&path).expect("manifest identity");
         let coordinator_thread = thread::current().id();
         let worker_count = 3;
         let qos_calls = Arc::new(Mutex::new(Vec::with_capacity(worker_count)));
@@ -1994,8 +1994,8 @@ mod job_manager_tests {
         let second = root.join("second.bin");
         fs::write(&first, vec![1_u8; 2 * 1024 * 1024]).expect("first fixture");
         fs::write(&second, vec![2_u8; 2 * 1024 * 1024]).expect("second fixture");
-        let first_identity = capture_physical_identity(&first).expect("first identity");
-        let second_identity = capture_physical_identity(&second).expect("second identity");
+        let first_identity = capture_analysis_identity(&first).expect("first identity");
+        let second_identity = capture_analysis_identity(&second).expect("second identity");
         let tasks = || {
             vec![
                 HashTask {
@@ -2075,7 +2075,7 @@ mod job_manager_tests {
         let identity_started = Instant::now();
         let identities = paths
             .iter()
-            .map(|path| capture_physical_identity(path).expect("capture benchmark identity"))
+            .map(|path| capture_analysis_identity(path).expect("capture benchmark identity"))
             .collect::<Vec<_>>();
         let identity_elapsed = identity_started.elapsed();
 
@@ -2150,7 +2150,7 @@ mod job_manager_tests {
         let path = root.join("changed-before-hash.bin");
         fs::write(&path, b"original").expect("write original");
         let expected_identity =
-            capture_physical_identity(&path).expect("capture original identity");
+            capture_analysis_identity(&path).expect("capture original identity");
         fs::write(&path, b"changed-before-hash").expect("change fixture");
 
         let (results, _) = bounded_hash_subjects(

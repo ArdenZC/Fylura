@@ -3657,6 +3657,27 @@ mod tests {
     }
 
     #[cfg(feature = "performance-test-tauri")]
+    fn start_global(db: &Database) -> Result<String, DbError> {
+        let admitted = db.start_dedupe_run(&crate::db::StartDedupeRunRequest {
+            scope: crate::db::DedupeScopeRequest {
+                kind: "allManagedFileLibrary".to_string(),
+                root_ids: Vec::new(),
+            },
+            request_key: Some(uuid::Uuid::new_v4().to_string()),
+            parent_scan_session_id: None,
+        })?;
+        db.claim_dedupe_run(&admitted.run.id)?
+            .expect("dedupe claimed");
+        Ok(admitted.run.id)
+    }
+
+    #[cfg(feature = "performance-test-tauri")]
+    fn publish_global(db: &Database, id: &str) {
+        db.publish_dedupe_groups(id, &[], &crate::db::DedupeCheckpoint::default())
+            .unwrap();
+    }
+
+    #[cfg(feature = "performance-test-tauri")]
     #[test]
     fn recovery_sql_failure_is_nonfatal_visible_and_retryable() {
         use tauri::Listener;
@@ -3674,6 +3695,11 @@ mod tests {
             .unwrap();
         complete_snapshot(app.handle(), &db, &root);
         let id = db.list_watcher_root_configs().unwrap()[0].id.clone();
+        let baseline = start_global(&db).unwrap();
+        publish_global(&db, &baseline);
+        let healthy = db.get_dedupe_authority().unwrap();
+        assert_eq!(healthy.status, "healthy");
+        let interrupted = start_global(&db).unwrap();
         db.conn().unwrap().execute_batch(
             "CREATE TRIGGER fixture_recovery_failure BEFORE UPDATE OF watcher_revision ON scan_roots BEGIN SELECT RAISE(ABORT, 'fixture'); END;"
         ).unwrap();
@@ -3707,6 +3733,22 @@ mod tests {
             "reconciliation_required"
         );
         assert!(crate::settings::get_app_settings(&db).is_ok());
+        let degraded = db.get_dedupe_authority().unwrap();
+        assert_eq!(healthy.revision, degraded.revision);
+        assert_eq!(degraded.status, "rebuild_required");
+        assert!(start_global(&db).is_err());
+        publish_global(&db, &interrupted);
+        assert_eq!(
+            db.get_dedupe_run(&interrupted).unwrap().status,
+            "completed_with_warnings"
+        );
+        assert_eq!(
+            db.get_dedupe_authority()
+                .unwrap()
+                .last_authoritative_run_id
+                .as_deref(),
+            Some(baseline.as_str())
+        );
         #[cfg(any(target_os = "windows", target_os = "macos"))]
         {
             use crate::file_workspace::{
@@ -3767,6 +3809,17 @@ mod tests {
             wait_for_watcher_root_reconciliation(&db, &id, 1).health_status,
             "healthy"
         );
+        let restored = start_global(&db).unwrap();
+        publish_global(&db, &restored);
+        assert_eq!(db.get_dedupe_authority().unwrap().status, "healthy");
+        // Drop the worker without a handoff write. The durable row remains
+        // healthy and must still be masked until the next verified rebuild.
+        drop(manager);
+        assert_eq!(
+            db.get_dedupe_authority().unwrap().status,
+            "rebuild_required"
+        );
+        assert!(start_global(&db).is_err());
     }
 
     #[cfg(feature = "performance-test-tauri")]

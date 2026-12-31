@@ -12,7 +12,7 @@ use crate::{
         FindingEvidenceDraft, ManagedAnalysisFile, ManagedAnalysisFingerprint,
         StartAnalysisRunRequest,
     },
-    fs_safety::capture_physical_identity,
+    fs_safety::physical::capture_analysis_identity,
     scheduler::{
         AcquireError, CancellationToken, ResourceHints, ResourceLease, WorkRequest, WorkScheduler,
     },
@@ -1408,7 +1408,7 @@ pub(crate) fn candidate_identity(
         .filter(|item| item.is_file())
         .map(fs::Metadata::len);
     let physical = if metadata.is_some_and(fs::Metadata::is_file) {
-        capture_physical_identity(Path::new(path))
+        capture_analysis_identity(Path::new(path))
             .ok()
             .map(|identity| {
                 json!({
@@ -1465,7 +1465,7 @@ fn fingerprint_identity_value(fingerprint: &ManagedAnalysisFingerprint) -> Value
 }
 
 fn managed_file_identity_snapshot(file: &ManagedAnalysisFile) -> Value {
-    let live = capture_physical_identity(Path::new(&file.path))
+    let live = capture_analysis_identity(Path::new(&file.path))
         .ok()
         .map(|identity| physical_identity_value(&identity));
     json!({
@@ -1795,7 +1795,7 @@ mod tests {
         fs::create_dir_all(&root).expect("create managed identity root");
         let path = root.join("managed.bin");
         fs::write(&path, b"managed-identity-before").expect("write managed identity fixture");
-        let live = capture_physical_identity(&path).expect("capture live identity");
+        let live = capture_analysis_identity(&path).expect("capture live identity");
         let file = ManagedAnalysisFile {
             file_id: "managed-file-id".to_string(),
             path: path.to_string_lossy().into_owned(),

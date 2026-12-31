@@ -58,7 +58,11 @@ pub enum PhysicalIdentityError {
 pub fn capture_physical_identity(
     path: &Path,
 ) -> Result<PhysicalFileIdentity, PhysicalIdentityError> {
-    capture_identity(path, false, false)
+    let (metadata, identity) = capture_managed_observation(path)?;
+    if !metadata.is_file() {
+        return Err(PhysicalIdentityError::UnsupportedType);
+    }
+    Ok(identity)
 }
 
 /// Captures a native object identity for a regular file or directory without
@@ -69,14 +73,14 @@ pub fn capture_source_object_identity(
 ) -> Result<PhysicalFileIdentity, PhysicalIdentityError> {
     // Namespace metadata for a known non-redirecting Cloud Files object is
     // valid identity evidence; byte-read eligibility remains separate.
-    capture_identity(path, true, true)
+    capture_observation(path, ObservationMode::Namespace).map(|(_, id)| id)
 }
 
 /// Browse and cleanup callers require an ordinary object here.
 pub(crate) fn capture_managed_observation(
     path: &Path,
 ) -> Result<(fs::Metadata, PhysicalFileIdentity), PhysicalIdentityError> {
-    capture_observation(path, false)
+    capture_observation(path, ObservationMode::Ordinary)
 }
 
 /// Managed Scan and Watcher can publish metadata for a fully local Cloud
@@ -84,7 +88,7 @@ pub(crate) fn capture_managed_observation(
 pub(crate) fn capture_library_observation(
     path: &Path,
 ) -> Result<(fs::Metadata, PhysicalFileIdentity), PhysicalIdentityError> {
-    capture_observation(path, true)
+    capture_observation(path, ObservationMode::Local)
 }
 
 /// Read-only evidence for Dedupe and Analysis. This checks local availability
@@ -99,9 +103,18 @@ pub(crate) fn capture_analysis_identity(
     Ok(identity)
 }
 
+// Namespace evidence may identify a placeholder, but cannot authorize I/O.
+// All Windows fields, including the provider tag, come from one no-recall handle.
+#[derive(Clone, Copy)]
+enum ObservationMode {
+    Ordinary,
+    Local,
+    Namespace,
+}
+
 fn capture_observation(
     path: &Path,
-    allow_local_cloud: bool,
+    mode: ObservationMode,
 ) -> Result<(fs::Metadata, PhysicalFileIdentity), PhysicalIdentityError> {
     #[cfg(windows)]
     let file = open_attributes(path).map_err(physical_io_error)?;
@@ -115,20 +128,30 @@ fn capture_observation(
     #[cfg(windows)]
     {
         use crate::platform::windows::cloud_metadata;
-        if allow_local_cloud && cloud_metadata::metadata_needs_download(&metadata) {
+        if matches!(mode, ObservationMode::Local)
+            && cloud_metadata::metadata_needs_download(&metadata)
+        {
             return Err(PhysicalIdentityError::Io(io::Error::new(
                 io::ErrorKind::WouldBlock,
                 "cloud_file_requires_download",
             )));
         }
         if is_reparse_point(&metadata)
-            && !(allow_local_cloud && cloud_metadata::local_cloud_handle(&file, metadata.is_dir()))
+            && !match mode {
+                ObservationMode::Ordinary => false,
+                ObservationMode::Local => {
+                    cloud_metadata::local_cloud_handle(&file, metadata.is_dir())
+                }
+                ObservationMode::Namespace => {
+                    cloud_metadata::handle_tag(&file).is_ok_and(cloud_metadata::is_cloud_tag)
+                }
+            }
         {
             return Err(PhysicalIdentityError::UnsupportedLink);
         }
     }
     #[cfg(not(windows))]
-    let _ = allow_local_cloud;
+    let _ = mode;
     if !metadata.is_file() && !metadata.is_dir() {
         return Err(PhysicalIdentityError::UnsupportedType);
     }
@@ -154,34 +177,7 @@ fn physical_io_error(error: io::Error) -> PhysicalIdentityError {
 pub(crate) fn capture_browse_identity(
     path: &Path,
 ) -> Result<PhysicalFileIdentity, PhysicalIdentityError> {
-    capture_identity(path, true, true)
-}
-
-fn capture_identity(
-    path: &Path,
-    allow_directory: bool,
-    allow_cloud_metadata: bool,
-) -> Result<PhysicalFileIdentity, PhysicalIdentityError> {
-    let metadata = fs::symlink_metadata(path).map_err(physical_io_error)?;
-    #[cfg(windows)]
-    let cloud_metadata = allow_cloud_metadata
-        && is_reparse_point(&metadata)
-        && crate::platform::windows::cloud_metadata::reparse_tag(path)
-            .is_ok_and(crate::platform::windows::cloud_metadata::is_cloud_tag);
-    #[cfg(not(windows))]
-    let cloud_metadata = false;
-    let _ = allow_cloud_metadata;
-    if metadata.file_type().is_symlink() || is_reparse_point(&metadata) && !cloud_metadata {
-        return Err(PhysicalIdentityError::UnsupportedLink);
-    }
-    if !metadata.is_file() && !(allow_directory && metadata.is_dir()) {
-        return Err(PhysicalIdentityError::UnsupportedType);
-    }
-
-    Ok(identity_from_metadata(
-        &metadata,
-        platform_identity(path, &metadata),
-    ))
+    capture_source_object_identity(path)
 }
 
 type NativeIdentity = (
@@ -287,14 +283,6 @@ fn open_attributes(path: &Path) -> io::Result<fs::File> {
         .open(path)
 }
 
-#[cfg(windows)]
-fn platform_identity(path: &Path, _metadata: &fs::Metadata) -> NativeIdentity {
-    let Ok(file) = open_attributes(path) else {
-        return (PhysicalPlatform::Windows, None, None, None);
-    };
-    windows_identity(&file)
-}
-
 /// Bind content extraction to the same object and version before and after a
 /// read. A provider tag alone grants neither access nor identity.
 #[cfg(windows)]
@@ -356,14 +344,35 @@ fn is_reparse_point(metadata: &fs::Metadata) -> bool {
     metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
 }
 
-#[cfg(not(windows))]
-fn is_reparse_point(_metadata: &fs::Metadata) -> bool {
-    false
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(any(windows, target_os = "macos"))]
+    #[test]
+    fn observations_agree_on_link_identity_and_detect_replacement_with_the_same_path() {
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        std::fs::create_dir(&root).unwrap();
+        let path = root.join("文件.txt");
+        let alias = root.join("alias");
+        std::fs::write(&path, b"one").unwrap();
+        std::fs::hard_link(&path, &alias).unwrap();
+        let id = capture_physical_identity(&path).unwrap();
+        assert!(id.physical_key.is_some());
+        assert_eq!(capture_analysis_identity(&alias).unwrap(), id);
+        assert_eq!(capture_source_object_identity(&path).unwrap(), id);
+        assert_eq!(capture_browse_identity(&path).unwrap(), id);
+        assert_eq!(capture_library_observation(&path).unwrap().1, id);
+        std::fs::remove_file(&path).unwrap();
+        std::fs::write(&path, b"two").unwrap();
+        assert_ne!(
+            capture_source_object_identity(&path).unwrap().physical_key,
+            id.physical_key
+        );
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_file(alias).unwrap();
+        std::fs::remove_dir(root).unwrap();
+    }
     use std::fs;
 
     #[cfg(windows)]

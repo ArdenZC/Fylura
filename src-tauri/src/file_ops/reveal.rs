@@ -65,7 +65,7 @@ fn select_windows_item(path: &str) -> Result<(), String> {
         },
     };
     // Use one absolute PIDL. Neither commas nor spaces are argument delimiters.
-    let wide = windows_reveal_name(path);
+    let wide = windows_reveal_name(path)?;
     unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }
         .ok()
         .map_err(|_| "reveal_com_initialization_failed")?;
@@ -88,16 +88,31 @@ fn select_windows_item(path: &str) -> Result<(), String> {
 }
 
 #[cfg(windows)]
-fn windows_reveal_name(path: &str) -> Vec<u16> {
-    path.replace('/', "\\")
-        .encode_utf16()
-        .chain(Some(0))
-        .collect()
+fn windows_reveal_name(path: &str) -> Result<Vec<u16>, String> {
+    let name = crate::path_identity::shell_win32_path(path)?;
+    Ok(name.encode_utf16().chain(Some(0)).collect())
 }
 
 #[cfg(all(windows, test))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reveal_converts_only_shell_safe_names_after_backend_resolution() {
+        let name = windows_reveal_name(r"\\?\UNC\server\share\文件.txt").unwrap();
+        assert_eq!(
+            String::from_utf16(&name[..name.len() - 1]).unwrap(),
+            r"\\server\share\文件.txt"
+        );
+        for path in [
+            r"\\?\Volume{abc}\item",
+            r"\\?\C:\a.",
+            r"\\.\pipe\file",
+            r"C:\dir\name:stream",
+        ] {
+            assert!(windows_reveal_name(path).is_err());
+        }
+    }
 
     #[test]
     fn reveal_accepts_one_absolute_local_path_including_commas_unicode_and_spaces() {
@@ -107,11 +122,13 @@ mod tests {
             r"\\?\F:\项目\报告.pdf",
         ] {
             validate_local_reveal_path(path).unwrap();
-            let wide = windows_reveal_name(path);
+            let wide = windows_reveal_name(path).unwrap();
             assert_eq!(wide.last(), Some(&0));
             assert_eq!(
                 String::from_utf16(&wide[..wide.len() - 1]).unwrap(),
-                path.replace('/', "\\")
+                path.strip_prefix(r"\\?\")
+                    .unwrap_or(path)
+                    .replace('/', "\\")
             );
         }
     }

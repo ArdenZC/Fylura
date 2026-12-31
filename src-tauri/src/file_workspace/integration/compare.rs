@@ -1,6 +1,6 @@
 //! Disposable equality checks for live Browse rows. Neither hashes nor paths cross IPC.
 use super::FileWorkspaceRuntime;
-use crate::file_ops::manual_transfer::{BasketEntryDto, BasketPageRequest};
+use crate::file_ops::manual_transfer::BasketEntryDto;
 use crate::file_workspace::{
     browse::BrowseEntryKind,
     preview::{PreviewOperationContext, PreviewReadAccessError},
@@ -93,15 +93,12 @@ type Pinned = (PreviewSourceRef, String);
 
 impl FileWorkspaceRuntime {
     fn basket_pair(&self, ids: &[String; 2]) -> Option<[BasketEntryDto; 2]> {
-        let page = self
-            .basket_page(BasketPageRequest {
-                offset: 0,
-                limit: 3,
-            })
-            .ok()?;
-        if page.total != 2
-            || ids[0] == ids[1]
-            || !page.entries.iter().zip(ids).all(|(row, id)| {
+        if ids[0] == ids[1] {
+            return None;
+        }
+        let rows = self.selected_basket_rows(ids).ok()?;
+        if rows.len() != 2
+            || !rows.iter().zip(ids).all(|(row, id)| {
                 &row.id == id
                     && !row.is_directory
                     && row.status == "available"
@@ -110,7 +107,7 @@ impl FileWorkspaceRuntime {
         {
             return None;
         }
-        page.entries.try_into().ok()
+        rows.try_into().ok()
     }
 
     pub(super) fn compare_basket(

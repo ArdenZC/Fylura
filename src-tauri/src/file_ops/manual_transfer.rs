@@ -526,27 +526,57 @@ impl FileWorkspaceRuntime {
                 row.get(0)
             })
             .map_err(|error| error.to_string())?;
-        let mut statement = conn
-            .prepare("SELECT id,path,name,is_directory,identity_json,volume_id,object_id FROM file_workspace_basket ORDER BY added_at,id LIMIT ?1 OFFSET ?2")
+        let entries = Self::basket_rows(
+            conn,
+            "ORDER BY added_at,id LIMIT ?1 OFFSET ?2",
+            params![request.limit as i64, request.offset as i64],
+        )?;
+        Ok(BasketPageDto {
+            entries,
+            total: total as usize,
+        })
+    }
+
+    pub(crate) fn selected_basket_rows(
+        &self,
+        ids: &[String; 2],
+    ) -> Result<Vec<BasketEntryDto>, String> {
+        self.ensure_live()?;
+        let conn = self
+            .inner
+            .database
+            .conn()
             .map_err(|error| error.to_string())?;
+        Self::basket_rows(
+            conn,
+            "WHERE id IN (?1,?2) ORDER BY CASE WHEN id=?1 THEN 0 ELSE 1 END",
+            params![ids[0], ids[1]],
+        )
+    }
+
+    fn basket_rows(
+        conn: impl std::ops::Deref<Target = rusqlite::Connection>,
+        clause: &'static str,
+        bindings: impl rusqlite::Params,
+    ) -> Result<Vec<BasketEntryDto>, String> {
+        let mut statement=conn.prepare(&format!("SELECT id,path,name,is_directory,identity_json,volume_id,object_id FROM file_workspace_basket {clause}")).map_err(|e|e.to_string())?;
         let raw = statement
-            .query_map(
-                params![request.limit as i64, request.offset as i64],
-                |row| {
-                    Ok((
-                        row.get::<_, String>(0)?,
-                        row.get::<_, String>(1)?,
-                        row.get::<_, String>(2)?,
-                        row.get::<_, i64>(3)? != 0,
-                        row.get::<_, String>(4)?,
-                        row.get::<_, String>(5)?,
-                        row.get::<_, String>(6)?,
-                    ))
-                },
-            )
-            .map_err(|error| error.to_string())?
+            .query_map(bindings, |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, i64>(3)? != 0,
+                    row.get::<_, String>(4)?,
+                    row.get::<_, String>(5)?,
+                    row.get::<_, String>(6)?,
+                ))
+            })
+            .map_err(|e| e.to_string())?
             .collect::<Result<Vec<_>, _>>()
-            .map_err(|error| error.to_string())?;
+            .map_err(|e| e.to_string())?;
+        drop(statement);
+        drop(conn);
         let entries = raw
             .into_iter()
             .map(
@@ -589,10 +619,7 @@ impl FileWorkspaceRuntime {
                 },
             )
             .collect();
-        Ok(BasketPageDto {
-            entries,
-            total: total as usize,
-        })
+        Ok(entries)
     }
 
     pub(crate) fn basket_capture(
@@ -705,7 +732,8 @@ impl FileWorkspaceRuntime {
                 .get_operation_log_by_id(&item.operation_log_id)
                 .map_err(|error| error.to_string())?
                 .ok_or("basket_move_log_not_found")?;
-            if log.operation_type != "move" || log.status != "success" {
+            if !matches!(log.operation_type.as_str(), "move" | "rename") || log.status != "success"
+            {
                 continue;
             }
             let conn = self
@@ -733,7 +761,11 @@ impl FileWorkspaceRuntime {
             };
             let old_identity: FileIdentityFingerprint =
                 serde_json::from_str(&old_identity_json).map_err(|_| "basket_identity_invalid")?;
-            if old_path != log.path_before
+            if old_identity.platform_file_id.is_none()
+                || old_identity.platform_volume_id.is_none()
+                || log.target_platform_file_id.is_none()
+                || log.target_platform_volume_id.is_none()
+                || old_path != log.path_before
                 || old_identity.platform_file_id.as_deref()
                     != log.source_platform_file_id.as_deref()
                 || old_identity.platform_volume_id.as_deref()

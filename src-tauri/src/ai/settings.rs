@@ -1944,6 +1944,10 @@ mod validation_tests {
     #[test]
     fn windows_profile_credential_discovery_requires_the_exact_service_and_account() {
         assert_eq!(
+            AI_PROFILE_CREDENTIAL_SERVICE,
+            "com.startlan.fylura.ai-profile"
+        );
+        assert_eq!(
             profile_id_from_windows_target(
                 "ai-api-key-qa_alpha.com.startlan.fylura.ai-profile",
                 "ai-api-key-qa_alpha",

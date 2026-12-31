@@ -714,6 +714,14 @@ describe("operation queue store callbacks", () => {
     expect(apiMocks.executeMoves).toHaveBeenCalledOnce();
   });
 
+  it.each(["op-manual-rename-normal","op-ai-suggested"])("blocks unapproved extension changes in %s", async (id) => {
+    const operation: OperationPreview = { ...preview(id, false, "owned-file"),
+      operation_type: "rename", new_name: "chosen.md", target_path: "F:/Downloads/chosen.md", editable_new_name: false };
+    useOperationQueueStore.setState({ previews: [operation], displayPreviews: [operation], selectedOperationIds: new Set([operation.id]) });
+    await useOperationQueueStore.getState().executeSelected(true);
+    expect(apiMocks.executeMoves).not.toHaveBeenCalled();
+  });
+
   it("refreshes an explicit extension change without reissuing the move", async () => {
     const operation: OperationPreview = { ...preview("op-manual-rename-explicit-fixture", false, "owned-file"),
       operation_type: "rename", new_name: "chosen.md", target_path: "F:/Downloads/chosen.md", editable_new_name: false };

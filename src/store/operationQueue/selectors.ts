@@ -1,5 +1,5 @@
 import type { OperationLog, OperationPreview } from "../../types/domain";
-import { validateOrganizeFileNameForOriginal } from "../../views/organize/organizeModel";
+import { validateOrganizeFileName, validateOrganizeFileNameForOriginal } from "../../views/organize/organizeModel";
 
 export type PreviewExecutionIntent =
   | { source: "organize"; scopeKey: string; allowedPreviewIds: Set<string>; initialAllowedCount: number; sessionId: string }
@@ -54,7 +54,11 @@ export function resolvePreviewEligibility(
   if ((preview.is_executable === false || Boolean(preview.blocking_reason)) && !requiresExplicitMaterialization(preview)) {
     return { executable: false, reason: "blocked" };
   }
-  if (preview.operation_type !== "move_to_trash" && validateOrganizeFileNameForOriginal(preview.old_name, preview.new_name) !== null) {
+  const explicitRename = preview.operation_type === "rename" && preview.id.startsWith("op-manual-rename-explicit-")
+    && preview.requires_confirmation && preview.editable_new_name === false;
+  const nameError = explicitRename ? validateOrganizeFileName(preview.new_name)
+    : validateOrganizeFileNameForOriginal(preview.old_name, preview.new_name);
+  if (preview.operation_type !== "move_to_trash" && nameError !== null) {
     return { executable: false, reason: "invalidName" };
   }
   return { executable: true, reason: null };

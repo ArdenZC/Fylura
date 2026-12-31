@@ -9,7 +9,7 @@ export interface ComparisonRow {
   rootObservation?: ({ kind: string; size?: number; modifiedAt?: number; materialization?: string } | undefined)[];
 }
 /** Exact names are deliberate: neither OS name nor display path proves a volume's case rules. */
-type Ambiguity = 0 | 1 | 2; // none, repeated display name, equivalent spelling
+type Ambiguity = boolean | 2; // false for distinct, true for repeated display, 2 for equivalent spellings
 export function* pairNames(left: readonly string[], right: readonly string[]): Generator<[number, number, Ambiguity] | null> {
   // Most names occur at most once per side. Allocate index lists only for collisions.
   type Indices = number | number[];
@@ -33,11 +33,11 @@ export function* pairNames(left: readonly string[], right: readonly string[]): G
   }
   for (const [name, [a, b]] of groups) {
     if (typeof a === "number" && typeof b === "number") {
-      yield [a, b, spellings.get(folded(name)) === null ? 2 : 0];
+      yield [a, b, spellings.get(folded(name)) === null ? 2 : false];
       continue;
     }
-    for (const i of typeof a === "number" ? [a] : a) if (i !== -1) yield [i, -1, 1];
-    for (const j of typeof b === "number" ? [b] : b) if (j !== -1) yield [-1, j, 1];
+    for (const i of typeof a === "number" ? [a] : a) if (i !== -1) yield [i, -1, true];
+    for (const j of typeof b === "number" ? [b] : b) if (j !== -1) yield [-1, j, true];
   }
 }
 

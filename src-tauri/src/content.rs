@@ -4242,6 +4242,9 @@ fn stream_bounded(
             "content_source_byte_limit_exceeded".into(),
         ));
     }
+    #[cfg(windows)]
+    let (_, expected) = crate::fs_safety::physical::capture_library_observation(path)
+        .map_err(|_| DbError::Validation("content_source_unavailable".into()))?;
     let file = {
         #[cfg(target_os = "macos")]
         {
@@ -4252,7 +4255,7 @@ fn stream_bounded(
         {
             #[cfg(windows)]
             {
-                crate::platform::windows::cloud_metadata::open_local_content(path)
+                crate::platform::windows::cloud_metadata::open_transfer_content(path)
                     .map_err(|error| DbError::Validation(error.to_string()))
             }
             #[cfg(not(windows))]
@@ -4286,7 +4289,13 @@ fn stream_bounded(
         Ok(())
     };
     #[cfg(windows)]
-    let result = crate::platform::windows::cloud_metadata::with_local_content_read(&file, read);
+    let result =
+        crate::platform::windows::cloud_metadata::with_transfer_content_read(&file, || {
+            crate::fs_safety::physical::verify_content_handle(path, &file, &expected)?;
+            let mut read = read;
+            read()?;
+            crate::fs_safety::physical::verify_content_handle(path, &file, &expected)
+        });
     #[cfg(all(test, windows))]
     search_profile::phase(3, hash_time);
     #[cfg(not(windows))]

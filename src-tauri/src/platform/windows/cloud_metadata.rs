@@ -218,8 +218,8 @@ pub fn open_local_content(path: &Path) -> io::Result<fs::File> {
     open_cached_content(path, false)
 }
 
-/// Explicit file-operation content access only. The copy engine can consume
-/// a locally cached Cloud Files data stream, never a cloud reparse payload.
+/// For authorized Preview, extraction and file-operation reads. Consume
+/// only a fully cached Cloud Files stream, never a cloud reparse payload.
 /// Pinning/sparse layout is provider state, not permission to recall bytes.
 pub fn open_transfer_content(path: &Path) -> io::Result<fs::File> {
     open_cached_content(path, true)
@@ -253,13 +253,17 @@ pub fn ensure_transfer_content(file: &fs::File) -> io::Result<()> {
                 "cloud_or_link_content_not_supported",
             ));
         }
-        let state = placeholder_state(info.FileAttributes, info.ReparseTag);
-        ensure_placeholder_availability(state)?;
+        if cloud_locality(info, false) != Some(true) {
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "cloud_file_requires_download",
+            ));
+        }
     }
     Ok(())
 }
 
-/// Automatic readers (Preview, analysis and hashing) only accept ordinary
+/// Background dedupe hashing continues to accept only ordinary
 /// local files. Rechecking the retained handle around a read closes the race
 /// where a provider converts or dehydrates the object after it was opened.
 pub fn ensure_local_content(file: &fs::File) -> io::Result<()> {
@@ -292,22 +296,8 @@ pub fn ensure_local_content(file: &fs::File) -> io::Result<()> {
     Ok(())
 }
 
-/// Run one bounded/streaming content operation with local-only state checks
-/// both before and after the read. FILE_FLAG_OPEN_NO_RECALL keeps a concurrent
-/// transition from hydrating remote bytes; the post-check suppresses output if
-/// the provider state changed while the operation was in progress.
-pub fn with_local_content_read<T, E>(
-    file: &fs::File,
-    read: impl FnOnce() -> Result<T, E>,
-) -> Result<T, E>
-where
-    E: From<io::Error>,
-{
-    with_transfer_state_checks(|| ensure_local_content(file), read)
-}
-
-/// Explicit Copy/Move reads may consume a fully cached provider placeholder,
-/// but never a partial or verification-pending file.
+/// Check the retained no-recall handle before and after each authorized read.
+/// Discard output on a concurrent provider state change.
 pub fn with_transfer_content_read<T, E>(
     file: &fs::File,
     read: impl FnOnce() -> Result<T, E>,

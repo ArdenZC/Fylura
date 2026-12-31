@@ -80,7 +80,11 @@ pub(crate) fn classify_path(path: &Path, is_directory: bool) -> ContentEligibili
             if metadata.file_type().is_symlink() {
                 return ContentEligibility::Symlink;
             }
-            if metadata.file_attributes() & 0x400 != 0 {
+            if metadata.file_attributes()
+                & windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT
+                != 0
+                && !crate::platform::windows::cloud_metadata::local_cloud_entry(path, is_directory)
+            {
                 return ContentEligibility::Unsupported;
             }
         }

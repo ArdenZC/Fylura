@@ -1004,6 +1004,8 @@ pub(crate) mod visibility;
 #[cfg(windows)]
 #[path = "service_deadline.rs"]
 mod pipe_deadline;
+#[cfg(windows)]
+pub(crate) use pipe_deadline::notify_stop as notify_pipe_stop;
 
 #[cfg(windows)]
 mod named_pipe {
@@ -1016,8 +1018,8 @@ mod named_pipe {
     use std::path::PathBuf;
     use std::ptr;
     use std::sync::{
-        atomic::{AtomicBool, AtomicUsize, Ordering},
-        Arc,
+        atomic::{AtomicBool, Ordering},
+        Arc, Condvar, Mutex,
     };
     use std::thread;
     use windows_sys::Win32::Foundation::{
@@ -1069,15 +1071,19 @@ mod named_pipe {
             &mut self,
             response: IndexServiceLookupResponse,
         ) -> Result<(), String> {
-            write_frame(self.pipe, &IndexServiceFrame::LookupResponse { response })
+            write_frame(
+                self.pipe,
+                None,
+                &IndexServiceFrame::LookupResponse { response },
+            )
         }
 
         fn send_request(&mut self, request: &IndexServiceRequest) -> Result<(), String> {
-            write_frame(self.pipe, request)
+            write_frame(self.pipe, None, request)
         }
 
         fn read_frame(&mut self) -> Result<IndexServiceFrame, String> {
-            let bytes = read_frame(self.pipe)?;
+            let bytes = read_frame(self.pipe, None)?;
             serde_json::from_slice(&bytes)
                 .map_err(|error| format!("index_service_invalid_frame: {error}"))
         }
@@ -1088,10 +1094,10 @@ mod named_pipe {
             &mut self,
             request: &IndexServiceRequest,
         ) -> Result<(), super::IndexServiceCallError> {
-            write_frame_typed(self.pipe, request)
+            write_frame_typed(self.pipe, None, request)
         }
         fn read_frame(&mut self) -> Result<IndexServiceFrame, super::IndexServiceCallError> {
-            let bytes = read_frame_typed(self.pipe)?;
+            let bytes = read_frame_typed(self.pipe, None)?;
             serde_json::from_slice(&bytes)
                 .map_err(|error| super::IndexServiceCallError::Protocol(error.to_string()))
         }
@@ -1174,11 +1180,6 @@ mod named_pipe {
         }
     }
 
-    pub fn wake_service_pipe() {
-        let request = IndexServiceRequest::new(super::IndexServiceCommand::Status, None);
-        let _ = call(&request);
-    }
-
     pub fn serve_once(
         handler: impl FnOnce(IndexServiceRequest) -> IndexServiceResponse,
     ) -> Result<(), String> {
@@ -1197,6 +1198,7 @@ mod named_pipe {
 
     pub struct IndexServiceServerConnection {
         pipe: HANDLE,
+        stop: Option<Arc<AtomicBool>>,
         request_id: String,
         client: OwnedHandle,
         identity: super::ClientIdentity,
@@ -1213,6 +1215,7 @@ mod named_pipe {
             };
             write_frame(
                 self.pipe,
+                self.stop.as_ref(),
                 &IndexServiceFrame::Event {
                     request_id: self.request_id.clone(),
                     event,
@@ -1224,14 +1227,18 @@ mod named_pipe {
             // Provider and OS error text is not a wire contract. The typed
             // error_code and status retain recovery semantics.
             response.message = None;
-            write_frame(self.pipe, &IndexServiceFrame::Response { response })
+            write_frame(
+                self.pipe,
+                self.stop.as_ref(),
+                &IndexServiceFrame::Response { response },
+            )
         }
 
         pub fn read_lookup_response(
             &mut self,
             expected_lookup_id: &str,
         ) -> Result<IndexServiceLookupResponse, String> {
-            let frame = read_frame(self.pipe)?;
+            let frame = read_frame(self.pipe, self.stop.as_ref())?;
             let frame: IndexServiceFrame = serde_json::from_slice(&frame)
                 .map_err(|error| format!("index_service_invalid_lookup_frame: {error}"))?;
             let IndexServiceFrame::LookupResponse { response } = frame else {
@@ -1268,16 +1275,48 @@ mod named_pipe {
         }
     }
 
+    #[derive(Default)]
+    struct PipeWorkers {
+        active: Mutex<usize>,
+        changed: Condvar,
+    }
+
+    impl PipeWorkers {
+        fn release(&self) {
+            let mut active = self.active.lock().unwrap_or_else(|e| e.into_inner());
+            *active -= 1;
+            self.changed.notify_one();
+        }
+
+        fn wait_for_capacity(&self, stop: &AtomicBool) -> bool {
+            let mut active = self.active.lock().unwrap_or_else(|e| e.into_inner());
+            while !stop.load(Ordering::Acquire) && !has_capacity(*active) {
+                active = self.changed.wait(active).unwrap_or_else(|e| e.into_inner());
+            }
+            !stop.load(Ordering::Acquire)
+        }
+
+        // A closed transport releases its slot after the handler and all
+        // provider work return. Elapsed time never proves that a worker exited.
+        fn drain(&self) {
+            let active = self.active.lock().unwrap_or_else(|e| e.into_inner());
+            let _drained = self
+                .changed
+                .wait_while(active, |n| *n != 0)
+                .unwrap_or_else(|e| e.into_inner());
+        }
+    }
+
     struct PipeLease {
         pipe: usize,
         descriptor: usize,
-        active: Arc<AtomicUsize>,
+        active: Arc<PipeWorkers>,
     }
 
     impl Drop for PipeLease {
         fn drop(&mut self) {
             cleanup_pipe(self.pipe as HANDLE, self.descriptor as *mut _);
-            self.active.fetch_sub(1, Ordering::AcqRel);
+            self.active.release();
         }
     }
 
@@ -1290,56 +1329,73 @@ mod named_pipe {
         handler: Arc<ServiceRequestHandler>,
     ) -> Result<(), String> {
         use windows_sys::Win32::Foundation::{ERROR_BROKEN_PIPE, ERROR_NO_DATA};
-        let active = Arc::new(AtomicUsize::new(0));
-        while !stop.load(Ordering::Acquire) {
-            // A fifth CreateNamedPipe would return ERROR_PIPE_BUSY and
-            // terminate the SCM loop. Wait until a handle is actually closed.
-            if !has_capacity(active.load(Ordering::Acquire)) {
-                thread::sleep(std::time::Duration::from_millis(20));
-                continue;
-            }
-            let Some((pipe, security_descriptor)) = create_server_pipe()? else {
-                thread::sleep(std::time::Duration::from_millis(20));
-                continue;
-            };
-            active.fetch_add(1, Ordering::AcqRel);
-            let lease = PipeLease {
-                pipe: pipe as usize,
-                descriptor: security_descriptor as usize,
-                active: active.clone(),
-            };
-            if unsafe { ConnectNamedPipe(pipe, ptr::null_mut()) } == 0 {
-                let error = unsafe { GetLastError() };
+        let active = Arc::new(PipeWorkers::default());
+        let result = (|| {
+            while active.wait_for_capacity(&stop) {
+                let Some((pipe, security_descriptor)) = create_server_pipe()? else {
+                    thread::sleep(std::time::Duration::from_millis(20));
+                    continue;
+                };
+                *active.active.lock().unwrap_or_else(|e| e.into_inner()) += 1;
+                let lease = PipeLease {
+                    pipe: pipe as usize,
+                    descriptor: security_descriptor as usize,
+                    active: active.clone(),
+                };
+                let connected = pipe_deadline::invoke(None, Some(&stop), || unsafe {
+                    ConnectNamedPipe(pipe, ptr::null_mut())
+                });
                 if stop.load(Ordering::Acquire) {
                     break;
                 }
-                match error {
-                    ERROR_PIPE_CONNECTED => {}
-                    ERROR_NO_DATA | ERROR_BROKEN_PIPE => continue,
-                    _ => return Err(format!("index_service_pipe_connect_failed: {error}")),
+                if let (0, error) = connected.map_err(|error| error.to_string())? {
+                    match error {
+                        ERROR_PIPE_CONNECTED => {}
+                        ERROR_NO_DATA | ERROR_BROKEN_PIPE => continue,
+                        _ => return Err(format!("index_service_pipe_connect_failed: {error}")),
+                    }
+                }
+                let stop_for_connection = stop.clone();
+                let handler = handler.clone();
+                if thread::Builder::new()
+                    .spawn(move || {
+                        let _ = handle_connected_pipe(
+                            lease.pipe as HANDLE,
+                            stop_for_connection,
+                            handler,
+                        );
+                        drop(lease);
+                    })
+                    .is_err()
+                {
+                    // Failed spawning drops the closure and returns its lease.
+                    thread::sleep(std::time::Duration::from_millis(100));
                 }
             }
-            let stop_for_connection = stop.clone();
-            let handler = handler.clone();
-            if thread::Builder::new()
-                .spawn(move || {
-                    let _ =
-                        handle_connected_pipe(lease.pipe as HANDLE, stop_for_connection, handler);
-                    drop(lease);
-                })
-                .is_err()
-            {
-                // Failed spawning drops the closure and returns its lease.
-                thread::sleep(std::time::Duration::from_millis(100));
-            }
-        }
-        for _ in 0..250 {
-            if active.load(Ordering::Acquire) == 0 {
-                break;
-            }
-            thread::sleep(std::time::Duration::from_millis(20));
-        }
-        Ok(())
+            Ok(())
+        })();
+        stop.store(true, Ordering::Release);
+        pipe_deadline::notify_stop();
+        active.drain();
+        result
+    }
+
+    #[test]
+    fn drain_requires_release_of_every_worker_lease() {
+        let workers = Arc::new(PipeWorkers::default());
+        *workers.active.lock().unwrap() = 2;
+        let waiter = workers.clone();
+        let (send, recv) = std::sync::mpsc::channel();
+        let thread = thread::spawn(move || {
+            waiter.drain();
+            send.send(()).unwrap();
+        });
+        workers.release();
+        assert!(recv.try_recv().is_err());
+        workers.release();
+        recv.recv_timeout(std::time::Duration::from_secs(3))
+            .unwrap();
+        thread.join().unwrap();
     }
 
     #[test]
@@ -1347,6 +1403,52 @@ mod named_pipe {
         use windows_sys::Win32::Storage::FileSystem::FILE_CREATE_PIPE_INSTANCE;
         assert_eq!(CLIENT_ACCESS & FILE_CREATE_PIPE_INSTANCE, 0);
         assert_eq!(CLIENT_ACCESS & FILE_WRITE_DATA, FILE_WRITE_DATA);
+    }
+
+    #[test]
+    fn service_stop_interrupts_only_the_registered_blocked_read() {
+        use windows_sys::Win32::System::Pipes::CreatePipe;
+        let mut read = ptr::null_mut();
+        let mut write = ptr::null_mut();
+        assert_ne!(
+            unsafe { CreatePipe(&mut read, &mut write, ptr::null(), 0) },
+            0
+        );
+        let reader = unsafe { OwnedHandle::from_raw_handle(read) };
+        let writer = unsafe { OwnedHandle::from_raw_handle(write) };
+        let stop = Arc::new(AtomicBool::new(false));
+        let worker_stop = stop.clone();
+        let (entered, started) = std::sync::mpsc::channel();
+        let (send, recv) = std::sync::mpsc::channel();
+        let worker = thread::spawn(move || {
+            let mut byte = 0u8;
+            let mut count = 0u32;
+            let result = pipe_deadline::invoke(None, Some(&worker_stop), || {
+                entered.send(()).unwrap();
+                unsafe {
+                    ReadFile(
+                        reader.as_raw_handle(),
+                        &mut byte,
+                        1,
+                        &mut count,
+                        ptr::null_mut(),
+                    )
+                }
+            });
+            send.send(result).unwrap();
+        });
+        started
+            .recv_timeout(std::time::Duration::from_secs(3))
+            .unwrap();
+        stop.store(true, Ordering::Release);
+        pipe_deadline::notify_stop();
+        let response = recv.recv_timeout(std::time::Duration::from_secs(3));
+        drop(writer);
+        worker.join().unwrap();
+        assert_eq!(
+            response.unwrap().unwrap(),
+            (0, windows_sys::Win32::Foundation::ERROR_OPERATION_ABORTED)
+        );
     }
 
     #[test]
@@ -1369,7 +1471,7 @@ mod named_pipe {
             ),
             Err("index_service_request_timeout".to_string())
         );
-        write_frame(writer.as_raw_handle(), &"ready").unwrap();
+        write_frame(writer.as_raw_handle(), None, &"ready").unwrap();
         stop.store(true, Ordering::Release);
         assert!(wait_for_request(
             reader.as_raw_handle(),
@@ -1384,7 +1486,7 @@ mod named_pipe {
             std::time::Duration::from_secs(1),
         )
         .unwrap();
-        read_frame(reader.as_raw_handle()).unwrap();
+        read_frame(reader.as_raw_handle(), None).unwrap();
         drop(writer);
         assert_eq!(
             wait_for_request(
@@ -1496,7 +1598,7 @@ mod named_pipe {
             &stop,
             std::time::Duration::from_millis(u64::from(PIPE_CONNECT_TIMEOUT_MS)),
         )?;
-        let bytes = read_frame(pipe)?;
+        let bytes = read_frame(pipe, Some(&stop))?;
         // Reject failed authentication without issuing a blocking flush to
         // a peer which never intends to consume a reply.
         let (client, identity) = validate_pipe_client(pipe)?;
@@ -1508,6 +1610,7 @@ mod named_pipe {
             request_id = request.request_id.clone();
             let mut connection = IndexServiceServerConnection {
                 pipe,
+                stop: Some(stop.clone()),
                 request_id: request_id.clone(),
                 client,
                 identity,
@@ -1524,11 +1627,13 @@ mod named_pipe {
                 message: None,
                 status: None,
             };
-            let _ = write_frame(pipe, &IndexServiceFrame::Response { response });
+            let _ = write_frame(pipe, Some(&stop), &IndexServiceFrame::Response { response });
         }
-        let flush = pipe_deadline::invoke(pipe_deadline::flush_deadline(), || unsafe {
-            FlushFileBuffers(pipe)
-        })
+        let flush = pipe_deadline::invoke(
+            Some(pipe_deadline::flush_deadline()),
+            Some(&stop),
+            || unsafe { FlushFileBuffers(pipe) },
+        )
         .map(|_| ())
         .map_err(|error| error.to_string());
         result.and(flush)
@@ -1550,7 +1655,7 @@ mod named_pipe {
             }));
         }
         let result = (|| {
-            let bytes = read_frame(pipe)?;
+            let bytes = read_frame(pipe, None)?;
             let (client, identity) = validate_pipe_client(pipe)?;
             let request: IndexServiceRequest = serde_json::from_slice(&bytes)
                 .map_err(|error| format!("index_service_invalid_request: {error}"))?;
@@ -1558,6 +1663,7 @@ mod named_pipe {
             let request_id = request.request_id.clone();
             let mut connection = IndexServiceServerConnection {
                 pipe,
+                stop: None,
                 request_id,
                 client,
                 identity,
@@ -1565,7 +1671,7 @@ mod named_pipe {
             };
             handler(request, &mut connection)
         })();
-        let flush = pipe_deadline::invoke(pipe_deadline::flush_deadline(), || unsafe {
+        let flush = pipe_deadline::invoke(Some(pipe_deadline::flush_deadline()), None, || unsafe {
             FlushFileBuffers(pipe)
         })
         .map(|_| ())
@@ -1737,12 +1843,17 @@ mod named_pipe {
         }
     }
 
-    fn write_frame<T: serde::Serialize>(pipe: HANDLE, value: &T) -> Result<(), String> {
-        write_frame_typed(pipe, value).map_err(|error| error.to_string())
+    fn write_frame<T: serde::Serialize>(
+        pipe: HANDLE,
+        stop: Option<&Arc<AtomicBool>>,
+        value: &T,
+    ) -> Result<(), String> {
+        write_frame_typed(pipe, stop, value).map_err(|error| error.to_string())
     }
 
     fn write_frame_typed<T: serde::Serialize>(
         pipe: HANDLE,
+        stop: Option<&Arc<AtomicBool>>,
         value: &T,
     ) -> Result<(), super::IndexServiceCallError> {
         let mut frame = serde_json::to_vec(value).map_err(|error| {
@@ -1755,15 +1866,16 @@ mod named_pipe {
             ));
         }
         let mut written = 0u32;
-        let (ok, error) = pipe_deadline::invoke(pipe_deadline::frame_deadline(), || unsafe {
-            WriteFile(
-                pipe,
-                frame.as_ptr(),
-                frame.len() as u32,
-                &mut written,
-                ptr::null_mut(),
-            )
-        })?;
+        let (ok, error) =
+            pipe_deadline::invoke(Some(pipe_deadline::frame_deadline()), stop, || unsafe {
+                WriteFile(
+                    pipe,
+                    frame.as_ptr(),
+                    frame.len() as u32,
+                    &mut written,
+                    ptr::null_mut(),
+                )
+            })?;
         if ok == 0 || written as usize != frame.len() {
             return Err(super::IndexServiceCallError::UnknownOutcome(format!(
                 "index_service_pipe_write_failed: {}",
@@ -1773,11 +1885,14 @@ mod named_pipe {
         Ok(())
     }
 
-    fn read_frame(pipe: HANDLE) -> Result<Vec<u8>, String> {
-        read_frame_typed(pipe).map_err(|error| error.to_string())
+    fn read_frame(pipe: HANDLE, stop: Option<&Arc<AtomicBool>>) -> Result<Vec<u8>, String> {
+        read_frame_typed(pipe, stop).map_err(|error| error.to_string())
     }
 
-    fn read_frame_typed(pipe: HANDLE) -> Result<Vec<u8>, super::IndexServiceCallError> {
+    fn read_frame_typed(
+        pipe: HANDLE,
+        stop: Option<&Arc<AtomicBool>>,
+    ) -> Result<Vec<u8>, super::IndexServiceCallError> {
         let deadline = pipe_deadline::frame_deadline();
         let mut frame = Vec::with_capacity(PIPE_BUFFER_BYTES as usize);
         loop {
@@ -1791,7 +1906,7 @@ mod named_pipe {
             let start = frame.len();
             frame.resize(start + chunk_len, 0);
             let mut read = 0u32;
-            let (ok, error) = pipe_deadline::invoke(deadline, || unsafe {
+            let (ok, error) = pipe_deadline::invoke(Some(deadline), stop, || unsafe {
                 ReadFile(
                     pipe,
                     frame[start..].as_mut_ptr(),
@@ -1829,7 +1944,7 @@ pub(crate) use named_pipe::call_admitted as call_index_service_admitted;
 pub use named_pipe::{
     call as call_index_service, call_stream as call_index_service_stream,
     serve_loop as serve_index_service_loop, serve_once as serve_index_service_once,
-    wake_service_pipe, IndexServiceClient, IndexServiceServerConnection, ServiceRequestHandler,
+    IndexServiceClient, IndexServiceServerConnection, ServiceRequestHandler,
 };
 
 #[cfg(test)]

@@ -93,6 +93,7 @@ fn sync_with_handle(
             directory_path_changed: false,
         });
     }
+    let mut tail = RenameTail::default();
     let mut output = vec![0u8; READ_BUFFER_SIZE];
     loop {
         if cancel.load(Ordering::Acquire) {
@@ -135,7 +136,7 @@ fn sync_with_handle(
         let (next_cursor, records) =
             parse_sync_page(&source.volume.id, sink, &output[..bytes], cursor, upper)?;
 
-        if apply_records(source, sink, records, cancel)? {
+        if apply_page(source, sink, records, cancel, &mut tail)? {
             return Ok(UsnSyncResult {
                 directory_path_changed: true,
             });
@@ -144,6 +145,12 @@ fn sync_with_handle(
         if cursor <= saved_cursor || cursor >= journal.NextUsn {
             break;
         }
+    }
+    // No durable checkpoint may consume the first half of a rename.
+    if matches!(tail, RenameTail::Old(_)) {
+        return Ok(UsnSyncResult {
+            directory_path_changed: true,
+        });
     }
     sink.checkpoint(
         &source.volume.id,
@@ -155,38 +162,65 @@ fn sync_with_handle(
     })
 }
 
-/// Return true when the page cannot be reconciled without a rebuild.
-/// The caller must leave the durable checkpoint untouched in that case.
+// Only adjacent records from the same validated journal read can pair.
+// Keep one event between buffers. Never persist this as a second cursor.
+#[derive(Default)]
+enum RenameTail {
+    #[default]
+    None,
+    Old(MftRecord),
+    New(MftRecord),
+}
+
+#[cfg(test)]
 fn apply_records(
     source: &GlobalSourceDescriptor,
     sink: &mut dyn GlobalIndexSink,
     records: Vec<MftRecord>,
     cancel: &AtomicBool,
 ) -> Result<bool, GlobalIndexError> {
-    let mut records = records.into_iter().peekable();
-    while let Some(record) = records.next() {
+    let mut tail = RenameTail::default();
+    Ok(apply_page(source, sink, records, cancel, &mut tail)? || matches!(tail, RenameTail::Old(_)))
+}
+
+fn apply_page(
+    source: &GlobalSourceDescriptor,
+    sink: &mut dyn GlobalIndexSink,
+    records: Vec<MftRecord>,
+    cancel: &AtomicBool,
+    tail: &mut RenameTail,
+) -> Result<bool, GlobalIndexError> {
+    for record in records {
         if cancel.load(Ordering::Acquire) {
             return Err(GlobalIndexError::Paused);
         }
-        if directory_rename(&record) {
-            // The journal emits OLD and NEW separately. Only coalesce an
-            // adjacent pair for the same physical directory. Split or
-            // ambiguous events cannot safely advance the checkpoint.
-            if let Some(next) = records.next_if(|next| rename_pair(&record, next)) {
-                if try_directory_pair(source, sink, &record, &next, cancel)? {
-                    // A close can repeat NEW_NAME for the same handle.
-                    // Consume only the immediately adjacent duplicate.
-                    records.next_if(|close| {
-                        close.reason == (USN_REASON_RENAME_NEW_NAME | USN_REASON_CLOSE)
-                            && close.file_reference == next.file_reference
-                            && close.parent_reference == next.parent_reference
-                            && close.attributes == next.attributes
-                            && close.name == next.name
-                    });
-                    continue;
+        match std::mem::take(tail) {
+            RenameTail::Old(old) => {
+                if !rename_pair(&old, &record)
+                    || !try_directory_pair(source, sink, &old, &record, cancel)?
+                {
+                    return Ok(true);
                 }
+                *tail = RenameTail::New(record);
+                continue;
             }
-            return Ok(true);
+            RenameTail::New(new)
+                if record.reason == (USN_REASON_RENAME_NEW_NAME | USN_REASON_CLOSE)
+                    && record.file_reference == new.file_reference
+                    && record.parent_reference == new.parent_reference
+                    && record.attributes == new.attributes
+                    && record.name == new.name =>
+            {
+                continue
+            }
+            _ => {}
+        }
+        if directory_rename(&record) {
+            if record.reason != USN_REASON_RENAME_OLD_NAME {
+                return Ok(true);
+            }
+            *tail = RenameTail::Old(record);
+            continue;
         }
         match classify_usn_change(record.reason) {
             UsnChangeAction::Stale => {
@@ -229,9 +263,8 @@ fn directory_rename(record: &MftRecord) -> bool {
 }
 
 fn rename_pair(old: &MftRecord, new: &MftRecord) -> bool {
-    let mask = USN_REASON_RENAME_OLD_NAME | USN_REASON_RENAME_NEW_NAME | USN_REASON_FILE_DELETE;
-    old.reason & mask == USN_REASON_RENAME_OLD_NAME
-        && new.reason & mask == USN_REASON_RENAME_NEW_NAME
+    old.reason == USN_REASON_RENAME_OLD_NAME
+        && new.reason & !USN_REASON_CLOSE == USN_REASON_RENAME_NEW_NAME
         && new.attributes & 0x10 != 0
         && (old.attributes | new.attributes) & 0x400 == 0
         && !mft::is_ntfs_root_reference(&old.file_reference)
@@ -537,7 +570,7 @@ mod tests {
         let old = directory("old", USN_REASON_RENAME_OLD_NAME);
         let new = directory("新目录", USN_REASON_RENAME_NEW_NAME);
         let close = directory("新目录", USN_REASON_RENAME_NEW_NAME | USN_REASON_CLOSE);
-        for ancestor in [false, true] {
+        for (ancestor, split) in [(false, false), (true, false), (false, true), (true, true)] {
             let mut previous = owned_entry();
             previous.is_directory = true;
             previous.is_stale = ancestor;
@@ -552,13 +585,25 @@ mod tests {
             let mut sink = Sink::default();
             sink.set_lookup(previous);
             sink.renamed = Some(current);
-            assert!(!apply_records(
-                &descriptor,
-                &mut sink,
-                vec![old.clone(), new.clone(), close.clone()],
-                &AtomicBool::new(false)
-            )
-            .unwrap());
+            if split {
+                let mut tail = RenameTail::default();
+                let cancel = AtomicBool::new(false);
+                for event in [old.clone(), new.clone(), close.clone()] {
+                    assert!(
+                        !apply_page(&descriptor, &mut sink, vec![event], &cancel, &mut tail)
+                            .unwrap()
+                    );
+                }
+                assert!(matches!(tail, RenameTail::None));
+            } else {
+                assert!(!apply_records(
+                    &descriptor,
+                    &mut sink,
+                    vec![old.clone(), new.clone(), close.clone()],
+                    &AtomicBool::new(false)
+                )
+                .unwrap());
+            }
             assert_eq!((sink.batch_writes, sink.reconciled), (1, 1));
         }
     }

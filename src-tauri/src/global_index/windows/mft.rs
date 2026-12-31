@@ -3,7 +3,9 @@ use crate::global_index::coordinator::{GlobalIndexError, GlobalIndexSink};
 use crate::global_index::models::{
     GlobalEntryInput, GlobalSourceDescriptor, PROVIDER_WINDOWS_MFT_USN,
 };
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
+mod paths;
+use paths::MftPathResolver;
 use std::path::PathBuf;
 use std::ptr;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -355,13 +357,9 @@ fn stream_mft_records(
             if record.attributes & FILE_ATTRIBUTE_DIRECTORY != 0 {
                 stats.directories = stats.directories.saturating_add(1);
             }
-            let path_started = Instant::now();
-            let resolved = paths.push(record);
-            timings.path_resolution_us += path_started.elapsed().as_micros();
-            for (record, path) in resolved {
-                if cancel.load(Ordering::Acquire) {
-                    return Err(GlobalIndexError::Paused);
-                }
+            let mut path_started = Instant::now();
+            paths.resolve(record, cancel, |record, path| {
+                timings.path_resolution_us += path_started.elapsed().as_micros();
                 stats.resolved_entries = stats.resolved_entries.saturating_add(1);
                 let is_directory = record.attributes & FILE_ATTRIBUTE_DIRECTORY != 0;
                 let extension = if is_directory {
@@ -413,7 +411,10 @@ fn stream_mft_records(
                         stats.emitted_entries.saturating_add(write_result? as u64);
                     batch.clear();
                 }
-            }
+                path_started = Instant::now();
+                Ok(())
+            })?;
+            timings.path_resolution_us += path_started.elapsed().as_micros();
         }
         cursor = next_cursor;
     }
@@ -440,71 +441,6 @@ fn mft_emit_batch_size_from(value: Option<&str>) -> usize {
         .and_then(|value| value.parse::<usize>().ok())
         .filter(|value| matches!(value, 512 | 4096 | 8192))
         .unwrap_or(8192)
-}
-
-struct MftPathResolver {
-    root: String,
-    directory_paths: HashMap<String, String>,
-    pending_by_parent: HashMap<String, Vec<MftRecord>>,
-    pending_records: usize,
-}
-
-impl MftPathResolver {
-    fn new(root: &str) -> Self {
-        Self {
-            root: root.to_owned(),
-            directory_paths: HashMap::new(),
-            pending_by_parent: HashMap::new(),
-            pending_records: 0,
-        }
-    }
-
-    fn push(&mut self, record: MftRecord) -> Vec<(MftRecord, String)> {
-        let mut resolved = Vec::new();
-        let mut queue = VecDeque::from([record]);
-        while let Some(record) = queue.pop_front() {
-            if record.name.is_empty() {
-                continue;
-            }
-            let is_directory = record.attributes & FILE_ATTRIBUTE_DIRECTORY != 0;
-            let is_root_directory = is_directory
-                && (is_ntfs_root_reference(&record.file_reference)
-                    || record.name == "."
-                    || record.parent_reference == record.file_reference);
-            let path = if is_root_directory {
-                Some(self.root.clone())
-            } else if is_ntfs_root_reference(&record.parent_reference) {
-                Some(join_windows_path(&self.root, &record.name))
-            } else {
-                self.directory_paths
-                    .get(&record.parent_reference)
-                    .map(|parent| join_windows_path(parent, &record.name))
-            };
-            let Some(path) = path else {
-                self.pending_by_parent
-                    .entry(record.parent_reference.clone())
-                    .or_default()
-                    .push(record);
-                self.pending_records = self.pending_records.saturating_add(1);
-                continue;
-            };
-
-            if is_directory {
-                self.directory_paths
-                    .entry(record.file_reference.clone())
-                    .or_insert_with(|| path.clone());
-            }
-            let file_reference = record.file_reference.clone();
-            resolved.push((record, path));
-            if is_directory {
-                if let Some(children) = self.pending_by_parent.remove(&file_reference) {
-                    self.pending_records = self.pending_records.saturating_sub(children.len());
-                    queue.extend(children);
-                }
-            }
-        }
-        resolved
-    }
 }
 
 fn validate_initial_baseline(stats: MftBaselineStats) -> Result<(), GlobalIndexError> {

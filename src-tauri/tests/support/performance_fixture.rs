@@ -264,15 +264,23 @@ fn seed_library_fresh(path: &Path, row_count: usize) -> Database {
         params![TAG_A, TAG_B],
     )
     .expect("seed benchmark tags");
-    if rebuild_fts_after_seed {
-        conn.execute_batch(
-            "DROP TRIGGER IF EXISTS files_ai; DROP TRIGGER IF EXISTS files_ad; DROP TRIGGER IF EXISTS files_au;",
-        )
-        .expect("suspend FTS triggers for the 1M fixture");
-    }
     let tx = conn
         .unchecked_transaction()
         .expect("start benchmark transaction");
+    // Seeding only inserts rows. Keep the real update and delete triggers
+    // installed, and restore the exact insert trigger before committing.
+    let insert_trigger = rebuild_fts_after_seed.then(|| {
+        let ddl: String = tx
+            .query_row(
+                "SELECT sql FROM sqlite_schema WHERE type='trigger' AND name='files_ai'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        tx.execute_batch("DROP TRIGGER files_ai")
+            .expect("suspend insert indexing for the 1M fixture");
+        ddl
+    });
     for index in 0..row_count {
         let file = benchmark_insert_request(index);
         tx.execute(
@@ -298,28 +306,16 @@ fn seed_library_fresh(path: &Path, row_count: usize) -> Database {
             .expect("seed benchmark tag assignment");
         }
     }
+    if let Some(ddl) = insert_trigger {
+        tx.execute_batch("INSERT INTO files_fts(files_fts) VALUES('rebuild')")
+            .expect("rebuild FTS for the 1M fixture");
+        tx.execute_batch(&ddl)
+            .expect("restore production insert trigger");
+    }
     tx.commit().expect("commit benchmark files");
     if rebuild_fts_after_seed {
-        conn.execute_batch(
-            r#"
-            INSERT INTO files_fts(files_fts) VALUES('rebuild');
-            CREATE TRIGGER files_ai AFTER INSERT ON files BEGIN
-                INSERT INTO files_fts(rowid, name, path) VALUES (new.rowid, new.name, new.path);
-            END;
-            CREATE TRIGGER files_ad AFTER DELETE ON files BEGIN
-                INSERT INTO files_fts(files_fts, rowid, name, path)
-                VALUES('delete', old.rowid, old.name, old.path);
-            END;
-            CREATE TRIGGER files_au AFTER UPDATE ON files BEGIN
-                INSERT INTO files_fts(files_fts, rowid, name, path)
-                VALUES('delete', old.rowid, old.name, old.path);
-                INSERT INTO files_fts(rowid, name, path) VALUES (new.rowid, new.name, new.path);
-            END;
-            INSERT INTO files_fts(files_fts) VALUES('optimize');
-            PRAGMA optimize;
-            "#,
-        )
-        .expect("rebuild and restore FTS triggers for the 1M fixture");
+        conn.execute_batch("INSERT INTO files_fts(files_fts) VALUES('optimize'); PRAGMA optimize;")
+            .expect("optimize the 1M fixture");
     }
     drop(conn);
     db

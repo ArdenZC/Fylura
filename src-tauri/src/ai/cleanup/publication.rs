@@ -234,7 +234,14 @@ pub(super) fn analyze_cleanup_candidates_with_provider(
         return Ok(Vec::new());
     }
 
-    revalidate_cleanup_ai_request(db, &run, &snapshots, expected_revisions, settings_revision)?;
+    let stale =
+        revalidate_cleanup_ai_request(db, &run, &snapshots, expected_revisions, settings_revision)?;
+    // Keep the full signed-off request membership and counts in the evidence.
+    // A skipped result cannot become an assessment for another candidate.
+    publications.retain(|item| !stale.contains(&item.finding_id));
+    if publications.is_empty() {
+        return Err("Cleanup AI response is stale for all returned candidates.".into());
+    }
 
     let batch = AnalysisAiPublicationBatch {
         run_id: run.id.clone(),
@@ -341,7 +348,7 @@ fn revalidate_cleanup_ai_request(
     snapshots: &[CleanupAiCandidateSnapshot],
     expected_revisions: &HashMap<String, i64>,
     expected_settings_revision: &str,
-) -> Result<(), String> {
+) -> Result<HashSet<String>, String> {
     let (_, current_settings_revision) =
         get_ai_settings_for_db_with_revision(db).map_err(|error| error.to_string())?;
     if current_settings_revision != expected_settings_revision {
@@ -367,56 +374,51 @@ fn revalidate_cleanup_ai_request(
                 .to_string(),
         );
     }
-    let selections = snapshots
-        .iter()
-        .map(
-            |snapshot| crate::storage_analyzer::CleanupFindingSelection {
-                finding_id: snapshot.finding.id.clone(),
-                expected_revision: snapshot.precondition.expected_revision,
-                review_confirmation: None,
-            },
-        )
-        .collect::<Vec<_>>();
-    let current_candidates =
-        resolve_analysis_candidates_for_cleanup(db, &expected_run.id, &selections, false)?;
-    if current_candidates.len() != snapshots.len() {
-        return Err("Cleanup AI response is stale because candidate coverage changed; it was not published.".to_string());
+    let mut stale = HashSet::new();
+    if current_run.scope != expected_run.scope {
+        return Err("Cleanup AI authorization changed.".into());
     }
     let current_detectors = db
         .list_analysis_run_detectors(&expected_run.id)
         .map_err(|error| error.to_string())?;
     for snapshot in snapshots {
-        let current_finding = db
-            .get_analysis_finding(&snapshot.finding.id)
-            .map_err(|error| error.to_string())?
-            .ok_or_else(|| "Cleanup AI response is stale because a candidate disappeared; it was not published.".to_string())?;
-        let current_detector = current_detectors
+        let pre = &snapshot.precondition;
+        let detector = current_detectors
             .iter()
-            .find(|detector| detector.detector_id == snapshot.detector.detector_id)
-            .ok_or_else(|| {
-                "Cleanup AI response is stale because detector state changed; it was not published."
-                    .to_string()
-            })?;
-        if !same_cleanup_ai_precondition(
-            &current_finding,
-            current_detector,
-            &snapshot.precondition,
-        )? || !crate::analysis::finding_identity_matches(db, &current_finding)
+            .find(|d| {
+                d.detector_id == pre.detector_id && d.detector_version == pre.detector_version
+            })
+            .ok_or_else(|| "Cleanup AI detector binding disappeared.".to_string())?;
+        if detector.revision != pre.detector_revision
+            || detector.status != pre.detector_status
+            || expected_revisions.get(&pre.finding_id) != Some(&pre.expected_revision)
         {
-            return Err("Cleanup AI response is stale because candidate identity or source changed; it was not published.".to_string());
+            return Err("Cleanup AI detector or request coverage changed.".into());
         }
-        let expected_revision = expected_revisions
-            .get(&current_finding.id)
-            .copied()
-            .ok_or_else(|| "Cleanup AI response is stale because candidate coverage changed; it was not published.".to_string())?;
-        if current_finding.revision != expected_revision
-            || current_detector.revision != snapshot.detector.revision
-            || current_detector.status != snapshot.detector.status
-        {
-            return Err("Cleanup AI response is stale because revision or detector state changed; it was not published.".to_string());
+        let current = db
+            .get_analysis_finding(&pre.finding_id)
+            .map_err(|e| e.to_string())?;
+        let skip = match current {
+            None => Some("finding_missing"),
+            Some(ref finding) if !same_cleanup_ai_precondition(finding, detector, pre)? => {
+                Some("finding_revision_or_binding_changed")
+            }
+            Some(ref finding) if !crate::analysis::finding_identity_matches(db, finding) => {
+                db.mark_analysis_finding_stale_at_revision(
+                    &finding.id,
+                    Some(pre.expected_revision),
+                )
+                .map_err(|e| e.to_string())?;
+                Some("source_identity_changed")
+            }
+            _ => None,
+        };
+        if let Some(reason) = skip {
+            eprintln!("Cleanup AI finding={} skipped={reason}", pre.finding_id);
+            stale.insert(pre.finding_id.clone());
         }
     }
-    Ok(())
+    Ok(stale)
 }
 
 fn same_cleanup_ai_precondition(

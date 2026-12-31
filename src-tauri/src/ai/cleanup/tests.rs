@@ -1292,3 +1292,38 @@ fn cleanup_response(id: &str) -> String {
 
 #[path = "m3_workflow_tests.rs"]
 mod m3_workflow_tests;
+
+#[test]
+fn stale_finding_does_not_revoke_other_current_candidates_or_change_request_membership() {
+    for revision_only in [true, false] {
+        let fixture = new_cleanup_ai_fixture();
+        let run = complete_cleanup_analysis_run(fixture.db(), &fixture.source_root);
+        let candidates = active_cleanup_candidates(fixture.db(), &run.id);
+        let ids = candidates.iter().map(|c| c.id.clone()).collect::<Vec<_>>();
+        assert!(ids.len() > 1);
+        let stale = ids[0].clone();
+        let path = PathBuf::from(&candidates[0].path);
+        let db = fixture.db().clone();
+        let provider =
+            StaticCleanupProvider::with_callback(vec![response_for_ids(&ids)], move || {
+                if revision_only {
+                    db.conn()
+                        .unwrap()
+                        .execute(
+                            "UPDATE analysis_findings SET revision=revision+1 WHERE id=?1",
+                            [stale],
+                        )
+                        .unwrap();
+                } else {
+                    fs::write(path, b"independently changed source").unwrap();
+                }
+            });
+        let result =
+            analyze_fixture_candidates(fixture.db(), &run, &candidates, &provider).unwrap();
+        assert_eq!(result.len(), ids.len() - 1);
+        assert!(!has_current_ai_assessment(fixture.db(), &ids[0]));
+        for id in &ids[1..] {
+            assert!(has_current_ai_assessment(fixture.db(), id));
+        }
+    }
+}

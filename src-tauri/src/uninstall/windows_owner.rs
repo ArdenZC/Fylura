@@ -151,6 +151,9 @@ pub(super) fn own_fixture(data: &Path, cache: &Path) {
         data.to_owned(),
         cache.to_owned(),
         data.join(super::DATABASE_NAME),
+        data.join(format!("{}-wal", super::DATABASE_NAME)),
+        data.join(format!("{}-shm", super::DATABASE_NAME)),
+        data.join(format!("{}-journal", super::DATABASE_NAME)),
     ] {
         if !path.try_exists().unwrap() {
             continue;

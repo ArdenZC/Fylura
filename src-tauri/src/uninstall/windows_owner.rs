@@ -1,13 +1,15 @@
 //! Uninstall can run under a different account after over-the-shoulder UAC.
 //! A per-machine install and an HKCU handle are not proof of user intent.
 use std::{
-    fs::{File, OpenOptions},
-    os::windows::{
-        fs::OpenOptionsExt,
-        io::{AsRawHandle, FromRawHandle, OwnedHandle},
-    },
-    path::Path,
+    fs::File,
+    os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
     ptr::null_mut,
+};
+#[cfg(test)]
+use std::{fs::OpenOptions, os::windows::fs::OpenOptionsExt, path::Path};
+#[cfg(test)]
+use windows_sys::Win32::Storage::FileSystem::{
+    FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, READ_CONTROL,
 };
 use windows_sys::Win32::{
     Foundation::{LocalFree, HANDLE},
@@ -16,7 +18,6 @@ use windows_sys::Win32::{
         GetLengthSid, GetTokenInformation, IsValidSid, TokenUser, OWNER_SECURITY_INFORMATION, PSID,
         TOKEN_QUERY, TOKEN_USER,
     },
-    Storage::FileSystem::{FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, READ_CONTROL},
     System::Threading::{
         GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
     },
@@ -122,23 +123,6 @@ pub(super) fn check_file(file: &File) -> Result<(), String> {
     }
 }
 
-pub(super) fn check_root(root: &Path) -> Result<(), String> {
-    let file = match OpenOptions::new()
-        .access_mode(READ_CONTROL)
-        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
-        .open(root)
-    {
-        Ok(file) => file,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(_) => return Err(DENIED.into()),
-    };
-    let metadata = file.metadata().map_err(|_| DENIED)?;
-    if !metadata.is_dir() || crate::app_data::redirected(&metadata) {
-        return Err(DENIED.into());
-    }
-    check_file(&file)
-}
-
 // Elevated test runners can create files owned by the Administrators group.
 // Give the disposable fixtures the same per-user owner as a normal profile.
 #[cfg(test)]
@@ -147,16 +131,19 @@ pub(super) fn own_fixture(data: &Path, cache: &Path) {
         Security::Authorization::SetSecurityInfo, Storage::FileSystem::WRITE_OWNER,
     };
     let mut sid = user(unsafe { GetCurrentProcess() }).unwrap();
-    for path in [
-        data.to_owned(),
-        cache.to_owned(),
-        data.join(super::DATABASE_NAME),
-        data.join(format!("{}-wal", super::DATABASE_NAME)),
-        data.join(format!("{}-shm", super::DATABASE_NAME)),
-        data.join(format!("{}-journal", super::DATABASE_NAME)),
-    ] {
+    let mut work = vec![data.to_owned(), cache.to_owned()];
+    while let Some(path) = work.pop() {
         if !path.try_exists().unwrap() {
             continue;
+        }
+        let meta = std::fs::symlink_metadata(&path).unwrap();
+        assert!(!crate::app_data::redirected(&meta));
+        if meta.is_dir() {
+            work.extend(
+                std::fs::read_dir(&path)
+                    .unwrap()
+                    .map(|entry| entry.unwrap().path()),
+            );
         }
         let file = OpenOptions::new()
             .access_mode(READ_CONTROL | WRITE_OWNER)

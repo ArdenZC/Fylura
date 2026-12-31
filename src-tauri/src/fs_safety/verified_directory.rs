@@ -480,7 +480,7 @@ fn reopen_windows_directory_for_child_creation(
 }
 
 #[cfg(windows)]
-fn open_windows_root(path: &Path, writable: bool) -> Result<File, PathGuardError> {
+pub(crate) fn open_windows_root(path: &Path, writable: bool) -> Result<File, PathGuardError> {
     use std::os::windows::io::{FromRawHandle, OwnedHandle};
     use windows_sys::Win32::Foundation::{GetLastError, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::Storage::FileSystem::{
@@ -525,6 +525,46 @@ fn open_windows_child_with_disposition(
     create_missing: bool,
     writable: bool,
 ) -> Result<File, PathGuardError> {
+    use windows_sys::{
+        Wdk::Storage::FileSystem::{FILE_DIRECTORY_FILE, FILE_OPEN, FILE_OPEN_IF},
+        Win32::Storage::FileSystem::{
+            FILE_ADD_SUBDIRECTORY, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE,
+            FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_WRITE_ATTRIBUTES, SYNCHRONIZE,
+        },
+    };
+    let access = FILE_LIST_DIRECTORY
+        | FILE_READ_ATTRIBUTES
+        | SYNCHRONIZE
+        | if writable {
+            FILE_ADD_SUBDIRECTORY | FILE_WRITE_ATTRIBUTES
+        } else {
+            0
+        };
+    open_windows_child_handle(
+        parent,
+        name,
+        access,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        if create_missing {
+            FILE_OPEN_IF
+        } else {
+            FILE_OPEN
+        },
+        FILE_DIRECTORY_FILE,
+    )
+}
+
+// Open one opaque component beneath a held directory. Never reinterpret
+// enumerated file names as paths, alternate streams or parent references.
+#[cfg(windows)]
+pub(crate) fn open_windows_child_handle(
+    parent: &File,
+    name: &std::ffi::OsStr,
+    access: u32,
+    share: u32,
+    disposition: u32,
+    options: u32,
+) -> Result<File, PathGuardError> {
     use std::{
         mem,
         os::windows::ffi::OsStrExt,
@@ -534,20 +574,17 @@ fn open_windows_child_with_disposition(
         Wdk::{
             Foundation::OBJECT_ATTRIBUTES,
             Storage::FileSystem::{
-                NtCreateFile, FILE_DIRECTORY_FILE, FILE_OPEN, FILE_OPEN_IF,
-                FILE_OPEN_REPARSE_POINT, FILE_SYNCHRONOUS_IO_NONALERT,
+                NtCreateFile, FILE_OPEN_REPARSE_POINT, FILE_SYNCHRONOUS_IO_NONALERT,
             },
         },
         Win32::{
             Foundation::{RtlNtStatusToDosError, OBJ_CASE_INSENSITIVE, UNICODE_STRING},
-            Storage::FileSystem::{
-                FILE_ADD_SUBDIRECTORY, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES,
-                FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_WRITE_ATTRIBUTES,
-                SYNCHRONIZE,
-            },
             System::IO::IO_STATUS_BLOCK,
         },
     };
+    if Path::new(name).file_name() != Some(name) || name.as_encoded_bytes().contains(&b':') {
+        return Err(PathGuardError::UnsafePath);
+    }
     let mut wide = name.encode_wide().collect::<Vec<_>>();
     if wide.is_empty() || wide.contains(&0) || wide.len() > (u16::MAX as usize / 2) {
         return Err(PathGuardError::UnsafePath);
@@ -567,14 +604,6 @@ fn open_windows_child_with_disposition(
     };
     let mut raw = std::ptr::null_mut();
     let mut io_status = unsafe { mem::zeroed::<IO_STATUS_BLOCK>() };
-    let access = FILE_LIST_DIRECTORY
-        | FILE_READ_ATTRIBUTES
-        | SYNCHRONIZE
-        | if writable {
-            FILE_ADD_SUBDIRECTORY | FILE_WRITE_ATTRIBUTES
-        } else {
-            0
-        };
     let status = unsafe {
         NtCreateFile(
             &mut raw,
@@ -583,13 +612,9 @@ fn open_windows_child_with_disposition(
             &mut io_status,
             std::ptr::null(),
             0,
-            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-            if create_missing {
-                FILE_OPEN_IF
-            } else {
-                FILE_OPEN
-            },
-            FILE_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT,
+            share,
+            disposition,
+            options | FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT,
             std::ptr::null(),
             0,
         )

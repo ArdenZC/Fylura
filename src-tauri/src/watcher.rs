@@ -5,10 +5,7 @@ use crate::{
     scanner::ScanJobManager,
     settings::{AppSettings, ScanRootSetting},
 };
-use notify::{
-    event::ModifyKind, recommended_watcher, Event, EventKind, RecommendedWatcher, RecursiveMode,
-    Watcher,
-};
+use notify::{event::ModifyKind, recommended_watcher, Event, EventKind, RecursiveMode, Watcher};
 use serde::Serialize;
 #[cfg(feature = "native-qa")]
 use std::sync::atomic::AtomicUsize;
@@ -268,6 +265,8 @@ enum WatcherError {
     Tauri(#[from] tauri::Error),
     #[error("failed to start watcher thread: {0}")]
     Thread(std::io::Error),
+    #[error("Failed to persist watcher coverage loss")]
+    Coverage,
     #[error("watcher state lock poisoned")]
     StateLock,
 }
@@ -301,14 +300,12 @@ fn restart_and_schedule_for_settings(
     restart: impl FnOnce() -> Result<bool, SettingsWatcherReloadFailure>,
     schedule: impl FnOnce() -> Result<(), SettingsWatcherReloadFailure>,
 ) -> Result<bool, SettingsWatcherReloadFailure> {
-    // Startup and lifecycle recovery must still admit durable reconciliation
-    // work after a watcher restart failure. Preserve restart as the reported
-    // error when both stages fail.
     let restart_result = restart();
     native_qa_watcher_trace("settings_reload_restart", || match &restart_result {
         Ok(changed) => format!("result=success changed={changed}"),
         Err(error) => format!("result=failure code={}", error.as_support_code()),
     });
+    let changed = restart_result?;
     let schedule_result = schedule();
     native_qa_watcher_trace(
         "settings_reload_reconciliation_schedule",
@@ -317,7 +314,6 @@ fn restart_and_schedule_for_settings(
             Err(error) => format!("result=failure code={}", error.as_support_code()),
         },
     );
-    let changed = restart_result?;
     schedule_result?;
     Ok(changed)
 }
@@ -393,6 +389,33 @@ impl Default for FileWatcherManager {
 impl Drop for FileWatcherManager {
     fn drop(&mut self) {
         self.cancel_reconciliation_retries();
+    }
+}
+
+// Only the native worker owns the strong reference. This is a liveness
+// check for the SQLite root ledger, never a second source of scan history.
+type Registration = std::sync::Weak<HashSet<String>>;
+
+#[derive(Clone, Default)]
+pub(crate) struct WatcherCoverage(Arc<Mutex<Option<Registration>>>);
+
+impl WatcherCoverage {
+    fn bind(&self, registration: Registration) -> Result<(), WatcherError> {
+        *self.0.lock().map_err(|_| WatcherError::StateLock)? = Some(registration);
+        Ok(())
+    }
+
+    pub(crate) fn covers(&self, path: &str) -> bool {
+        let Ok(binding) = self.0.lock() else {
+            return false;
+        };
+        // A standalone database has no desktop watcher lifecycle.
+        let Some(registration) = binding.as_ref() else {
+            return true;
+        };
+        registration.upgrade().is_some_and(|roots| {
+            roots.contains(&crate::path_identity::normalize_text_for_compare(path))
+        })
     }
 }
 
@@ -566,25 +589,38 @@ impl FileWatcherManager {
         jobs: ScanJobManager,
         dedupe_jobs: DedupeJobManager,
     ) -> Result<bool, WatcherError> {
-        let roots = normalize_watch_roots(paths)?;
-        if roots.is_empty() {
-            let gap_app = app.clone();
-            let gap_db = db.clone();
-            return self.restart_with_roots(
-                Vec::new(),
-                |_| unreachable!(),
-                move |old_roots, new_roots| {
-                    mark_watcher_reload_gap(&gap_app, &gap_db, old_roots, new_roots)
-                },
-            );
+        let mut roots = Vec::new();
+        for path in paths {
+            // One root may disappear or lose permission after the preflight.
+            match normalize_watch_root(&path) {
+                Ok(root) => {
+                    if !roots.contains(&root) {
+                        roots.push(root);
+                    }
+                }
+                Err(_) => emit_file_watcher_error(&app, "watcher_registration_failed".into()),
+            }
         }
         let gap_app = app.clone();
         let gap_db = db.clone();
+        if roots.is_empty() {
+            db.watcher_coverage.bind(Registration::new())?;
+        }
         self.restart_with_roots(
             roots,
-            |roots| start_backend_watcher_session(app, roots, db, jobs, dedupe_jobs),
-            move |old_roots, new_roots| {
-                mark_watcher_reload_gap(&gap_app, &gap_db, old_roots, new_roots)
+            |roots| {
+                start_backend_watcher_session(app, roots, db, jobs, dedupe_jobs, |watcher, root| {
+                    watcher.watch(root, RecursiveMode::Recursive)
+                })
+            },
+            move |old_roots, _| {
+                if old_roots.is_empty() {
+                    return Ok(());
+                }
+                // Never install a replacement over an unrecorded handoff.
+                mark_all_roots_for_reconciliation(&gap_app, &gap_db, || {
+                    gap_db.record_watcher_reload_gap()
+                })
             },
         )
     }
@@ -593,7 +629,7 @@ impl FileWatcherManager {
         &self,
         roots: Vec<PathBuf>,
         start: impl FnOnce(Vec<PathBuf>) -> Result<WatcherSession, WatcherError>,
-        on_handoff_gap: impl Fn(&[PathBuf], &[PathBuf]),
+        on_handoff_gap: impl Fn(&[PathBuf], &[PathBuf]) -> Result<(), WatcherError>,
     ) -> Result<bool, WatcherError> {
         let _reload_guard = self
             .reload_lock
@@ -617,7 +653,7 @@ impl FileWatcherManager {
 
         let had_previous = !previous_roots.is_empty();
         if had_previous {
-            on_handoff_gap(&previous_roots, &roots);
+            on_handoff_gap(&previous_roots, &roots)?;
         }
         if roots.is_empty() {
             return Ok(true);
@@ -628,14 +664,14 @@ impl FileWatcherManager {
             Err(error) => {
                 native_qa_watcher_trace("session_install", || "result=failed".to_string());
                 if !had_previous {
-                    on_handoff_gap(&previous_roots, &roots);
+                    on_handoff_gap(&previous_roots, &roots)?;
                 }
                 return Err(error);
             }
         };
         let mut session = self.session.lock().map_err(|_| WatcherError::StateLock)?;
+        trace_native_qa_active_roots(&next.roots);
         *session = Some(next);
-        trace_native_qa_active_roots(&roots);
         Ok(true)
     }
 
@@ -681,6 +717,87 @@ pub(crate) fn cancel_reconciliation_retry<R: Runtime>(app: &AppHandle<R>, root_i
     }
 }
 
+// Cold start restores subscriptions only. Even previously pending roots
+// must wait for an authorized reconciliation opportunity (ADR-0016).
+pub fn initialize_file_watcher<R: Runtime>(
+    app: AppHandle<R>,
+    manager: &FileWatcherManager,
+    db: &Database,
+    jobs: &ScanJobManager,
+    dedupe_jobs: &DedupeJobManager,
+    settings: &AppSettings,
+) {
+    let start = || -> Result<(), String> {
+        // Bind before the first fallible database operation so a missed
+        // startup event cannot leave a healthy projection after hydration.
+        db.watcher_coverage
+            .bind(Registration::new())
+            .map_err(|e| e.to_string())?;
+        db.sync_file_library_watcher_roots(&settings.default_scan_folders)
+            .map_err(|_| "watcher_root_sync_failure")?;
+        db.recover_watcher_coverage()
+            .map_err(|_| "watcher_recovery_failure")?;
+        restart_configured_watcher(&app, manager, db, jobs, dedupe_jobs, settings)
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    };
+    if let Err(error) = start() {
+        eprintln!("File watcher init failed (non-fatal): {error}");
+        emit_file_watcher_error(&app, error);
+    }
+}
+
+fn restart_configured_watcher<R: Runtime>(
+    app: &AppHandle<R>,
+    manager: &FileWatcherManager,
+    db: &Database,
+    jobs: &ScanJobManager,
+    dedupe_jobs: &DedupeJobManager,
+    settings: &AppSettings,
+) -> Result<bool, SettingsWatcherReloadFailure> {
+    manager.cancel_reconciliation_retries();
+    let paths = existing_watch_paths_from_default_scan_folders(&settings.default_scan_folders);
+    let changed = manager
+        .restart_backend(
+            app.clone(),
+            paths,
+            db.clone(),
+            jobs.clone(),
+            dedupe_jobs.clone(),
+        )
+        .map_err(|_| SettingsWatcherReloadFailure::RuntimeRestart)?;
+    for root in db
+        .list_watcher_root_configs()
+        .map_err(|_| SettingsWatcherReloadFailure::RootSynchronization)?
+    {
+        let registered = db.watcher_coverage.covers(&root.path);
+        if !registered {
+            if let Some((code, message)) =
+                crate::scanner::watcher_root_unavailable(Path::new(&root.path))
+            {
+                db.mark_watcher_root_missing(&root.id, code, message)
+                    .map_err(|_| SettingsWatcherReloadFailure::RootSynchronization)?;
+            }
+        }
+        // Publish the actual per-root registration result, never the
+        // temporary offline state between startup and listener installation.
+        if changed || !registered {
+            emit_watcher_reconciliation_status(app, db, &root.id, None);
+        }
+    }
+    if changed {
+        let active = manager
+            .active_roots()
+            .map_err(|_| SettingsWatcherReloadFailure::RuntimeRestart)?;
+        emit_watcher_ready(
+            app,
+            active.iter().map(|path| normalize_path(path)).collect(),
+        )
+        .map_err(|_| SettingsWatcherReloadFailure::RuntimeRestart)?;
+    }
+    Ok(changed)
+}
+
 pub fn reload_file_watcher_for_settings<R: Runtime>(
     app: AppHandle<R>,
     manager: &FileWatcherManager,
@@ -703,24 +820,21 @@ pub(crate) fn reload_file_watcher_for_settings_with_stage<R: Runtime>(
 ) -> Result<bool, SettingsWatcherReloadFailure> {
     db.sync_file_library_watcher_roots(&settings.default_scan_folders)
         .map_err(|_| SettingsWatcherReloadFailure::RootSynchronization)?;
-    manager.cancel_reconciliation_retries();
-    let paths = existing_watch_paths_from_default_scan_folders(&settings.default_scan_folders);
-    let root_labels = paths
-        .iter()
-        .map(|path| normalize_path(path))
-        .collect::<Vec<_>>();
-    let changed = restart_and_schedule_for_settings(
-        || {
-            manager
-                .restart_backend(
-                    app.clone(),
-                    paths,
-                    db.clone(),
-                    jobs.clone(),
-                    dedupe_jobs.clone(),
-                )
-                .map_err(|_| SettingsWatcherReloadFailure::RuntimeRestart)
-        },
+    // Settings save also retries startup if synchronization or recovery
+    // failed before a native session could be established.
+    if manager
+        .active_roots()
+        .map_err(|_| SettingsWatcherReloadFailure::RuntimeRestart)?
+        .is_empty()
+    {
+        db.watcher_coverage
+            .bind(Registration::new())
+            .map_err(|_| SettingsWatcherReloadFailure::RuntimeRestart)?;
+        db.recover_watcher_coverage()
+            .map_err(|_| SettingsWatcherReloadFailure::RootSynchronization)?;
+    }
+    restart_and_schedule_for_settings(
+        || restart_configured_watcher(&app, manager, db, jobs, dedupe_jobs, settings),
         || {
             crate::scanner::schedule_watcher_reconciliations(
                 app.clone(),
@@ -731,12 +845,23 @@ pub(crate) fn reload_file_watcher_for_settings_with_stage<R: Runtime>(
             .map(|_| ())
             .map_err(|_| SettingsWatcherReloadFailure::ReconciliationScheduling)
         },
-    )?;
-    if changed {
-        emit_watcher_ready(&app, root_labels)
-            .map_err(|_| SettingsWatcherReloadFailure::RuntimeRestart)?;
-    }
-    Ok(changed)
+    )
+}
+
+pub(crate) fn stop_file_watcher_for_shutdown(
+    manager: &FileWatcherManager,
+    db: &Database,
+) -> Result<(), String> {
+    manager.cancel_reconciliation_retries();
+    manager
+        .restart_with_roots(Vec::new(), |_| unreachable!(), |_, _| Ok(()))
+        .map_err(|e| e.to_string())?;
+    db.watcher_coverage
+        .bind(Registration::new())
+        .map_err(|e| e.to_string())?;
+    db.record_watcher_shutdown_gap()
+        .map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 pub fn suspend_file_watcher_for_lifecycle<R: Runtime>(
@@ -791,7 +916,11 @@ fn start_backend_watcher_session<R: Runtime>(
     db: Database,
     jobs: ScanJobManager,
     dedupe_jobs: DedupeJobManager,
+    mut register: impl FnMut(&mut notify::RecommendedWatcher, &Path) -> notify::Result<()>,
 ) -> Result<WatcherSession, WatcherError> {
+    // This is reached after the previous subscription has stopped. A failed
+    // first registration must also opt into the listener health check.
+    db.watcher_coverage.bind(Registration::new())?;
     let (tx, rx) = mpsc::sync_channel::<WatcherInput>(WATCHER_CHANNEL_CAPACITY);
     let stop_tx = tx.clone();
     let stop_requested = Arc::new(AtomicBool::new(false));
@@ -809,13 +938,53 @@ fn start_backend_watcher_session<R: Runtime>(
         }
     })?;
 
-    register_native_watcher_roots(&mut watcher, &roots)?;
+    let registered =
+        register_native_watcher_roots(&roots, |root| register(&mut watcher, root), thread::sleep)?;
+    if registered.len() != roots.len() {
+        emit_file_watcher_error(&app, "watcher_registration_failed".to_string());
+    }
+    let live = Arc::new(
+        registered
+            .iter()
+            .map(|p| crate::path_identity::normalize_for_compare(p))
+            .collect::<HashSet<_>>(),
+    );
+    // A snapshot already running when this listener was attached may have
+    // missed a change. Fence it before publishing the registration. Changes
+    // after watch() are already queued, including the overflow signal.
+    let running = db
+        .list_scan_roots()
+        .map_err(|_| WatcherError::Coverage)?
+        .into_iter()
+        .filter(|root| {
+            root.active_run_id.is_some()
+                && live.contains(&crate::path_identity::normalize_text_for_compare(
+                    &root.normalized_path,
+                ))
+        })
+        .map(|root| root.id)
+        .collect::<HashSet<_>>();
+    if !running.is_empty() {
+        db.record_watcher_gap(
+            Some(&running),
+            "watcher_registration_gap",
+            "Scan overlapped a listener change. Reconciliation is required.",
+        )
+        .map_err(|_| WatcherError::Coverage)?;
+    }
+    let registration = Arc::downgrade(&live);
+    let coverage = db.watcher_coverage.clone();
 
+    let (installed, wait_for_install) = mpsc::channel();
     let loop_stop_requested = Arc::clone(&stop_requested);
     let handle = thread::Builder::new()
         .name("fylura-file-watcher-backend".to_string())
         .spawn(move || {
             let _watcher = watcher;
+            let _live = live;
+            if wait_for_install.recv() != Ok(true) {
+                return;
+            }
             run_backend_watcher_loop(
                 app,
                 rx,
@@ -829,47 +998,73 @@ fn start_backend_watcher_session<R: Runtime>(
         })
         .map_err(WatcherError::Thread)?;
 
-    Ok(WatcherSession::with_worker(
-        roots,
-        stop_tx,
-        stop_requested,
-        handle,
-    ))
+    let session = WatcherSession::with_worker(registered, stop_tx, stop_requested, handle);
+    let bound = coverage.bind(registration);
+    installed
+        .send(bound.is_ok())
+        .map_err(|_| WatcherError::Coverage)?;
+    bound?;
+    Ok(session)
 }
 
+// Retry as a batch: the delay is bounded independently of the root count.
+// A failed root must neither uninstall its siblings nor appear in ready events.
+// A later explicit reload can retry because active and requested roots differ.
 fn register_native_watcher_roots(
-    watcher: &mut RecommendedWatcher,
     roots: &[PathBuf],
-) -> Result<(), WatcherError> {
-    for root in roots {
-        let scoped_path = native_qa_watcher_trace_relative_path(root);
-        if let Some(path) = scoped_path.as_deref() {
-            native_qa_watcher_trace("watch_registration_attempt", || {
-                format!("path={path} recursive=true")
-            });
+    mut register: impl FnMut(&Path) -> notify::Result<()>,
+    mut pause: impl FnMut(Duration),
+) -> Result<Vec<PathBuf>, WatcherError> {
+    let mut pending: Vec<_> = roots.iter().collect();
+    let mut registered = HashSet::new();
+    let mut last_error = None;
+    for delay in [
+        Duration::ZERO,
+        WATCHER_RETRY_DELAYS[0],
+        WATCHER_RETRY_DELAYS[1],
+    ] {
+        if pending.is_empty() {
+            break;
         }
-        match watcher.watch(root, RecursiveMode::Recursive) {
-            Ok(()) => {
-                if let Some(path) = scoped_path {
-                    native_qa_watcher_trace("watch_registration_result", || {
-                        format!("path={path} result=success")
-                    });
-                }
+        if !delay.is_zero() {
+            pause(delay);
+        }
+        pending.retain(|root| {
+            let scoped_path = native_qa_watcher_trace_relative_path(root);
+            if let Some(path) = scoped_path.as_deref() {
+                native_qa_watcher_trace("watch_registration_attempt", || {
+                    format!("path={path} recursive=true")
+                });
             }
-            Err(error) => {
-                if let Some(path) = scoped_path {
-                    native_qa_watcher_trace("watch_registration_result", || {
-                        format!("path={path} result=error")
-                    });
-                }
-                return Err(error.into());
+            let result = register(root);
+            if let Some(path) = scoped_path {
+                native_qa_watcher_trace("watch_registration_result", || {
+                    let result = if result.is_ok() { "success" } else { "error" };
+                    format!("path={path} result={result}")
+                });
             }
+            if let Err(error) = result {
+                last_error = Some(error);
+                return true;
+            }
+            registered.insert(*root);
+            false
+        });
+    }
+    if registered.is_empty() {
+        if let Some(error) = last_error {
+            return Err(error.into());
         }
     }
     native_qa_watcher_trace("watch_registration_complete", || {
-        format!("registered_root_count={}", roots.len())
+        format!("registered_root_count={}", registered.len())
     });
-    Ok(())
+    // Keep the requested order even when a retry succeeded.
+    Ok(roots
+        .iter()
+        .filter(|root| registered.contains(*root))
+        .cloned()
+        .collect())
 }
 
 fn emit_watcher_ready<R: Runtime>(
@@ -1518,39 +1713,22 @@ fn begin_watcher_batch<R: Runtime>(
 fn mark_all_roots_for_reconciliation<R: Runtime>(
     app: &AppHandle<R>,
     db: &Database,
-    error_code: &str,
-    message: &str,
-) {
-    match bounded_retry(
-        3,
-        || db.record_watcher_gap(None, error_code, message),
-        |attempt| thread::sleep(WATCHER_RETRY_DELAYS[attempt]),
-    ) {
+    record_gap: impl FnMut() -> Result<Vec<String>, DbError>,
+) -> Result<(), WatcherError> {
+    match bounded_retry(3, record_gap, |attempt| {
+        thread::sleep(WATCHER_RETRY_DELAYS[attempt])
+    }) {
         Ok(roots) => {
             for root_id in roots {
                 emit_watcher_reconciliation_status(app, db, &root_id, None);
             }
         }
-        Err(error) => emit_file_watcher_error(app, error.to_string()),
+        Err(error) => {
+            emit_file_watcher_error(app, error.to_string());
+            return Err(WatcherError::Coverage);
+        }
     }
-}
-
-fn mark_watcher_reload_gap<R: Runtime>(
-    app: &AppHandle<R>,
-    db: &Database,
-    _old_roots: &[PathBuf],
-    _new_roots: &[PathBuf],
-) {
-    // A notify watcher cannot prove that no filesystem event arrived between
-    // stopping the old session and installing the new one. Mark every enabled
-    // managed root before the new session starts so the next scheduler pass
-    // performs a durable reconciliation instead of relying on the event stream.
-    mark_all_roots_for_reconciliation(
-        app,
-        db,
-        "watcher_reload_gap",
-        "Watcher settings reload created a listening gap; a managed reconciliation is required.",
-    );
+    Ok(())
 }
 
 pub(crate) fn emit_watcher_reconciliation_status<R: Runtime>(
@@ -1750,7 +1928,7 @@ mod tests {
     }
 
     #[test]
-    fn settings_reload_still_schedules_pending_roots_after_runtime_restart_failure() {
+    fn settings_reload_skips_scheduling_after_runtime_restart_failure() {
         let schedule_attempted = Cell::new(false);
         let result = restart_and_schedule_for_settings(
             || Err(SettingsWatcherReloadFailure::RuntimeRestart),
@@ -1760,7 +1938,7 @@ mod tests {
             },
         );
 
-        assert!(schedule_attempted.get());
+        assert!(!schedule_attempted.get());
         assert_eq!(result, Err(SettingsWatcherReloadFailure::RuntimeRestart));
     }
 
@@ -1814,7 +1992,10 @@ mod tests {
             .restart_with_roots(
                 roots.clone(),
                 |paths| Ok(WatcherSession::new(paths, || {})),
-                |_, _| gap.set(true),
+                |_, _| {
+                    gap.set(true);
+                    Ok(())
+                },
             )
             .unwrap());
         assert!(gap.get());
@@ -1855,7 +2036,7 @@ mod tests {
             .restart_with_roots(
                 Vec::new(),
                 |_| panic!("empty roots should not start"),
-                |_, _| {},
+                |_, _| Ok(()),
             )
             .expect("empty roots");
 
@@ -1884,7 +2065,7 @@ mod tests {
                         active_for_first.fetch_sub(1, Ordering::SeqCst);
                     }))
                 },
-                |_, _| {},
+                |_, _| Ok(()),
             )
             .expect("start first owner");
 
@@ -1906,6 +2087,7 @@ mod tests {
                     assert_eq!(old_roots, &[PathBuf::from("/tmp/root-a")]);
                     assert_eq!(new_roots, &[PathBuf::from("/tmp/root-b")]);
                     gaps_for_second.fetch_add(1, Ordering::SeqCst);
+                    Ok(())
                 },
             )
             .expect("handoff to second owner");
@@ -1932,6 +2114,7 @@ mod tests {
                 assert!(old_roots.is_empty());
                 assert_eq!(new_roots, &[PathBuf::from("/tmp/root-a")]);
                 gaps_for_callback.fetch_add(1, Ordering::SeqCst);
+                Ok(())
             },
         );
 
@@ -1953,7 +2136,7 @@ mod tests {
         let result = manager.restart_with_roots(
             vec![root.clone()],
             |_| Err(WatcherError::StateLock),
-            |_, _| {},
+            |_, _| Ok(()),
         );
 
         assert!(matches!(result, Err(WatcherError::StateLock)));
@@ -1979,7 +2162,7 @@ mod tests {
                         active_for_first.fetch_sub(1, Ordering::SeqCst);
                     }))
                 },
-                |_, _| {},
+                |_, _| Ok(()),
             )
             .expect("start old owner");
 
@@ -1999,6 +2182,7 @@ mod tests {
                 assert_eq!(old_roots, &[PathBuf::from("/tmp/root-a")]);
                 assert_eq!(new_roots, &[PathBuf::from("/tmp/root-b")]);
                 gaps_for_callback.fetch_add(1, Ordering::SeqCst);
+                Ok(())
             },
         );
 
@@ -3150,8 +3334,29 @@ mod tests {
         let before = db.get_scan_root_health(Some(&id), None).unwrap();
         assert_eq!(before.watcher_revision, before.watcher_applied_revision);
         assert!(!before.needs_reconciliation);
+        let manager = app.state::<FileWatcherManager>();
+        initialize_file_watcher(
+            app.handle().clone(),
+            &manager,
+            &db,
+            &ScanJobManager::default(),
+            &DedupeJobManager::default(),
+            &settings,
+        );
+        let pending = db.get_scan_root_health(Some(&id), None).unwrap();
+        assert!(pending.needs_reconciliation);
         assert_eq!(
-            recover_watcher_reconciliation_state(app.handle().clone(), db.clone()).unwrap(),
+            pending.watcher_last_error_code.as_deref(),
+            Some("watcher_session_gap")
+        );
+        assert_eq!(pending.current_generation, before.current_generation);
+        assert!(pending.active_run_id.is_none());
+        assert_eq!(
+            db.conn()
+                .unwrap()
+                .query_row("SELECT COUNT(*) FROM scan_runs", [], |row| row
+                    .get::<_, i64>(0))
+                .unwrap(),
             1
         );
         assert!(
@@ -3176,7 +3381,392 @@ mod tests {
                 |row| row.get(0),
             )
             .unwrap();
+        // The mock app owns the manager and the worker holds an app handle.
+        // Use production shutdown to release the database before fixture drop.
+        stop_file_watcher_for_shutdown(&manager, &db).unwrap();
         assert!(visible);
+    }
+
+    #[cfg(feature = "performance-test-tauri")]
+    fn complete_snapshot<R: Runtime>(app: &AppHandle<R>, db: &Database, root: &Path) {
+        let run = crate::scanner::start_performance_managed_scan(
+            app.clone(),
+            db.clone(),
+            ScanJobManager::default(),
+            DedupeJobManager::default(),
+            root.to_owned(),
+            format!("coverage-{}", uuid::Uuid::new_v4()),
+            "background",
+        )
+        .unwrap();
+        run.worker.join().unwrap();
+        assert_eq!(
+            db.get_scan_run_record(&run.run_id).unwrap().dto.status,
+            "completed"
+        );
+    }
+
+    #[cfg(feature = "performance-test-tauri")]
+    #[test]
+    fn clean_shutdown_and_pending_relaunch_do_not_dispatch_or_reset_budget() {
+        let fixture = WatcherTestTree::new("clean-stop");
+        let root = fixture.0.join("managed");
+        fs::create_dir(&root).unwrap();
+        let db = Database::open(fixture.0.join("state.sqlite3")).unwrap();
+        let settings = AppSettings {
+            default_scan_folders: vec![
+                scan_root("managed", &root.to_string_lossy(), true),
+                scan_root(
+                    "disabled",
+                    &fixture.0.join("disabled").to_string_lossy(),
+                    false,
+                ),
+            ],
+            ..AppSettings::default()
+        };
+        crate::settings::save_app_settings(&db, &settings).unwrap();
+        let app = tauri::test::mock_app();
+        let manager = FileWatcherManager::default();
+        let start = || {
+            initialize_file_watcher(
+                app.handle().clone(),
+                &manager,
+                &db,
+                &ScanJobManager::default(),
+                &DedupeJobManager::default(),
+                &settings,
+            )
+        };
+        start();
+        complete_snapshot(app.handle(), &db, &root);
+        let id = db.list_watcher_root_configs().unwrap()[0].id.clone();
+        let health = || db.get_scan_root_health(Some(&id), None).unwrap();
+        assert_eq!(health().health_status, "healthy");
+        stop_file_watcher_for_shutdown(&manager, &db).unwrap();
+        let state = || -> (i64, i64, i64, i64) {
+            db.conn()
+                .unwrap()
+                .query_row(
+                    "SELECT watcher_revision, revision, (SELECT COUNT(*) FROM scan_runs),
+                        (SELECT revision FROM dedupe_authority_state WHERE id=1)
+                 FROM scan_roots WHERE id=?1",
+                    [&id],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+                )
+                .unwrap()
+        };
+        let before = state();
+        assert_eq!(before.2, 1);
+        fs::write(root.join("offline.txt"), b"offline").unwrap();
+        start();
+        assert_eq!(state(), before);
+        assert!(health().needs_reconciliation);
+        assert_eq!(
+            health().watcher_last_error_code.as_deref(),
+            Some("watcher_shutdown_gap")
+        );
+        db.mark_watcher_reconciliation(&id, "watcher_reconciliation_retry_exhausted", "existing")
+            .unwrap();
+        let exhausted = state();
+        stop_file_watcher_for_shutdown(&manager, &db).unwrap();
+        start();
+        assert_eq!(state(), exhausted);
+        assert_eq!(
+            health().watcher_last_error_code.as_deref(),
+            Some("watcher_reconciliation_retry_exhausted")
+        );
+    }
+
+    #[cfg(feature = "performance-test-tauri")]
+    #[test]
+    fn all_registrations_failed_does_not_let_a_manual_snapshot_claim_coverage() {
+        let fixture = WatcherTestTree::new("no-registration");
+        let root = fixture.0.join("managed");
+        fs::create_dir(&root).unwrap();
+        let db = Database::open(fixture.0.join("state.sqlite3")).unwrap();
+        let settings = AppSettings {
+            default_scan_folders: vec![scan_root("managed", &root.to_string_lossy(), true)],
+            ..AppSettings::default()
+        };
+        crate::settings::save_app_settings(&db, &settings).unwrap();
+        db.sync_file_library_watcher_roots(&settings.default_scan_folders)
+            .unwrap();
+        let app = tauri::test::mock_app();
+        let manager = FileWatcherManager::default();
+        let jobs = ScanJobManager::default();
+        let dedupe = DedupeJobManager::default();
+        let mut attempts = 0;
+        let result = start_backend_watcher_session(
+            app.handle().clone(),
+            vec![root.clone()],
+            db.clone(),
+            jobs.clone(),
+            dedupe.clone(),
+            |_, _| {
+                attempts += 1;
+                Err(notify::Error::generic("fixture failure"))
+            },
+        );
+        assert!(matches!(result, Err(WatcherError::Notify(_))));
+        assert_eq!(attempts, 3);
+        complete_snapshot(app.handle(), &db, &root);
+        let missed = db
+            .get_scan_root_health(None, Some(&root.to_string_lossy()))
+            .unwrap();
+        assert!(missed.needs_reconciliation);
+        assert_eq!(missed.health_status, "reconciliation_required");
+        let file = root.join("after-scan.txt");
+        fs::write(&file, b"offline").unwrap();
+        reload_file_watcher_for_settings(
+            app.handle().clone(),
+            &manager,
+            &db,
+            &jobs,
+            &dedupe,
+            &settings,
+        )
+        .unwrap();
+        let recovered =
+            wait_for_watcher_root_reconciliation(&db, &missed.id, missed.watcher_revision);
+        assert_eq!(recovered.health_status, "healthy");
+        assert!(recovered.current_generation > missed.current_generation);
+        assert!(db
+            .conn()
+            .unwrap()
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM files WHERE path=?1 AND is_stale=0)",
+                [normalize_path(&file)],
+                |row| row.get::<_, bool>(0),
+            )
+            .unwrap());
+    }
+
+    #[cfg(feature = "performance-test-tauri")]
+    #[test]
+    fn failed_registration_survives_snapshot_until_live_reconciliation_and_keeps_sibling() {
+        let fixture = WatcherTestTree::new("partial-registration");
+        let a = fixture.0.join("available");
+        let b = fixture.0.join("failed");
+        fs::create_dir(&a).unwrap();
+        fs::create_dir(&b).unwrap();
+        let settings = AppSettings {
+            default_scan_folders: vec![
+                scan_root("a", &a.to_string_lossy(), true),
+                scan_root("b", &b.to_string_lossy(), true),
+            ],
+            ..AppSettings::default()
+        };
+        let app = tauri::test::mock_app();
+        let db = Database::open(fixture.0.join("state.sqlite3")).unwrap();
+        crate::settings::save_app_settings(&db, &settings).unwrap();
+        db.sync_file_library_watcher_roots(&settings.default_scan_folders)
+            .unwrap();
+        let manager = FileWatcherManager::default();
+        let jobs = ScanJobManager::default();
+        let dedupe = DedupeJobManager::default();
+        let roots = vec![
+            normalize_watch_root(&b).unwrap(),
+            normalize_watch_root(&a).unwrap(),
+        ];
+        let mut attempts = (0, 0);
+        manager
+            .restart_with_roots(
+                roots,
+                |roots| {
+                    start_backend_watcher_session(
+                        app.handle().clone(),
+                        roots,
+                        db.clone(),
+                        jobs.clone(),
+                        dedupe.clone(),
+                        |watcher, path| {
+                            if path.ends_with("failed") {
+                                attempts.1 += 1;
+                                Err(notify::Error::generic("fixture failure"))
+                            } else {
+                                attempts.0 += 1;
+                                watcher.watch(path, RecursiveMode::Recursive)
+                            }
+                        },
+                    )
+                },
+                |_, _| unreachable!(),
+            )
+            .unwrap();
+        assert_eq!(attempts, (1, 3));
+        assert_eq!(manager.active_roots().unwrap(), [a.canonicalize().unwrap()]);
+        complete_snapshot(app.handle(), &db, &a);
+        complete_snapshot(app.handle(), &db, &b);
+        let health = |p: &Path| {
+            db.get_scan_root_health(None, Some(&p.to_string_lossy()))
+                .unwrap()
+        };
+        assert_eq!(health(&a).health_status, "healthy");
+        let missed = health(&b);
+        assert!(missed.needs_reconciliation);
+        assert_eq!(
+            missed.watcher_last_error_code.as_deref(),
+            Some("watcher_registration_failed")
+        );
+        let persisted: bool = db.conn().unwrap().query_row(
+            "SELECT needs_reconciliation=1 AND health_status='reconciliation_required' AND watcher_last_error_code='watcher_registration_failed' FROM scan_roots WHERE id=?1", [&missed.id], |row| row.get(0)).unwrap();
+        assert!(persisted);
+        assert_eq!(
+            crate::scanner::schedule_watcher_reconciliations(
+                app.handle().clone(),
+                db.clone(),
+                jobs.clone(),
+                dedupe.clone()
+            )
+            .unwrap(),
+            0
+        );
+        let sibling = health(&a);
+        fs::write(a.join("still-watched.txt"), b"live").unwrap();
+        wait_for_watcher_root_reconciliation(&db, &sibling.id, sibling.watcher_revision + 1);
+        assert_eq!(health(&b).current_generation, missed.current_generation);
+        let file = b.join("between.txt");
+        fs::write(&file, b"unobserved").unwrap();
+        reload_file_watcher_for_settings(
+            app.handle().clone(),
+            &manager,
+            &db,
+            &jobs,
+            &dedupe,
+            &settings,
+        )
+        .unwrap();
+        assert_eq!(manager.active_roots().unwrap().len(), 2);
+        let recovered =
+            wait_for_watcher_root_reconciliation(&db, &missed.id, missed.watcher_revision);
+        assert_eq!(recovered.health_status, "healthy");
+        assert!(recovered.current_generation > missed.current_generation);
+        assert!(db
+            .conn()
+            .unwrap()
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM files WHERE path=?1 AND is_stale=0)",
+                [normalize_path(&file)],
+                |row| row.get::<_, bool>(0)
+            )
+            .unwrap());
+        wait_for_watcher_root_reconciliation(&db, &health(&a).id, 1);
+        drop(manager);
+        assert!(health(&a).needs_reconciliation);
+        assert!(health(&b).needs_reconciliation);
+    }
+
+    #[cfg(feature = "performance-test-tauri")]
+    #[test]
+    fn recovery_sql_failure_is_nonfatal_visible_and_retryable() {
+        use tauri::Listener;
+        let fixture = WatcherTestTree::new("recovery-failure");
+        let root = fixture.0.join("managed");
+        fs::create_dir(&root).unwrap();
+        let settings = AppSettings {
+            default_scan_folders: vec![scan_root("root", &root.to_string_lossy(), true)],
+            ..AppSettings::default()
+        };
+        let app = tauri::test::mock_app();
+        let db = Database::open(fixture.0.join("state.sqlite3")).unwrap();
+        crate::settings::save_app_settings(&db, &settings).unwrap();
+        db.sync_file_library_watcher_roots(&settings.default_scan_folders)
+            .unwrap();
+        complete_snapshot(app.handle(), &db, &root);
+        let id = db.list_watcher_root_configs().unwrap()[0].id.clone();
+        db.conn().unwrap().execute_batch(
+            "CREATE TRIGGER fixture_recovery_failure BEFORE UPDATE OF watcher_revision ON scan_roots BEGIN SELECT RAISE(ABORT, 'fixture'); END;"
+        ).unwrap();
+        let manager = FileWatcherManager::default();
+        let jobs = ScanJobManager::default();
+        let dedupe = DedupeJobManager::default();
+        let (tx, rx) = mpsc::channel();
+        app.listen_any(WATCHER_ERROR_EVENT_NAME, move |e| {
+            let _ = tx.send(e.payload().to_owned());
+        });
+        initialize_file_watcher(
+            app.handle().clone(),
+            &manager,
+            &db,
+            &jobs,
+            &dedupe,
+            &settings,
+        );
+        assert!(rx
+            .recv_timeout(Duration::from_secs(1))
+            .unwrap()
+            .contains("watcher_recovery_failure"));
+        assert!(manager.active_roots().unwrap().is_empty());
+        assert!(
+            db.get_scan_root_health(Some(&id), None)
+                .unwrap()
+                .needs_reconciliation
+        );
+        assert_eq!(
+            db.list_scan_roots().unwrap()[0].health_status,
+            "reconciliation_required"
+        );
+        assert!(crate::settings::get_app_settings(&db).is_ok());
+        #[cfg(any(target_os = "windows", target_os = "macos"))]
+        {
+            use crate::file_workspace::{
+                integration::{
+                    types::{BrowseOpenRequest, BrowseStartEnumerationRequest},
+                    FileWorkspaceRuntime,
+                },
+                WorkspacePlatform,
+            };
+            use crate::platform::macos::quick_look::MacThumbnailService;
+
+            let ordinary = fixture.0.join("ordinary");
+            fs::create_dir(&ordinary).unwrap();
+            fs::write(ordinary.join("visible.txt"), b"files").unwrap();
+            let files = FileWorkspaceRuntime::new(
+                db.clone(),
+                MacThumbnailService::new(fixture.0.join("thumbs")),
+                fixture.0.join("cache"),
+            )
+            .unwrap();
+            let opened = files
+                .open_browse(BrowseOpenRequest {
+                    platform: if cfg!(windows) {
+                        WorkspacePlatform::Windows
+                    } else {
+                        WorkspacePlatform::Macos
+                    },
+                    routing_hint: ordinary.to_string_lossy().into_owned(),
+                    display_hint: None,
+                    global_entry_id: None,
+                })
+                .unwrap();
+            let page = files
+                .start_enumeration(BrowseStartEnumerationRequest {
+                    session_id: opened.session_id,
+                    request_id: "watcher-degraded".into(),
+                    path_ref: opened.root_path_ref,
+                    page_size: 16,
+                    query: Default::default(),
+                })
+                .unwrap();
+            assert!(page.entries.iter().any(|entry| entry.name == "visible.txt"));
+        }
+        db.conn()
+            .unwrap()
+            .execute_batch("DROP TRIGGER fixture_recovery_failure")
+            .unwrap();
+        reload_file_watcher_for_settings(
+            app.handle().clone(),
+            &manager,
+            &db,
+            &jobs,
+            &dedupe,
+            &settings,
+        )
+        .unwrap();
+        assert_eq!(
+            wait_for_watcher_root_reconciliation(&db, &id, 1).health_status,
+            "healthy"
+        );
     }
 
     #[cfg(feature = "performance-test-tauri")]
@@ -3242,12 +3832,14 @@ mod tests {
             .get_scan_root_health(None, Some(&root_path.to_string_lossy()))
             .expect("read root before overflow");
 
-        mark_all_roots_for_reconciliation(
-            &app_handle,
-            &db,
-            "watcher_overflow",
-            "The bounded watcher queue overflowed; a managed scan is required.",
-        );
+        mark_all_roots_for_reconciliation(&app_handle, &db, || {
+            db.record_watcher_gap(
+                None,
+                "watcher_overflow",
+                "The bounded watcher queue overflowed. A managed scan is required.",
+            )
+        })
+        .unwrap();
 
         let after = db
             .get_scan_root_health(Some(&before.id), None)
@@ -3464,31 +4056,20 @@ mod tests {
                         shutdowns.fetch_add(1, Ordering::SeqCst);
                     }))
                 },
-                |_, _| {},
+                |_, _| Ok(()),
             )
             .expect("restart test session");
     }
 }
 
-fn normalize_watch_roots(paths: Vec<PathBuf>) -> Result<Vec<PathBuf>, WatcherError> {
-    let mut roots = Vec::new();
-
-    for path in paths {
-        if !path.exists() {
-            return Err(WatcherError::MissingPath(normalize_path(&path)));
-        }
-        if !path.is_dir() {
-            return Err(WatcherError::NotDirectory(normalize_path(&path)));
-        }
-
-        let canonical = path.canonicalize()?;
-        if roots.iter().any(|root| root == &canonical) {
-            continue;
-        }
-        roots.push(canonical);
+fn normalize_watch_root(path: &Path) -> Result<PathBuf, WatcherError> {
+    if !path.exists() {
+        return Err(WatcherError::MissingPath(normalize_path(path)));
     }
-
-    Ok(roots)
+    if !path.is_dir() {
+        return Err(WatcherError::NotDirectory(normalize_path(path)));
+    }
+    Ok(path.canonicalize()?)
 }
 
 fn is_ignored_path(path: &Path) -> bool {

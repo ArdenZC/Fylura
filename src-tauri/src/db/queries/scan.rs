@@ -1691,6 +1691,32 @@ impl Database {
         Ok(rows)
     }
 
+    fn with_listener_health(&self, mut root: ScanRootDto) -> ScanRootDto {
+        if root.enabled
+            && root.source_kind == "file_library"
+            && !self.watcher_coverage.covers(&root.normalized_path)
+        {
+            root.needs_reconciliation = true;
+            if !matches!(
+                root.health_status.as_str(),
+                "missing" | "permission_required" | "scanning"
+            ) {
+                root.health_status = "reconciliation_required".to_string();
+                if !root.watcher_rule_recovery_required
+                    && !root
+                        .watcher_last_error_code
+                        .as_deref()
+                        .is_some_and(|code| code.ends_with("retry_exhausted"))
+                {
+                    root.watcher_last_error_code = Some("watcher_registration_failed".to_string());
+                    root.watcher_last_error_message =
+                        Some("No active file watcher. Retry from settings.".to_string());
+                }
+            }
+        }
+        root
+    }
+
     pub(crate) fn list_scan_roots(&self) -> Result<Vec<ScanRootDto>, DbError> {
         let conn = self.conn()?;
         let mut statement = conn.prepare(
@@ -1710,7 +1736,10 @@ impl Database {
             .query_map([], scan_root_from_row)
             .map_err(DbError::from)?
             .collect::<Result<Vec<_>, _>>()?;
-        Ok(rows)
+        Ok(rows
+            .into_iter()
+            .map(|root| self.with_listener_health(root))
+            .collect())
     }
 
     pub(crate) fn next_watcher_reconciliation_admission(
@@ -1830,6 +1859,7 @@ impl Database {
             params![root_id, normalized_path],
             scan_root_from_row,
         )
+        .map(|root| self.with_listener_health(root))
         .map_err(DbError::from)
     }
 
@@ -1925,7 +1955,7 @@ impl Database {
                 ],
             )?;
         }
-        tx.execute(
+        let invalidated_groups = tx.execute(
             r#"
             UPDATE duplicate_groups
             SET status = 'stale',
@@ -1956,7 +1986,9 @@ impl Database {
         for root_path in &disabled_roots {
             invalidate_analysis_findings_for_root_tx(&tx, root_path)?;
         }
-        if !disabled_roots.is_empty() {
+        // Replaying unchanged disabled settings at startup isn't another
+        // scope change. Still invalidate actual removals and stale groups.
+        if invalidated_groups != 0 || root_cursor_transitions.values().any(Option::is_none) {
             bump_dedupe_authority_tx(&tx, "rebuild_required")?;
         }
         let root_cursor_transitions = root_cursor_transitions.into_iter().collect::<Vec<_>>();
@@ -2163,6 +2195,26 @@ impl Database {
         Ok(changed == 1)
     }
 
+    pub(crate) fn record_watcher_reload_gap(&self) -> Result<Vec<String>, DbError> {
+        self.record_watcher_gap_inner(
+            None,
+            "watcher_reload_gap",
+            "Watcher settings reload interrupted listening. Reconciliation is required.",
+            true,
+        )
+    }
+
+    pub(crate) fn record_watcher_shutdown_gap(&self) -> Result<Vec<String>, DbError> {
+        // A clean exit does not certify changes while the app is closed.
+        // Leave any earlier gap and its retry budget intact.
+        self.record_watcher_gap_inner(
+            None,
+            "watcher_shutdown_gap",
+            "Changes while the app is closed require reconciliation.",
+            true,
+        )
+    }
+
     /// A clean stop already records the handoff gap. After an abrupt exit
     /// there may be no write at all. Cover those roots with the same durable
     /// scan revision without resetting retries for an existing gap.
@@ -2204,7 +2256,7 @@ impl Database {
             let changed = tx.execute(
                 "UPDATE scan_roots
                  SET watcher_revision = CASE
-                         WHEN ?5 AND watcher_revision > watcher_applied_revision THEN watcher_revision
+                         WHEN ?5 AND active_run_id IS NULL AND watcher_revision > watcher_applied_revision THEN watcher_revision
                          ELSE watcher_revision + 1 END,
                      watcher_last_event_at = ?1,
                      watcher_last_error_code = ?2, watcher_last_error_message = ?3,
@@ -2215,7 +2267,7 @@ impl Database {
                      END,
                      revision = revision + 1, updated_at = ?1
                  WHERE id = ?4 AND enabled = 1 AND source_kind = 'file_library'
-                   AND (?5 = 0 OR (needs_reconciliation = 0 AND watcher_rule_recovery_required = 0))",
+                   AND (?5 = 0 OR active_run_id IS NOT NULL OR (needs_reconciliation = 0 AND watcher_rule_recovery_required = 0))",
                 params![now, error_code, error_message, root.id, only_if_uncovered],
             )?;
             if changed == 1 {
@@ -3123,11 +3175,12 @@ impl Database {
             root_watcher_error_code,
             root_watcher_error_message,
             root_rule_recovery_required,
-        ): (Option<String>, Option<String>, bool) =
+            requires_listener,
+        ): (Option<String>, Option<String>, bool, bool) =
             tx.query_row(
-                "SELECT watcher_last_error_code, watcher_last_error_message, watcher_rule_recovery_required FROM scan_roots WHERE id = ?1",
+                "SELECT watcher_last_error_code, watcher_last_error_message, watcher_rule_recovery_required, enabled = 1 AND source_kind = 'file_library' FROM scan_roots WHERE id = ?1",
                 params![record.dto.scan_root_id],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get::<_, i64>(2)? != 0)),
+                |row| Ok((row.get(0)?, row.get(1)?, row.get::<_, i64>(2)? != 0, row.get(3)?)),
             )?;
         if record.dto.status == input.terminal_status {
             let repeated_ownership_matches = record.dto.revision == expected_run_revision
@@ -3277,7 +3330,12 @@ impl Database {
             ));
         }
 
-        let health = if watcher_changed_during_scan || rule_failure_pending {
+        // A completed snapshot is valid evidence for the run only. It cannot
+        // certify continuous coverage when the native subscription is absent.
+        let unmonitored = durable_success
+            && requires_listener
+            && !self.watcher_coverage.covers(&record.dto.root_path);
+        let health = if watcher_changed_during_scan || rule_failure_pending || unmonitored {
             "reconciliation_required"
         } else if success {
             if effective_terminal_status == "completed_with_warnings" {
@@ -3316,12 +3374,14 @@ impl Database {
                     ELSE watcher_last_applied_at
                 END,
                 watcher_last_error_code = CASE
+                    WHEN ?16 = 1 THEN 'watcher_registration_failed'
                     WHEN ?14 = 1 THEN NULL
                     WHEN ?13 = 1 THEN COALESCE(?5, watcher_last_error_code)
                     WHEN ?2 = 1 AND watcher_revision >= ?12 THEN NULL
                     ELSE watcher_last_error_code
                 END,
                 watcher_last_error_message = CASE
+                    WHEN ?16 = 1 THEN 'No active file watcher. Retry from settings.'
                     WHEN ?14 = 1 THEN NULL
                     WHEN ?13 = 1 THEN COALESCE(?6, watcher_last_error_message)
                     WHEN ?2 = 1 AND watcher_revision >= ?12 THEN NULL
@@ -3335,7 +3395,7 @@ impl Database {
                 last_successful_generation = CASE WHEN ?2 = 1 THEN ?3 ELSE last_successful_generation END,
                 last_full_scan_at = CASE WHEN ?2 = 1 THEN ?4 ELSE last_full_scan_at END,
                 needs_reconciliation = CASE
-                    WHEN ?2 = 1 AND ?13 = 0 THEN 0
+                    WHEN ?2 = 1 AND ?13 = 0 AND ?16 = 0 THEN 0
                     ELSE 1
                 END,
                 last_error_code = ?5,
@@ -3361,6 +3421,7 @@ impl Database {
                 bool_to_i64(rule_failure_pending),
                 bool_to_i64(rule_recovery_succeeded),
                 bool_to_i64(rule_failure_pending),
+                bool_to_i64(unmonitored),
             ],
         )?;
         if root_changed != 1 {

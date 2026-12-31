@@ -355,24 +355,14 @@ fn main() {
                 eprintln!("Global search hotkey setup failed (non-fatal): {error}");
             }
             qualification_startup_checkpoint("hotkey_setup_complete");
-            db.sync_file_library_watcher_roots(&app_settings.default_scan_folders)
-                .map_err(io::Error::other)?;
-            let watcher_manager = app.state::<FileWatcherManager>();
-            fylura_tauri::watcher::recover_watcher_reconciliation_state(
+            fylura_tauri::watcher::initialize_file_watcher(
                 app.handle().clone(),
-                db.clone(),
-            ).map_err(io::Error::other)?;
-            if let Err(error) = reload_file_watcher_for_settings(
-                app.handle().clone(),
-                &watcher_manager,
+                app.state::<FileWatcherManager>().inner(),
                 &db,
                 app.state::<ScanJobManager>().inner(),
                 app.state::<DedupeJobManager>().inner(),
                 &app_settings,
-            ) {
-                fylura_tauri::watcher::emit_file_watcher_error(app.handle(), error.clone());
-                eprintln!("File watcher init failed (non-fatal): {error}");
-            }
+            );
             qualification_startup_checkpoint("watcher_setup_complete");
 
             let automation_app = app.handle().clone();

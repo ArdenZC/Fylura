@@ -4,7 +4,7 @@ This is the migration ledger for compatibility paths that still have production 
 
 | Legacy component | Current callers | Current authority | Reason it still exists | Migration required | Deletion condition | Risk |
 | --- | --- | --- | --- | --- | --- | --- |
-| Legacy token aliases in `src/styles.css` (`--bg`, `--surface`, `--ink`, `--primary`, radius/easing aliases, and related names) | Automation dialogs, History/Restore surfaces, bootstrap/runtime UI, Timeline, Shell Chrome, Preview rows, and other older components. | `src/styles/tokens.css`, `src/styles.css` `--zc-*` tokens, and shared UI primitives. | The aliases are still used by production components that have not completed the design-token migration. | Migrate every caller to semantic `--zc-*` tokens and shared primitives; verify light/dark, high-contrast, and reduced-motion states. | A repository-wide production/reference search finds no alias usage except an explicit migration note, and visual regression coverage passes at supported densities and window sizes. | Removing aliases before callers migrate can produce silent color, radius, shadow, or motion regressions across older surfaces. |
+| Legacy token aliases in `src/styles.css` | No remaining production caller. | Semantic `--zc-*` tokens and shared primitives. | Phase 5 removed the definitions and migrated the callers. | Keep dynamic, portal and native states covered by their owners. | Source retirement complete. TD-007 still requires the supported native visual matrix. | Silent color, radius, shadow and motion changes remain possible outside sampled states. |
 
 ## Retired in this remediation
 
@@ -265,6 +265,67 @@ All measurements used isolated Windows fixtures. Rows from different commits or 
 - `cc7bf85a` passed Rust formatting, desktop all-target Clippy with warnings denied, 51 fallback/identity/authorization tests and all 2,910 frontend tests in 262 files. The combined desktop and performance-feature Rust library selection passed 1,608, failed 3 and ignored 61. All three failures were the uninstall symlink fixtures below. The selection filtered out 534 tests.
 - Five Windows tests failed during symbolic-link fixture creation with OS error 1314. Storage failures were `cleanup_root_symlink_to_current_temp_is_not_automatically_allowed` and `cleanup_root_symlinks_to_system_directories_are_rejected`. Uninstall failures were `cleanup_refuses_a_symlinked_app_data_root`, `cleanup_rejects_redirected_ancestor_and_hardlinked_database` and `pinned_cleanup_refuses_a_late_redirect_and_preserves_both_trees_and_keys`. The independent junction and hard-link checks passed. All five original tests remain required.
 - Continue [#487](https://github.com/ArdenZC/Fylura/issues/487) for installed and real-device qualification, including symlink permissions, native Shell/COM, OneDrive, multi-account SCM and uninstall, physical volumes, Apple Silicon, interruption and recovery. Cold application launch, resident service CPU, physical disk traffic and full-volume peaks remain unmeasured. No CI monitoring or merge. Owner and ChatGPT review remains pending.
+
+## Pre-release phase 5
+
+### Dependencies and earlier CI failures
+
+The code under review is `3513baa44eb26bbd653d7c709798d664c263e5f4` (tree `d47f5da2358b79f3e9f7ba6e897e1786bf6bc1b7`). Phase 5 starts at `f04fe063`. Master `b8702b58` contains #662. #663 remains a draft on master. Phase 3 awaits that merge. #664 targets phase 3. The two successive `git merge-tree` comparisons reproduce the phase 3 and phase 4 trees, including the fixes applied separately to each branch. Recheck against actual merges.
+
+| Candidate | Repair and Windows evidence |
+| --- | --- |
+| [#663](https://github.com/ArdenZC/Fylura/pull/663) `fe38fae3` | Unix now verifies the identity of the open handle with device and inode. Windows retains its native checks. The Task 06 preview uses actual files inside its authorized temporary root from creation. The 10k ledger case remains. The focused Rust suite passed 51 tests and ignored one benchmark. Running the release benchmark separately passed 100, 1k and 10k. The 1k dry run took 618.231 ms. |
+| `codex/phase3-integrated-database` `28738fde` | Same repairs on Schema 53 without replaying the WAL fixture. The focused Rust suite passed 51 tests and ignored one. |
+| [#664](https://github.com/ArdenZC/Fylura/pull/664) `9c8df31d` then `f04fe063` | Two Windows preview tests now create their own sources. The focused Rust suite passed 57 tests and ignored one at the first commit. U3 checks case conflicts separately. The original 135 unknown expectation failed. One known size mismatch leaves 134 unknown results. On the second commit the main U3 sequence passed, the interrupted multipane leg passed separately and the release benchmark passed with 670.525 ms for 1k dry run. |
+
+No hosted rerun result is claimed. Apple Silicon compilation and execution remain unverified here. No change to workflow, threshold, real user data or schema.
+
+### Responsibility and evidence
+
+| Work | Current owner and regression boundary |
+| --- | --- |
+| F6 `138ddb54` | Query V2 keeps indexed type, purpose, lifecycle, risk and confidence for detail, lists, sort, filters, counts, saved queries and selections. One optional `organizationAdvice` group in Inspector uses the live plan resolver. User corrections take priority. Historical provider actions cannot become current advice. Scope and provider changes advance the existing query revision. No row-by-row IPC, bidirectional write or advice filter. The shared Inspector and plan test covers current, corrected and expired results. Existing tests cover authorization, identity drift and paging. |
+| R23 `cc947a2e` | A window shares tag and saved view catalogs. Concurrent readers join a pending read and a late response cannot overwrite a later mutation. The pane retains applied view ID, query and selection. Four panes use two shared catalog projections in place of eight. |
+| R24 `3dbf7e5d`, `3c1d5d4c` | Settings and rule controllers own their lifetimes. Unmount aborts pending registration and releases listeners. An obsolete mock hid the real rule hook in the first full run. The replacement mounts it in StrictMode and checks one settings, catalog, rules and hotkey registration call, zero startup scans and no settings rewrite. TD-002 meets its ownership exit condition. |
+| R25 `14698752`, R-1 | Toolbar composes pane, clipboard, name, archive, progress and review hooks. Transfer review derives transfer, plan, conflict tickets, skip, keep-both and overwrite choices from one task, removing six state copies and one synchronization effect. Manual names use batched previews. Preview and confirmation still precede backend ticket validation, execution, Journal and Restore. |
+| R26 `d4bb7845`, `3513baa4` | Workbench owns layout. Session restore cannot replace newer navigation. Mutation refreshes coalesce across hidden panes. Q-4 accepts an explicitly selected available pair from a 41-item basket and drops stale comparisons. Smart views use the current Browse owner and name the actual substring filter. The two-pane regression switches .mp4 to .zip, checks the other pane and clears. N103, T-4, U-2 and R-4 retain native identity, activation and Shell acceptance requirements. |
+| R27 `b88ff17d` | Current committed row actions serve list and grid. Stable primitive layout inputs and immutable summary reuse keep selection changes local. Virtualization leaves cross-page authority with the backend. |
+| R28 `4a08591f` | Stale host, session or version invalidates an asset response. Only simultaneous identical image reads share a promise. Retired media unloads and releases URLs. T-5b retains bounded range handling above 16 MiB. Q-3 shows partial EPUB status. S-3 and T-3 distinguish missing, encrypted and unsupported document states. Keep Duplicate Copy Review and the native read gate. |
+| R29 `c2ddd4de`, X-3 | Retire 14 unused API aliases, four Restore DTOs, one preview error type and an unused runtime detection helper. Share transfer request typing and bounded binary subview parsing. Reject malformed frames, cancelled comparisons and unknown states. All registered commands and grants remain unchanged. The native command and permission lists remain separately maintained under TD-010. |
+| R30 `d6d3b9f3` | Replace 28 alias names with semantic tokens. Retire unused button, command strip, Browse row and pane selectors. Preserve dynamic classes, theme overrides, portal selectors and versioned stylesheets that still have contracts. TD-007 awaits native visual checks. |
+
+### Scale, timings and costs
+
+Physical lines from UTF-8 Git blobs at `f04fe063` and `3513baa4`. Counts include blank lines. Static registrations are source sites. They do not count simultaneous listeners.
+
+| Measure | Phase 4 | Phase 5 |
+| --- | ---: | ---: |
+| src TS, TSX and CSS files / lines | 469 / 118,131 | 479 / 117,527 |
+| Same, excluding browserMockApi and fileWorkspaceMockApi | 467 / 110,389 | 477 / 109,799 |
+| TS and TSX files / lines | 419 / 98,763 | 429 / 98,964 |
+| Over 800 / 1,000 / 1,500 TS or TSX lines | 20 / 17 / 6 | 20 / 16 / 5 |
+| Toolbar / Workbench / Runtime lines | 2,291 / 1,408 / 499 | 316 / 1,081 / 235 |
+| Zustand construction sites | 21 | 21 |
+| Direct window or document registrations / listenTo call sites | 106 / 31 | 106 / 31 |
+| Build command names / default grants / Search grants | 247 / 256 / 11 | 247 / 256 / 11 |
+| CSS files / lines / bytes | 50 / 19,368 / 566,703 | 50 / 18,563 / 546,482 |
+| Token references outside the alias declarations | 67 | 0 |
+| Production assets in bytes, JS / MJS / CSS | 3,318,919 / 1,375,838 / 693,153 | 3,326,771 / 1,375,838 / 673,726 |
+
+The extra 201 TS and TSX lines include guarded lifecycle cleanup, explicit ownership and wire validation. Moving code alone earns no reduction. The remaining files above 1,500 lines are the bilingual dictionary, shared domain definitions, Settings view and two development mocks. Keep the live contracts and UI together for review. Broad mock and tooling cleanup belongs to phase 6. The Rust diff spans five files with +98/−35 including in-module tests. Frontend tests span 15 files with +247/−34. One browser script changes by +22/−1. Five project, remediation and permission documents change by +88/−10.
+
+Two local Chromium comparisons used the same machine and fixtures. These are diagnostic observations. No native IPC, backend read latency or cold-start gain can be inferred.
+
+- At 1440×900 a development-only profiler varied the W2-11 logical Browse total across 1k, 10k and 100k. The page had 32 loaded entries, 25 rendered rows and 976 DOM elements in each case. After a warmup, Browse click to first row took 712/734/720 ms at `f04fe063` and 669/657/667 ms at `b88ff17d`. One selection ran the row body 150 times before and twice after. Commits stayed at 3/3/4. Forty scroll steps to y=1840 ran 3,008/2,950/2,882 row bodies before and 96 each after. Commits rose from 49 to 50. Frame interval P95 was 50/50/49.9 ms before and 33.4/49.9/49.9 ms after. The large cases show little frame-time change.
+- At 1920×1080, `f04fe063` to `d6d3b9f3`, one and four panes retained 1,061 and 1,309 DOM elements. After GC, JS heap grew from 29,793,444 to 30,941,612 bytes and from 31,869,932 to 32,555,004 bytes. In 30 selections with synthetic scan progress every 20 ms, click through two animation frames measured 165.1 to 134.3 ms P95. A concurrent browser run adds noise. Real scans, whole-process memory and filesystem pressure remain unmeasured.
+- W2-11 at `b88ff17d` passed eight lifecycle cycles at two sizes plus 1.25× and 2× density checks. The two final samples had 49 durable listeners, zero active thumbnails, 116/116 and 62/62 URLs created/revoked and one active timer each. The mounted thumbnail test enforces four concurrent requests and cancellation. The samples do not establish a leak-free native session.
+
+### Validation and remaining acceptance
+
+- At `138ddb54` the focused Rust suite passed 105 tests and ignored one benchmark. At `cc947a2e` the release query matrix passed. Common and complex first-page P95 measured 0.697 / 41.212 ms at 100k and 0.402 / 76.621 ms at 1M. The complex threshold remains 150 ms. Deferred exact count took 1,136.269 ms at 1M. These are synthetic SQLite rows. At `c2ddd4de` schema tests passed 36, migrations passed 21 with two older 100k migration benchmarks ignored. Rust format and desktop all-target Clippy passed. Rust source is identical across these phase 5 commits and `3513baa4`.
+- U3, W3-10, UX04 and Files folder drop passed at `d6d3b9f3`. The first full Vitest run exposed two obsolete startup harness failures resolved in `3c1d5d4c`. The expanded multipane browser test passed on the `3513baa4` production sources before adding its result label. At `3513baa4` Vitest passed 2,920 tests in 262 files including IPC and browser mock contracts. TypeScript, production build, performance architecture (50) and remediation (14) passed. The latter two counts overlap the full suite. U4, W2-06 and seven cleanup visibility cases also passed.
+- Five local Chromium checks at `3513baa4` covered Classic and Liquid Glass, light and dark, 980/1180/1440 widths, 1×/1.5×/2× density, reduced motion and forced colors across the sample. They exercised focus return, Escape, selection and overflow. Screen reader, native contrast and the full display matrix remain unverified.
+- [#487](https://github.com/ArdenZC/Fylura/issues/487) retains installed Windows, real shell activation, OneDrive, multi-user, external volume, restart, power loss and Apple Silicon acceptance. Five earlier Windows symlink failures remain open. The isolated privilege probe still returned OS 1314. No substitution with junctions. Real end-to-end AI organization, cleanup, Restore, active writer exit and cloud behavior require native fixtures. Preserve [#637](https://github.com/ArdenZC/Fylura/pull/637). Review and release decisions remain with the Owner. RELEASE=NO_GO.
 
 ## Review rule
 

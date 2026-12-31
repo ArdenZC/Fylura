@@ -1,10 +1,14 @@
 # Fylura Project Status
 
+2026-12-31 · [Phase 5](../remediation/LEGACY_RETIREMENT_PLAN.md#pre-release-phase-5) code `3513baa4` on `codex/phase5-frontend-remediation` starts at [phase 4 Draft #664](https://github.com/ArdenZC/Fylura/pull/664) `f04fe063`. Its base is phase 3 `codex/phase3-integrated-database` at `28738fde`. [Phase 2 Draft #663](https://github.com/ArdenZC/Fylura/pull/663) at `fe38fae3` targets master `b8702b58`, which includes #662. The stack incorporates the handle identity, preview fixture and browser comparison repairs. Reconcile the actual #663 merge before opening phase 3 against master. Recheck each subsequent base after its predecessor merges.
+
+F6 keeps indexed classification consistent across Query V2 and exposes current organization advice separately. R23–R30 cover runtime, Files, rendering, preview, IPC and styles. Schema 53 and current permission boundaries remain. Five Windows symlink fixture failures (OS 1314), installed Windows, physical volumes, cloud, interruption recovery and Apple Silicon acceptance remain with [#487](https://github.com/ArdenZC/Fylura/issues/487). Retain [#637](https://github.com/ArdenZC/Fylura/pull/637) for SIGBUS diagnosis. Hosted results after repair are unverified. Owner and ChatGPT source review pending. RELEASE=NO_GO.
+
+## Earlier candidate snapshots
+
 2026-12-31 · Phase 4 review candidate `codex/phase4-core-backend` at `cc7bf85a` builds on phase 3 `06635c89` and [phase 2 Draft #663](https://github.com/ArdenZC/Fylura/pull/663) at `d2c918bc`. The verified master is `b8702b58`. Keep Schema 53 on the stacked candidates. Reconcile each actual merge before targeting the next phase at master. No production data migration, merge or release approval. RELEASE=NO_GO.
 
 [Phase 4 implementation and measurements](../remediation/LEGACY_RETIREMENT_PLAN.md#pre-release-phase-4) cover R16–R22. Remaining blockers include five Windows symlink fixture failures (OS 1314), installed multi-session and cloud behavior, crash recovery and Apple Silicon acceptance in [#487](https://github.com/ArdenZC/Fylura/issues/487). Preserve [#637](https://github.com/ArdenZC/Fylura/pull/637) for SIGBUS diagnosis. Owner and ChatGPT source review pending.
-
-## Earlier candidate snapshots
 
 2026-12-31 · Phase 2 integration on `codex/phase2-integrated-classification` uses [#662](https://github.com/ArdenZC/Fylura/pull/662) as merged in `b8702b58`. The old branch remains a historical candidate. Q-1 and Q-2 separate queue receipts from live assessment, protect user corrections and isolate unreviewed learning. [Integration evidence](../remediation/LEGACY_RETIREMENT_PLAN.md#phase-2-integration-after-662) records remaining checks. Schema 52. RELEASE=NO_GO.
 

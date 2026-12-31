@@ -184,7 +184,7 @@ export function useFileManagementSurface(surface: ManagementSurface, enabled = t
     }
     useFileManagementStore.setState((state) => {
       const entry = state.surfaces[paneId]; if (entry?.owner !== owner) return {};
-      return { surfaces: { ...state.surfaces }, ...(state.activePaneId === paneId ? { owner, surface: entry.read } : {}) };
+      return { surfaces: { ...state.surfaces, [paneId]: { ...entry } }, ...(state.activePaneId === paneId ? { owner, surface: entry.read } : {}) };
     });
   }, [owner, paneId, surface.signature, pane?.routingHint, pane?.focused]);
 }

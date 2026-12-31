@@ -12,8 +12,7 @@ use std::{fs, path::Path};
 ))]
 use std::path::PathBuf;
 
-const APP_IDENTIFIER: &str = "com.startlan.fylura";
-const DATABASE_NAME: &str = "fylura.sqlite3";
+use crate::app_data::{redirected, APP_IDENTIFIER, DATABASE_NAME};
 const SAFE_TRASH_NAMES: &[&str] = &["safe-trash", ".fylura-trash", ".zen-canvas-trash"];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -26,17 +25,6 @@ fn safe_trash_name(name: &std::ffi::OsStr) -> bool {
     SAFE_TRASH_NAMES
         .iter()
         .any(|candidate| name.eq_ignore_ascii_case(candidate))
-}
-
-fn redirected(metadata: &fs::Metadata) -> bool {
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
-        metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
-    }
-    #[cfg(not(windows))]
-    metadata.file_type().is_symlink()
 }
 
 fn clean_owned_root(root: &Path) -> Result<CleanupResult, String> {
@@ -79,7 +67,7 @@ fn validate_owned_root(root: &Path) -> Result<(), String> {
 
 // Never start keyring removal if a known SQLite file is locked, read-only,
 // redirected, or inaccessible. Probe without modifying the files or reading
-// their contents, including when the legacy database is corrupt.
+// their contents, including when the current database is corrupt.
 fn reserve_database_cleanup(data_root: &Path) -> Result<Vec<fs::File>, String> {
     #[cfg(windows)]
     let mut held = Vec::new();

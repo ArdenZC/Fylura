@@ -34,11 +34,11 @@
 - Windows。
 - macOS 13+，仅支持 Apple Silicon（arm64）。Intel Mac 不在支持范围内；不提供 Universal Binary 或 Rosetta 兼容保证。
 
-## 开发版身份迁移
+## 开发版数据保护
 
-首次启动 Fylura 时，如果检测到旧开发版数据库，应用会在旧数据目录仍保留原件的情况下，将 SQLite 主库通过 SQLite Backup API 复制到新目录，并验证完整性。各平台对应数据根目录下的数据库从 `com.startlan.zencanvas/zen-canvas.sqlite3` 迁移到 `com.startlan.fylura/fylura.sqlite3`；复制包含 WAL 中已提交的状态，因此文件库、索引授权、History、Journal 和 Restore 记录继续可用。已有 Fylura 数据库始终优先，不会被旧库覆盖；若主库缺失但发现 WAL、SHM 或 Journal sidecar，应用会停止迁移并保留现场等待检查。迁移不会发起新的全盘索引。
+Fylura 只打开当前应用数据目录中的 `com.startlan.fylura/fylura.sqlite3`。主库缺失但 WAL、SHM 或回滚日志仍在，或数据库路径异常时，启动会停止并保留现场。应用不再自动导入 Zen Canvas 开发版的数据库、启动项或凭据。需要旧数据时，请保留完整的旧目录、日志和 Safe Trash，单独安排离线迁移。不要用旧库覆盖当前库。
 
-迁移前请先关闭 Zen Canvas 旧开发版及其 Windows 索引服务。Windows 安装器发现旧预览处理器仍占用共享 COM 注册时会安全中止；请先卸载旧开发版再安装，新旧卸载流程只处理各自拥有的安装、服务和系统注册，不删除用户数据。如果旧版启用了登录时启动，Fylura 只会在启动项名称和旧可执行文件路径完全匹配时迁移该设置；无法确认归属时会保留旧启动项。迁移完成后只启动 Fylura，避免旧版继续写入旧数据库形成分叉。历史 Safe Trash 目录等用户文件路径保持原样。
+Windows 安装器仍会阻止旧索引服务或共享 COM 注册冲突。登录启动和 API 密钥请在 Fylura 中独立配置。
 
 ## 核心能力
 

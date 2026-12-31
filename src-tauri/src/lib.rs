@@ -14,6 +14,8 @@ unsafe extern "C" {}
 pub mod ai;
 pub mod analysis;
 pub mod app_control;
+#[cfg_attr(feature = "native-qa", allow(dead_code))]
+mod app_data;
 pub mod app_updates;
 pub mod content;
 pub mod db;
@@ -24,10 +26,6 @@ pub mod file_ops;
 pub mod file_workspace;
 pub mod fs_safety;
 pub mod global_index;
-// Native QA deliberately routes database access to disposable roots, so the
-// production app-data migration entrypoints are not reachable in that build.
-#[cfg_attr(feature = "native-qa", allow(dead_code))]
-pub mod identity_migration;
 pub mod ids;
 #[cfg(all(
     target_os = "windows",
@@ -191,8 +189,7 @@ pub fn database_path<R: Runtime>(app: &AppHandle<R>) -> Result<PathBuf, String> 
             .map_err(|error| error.to_string())?;
         let data_root = dirs::data_dir()
             .ok_or_else(|| "Fylura application data root is unavailable".to_string())?;
-        identity_migration::migrate_legacy_database(&data_root, &dir)?;
-        Ok(dir.join("fylura.sqlite3"))
+        app_data::database_path(&data_root, &dir)
     }
 }
 

@@ -314,42 +314,14 @@ fn main() {
             qualification_startup_checkpoint("tray_ready");
             let app_settings = settings::get_app_settings(&db).map_err(io::Error::other)?;
             let launch_at_login = app.autolaunch();
-            #[cfg(target_os = "windows")]
-            let legacy_autostart_result =
-                fylura_tauri::identity_migration::migrate_legacy_windows_autostart(
-                    || settings::LaunchAtLoginController::enable(&*launch_at_login),
-                    || settings::LaunchAtLoginController::disable(&*launch_at_login),
-                );
-            #[cfg(target_os = "macos")]
-            let legacy_autostart_result =
-                fylura_tauri::identity_migration::migrate_legacy_macos_autostart(
-                    || settings::LaunchAtLoginController::enable(&*launch_at_login),
-                    || settings::LaunchAtLoginController::disable(&*launch_at_login),
-                );
-            #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-            let legacy_autostart_result: Result<bool, String> = Ok(false);
-            let app_settings = match legacy_autostart_result {
-                Ok(true) => {
-                    let mut migrated_settings = app_settings;
-                    migrated_settings.launch_at_login = true;
-                    if let Err(error) = settings::save_app_settings(&db, &migrated_settings) {
-                        eprintln!("Legacy login preference persistence failed (non-fatal): {error}");
-                    }
-                    migrated_settings
-                }
-                Ok(false) => match settings::sync_launch_at_login_from_system(
-                    &db,
-                    &app_settings,
-                    &*launch_at_login,
-                ) {
-                    Ok(synced_settings) => synced_settings,
-                    Err(error) => {
-                        eprintln!("Launch at login sync failed (non-fatal): {error}");
-                        app_settings
-                    }
-                },
+            let app_settings = match settings::sync_launch_at_login_from_system(
+                &db,
+                &app_settings,
+                &*launch_at_login,
+            ) {
+                Ok(synced) => synced,
                 Err(error) => {
-                    eprintln!("Legacy login item migration was safely skipped: {error}");
+                    eprintln!("Launch at login sync failed (non-fatal): {error}");
                     app_settings
                 }
             };

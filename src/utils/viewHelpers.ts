@@ -159,10 +159,6 @@ export function formatPreviewDisplayPath(path: string, t: Translator): string {
   }).join("");
 }
 
-export function relativeZenCanvasParts(directory: string): string[] {
-  return relativeOrganizeParts(directory);
-}
-
 export function relativeOrganizeParts(directory: string): string[] {
   const parts = directory.replace(/\\/g, "/").split("/").filter(Boolean);
   const organizeRootIndex = parts.findIndex((part) =>

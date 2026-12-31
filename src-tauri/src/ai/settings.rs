@@ -24,13 +24,13 @@ mod credential_change;
 use credential_change::{Change, Slots};
 
 pub const AI_SETTINGS_KEY: &str = "ai_settings_v1";
-#[cfg(any(target_os = "windows", target_os = "macos"))]
+#[cfg(all(not(test), any(target_os = "windows", target_os = "macos")))]
 const AI_CREDENTIAL_SERVICE: &str = "com.startlan.fylura";
 #[cfg(any(test, target_os = "windows", target_os = "macos"))]
 const AI_PROFILE_CREDENTIAL_SERVICE: &str = "com.startlan.fylura.ai-profile";
 #[cfg(any(test, target_os = "windows", target_os = "macos"))]
 const AI_PROFILE_CREDENTIAL_PREFIX: &str = "ai-api-key-";
-#[cfg(any(target_os = "windows", target_os = "macos"))]
+#[cfg(all(not(test), any(target_os = "windows", target_os = "macos")))]
 const AI_CREDENTIAL_USER: &str = "ai-api-key";
 #[cfg(not(any(target_os = "windows", target_os = "macos")))]
 const SYSTEM_CREDENTIAL_STORE_UNSUPPORTED_PLATFORM: &str =
@@ -802,13 +802,13 @@ impl CredentialStore for InMemoryCredentialStore {
     }
 }
 
-#[cfg(any(target_os = "windows", target_os = "macos"))]
+#[cfg(all(not(test), any(target_os = "windows", target_os = "macos")))]
 fn credential_entry() -> Result<keyring::Entry, String> {
     keyring::Entry::new(AI_CREDENTIAL_SERVICE, AI_CREDENTIAL_USER)
         .map_err(|error| format!("failed to open system credential store: {error}"))
 }
 
-#[cfg(any(target_os = "windows", target_os = "macos"))]
+#[cfg(all(not(test), any(target_os = "windows", target_os = "macos")))]
 fn profile_credential_entry(profile_id: &str) -> Result<keyring::Entry, String> {
     if !is_valid_profile_id(profile_id) {
         return Err("AI custom provider profile ID is invalid.".to_string());
@@ -820,7 +820,7 @@ fn profile_credential_entry(profile_id: &str) -> Result<keyring::Entry, String> 
     .map_err(|error| format!("failed to open custom provider credential store: {error}"))
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(all(not(test), target_os = "macos"))]
 fn macos_keychain_command(arguments: &[&str]) -> Result<std::process::Output, String> {
     use std::{
         process::{Command, Stdio},
@@ -853,14 +853,14 @@ fn macos_keychain_command(arguments: &[&str]) -> Result<std::process::Output, St
         .map_err(|_| "could not read the macOS Keychain utility result".to_string())
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(all(not(test), target_os = "macos"))]
 fn macos_keychain_item_was_not_found(output: &std::process::Output) -> bool {
     String::from_utf8_lossy(&output.stderr)
         .to_ascii_lowercase()
         .contains("item could not be found in the keychain")
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(all(not(test), target_os = "macos"))]
 fn macos_user_default_keychain() -> Result<String, String> {
     let output = macos_keychain_command(&["default-keychain", "-d", "user"])?;
     if !output.status.success() {
@@ -879,7 +879,7 @@ fn macos_user_default_keychain() -> Result<String, String> {
     Ok(value.to_string())
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(all(not(test), target_os = "macos"))]
 fn macos_keychain_has_credential(service: &str, account: &str) -> Result<bool, String> {
     let keychain = macos_user_default_keychain()?;
     let output = macos_keychain_command(&[
@@ -899,7 +899,7 @@ fn macos_keychain_has_credential(service: &str, account: &str) -> Result<bool, S
     Err("could not verify a Fylura Keychain credential".to_string())
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(all(not(test), target_os = "macos"))]
 fn macos_keychain_profile_credential_ids() -> Result<Vec<String>, String> {
     use security_framework::item::{ItemClass, ItemSearchOptions, Limit};
 
@@ -930,7 +930,7 @@ fn macos_keychain_profile_credential_ids() -> Result<Vec<String>, String> {
     Ok(profile_ids)
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(all(not(test), target_os = "windows"))]
 fn windows_profile_credential_ids() -> Result<Vec<String>, String> {
     use std::{ffi::c_void, ptr, slice};
     use windows_sys::Win32::{
@@ -1018,7 +1018,7 @@ fn windows_profile_credential_ids() -> Result<Vec<String>, String> {
     discovered
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(all(not(test), target_os = "macos"))]
 fn macos_keychain_delete(service: &str, account: &str) -> Result<(), String> {
     let keychain = macos_user_default_keychain()?;
     let output = macos_keychain_command(&[
@@ -1035,7 +1035,7 @@ fn macos_keychain_delete(service: &str, account: &str) -> Result<(), String> {
     Err("could not remove a Fylura Keychain credential".to_string())
 }
 
-#[cfg(any(target_os = "windows", target_os = "macos"))]
+#[cfg(all(not(test), any(target_os = "windows", target_os = "macos")))]
 impl CredentialStore for SystemCredentialStore {
     fn set(&self, value: &str) -> Result<(), String> {
         credential_entry()?
@@ -1145,6 +1145,21 @@ impl CredentialStore for SystemCredentialStore {
     #[cfg(target_os = "windows")]
     fn list_profile_credential_ids(&self) -> Result<Vec<String>, String> {
         windows_profile_credential_ids()
+    }
+}
+
+// Unrelated unit tests load provider settings too. They see an empty
+// keyring and cannot change it. Credential tests inject an isolated store.
+#[cfg(all(test, any(target_os = "windows", target_os = "macos")))]
+impl CredentialStore for SystemCredentialStore {
+    fn get(&self) -> Result<Option<String>, String> {
+        Ok(None)
+    }
+    fn set(&self, _value: &str) -> Result<(), String> {
+        Err("Unit tests must inject an isolated credential store".into())
+    }
+    fn delete(&self) -> Result<(), String> {
+        Err("Unit tests must inject an isolated credential store".into())
     }
 }
 

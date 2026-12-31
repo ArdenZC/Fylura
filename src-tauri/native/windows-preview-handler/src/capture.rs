@@ -8,6 +8,9 @@ use windows::{
 
 pub(crate) const MAX_CAPTURE_BYTES: usize = 512 * 1024;
 const READ_CHUNK_BYTES: usize = 64 * 1024;
+// Bound calls as well as bytes on the apartment thread. A broken stream
+// returning one byte at a time cannot monopolize the preview host.
+const MAX_CAPTURE_CALLS: usize = 32;
 const S_OK: HRESULT = HRESULT(0);
 const S_FALSE: HRESULT = HRESULT(1);
 
@@ -31,13 +34,35 @@ pub(crate) struct CapturedSource {
 /// The capture algorithm is generic so its budget/EOF rules can be proved
 /// without a real shell. The concrete IStream adapter below is the only place
 /// that calls COM, and it is used synchronously by the owning apartment.
+pub(crate) struct ReadOutcome {
+    count: usize,
+    eof: bool,
+}
+fn read_outcome(
+    status: HRESULT,
+    count: usize,
+    requested: usize,
+) -> Result<ReadOutcome, CaptureError> {
+    if status != S_OK && status != S_FALSE {
+        return Err(CaptureError::StreamCall(status));
+    }
+    if count > requested || (status == S_FALSE && count == requested) {
+        return Err(CaptureError::InvalidReadCount);
+    }
+    // S_OK may accompany a short read. A positive count alone cannot
+    // distinguish a fragmented provider from EOF.
+    Ok(ReadOutcome {
+        count,
+        eof: status == S_FALSE || count == 0,
+    })
+}
 pub(crate) trait CaptureReader {
     fn prepare(&mut self) -> Result<(), CaptureError> {
         Ok(())
     }
 
     fn declared_size(&mut self) -> Option<u64>;
-    fn read(&mut self, destination: &mut [u8]) -> Result<usize, CaptureError>;
+    fn read(&mut self, destination: &mut [u8]) -> Result<ReadOutcome, CaptureError>;
 
     fn extension_hint(&self) -> Option<&str> {
         None
@@ -54,7 +79,7 @@ pub(crate) fn capture<R: CaptureReader>(reader: &mut R) -> Result<CapturedSource
     let mut read_calls = 0;
     let mut complete = declared_size == Some(0);
 
-    while !complete && bytes.len() < target {
+    while !complete && bytes.len() < target && read_calls < MAX_CAPTURE_CALLS {
         let request = (target - bytes.len()).min(READ_CHUNK_BYTES);
         let start = bytes.len();
         bytes.resize(start + request, 0);
@@ -66,15 +91,13 @@ pub(crate) fn capture<R: CaptureReader>(reader: &mut R) -> Result<CapturedSource
             }
         };
         read_calls += 1;
-        if read > request {
-            bytes.truncate(start);
+        if read.count > request {
             return Err(CaptureError::InvalidReadCount);
         }
-        bytes.truncate(start + read);
-        if read < request {
-            // IStream's short-read result is the only stream-observed EOF fact
-            // needed here. No extra byte is requested to probe completeness.
-            complete = true;
+        bytes.truncate(start + read.count);
+        if read.eof {
+            complete = declared_size.is_none_or(|size| size == bytes.len() as u64);
+            break;
         }
     }
 
@@ -137,7 +160,7 @@ impl CaptureReader for IStreamCaptureReader<'_> {
         self.declared_size
     }
 
-    fn read(&mut self, destination: &mut [u8]) -> Result<usize, CaptureError> {
+    fn read(&mut self, destination: &mut [u8]) -> Result<ReadOutcome, CaptureError> {
         let requested =
             u32::try_from(destination.len()).map_err(|_| CaptureError::InvalidReadCount)?;
         let mut bytes_read = 0_u32;
@@ -148,14 +171,7 @@ impl CaptureReader for IStreamCaptureReader<'_> {
                 Some(&mut bytes_read),
             )
         };
-        if status != S_OK && status != S_FALSE {
-            return Err(CaptureError::StreamCall(status));
-        }
-        let bytes_read = usize::try_from(bytes_read).map_err(|_| CaptureError::InvalidReadCount)?;
-        if bytes_read > destination.len() {
-            return Err(CaptureError::InvalidReadCount);
-        }
-        Ok(bytes_read)
+        read_outcome(status, bytes_read as usize, destination.len())
     }
 
     fn extension_hint(&self) -> Option<&str> {
@@ -250,7 +266,7 @@ mod tests {
             self.declared_size
         }
 
-        fn read(&mut self, destination: &mut [u8]) -> Result<usize, CaptureError> {
+        fn read(&mut self, destination: &mut [u8]) -> Result<ReadOutcome, CaptureError> {
             assert_eq!(self.thread_id, thread::current().id());
             self.calls += 1;
             self.max_request = self.max_request.max(destination.len());
@@ -259,7 +275,15 @@ mod tests {
             destination[..count].copy_from_slice(&self.bytes[self.offset..self.offset + count]);
             self.offset += count;
             self.accepted += count;
-            Ok(count)
+            read_outcome(
+                if count < destination.len() {
+                    S_FALSE
+                } else {
+                    S_OK
+                },
+                count,
+                destination.len(),
+            )
         }
     }
 
@@ -322,6 +346,42 @@ mod tests {
         assert_eq!(reader.accepted, MAX_CAPTURE_BYTES);
     }
 
+    #[test]
+    fn declared_size_cannot_convert_an_early_eof_into_a_complete_capture() {
+        let mut reader = FixtureReader::new(b"short".to_vec(), Some(20));
+        let captured = capture(&mut reader).unwrap();
+        assert!(!captured.complete);
+        assert_eq!(captured.bytes, b"short");
+        assert_eq!(reader.calls, 1);
+        assert!(matches!(
+            read_outcome(HRESULT(-1), 1, 4),
+            Err(CaptureError::StreamCall(_))
+        ));
+        assert!(read_outcome(S_FALSE, 4, 4).is_err());
+        assert!(read_outcome(S_OK, 5, 4).is_err());
+        assert!(read_outcome(S_OK, 0, 4).unwrap().eof);
+    }
+    #[test]
+    fn fragments_with_s_ok_are_continued_within_both_budgets() {
+        struct Fragment(usize);
+        impl CaptureReader for Fragment {
+            fn declared_size(&mut self) -> Option<u64> {
+                None
+            }
+            fn read(&mut self, destination: &mut [u8]) -> Result<ReadOutcome, CaptureError> {
+                let count = usize::from(self.0 > 0);
+                self.0 -= count;
+                destination[0] = b'a';
+                read_outcome(S_OK, count, destination.len())
+            }
+        }
+        let short = capture(&mut Fragment(3)).unwrap();
+        assert!(short.complete);
+        assert_eq!(short.bytes, b"aaa");
+        let slow = capture(&mut Fragment(500)).unwrap();
+        assert!(!slow.complete);
+        assert_eq!(slow.read_calls, MAX_CAPTURE_CALLS);
+    }
     #[test]
     fn larger_source_is_partial_and_budget_is_total() {
         let mut reader = FixtureReader::new(

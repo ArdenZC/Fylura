@@ -2639,11 +2639,19 @@ fn p0_t09_file_library_search_tags_scan_upsert_and_restore_keep_legacy_authority
     fs::write(&original_path, b"legacy file library and scan token").expect("write indexed file");
 
     let db = Database::open(&path).expect("create current schema");
-    assert_eq!(
-        db.upsert_files_by_paths(&[original_path.to_string_lossy().into_owned()])
-            .expect("scanner upsert path"),
-        1
-    );
+    let normalized_file_path = original_path.to_string_lossy().replace('\\', "/");
+    db.insert_file(InsertFileRequest {
+        id: normalized_file_path.clone(),
+        path: normalized_file_path.clone(),
+        name: "legacysearchtoken.txt".into(),
+        extension: "txt".into(),
+        size: fs::metadata(&original_path).unwrap().len() as i64,
+        mtime: 1,
+        ctime: 1,
+        is_dir: false,
+        state_code: 0,
+    })
+    .expect("insert the scanned file before tagging");
     let canonical_root = fs::canonicalize(&root)
         .expect("canonicalize indexed root")
         .to_string_lossy()
@@ -2655,7 +2663,6 @@ fn p0_t09_file_library_search_tags_scan_upsert_and_restore_keep_legacy_authority
     } else {
         canonical_root
     };
-    let normalized_file_path = original_path.to_string_lossy().replace('\\', "/");
     let conn = Connection::open(&path).expect("open root fixture");
     let file_id: String = conn
         .query_row(

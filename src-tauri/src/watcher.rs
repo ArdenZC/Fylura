@@ -3,11 +3,11 @@ use crate::{
     dedupe::DedupeJobManager,
     path_filter::ManagedPathFilter,
     scanner::ScanJobManager,
-    settings::{AppSettings, ScanRootSetting, SearchRootSetting},
+    settings::{AppSettings, ScanRootSetting},
 };
 use notify::{
-    event::{ModifyKind, RenameMode},
-    recommended_watcher, Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher,
+    event::ModifyKind, recommended_watcher, Event, EventKind, RecommendedWatcher, RecursiveMode,
+    Watcher,
 };
 use serde::Serialize;
 #[cfg(feature = "native-qa")]
@@ -26,12 +26,9 @@ use std::{
 use tauri::{AppHandle, Emitter, Manager, Runtime};
 use thiserror::Error;
 
-const FILE_EVENT_NAME: &str = "fs-event";
 const WATCHER_READY_EVENT_NAME: &str = "fs-watcher-ready";
 const WATCHER_ERROR_EVENT_NAME: &str = "fs-watcher-error";
 pub const WATCHER_RECONCILIATION_STATUS_EVENT_NAME: &str = "watcher-reconciliation-status";
-pub const WATCHER_BACKEND_ENV: &str = "FYLURA_BACKEND_WATCHER_RECONCILIATION";
-const LEGACY_WATCHER_BACKEND_ENV: &str = "ZEN_CANVAS_BACKEND_WATCHER_RECONCILIATION";
 const WATCHER_CHANNEL_CAPACITY: usize = 2048;
 const WATCHER_BATCH_LIMIT: usize = 500;
 const WATCHER_MAX_ATTEMPTS: usize = 8;
@@ -325,19 +322,13 @@ fn restart_and_schedule_for_settings(
     Ok(changed)
 }
 
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct FileWatchEvent {
-    pub event_type: String,
-    pub paths: Vec<String>,
-    pub stale_paths: Vec<String>,
-    pub upsert_paths: Vec<String>,
-    pub reconciliation_paths: Vec<String>,
-    // The renderer keeps the conservative reconciliation hint. Only the
-    // backend can prove that both sides are the same managed regular file.
-    #[serde(skip)]
+// Hints only. Re-observe each path in the owning root transaction instead of
+// trusting delivery order or accepting a renderer-supplied stale/upsert action.
+#[derive(Debug)]
+struct FileWatchEvent {
+    paths: Vec<String>,
+    reconciliation_paths: Vec<String>,
     rename_paths: HashSet<String>,
-    pub timestamp_ms: u128,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -408,6 +399,7 @@ impl Drop for FileWatcherManager {
 struct WatcherSession {
     roots: Vec<PathBuf>,
     shutdown: Option<Box<dyn FnOnce() + Send + 'static>>,
+    worker: Option<JoinHandle<()>>,
 }
 
 impl WatcherSession {
@@ -415,11 +407,31 @@ impl WatcherSession {
         Self {
             roots,
             shutdown: Some(Box::new(shutdown)),
+            worker: None,
         }
     }
 
-    fn detach(mut self) {
-        self.shutdown.take();
+    fn with_worker(
+        roots: Vec<PathBuf>,
+        tx: SyncSender<WatcherInput>,
+        stop: Arc<AtomicBool>,
+        handle: JoinHandle<()>,
+    ) -> Self {
+        let thread = handle.thread().clone();
+        let mut session = Self::new(roots, move || {
+            stop.store(true, Ordering::Release);
+            let _ = tx.try_send(WatcherInput::Stop);
+            // Wake parked backoff even when the bounded queue is full.
+            thread.unpark();
+        });
+        session.worker = Some(handle);
+        session
+    }
+
+    fn is_running(&self) -> bool {
+        self.worker
+            .as_ref()
+            .is_none_or(|worker| !worker.is_finished())
     }
 }
 
@@ -427,6 +439,9 @@ impl Drop for WatcherSession {
     fn drop(&mut self) {
         if let Some(shutdown) = self.shutdown.take() {
             shutdown();
+        }
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
         }
     }
 }
@@ -543,27 +558,6 @@ impl FileWatcherManager {
         }
     }
 
-    fn restart<R: Runtime>(
-        &self,
-        app: AppHandle<R>,
-        paths: Vec<PathBuf>,
-    ) -> Result<bool, WatcherError> {
-        let roots = normalize_watch_roots(paths)?;
-        if roots.is_empty() {
-            let changed = self.restart_with_roots(Vec::new(), |_| unreachable!(), |_, _| {})?;
-            if changed {
-                emit_watcher_ready(&app, Vec::new())?;
-            }
-            return Ok(changed);
-        }
-
-        self.restart_with_roots(
-            roots,
-            |roots| start_legacy_watcher_session(app, roots),
-            |_, _| {},
-        )
-    }
-
     fn restart_backend<R: Runtime>(
         &self,
         app: AppHandle<R>,
@@ -608,7 +602,7 @@ impl FileWatcherManager {
         let mut session = self.session.lock().map_err(|_| WatcherError::StateLock)?;
         if session
             .as_ref()
-            .is_some_and(|current| current.roots == roots)
+            .is_some_and(|current| current.roots == roots && current.is_running())
         {
             trace_native_qa_active_roots(&roots);
             return Ok(false);
@@ -651,6 +645,7 @@ impl FileWatcherManager {
             .map(|session| {
                 session
                     .as_ref()
+                    .filter(|session| session.is_running())
                     .map(|session| session.roots.clone())
                     .unwrap_or_default()
             })
@@ -686,13 +681,6 @@ pub(crate) fn cancel_reconciliation_retry<R: Runtime>(app: &AppHandle<R>, root_i
     }
 }
 
-pub fn setup_file_watcher<R: Runtime>(
-    app: AppHandle<R>,
-    paths: Vec<PathBuf>,
-) -> Result<(), String> {
-    setup_file_watcher_inner(app, paths).map_err(|error| error.to_string())
-}
-
 pub fn reload_file_watcher_for_settings<R: Runtime>(
     app: AppHandle<R>,
     manager: &FileWatcherManager,
@@ -715,54 +703,40 @@ pub(crate) fn reload_file_watcher_for_settings_with_stage<R: Runtime>(
 ) -> Result<bool, SettingsWatcherReloadFailure> {
     db.sync_file_library_watcher_roots(&settings.default_scan_folders)
         .map_err(|_| SettingsWatcherReloadFailure::RootSynchronization)?;
-    let backend_enabled = backend_watcher_reconciliation_enabled();
-    native_qa_watcher_trace("watcher_mode", || {
-        format!("backend_reconciliation_enabled={backend_enabled}")
-    });
-    if backend_enabled {
-        manager.cancel_reconciliation_retries();
-        let paths = existing_watch_paths_from_default_scan_folders(&settings.default_scan_folders);
-        let root_labels = paths
-            .iter()
-            .map(|path| normalize_path(path))
-            .collect::<Vec<_>>();
-        let changed = restart_and_schedule_for_settings(
-            || {
-                manager
-                    .restart_backend(
-                        app.clone(),
-                        paths,
-                        db.clone(),
-                        jobs.clone(),
-                        dedupe_jobs.clone(),
-                    )
-                    .map_err(|_| SettingsWatcherReloadFailure::RuntimeRestart)
-            },
-            || {
-                crate::scanner::schedule_watcher_reconciliations(
+    manager.cancel_reconciliation_retries();
+    let paths = existing_watch_paths_from_default_scan_folders(&settings.default_scan_folders);
+    let root_labels = paths
+        .iter()
+        .map(|path| normalize_path(path))
+        .collect::<Vec<_>>();
+    let changed = restart_and_schedule_for_settings(
+        || {
+            manager
+                .restart_backend(
                     app.clone(),
+                    paths,
                     db.clone(),
                     jobs.clone(),
                     dedupe_jobs.clone(),
                 )
-                .map(|_| ())
-                .map_err(|_| SettingsWatcherReloadFailure::ReconciliationScheduling)
-            },
-        )?;
-        if changed {
-            emit_watcher_ready(&app, root_labels)
-                .map_err(|_| SettingsWatcherReloadFailure::RuntimeRestart)?;
-        }
-        Ok(changed)
-    } else {
-        eprintln!(
-            "{WATCHER_BACKEND_ENV}=false: using the legacy renderer watcher adapter; Rust will not mutate managed files or watcher revisions"
-        );
-        let paths = existing_legacy_watch_paths_from_settings(settings);
-        manager
-            .restart(app, paths)
-            .map_err(|_| SettingsWatcherReloadFailure::RuntimeRestart)
+                .map_err(|_| SettingsWatcherReloadFailure::RuntimeRestart)
+        },
+        || {
+            crate::scanner::schedule_watcher_reconciliations(
+                app.clone(),
+                db.clone(),
+                jobs.clone(),
+                dedupe_jobs.clone(),
+            )
+            .map(|_| ())
+            .map_err(|_| SettingsWatcherReloadFailure::ReconciliationScheduling)
+        },
+    )?;
+    if changed {
+        emit_watcher_ready(&app, root_labels)
+            .map_err(|_| SettingsWatcherReloadFailure::RuntimeRestart)?;
     }
+    Ok(changed)
 }
 
 pub fn suspend_file_watcher_for_lifecycle<R: Runtime>(
@@ -773,57 +747,14 @@ pub fn suspend_file_watcher_for_lifecycle<R: Runtime>(
     dedupe_jobs: &DedupeJobManager,
 ) -> Result<bool, String> {
     manager.cancel_reconciliation_retries();
-    if backend_watcher_reconciliation_enabled() {
-        manager
-            .restart_backend(
-                app,
-                Vec::new(),
-                db.clone(),
-                jobs.clone(),
-                dedupe_jobs.clone(),
-            )
-            .map_err(|error| error.to_string())
-    } else {
-        manager
-            .restart(app, Vec::new())
-            .map_err(|error| error.to_string())
-    }
-}
-
-pub fn backend_watcher_reconciliation_enabled() -> bool {
-    let current = std::env::var(WATCHER_BACKEND_ENV).ok();
-    let legacy = if current.is_none() {
-        std::env::var(LEGACY_WATCHER_BACKEND_ENV).ok()
-    } else {
-        None
-    };
-    backend_watcher_reconciliation_enabled_values(current.as_deref(), legacy.as_deref())
-}
-
-fn backend_watcher_reconciliation_enabled_values(
-    current: Option<&str>,
-    legacy: Option<&str>,
-) -> bool {
-    backend_watcher_reconciliation_enabled_value(current.or(legacy))
-}
-
-fn backend_watcher_reconciliation_enabled_value(value: Option<&str>) -> bool {
-    match value {
-        Some(value) => !matches!(
-            value.trim().to_ascii_lowercase().as_str(),
-            "0" | "false" | "off" | "no" | "disabled"
-        ),
-        None => true,
-    }
-}
-
-pub fn reload_file_watcher<R: Runtime>(
-    app: AppHandle<R>,
-    manager: &FileWatcherManager,
-    paths: Vec<PathBuf>,
-) -> Result<bool, String> {
     manager
-        .restart(app, paths)
+        .restart_backend(
+            app,
+            Vec::new(),
+            db.clone(),
+            jobs.clone(),
+            dedupe_jobs.clone(),
+        )
         .map_err(|error| error.to_string())
 }
 
@@ -837,110 +768,21 @@ pub fn watch_paths_from_default_scan_folders(folders: &[ScanRootSetting]) -> Vec
         .collect()
 }
 
-pub fn watch_paths_from_search_roots(roots: &[SearchRootSetting]) -> Vec<PathBuf> {
-    roots
-        .iter()
-        .filter(|root| root.enabled)
-        .map(|root| root.path.trim())
-        .filter(|path| !path.is_empty() && looks_absolute_path(path))
-        .map(PathBuf::from)
-        .collect()
-}
-
-pub fn watch_paths_from_settings(settings: &AppSettings) -> Vec<PathBuf> {
-    let mut paths = watch_paths_from_default_scan_folders(&settings.default_scan_folders);
-    paths.extend(watch_paths_from_search_roots(&settings.custom_search_roots));
-    paths
-}
-
-pub fn existing_watch_paths_from_settings(settings: &AppSettings) -> Vec<PathBuf> {
-    watch_paths_from_settings(settings)
-        .into_iter()
-        .filter(|path| path.exists())
-        .collect()
-}
-
-fn existing_legacy_watch_paths_from_settings(settings: &AppSettings) -> Vec<PathBuf> {
-    legacy_watch_paths_from_settings(settings)
-        .into_iter()
-        .filter(|path| path.exists())
-        .collect()
-}
-
-fn legacy_watch_paths_from_settings(settings: &AppSettings) -> Vec<PathBuf> {
-    watch_paths_from_default_scan_folders(&settings.default_scan_folders)
-}
-
 pub fn existing_watch_paths_from_default_scan_folders(folders: &[ScanRootSetting]) -> Vec<PathBuf> {
     watch_paths_from_default_scan_folders(folders)
         .into_iter()
-        .filter(|path| path.exists())
+        .filter(|path| {
+            std::fs::symlink_metadata(path).is_ok_and(|metadata| {
+                metadata.is_dir()
+                    && crate::path_filter::managed_entry(path, &metadata)
+                        == crate::path_filter::ManagedEntry::Allowed
+            })
+        })
         .collect()
 }
 
 pub fn emit_file_watcher_error<R: Runtime>(app: &AppHandle<R>, message: String) {
     let _ = app.emit(WATCHER_ERROR_EVENT_NAME, WatcherErrorEvent { message });
-}
-
-fn setup_file_watcher_inner<R: Runtime>(
-    app: AppHandle<R>,
-    paths: Vec<PathBuf>,
-) -> Result<(), WatcherError> {
-    let roots = normalize_watch_roots(paths)?;
-    if roots.is_empty() {
-        emit_watcher_ready(&app, Vec::new())?;
-        return Ok(());
-    }
-    let session = start_legacy_watcher_session(app, roots)?;
-    session.detach();
-    Ok(())
-}
-
-fn start_legacy_watcher_session<R: Runtime>(
-    app: AppHandle<R>,
-    roots: Vec<PathBuf>,
-) -> Result<WatcherSession, WatcherError> {
-    let root_labels = roots
-        .iter()
-        .map(|path| normalize_path(path))
-        .collect::<Vec<_>>();
-    let (tx, rx) = mpsc::sync_channel::<WatcherInput>(WATCHER_CHANNEL_CAPACITY);
-    let stop_tx = tx.clone();
-    let stop_requested = Arc::new(AtomicBool::new(false));
-    let overflow_reported = Arc::new(AtomicBool::new(false));
-    let overflow_for_callback = Arc::clone(&overflow_reported);
-    let overflow_app = app.clone();
-
-    let mut watcher = recommended_watcher(move |event| {
-        trace_native_qa_notify("legacy", &event);
-        let queued = tx.try_send(WatcherInput::Notify(event));
-        trace_native_qa_notify_queue("legacy", &queued);
-        if let Err(TrySendError::Full(_)) = queued {
-            if !overflow_for_callback.swap(true, Ordering::AcqRel) {
-                emit_file_watcher_error(
-                    &overflow_app,
-                    "File watcher overflowed its bounded queue. A rescan is required to reconcile changes."
-                        .to_string(),
-                );
-            }
-        }
-    })?;
-
-    register_native_watcher_roots(&mut watcher, &roots)?;
-
-    emit_watcher_ready(&app, root_labels)?;
-
-    let handle = thread::Builder::new()
-        .name("fylura-file-watcher".to_string())
-        .spawn({
-            let stop_requested = Arc::clone(&stop_requested);
-            move || run_legacy_watcher_loop(app, watcher, rx, stop_requested)
-        })
-        .map_err(WatcherError::Thread)?;
-
-    Ok(WatcherSession::new(roots, move || {
-        stop_watcher(stop_tx, stop_requested, handle)
-    }))
 }
 
 fn start_backend_watcher_session<R: Runtime>(
@@ -987,9 +829,12 @@ fn start_backend_watcher_session<R: Runtime>(
         })
         .map_err(WatcherError::Thread)?;
 
-    Ok(WatcherSession::new(roots, move || {
-        stop_watcher(stop_tx, stop_requested, handle)
-    }))
+    Ok(WatcherSession::with_worker(
+        roots,
+        stop_tx,
+        stop_requested,
+        handle,
+    ))
 }
 
 fn register_native_watcher_roots(
@@ -1027,19 +872,6 @@ fn register_native_watcher_roots(
     Ok(())
 }
 
-fn stop_watcher(
-    tx: SyncSender<WatcherInput>,
-    stop_requested: Arc<AtomicBool>,
-    handle: JoinHandle<()>,
-) {
-    stop_requested.store(true, Ordering::Release);
-    let _ = tx.try_send(WatcherInput::Stop);
-    // The event channel wakes an idle receiver. Backoff parks the same
-    // dedicated worker without draining or discarding incoming events.
-    handle.thread().unpark();
-    let _ = handle.join();
-}
-
 fn emit_watcher_ready<R: Runtime>(
     app: &AppHandle<R>,
     roots: Vec<String>,
@@ -1069,55 +901,6 @@ fn recv_watcher_input(
         }
         Ok(input) => Some(input),
         Err(_) => None,
-    }
-}
-
-fn run_legacy_watcher_loop(
-    app: AppHandle<impl Runtime>,
-    _watcher: RecommendedWatcher,
-    rx: Receiver<WatcherInput>,
-    stop_requested: Arc<AtomicBool>,
-) {
-    loop {
-        if stop_requested.load(Ordering::Acquire) {
-            break;
-        }
-
-        let Some(input) = recv_watcher_input(&rx, &stop_requested) else {
-            break;
-        };
-        match input {
-            WatcherInput::Stop => break,
-            WatcherInput::Notify(event) => match event {
-                Ok(event) => {
-                    let mut payloads = event_to_payload_with_native_qa_trace("legacy", event)
-                        .into_iter()
-                        .collect::<Vec<_>>();
-                    let deadline = Instant::now() + WATCHER_COALESCE_WINDOW;
-                    while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
-                        if stop_requested.load(Ordering::Acquire) {
-                            return;
-                        }
-                        match rx.recv_timeout(remaining) {
-                            Ok(WatcherInput::Notify(Ok(event))) => {
-                                payloads
-                                    .extend(event_to_payload_with_native_qa_trace("legacy", event));
-                            }
-                            Ok(WatcherInput::Notify(Err(error))) => {
-                                emit_file_watcher_error(&app, error.to_string());
-                            }
-                            Ok(WatcherInput::Stop) => return,
-                            Err(RecvTimeoutError::Timeout) => break,
-                            Err(RecvTimeoutError::Disconnected) => break,
-                        }
-                    }
-                    if let Some(payload) = coalesce_payloads(payloads) {
-                        let _ = app.emit(FILE_EVENT_NAME, payload);
-                    }
-                }
-                Err(error) => emit_file_watcher_error(&app, error.to_string()),
-            },
-        }
     }
 }
 
@@ -1211,7 +994,7 @@ impl PendingWatcherRecovery {
             }
             .map_err(|error| error.to_string())?;
             for root_id in &recorded {
-                emit_root_status(app, db, root_id, None);
+                emit_watcher_reconciliation_status(app, db, root_id, None);
             }
             // Retrying a failed dispatch must not keep advancing the clock.
             self.to_schedule.extend(recorded);
@@ -1484,7 +1267,7 @@ fn process_backend_payload<R: Runtime>(
             paths.join(", ")
         );
         let _ = db.mark_watcher_reconciliation(&root_id, "ambiguous_root", &message);
-        emit_root_status(app, db, &root_id, Some(batch.watcher_revision));
+        emit_watcher_reconciliation_status(app, db, &root_id, Some(batch.watcher_revision));
         roots_requiring_reconciliation.insert(root_id);
     }
 
@@ -1605,7 +1388,7 @@ fn process_backend_payload<R: Runtime>(
             }
         }
         trace_native_qa_durable_root_state(db, &root_id);
-        emit_root_status(app, db, &root_id, Some(batch.watcher_revision));
+        emit_watcher_reconciliation_status(app, db, &root_id, Some(batch.watcher_revision));
         if should_reconcile {
             roots_requiring_reconciliation.insert(root_id);
         }
@@ -1745,7 +1528,7 @@ fn mark_all_roots_for_reconciliation<R: Runtime>(
     ) {
         Ok(roots) => {
             for root_id in roots {
-                emit_root_status(app, db, &root_id, None);
+                emit_watcher_reconciliation_status(app, db, &root_id, None);
             }
         }
         Err(error) => emit_file_watcher_error(app, error.to_string()),
@@ -1808,15 +1591,6 @@ pub(crate) fn emit_watcher_reconciliation_status<R: Runtime>(
     }
 }
 
-fn emit_root_status<R: Runtime>(
-    app: &AppHandle<R>,
-    db: &Database,
-    root_id: &str,
-    batch_revision: Option<i64>,
-) {
-    emit_watcher_reconciliation_status(app, db, root_id, batch_revision);
-}
-
 fn path_within_root(root: &str, path: &str) -> bool {
     let root = normalize_path(Path::new(root))
         .trim_end_matches('/')
@@ -1837,24 +1611,16 @@ pub fn recover_watcher_reconciliation_state<R: Runtime>(
     app: AppHandle<R>,
     db: Database,
 ) -> Result<usize, String> {
-    let roots = db.list_scan_roots().map_err(|error| error.to_string())?;
-    let mut recovered = 0;
-    for root in roots
-        .into_iter()
-        .filter(|root| root.enabled && root.source_kind == "file_library")
-    {
-        if root.watcher_revision > root.watcher_applied_revision {
-            db.mark_watcher_reconciliation(
-                &root.id,
-                "startup_revision_gap",
-                "A previous watcher batch was not durably applied before shutdown.",
-            )
-            .map_err(|error| error.to_string())?;
-            emit_root_status(&app, &db, &root.id, None);
-            recovered += 1;
-        }
+    // A process can exit while even the FIRST watcher write is blocked.
+    // Matching revisions prove nothing about that interval. Reconcile only
+    // configured managed roots and keep pending retry budgets intact.
+    let recovered = db
+        .recover_watcher_coverage()
+        .map_err(|error| error.to_string())?;
+    for id in &recovered {
+        emit_watcher_reconciliation_status(&app, &db, id, None);
     }
-    Ok(recovered)
+    Ok(recovered.len())
 }
 
 fn coalesce_payloads(payloads: Vec<FileWatchEvent>) -> Option<FileWatchEvent> {
@@ -1862,18 +1628,11 @@ fn coalesce_payloads(payloads: Vec<FileWatchEvent>) -> Option<FileWatchEvent> {
         return None;
     }
     let mut paths = HashSet::new();
-    let mut latest_route = HashMap::<String, bool>::new();
     let mut reconciliation_paths = HashSet::new();
     let mut rename_paths = HashSet::new();
     let mut directory_paths = HashSet::new();
     for payload in payloads {
         paths.extend(payload.paths);
-        for path in payload.stale_paths {
-            latest_route.insert(path, false);
-        }
-        for path in payload.upsert_paths {
-            latest_route.insert(path, true);
-        }
         for path in payload.reconciliation_paths {
             if payload.rename_paths.contains(&path) {
                 rename_paths.insert(path.clone());
@@ -1885,27 +1644,13 @@ fn coalesce_payloads(payloads: Vec<FileWatchEvent>) -> Option<FileWatchEvent> {
     }
     rename_paths.retain(|path| !directory_paths.contains(path));
     let mut paths = paths.into_iter().collect::<Vec<_>>();
-    let mut stale_paths = latest_route
-        .iter()
-        .filter_map(|(path, upsert)| (!upsert).then_some(path.clone()))
-        .collect::<Vec<_>>();
-    let mut upsert_paths = latest_route
-        .into_iter()
-        .filter_map(|(path, upsert)| upsert.then_some(path))
-        .collect::<Vec<_>>();
     let mut reconciliation_paths = reconciliation_paths.into_iter().collect::<Vec<_>>();
     paths.sort();
-    stale_paths.sort();
-    upsert_paths.sort();
     reconciliation_paths.sort();
     Some(FileWatchEvent {
-        event_type: "batch".to_string(),
         paths,
-        stale_paths,
-        upsert_paths,
         reconciliation_paths,
         rename_paths,
-        timestamp_ms: current_timestamp_ms(),
     })
 }
 
@@ -1920,7 +1665,6 @@ fn event_to_payload(event: Event) -> Option<FileWatchEvent> {
         return None;
     }
 
-    let (stale_paths, upsert_paths) = route_event_paths(&event.kind, &event.paths);
     let rename = matches!(event.kind, EventKind::Modify(ModifyKind::Name(_)));
     let reconciliation_paths = if rename || is_directory_event(&event.kind) {
         paths.clone()
@@ -1929,17 +1673,13 @@ fn event_to_payload(event: Event) -> Option<FileWatchEvent> {
     };
 
     Some(FileWatchEvent {
-        event_type: event_type(&event.kind).to_string(),
         rename_paths: if rename {
             paths.iter().cloned().collect()
         } else {
             HashSet::new()
         },
         paths,
-        stale_paths,
-        upsert_paths,
         reconciliation_paths,
-        timestamp_ms: current_timestamp_ms(),
     })
 }
 
@@ -1951,38 +1691,11 @@ fn is_directory_event(kind: &EventKind) -> bool {
     )
 }
 
-fn route_event_paths(kind: &EventKind, paths: &[PathBuf]) -> (Vec<String>, Vec<String>) {
-    match kind {
-        EventKind::Remove(_) => (normalize_event_paths(paths), Vec::new()),
-        EventKind::Create(_) => (Vec::new(), normalize_event_paths(paths)),
-        EventKind::Modify(ModifyKind::Name(RenameMode::Both)) => {
-            if paths.len() >= 2 {
-                (
-                    normalize_event_paths(&paths[0..1]),
-                    normalize_event_paths(&paths[1..2]),
-                )
-            } else {
-                (Vec::new(), normalize_event_paths(paths))
-            }
-        }
-        EventKind::Modify(ModifyKind::Name(RenameMode::From)) => {
-            (normalize_event_paths(paths), Vec::new())
-        }
-        EventKind::Modify(ModifyKind::Name(RenameMode::To)) => {
-            (Vec::new(), normalize_event_paths(paths))
-        }
-        EventKind::Modify(ModifyKind::Name(_)) | EventKind::Modify(_) | EventKind::Any => {
-            (Vec::new(), normalize_event_paths(paths))
-        }
-        EventKind::Access(_) | EventKind::Other => (Vec::new(), Vec::new()),
-    }
-}
-
 #[cfg(test)]
 #[allow(clippy::items_after_test_module)]
 mod tests {
     use super::*;
-    use crate::settings::ScanRootSetting;
+    use crate::settings::{ScanRootSetting, SearchRootSetting};
     use notify::event::{AccessKind, EventAttributes, RenameMode};
     use std::cell::Cell;
     use std::sync::{
@@ -2065,29 +1778,7 @@ mod tests {
     }
 
     #[test]
-    fn watch_paths_include_enabled_custom_search_roots() {
-        let settings = AppSettings {
-            default_scan_folders: vec![scan_root("downloads", "/Users/zen/Downloads", true)],
-            custom_search_roots: vec![
-                search_root("projects", "/Users/zen/Projects", true),
-                search_root("disabled", "/Users/zen/Disabled", false),
-            ],
-            ..AppSettings::default()
-        };
-
-        let paths = watch_paths_from_settings(&settings);
-
-        assert_eq!(
-            paths,
-            vec![
-                PathBuf::from("/Users/zen/Downloads"),
-                PathBuf::from("/Users/zen/Projects")
-            ]
-        );
-    }
-
-    #[test]
-    fn legacy_watcher_paths_exclude_custom_search_roots() {
+    fn managed_watcher_paths_exclude_custom_search_roots() {
         let settings = AppSettings {
             default_scan_folders: vec![scan_root("downloads", "/Users/zen/Downloads", true)],
             custom_search_roots: vec![search_root("projects", "/Users/zen/Projects", true)],
@@ -2095,9 +1786,39 @@ mod tests {
         };
 
         assert_eq!(
-            legacy_watch_paths_from_settings(&settings),
+            watch_paths_from_default_scan_folders(&settings.default_scan_folders),
             vec![PathBuf::from("/Users/zen/Downloads")]
         );
+    }
+
+    #[test]
+    fn reloading_identical_roots_replaces_an_exited_worker_and_marks_the_gap() {
+        let manager = FileWatcherManager::default();
+        let roots = vec![PathBuf::from("/tmp/worker-test")];
+        let (tx, _rx) = mpsc::sync_channel(1);
+        let worker = thread::spawn(|| {});
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !worker.is_finished() {
+            assert!(Instant::now() < deadline);
+            thread::yield_now();
+        }
+        *manager.session.lock().unwrap() = Some(WatcherSession::with_worker(
+            roots.clone(),
+            tx,
+            Arc::new(AtomicBool::new(false)),
+            worker,
+        ));
+        assert!(manager.active_roots().unwrap().is_empty());
+        let gap = Cell::new(false);
+        assert!(manager
+            .restart_with_roots(
+                roots.clone(),
+                |paths| Ok(WatcherSession::new(paths, || {})),
+                |_, _| gap.set(true),
+            )
+            .unwrap());
+        assert!(gap.get());
+        assert_eq!(manager.active_roots().unwrap(), roots);
     }
 
     #[test]
@@ -2311,9 +2032,6 @@ mod tests {
 
         let payload = event_to_payload(event).expect("rename payload");
 
-        assert_eq!(payload.event_type, "renamed");
-        assert_eq!(payload.stale_paths, vec!["/Users/zen/Documents/old.pdf"]);
-        assert_eq!(payload.upsert_paths, vec!["/Users/zen/Documents/new.pdf"]);
         assert_eq!(
             payload.paths,
             vec![
@@ -2345,16 +2063,8 @@ mod tests {
         })
         .expect("create payload");
 
-        assert_eq!(
-            deleted.stale_paths,
-            vec!["/Users/zen/Documents/deleted.pdf"]
-        );
-        assert!(deleted.upsert_paths.is_empty());
-        assert_eq!(
-            created.upsert_paths,
-            vec!["/Users/zen/Documents/created.pdf"]
-        );
-        assert!(created.stale_paths.is_empty());
+        assert_eq!(deleted.paths, vec!["/Users/zen/Documents/deleted.pdf"]);
+        assert_eq!(created.paths, vec!["/Users/zen/Documents/created.pdf"]);
     }
 
     #[test]
@@ -2443,8 +2153,6 @@ mod tests {
         })
         .expect("cross-root directory rename payload");
 
-        assert_eq!(payload.stale_paths, vec!["/Users/zen/Downloads/old-folder"]);
-        assert_eq!(payload.upsert_paths, vec!["/Users/zen/Projects/new-folder"]);
         assert_eq!(
             payload.reconciliation_paths,
             vec![
@@ -2662,7 +2370,9 @@ mod tests {
             std::env::var_os("ZC_NATIVE_QA_WATCHER_FIXTURE_ROOT").map(PathBuf::from);
         let remove_parent = supplied_root.is_none();
         let root = supplied_root.unwrap_or_else(|| {
-            std::env::temp_dir()
+            // Windows Temp can be under protected AppData. Use an ordinary
+            // fixture directory so the production path policy stays enabled.
+            crate::path_filter::managed_test_temp_dir()
                 .join(format!("pm02b-windows-notify-{}", uuid::Uuid::new_v4()))
                 .join("watch-root")
         });
@@ -2699,15 +2409,6 @@ mod tests {
                 root_config.path == crate::db::normalize_path_text(&root.to_string_lossy())
             })
             .expect("persistent watcher-owned root from default_scan_folders");
-
-        let backend_enabled = backend_watcher_reconciliation_enabled();
-        native_qa_watcher_trace("windows_backend_test", || {
-            format!("backend_reconciliation_enabled={backend_enabled}")
-        });
-        assert!(
-            backend_enabled,
-            "Windows filesystem publication test requires the backend watcher path"
-        );
 
         let app = tauri::test::mock_app();
         let app_handle = app.handle().clone();
@@ -2880,7 +2581,23 @@ mod tests {
         ).unwrap();
         assert_eq!(old_paths, 0);
         std::fs::write(&final_path, b"changed again after automatic reconciliation").unwrap();
-        wait_for_publication(&db, &root_config.id, after_active_scan, &final_path, true);
+        let updated =
+            wait_for_publication(&db, &root_config.id, after_active_scan, &final_path, true);
+        fs::remove_file(&final_path).expect("delete this test's disposable file");
+        wait_for_watcher_root_reconciliation(&db, &root_config.id, updated.0 + 1);
+        let live: bool = db
+            .conn()
+            .unwrap()
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM files WHERE path = ?1 AND is_stale = 0)",
+                [normalize_path(&final_path)],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(
+            !live,
+            "the removed file must disappear from managed results"
+        );
 
         assert!(after_create.0 > before_create.0);
         assert!(after_create.1 >= after_create.0);
@@ -3349,6 +3066,121 @@ mod tests {
 
     #[cfg(feature = "performance-test-tauri")]
     #[test]
+    fn watcher_recovers_after_process_exit_before_the_first_durable_write() {
+        const CHILD: &str = "FYLURA_TEST_WATCHER_CRASH_FIXTURE";
+        if let Some(name) = std::env::var_os(CHILD) {
+            let name = name.to_str().unwrap();
+            assert!(
+                name.starts_with("zb-02-crash-")
+                    && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            );
+            let base = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join(".tmp-tests")
+                .join(name);
+            let db = Database::open(base.join("state.sqlite3")).unwrap();
+            let app = tauri::test::mock_app();
+            let jobs = ScanJobManager::default();
+            let dedupe = DedupeJobManager::default();
+            db.for_each_test_connection(|conn| conn.busy_timeout(Duration::from_millis(10)))
+                .unwrap();
+            let writer = db.conn().unwrap();
+            writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+            let file = base.join("library/arrived.txt");
+            fs::write(&file, b"before exit").unwrap();
+            let event =
+                Event::new(EventKind::Create(notify::event::CreateKind::File)).add_path(file);
+            let mut pending = PendingWatcherRecovery::default();
+            process_backend_payload(
+                app.handle(),
+                &db,
+                &jobs,
+                &dedupe,
+                event_to_payload(event).unwrap(),
+                &mut pending,
+                &AtomicBool::new(false),
+            );
+            assert_eq!(pending.unrecorded.len(), 1);
+            assert!(pending.recover(app.handle(), &db, &jobs, &dedupe).is_err());
+            // No destructor, handoff, retry, or chance to commit a gap marker.
+            std::process::exit(76);
+        }
+
+        let fixture = WatcherTestTree::new("crash");
+        let path = fixture.0.join("state.sqlite3");
+        let root = fixture.0.join("library");
+        fs::create_dir(&root).unwrap();
+        let settings = AppSettings {
+            default_scan_folders: vec![scan_root("library", &root.to_string_lossy(), true)],
+            ..AppSettings::default()
+        };
+        let id = {
+            let db = Database::open(&path).unwrap();
+            crate::settings::save_app_settings(&db, &settings).unwrap();
+            db.sync_file_library_watcher_roots(&settings.default_scan_folders)
+                .unwrap();
+            // A newly configured root already needs a scan. Complete one first
+            // so only the missed event can cause the restart reconciliation.
+            let app = tauri::test::mock_app();
+            let initial = crate::scanner::start_performance_managed_scan(
+                app.handle().clone(),
+                db.clone(),
+                ScanJobManager::default(),
+                DedupeJobManager::default(),
+                root.clone(),
+                format!("crash-baseline-{}", uuid::Uuid::new_v4()),
+                "background",
+            )
+            .unwrap();
+            initial.worker.join().unwrap();
+            let id = db.list_watcher_root_configs().unwrap()[0].id.clone();
+            let healthy = db.get_scan_root_health(Some(&id), None).unwrap();
+            assert_eq!(healthy.health_status, "healthy");
+            assert!(!healthy.needs_reconciliation);
+            id
+        };
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "watcher::tests::watcher_recovers_after_process_exit_before_the_first_durable_write", "--nocapture"])
+            .env(CHILD, fixture.0.file_name().unwrap())
+            .status().unwrap();
+        assert_eq!(status.code(), Some(76));
+
+        let app = tauri::test::mock_app();
+        app.manage(FileWatcherManager::default());
+        let db = Database::open(&path).unwrap();
+        let before = db.get_scan_root_health(Some(&id), None).unwrap();
+        assert_eq!(before.watcher_revision, before.watcher_applied_revision);
+        assert!(!before.needs_reconciliation);
+        assert_eq!(
+            recover_watcher_reconciliation_state(app.handle().clone(), db.clone()).unwrap(),
+            1
+        );
+        assert!(
+            db.recover_watcher_coverage().unwrap().is_empty(),
+            "pending retry budget must survive repeated recovery"
+        );
+        crate::scanner::schedule_watcher_reconciliations(
+            app.handle().clone(),
+            db.clone(),
+            ScanJobManager::default(),
+            DedupeJobManager::default(),
+        )
+        .unwrap();
+        let recovered = wait_for_watcher_root_reconciliation(&db, &id, 1);
+        assert_eq!(recovered.watcher_revision, 1);
+        let visible: bool = db
+            .conn()
+            .unwrap()
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM files WHERE path = ?1 AND is_stale = 0)",
+                [normalize_path(&root.join("arrived.txt"))],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(visible);
+    }
+
+    #[cfg(feature = "performance-test-tauri")]
+    #[test]
     fn watcher_pending_gap_rechecks_revoked_settings_before_dispatch() {
         let fixture = WatcherTestTree::new("revoke-pending");
         let path = fixture.0.join("library");
@@ -3379,6 +3211,7 @@ mod tests {
             )
             .unwrap();
         assert!(pending.is_empty());
+        assert!(db.recover_watcher_coverage().unwrap().is_empty());
         let after = db.get_scan_root_health(Some(&id), None).unwrap();
         assert_eq!(after.watcher_revision, 0);
         assert!(after.active_run_id.is_none());
@@ -3488,7 +3321,8 @@ mod tests {
 
         started_rx.recv_timeout(Duration::from_secs(2)).unwrap();
         assert!(finished_rx.recv_timeout(Duration::from_millis(25)).is_err());
-        let stopper = thread::spawn(move || stop_watcher(tx, stop, worker));
+        let stopper =
+            thread::spawn(move || drop(WatcherSession::with_worker(Vec::new(), tx, stop, worker)));
         let (calls, error) = finished_rx
             .recv_timeout(Duration::from_secs(2))
             .expect("stop must wake the parked retry without waiting for the deadline");
@@ -3554,30 +3388,6 @@ mod tests {
         assert_eq!(attempts.load(Ordering::SeqCst), 3);
     }
 
-    #[test]
-    fn backend_owner_switch_uses_fylura_name_and_reads_legacy_value_as_fallback() {
-        assert_eq!(WATCHER_BACKEND_ENV, "FYLURA_BACKEND_WATCHER_RECONCILIATION");
-        assert!(backend_watcher_reconciliation_enabled_value(None));
-        assert!(backend_watcher_reconciliation_enabled_value(Some("true")));
-        assert!(!backend_watcher_reconciliation_enabled_value(Some("false")));
-        assert!(!backend_watcher_reconciliation_enabled_value(Some("0")));
-        assert!(!backend_watcher_reconciliation_enabled_value(Some(
-            "disabled"
-        )));
-        assert!(!backend_watcher_reconciliation_enabled_values(
-            None,
-            Some("false")
-        ));
-        assert!(backend_watcher_reconciliation_enabled_values(
-            Some("true"),
-            Some("false")
-        ));
-        assert!(!backend_watcher_reconciliation_enabled_values(
-            Some("false"),
-            Some("true")
-        ));
-    }
-
     fn scan_root(id: &str, path: &str, enabled: bool) -> ScanRootSetting {
         ScanRootSetting {
             id: id.to_string(),
@@ -3615,33 +3425,16 @@ mod tests {
     }
 
     #[test]
-    fn watcher_payloads_coalesce_and_keep_the_latest_route_for_each_path() {
-        let path = "/Users/zen/Documents/report.pdf".to_string();
-        let created = FileWatchEvent {
-            event_type: "create".to_string(),
-            paths: vec![path.clone()],
-            stale_paths: Vec::new(),
-            upsert_paths: vec![path.clone()],
-            reconciliation_paths: Vec::new(),
-            rename_paths: HashSet::new(),
-            timestamp_ms: 1,
-        };
-        let removed = FileWatchEvent {
-            event_type: "remove".to_string(),
-            paths: vec![path.clone()],
-            stale_paths: vec![path.clone()],
-            upsert_paths: Vec::new(),
-            reconciliation_paths: Vec::new(),
-            rename_paths: HashSet::new(),
-            timestamp_ms: 2,
-        };
-
-        let payload = coalesce_payloads(vec![created, removed]).expect("coalesced payload");
-
-        assert_eq!(payload.event_type, "batch");
-        assert_eq!(payload.paths, vec![path.clone()]);
-        assert_eq!(payload.stale_paths, vec![path]);
-        assert!(payload.upsert_paths.is_empty());
+    fn repeated_or_reordered_events_request_one_fresh_observation() {
+        let path = "/Users/zen/Projects/replaced.txt";
+        let hint = |kind| event_to_payload(Event::new(kind).add_path(path.into())).unwrap();
+        let create = EventKind::Create(notify::event::CreateKind::File);
+        let remove = EventKind::Remove(notify::event::RemoveKind::File);
+        for events in [[create, remove, remove], [remove, create, create]] {
+            let batch = coalesce_payloads(events.into_iter().map(hint).collect()).unwrap();
+            assert_eq!(batch.paths, [path]);
+            assert!(batch.reconciliation_paths.is_empty());
+        }
     }
 
     fn search_root(id: &str, path: &str, enabled: bool) -> SearchRootSetting {
@@ -3674,18 +3467,6 @@ mod tests {
                 |_, _| {},
             )
             .expect("restart test session");
-    }
-}
-
-fn event_type(kind: &EventKind) -> &'static str {
-    match kind {
-        EventKind::Create(_) => "created",
-        EventKind::Remove(_) => "deleted",
-        EventKind::Modify(ModifyKind::Name(_)) => "renamed",
-        EventKind::Modify(_) => "modified",
-        EventKind::Access(_) => "accessed",
-        EventKind::Any => "changed",
-        EventKind::Other => "other",
     }
 }
 

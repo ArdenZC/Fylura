@@ -389,7 +389,6 @@ export interface RuntimeCapabilities {
   fileProviderMutationAvailable: boolean;
   externalVolumeMutationAvailable: boolean;
   networkVolumeMutationAvailable: boolean;
-  backendWatcherReconciliation: boolean;
   macosNativeSemanticsAvailable: boolean;
   macosSameVolumeMutationAvailable: boolean;
   macosRenameAvailable: boolean;

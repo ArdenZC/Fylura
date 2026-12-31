@@ -345,14 +345,10 @@ fn main() {
             db.sync_file_library_watcher_roots(&app_settings.default_scan_folders)
                 .map_err(io::Error::other)?;
             let watcher_manager = app.state::<FileWatcherManager>();
-            if fylura_tauri::watcher::backend_watcher_reconciliation_enabled() {
-                if let Err(error) = fylura_tauri::watcher::recover_watcher_reconciliation_state(
-                    app.handle().clone(),
-                    db.clone(),
-                ) {
-                    eprintln!("Watcher reconciliation recovery failed (non-fatal): {error}");
-                }
-            }
+            fylura_tauri::watcher::recover_watcher_reconciliation_state(
+                app.handle().clone(),
+                db.clone(),
+            ).map_err(io::Error::other)?;
             if let Err(error) = reload_file_watcher_for_settings(
                 app.handle().clone(),
                 &watcher_manager,
@@ -361,6 +357,7 @@ fn main() {
                 app.state::<DedupeJobManager>().inner(),
                 &app_settings,
             ) {
+                fylura_tauri::watcher::emit_file_watcher_error(app.handle(), error.clone());
                 eprintln!("File watcher init failed (non-fatal): {error}");
             }
             qualification_startup_checkpoint("watcher_setup_complete");
@@ -381,6 +378,16 @@ fn main() {
 
                         let app_handle = lifecycle_app.clone();
                         let db = lifecycle_db.clone();
+                        // Attempt each independent recovery even when another domain fails.
+                        // Keep the first error visible to the native lifecycle observer.
+                        let recover_runs = || {
+                            let dedupe = db.recover_dedupe_runs().map_err(|e| e.to_string());
+                            let analysis = db.recover_analysis_runs().map_err(|e| e.to_string());
+                            let content = db.recover_content_runs().map_err(|e| e.to_string());
+                            let scans = fylura_tauri::scanner::recover_scan_state(&db)
+                                .map_err(|e| e.to_string());
+                            dedupe.and(analysis).and(content).and(scans).map(|_| ())
+                        };
                         match event {
                             MacLifecycleEvent::ResourcePolicyChanged => {
                                 fylura_tauri::scheduler::WorkScheduler::global()
@@ -391,17 +398,15 @@ fn main() {
                                 app_handle
                                     .state::<fylura_tauri::db::AutomationTriggerCoordinator>()
                                     .pause();
-                                lifecycle_coordinator
-                                    .pause()
-                                    .map_err(|error| error.to_string())?;
+                                let index = lifecycle_coordinator.pause().map_err(|e| e.to_string());
                                 let watcher = app_handle.state::<FileWatcherManager>();
-                                suspend_file_watcher_for_lifecycle(
+                                let stopped = suspend_file_watcher_for_lifecycle(
                                     app_handle.clone(),
                                     watcher.inner(),
                                     &db,
                                     app_handle.state::<ScanJobManager>().inner(),
                                     app_handle.state::<DedupeJobManager>().inner(),
-                                )?;
+                                );
                                 app_handle.state::<ScanJobManager>().cancel_all();
                                 app_handle.state::<DedupeJobManager>().cancel_all();
                                 app_handle
@@ -413,15 +418,10 @@ fn main() {
                                 app_handle
                                     .state::<AIClassificationCancellationToken>()
                                     .cancel_for_lifecycle();
-                                app_handle
+                                let cleanup = app_handle
                                     .state::<fylura_tauri::storage_analyzer::CleanupRestoreState>()
-                                    .cancel_for_lifecycle()?;
-                                db.recover_dedupe_runs().map_err(|error| error.to_string())?;
-                                db.recover_analysis_runs().map_err(|error| error.to_string())?;
-                                db.recover_content_runs().map_err(|error| error.to_string())?;
-                                fylura_tauri::scanner::recover_scan_state(&db)
-                                    .map_err(|error| error.to_string())?;
-                                Ok(())
+                                    .cancel_for_lifecycle();
+                                index.and(stopped).and(cleanup).and(recover_runs())
                             }
                             MacLifecycleEvent::DidMount | MacLifecycleEvent::VolumeChanged => {
                                 // A topology hint is not a process restart. In particular,
@@ -430,34 +430,28 @@ fn main() {
                                 Ok(())
                             }
                             MacLifecycleEvent::DidWake | MacLifecycleEvent::DidUnmount => {
-                                let recovery = (|| -> Result<(), String> {
-                                db.recover_dedupe_runs().map_err(|error| error.to_string())?;
-                                db.recover_analysis_runs().map_err(|error| error.to_string())?;
-                                db.recover_content_runs().map_err(|error| error.to_string())?;
-                                fylura_tauri::scanner::recover_scan_state(&db)
-                                    .map_err(|error| error.to_string())?;
-                                fylura_tauri::watcher::recover_watcher_reconciliation_state(
+                                let recovery = recover_runs();
+                                let coverage = fylura_tauri::watcher::recover_watcher_reconciliation_state(
                                     app_handle.clone(),
                                     db.clone(),
-                                )?;
-                                let settings = settings::get_app_settings(&db)
-                                    .map_err(|error| error.to_string())?;
-                                reload_file_watcher_for_settings(
-                                    app_handle.clone(),
-                                    app_handle.state::<FileWatcherManager>().inner(),
-                                    &db,
-                                    app_handle.state::<ScanJobManager>().inner(),
-                                    app_handle.state::<DedupeJobManager>().inner(),
-                                    &settings,
-                                )?;
-                                fylura_tauri::scanner::resume_pending_dedupe_dispatches(
-                                    app_handle.clone(),
-                                    db,
-                                    app_handle.state::<DedupeJobManager>().inner().clone(),
-                                )
-                                .map_err(|error| error.to_string())?;
-                                Ok(())
-                                })();
+                                );
+                                let watcher = settings::get_app_settings(&db)
+                                    .map_err(|e| e.to_string())
+                                    .and_then(|settings| reload_file_watcher_for_settings(
+                                        app_handle.clone(),
+                                        app_handle.state::<FileWatcherManager>().inner(),
+                                        &db,
+                                        app_handle.state::<ScanJobManager>().inner(),
+                                        app_handle.state::<DedupeJobManager>().inner(),
+                                        &settings,
+                                    ));
+                                let dispatch = recovery.and(coverage).and(watcher).and_then(|_| {
+                                    fylura_tauri::scanner::resume_pending_dedupe_dispatches(
+                                        app_handle.clone(),
+                                        db.clone(),
+                                        app_handle.state::<DedupeJobManager>().inner().clone(),
+                                    ).map_err(|e| e.to_string())
+                                });
                                 // Resume admission even if a separate reconciliation
                                 // failed. The failed domain retains its recovery state.
                                 let index = lifecycle_coordinator.resume()
@@ -465,7 +459,7 @@ fn main() {
                                 app_handle
                                     .state::<fylura_tauri::db::AutomationTriggerCoordinator>()
                                     .resume();
-                                recovery.and(index)
+                                dispatch.and(index)
                             }
                         }
                     },
@@ -496,8 +490,6 @@ fn main() {
         .invoke_handler(fylura_tauri::window_auth::guarded_handler(tauri::generate_handler![
             fylura_tauri::db::init_db,
             fylura_tauri::db::insert_file,
-            fylura_tauri::db::remove_files_by_paths,
-            fylura_tauri::db::upsert_files_by_paths,
             fylura_tauri::db::search_files,
             fylura_tauri::global_index::commands::search_global_entries,
             fylura_tauri::global_index::commands::get_global_index_status,
@@ -573,7 +565,6 @@ fn main() {
             fylura_tauri::db::delete_user_rule_v2,
             fylura_tauri::db::confirm_classification,
             fylura_tauri::db::correct_classification,
-            fylura_tauri::db::execute_authoritative_rules_for_paths,
             fylura_tauri::db::execute_rules_for_scope_v2,
             fylura_tauri::content::get_content_scope_policy,
             fylura_tauri::content::get_content_catalog_revision,

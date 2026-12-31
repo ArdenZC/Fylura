@@ -1267,13 +1267,6 @@ export async function mockInvokeCommand<T>(command: string, args?: Record<string
       return mockCleanupPreviewCandidates(args) as T;
     case "preview_cleanup_operations":
       return mockCleanupPreviewOperations(args) as T;
-    case "execute_authoritative_rules_for_paths":
-      return {
-        scanned: Array.isArray(args?.paths) ? args.paths.length : 0,
-        updated: 0,
-        skipped: 0,
-        needsConfirmation: 0
-      } satisfies RuleExecutionSummary as T;
     case "execute_rules_for_scope_v2":
       return {
         summary: {
@@ -1398,7 +1391,6 @@ export async function mockInvokeCommand<T>(command: string, args?: Record<string
         fileProviderMutationAvailable: false,
         externalVolumeMutationAvailable: false,
         networkVolumeMutationAvailable: false,
-        backendWatcherReconciliation: true,
         macosNativeSemanticsAvailable: false,
         macosSameVolumeMutationAvailable: false,
         macosRenameAvailable: false,
@@ -1467,9 +1459,6 @@ export async function mockInvokeCommand<T>(command: string, args?: Record<string
         error: "Browser mock mode",
         revision: 1
       } satisfies GlobalHotkeyStatus as T;
-    case "remove_files_by_paths":
-    case "upsert_files_by_paths":
-      return 0 as T;
     default:
       throw new Error(`Unsupported mock command: ${command}`);
   }

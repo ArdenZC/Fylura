@@ -133,7 +133,7 @@ export function AppRuntimeProviders({ children }: { children: ReactNode }) {
     onError: showError,
     formatSyncError: formatRuleSyncError
   });
-  useFsWatcher({ onRefreshData: refreshCurrentQuery, onError: showError, rules, enabled: !isSearchMode });
+  useFsWatcher({ onRefreshData: refreshCurrentQuery, onError: showError, enabled: !isSearchMode });
 
   useEffect(() => {
     if (isSearchMode || isLoadingSettings) return;

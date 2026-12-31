@@ -1282,21 +1282,21 @@
     }
 
     #[test]
-    fn upsert_files_by_paths_with_optional_optimize_handles_large_batch() {
+    fn bulk_scan_fixture_keeps_every_searchable_row() {
         let db = Database::open(test_db_path()).expect("open test database");
         let root = test_dir();
-        let mut paths = Vec::with_capacity(OPTIMIZE_AFTER_UPSERT_THRESHOLD);
-        for index in 0..OPTIMIZE_AFTER_UPSERT_THRESHOLD {
+        let mut paths = Vec::with_capacity(500);
+        for index in 0..500 {
             let file = root.join(format!("large-upsert-{index:04}.txt"));
             fs::write(&file, format!("file {index}")).expect("write file");
             paths.push(file.to_string_lossy().into_owned());
         }
 
-        let upserted = upsert_files_by_paths_with_optional_optimize(&db, &paths).expect("upsert paths");
+        let upserted = upsert_files_by_paths_for_db(&db, &paths).expect("upsert paths");
         let page = db.get_paged_files(Some(1), Some(0), None).expect("page");
 
-        assert_eq!(upserted, OPTIMIZE_AFTER_UPSERT_THRESHOLD);
-        assert_eq!(page.total, OPTIMIZE_AFTER_UPSERT_THRESHOLD as i64);
+        assert_eq!(upserted, 500);
+        assert_eq!(page.total, 500);
     }
 
     #[test]

@@ -665,24 +665,25 @@ fn schedule_watcher_reconciliations_for_roots<R: Runtime>(
         .filter(|root| root.enabled && root.source_kind == "file_library")
     {
         let path = PathBuf::from(&root.normalized_path);
-        if !path.exists() {
-            crate::watcher::cancel_reconciliation_retry(&app, &root.id);
-            db.mark_watcher_root_missing(
-                &root.id,
+        let unavailable = match std::fs::symlink_metadata(&path) {
+            Ok(m) if m.is_dir() && managed_entry(&path, &m) == ManagedEntry::Allowed => None,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some((
                 "missing",
-                "Managed scan root is not available; automatic reconciliation is paused.",
-            )
-            .map_err(|error| error.to_string())?;
-            continue;
-        }
-        if !path.is_dir() {
-            crate::watcher::cancel_reconciliation_retry(&app, &root.id);
-            db.mark_watcher_root_missing(
-                &root.id,
+                "Managed scan root is not available. Automatic reconciliation is paused.",
+            )),
+            _ => Some((
                 "permission_required",
-                "Managed scan root is not a readable directory; automatic reconciliation is paused.",
-            )
-            .map_err(|error| error.to_string())?;
+                "Managed scan root is not a readable local directory. Automatic reconciliation is paused.",
+            )),
+        };
+        if let Some((code, message)) = unavailable {
+            crate::watcher::cancel_reconciliation_retry(&app, &root.id);
+            if db
+                .mark_watcher_root_missing(&root.id, code, message)
+                .map_err(|error| error.to_string())?
+            {
+                crate::watcher::emit_watcher_reconciliation_status(&app, &db, &root.id, None);
+            }
             continue;
         }
         if !root.needs_reconciliation
@@ -2051,10 +2052,11 @@ fn validate_root(root: &Path) -> Result<(), ScanError> {
             normalize_path(root)
         )));
     }
-    if !root.exists() {
+    let metadata = std::fs::symlink_metadata(root);
+    if matches!(&metadata, Err(e) if e.kind() == std::io::ErrorKind::NotFound) {
         return Err(ScanError::MissingRoot(normalize_path(root)));
     }
-    if !std::fs::symlink_metadata(root).is_ok_and(|metadata| {
+    if !metadata.is_ok_and(|metadata| {
         (metadata.is_dir() || metadata.is_file())
             && managed_entry(root, &metadata) == ManagedEntry::Allowed
     }) {

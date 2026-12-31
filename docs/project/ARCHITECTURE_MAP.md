@@ -231,6 +231,10 @@ Two proposed ADRs are under Owner review before the next Product / Architecture 
 
 Both ADRs are **Owner-accepted for PR #334 and become effective only when that PR merges**. They do not authorize File Workspace or AI Eligibility implementation and do not change current runtime truth before merge.
 
+### Managed filesystem changes
+
+Only the backend registers a native watcher for the enabled default scan folders. Custom Global Search roots do not grant File Library access. Rust coalesces hints and re-observes current files under a root revision, applies persisted rules, and schedules scans for gaps. Reopening an apparently synchronized root requires reconciliation because a blocked first write can leave both revision counters equal. Existing pending scans and retry limits survive restart. The renderer subscribes before hydration and refreshes projections by root revision. It has no watcher path mutation commands or mode switch.
+
 ## Retired candidate stores
 
 The paused #417 materializer, slot and shadow reader had no runtime entry point. Managed browsing and selection use File Library Query V2 and backend LibrarySelectionV1 resolution. The files writer still uses library_identity, including SourceUID, RootEpoch and conflict checks. Schema 52 validation and migration remain mandatory.
@@ -244,7 +248,6 @@ Compatibility code is allowed only when it translates into a single current auth
 Current known bridges include:
 
 - `src/store/useFileLibraryStore.ts` — legacy scope/stats/scan/AI compatibility umbrella while Query V2 is the managed-library query authority.
-- renderer watcher legacy adapter — fallback when backend watcher reconciliation capability is unavailable.
 - `src/store/useOrganizeDecisionStore.ts` — edited-name continuity bridge in older operation-preview wiring; not Organization Plan authority.
 - `src-tauri/src/global_index/legacy_queue.rs` — compatibility adapter into the existing managed-AI durable queue.
 - legacy design-token aliases — migration layer for older production surfaces.

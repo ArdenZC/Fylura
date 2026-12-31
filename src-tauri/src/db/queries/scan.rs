@@ -2163,6 +2163,18 @@ impl Database {
         Ok(changed == 1)
     }
 
+    /// A clean stop already records the handoff gap. After an abrupt exit
+    /// there may be no write at all. Cover those roots with the same durable
+    /// scan revision without resetting retries for an existing gap.
+    pub(crate) fn recover_watcher_coverage(&self) -> Result<Vec<String>, DbError> {
+        self.record_watcher_gap_inner(
+            None,
+            "watcher_session_gap",
+            "Managed changes during the listening gap require reconciliation.",
+            true,
+        )
+    }
+
     /// Admit a missed event and fence active scans in one transaction. The
     /// scope is read again here because settings can change during a DB outage.
     pub(crate) fn record_watcher_gap(
@@ -2170,6 +2182,16 @@ impl Database {
         affected: Option<&HashSet<String>>,
         error_code: &str,
         error_message: &str,
+    ) -> Result<Vec<String>, DbError> {
+        self.record_watcher_gap_inner(affected, error_code, error_message, false)
+    }
+
+    fn record_watcher_gap_inner(
+        &self,
+        affected: Option<&HashSet<String>>,
+        error_code: &str,
+        error_message: &str,
+        only_if_uncovered: bool,
     ) -> Result<Vec<String>, DbError> {
         let mut conn = self.conn()?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -2179,9 +2201,12 @@ impl Database {
             if affected.is_some_and(|ids| !ids.contains(&root.id)) {
                 continue;
             }
-            tx.execute(
+            let changed = tx.execute(
                 "UPDATE scan_roots
-                 SET watcher_revision = watcher_revision + 1, watcher_last_event_at = ?1,
+                 SET watcher_revision = CASE
+                         WHEN ?5 AND watcher_revision > watcher_applied_revision THEN watcher_revision
+                         ELSE watcher_revision + 1 END,
+                     watcher_last_event_at = ?1,
                      watcher_last_error_code = ?2, watcher_last_error_message = ?3,
                      needs_reconciliation = 1,
                      health_status = CASE
@@ -2189,10 +2214,13 @@ impl Database {
                          ELSE 'reconciliation_required'
                      END,
                      revision = revision + 1, updated_at = ?1
-                 WHERE id = ?4 AND enabled = 1 AND source_kind = 'file_library'",
-                params![now, error_code, error_message, root.id],
+                 WHERE id = ?4 AND enabled = 1 AND source_kind = 'file_library'
+                   AND (?5 = 0 OR (needs_reconciliation = 0 AND watcher_rule_recovery_required = 0))",
+                params![now, error_code, error_message, root.id, only_if_uncovered],
             )?;
-            recorded.push(root.id);
+            if changed == 1 {
+                recorded.push(root.id);
+            }
         }
         if !recorded.is_empty() {
             bump_dedupe_authority_tx(&tx, "rebuild_required")?;

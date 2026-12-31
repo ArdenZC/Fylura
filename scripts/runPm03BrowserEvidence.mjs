@@ -31,7 +31,7 @@ const mutationCommands = new Set([
   "execute_moves", "restore_moves", "resolve_operation_recovery", "materialize_provider_preview",
   "execute_organization_plan", "run_automation_intent_manual", "create_automation_intent",
   "update_automation_intent", "set_automation_intent_enabled", "archive_automation_intent",
-  "execute_authoritative_rules_for_paths", "execute_rules_for_scope_v2", "create_user_rule_v2",
+  "execute_rules_for_scope_v2", "create_user_rule_v2",
   "update_user_rule_v2", "set_user_rule_enabled_v2", "delete_user_rule_v2",
   "create_rule_proposal", "regenerate_rule_proposal", "cancel_rule_proposal",
   "delete_rule_proposal", "replace_rule_proposal_candidate", "apply_rule_proposal",

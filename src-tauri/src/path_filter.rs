@@ -113,6 +113,7 @@ impl ManagedPathFilter {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn unselected(path: &Path) -> Self {
         let mut filter = Self::new(path);
         filter.root = None;

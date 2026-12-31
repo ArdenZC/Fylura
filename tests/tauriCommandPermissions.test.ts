@@ -77,8 +77,6 @@ const explicitContracts: CommandContract[] = [
   ...groupedContracts("MAIN_WINDOW_MUTATION", "require_main_window", "src-tauri/src/db/commands.rs", [
     "init_db",
     "insert_file",
-    "remove_files_by_paths",
-    "upsert_files_by_paths",
     "create_user_tag",
     "update_user_tag",
     "delete_user_tag",
@@ -100,7 +98,6 @@ const explicitContracts: CommandContract[] = [
     "set_user_rule_enabled_v2",
     "delete_user_rule_v2",
     "execute_rules_for_scope_v2",
-    "execute_authoritative_rules_for_paths",
   ]),
   ...groupedContracts(
     "MAIN_WINDOW_MUTATION",
@@ -891,6 +888,14 @@ describe("Tauri command permission contract", () => {
     expect(searchCapability.permissions).not.toContain("allow-init-db");
     expect(databaseBootstrapperSource).toContain("isSearchWindowMode");
     expect(databaseBootstrapperSource).toContain("if (isSearchWindowMode)");
+  });
+
+  it("keeps watcher mutations and classification out of both webviews", () => {
+    for (const command of ["remove_files_by_paths", "upsert_files_by_paths", "execute_authoritative_rules_for_paths"]) {
+      expect(manifest).not.toContain(command);
+      expect(mainCapability.permissions).not.toContain(permissionFor(command));
+      expect(searchCapability.permissions).not.toContain(permissionFor(command));
+    }
   });
 
   it("does not expose legacy whole-object Rule mutations", () => {

@@ -60,12 +60,25 @@ fn page_clip(rest: &mut &[u8], bounds: Option<[f64; 4]>) -> Option<()> {
 pub(super) struct Visibility {
     zeroes: u8,
     marked: usize,
-    transformed: bool,
+    numbers: [f64; 6],
+    count: usize,
+    origin: [f64; 2],
+    leading: f64,
+    saves: Vec<f64>,
 }
 
 impl Visibility {
     pub(super) fn complete(&self) -> bool {
-        self.marked == 0
+        self.marked == 0 && self.saves.is_empty()
+    }
+
+    fn position(&mut self, x: f64, y: f64, area: Option<[f64; 4]>) -> Result<(), PdfStop> {
+        let [left, bottom, right, top] = area.ok_or(AMBIGUOUS)?;
+        if x < left || y < bottom || x >= right || y >= top {
+            return Err(AMBIGUOUS);
+        }
+        self.origin = [x, y];
+        Ok(())
     }
 
     pub(super) fn observe(
@@ -83,13 +96,55 @@ impl Visibility {
         } else {
             0
         };
+        if let Some(value) = decimal(op) {
+            if let Some(slot) = self.numbers.get_mut(self.count) {
+                *slot = value;
+            }
+            self.count = self.count.saturating_add(1);
+            return Ok(());
+        }
+        let count = std::mem::take(&mut self.count);
+        let [a, b, c, d, e, f] = self.numbers;
         match op {
+            b"BT" => self.origin = [0., 0.],
+            // A general transform, invisible type size or off-page origin
+            // requires a renderer. Never index the strings on speculation.
+            b"cm" if count != 6 || self.numbers != [1., 0., 0., 1., 0., 0.] => {
+                return Err(AMBIGUOUS)
+            }
+            b"Tm" => {
+                if count != 6 || [a, b, c, d] != [1., 0., 0., 1.] {
+                    return Err(AMBIGUOUS);
+                }
+                self.position(e, f, area)?;
+            }
+            b"Td" | b"TD" => {
+                if count != 2 {
+                    return Err(AMBIGUOUS);
+                }
+                self.position(self.origin[0] + a, self.origin[1] + b, area)?;
+                if op == b"TD" {
+                    self.leading = -b;
+                }
+            }
+            b"TL" if count == 1 => self.leading = a,
+            b"TL" => return Err(AMBIGUOUS),
+            b"T*" | b"'" | b"\"" => {
+                self.position(self.origin[0], self.origin[1] - self.leading, area)?
+            }
+            b"Tf" if count != 1 || a < 1. => return Err(AMBIGUOUS),
+            b"Tz" if count != 1 || a != 100. => return Err(AMBIGUOUS),
+            b"Ts" if count != 1 || a != 0. => return Err(AMBIGUOUS),
             b"Tr" | b"g" if zeros < 1 => return Err(AMBIGUOUS),
             b"rg" if zeros < 3 => return Err(AMBIGUOUS),
-            b"cm" => self.transformed = true,
-            b"q" if !self.transformed => {
+            b"q" => {
+                if self.saves.len() >= 64 {
+                    return Err(AMBIGUOUS);
+                }
+                self.saves.push(self.leading);
                 let _ = page_clip(rest, area);
             }
+            b"Q" => self.leading = self.saves.pop().ok_or(AMBIGUOUS)?,
             b"/Artifact" => {
                 if token(rest) != Some(b"BMC") {
                     return Err(AMBIGUOUS);

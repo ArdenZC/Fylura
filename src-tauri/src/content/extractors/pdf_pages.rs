@@ -212,10 +212,10 @@ impl<'a> Graph<'a> {
         }
         let tree = catalog.field(b"/Pages").ok_or(AMBIGUOUS)?.reference()?;
         let mut visited = HashSet::new();
-        let mut stack = vec![(tree, None, None)];
+        let mut stack = vec![(tree, None, None, None)];
         let mut pages = Vec::new();
         let mut remaining = PDF_MAX_OBJECTS;
-        while let Some((id, inherited, inherited_box)) = stack.pop() {
+        while let Some((id, inherited, inherited_box, inherited_crop)) = stack.pop() {
             pdf_budget_check(visited.len(), bytes.len(), deadline, cancel)?;
             if !visited.insert(id) {
                 return Err(AMBIGUOUS);
@@ -223,7 +223,8 @@ impl<'a> Graph<'a> {
             let node = &self.get(id)?.value;
             let resources = node.field(b"/Resources").or(inherited);
             let media = node.field(b"/MediaBox").or(inherited_box);
-            if let Some(crop) = node.field(b"/CropBox") {
+            let crop = node.field(b"/CropBox").or(inherited_crop);
+            if let Some(crop) = crop {
                 let area = visibility::bounds(self.resolve(crop)?)?;
                 if area != visibility::bounds(self.resolve(media.ok_or(AMBIGUOUS)?)?)? {
                     return Err(AMBIGUOUS);
@@ -237,7 +238,7 @@ impl<'a> Graph<'a> {
                     };
                     remaining = remaining.checked_sub(kids.len()).ok_or(AMBIGUOUS)?;
                     for kid in kids.iter().rev() {
-                        stack.push((kid.reference()?, resources, media));
+                        stack.push((kid.reference()?, resources, media, crop));
                     }
                 }
                 b"/Page" => {
@@ -272,7 +273,11 @@ impl<'a> Graph<'a> {
                             };
                             remaining = remaining.checked_sub(map.len()).ok_or(AMBIGUOUS)?;
                             for (name, font) in map {
-                                if let Some(mapping) = self.resolve(font)?.field(b"/ToUnicode") {
+                                let font = self.resolve(font)?;
+                                if matches!(font.field(b"/Subtype"), Some(Value::Atom(b"/Type3"))) {
+                                    return Err(AMBIGUOUS);
+                                }
+                                if let Some(mapping) = font.field(b"/ToUnicode") {
                                     let index = self.text_stream(mapping.reference()?)?;
                                     page.fonts.insert(*name, index);
                                 }
@@ -428,6 +433,12 @@ mod tests {
     #[test]
     fn visibility_guards_apply_to_operators_and_discard_earlier_page_text() {
         for extra in [
+            "BT /F1 0 Tf (invisible) Tj ET",
+            "0 0 0 0 0 0 cm BT (zero area) Tj ET",
+            "BT 0 Tz (zero width) Tj ET",
+            "BT 9000 Ts (offset) Tj ET",
+            "BT 1 0 0 1 100 9999 Tm (off page) Tj ET",
+            "BT 10 40 Td 9000 10 Td (off page) Tj ET",
             "BT 3 Tr (invisible) Tj ET",
             "BT 3\0Tr (invisible) Tj ET",
             "q 0 0 1 1 re W* n",
@@ -444,7 +455,7 @@ mod tests {
             let out = extract(&[
                 "<< /Type/Catalog /Pages 2 0 R >>",
                 "<< /Type/Pages /Kids [3 0 R] >>",
-                "<< /Type/Page /Contents [4 0 R 5 0 R] >>",
+                "<< /Type/Page /MediaBox [0 0 612 792] /Contents [4 0 R 5 0 R] >>",
                 &stream("BT (before) Tj ET"),
                 &stream(extra),
             ]);
@@ -458,6 +469,18 @@ mod tests {
             &stream("BT 0 Tr (3 Tr Do BDC f) Tj ET"),
         ]);
         assert_eq!(out.text, "3 Tr Do BDC f");
+    }
+
+    #[test]
+    fn inherited_crop_cannot_expose_hidden_text_on_a_larger_child_page() {
+        let out = extract(&[
+            "<< /Type/Catalog /Pages 2 0 R >>",
+            "<< /Type/Pages /Kids [3 0 R] /MediaBox [0 0 100 100] /CropBox [0 0 100 100] >>",
+            "<< /Type/Page /MediaBox [0 0 612 792] /Contents 4 0 R >>",
+            &stream("BT 1 0 0 1 300 300 Tm (outside crop) Tj ET"),
+        ]);
+        assert_eq!(out.status, "blocked");
+        assert!(out.text.is_empty());
     }
 
     #[test]

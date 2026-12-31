@@ -292,7 +292,15 @@ describe("performance profile and manifest contract", () => {
       .toEqual(["--lib", "--features", PERFORMANCE_BUILD_FEATURES]);
     expect(read("src-tauri/Cargo.toml")).toContain('performance-test-tauri = ["tauri/test"]');
     expect(read("src-tauri/Cargo.toml")).toContain("global-search-windows-release-performance-contract = [");
-    expect(read("src-tauri/Cargo.toml")).not.toContain("[dev-dependencies]");
+    const manifest = read("src-tauri/Cargo.toml");
+    const dev = manifest.split("[dev-dependencies]");
+    expect(dev).toHaveLength(2);
+    expect(dev[1].split(/^\[/m)[0].split(/\r?\n/).map((line) => line.trim())
+      .filter((line) => line && !line.startsWith("#"))).toEqual([
+      'rusqlite = { version = "0.41", features = ["backup"] }',
+    ]);
+    expect(manifest.match(/tauri\/test/g)).toHaveLength(1);
+    expect(dev[0]).not.toContain('"backup"');
   });
 
   it("keeps Search performance features aligned with the Windows Release candidate", () => {

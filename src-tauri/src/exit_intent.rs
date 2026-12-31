@@ -30,6 +30,115 @@ struct ExitIntentLedger {
 #[derive(Clone, Default)]
 pub struct ExitIntentState {
     ledger: Arc<Mutex<ExitIntentLedger>>,
+    pub(crate) background_stop: Arc<ShutdownWait<String>>,
+}
+
+// A timeout releases the UI, never the worker. Concurrent Quit and Update
+// callbacks observe one outstanding stop attempt. A completed error is
+// retryable, a timeout retains the receiver until the original drain finishes.
+enum StopState<E> {
+    Idle,
+    Pending(std::sync::mpsc::Receiver<Result<(), E>>),
+    Stopped,
+}
+pub(crate) struct ShutdownWait<E>(Mutex<StopState<E>>);
+impl<E> Default for ShutdownWait<E> {
+    fn default() -> Self {
+        Self(Mutex::new(StopState::Idle))
+    }
+}
+impl<E: Send + 'static> ShutdownWait<E> {
+    pub(crate) fn wait(
+        &self,
+        name: &str,
+        timeout: std::time::Duration,
+        stop: impl FnOnce() -> Result<(), E> + Send + 'static,
+        unconfirmed: impl Fn(&str) -> E,
+    ) -> Result<(), E> {
+        use std::sync::mpsc::{sync_channel, RecvTimeoutError};
+        // Only the stop receiver is serialized. No worker, scheduler or exit
+        // intent lock is held by the waiting caller.
+        let mut state = self
+            .0
+            .try_lock()
+            .map_err(|_| unconfirmed("shutdown already pending"))?;
+        if matches!(*state, StopState::Idle) {
+            let (tx, rx) = sync_channel(1);
+            std::thread::Builder::new()
+                .name(name.into())
+                .spawn(move || {
+                    let _ = tx.send(stop());
+                })
+                .map_err(|e| unconfirmed(&e.to_string()))?;
+            *state = StopState::Pending(rx);
+        }
+        let StopState::Pending(rx) = &*state else {
+            return Ok(());
+        };
+        match rx.recv_timeout(timeout) {
+            Ok(Ok(())) => {
+                *state = StopState::Stopped;
+                Ok(())
+            }
+            Ok(Err(e)) => {
+                *state = StopState::Idle;
+                Err(e)
+            }
+            Err(RecvTimeoutError::Timeout) => Err(unconfirmed("stop pending")),
+            Err(RecvTimeoutError::Disconnected) => {
+                *state = StopState::Idle;
+                Err(unconfirmed("stop interrupted"))
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn shutdown_timeout_retains_one_join_and_keeps_file_admission_closed() {
+    use std::time::Duration;
+    let intent = ExitIntentState::default();
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    intent.reserve_shutdown(false).unwrap();
+    let stop = &intent.background_stop;
+    let pending = stop.wait(
+        "bounded-stop",
+        Duration::from_millis(10),
+        move || {
+            rx.recv().unwrap();
+            Ok(())
+        },
+        str::to_owned,
+    );
+    assert!(pending.is_err());
+    intent.finish_shutdown(false);
+    assert!(intent.begin_file_task().is_err());
+    assert!(intent.reserve_shutdown(true).is_err());
+    assert!(stop
+        .wait("duplicate", Duration::ZERO, || panic!(), str::to_owned)
+        .is_err());
+    tx.send(()).unwrap();
+    stop.wait(
+        "resume-wait",
+        Duration::from_secs(2),
+        || panic!(),
+        str::to_owned,
+    )
+    .unwrap();
+    stop.wait("stopped", Duration::ZERO, || panic!(), str::to_owned)
+        .unwrap();
+}
+
+#[cfg(test)]
+#[test]
+fn completed_shutdown_error_can_retry() {
+    let stop = ShutdownWait::<String>::default();
+    let timeout = std::time::Duration::from_secs(2);
+    assert!(stop
+        .wait("failed", timeout, || Err("busy".into()), str::to_owned)
+        .is_err());
+    stop.wait("retry", timeout, || Ok(()), str::to_owned)
+        .unwrap();
 }
 
 /// Owned by the worker through the final journal write, even if its invoking

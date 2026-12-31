@@ -5,6 +5,7 @@ struct InterruptibleProvider {
     released: Mutex<std::sync::mpsc::Receiver<()>>,
     targeted_pauses: Mutex<Vec<String>>,
     calls: AtomicUsize,
+    shutdown_calls:AtomicUsize,
 }
 
 impl GlobalIndexProvider for InterruptibleProvider {
@@ -73,6 +74,7 @@ impl GlobalIndexProvider for InterruptibleProvider {
     }
 
     fn shutdown(&self) -> Result<(), GlobalIndexError> {
+        self.shutdown_calls.fetch_add(1,Ordering::AcqRel);
         Ok(())
     }
 }
@@ -101,6 +103,7 @@ impl InterruptedRebuild {
             released: Mutex::new(released),
             targeted_pauses: Mutex::default(),
             calls: AtomicUsize::new(0),
+            shutdown_calls:AtomicUsize::new(0),
         });
         let coordinator = GlobalIndexCoordinator::with_provider(
             db,
@@ -206,10 +209,13 @@ fn shutdown_timeout_never_releases_a_live_owner_or_loses_rebuild_intent() {
         )
         .unwrap()
         .is_none());
+    for _ in 0..3{assert!(coordinator.shutdown_with_timeout(Duration::ZERO).is_err());}
     fixture.release.send(()).unwrap();
     coordinator
         .shutdown_with_timeout(Duration::from_secs(5))
         .unwrap();
+    coordinator.shutdown().unwrap();
+    assert_eq!(fixture.provider.shutdown_calls.load(Ordering::Acquire),1);
     fixture.assert_pending();
     assert!(matches!(
         coordinator.resume(),

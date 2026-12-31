@@ -881,9 +881,12 @@ impl ManagedAiWorker {
         }
     }
 
-    pub fn shutdown(&self) {
+    pub(crate) fn request_shutdown(&self) {
         self.stop.store(true, Ordering::Release);
         let _ = self.wake.try_send(());
+    }
+    pub fn shutdown(&self) {
+        self.request_shutdown();
         if let Ok(mut handle) = self.handle.lock() {
             if let Some(handle) = handle.take() {
                 let _ = handle.join();

@@ -327,6 +327,7 @@ pub struct GlobalIndexCoordinator {
     state: Arc<Mutex<CoordinatorState>>,
     cancel: Arc<AtomicBool>,
     worker: Arc<Mutex<Option<JoinHandle<()>>>>,
+    drain: Arc<crate::exit_intent::ShutdownWait<GlobalIndexError>>,
     wake: Arc<GlobalIndexWakeSlot>,
 }
 
@@ -348,6 +349,7 @@ impl GlobalIndexCoordinator {
             state: Arc::new(Mutex::new(CoordinatorState::default())),
             cancel: Arc::new(AtomicBool::new(false)),
             worker: Arc::new(Mutex::new(None)),
+            drain: Arc::default(),
             wake,
         }
     }
@@ -624,7 +626,7 @@ impl GlobalIndexCoordinator {
         self.shutdown_with_timeout(Duration::from_millis(400))
     }
 
-    fn shutdown_with_timeout(&self, timeout: Duration) -> Result<(), GlobalIndexError> {
+    pub(crate) fn request_shutdown(&self) {
         {
             let mut state = self
                 .state
@@ -635,34 +637,33 @@ impl GlobalIndexCoordinator {
             state.cancel_active(None);
         }
         self.wake.shutdown();
-        // The exit callback also runs on the UI thread. Neither native watcher
-        // teardown, pipe I/O nor a concurrent pause/join may hold it indefinitely.
-        // Keep the worker and its durable owner until it actually exits.
+    }
+
+    fn shutdown_with_timeout(&self, timeout: Duration) -> Result<(), GlobalIndexError> {
+        self.request_shutdown();
         let coordinator = self.clone();
-        let (completed, result) = std::sync::mpsc::sync_channel(1);
-        thread::Builder::new()
-            .name("fylura-global-index-shutdown".into())
-            .spawn(move || {
-                let mut slot = coordinator
+        self.drain.wait(
+            "fylura-global-index-shutdown",
+            timeout,
+            move || {
+                let worker = coordinator
                     .worker
                     .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .take();
                 let shutdown = coordinator.provider.shutdown();
-                if let Some(worker) = slot.take() {
-                    let _ = worker.join();
-                }
+                let joined = worker.is_none_or(|worker| worker.join().is_ok());
                 if let Ok(mut state) = coordinator.state.lock() {
                     state.running = false;
                     state.paused = true;
                 }
-                let _ = completed.send(shutdown);
-            })
-            .map_err(|error| {
-                GlobalIndexError::Provider(format!("index shutdown spawn failed: {error}"))
-            })?;
-        result.recv_timeout(timeout).map_err(|error| {
-            GlobalIndexError::Provider(format!("index shutdown not confirmed: {error}"))
-        })?
+                if !joined {
+                    return Err(GlobalIndexError::Provider("index worker panicked".into()));
+                }
+                shutdown
+            },
+            |error| GlobalIndexError::Provider(format!("index shutdown not confirmed: {error}")),
+        )
     }
 
     pub fn provider_status(&self) -> Result<String, GlobalIndexError> {

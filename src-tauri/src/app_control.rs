@@ -1227,19 +1227,17 @@ pub fn shutdown_resident_owners<R: Runtime>(app: &AppHandle<R>) -> Result<(), St
     {
         lifecycle.stop();
     }
+    // Signal every owner before waiting for any one of them. A native
+    // provider blocked in I/O must not delay unrelated cancellations.
     if let Some(automation) = app.try_state::<crate::db::AutomationTriggerCoordinator>() {
-        automation.shutdown();
-        #[cfg(feature = "native-qa")]
-        trace_resident_lifecycle(app, "automation_shutdown", "");
+        automation.request_shutdown();
     }
-    let watcher = if let Some(watcher) = app.try_state::<crate::watcher::FileWatcherManager>() {
-        crate::watcher::stop_file_watcher_for_shutdown(
-            watcher.inner(),
-            app.state::<crate::db::Database>().inner(),
-        )
-    } else {
-        Ok(())
-    };
+    if let Some(worker) = app.try_state::<crate::global_index::ManagedAiWorker>() {
+        worker.request_shutdown();
+    }
+    if let Some(index) = app.try_state::<crate::global_index::GlobalIndexCoordinator>() {
+        index.request_shutdown();
+    }
     if let Some(jobs) = app.try_state::<crate::ScanJobManager>() {
         jobs.cancel_all();
     }
@@ -1252,22 +1250,43 @@ pub fn shutdown_resident_owners<R: Runtime>(app: &AppHandle<R>) -> Result<(), St
     if let Some(classification) = app.try_state::<crate::AIClassificationCancellationToken>() {
         classification.cancel_for_lifecycle();
     }
-    if let Some(worker) = app.try_state::<crate::global_index::ManagedAiWorker>() {
-        worker.shutdown();
-        #[cfg(feature = "native-qa")]
-        trace_resident_lifecycle(app, "managed_ai_shutdown", "");
-    }
-    let index =
-        if let Some(coordinator) = app.try_state::<crate::global_index::GlobalIndexCoordinator>() {
-            coordinator.shutdown().map_err(|error| error.to_string())
-        } else {
-            Ok(())
-        };
+    let background = app.clone();
+    let stopped = app.state::<ExitIntentState>().background_stop.wait(
+        "fylura-resident-stop",
+        std::time::Duration::from_millis(900),
+        move || {
+            let app = &background;
+            if let Some(automation) = app.try_state::<crate::db::AutomationTriggerCoordinator>() {
+                automation.shutdown();
+            }
+            let watcher =
+                if let Some(watcher) = app.try_state::<crate::watcher::FileWatcherManager>() {
+                    crate::watcher::stop_file_watcher_for_shutdown(
+                        watcher.inner(),
+                        app.state::<crate::db::Database>().inner(),
+                    )
+                } else {
+                    Ok(())
+                };
+            if let Some(worker) = app.try_state::<crate::global_index::ManagedAiWorker>() {
+                worker.shutdown();
+            }
+            let index = app
+                .try_state::<crate::global_index::GlobalIndexCoordinator>()
+                .map_or(Ok(()), |coordinator| {
+                    coordinator.shutdown().map_err(|e| e.to_string())
+                });
+            watcher.and(index)
+        },
+        str::to_owned,
+    );
     #[cfg(feature = "native-qa")]
-    if index.is_ok() {
+    if stopped.is_ok() {
+        trace_resident_lifecycle(app, "automation_shutdown", "");
+        trace_resident_lifecycle(app, "managed_ai_shutdown", "");
         trace_resident_lifecycle(app, "global_index_shutdown", "");
     }
-    watcher.and(index).map_err(|error| {
+    stopped.map_err(|error|{
         eprintln!("Background shutdown not confirmed: {error}");
         app.dialog().message("后台任务尚未停止，已暂停文件操作。请稍后再次退出。\nBackground tasks are still stopping. File operations are paused. Try quitting again shortly.").title("Fylura").show(|_| {});
         "shutdown_not_confirmed".to_string()

@@ -231,6 +231,10 @@ Two proposed ADRs are under Owner review before the next Product / Architecture 
 
 Both ADRs are **Owner-accepted for PR #334 and become effective only when that PR merges**. They do not authorize File Workspace or AI Eligibility implementation and do not change current runtime truth before merge.
 
+## Retired candidate stores
+
+The paused #417 materializer, slot and shadow reader had no runtime entry point. Managed browsing and selection use File Library Query V2 and backend LibrarySelectionV1 resolution. The files writer still uses library_identity, including SourceUID, RootEpoch and conflict checks. Schema 52 validation and migration remain mandatory.
+
 ## Compatibility bridges
 
 Compatibility code is allowed only when it translates into a single current authority and has a deletion condition.

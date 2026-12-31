@@ -417,6 +417,20 @@ db.close()
 '@ | Set-Content -LiteralPath $seed -Encoding ascii
     $seedOutput = @(& $python $seed $files.database 2>&1)
     Assert-Condition ($LASTEXITCODE -eq 0) "Could not seed settings database: $(($seedOutput | Out-String).Trim())"
+    # An elevated runner can assign Administrators as default owner. Model
+    # per-user ownership only on the newly created disposable profile.
+    $fixtureOwner = [Security.Principal.WindowsIdentity]::GetCurrent().User
+    foreach ($fixture in @($data, $cache, $files.database)) {
+        $item = Get-Item -LiteralPath $fixture -Force -ErrorAction Stop
+        Assert-Condition (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -eq 0) 'Redirected cleanup fixture.'
+        $acl = Get-Acl -LiteralPath $fixture -ErrorAction Stop
+        if ($acl.GetOwner([Security.Principal.SecurityIdentifier]) -ne $fixtureOwner) {
+            $acl.SetOwner($fixtureOwner)
+            Set-Acl -LiteralPath $fixture -AclObject $acl -ErrorAction Stop
+        }
+        $actual = (Get-Acl -LiteralPath $fixture -ErrorAction Stop).GetOwner([Security.Principal.SecurityIdentifier])
+        Assert-Condition ($actual -eq $fixtureOwner) 'Unexpected cleanup fixture owner.'
+    }
     $verify = Join-Path $taskRoot 'verify.py'
     @'
 import sqlite3, sys

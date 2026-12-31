@@ -128,6 +128,9 @@ fn clean_application_data_roots(
         windows_owner::check_root(cache_root)?;
     }
     let reserved = reserve_database_cleanup(data_root)?;
+    // Reject an unreadable or ambiguous credential inventory before deleting
+    // any profile data. Enumerate again at removal rather than trusting it.
+    crate::ai::settings::cleanup_profile_ids(credentials)?;
     // Keep the exclusive SQLite reservations and the database itself through
     // credential removal. A busy cache or unrelated data item must fail first.
     let cache_result = clean_owned_root(cache_root)?;
@@ -784,6 +787,7 @@ mod tests {
         let credentials = TestCredentials::default();
         credentials.set("main-key").unwrap();
         credentials.set_profile("alpha", "profile-key").unwrap();
+        fs::write(cache_root.join("before"), b"preserve").unwrap();
         credentials.fail_enumeration.store(true, Ordering::SeqCst);
 
         #[cfg(windows)]
@@ -791,6 +795,7 @@ mod tests {
         let error = clean_application_data_roots(&data_root, &cache_root, &credentials)
             .expect_err("credential enumeration failure must be incomplete");
         assert!(error.contains("cleanup incomplete"));
+        assert_eq!(fs::read(cache_root.join("before")).unwrap(), b"preserve");
         assert!(database.exists());
         assert_eq!(credentials.get().unwrap().as_deref(), Some("main-key"));
         assert_eq!(

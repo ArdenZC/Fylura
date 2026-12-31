@@ -422,9 +422,9 @@ fn credential_delete(
 }
 
 #[cfg_attr(feature = "native-qa", allow(dead_code))]
-pub(crate) fn clear_current_ai_credentials(
+pub(crate) fn cleanup_profile_ids(
     credentials: &impl CredentialStore,
-) -> Result<(), String> {
+) -> Result<Vec<String>, String> {
     let mut profile_ids = credentials.list_profile_credential_ids().map_err(|_| {
         "could not enumerate Fylura AI profile credentials; cleanup incomplete".to_string()
     })?;
@@ -438,6 +438,14 @@ pub(crate) fn clear_current_ai_credentials(
     }
     profile_ids.sort();
     profile_ids.dedup();
+    Ok(profile_ids)
+}
+
+#[cfg_attr(feature = "native-qa", allow(dead_code))]
+pub(crate) fn clear_current_ai_credentials(
+    credentials: &impl CredentialStore,
+) -> Result<(), String> {
+    let profile_ids = cleanup_profile_ids(credentials)?;
     credential_cleanup_checkpoint("remove-main-item");
     credentials.delete().map_err(|error| {
         credential_cleanup_error("remove-main-item", &error);

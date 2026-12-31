@@ -11,6 +11,10 @@ fn compound_extension_uses_binary_index_without_losing_case_variants_or_or_branc
     .unwrap();
     for (expected, spelling, indexed) in [
         ("mp4", "Mp4", true),
+        ("mp3", "MP3", true),
+        ("m4a", "M4a", true),
+        ("jsonl", "JsOnL", true),
+        ("ipynb", "iPyNb", true),
         ("7z", "7Z", true),
         ("sqlite3", "SqLiTe3", true),
         ("mkv", "MKv", true),

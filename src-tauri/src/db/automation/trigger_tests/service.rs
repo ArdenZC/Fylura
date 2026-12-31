@@ -150,7 +150,7 @@ fn managed_change_keeps_partial_admission_and_blocker_on_replay() {
     assert!(run.requires_plan_refresh);
     assert_eq!(
         run.analysis_blocker_code.as_deref(),
-        Some("managed_scope_missing")
+        Some("automation_index_pending")
     );
     let plan = db
         .get_organization_plan(run.result_plan_id.as_deref().unwrap())
@@ -173,6 +173,51 @@ fn managed_change_keeps_partial_admission_and_blocker_on_replay() {
             )
             .unwrap(),
         1
+    );
+    // Index catch-up publishes through the normal queue, without replaying
+    // orchestration, editing the review plan or dispatching an operation.
+    let volume: String = db
+        .conn()
+        .unwrap()
+        .query_row("SELECT volume_id FROM global_entries LIMIT 1", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    let entry = crate::global_index::GlobalEntryInput {
+        volume_id: volume,
+        platform_file_id: "late".into(),
+        parent_platform_file_id: "parent".into(),
+        name: "unindexed.txt".into(),
+        path: "/tmp/unindexed.txt".into(),
+        extension: "txt".into(),
+        is_directory: false,
+        size: 10,
+        created_at_fs: Some(1),
+        modified_at_fs: Some(1),
+        file_attributes: 0,
+        is_hidden: false,
+        is_system: false,
+        source_provider: "recursive_fallback".into(),
+        last_seen_at: 2,
+    };
+    for _ in 0..2 {
+        db.upsert_global_entries_batch(std::slice::from_ref(&entry))
+            .unwrap();
+    }
+    assert_eq!(
+        db.conn()
+            .unwrap()
+            .query_row(
+                "SELECT COUNT(*) FROM ai_jobs WHERE status='pending'",
+                [],
+                |r| r.get::<_, i64>(0)
+            )
+            .unwrap(),
+        2
+    );
+    assert_eq!(
+        db.get_organization_plan(&plan.id).unwrap().revision,
+        plan.revision
     );
 }
 

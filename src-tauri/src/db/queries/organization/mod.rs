@@ -1209,6 +1209,14 @@ impl Database {
         &self,
         request: AnalyzeOrganizationPlanItemsRequest,
     ) -> Result<AnalyzeOrganizationPlanItemsResult, DbError> {
+        self.analyze_plan_items_checked(request, |_| Ok(()))
+    }
+
+    pub(crate) fn analyze_plan_items_checked(
+        &self,
+        request: AnalyzeOrganizationPlanItemsRequest,
+        validate: impl FnOnce(&rusqlite::Connection) -> Result<(), DbError>,
+    ) -> Result<AnalyzeOrganizationPlanItemsResult, DbError> {
         if request.item_ids.len() > 100 {
             return Err(DbError::Validation(
                 "organization_ai_batch_too_large".to_string(),
@@ -1222,6 +1230,7 @@ impl Database {
         let plan_id = validate_id(&request.plan_id, "organization_plan_id_invalid")?;
         let mut conn = self.conn()?;
         let tx = conn.transaction()?;
+        validate(&tx)?;
         require_plan_revision_and_status(
             &tx,
             &plan_id,

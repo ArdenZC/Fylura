@@ -610,54 +610,6 @@ pub fn delete_user_rule_v2<R: Runtime>(
 }
 
 #[tauri::command]
-pub async fn execute_rules_on_inbox<R: Runtime>(
-    window: WebviewWindow<R>,
-    db: State<'_, Database>,
-    rules: Vec<Rule>,
-) -> Result<RuleExecutionSummary, String> {
-    require_main_window(&window)?;
-    let db = db.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || db.execute_rules_on_inbox(rules))
-        .await
-        .map_err(|error| error.to_string())?
-        .map_err(command_error)
-}
-
-#[tauri::command]
-pub async fn execute_rules_for_paths<R: Runtime>(
-    window: WebviewWindow<R>,
-    db: State<'_, Database>,
-    paths: Vec<String>,
-    rules: Vec<Rule>,
-) -> Result<RuleExecutionSummary, String> {
-    require_main_window(&window)?;
-    let db = db.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || db.execute_rules_for_paths(&paths, rules))
-        .await
-        .map_err(|error| error.to_string())?
-        .map_err(command_error)
-}
-
-#[tauri::command]
-pub async fn execute_rules_for_scope<R: Runtime>(
-    window: WebviewWindow<R>,
-    db: State<'_, Database>,
-    scope: LibraryScope,
-    rules: Vec<Rule>,
-    mode: Option<RuleExecutionMode>,
-) -> Result<RuleExecutionSummary, String> {
-    require_main_window(&window)?;
-    let db = db.inner().clone();
-    let mode = mode.unwrap_or_default();
-    tauri::async_runtime::spawn_blocking(move || {
-        db.execute_rules_for_scope_with_mode(&scope, rules, mode)
-    })
-    .await
-    .map_err(|error| error.to_string())?
-    .map_err(command_error)
-}
-
-#[tauri::command]
 pub async fn execute_rules_for_scope_v2<R: Runtime>(
     window: WebviewWindow<R>,
     db: State<'_, Database>,

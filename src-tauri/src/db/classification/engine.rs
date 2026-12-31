@@ -217,6 +217,7 @@ impl Database {
         Ok(LibraryScope::Roots { roots })
     }
 
+    #[cfg(test)]
     pub fn execute_rules_on_inbox(
         &self,
         rules: Vec<Rule>,
@@ -224,6 +225,7 @@ impl Database {
         self.execute_rules_for_scope(&LibraryScope::All, rules)
     }
 
+    #[cfg(test)]
     pub fn execute_rules_for_scope(
         &self,
         scope: &LibraryScope,
@@ -232,6 +234,7 @@ impl Database {
         self.execute_rules_for_scope_with_mode(scope, rules, RuleExecutionMode::InboxOnly)
     }
 
+    #[cfg(test)]
     pub fn execute_rules_for_scope_with_mode(
         &self,
         scope: &LibraryScope,
@@ -242,6 +245,7 @@ impl Database {
         self.execute_rules_for_scope_with_settings(scope, rules, mode, &settings)
     }
 
+    #[cfg(test)]
     fn execute_rules_for_scope_with_settings(
         &self,
         scope: &LibraryScope,
@@ -270,6 +274,7 @@ impl Database {
         .map(|(summary, _)| summary)
     }
 
+    #[cfg(test)]
     pub fn execute_rules_for_paths(
         &self,
         paths: &[String],
@@ -279,6 +284,7 @@ impl Database {
         self.execute_rules_for_paths_with_settings(paths, rules, &settings)
     }
 
+    #[cfg(test)]
     fn execute_rules_for_paths_with_settings(
         &self,
         paths: &[String],
@@ -462,6 +468,7 @@ pub struct RuleExecutionResultV2 {
     pub classification_version: String,
 }
 
+#[cfg(test)]
 fn active_rules_for_manual_rules(rules: Vec<Rule>, settings: &AppSettings) -> Vec<Rule> {
     let user_rules = rules
         .into_iter()

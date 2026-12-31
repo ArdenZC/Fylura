@@ -1382,6 +1382,13 @@ impl Database {
             params![id, bool_to_i64(enabled), unix_now()],
         )?;
         if changed == 1 {
+            drop(conn);
+            if !enabled {
+                self.stale_index_scan_positions
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .remove(id);
+            }
             return Ok(());
         }
         // This read only selects an error message; it never authorizes a write.

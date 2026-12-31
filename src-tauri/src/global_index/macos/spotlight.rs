@@ -1,4 +1,7 @@
-use super::{KnownEntries, PendingUpdates};
+use super::{
+    pending::{reserve_callback_items, MAX_PENDING_SPOTLIGHT_ENTRIES},
+    KnownEntries, PendingUpdates,
+};
 use crate::global_index::models::{
     normalize_path, GlobalEntryInput, MACOS_FILE_ATTRIBUTE_CLOUD_NOT_LOCAL,
     MACOS_FILE_ATTRIBUTE_CONTENT_DOWNLOADING, MACOS_FILE_ATTRIBUTE_CONTENT_UNKNOWN,
@@ -375,6 +378,7 @@ fn run_update_watcher(
         let mut entries = Vec::new();
         let mut stale_entry_ids = Vec::new();
         let mut full_reconcile = false;
+        let mut remaining = MAX_PENDING_SPOTLIGHT_ENTRIES;
         let mut metadata_context = SpotlightMetadataContext::new(&source_root_for_block);
         collect_update_items(
             typed_info,
@@ -386,6 +390,7 @@ fn run_update_watcher(
             &mut entries,
             &mut stale_entry_ids,
             &mut full_reconcile,
+            &mut remaining,
             false,
         );
         collect_update_items(
@@ -398,6 +403,7 @@ fn run_update_watcher(
             &mut entries,
             &mut stale_entry_ids,
             &mut full_reconcile,
+            &mut remaining,
             false,
         );
         collect_update_items(
@@ -410,6 +416,7 @@ fn run_update_watcher(
             &mut entries,
             &mut stale_entry_ids,
             &mut full_reconcile,
+            &mut remaining,
             true,
         );
         if entries.is_empty() && stale_entry_ids.is_empty() && !full_reconcile {
@@ -538,15 +545,28 @@ fn collect_update_items(
     entries: &mut Vec<GlobalEntryInput>,
     stale_entry_ids: &mut Vec<String>,
     full_reconcile: &mut bool,
+    remaining: &mut usize,
     removed: bool,
 ) {
+    if *full_reconcile {
+        return;
+    }
     let Some(value) = user_info.objectForKey(key) else {
         return;
     };
     let Ok(items) = value.downcast::<NSArray>() else {
+        *full_reconcile = true;
         return;
     };
-    for index in 0..items.count() {
+    let count = items.count();
+    if !reserve_callback_items(remaining, count) {
+        *full_reconcile = true;
+        return;
+    }
+    for index in 0..count {
+        if *full_reconcile {
+            return;
+        }
         let object = items.objectAtIndex(index);
         let path = path_from_object(&object);
         let normalized_path = path.as_deref().map(normalize_path);
@@ -557,7 +577,12 @@ fn collect_update_items(
             continue;
         }
         if removed {
+            // Missing or reused paths cannot authorize retiring the current
+            // object based on metadata from a delayed removal notification.
             if let Some(entry_id) = normalized_path.as_deref().and_then(|path| {
+                if !matches!(fs::symlink_metadata(path), Err(error) if error.kind()==std::io::ErrorKind::NotFound) {
+                    return None;
+                }
                 known_entries
                     .lock()
                     .ok()
@@ -566,6 +591,8 @@ fn collect_update_items(
                 stale_entry_ids.push(entry_id);
                 continue;
             }
+            *full_reconcile = true;
+            return;
         }
         if let Some(entry) = object.downcast_ref::<NSMetadataItem>() {
             let Some(path) = path.as_deref() else {
@@ -590,9 +617,7 @@ fn collect_update_items(
             }
             continue;
         }
-        if normalized_path.is_some() {
-            *full_reconcile = true;
-        }
+        *full_reconcile = true;
     }
 }
 

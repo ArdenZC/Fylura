@@ -867,6 +867,22 @@ fn revalidated_global_entry_on(
     if metadata.is_dir() != entry.is_directory {
         return Err("global_search_result_kind_changed".to_string());
     }
+    #[cfg(windows)]
+    {
+        use crate::platform::windows::cloud_metadata;
+        use std::os::windows::fs::MetadataExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+        if cloud_metadata::metadata_needs_download(&metadata)
+            || (metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+                && (entry.platform_file_id.starts_with("path:")
+                    || !cloud_metadata::local_cloud_entry(
+                        std::path::Path::new(&entry.path),
+                        entry.is_directory,
+                    )))
+        {
+            return Err("global_search_result_unreadable".to_string());
+        }
+    }
     if !live_entry_identity_matches(&entry, &metadata) {
         return Err("global_search_result_identity_changed".to_string());
     }
@@ -926,7 +942,7 @@ fn live_native_file_id(_path: &str, metadata: &fs::Metadata) -> Option<String> {
 }
 
 #[cfg(windows)]
-fn live_native_file_id(path: &str, _metadata: &fs::Metadata) -> Option<String> {
+fn live_native_file_id(path: &str, metadata: &fs::Metadata) -> Option<String> {
     use std::fs::OpenOptions;
     use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
     use windows_sys::Win32::Storage::FileSystem::{
@@ -944,7 +960,16 @@ fn live_native_file_id(path: &str, _metadata: &fs::Metadata) -> Option<String> {
         .ok()?;
     let mut info = unsafe { std::mem::zeroed::<BY_HANDLE_FILE_INFORMATION>() };
     if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0
-        || info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
+        || crate::platform::windows::cloud_metadata::needs_download(info.dwFileAttributes)
+        || (info.dwFileAttributes
+            & windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_DIRECTORY
+            != 0)
+            != metadata.is_dir()
+        || (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
+            && !crate::platform::windows::cloud_metadata::local_cloud_handle(
+                &file,
+                metadata.is_dir(),
+            ))
     {
         return None;
     }

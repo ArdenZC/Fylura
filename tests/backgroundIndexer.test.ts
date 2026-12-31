@@ -80,13 +80,13 @@ describe("background indexer", () => {
     expect(commandModal).not.toContain("searchScope?.kind === \"roots\"");
   });
 
-  it("keeps watcher roots in sync with custom search roots", () => {
+  it("keeps managed watcher admission separate from custom search roots", () => {
     const watcher = read("src-tauri/src/watcher.rs");
 
-    expect(watcher).toContain("SearchRootSetting");
-    expect(watcher).toContain("watch_paths_from_search_roots");
-    expect(watcher).toContain("watch_paths_from_settings");
-    expect(watcher).toContain("settings.custom_search_roots");
-    expect(watcher).toContain("watch_paths_include_enabled_custom_search_roots");
+    expect(watcher).toContain("sync_file_library_watcher_roots(&settings.default_scan_folders)");
+    expect(watcher).toContain("existing_watch_paths_from_default_scan_folders(&settings.default_scan_folders)");
+    expect(watcher).not.toContain("settings.custom_search_roots");
+    expect(watcher).not.toContain("watch_paths_from_search_roots");
+    expect(watcher).toContain("managed_watcher_paths_exclude_custom_search_roots");
   });
 });

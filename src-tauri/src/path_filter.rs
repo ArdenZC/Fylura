@@ -113,6 +113,7 @@ impl ManagedPathFilter {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn unselected(path: &Path) -> Self {
         let mut filter = Self::new(path);
         filter.root = None;
@@ -212,6 +213,17 @@ fn within(path: &str, root: &str) -> bool {
                 .strip_prefix(root)
                 .is_some_and(|suffix| suffix.starts_with('/'))
     }
+}
+
+// Old development profiles may still contain recovery journals and user files.
+// Protect the whole namespace without probing or opening any of its contents.
+pub(crate) fn is_legacy_app_data_path(path: &Path) -> bool {
+    dirs::data_dir().is_some_and(|base| {
+        within(
+            &normalize(path),
+            &normalize(&base.join("com.startlan.zencanvas")),
+        )
+    })
 }
 
 pub(crate) fn managed_protected_roots() -> &'static [PathBuf] {
@@ -344,6 +356,18 @@ pub(crate) fn managed_test_temp_dir() -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legacy_profile_protection_includes_caches_and_respects_component_boundaries() {
+        let base = dirs::data_dir().unwrap();
+        let old = base.join("com.startlan.zencanvas");
+        assert!(is_legacy_app_data_path(&old));
+        assert!(is_legacy_app_data_path(&old.join("zen-canvas.sqlite3")));
+        assert!(is_legacy_app_data_path(&old.join("quick-look/cache.png")));
+        assert!(!is_legacy_app_data_path(
+            &base.join("com.startlan.zencanvas-copy")
+        ));
+    }
 
     #[test]
     fn issue375_path_policy_distinguishes_user_names_and_protected_locations() {

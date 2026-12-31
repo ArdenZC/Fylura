@@ -70,11 +70,8 @@ export const scanApi = {
   onManagedScanEvent(handler: EventHandler<ManagedScanEvent>): Promise<UnlistenFn> {
     return listenTo("scan-run-updated", handler);
   },
-  onFsEvent<T>(handler: EventHandler<T>): Promise<UnlistenFn> {
-    return listenTo("fs-event", handler);
-  },
-  onFsWatcherWarning<T>(handler: EventHandler<T>): Promise<UnlistenFn> {
-    return listenTo("fs-watcher-warning", handler);
+  onFsWatcherError(handler: EventHandler<{ message: string }>): Promise<UnlistenFn> {
+    return listenTo("fs-watcher-error", handler);
   },
   onWatcherReconciliationStatus(handler: EventHandler<WatcherReconciliationStatus>): Promise<UnlistenFn> {
     return listenTo("watcher-reconciliation-status", handler);

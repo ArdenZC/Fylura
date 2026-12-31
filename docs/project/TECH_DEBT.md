@@ -8,8 +8,8 @@ Statuses: `open`, `planned`, `blocked`, `retiring`, `closed`.
 | --- | --- | --- | --- | --- |
 | TD-001 | File Library | open | `useFileLibraryStore` has become a broad compatibility umbrella for scope/stats/scan/AI/legacy list concerns while Query V2 owns managed-library querying | No production imports depend on its legacy facts; affected flows use owning durable projections; focused mounted regressions and full relevant gates pass |
 | TD-002 | Runtime | open | `AppRuntimeProviders` coordinates too many unrelated lifecycle effects | Ownership split into focused runtime controllers/providers with one composition root and no duplicate lifecycle authority |
-| TD-003 | Watcher | open | renderer legacy watcher retry/upsert adapter remains as capability fallback | Supported product builds prove backend reconciliation is always available or an explicit compatibility support window ends; fallback regressions replaced with backend reconciliation coverage |
-| TD-004 | Operations | planned | `useOperationQueueStore.syncPreviews(files)` has no known production caller | Repository-wide production search remains empty; tests are migrated to authoritative preview APIs; focused operation/preview regressions pass |
+| TD-003 | Watcher | retiring | R05 removed the renderer adapter, path mutation commands and both mode switches. Both targets use the same Rust listener. | Confirm installed Windows and Apple Silicon event delivery, remount, sleep and retry behavior. The former adapter needed the same native listener and could not recover a failed listener. |
+| TD-004 | Operations | closed | Removed the unused renderer preview constructor and store method in R01 | No production callers. The callback regression uses an authoritative result with a partial page. Architecture tests guard both removals. |
 | TD-005 | Organize/Operations | open | `useOrganizeDecisionStore` remains an edited-name compatibility bridge | Edited-name propagation lives in authoritative operation intent/preview projection; no production caller remains; replacement regression proves continuity |
 | TD-006 | Managed AI | open | `global_index/legacy_queue.rs` remains an adapter into the durable managed-AI queue | Production classification/cancel paths use final queue API directly and old durable rows retain tested migration/repair coverage |
 | TD-007 | Design system | open | legacy token aliases remain in production callers | Production/reference search shows no alias usage except migration notes; supported visual states pass |
@@ -44,7 +44,7 @@ That narrow retirement does **not** close TD-015 by itself. TD-015 closes only w
 
 W3 must also keep the following distinctions clear:
 
-- `useOperationQueueStore.syncPreviews(files)` / Operation Preview debt is not the W3 content Quick Preview platform merely because both use the word “preview”;
+- TD-004 covered Operation Preview only. W3 content Quick Preview has a separate lifecycle.
 - existing macOS Quick Look thumbnail compatibility may remain where it still truthfully serves Thumbnail/Inspector behavior until the owning replacement proves equivalence;
 - W3 feature PRs must not bundle unrelated Vault/debt cleanup for cosmetic reasons;
 - W3 activation creates no new debt item merely for the intentionally empty W1 Provider Registry, Metadata-only TypeScript representation wire or capability clamp: those are explicit first-class W3-01 implementation scope, not abandoned compatibility debt.

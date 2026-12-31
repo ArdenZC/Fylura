@@ -10,10 +10,8 @@ const reactMock = vi.hoisted(() => ({
 
 const apiMocks = vi.hoisted(() => ({
   listScanRoots: vi.fn(),
-  getRuntimeCapabilities: vi.fn(),
   onWatcherReconciliationStatus: vi.fn(),
-  onFsEvent: vi.fn(),
-  onFsWatcherWarning: vi.fn()
+  onFsWatcherError: vi.fn()
 }));
 
 vi.mock("react", () => ({
@@ -35,10 +33,8 @@ vi.mock("react", () => ({
 vi.mock("../src/api/tauriApi", () => ({
   tauriApi: {
     listScanRoots: apiMocks.listScanRoots,
-    getRuntimeCapabilities: apiMocks.getRuntimeCapabilities,
     onWatcherReconciliationStatus: apiMocks.onWatcherReconciliationStatus,
-    onFsEvent: apiMocks.onFsEvent,
-    onFsWatcherWarning: apiMocks.onFsWatcherWarning
+    onFsWatcherError: apiMocks.onFsWatcherError
   }
 }));
 
@@ -50,10 +46,8 @@ describe("Rust-owned watcher projection", () => {
     reactMock.refIndex = 0;
     reactMock.effectIndex = 0;
     apiMocks.listScanRoots.mockReset().mockResolvedValue([]);
-    apiMocks.getRuntimeCapabilities.mockReset().mockResolvedValue({ backendWatcherReconciliation: true });
     apiMocks.onWatcherReconciliationStatus.mockReset().mockResolvedValue(() => {});
-    apiMocks.onFsEvent.mockReset().mockResolvedValue(() => {});
-    apiMocks.onFsWatcherWarning.mockReset().mockResolvedValue(() => {});
+    apiMocks.onFsWatcherError.mockReset().mockResolvedValue(() => {});
   });
 
   afterEach(() => {
@@ -65,7 +59,7 @@ describe("Rust-owned watcher projection", () => {
     let finish!: () => void;
     const refresh = vi.fn(async () => {}).mockImplementationOnce(() => new Promise<void>((resolve) => { finish = resolve; }));
     let subscribe!: () => void;
-    apiMocks.onFsWatcherWarning.mockImplementationOnce(() => new Promise((resolve) => { subscribe = () => resolve(() => {}); }));
+    apiMocks.onFsWatcherError.mockImplementationOnce(() => new Promise((resolve) => { subscribe = () => resolve(() => {}); }));
     useFsWatcher({ onRefreshData: refresh });
     await vi.advanceTimersByTimeAsync(0);
     expect(apiMocks.listScanRoots).not.toHaveBeenCalled();
@@ -83,14 +77,37 @@ describe("Rust-owned watcher projection", () => {
     expect(refresh).toHaveBeenCalledTimes(2);
   });
 
-  it("does not call renderer mutation RPCs and rejects old root revisions", async () => {
+  it("rolls back partial subscriptions, rehydrates and stops retries on disposal", async () => {
+    const unregister = vi.fn();
+    const error = vi.fn();
+    apiMocks.onWatcherReconciliationStatus.mockResolvedValueOnce(unregister);
+    apiMocks.onFsWatcherError.mockRejectedValue(new Error("offline"));
+    useFsWatcher({ onRefreshData: vi.fn(), onError: error });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(unregister).toHaveBeenCalledOnce();
+    expect(error).toHaveBeenCalledWith("offline");
+    expect(apiMocks.listScanRoots).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(apiMocks.onWatcherReconciliationStatus).toHaveBeenCalledTimes(2);
+    reactMock.effects.forEach((entry) => entry.cleanup?.());
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(apiMocks.onWatcherReconciliationStatus).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not subscribe from the restricted search window", async () => {
+    useFsWatcher({ enabled: false, onRefreshData: vi.fn() });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(apiMocks.onWatcherReconciliationStatus).not.toHaveBeenCalled();
+    expect(apiMocks.listScanRoots).not.toHaveBeenCalled();
+  });
+
+  it("rejects old root revisions", async () => {
     const refresh = vi.fn(async () => {});
     useFsWatcher({ enabled: true, onRefreshData: refresh });
     await Promise.resolve();
     await Promise.resolve();
 
     expect(apiMocks.onWatcherReconciliationStatus).toHaveBeenCalledOnce();
-    expect(apiMocks.onFsEvent).not.toHaveBeenCalled();
 
     const handler = apiMocks.onWatcherReconciliationStatus.mock.calls[0][0] as (payload: unknown) => void;
     handler({

@@ -3094,7 +3094,7 @@ pub fn is_cleanup_execution_forbidden(path: &Path, app_data_dir: Option<&Path>) 
     app_data_dir
         .map(|dir| is_same_or_child(&lower, &normalize_for_compare(dir)))
         .unwrap_or(false)
-        || crate::identity_migration::is_legacy_app_data_path(path)
+        || crate::path_filter::is_legacy_app_data_path(path)
         || is_forbidden_storage_path(path, &[])
         || is_program_files_path_text(&lower)
         || is_appdata_core_path_text(&lower)

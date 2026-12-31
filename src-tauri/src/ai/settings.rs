@@ -24,15 +24,13 @@ mod credential_change;
 use credential_change::{Change, Slots};
 
 pub const AI_SETTINGS_KEY: &str = "ai_settings_v1";
-#[cfg(any(target_os = "windows", target_os = "macos"))]
+#[cfg(all(not(test), any(target_os = "windows", target_os = "macos")))]
 const AI_CREDENTIAL_SERVICE: &str = "com.startlan.fylura";
 #[cfg(any(test, target_os = "windows", target_os = "macos"))]
 const AI_PROFILE_CREDENTIAL_SERVICE: &str = "com.startlan.fylura.ai-profile";
 #[cfg(any(test, target_os = "windows", target_os = "macos"))]
 const AI_PROFILE_CREDENTIAL_PREFIX: &str = "ai-api-key-";
-#[cfg(any(target_os = "windows", target_os = "macos"))]
-const LEGACY_AI_CREDENTIAL_SERVICE: &str = "com.startlan.zencanvas";
-#[cfg(any(target_os = "windows", target_os = "macos"))]
+#[cfg(all(not(test), any(target_os = "windows", target_os = "macos")))]
 const AI_CREDENTIAL_USER: &str = "ai-api-key";
 #[cfg(not(any(target_os = "windows", target_os = "macos")))]
 const SYSTEM_CREDENTIAL_STORE_UNSUPPORTED_PLATFORM: &str =
@@ -178,25 +176,16 @@ fn read_ai_settings_locked(
         None => (AISettings::default(), Slots::new()),
     };
     settings = normalize_ai_settings(settings);
-    for profile in &settings.custom_profiles {
-        if !blocked.contains(&Some(profile.id.clone())) {
-            migrate_legacy_credential(credentials, Some(&profile.id))?;
-        }
-    }
     if !settings.api_key.is_empty() {
-        migrate_legacy_credential(credentials, None)?;
         if credential_get(credentials, None)?.is_none() {
             credential_set(credentials, None, &settings.api_key)?;
             verify_credential_change(credentials, None, Some(settings.api_key.as_str()), None)?;
         }
-        // A readable Fylura credential, or a legacy credential that was just
-        // verified and migrated, takes precedence over stale database text.
+        // A readable Fylura credential takes precedence over stale database text.
         // Clear the obsolete plaintext only after the system store is verified.
         settings.api_key.clear();
         persist_ai_settings_without_secret(db, &settings)?;
         settings_json = stored_ai_settings_json(db)?;
-    } else if !blocked.contains(&None) {
-        migrate_legacy_credential(credentials, None)?;
     }
     let settings_revision = app_setting_value_fingerprint(settings_json.as_deref());
     let active = active_profile_id(&settings).map(str::to_owned);
@@ -432,62 +421,10 @@ fn credential_delete(
     result.map_err(DbError::Validation)
 }
 
-fn legacy_credential_get(
-    credentials: &impl CredentialStore,
-    profile_id: Option<&str>,
-) -> Result<Option<String>, DbError> {
-    match profile_id {
-        Some(profile_id) => credentials.get_legacy_profile(profile_id),
-        None => credentials.get_legacy(),
-    }
-    .map_err(DbError::Validation)
-}
-
-fn delete_legacy_credential(
-    credentials: &impl CredentialStore,
-    profile_id: Option<&str>,
-) -> Result<(), DbError> {
-    let result = match profile_id {
-        Some(profile_id) => credentials.delete_legacy_profile(profile_id),
-        None => credentials.delete_legacy(),
-    };
-    result.map_err(DbError::Validation)?;
-    if legacy_credential_get(credentials, profile_id)?.is_some() {
-        return Err(DbError::Validation(
-            "legacy credential cleanup verification failed".to_string(),
-        ));
-    }
-    Ok(())
-}
-
-fn migrate_legacy_credential(
-    credentials: &impl CredentialStore,
-    profile_id: Option<&str>,
-) -> Result<(), DbError> {
-    let current = credential_get(credentials, profile_id)?;
-    let legacy = legacy_credential_get(credentials, profile_id)?;
-    match (current, legacy) {
-        (Some(current), Some(legacy)) if current == legacy => {
-            delete_legacy_credential(credentials, profile_id)
-        }
-        (Some(_), _) | (None, None) => Ok(()),
-        (None, Some(legacy)) => {
-            credential_set(credentials, profile_id, &legacy)?;
-            if credential_get(credentials, profile_id)?.as_deref() != Some(legacy.as_str()) {
-                let _ = credential_delete(credentials, profile_id);
-                return Err(DbError::Validation(
-                    "credential migration read-back verification failed".to_string(),
-                ));
-            }
-            delete_legacy_credential(credentials, profile_id)
-        }
-    }
-}
-
 #[cfg_attr(feature = "native-qa", allow(dead_code))]
-pub(crate) fn clear_current_ai_credentials(
+pub(crate) fn cleanup_profile_ids(
     credentials: &impl CredentialStore,
-) -> Result<(), String> {
+) -> Result<Vec<String>, String> {
     let mut profile_ids = credentials.list_profile_credential_ids().map_err(|_| {
         "could not enumerate Fylura AI profile credentials; cleanup incomplete".to_string()
     })?;
@@ -501,6 +438,14 @@ pub(crate) fn clear_current_ai_credentials(
     }
     profile_ids.sort();
     profile_ids.dedup();
+    Ok(profile_ids)
+}
+
+#[cfg_attr(feature = "native-qa", allow(dead_code))]
+pub(crate) fn clear_current_ai_credentials(
+    credentials: &impl CredentialStore,
+) -> Result<(), String> {
+    let profile_ids = cleanup_profile_ids(credentials)?;
     credential_cleanup_checkpoint("remove-main-item");
     credentials.delete().map_err(|error| {
         credential_cleanup_error("remove-main-item", &error);
@@ -794,22 +739,6 @@ pub trait CredentialStore {
     fn list_profile_credential_ids(&self) -> Result<Vec<String>, String> {
         Err("Fylura AI profile credential enumeration is unavailable".to_string())
     }
-
-    fn get_legacy(&self) -> Result<Option<String>, String> {
-        Ok(None)
-    }
-
-    fn delete_legacy(&self) -> Result<(), String> {
-        Ok(())
-    }
-
-    fn get_legacy_profile(&self, _profile_id: &str) -> Result<Option<String>, String> {
-        Ok(None)
-    }
-
-    fn delete_legacy_profile(&self, _profile_id: &str) -> Result<(), String> {
-        Ok(())
-    }
 }
 
 pub struct SystemCredentialStore;
@@ -818,8 +747,6 @@ pub struct SystemCredentialStore;
 pub struct InMemoryCredentialStore {
     main: Mutex<Option<String>>,
     profiles: Mutex<HashMap<String, String>>,
-    legacy_main: Mutex<Option<String>>,
-    legacy_profiles: Mutex<HashMap<String, String>>,
 }
 
 impl CredentialStore for InMemoryCredentialStore {
@@ -881,45 +808,15 @@ impl CredentialStore for InMemoryCredentialStore {
         profile_ids.sort();
         Ok(profile_ids)
     }
-
-    fn get_legacy(&self) -> Result<Option<String>, String> {
-        self.legacy_main
-            .lock()
-            .map(|value| value.clone())
-            .map_err(|_| "in-memory credential store is unavailable".to_string())
-    }
-
-    fn delete_legacy(&self) -> Result<(), String> {
-        *self
-            .legacy_main
-            .lock()
-            .map_err(|_| "in-memory credential store is unavailable".to_string())? = None;
-        Ok(())
-    }
-
-    fn get_legacy_profile(&self, profile_id: &str) -> Result<Option<String>, String> {
-        self.legacy_profiles
-            .lock()
-            .map(|values| values.get(profile_id).cloned())
-            .map_err(|_| "in-memory credential store is unavailable".to_string())
-    }
-
-    fn delete_legacy_profile(&self, profile_id: &str) -> Result<(), String> {
-        self.legacy_profiles
-            .lock()
-            .map_err(|_| "in-memory credential store is unavailable".to_string())?
-            .remove(profile_id);
-        Ok(())
-    }
 }
 
-#[cfg(any(target_os = "windows", target_os = "macos"))]
+#[cfg(all(not(test), any(target_os = "windows", target_os = "macos")))]
 fn credential_entry() -> Result<keyring::Entry, String> {
     keyring::Entry::new(AI_CREDENTIAL_SERVICE, AI_CREDENTIAL_USER)
         .map_err(|error| format!("failed to open system credential store: {error}"))
 }
 
-#[cfg(any(target_os = "windows", target_os = "macos"))]
+#[cfg(all(not(test), any(target_os = "windows", target_os = "macos")))]
 fn profile_credential_entry(profile_id: &str) -> Result<keyring::Entry, String> {
     if !is_valid_profile_id(profile_id) {
         return Err("AI custom provider profile ID is invalid.".to_string());
@@ -931,25 +828,7 @@ fn profile_credential_entry(profile_id: &str) -> Result<keyring::Entry, String> 
     .map_err(|error| format!("failed to open custom provider credential store: {error}"))
 }
 
-#[cfg(any(target_os = "windows", target_os = "macos"))]
-fn legacy_credential_entry() -> Result<keyring::Entry, String> {
-    keyring::Entry::new(LEGACY_AI_CREDENTIAL_SERVICE, AI_CREDENTIAL_USER)
-        .map_err(|error| format!("failed to open legacy system credential store: {error}"))
-}
-
-#[cfg(any(target_os = "windows", target_os = "macos"))]
-fn legacy_profile_credential_entry(profile_id: &str) -> Result<keyring::Entry, String> {
-    if !is_valid_profile_id(profile_id) {
-        return Err("AI custom provider profile ID is invalid.".to_string());
-    }
-    keyring::Entry::new(
-        "com.startlan.zencanvas.ai-profile",
-        &format!("ai-api-key-{profile_id}"),
-    )
-    .map_err(|error| format!("failed to open legacy custom provider credential store: {error}"))
-}
-
-#[cfg(target_os = "macos")]
+#[cfg(all(not(test), target_os = "macos"))]
 fn macos_keychain_command(arguments: &[&str]) -> Result<std::process::Output, String> {
     use std::{
         process::{Command, Stdio},
@@ -982,14 +861,14 @@ fn macos_keychain_command(arguments: &[&str]) -> Result<std::process::Output, St
         .map_err(|_| "could not read the macOS Keychain utility result".to_string())
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(all(not(test), target_os = "macos"))]
 fn macos_keychain_item_was_not_found(output: &std::process::Output) -> bool {
     String::from_utf8_lossy(&output.stderr)
         .to_ascii_lowercase()
         .contains("item could not be found in the keychain")
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(all(not(test), target_os = "macos"))]
 fn macos_user_default_keychain() -> Result<String, String> {
     let output = macos_keychain_command(&["default-keychain", "-d", "user"])?;
     if !output.status.success() {
@@ -1008,7 +887,7 @@ fn macos_user_default_keychain() -> Result<String, String> {
     Ok(value.to_string())
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(all(not(test), target_os = "macos"))]
 fn macos_keychain_has_credential(service: &str, account: &str) -> Result<bool, String> {
     let keychain = macos_user_default_keychain()?;
     let output = macos_keychain_command(&[
@@ -1028,7 +907,7 @@ fn macos_keychain_has_credential(service: &str, account: &str) -> Result<bool, S
     Err("could not verify a Fylura Keychain credential".to_string())
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(all(not(test), target_os = "macos"))]
 fn macos_keychain_profile_credential_ids() -> Result<Vec<String>, String> {
     use security_framework::item::{ItemClass, ItemSearchOptions, Limit};
 
@@ -1059,7 +938,7 @@ fn macos_keychain_profile_credential_ids() -> Result<Vec<String>, String> {
     Ok(profile_ids)
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(all(not(test), target_os = "windows"))]
 fn windows_profile_credential_ids() -> Result<Vec<String>, String> {
     use std::{ffi::c_void, ptr, slice};
     use windows_sys::Win32::{
@@ -1147,7 +1026,7 @@ fn windows_profile_credential_ids() -> Result<Vec<String>, String> {
     discovered
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(all(not(test), target_os = "macos"))]
 fn macos_keychain_delete(service: &str, account: &str) -> Result<(), String> {
     let keychain = macos_user_default_keychain()?;
     let output = macos_keychain_command(&[
@@ -1164,7 +1043,7 @@ fn macos_keychain_delete(service: &str, account: &str) -> Result<(), String> {
     Err("could not remove a Fylura Keychain credential".to_string())
 }
 
-#[cfg(any(target_os = "windows", target_os = "macos"))]
+#[cfg(all(not(test), any(target_os = "windows", target_os = "macos")))]
 impl CredentialStore for SystemCredentialStore {
     fn set(&self, value: &str) -> Result<(), String> {
         credential_entry()?
@@ -1275,59 +1154,20 @@ impl CredentialStore for SystemCredentialStore {
     fn list_profile_credential_ids(&self) -> Result<Vec<String>, String> {
         windows_profile_credential_ids()
     }
+}
 
-    fn get_legacy(&self) -> Result<Option<String>, String> {
-        match legacy_credential_entry()?.get_password() {
-            Ok(value) => Ok(Some(value)),
-            Err(keyring::Error::NoEntry) => Ok(None),
-            Err(error) => Err(format!("failed to read legacy API key: {error}")),
-        }
+// Unrelated unit tests load provider settings too. They see an empty
+// keyring and cannot change it. Credential tests inject an isolated store.
+#[cfg(all(test, any(target_os = "windows", target_os = "macos")))]
+impl CredentialStore for SystemCredentialStore {
+    fn get(&self) -> Result<Option<String>, String> {
+        Ok(None)
     }
-
-    fn delete_legacy(&self) -> Result<(), String> {
-        #[cfg(target_os = "macos")]
-        {
-            macos_keychain_delete(LEGACY_AI_CREDENTIAL_SERVICE, AI_CREDENTIAL_USER)
-        }
-        #[cfg(target_os = "windows")]
-        {
-            match legacy_credential_entry()?.delete_credential() {
-                Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-                Err(error) => Err(format!("failed to remove legacy API key: {error}")),
-            }
-        }
+    fn set(&self, _value: &str) -> Result<(), String> {
+        Err("Unit tests must inject an isolated credential store".into())
     }
-
-    fn get_legacy_profile(&self, profile_id: &str) -> Result<Option<String>, String> {
-        match legacy_profile_credential_entry(profile_id)?.get_password() {
-            Ok(value) => Ok(Some(value)),
-            Err(keyring::Error::NoEntry) => Ok(None),
-            Err(error) => Err(format!(
-                "failed to read legacy custom provider API key: {error}"
-            )),
-        }
-    }
-
-    fn delete_legacy_profile(&self, profile_id: &str) -> Result<(), String> {
-        #[cfg(target_os = "macos")]
-        {
-            if !is_valid_profile_id(profile_id) {
-                return Err("AI custom provider profile ID is invalid.".to_string());
-            }
-            macos_keychain_delete(
-                "com.startlan.zencanvas.ai-profile",
-                &format!("ai-api-key-{profile_id}"),
-            )
-        }
-        #[cfg(target_os = "windows")]
-        {
-            match legacy_profile_credential_entry(profile_id)?.delete_credential() {
-                Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-                Err(error) => Err(format!(
-                    "failed to remove legacy custom provider API key: {error}"
-                )),
-            }
-        }
+    fn delete(&self) -> Result<(), String> {
+        Err("Unit tests must inject an isolated credential store".into())
     }
 }
 
@@ -1358,22 +1198,6 @@ impl CredentialStore for SystemCredentialStore {
     }
 
     fn list_profile_credential_ids(&self) -> Result<Vec<String>, String> {
-        Err(SYSTEM_CREDENTIAL_STORE_UNSUPPORTED_PLATFORM.to_string())
-    }
-
-    fn get_legacy(&self) -> Result<Option<String>, String> {
-        Err(SYSTEM_CREDENTIAL_STORE_UNSUPPORTED_PLATFORM.to_string())
-    }
-
-    fn delete_legacy(&self) -> Result<(), String> {
-        Err(SYSTEM_CREDENTIAL_STORE_UNSUPPORTED_PLATFORM.to_string())
-    }
-
-    fn get_legacy_profile(&self, _profile_id: &str) -> Result<Option<String>, String> {
-        Err(SYSTEM_CREDENTIAL_STORE_UNSUPPORTED_PLATFORM.to_string())
-    }
-
-    fn delete_legacy_profile(&self, _profile_id: &str) -> Result<(), String> {
         Err(SYSTEM_CREDENTIAL_STORE_UNSUPPORTED_PLATFORM.to_string())
     }
 }
@@ -2127,6 +1951,10 @@ mod validation_tests {
 
     #[test]
     fn windows_profile_credential_discovery_requires_the_exact_service_and_account() {
+        assert_eq!(
+            AI_PROFILE_CREDENTIAL_SERVICE,
+            "com.startlan.fylura.ai-profile"
+        );
         assert_eq!(
             profile_id_from_windows_target(
                 "ai-api-key-qa_alpha.com.startlan.fylura.ai-profile",
@@ -2886,111 +2714,33 @@ mod validation_tests {
         }
     }
 
-    #[derive(Default)]
-    struct FaultyLegacyCredentialStore {
-        inner: InMemoryCredentialStore,
-        fail_write: AtomicBool,
-        fail_readback: AtomicBool,
-        fail_legacy_delete: AtomicBool,
-    }
-
-    impl CredentialStore for FaultyLegacyCredentialStore {
-        fn set(&self, value: &str) -> Result<(), String> {
-            if self.fail_write.load(Ordering::SeqCst) {
-                return Err("simulated Fylura credential write failure".to_string());
-            }
-            self.inner.set(value)
-        }
-        fn get(&self) -> Result<Option<String>, String> {
-            let value = self.inner.get()?;
-            if value.is_some() && self.fail_readback.swap(false, Ordering::SeqCst) {
-                return Err("simulated Fylura credential read-back failure".to_string());
-            }
-            Ok(value)
-        }
-        fn delete(&self) -> Result<(), String> {
-            self.inner.delete()
-        }
-        fn set_profile(&self, profile_id: &str, value: &str) -> Result<(), String> {
-            self.inner.set_profile(profile_id, value)
-        }
-        fn get_profile(&self, profile_id: &str) -> Result<Option<String>, String> {
-            self.inner.get_profile(profile_id)
-        }
-        fn delete_profile(&self, profile_id: &str) -> Result<(), String> {
-            self.inner.delete_profile(profile_id)
-        }
-        fn get_legacy(&self) -> Result<Option<String>, String> {
-            self.inner.get_legacy()
-        }
-        fn delete_legacy(&self) -> Result<(), String> {
-            if self.fail_legacy_delete.load(Ordering::SeqCst) {
-                return Err("simulated legacy credential delete failure".to_string());
-            }
-            self.inner.delete_legacy()
-        }
-        fn get_legacy_profile(&self, profile_id: &str) -> Result<Option<String>, String> {
-            self.inner.get_legacy_profile(profile_id)
-        }
-        fn delete_legacy_profile(&self, profile_id: &str) -> Result<(), String> {
-            self.inner.delete_legacy_profile(profile_id)
-        }
-    }
-
     #[test]
-    fn legacy_main_and_multiple_profile_credentials_migrate_without_reentry_and_are_idempotent() {
-        let path = concurrency_test_db_path("legacy-credential-migration");
-        let db = Database::open(&path).expect("migration database");
-        let mut settings = AISettings {
+    fn current_profile_credentials_stay_isolated_across_repeated_reads() {
+        let path = concurrency_test_db_path("profile-isolation");
+        let db = Database::open(&path).unwrap();
+        let settings = AISettings {
             preset: AIProviderPresetId::CustomOpenAICompatible,
             custom_profiles: vec![custom_profile("alpha"), custom_profile("beta")],
             active_custom_profile_id: Some("alpha".to_string()),
             ..AISettings::default()
         };
-        settings.api_key.clear();
-        persist_ai_settings_without_secret(&db, &settings).expect("persist profile metadata");
-
+        persist_ai_settings_without_secret(&db, &settings).unwrap();
         let credentials = InMemoryCredentialStore::default();
-        *credentials.legacy_main.lock().unwrap() = Some("old-main-test-key".to_string());
-        credentials
-            .legacy_profiles
-            .lock()
-            .unwrap()
-            .insert("alpha".to_string(), "old-alpha-test-key".to_string());
-        credentials
-            .legacy_profiles
-            .lock()
-            .unwrap()
-            .insert("beta".to_string(), "old-beta-test-key".to_string());
-
-        let migrated = get_ai_settings_with_store(&db, &credentials).expect("migrate credentials");
-        assert_eq!(migrated.api_key, "old-alpha-test-key");
-        assert!(migrated.api_key_configured);
-        assert!(migrated
-            .custom_profiles
-            .iter()
-            .all(|profile| profile.api_key_configured));
-        assert_eq!(
-            credentials.get().unwrap().as_deref(),
-            Some("old-main-test-key")
-        );
-        assert_eq!(
-            credentials.get_profile("alpha").unwrap().as_deref(),
-            Some("old-alpha-test-key")
-        );
+        credentials.set("main-test").unwrap();
+        credentials.set_profile("beta", "beta-test").unwrap();
+        let missing = get_ai_settings_with_store(&db, &credentials).unwrap();
+        assert!(missing.api_key.is_empty());
+        assert!(!missing.api_key_configured);
+        credentials.set_profile("alpha", "alpha-test").unwrap();
+        for _ in 0..2 {
+            let current = get_ai_settings_with_store(&db, &credentials).unwrap();
+            assert_eq!(current.api_key, "alpha-test");
+            assert!(current.custom_profiles.iter().all(|p| p.api_key_configured));
+        }
+        assert_eq!(credentials.get().unwrap().as_deref(), Some("main-test"));
         assert_eq!(
             credentials.get_profile("beta").unwrap().as_deref(),
-            Some("old-beta-test-key")
-        );
-        assert!(credentials.get_legacy().unwrap().is_none());
-        assert!(credentials.get_legacy_profile("alpha").unwrap().is_none());
-        assert!(credentials.get_legacy_profile("beta").unwrap().is_none());
-
-        let repeated = get_ai_settings_with_store(&db, &credentials).expect("repeat migration");
-        assert_eq!(repeated.api_key, "old-alpha-test-key");
-        assert_eq!(
-            credentials.get_profile("beta").unwrap().as_deref(),
-            Some("old-beta-test-key")
+            Some("beta-test")
         );
         drop(db);
         let _ = std::fs::remove_file(path);
@@ -3017,9 +2767,8 @@ mod validation_tests {
 
         let credentials = InMemoryCredentialStore::default();
         credentials.set("current-fylura-test-key").unwrap();
-        *credentials.legacy_main.lock().unwrap() = Some("old-legacy-test-key".to_string());
 
-        // Legacy migration reads, persists, and rechecks the row. Each step
+        // Plaintext cleanup reads, persists, and rechecks the row. Each step
         // must return its lease before the next one checks out a connection.
         let mut slots = 0;
         db.for_each_test_connection(|_| {
@@ -3036,10 +2785,6 @@ mod validation_tests {
             credentials.get().unwrap().as_deref(),
             Some("current-fylura-test-key")
         );
-        assert_eq!(
-            credentials.get_legacy().unwrap().as_deref(),
-            Some("old-legacy-test-key")
-        );
         let stored = db
             .conn()
             .expect("read cleaned settings")
@@ -3054,54 +2799,6 @@ mod validation_tests {
 
         drop(db);
         let _ = std::fs::remove_file(path);
-    }
-
-    #[test]
-    fn credential_migration_failure_preserves_legacy_and_retries_after_interruption() {
-        let write_failure = FaultyLegacyCredentialStore::default();
-        *write_failure.inner.legacy_main.lock().unwrap() = Some("legacy-test-key".to_string());
-        write_failure.fail_write.store(true, Ordering::SeqCst);
-        assert!(migrate_legacy_credential(&write_failure, None).is_err());
-        assert_eq!(
-            write_failure.get_legacy().unwrap().as_deref(),
-            Some("legacy-test-key")
-        );
-        assert!(write_failure.get().unwrap().is_none());
-
-        let read_failure = FaultyLegacyCredentialStore::default();
-        *read_failure.inner.legacy_main.lock().unwrap() = Some("legacy-test-key".to_string());
-        read_failure.fail_readback.store(true, Ordering::SeqCst);
-        assert!(migrate_legacy_credential(&read_failure, None).is_err());
-        assert_eq!(
-            read_failure.get_legacy().unwrap().as_deref(),
-            Some("legacy-test-key")
-        );
-        assert_eq!(
-            read_failure.get().unwrap().as_deref(),
-            Some("legacy-test-key")
-        );
-        migrate_legacy_credential(&read_failure, None).expect("retry interrupted migration");
-        assert!(read_failure.get_legacy().unwrap().is_none());
-
-        let delete_failure = FaultyLegacyCredentialStore::default();
-        *delete_failure.inner.legacy_main.lock().unwrap() = Some("legacy-test-key".to_string());
-        delete_failure
-            .fail_legacy_delete
-            .store(true, Ordering::SeqCst);
-        assert!(migrate_legacy_credential(&delete_failure, None).is_err());
-        assert_eq!(
-            delete_failure.get().unwrap().as_deref(),
-            Some("legacy-test-key")
-        );
-        assert_eq!(
-            delete_failure.get_legacy().unwrap().as_deref(),
-            Some("legacy-test-key")
-        );
-        delete_failure
-            .fail_legacy_delete
-            .store(false, Ordering::SeqCst);
-        migrate_legacy_credential(&delete_failure, None).expect("retry legacy cleanup");
-        assert!(delete_failure.get_legacy().unwrap().is_none());
     }
 
     fn concurrency_test_db_path(label: &str) -> PathBuf {

@@ -61,7 +61,6 @@ export function protectWindowsNsisServicePath(source) {
     "  Call un.ZCPrepareUninstallLifecycle",
     lines(
       "  ${If} $ZC_UNINSTALL_IS_UPDATE <> 1",
-      "  ${AndIf} $DeleteAppDataCheckboxState == 1",
       '    !insertmacro ZC_REQUIRE_SERVICE_PATH "un." "$INSTDIR" "previous"',
       "  ${EndIf}",
       "  Call un.ZCPrepareUninstallLifecycle",

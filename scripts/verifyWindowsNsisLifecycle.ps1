@@ -385,6 +385,7 @@ try {
         (Join-Path $outside '.fylura-trash\items\fixture'),
         (Join-Path $outside '.zen-canvas-trash\items\fixture')
     )
+    $logDirectory = Join-Path $cache 'logs'
     $files = [ordered]@{
         legacyDatabase = Join-Path $legacyData 'zen-canvas.sqlite3'
         safeTrash = Join-Path $trash[0] 'real-file.txt'
@@ -395,12 +396,12 @@ try {
         organizedFile = Join-Path $organized 'organized.txt'
         unrelatedFile = Join-Path $unrelated 'keep.txt'
         database = Join-Path $data 'fylura.sqlite3'
-        log = Join-Path $cache 'logs\app.log'
+        log = Join-Path $logDirectory 'app.log'
     }
     $script:appDataFixtureCreated = $true
     New-Item -ItemType Directory -Path @($data, $cache, $legacyData, $organized, $unrelated) -Force | Out-Null
     foreach ($dir in $trash) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
-    New-Item -ItemType Directory -Path (Split-Path -Parent $files.log) -Force | Out-Null
+    New-Item -ItemType Directory -Path $logDirectory -Force | Out-Null
     foreach ($entry in $files.GetEnumerator()) {
         if ($entry.Key -eq 'database') { continue }
         [IO.File]::WriteAllText($entry.Value, "test-owned $($entry.Key)")
@@ -417,6 +418,22 @@ db.close()
 '@ | Set-Content -LiteralPath $seed -Encoding ascii
     $seedOutput = @(& $python $seed $files.database 2>&1)
     Assert-Condition ($LASTEXITCODE -eq 0) "Could not seed settings database: $(($seedOutput | Out-String).Trim())"
+    # An elevated runner can assign Administrators as default owner. The helper
+    # checks every removal handle. Limit ownership setup to our explicit targets,
+    # parent first, leaving Safe Trash and unrelated fixtures untouched.
+    $fixtureOwner = [Security.Principal.WindowsIdentity]::GetCurrent().User
+    foreach ($fixture in @($data, $files.database, $cache, $logDirectory, $files.log)) {
+        $item = Get-Item -LiteralPath $fixture -Force -ErrorAction Stop
+        Assert-Condition (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -eq 0) 'Redirected cleanup fixture.'
+        $acl = Get-Acl -LiteralPath $fixture -ErrorAction Stop
+        if ($acl.GetOwner([Security.Principal.SecurityIdentifier]) -ne $fixtureOwner) {
+            $acl.SetOwner($fixtureOwner)
+            Set-Acl -LiteralPath $fixture -AclObject $acl -ErrorAction Stop
+        }
+        $actual = (Get-Acl -LiteralPath $fixture -ErrorAction Stop).GetOwner([Security.Principal.SecurityIdentifier])
+        Assert-Condition ($actual -eq $fixtureOwner) 'Unexpected cleanup fixture owner.'
+    }
+    Record-Phase 'cleanup-fixture-ownership' @{ dataAndDatabaseVerified = $true; cacheAndLogsVerified = $true }
     $verify = Join-Path $taskRoot 'verify.py'
     @'
 import sqlite3, sys

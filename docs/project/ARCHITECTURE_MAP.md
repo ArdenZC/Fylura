@@ -231,6 +231,16 @@ Two proposed ADRs are under Owner review before the next Product / Architecture 
 
 Both ADRs are **Owner-accepted for PR #334 and become effective only when that PR merges**. They do not authorize File Workspace or AI Eligibility implementation and do not change current runtime truth before merge.
 
+### Managed filesystem changes
+
+Only the backend registers a native watcher for the enabled default scan folders. Custom Global Search roots do not grant File Library access. Rust coalesces hints and re-observes current files under a root revision, applies persisted rules, and schedules scans for gaps. Reopening an apparently synchronized root requires reconciliation because a blocked first write can leave both revision counters equal. Existing pending scans and retry limits survive restart. The renderer subscribes before hydration and refreshes projections by root revision. It has no watcher path mutation commands or mode switch.
+
+## Retired candidate stores
+
+The paused #417 materializer, slot and shadow reader had no runtime entry point. Managed browsing and selection use File Library Query V2 and backend LibrarySelectionV1 resolution. The files writer still uses library_identity, including SourceUID, RootEpoch and conflict checks. Schema 52 validation and migration remain mandatory.
+
+The #380 P3-A candidate writer, seal and recovery code had no production consumers. Global Index still publishes through the source-owned repository transactions, checkpoints and FTS maintenance. The coordinator still recovers interrupted work. Schema 42 objects, signatures, triggers and FTS validation remain part of Schema 52. Phase 3 must review dormant database objects and migration fixtures separately before any DDL change.
+
 ## Compatibility bridges
 
 Compatibility code is allowed only when it translates into a single current authority and has a deletion condition.
@@ -238,7 +248,6 @@ Compatibility code is allowed only when it translates into a single current auth
 Current known bridges include:
 
 - `src/store/useFileLibraryStore.ts` — legacy scope/stats/scan/AI compatibility umbrella while Query V2 is the managed-library query authority.
-- renderer watcher legacy adapter — fallback when backend watcher reconciliation capability is unavailable.
 - `src/store/useOrganizeDecisionStore.ts` — edited-name continuity bridge in older operation-preview wiring; not Organization Plan authority.
 - `src-tauri/src/global_index/legacy_queue.rs` — compatibility adapter into the existing managed-AI durable queue.
 - legacy design-token aliases — migration layer for older production surfaces.
@@ -246,7 +255,7 @@ Current known bridges include:
 
 Detailed exit conditions remain recorded in `docs/remediation/LEGACY_RETIREMENT_PLAN.md` and `TECH_DEBT.md` until migrated into accepted debt-retirement changes.
 
-`useOperationQueueStore.syncPreviews(files)` has no known production caller at the G0 audit baseline and remains a retirement candidate; Operation Preview is unrelated to W3 Quick Preview despite the shared word “preview.”
+The queue projects backend Operation Preview results with `setPreviewResult`. It preserves backend IDs, totals, selection and confirmation constraints. Paged file rows cannot create executable previews. W3 Quick Preview is a separate content viewer.
 
 For TD-015, W3 may retire a preview-specific compatibility caller only after the owning W3 replacement is active and behavioral/real-browser equivalence is proven. Broader Vault/File Library compatibility retirement remains independently gated.
 

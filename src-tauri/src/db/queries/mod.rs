@@ -1,10 +1,12 @@
 use super::*;
+#[cfg(test)]
 use crate::path_filter::{managed_entry, ManagedEntry, ManagedPathFilter};
 use rusqlite::{params, types::Value as SqlValue, Connection, OptionalExtension, Row};
-use serde::Serialize;
+#[cfg(test)]
+use std::path::PathBuf;
 use std::{
     fs,
-    path::{Path, PathBuf},
+    path::Path,
     time::{Instant, SystemTime, UNIX_EPOCH},
 };
 use tauri::{AppHandle, Emitter, Runtime};
@@ -15,7 +17,6 @@ pub(crate) mod dedupe;
 pub(crate) mod files;
 pub(crate) mod library;
 pub(crate) mod library_identity;
-pub(crate) mod library_shadow;
 pub(crate) mod operations;
 pub(crate) mod organization;
 pub(crate) mod rule_proposals;
@@ -24,25 +25,19 @@ pub mod scan;
 
 use rules_repo::current_timestamp_iso;
 
-pub(crate) const WATCHER_DEEP_UPSERT_ENTRY_LIMIT: usize = 5000;
+#[cfg(test)]
+const WATCHER_DEEP_UPSERT_ENTRY_LIMIT: usize = 5000;
 const LEGACY_UNASSIGNED_ARCHIVE_PATH_PREFIX: &str = "zen-canvas://legacy-unassigned/";
 
 fn is_legacy_unassigned_archive_path(path: &str) -> bool {
     path.starts_with(LEGACY_UNASSIGNED_ARCHIVE_PATH_PREFIX)
 }
 
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct WatcherUpsertWarning {
+#[cfg(test)]
+struct WatcherUpsertWarning {
     pub message: String,
     pub path: Option<String>,
     pub limit: usize,
-}
-
-#[derive(Debug, Clone)]
-pub struct WatcherUpsertResult {
-    pub upserted: usize,
-    pub warnings: Vec<WatcherUpsertWarning>,
 }
 
 pub(crate) fn trim_trailing_path_separators(path: &str) -> &str {
@@ -423,14 +418,13 @@ pub(crate) fn current_unix_seconds() -> i64 {
         .unwrap_or(0)
 }
 
-pub fn upsert_files_by_paths_for_db(db: &Database, paths: &[String]) -> Result<usize, DbError> {
-    Ok(upsert_files_by_paths_for_db_with_warnings(db, paths)?.upserted)
-}
-
-pub fn upsert_files_by_paths_for_db_with_warnings(
+// Isolated fixtures populate the same rows as pre-reconciliation databases.
+// Production mutations always require the owning scan root and revision.
+#[cfg(test)]
+pub(crate) fn upsert_files_by_paths_for_db(
     db: &Database,
     paths: &[String],
-) -> Result<WatcherUpsertResult, DbError> {
+) -> Result<usize, DbError> {
     let mut files = Vec::new();
     let mut seen = Vec::new();
     let mut warnings = Vec::new();
@@ -472,9 +466,10 @@ pub fn upsert_files_by_paths_for_db_with_warnings(
     if upserted > 0 {
         db.insert_files(&files)?;
     }
-    Ok(WatcherUpsertResult { upserted, warnings })
+    Ok(upserted)
 }
 
+#[cfg(test)]
 fn collect_upsert_requests_for_path(
     path: PathBuf,
     selected_root: Option<&Path>,
@@ -573,26 +568,6 @@ fn collect_upsert_requests_for_path(
     }
 
     Ok(())
-}
-
-pub(crate) fn upsert_files_by_paths_with_optional_optimize(
-    db: &Database,
-    paths: &[String],
-) -> Result<usize, DbError> {
-    let upserted = upsert_files_by_paths_for_db(db, paths)?;
-    let _ = optimize_search_index_after_bulk_upsert(db, upserted);
-    Ok(upserted)
-}
-
-pub(crate) fn optimize_search_index_after_bulk_upsert(
-    db: &Database,
-    upserted: usize,
-) -> Option<SearchIndexOptimizeReport> {
-    if upserted >= OPTIMIZE_AFTER_UPSERT_THRESHOLD {
-        Some(run_search_index_optimize("watcher_bulk_upsert", db))
-    } else {
-        None
-    }
 }
 
 pub fn run_search_index_optimize(trigger: &str, db: &Database) -> SearchIndexOptimizeReport {

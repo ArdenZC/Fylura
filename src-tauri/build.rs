@@ -1,8 +1,6 @@
 const COMMANDS: &[&str] = &[
     "init_db",
     "insert_file",
-    "remove_files_by_paths",
-    "upsert_files_by_paths",
     "search_files",
     "search_global_entries",
     "get_global_index_status",
@@ -78,7 +76,6 @@ const COMMANDS: &[&str] = &[
     "delete_user_rule_v2",
     "confirm_classification",
     "correct_classification",
-    "execute_authoritative_rules_for_paths",
     "execute_rules_for_scope_v2",
     "get_content_scope_policy",
     "get_content_catalog_revision",

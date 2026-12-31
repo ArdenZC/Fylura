@@ -17,7 +17,7 @@ use super::{
 };
 use crate::{
     db::Database,
-    fs_safety::{capture_physical_identity, PhysicalFileIdentity, PhysicalIdentityError},
+    fs_safety::{PhysicalFileIdentity, PhysicalIdentityError},
 };
 use std::{
     collections::HashMap,
@@ -727,7 +727,7 @@ impl MaterializationReadGate {
         if eligibility != ContentReadEligibility::Eligible {
             return Err(map_eligibility_to_error(eligibility));
         }
-        let identity = capture_physical_identity(&resolved.path).map_err(map_identity_error)?;
+        let identity = capture_read_identity(&resolved.path).map_err(map_identity_error)?;
         if resolved
             .displayed
             .as_ref()
@@ -880,7 +880,7 @@ impl MaterializationReadGate {
             .map_err(map_io_error_to_access)
             .map_err(map_content_error)?;
         #[cfg(windows)]
-        crate::platform::windows::cloud_metadata::with_local_content_read(&file, || {
+        crate::platform::windows::cloud_metadata::with_transfer_content_read(&file, || {
             content_reader.take(read_limit).read_to_end(&mut bytes)
         })
         .map_err(map_io_error_to_access)
@@ -1037,7 +1037,7 @@ impl MaterializationReadGate {
                 .map_err(map_content_read_to_preview_access)
                 .map_err(VerifiedCopyError::Access)?;
             #[cfg(windows)]
-            let read = crate::platform::windows::cloud_metadata::with_local_content_read(
+            let read = crate::platform::windows::cloud_metadata::with_transfer_content_read(
                 &state_handle,
                 || file.read(&mut buffer[..read_len]),
             )
@@ -1094,7 +1094,7 @@ impl MaterializationReadGate {
             )));
         }
         #[cfg(windows)]
-        crate::platform::windows::cloud_metadata::ensure_local_content(&file)
+        crate::platform::windows::cloud_metadata::ensure_transfer_content(&file)
             .map_err(|error| {
                 if error.kind() == io::ErrorKind::WouldBlock {
                     PreviewReadAccessError::MaterializationRequired
@@ -1103,7 +1103,7 @@ impl MaterializationReadGate {
                 }
             })
             .map_err(VerifiedCopyError::Access)?;
-        let after_read_identity = capture_physical_identity(&current.path)
+        let after_read_identity = capture_read_identity(&current.path)
             .map_err(map_identity_error)
             .map_err(map_gate_error_to_preview_access)
             .map_err(VerifiedCopyError::Access)?;
@@ -1276,6 +1276,19 @@ fn source_version_for_identity(identity: &PhysicalFileIdentity) -> Result<String
     ))
 }
 
+fn capture_read_identity(path: &Path) -> Result<PhysicalFileIdentity, PhysicalIdentityError> {
+    #[cfg(windows)]
+    {
+        let (metadata, id) = crate::fs_safety::physical::capture_library_observation(path)?;
+        if !metadata.is_file() {
+            return Err(PhysicalIdentityError::UnsupportedType);
+        }
+        Ok(id)
+    }
+    #[cfg(not(windows))]
+    crate::fs_safety::capture_physical_identity(path)
+}
+
 fn classify_path(path: &Path) -> ContentReadEligibility {
     #[cfg(target_os = "macos")]
     {
@@ -1298,15 +1311,15 @@ fn classify_path(path: &Path) -> ContentReadEligibility {
             return ContentReadEligibility::MaterializationRequired;
         }
         #[cfg(windows)]
-        if is_windows_reparse_point(&metadata) {
-            // W1-07 has no independent Windows Cloud Files/provider identity
-            // authority.  Reparse-backed sources therefore fail closed.
+        if is_windows_reparse_point(&metadata)
+            && !crate::platform::windows::cloud_metadata::local_cloud_entry(path, false)
+        {
             return ContentReadEligibility::SourceNotSupported;
         }
         if !metadata.is_file() {
             return ContentReadEligibility::SourceNotSupported;
         }
-        match capture_physical_identity(path) {
+        match capture_read_identity(path) {
             Ok(identity) if identity.physical_key.is_some() => ContentReadEligibility::Eligible,
             Ok(_) => ContentReadEligibility::AvailabilityUnknown,
             Err(error) => map_identity_error_to_eligibility(error),
@@ -1408,7 +1421,7 @@ fn open_local_file(path: &Path) -> io::Result<File> {
 
 #[cfg(all(not(target_os = "macos"), windows))]
 fn open_local_file(path: &Path) -> io::Result<File> {
-    crate::platform::windows::cloud_metadata::open_local_content(path)
+    crate::platform::windows::cloud_metadata::open_transfer_content(path)
 }
 
 #[cfg(all(not(target_os = "macos"), not(any(unix, windows))))]
@@ -1505,7 +1518,9 @@ fn opened_file_platform_matches(
         GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_REPARSE_POINT,
     };
 
-    if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+    if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+        && !crate::platform::windows::cloud_metadata::local_cloud_handle(file, false)
+    {
         return Ok(false);
     }
     let mut info = unsafe { std::mem::zeroed::<BY_HANDLE_FILE_INFORMATION>() };

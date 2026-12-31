@@ -1,7 +1,9 @@
 //! Explicit, current-user-only application-data cleanup used by native
 //! uninstall helpers. Safe Trash contains user files and is always retained.
 
-use std::{fs, path::Path};
+#[cfg(any(test, not(windows)))]
+use std::fs;
+use std::path::Path;
 
 #[cfg(any(
     test,
@@ -12,8 +14,18 @@ use std::{fs, path::Path};
 ))]
 use std::path::PathBuf;
 
-const APP_IDENTIFIER: &str = "com.startlan.fylura";
-const DATABASE_NAME: &str = "fylura.sqlite3";
+#[cfg(not(windows))]
+use crate::app_data::redirected;
+#[cfg(any(test, target_os = "macos", all(windows, not(feature = "native-qa"))))]
+use crate::app_data::APP_IDENTIFIER;
+use crate::app_data::DATABASE_NAME;
+#[cfg(windows)]
+mod windows_cleanup;
+#[cfg(windows)]
+mod windows_owner;
+#[cfg(windows)]
+pub use windows_owner::verify_interactive_owner;
+
 const SAFE_TRASH_NAMES: &[&str] = &["safe-trash", ".fylura-trash", ".zen-canvas-trash"];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -28,17 +40,12 @@ fn safe_trash_name(name: &std::ffi::OsStr) -> bool {
         .any(|candidate| name.eq_ignore_ascii_case(candidate))
 }
 
-fn redirected(metadata: &fs::Metadata) -> bool {
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
-        metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
-    }
-    #[cfg(not(windows))]
-    metadata.file_type().is_symlink()
+#[cfg(all(windows, test))]
+fn clean_owned_root(root: &Path) -> Result<CleanupResult, String> {
+    windows_cleanup::Cleanup::prepare(root, true)?.finish()
 }
 
+#[cfg(not(windows))]
 fn clean_owned_root(root: &Path) -> Result<CleanupResult, String> {
     let metadata = match fs::symlink_metadata(root) {
         Ok(metadata) => metadata,
@@ -56,7 +63,7 @@ fn clean_owned_root(root: &Path) -> Result<CleanupResult, String> {
     }
 
     let mut preserved = 0;
-    clean_directory_contents(root, &mut preserved)?;
+    clean_directory_contents(root, &mut preserved, false)?;
     if preserved == 0 {
         fs::remove_dir(root).map_err(|_| "could not remove a Fylura data directory".to_string())?;
     }
@@ -66,6 +73,7 @@ fn clean_owned_root(root: &Path) -> Result<CleanupResult, String> {
     })
 }
 
+#[cfg(not(windows))]
 fn validate_owned_root(root: &Path) -> Result<(), String> {
     match fs::symlink_metadata(root) {
         Ok(metadata) if metadata.is_dir() && !redirected(&metadata) => Ok(()),
@@ -79,12 +87,9 @@ fn validate_owned_root(root: &Path) -> Result<(), String> {
 
 // Never start keyring removal if a known SQLite file is locked, read-only,
 // redirected, or inaccessible. Probe without modifying the files or reading
-// their contents, including when the legacy database is corrupt.
-fn reserve_database_cleanup(data_root: &Path) -> Result<Vec<fs::File>, String> {
-    #[cfg(windows)]
-    let mut held = Vec::new();
-    #[cfg(not(windows))]
-    let held = Vec::new();
+// their contents, including when the current database is corrupt.
+#[cfg(not(windows))]
+fn reserve_database_cleanup(data_root: &Path) -> Result<(), String> {
     for suffix in ["", "-wal", "-shm", "-journal"] {
         let path = data_root.join(format!("{DATABASE_NAME}{suffix}"));
         let metadata = match fs::symlink_metadata(&path) {
@@ -97,30 +102,27 @@ fn reserve_database_cleanup(data_root: &Path) -> Result<Vec<fs::File>, String> {
                 "Fylura database is not a writable regular file; cleanup was stopped".into(),
             );
         }
-        #[cfg(windows)]
-        {
-            use std::os::windows::fs::OpenOptionsExt;
-            use windows_sys::Win32::Storage::FileSystem::{
-                DELETE, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
-            };
-            let file = fs::OpenOptions::new()
-                .access_mode(DELETE | FILE_READ_ATTRIBUTES)
-                .share_mode(0)
-                .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-                .open(&path)
-                .map_err(|_| "Fylura database is in use or cannot be removed")?;
-            let current = file
-                .metadata()
-                .map_err(|_| "could not verify the Fylura database")?;
-            if !current.is_file() || redirected(&current) || current.permissions().readonly() {
-                return Err("Fylura database changed; cleanup was stopped".into());
-            }
-            held.push(file);
-        }
     }
-    Ok(held)
+    Ok(())
 }
 
+#[cfg(windows)]
+fn clean_application_data_roots(
+    data_root: &Path,
+    cache_root: &Path,
+    credentials: &impl crate::ai::settings::CredentialStore,
+) -> Result<(CleanupResult, CleanupResult), String> {
+    let mut data = windows_cleanup::Cleanup::prepare(data_root, true)?;
+    let cache = windows_cleanup::Cleanup::prepare(cache_root, false)?;
+    crate::ai::settings::cleanup_profile_ids(credentials)?;
+    data.revalidate()?;
+    let cache_result = cache.finish()?;
+    data.remove_non_database()?;
+    crate::ai::settings::clear_current_ai_credentials(credentials)?;
+    Ok((data.finish()?, cache_result))
+}
+
+#[cfg(not(windows))]
 fn clean_application_data_roots(
     data_root: &Path,
     cache_root: &Path,
@@ -128,21 +130,42 @@ fn clean_application_data_roots(
 ) -> Result<(CleanupResult, CleanupResult), String> {
     validate_owned_root(data_root)?;
     validate_owned_root(cache_root)?;
-    let reserved = reserve_database_cleanup(data_root)?;
-    crate::ai::settings::clear_current_ai_credentials(credentials)?;
-    drop(reserved);
-    let data_result = clean_owned_root(data_root)?;
+    reserve_database_cleanup(data_root)?;
+    // Reject an unreadable or ambiguous credential inventory before deleting
+    // any profile data. Enumerate again at removal rather than trusting it.
+    crate::ai::settings::cleanup_profile_ids(credentials)?;
+    // Keep SQLite until credential cleanup succeeds.
     let cache_result = clean_owned_root(cache_root)?;
+    if data_root
+        .try_exists()
+        .map_err(|_| "cannot inspect Fylura data")?
+    {
+        clean_directory_contents(data_root, &mut 0, true)?;
+    }
+    crate::ai::settings::clear_current_ai_credentials(credentials)?;
+    let data_result = clean_owned_root(data_root)?;
     Ok((data_result, cache_result))
 }
 
-fn clean_directory_contents(directory: &Path, preserved: &mut usize) -> Result<(), String> {
+#[cfg(not(windows))]
+fn clean_directory_contents(
+    directory: &Path,
+    preserved: &mut usize,
+    keep_db: bool,
+) -> Result<(), String> {
     let entries = fs::read_dir(directory)
         .map_err(|_| "could not inspect a Fylura data directory".to_string())?;
     for entry in entries {
         let entry = entry.map_err(|_| "could not inspect a Fylura data item".to_string())?;
         let path = entry.path();
         let name = entry.file_name();
+        if keep_db
+            && ["", "-wal", "-shm", "-journal"].iter().any(|suffix| {
+                name.eq_ignore_ascii_case(std::ffi::OsStr::new(&format!("{DATABASE_NAME}{suffix}")))
+            })
+        {
+            continue;
+        }
         if safe_trash_name(&name) {
             *preserved += 1;
             continue;
@@ -150,7 +173,7 @@ fn clean_directory_contents(directory: &Path, preserved: &mut usize) -> Result<(
         let metadata = fs::symlink_metadata(&path)
             .map_err(|_| "could not inspect a Fylura data item".to_string())?;
         if metadata.is_dir() && !redirected(&metadata) {
-            clean_directory_contents(&path, preserved)?;
+            clean_directory_contents(&path, preserved, false)?;
             match fs::remove_dir(&path) {
                 Ok(()) => {}
                 Err(error) if error.kind() == std::io::ErrorKind::DirectoryNotEmpty => {}
@@ -164,6 +187,7 @@ fn clean_directory_contents(directory: &Path, preserved: &mut usize) -> Result<(
     Ok(())
 }
 
+#[cfg(not(windows))]
 fn verify_only_safe_trash_remains(root: &Path) -> Result<(), String> {
     let metadata = match fs::symlink_metadata(root) {
         Ok(metadata) => metadata,
@@ -217,6 +241,8 @@ fn application_data_roots() -> Result<(PathBuf, PathBuf), String> {
 pub fn clean_current_user_data() -> Result<String, String> {
     use crate::ai::settings::SystemCredentialStore;
 
+    #[cfg(windows)]
+    verify_interactive_owner()?;
     cleanup_checkpoint("locate-app-data");
     let (data_root, cache_root) = application_data_roots()?;
     cleanup_checkpoint("enumerate-and-remove-ai-credentials");
@@ -400,6 +426,8 @@ mod tests {
         profiles: Mutex<std::collections::HashMap<String, String>>,
         foreign_profiles: Mutex<std::collections::HashMap<String, String>>,
         fail_enumeration: AtomicBool,
+        #[cfg(windows)]
+        during_inventory: Mutex<Option<Box<dyn FnOnce() + Send>>>,
         fail_delete_profile: Mutex<Option<String>>,
     }
 
@@ -434,6 +462,10 @@ mod tests {
         }
 
         fn list_profile_credential_ids(&self) -> Result<Vec<String>, String> {
+            #[cfg(windows)]
+            if let Some(attempt) = self.during_inventory.lock().unwrap().take() {
+                attempt();
+            }
             if self.fail_enumeration.load(Ordering::SeqCst) {
                 return Err("simulated credential store access failure".to_string());
             }
@@ -450,7 +482,7 @@ mod tests {
     }
 
     fn test_root(label: &str) -> PathBuf {
-        std::env::temp_dir().join(format!(
+        crate::path_filter::managed_test_temp_dir().join(format!(
             "fylura-uninstall-{label}-{}-{}",
             std::process::id(),
             uuid::Uuid::new_v4()
@@ -478,6 +510,8 @@ mod tests {
         fs::write(cache_root.join("logs").join("app.log"), b"log sentinel").unwrap();
         fs::write(&unrelated, b"unrelated sentinel").unwrap();
 
+        #[cfg(windows)]
+        windows_owner::own_fixture(&data_root, &cache_root);
         let result = clean_owned_root(&data_root).unwrap();
         assert_eq!(result.preserved_safe_trash_roots, 1);
         clean_owned_root(&cache_root).unwrap();
@@ -545,6 +579,8 @@ mod tests {
         let other_user = TestCredentials::default();
         other_user.set_profile("alpha", "other-user-key").unwrap();
 
+        #[cfg(windows)]
+        windows_owner::own_fixture(&data_root, &cache_root);
         clean_application_data_roots(&data_root, &cache_root, &credentials).unwrap();
         assert!(credentials.get().unwrap().is_none());
         assert!(credentials.get_profile("alpha").unwrap().is_none());
@@ -562,6 +598,7 @@ mod tests {
             Some("other-user-key")
         );
         assert!(!database.exists());
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -576,6 +613,8 @@ mod tests {
         let credentials = TestCredentials::default();
         credentials.set_profile("orphan", "orphan-key").unwrap();
 
+        #[cfg(windows)]
+        windows_owner::own_fixture(&data_root, &cache_root);
         clean_application_data_roots(&data_root, &cache_root, &credentials).unwrap();
         assert!(credentials.get_profile("orphan").unwrap().is_none());
         assert!(!data_root.exists());
@@ -610,6 +649,8 @@ mod tests {
         let credentials = TestCredentials::default();
         credentials.set_profile("deleted", "orphan-key").unwrap();
 
+        #[cfg(windows)]
+        windows_owner::own_fixture(&data_root, &cache_root);
         clean_application_data_roots(&data_root, &cache_root, &credentials).unwrap();
         assert!(credentials.get_profile("deleted").unwrap().is_none());
         let _ = fs::remove_dir_all(root);
@@ -628,6 +669,8 @@ mod tests {
         let credentials = TestCredentials::default();
         credentials.set_profile("orphan", "orphan-key").unwrap();
 
+        #[cfg(windows)]
+        windows_owner::own_fixture(&data_root, &cache_root);
         clean_application_data_roots(&data_root, &cache_root, &credentials).unwrap();
         assert!(credentials.get_profile("orphan").unwrap().is_none());
         assert!(!data_root.exists());
@@ -647,6 +690,8 @@ mod tests {
         credentials.set("main-key").unwrap();
         credentials.set_profile("orphan", "orphan-key").unwrap();
 
+        #[cfg(windows)]
+        windows_owner::own_fixture(&data_root, &cache_root);
         let error = clean_application_data_roots(&data_root, &cache_root, &credentials)
             .expect_err("a database directory cannot be inspected as a regular file");
         assert!(error.contains("database"));
@@ -675,6 +720,7 @@ mod tests {
             fs::write(&database, b"db").unwrap();
             fs::write(&locked, b"held").unwrap();
             fs::write(cache_root.join("snapshot"), b"preserve").unwrap();
+            windows_owner::own_fixture(&data_root, &cache_root);
             let handle = fs::OpenOptions::new()
                 .read(true)
                 .share_mode(0)
@@ -701,6 +747,134 @@ mod tests {
         }
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn pinned_cleanup_refuses_a_late_redirect_and_preserves_both_trees_and_keys() {
+        use crate::ai::settings::CredentialStore;
+        let profile = test_root("pinned");
+        let data = profile.join("data");
+        let cache = profile.join("cache");
+        let outside = profile.join("unrelated");
+        let nested = data.join("nested");
+        for folder in [&data, &cache, &outside, &nested, &data.join("safe-trash")] {
+            fs::create_dir_all(folder).unwrap();
+        }
+        let sentinels = [
+            data.join(DATABASE_NAME),
+            data.join("safe-trash/user.txt"),
+            cache.join("cache.txt"),
+            nested.join("item"),
+            outside.join("keep.txt"),
+        ];
+        for file in &sentinels {
+            fs::write(file, b"sentinel").unwrap();
+        }
+        windows_owner::own_fixture(&data, &cache);
+        let creds = TestCredentials::default();
+        creds.set("mock").unwrap();
+        let held = [
+            data.clone(),
+            cache.clone(),
+            nested.clone(),
+            data.join(DATABASE_NAME),
+        ];
+        let link = nested.join("redirect");
+        let late_link = link.clone();
+        *creds.during_inventory.lock().unwrap() = Some(Box::new(move || {
+            for path in held {
+                assert!(fs::rename(&path, path.with_extension("moved")).is_err());
+            }
+            std::os::windows::fs::symlink_dir(&outside, &late_link).unwrap();
+        }));
+        assert!(clean_application_data_roots(&data, &cache, &creds).is_err());
+        assert!(link.is_symlink());
+        // Also reject a redirect already present when preflight starts.
+        assert!(clean_application_data_roots(&data, &cache, &creds).is_err());
+        for file in &sentinels {
+            assert_eq!(fs::read(file).unwrap(), b"sentinel");
+        }
+        assert_eq!(creds.get().unwrap().as_deref(), Some("mock"));
+        fs::remove_dir(link).unwrap();
+        fs::remove_dir_all(profile).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn newly_appearing_profile_is_not_adopted_after_preflight() {
+        use crate::ai::settings::CredentialStore;
+        let profile = test_root("appearing");
+        let data = profile.join("data");
+        let cache = profile.join("cache");
+        fs::create_dir_all(&profile).unwrap();
+        let creds = TestCredentials::default();
+        creds.set("mock").unwrap();
+        let late = data.clone();
+        *creds.during_inventory.lock().unwrap() = Some(Box::new(move || {
+            fs::create_dir(&late).unwrap();
+            fs::write(late.join(DATABASE_NAME), b"new").unwrap();
+        }));
+        assert!(clean_application_data_roots(&data, &cache, &creds).is_err());
+        assert_eq!(fs::read(data.join(DATABASE_NAME)).unwrap(), b"new");
+        assert_eq!(creds.get().unwrap().as_deref(), Some("mock"));
+        fs::remove_dir_all(profile).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn cleanup_rejects_redirected_ancestor_and_hardlinked_database() {
+        use crate::ai::settings::CredentialStore;
+        let profile = test_root("aliases");
+        let actual = profile.join("actual");
+        let data = actual.join("data");
+        let cache = profile.join("cache");
+        fs::create_dir_all(&data).unwrap();
+        fs::create_dir_all(&cache).unwrap();
+        let file = data.join(DATABASE_NAME);
+        fs::write(&file, b"fixture").unwrap();
+        windows_owner::own_fixture(&data, &cache);
+        let creds = TestCredentials::default();
+        creds.set("mock").unwrap();
+        let redirect = profile.join("alias");
+        std::os::windows::fs::symlink_dir(&actual, &redirect).unwrap();
+        assert!(clean_application_data_roots(&redirect.join("data"), &cache, &creds).is_err());
+        fs::remove_dir(redirect).unwrap();
+        fs::hard_link(&file, profile.join("other")).unwrap();
+        assert!(clean_application_data_roots(&data, &cache, &creds).is_err());
+        assert_eq!(fs::read(file).unwrap(), b"fixture");
+        assert_eq!(creds.get().unwrap().as_deref(), Some("mock"));
+        fs::remove_dir_all(profile).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn locked_cache_prevents_database_and_key_removal() {
+        use crate::ai::settings::CredentialStore;
+        use std::os::windows::fs::OpenOptionsExt;
+        let profile = test_root("locked-cache");
+        let data = profile.join("data");
+        let cache = profile.join("cache");
+        fs::create_dir_all(&data).unwrap();
+        fs::create_dir_all(&cache).unwrap();
+        fs::write(data.join(DATABASE_NAME), b"sentinel").unwrap();
+        windows_owner::own_fixture(&data, &cache);
+        let lock = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .share_mode(0)
+            .open(cache.join("busy"))
+            .unwrap();
+        let creds = TestCredentials::default();
+        creds.set("fixture").unwrap();
+        assert!(clean_application_data_roots(&data, &cache, &creds).is_err());
+        assert_eq!(fs::read(data.join(DATABASE_NAME)).unwrap(), b"sentinel");
+        assert_eq!(creds.get().unwrap().as_deref(), Some("fixture"));
+        drop(lock);
+        windows_owner::own_fixture(&data, &cache);
+        clean_application_data_roots(&data, &cache, &creds).unwrap();
+        assert!(creds.get().unwrap().is_none());
+        fs::remove_dir(profile).unwrap();
+    }
+
     #[test]
     fn cleanup_store_access_failure_keeps_database_and_credentials() {
         use crate::ai::settings::CredentialStore;
@@ -715,11 +889,15 @@ mod tests {
         let credentials = TestCredentials::default();
         credentials.set("main-key").unwrap();
         credentials.set_profile("alpha", "profile-key").unwrap();
+        fs::write(cache_root.join("before"), b"preserve").unwrap();
         credentials.fail_enumeration.store(true, Ordering::SeqCst);
 
+        #[cfg(windows)]
+        windows_owner::own_fixture(&data_root, &cache_root);
         let error = clean_application_data_roots(&data_root, &cache_root, &credentials)
             .expect_err("credential enumeration failure must be incomplete");
         assert!(error.contains("cleanup incomplete"));
+        assert_eq!(fs::read(cache_root.join("before")).unwrap(), b"preserve");
         assert!(database.exists());
         assert_eq!(credentials.get().unwrap().as_deref(), Some("main-key"));
         assert_eq!(
@@ -746,6 +924,8 @@ mod tests {
         credentials.set_profile("beta", "beta-key").unwrap();
         *credentials.fail_delete_profile.lock().unwrap() = Some("alpha".to_string());
 
+        #[cfg(windows)]
+        windows_owner::own_fixture(&data_root, &cache_root);
         assert!(clean_application_data_roots(&data_root, &cache_root, &credentials).is_err());
         assert!(database.exists());
         assert!(credentials.get().unwrap().is_none());

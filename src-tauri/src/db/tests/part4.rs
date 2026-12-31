@@ -1806,7 +1806,8 @@ fn dedupe_authority_is_global_and_diagnostic_root_runs_cannot_replace_it() {
     let batch = db.begin_watcher_revision(root_id).unwrap().unwrap();
     assert_eq!(db.get_dedupe_authority().unwrap().status, "rebuild_required");
     let unchanged = db.apply_watcher_exact_mutations(
-        root_id, batch.watcher_revision, &[], &Default::default(),
+        root_id, batch.watcher_revision,
+        &["/tmp/authority-root-a/unindexed-deletion.txt".to_string()], &Default::default(),
     ).unwrap();
     assert!(db.complete_applied_watcher_batch(&batch, &unchanged).unwrap());
     let preserved = db.get_dedupe_authority().unwrap();

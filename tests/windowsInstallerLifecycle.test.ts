@@ -581,6 +581,11 @@ describe("W4-04 package NSIS lifecycle", () => {
     expect(fullCleanupEnabled).toBeGreaterThan(confirmationRequest);
     expect(uninstallSection.indexOf("Call un.ZCPrepareUninstallLifecycle")).toBeGreaterThan(fullCleanupEnabled);
     const startupCleanup = uninstallSection.indexOf("Call un.ZCRemoveFyluraStartup");
+    const account = uninstallSection.indexOf("--fylura-uninstall-verify-user");
+    expect(account).toBeGreaterThan(uninstallSection.indexOf("Call un.ZCPrepareUninstallLifecycle"));
+    expect(startupCleanup).toBeGreaterThan(account);
+    expect(uninstallSection.slice(account, startupCleanup)).toContain("Call un.ZCRecoverUninstallReversible");
+    expect(uninstallSection.slice(account, startupCleanup)).toContain("Quit");
     const mainDelete = uninstallSection.indexOf('Delete "$INSTDIR\\${MAINBINARYNAME}.exe"');
     expect(startupCleanup).toBeGreaterThan(uninstallSection.indexOf("Call un.ZCPrepareUninstallLifecycle"));
     expect(startupCleanup).toBeLessThan(mainDelete);
@@ -636,6 +641,22 @@ describe("W4-04 package NSIS lifecycle", () => {
     expect(conflict).toContain("[IO.Directory]::Delete($installDir, $false)");
     expect(conflict).not.toContain("-Recurse");
     expect(verifier).toContain("if ($script:taskRootCreated -and (Test-Path -LiteralPath $taskRoot))");
+  });
+
+  it("models user ownership for every disposable cleanup target before uninstall", () => {
+    const verifier = fs.readFileSync(nsisLifecycleRuntimeScriptPath, "utf8");
+    const start = verifier.indexOf("$fixtureOwner =");
+    const end = verifier.indexOf("$deleteOnly = Invoke-Uninstaller");
+    expect(start).toBeGreaterThan(verifier.indexOf("$seedOutput ="));
+    expect(end).toBeGreaterThan(start);
+    const ownership = verifier.slice(start, end);
+    expect(ownership).toContain("foreach ($fixture in @($data, $files.database, $cache, $logDirectory, $files.log))");
+    expect(ownership).toContain("Unexpected cleanup fixture owner.");
+    expect(ownership.indexOf("[IO.FileAttributes]::ReparsePoint")).toBeGreaterThan(0);
+    expect(ownership.indexOf("Set-Acl -LiteralPath $fixture")).toBeGreaterThan(
+      ownership.indexOf("[IO.FileAttributes]::ReparsePoint"),
+    );
+    expect(ownership).not.toContain("-Recurse");
   });
 
   it("runs focused destructive uninstall coverage directly in the disposable hosted VM", () => {

@@ -92,7 +92,7 @@ log = "0.4"
 notify = "8"
 r2d2 = "0.8"
 r2d2_sqlite = { version = "0.34.0", features = ["bundled"] }
-rusqlite = { version = "0.41", features = ["backup", "bundled", "functions", "hooks"] }
+rusqlite = { version = "0.41", features = ["bundled", "functions", "hooks"] }
 plist = "1.10"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -201,6 +201,10 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = [
     "block2",
     "objc2-core-foundation",
 ] }
+
+[dev-dependencies]
+# SQLite snapshots are only used by the FTS benchmark fixture.
+rusqlite = { version = "0.41", features = ["backup"] }
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }

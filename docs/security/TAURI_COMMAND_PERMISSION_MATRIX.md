@@ -30,8 +30,6 @@ existing Main-only capture/preview/confirm/execute permission boundary.
 | `run_automation_intent_manual` | `main_state_mutation` | main | Generate a manual plan on a worker for an enabled trigger under PM-02B Trigger V2 CAS. Reject reserved automatic keys and perform no filesystem execution. | default | no | PM-02A/PM-02B + command permission tests |
 | `init_db` | `main_state_mutation` | main | Initialize database | default | yes | command permission contract |
 | `insert_file` | `main_state_mutation` | main | Write indexed file | default | yes | command permission contract |
-| `remove_files_by_paths` | `main_state_mutation` | main | Remove index rows | default | yes | command permission contract |
-| `upsert_files_by_paths` | `main_state_mutation` | main | Write index rows | default | yes | command permission contract |
 | `search_files` | `read_only` | main | Read File Library index | default | no | capability allow-list |
 | `search_global_entries` | `read_only` | main/search | Read the independent global metadata index with typed filters and opaque cursors. Standalone Search can receive an in-memory continuation ID | default/search-window | no | global index isolation tests |
 | `get_global_index_status` | `read_only` | main | Read global index status | default | no | global index status tests |
@@ -175,7 +173,6 @@ compatibility contract.
 | `confirm_classification` | `main_state_mutation` | main | Persist user confirmation | default | yes | command permission contract |
 | `correct_classification` | `main_state_mutation` | main | Persist user correction | default | yes | command permission contract |
 | `execute_rules_for_scope_v2` | `main_state_mutation` | main | Load enabled rules from SQLite and update classification/suggestion metadata in a durable-ID scope | default | yes | backend-authoritative execution tests |
-| `execute_authoritative_rules_for_paths` | `main_state_mutation` | main | Run canonical persisted rules for watcher paths | default | yes | watcher canonical-classifier contract |
 | `get_content_scope_policy` | `read_only` | main | Read the consent policy for one durable File Library root | default | yes | content policy/CAS tests |
 | `get_content_catalog_revision` | `read_only` | main | Read the schema34 content catalog revision used by keyset search cursors | default | yes | content catalog/search tests |
 | `set_content_scope_policy` | `main_state_mutation` | main | Change one root's content consent and invalidate its artifacts under policy CAS on a background worker | default | yes | content policy/CAS tests |

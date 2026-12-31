@@ -59,6 +59,7 @@ pub(super) fn read(_owner: Option<usize>) -> Result<ClipboardSnapshot, String> {
                 move_files: move_files.unwrap_or(false),
             },
             Some(revision(before)?),
+            None,
         ))
     })
 }

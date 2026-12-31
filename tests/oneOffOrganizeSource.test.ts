@@ -52,8 +52,15 @@ describe("one-off Organize folder source", () => {
     expect(api.browseDispose).toHaveBeenCalledWith({ sessionId: "one-off" });
   });
 
+  it("lets the backend account for omitted links after a complete enumeration", async () => {
+    const api = fixture([page([entry("readable")], { skippedEntries: 1 })]);
+    const consume = vi.fn(async () => "checked");
+    await expect(withOneOffOrganizeSource(request, consume, { api, maxItems: 2 })).resolves.toBe("checked");
+    expect(consume).toHaveBeenCalledOnce();
+  });
+
   it.each([
-    [page([entry("readable")], { skippedEntries: 1 }), "one_off_folder_incomplete"],
+    [page([entry("readable")], { skippedEntries: 1 }), "one_off_folder_too_large"],
     [page([], { completion: "partial" }), "one_off_folder_incomplete"],
     [page([entry("one"), entry("two")]), "one_off_folder_too_large"]
   ])("does not turn incomplete coverage or a truncated selection into a Plan", async (result, error) => {

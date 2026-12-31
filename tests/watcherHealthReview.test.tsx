@@ -96,7 +96,7 @@ describe("mounted watcher health language priority", () => {
 
 describe("durable Watcher producer → store → shell alert", () => {
   let statusEvent: (status: WatcherReconciliationStatus) => void;
-  let warningEvent: (status: WatcherReconciliationStatus | { message: string }) => void;
+  let warningEvent: (status: { message: string }) => void;
   let resolveRoots: (roots: ScanRootDto[]) => void;
   const refresh = vi.fn(async () => {});
   const chrome = { view: "library", t, language: "zh" } as ChromeContextValue;
@@ -106,8 +106,8 @@ describe("durable Watcher producer → store → shell alert", () => {
     return createElement(ChromeProvider, { value: chrome, children: createElement(ToastContainer) });
   }
 
-  async function emit(status: WatcherReconciliationStatus, warning = false) {
-    await act(async () => (warning ? warningEvent : statusEvent)(status));
+  async function emit(status: WatcherReconciliationStatus) {
+    await act(async () => statusEvent(status));
   }
 
   function pending(revision: number, id = rootSetting.id) {
@@ -122,14 +122,13 @@ describe("durable Watcher producer → store → shell alert", () => {
     refresh.mockClear();
     useWatcherStatusStore.getState().reset();
     useAppStore.setState({ toast: null, language: "zh" });
-    vi.spyOn(tauriApi, "getRuntimeCapabilities").mockResolvedValue({ backendWatcherReconciliation: true } as never);
     vi.spyOn(tauriApi, "listScanRoots").mockReturnValue(new Promise((resolve) => { resolveRoots = resolve; }));
     vi.spyOn(tauriApi, "onWatcherReconciliationStatus").mockImplementation(async (handler) => {
       statusEvent = (payload) => handler(payload, { event: "watcher-reconciliation-status", id: 0, payload });
       return () => {};
     });
-    vi.spyOn(tauriApi, "onFsWatcherWarning").mockImplementation(async (handler) => {
-      warningEvent = (payload) => handler(payload as never, { event: "fs-watcher-warning", id: 0, payload: payload as never });
+    vi.spyOn(tauriApi, "onFsWatcherError").mockImplementation(async (handler) => {
+      warningEvent = (payload) => handler(payload, { event: "fs-watcher-error", id: 0, payload });
       return () => {};
     });
     container = document.createElement("div");
@@ -157,9 +156,9 @@ describe("durable Watcher producer → store → shell alert", () => {
     expect(refresh).toHaveBeenCalledOnce();
   });
 
-  it("filters old/equal warning events and delayed hydration across remounts", async () => {
+  it("filters old/equal status events and delayed hydration across remounts", async () => {
     await emit(watcherStatus({ rootRevision: 37 }));
-    await emit(pending(36), true);
+    await emit(pending(36));
     await emit(pending(37));
     await act(async () => resolveRoots([{
       id: rootSetting.id, revision: 30, normalizedPath: rootSetting.path,
@@ -176,7 +175,7 @@ describe("durable Watcher producer → store → shell alert", () => {
 
   it("keeps unresolved state against old healthy responses, then accepts durable hydration completion", async () => {
     await emit(pending(36));
-    await emit(watcherStatus({ rootRevision: 35 }), true);
+    await emit(watcherStatus({ rootRevision: 35 }));
     await emit(watcherStatus({ rootRevision: 36 }));
     expect(container.querySelector('[role="alert"]')?.textContent).toBe(t("watcherReconciliationRequired"));
     await act(async () => resolveRoots([{
@@ -191,7 +190,7 @@ describe("durable Watcher producer → store → shell alert", () => {
   it.each(["permission_required", "partial", "retry_exhausted", "reconciliation_required"])(
     "keeps another root's %s warning when one root completes", async (healthStatus) => {
       await emit(pending(36));
-      await emit(watcherStatus({ scanRootId: "root-b", rootRevision: 2, healthStatus }), true);
+      await emit(watcherStatus({ scanRootId: "root-b", rootRevision: 2, healthStatus }));
       await emit(watcherStatus({ rootRevision: 37 }));
       expect(container.querySelector('[role="alert"]')).not.toBeNull();
       expect(useWatcherStatusStore.getState().roots["root-b"].healthStatus).toBe(healthStatus);
@@ -200,13 +199,13 @@ describe("durable Watcher producer → store → shell alert", () => {
     }
   );
 
-  it("preserves an unrelated identical-text error and legacy partial warning", async () => {
+  it("preserves an unrelated identical-text error and native error without exposing its path", async () => {
     await emit(pending(36));
     await act(async () => useAppStore.getState().showError(t("watcherReconciliationRequired")));
     await emit(watcherStatus({ rootRevision: 37 }));
     expect(useAppStore.getState().toast?.message).toBe(t("watcherReconciliationRequired"));
     expect(container.querySelector('[role="alert"]')?.textContent).toBe(t("watcherReconciliationRequired"));
-    await act(async () => warningEvent({ message: "legacy" }));
+    await act(async () => warningEvent({ message: "offline /private/filename" }));
     await emit(watcherStatus({ rootRevision: 38 }));
     expect(container.querySelector('[role="alert"]')?.textContent).toBe(t("fsWatcherPartialIndexWarning"));
   });

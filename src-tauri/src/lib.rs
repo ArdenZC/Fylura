@@ -14,6 +14,8 @@ unsafe extern "C" {}
 pub mod ai;
 pub mod analysis;
 pub mod app_control;
+#[cfg_attr(feature = "native-qa", allow(dead_code))]
+mod app_data;
 pub mod app_updates;
 pub mod content;
 pub mod db;
@@ -24,10 +26,6 @@ pub mod file_ops;
 pub mod file_workspace;
 pub mod fs_safety;
 pub mod global_index;
-// Native QA deliberately routes database access to disposable roots, so the
-// production app-data migration entrypoints are not reachable in that build.
-#[cfg_attr(feature = "native-qa", allow(dead_code))]
-pub mod identity_migration;
 pub mod ids;
 #[cfg(all(
     target_os = "windows",
@@ -91,14 +89,14 @@ pub use app_control::{
 pub use content::*;
 pub use db::{
     confirm_classification, correct_classification, create_user_rule_v2, delete_user_rule_v2,
-    execute_authoritative_rules_for_paths, execute_rules_for_scope_v2, get_latest_operation_batch,
-    get_manual_move_operation_preview, get_manual_rename_operation_preview, get_operation_batch,
-    get_operation_logs, get_operation_logs_by_ids, get_operation_previews_by_file_ids,
+    execute_rules_for_scope_v2, get_latest_operation_batch, get_manual_move_operation_preview,
+    get_manual_rename_operation_preview, get_operation_batch, get_operation_logs,
+    get_operation_logs_by_ids, get_operation_previews_by_file_ids,
     get_operation_previews_for_scope, get_operation_previews_for_selection, get_paged_files,
     get_permanent_delete_operation_preview, get_rule_catalog_state, get_stats_summary, init_db,
     insert_file, list_user_rules_v2, search_files, set_user_rule_enabled_v2, update_user_rule_v2,
-    upsert_files_by_paths, ClassificationCorrectionRequest, FileLibraryFilter, FileRecordDto,
-    FileSearchResult, InsertFileRequest, LibraryFilter, LibraryScope, MaterializationRequirement,
+    ClassificationCorrectionRequest, FileLibraryFilter, FileRecordDto, FileSearchResult,
+    InsertFileRequest, LibraryFilter, LibraryScope, MaterializationRequirement,
     OperationPreviewDto, OperationPreviewScopeResult, PagedFilesResult, Rule, RuleExecutionMode,
     RuleExecutionSummary, StatsSummary,
 };
@@ -154,9 +152,7 @@ pub use storage_analyzer::{
     StorageCandidate, StorageCleanupCompleted, StorageCleanupJobMessage, StorageCleanupProgress,
     StorageCleanupScanStatus, StorageCleanupState,
 };
-pub use watcher::{
-    setup_file_watcher, FileWatchEvent, FileWatcherManager, WatcherErrorEvent, WatcherReadyEvent,
-};
+pub use watcher::{FileWatcherManager, WatcherErrorEvent, WatcherReadyEvent};
 
 #[cfg(feature = "native-qa")]
 fn validate_native_qa_profile_root(profile_root: Option<PathBuf>) -> Result<PathBuf, String> {
@@ -191,8 +187,7 @@ pub fn database_path<R: Runtime>(app: &AppHandle<R>) -> Result<PathBuf, String> 
             .map_err(|error| error.to_string())?;
         let data_root = dirs::data_dir()
             .ok_or_else(|| "Fylura application data root is unavailable".to_string())?;
-        identity_migration::migrate_legacy_database(&data_root, &dir)?;
-        Ok(dir.join("fylura.sqlite3"))
+        app_data::database_path(&data_root, &dir)
     }
 }
 

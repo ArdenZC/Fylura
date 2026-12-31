@@ -1233,14 +1233,10 @@ pub fn shutdown_resident_owners<R: Runtime>(app: &AppHandle<R>) -> Result<(), St
         trace_resident_lifecycle(app, "automation_shutdown", "");
     }
     let watcher = if let Some(watcher) = app.try_state::<crate::watcher::FileWatcherManager>() {
-        crate::watcher::suspend_file_watcher_for_lifecycle(
-            app.clone(),
+        crate::watcher::stop_file_watcher_for_shutdown(
             watcher.inner(),
             app.state::<crate::db::Database>().inner(),
-            app.state::<crate::ScanJobManager>().inner(),
-            app.state::<crate::dedupe::DedupeJobManager>().inner(),
         )
-        .map(|_| ())
     } else {
         Ok(())
     };

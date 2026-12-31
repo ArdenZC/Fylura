@@ -27,25 +27,39 @@ impl FileWorkspaceRuntime {
             };
             tickets
         };
-        let path_key = |path: &str| {
-            if cfg!(windows) {
-                path.replace('\\', "/")
-            } else {
-                path.to_owned()
-            }
-        };
-        let expected = tickets
-            .iter()
-            .map(|ticket| path_key(&ticket.path))
-            .collect::<HashSet<_>>();
-        let actual = paths
-            .iter()
-            .map(|path| path_key(path))
-            .collect::<HashSet<_>>();
-        if expected != actual || actual.len() != paths.len() {
+        let originals = self.clipboard_transfer_paths(ids)?;
+        if originals.len() != paths.len() || originals.len() != tickets.len() {
             return Ok(None);
         }
-        self.clipboard_transfer_paths(ids)?;
+        #[cfg(windows)]
+        for (ticket, actual) in tickets.iter().zip(paths) {
+            use crate::path_identity::shell_clipboard_path;
+            if shell_clipboard_path(&ticket.path)?.to_lowercase()
+                != shell_clipboard_path(actual)?.to_lowercase()
+            {
+                return Ok(None);
+            }
+            // The same case-folded name can address two distinct objects.
+            let observed = file_namespace_fingerprint(Path::new(actual))?;
+            let state = self
+                .inner
+                .transfers
+                .lock()
+                .map_err(|_| "transfer_state_unavailable")?;
+            if observed.platform_volume_id.is_none()
+                || observed.platform_file_id.is_none()
+                || !state
+                    .sources
+                    .get(&ticket.id)
+                    .is_some_and(|s| s.identity == observed)
+            {
+                return Err("transfer_source_changed".into());
+            }
+        }
+        #[cfg(not(windows))]
+        if originals.iter().collect::<HashSet<_>>() != paths.iter().collect::<HashSet<_>>() {
+            return Ok(None);
+        }
         Ok(Some(tickets))
     }
 
@@ -73,6 +87,16 @@ impl FileWorkspaceRuntime {
         for source in sources {
             if file_namespace_fingerprint(Path::new(&source.ticket.path))? != source.identity {
                 return Err("transfer_source_changed".into());
+            }
+            #[cfg(windows)]
+            {
+                let display = crate::path_identity::shell_clipboard_path(&source.ticket.path)?;
+                if source.identity.platform_file_id.is_none()
+                    || source.identity.platform_volume_id.is_none()
+                    || file_namespace_fingerprint(Path::new(&display))? != source.identity
+                {
+                    return Err("transfer_source_changed".into());
+                }
             }
             if !paths.contains(&source.ticket.path) {
                 paths.push(source.ticket.path);

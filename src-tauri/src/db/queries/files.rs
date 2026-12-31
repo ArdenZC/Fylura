@@ -441,55 +441,12 @@ impl Database {
         Ok(())
     }
 
-    /// Compatibility command path for watcher removals: mark matching files stale instead of
-    /// deleting rows, so transient file-system events do not destroy index history.
-    pub fn remove_files_by_paths(&self, paths: &[String]) -> Result<usize, DbError> {
-        if paths.is_empty() {
-            return Ok(0);
-        }
-
-        let mut conn = self.conn()?;
-        let tx = conn.transaction()?;
-        let mut removed = 0;
-        {
-            let mut stmt = tx.prepare(
-                r#"
-                UPDATE files
-                SET is_stale = 1
-                WHERE is_stale = 0
-                  AND (
-                    path = ?1
-                    OR path GLOB ?2
-                    OR path GLOB ?3
-                  )
-                "#,
-            )?;
-
-            for path in paths
-                .iter()
-                .map(|path| path.trim())
-                .filter(|path| !path.is_empty())
-            {
-                let path = trim_trailing_path_separators(path);
-                if path.is_empty() {
-                    continue;
-                }
-
-                let normalized_path = normalize_path_text(path);
-                for candidate in path_lookup_candidates(path, &normalized_path) {
-                    let slash_descendants = descendant_glob(&candidate, '/');
-                    let backslash_descendants = descendant_glob(&candidate, '\\');
-                    removed +=
-                        stmt.execute(params![candidate, slash_descendants, backslash_descendants])?;
-                }
-            }
-        }
-        invalidate_stale_files_in_transaction(&tx)?;
-        if removed > 0 {
-            super::library::bump_library_query_revision_in_transaction(&tx)?;
-        }
-        tx.commit()?;
-        Ok(removed)
+    #[cfg(test)]
+    pub(crate) fn remove_files_by_paths(&self, paths: &[String]) -> Result<usize, DbError> {
+        paths.iter().try_fold(0, |total, path| {
+            self.mark_missing_files_stale_after_scan(path, i64::MAX)
+                .map(|count| total + count)
+        })
     }
 
     pub fn mark_missing_files_stale_after_scan(
@@ -536,10 +493,6 @@ impl Database {
         }
         tx.commit()?;
         Ok(marked)
-    }
-
-    pub fn upsert_files_by_paths(&self, paths: &[String]) -> Result<usize, DbError> {
-        upsert_files_by_paths_with_optional_optimize(self, paths)
     }
 
     pub fn optimize_search_index(&self) -> Result<u128, DbError> {

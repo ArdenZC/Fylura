@@ -7,7 +7,6 @@ import type {
   CleanupRestorePreviewItem,
   CleanupRestoreResult,
   CleanupTrashItem,
-  FileRecord,
   LibraryScope,
   LibrarySelectionV1,
   OperationLog,
@@ -15,7 +14,7 @@ import type {
   OperationPreviewResult,
   RuleExecutionSummary
 } from "../types/domain";
-import { applyPreviewNameOverride, createOperationPreviews, localId, localizedStableError, readableError } from "../utils/viewHelpers";
+import { applyPreviewNameOverride, localId, localizedStableError, readableError } from "../utils/viewHelpers";
 import { useAppStore } from "./useAppStore";
 import { resolveLegacyLibraryScope } from "./useFileLibraryV2Store";
 import { useRulesStore } from "./useRulesStore";
@@ -118,7 +117,6 @@ export interface OperationQueueStore {
   initializeOperationQueue: () => Promise<void>;
   loadPersistedOperationLogs: () => Promise<void>;
   refreshOperationLogs: () => Promise<OperationLog[]>;
-  syncPreviews: (files: FileRecord[]) => void;
   setPreviewResult: (result: OperationPreviewResult, scope: LibraryScope, selection?: LibrarySelectionV1 | null) => void;
   refreshPreviewsForScope: (scope: LibraryScope) => Promise<OperationPreviewResult>;
   refreshPreviewsForFiles: (scope: LibraryScope, fileIds: Set<string>) => Promise<OperationPreviewResult | null>;
@@ -219,24 +217,6 @@ export const useOperationQueueStore = create<OperationQueueStore>((set, get) => 
     const persistedLogs = await tauriApi.getOperationLogs(MAX_LOGS);
     set((state) => ({ operationLogs: mergeOperationLogs(persistedLogs, state.operationLogs) }));
     return persistedLogs;
-  },
-  syncPreviews: (files) => {
-    const previews = createOperationPreviews(files);
-    const displayPreviews = applyOverrides(previews, {});
-    set({
-      previews,
-      displayPreviews,
-      previewNameOverrides: {},
-      selectedOperationIds: defaultSelectedPreviewIds(previews),
-      previewScope: null,
-      previewSelection: null,
-      previewTotal: previews.length,
-      previewLimit: previews.length,
-      previewOffset: 0,
-      previewTruncated: false,
-      previewHasMore: false,
-      previewActionCount: previewActionCount(displayPreviews)
-    });
   },
   setPreviewResult: (result, scope, selection = null) => {
     const displayPreviews = applyOverrides(result.previews, {});

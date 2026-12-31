@@ -279,6 +279,17 @@ fn pinned_wal_allows_bounded_collection_without_changing_reader_snapshot() {
 #[test]
 fn wal_reclamation_preserves_a_pinned_snapshot_and_retries_without_a_new_write() {
     let (_cleanup, db, _) = fixture(1);
+    // Checkout can start an asynchronous min_idle replacement. Its
+    // journal_mode probe is another SQLite reader, so releasing the test
+    // snapshot alone would not establish an idle checkpoint boundary.
+    // Finish configuring every handle before pinning either read mark.
+    db.for_each_test_connection(|conn| {
+        assert!(conn.is_autocommit());
+        assert_eq!(scalar(conn, "PRAGMA foreign_keys"), 1);
+        Ok(())
+    })
+    .unwrap();
+    let mut later_reader = db.conn().unwrap();
     let mut reader = db.conn().unwrap();
     let writer = db.conn().unwrap();
     writer.busy_timeout(Duration::ZERO).unwrap();
@@ -305,7 +316,18 @@ fn wal_reclamation_preserves_a_pinned_snapshot_and_retries_without_a_new_write()
         ),
         5
     );
+    // A second reader at the newer end mark can still prevent TRUNCATE
+    // after the older reader releases. Prove both cases without sleeps,
+    // retry loops, changing the busy timeout or performing another write.
+    let later = later_reader.transaction().unwrap();
+    let observed = "SELECT last_seen_at FROM global_entries WHERE size=0";
+    assert_eq!(scalar(&later, observed), 15);
     snapshot.commit().unwrap();
+    assert!(!db.trim_recyclable_wal(&writer, 1).unwrap());
+    assert_eq!(scalar(&later, observed), 15);
+    assert!(sqlite_wal_file_bytes(db.path()) > 0);
+    later.commit().unwrap();
+    assert_eq!(scalar(&writer, "PRAGMA busy_timeout"), 0);
     assert!(db.trim_recyclable_wal(&writer, 1).unwrap());
     let after = sqlite_wal_file_bytes(db.path());
     eprintln!("storage_budget pinned_wal_bytes={before} released_wal_bytes={after}");

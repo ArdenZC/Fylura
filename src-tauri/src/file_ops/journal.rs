@@ -118,6 +118,7 @@ pub(crate) fn persist_pending_operation_journal(
         .enumerate()
         .map(|(index, operation)| {
             crate::file_ops::measure_native_qa_copy_phase("preview_preflight", || {
+                db.preflight_one_off_operation(operation)?;
                 if operation.id.starts_with("op-transfer-") {
                     manual_transfer::revalidate(operation)?;
                 }

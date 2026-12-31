@@ -1,9 +1,7 @@
 use super::*;
 use crate::file_ops::{OperationLogBatchDto, OperationLogDto};
 use crate::window_auth::require_main_window;
-use tauri::{AppHandle, Emitter, Runtime, State, WebviewWindow};
-
-const FS_WATCHER_WARNING_EVENT: &str = "fs-watcher-warning";
+use tauri::{AppHandle, Runtime, State, WebviewWindow};
 
 #[tauri::command]
 pub fn init_db<R: Runtime>(
@@ -22,36 +20,6 @@ pub fn insert_file<R: Runtime>(
 ) -> Result<(), String> {
     require_main_window(&window)?;
     db.insert_file(file).map_err(command_error)
-}
-
-#[tauri::command]
-pub fn remove_files_by_paths<R: Runtime>(
-    window: WebviewWindow<R>,
-    db: State<'_, Database>,
-    paths: Vec<String>,
-) -> Result<usize, String> {
-    require_main_window(&window)?;
-    db.remove_files_by_paths(&paths).map_err(command_error)
-}
-
-#[tauri::command]
-pub fn upsert_files_by_paths<R: Runtime>(
-    app: AppHandle<R>,
-    window: WebviewWindow<R>,
-    db: State<'_, Database>,
-    paths: Vec<String>,
-) -> Result<usize, String> {
-    require_main_window(&window)?;
-    let db = db.inner();
-    let result = upsert_files_by_paths_for_db_with_warnings(db, &paths).map_err(command_error)?;
-    for warning in &result.warnings {
-        emit_fs_watcher_warning(&app, warning);
-    }
-    let upserted = result.upserted;
-    if let Some(report) = optimize_search_index_after_bulk_upsert(db, upserted) {
-        emit_search_index_optimized(&app, &report);
-    }
-    Ok(upserted)
 }
 
 #[tauri::command]
@@ -703,29 +671,6 @@ pub async fn execute_rules_for_scope_v2<R: Runtime>(
         .map_err(command_error)
 }
 
-/// Runs the same backend-owned rule classifier used by native watcher
-/// reconciliation. The legacy renderer watcher may request paths, but it
-/// never supplies rules or classification decisions.
-#[tauri::command]
-pub async fn execute_authoritative_rules_for_paths<R: Runtime>(
-    window: WebviewWindow<R>,
-    db: State<'_, Database>,
-    paths: Vec<String>,
-) -> Result<RuleExecutionSummary, String> {
-    require_main_window(&window)?;
-    let db = db.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || db.execute_authoritative_rules_for_paths(&paths))
-        .await
-        .map_err(|error| error.to_string())?
-        .map_err(command_error)
-}
-
 fn command_error(error: DbError) -> String {
     error.to_string()
-}
-
-fn emit_fs_watcher_warning<R: Runtime>(app: &AppHandle<R>, warning: &WatcherUpsertWarning) {
-    if let Err(error) = app.emit(FS_WATCHER_WARNING_EVENT, warning) {
-        eprintln!("Failed to emit {FS_WATCHER_WARNING_EVENT}: {error}");
-    }
 }

@@ -34,11 +34,11 @@
 - Windows.
 - macOS 13+, Apple Silicon (arm64) only. Intel Macs are unsupported; no Universal Binary or Rosetta compatibility guarantee is provided.
 
-## Development Identity Migration
+## Development profile protection
 
-On first launch, Fylura checks for the unreleased development database and copies it into the new data directory with SQLite's Backup API, verifies integrity, and leaves the original untouched. Under each platform's application data root, the database moves from `com.startlan.zencanvas/zen-canvas.sqlite3` to `com.startlan.fylura/fylura.sqlite3`. The backup includes committed WAL state, preserving the file library, index authorization, History, Journal, and Restore records. An existing Fylura database always wins and is never overwritten; if a primary database is missing while WAL, SHM, or Journal sidecars remain, startup stops and leaves them for inspection. Migration does not start a new full-disk index.
+Fylura opens only `com.startlan.fylura/fylura.sqlite3` under the application data root. An orphaned WAL, SHM or rollback journal, or an invalid database path, stops startup and preserves the files. Fylura no longer imports the Zen Canvas database, login items or credentials. If you need older data, keep the complete development profile, journals and Safe Trash for a separate offline migration. Never overwrite a current database with an older copy.
 
-Close the older app and its Windows index service before migrating. If the Windows preview handler still occupies the shared COM registration, the installer stops safely; uninstall the older development build first. Each uninstaller only removes its own app, service, and system registrations and leaves user data in place. If the old version enabled launch at login, Fylura migrates that setting only when both the startup value name and old executable path match exactly; ambiguous entries are preserved. After migration, run only Fylura so the old version cannot continue writing to a separate database. Existing Safe Trash paths and other user-file paths remain unchanged.
+Windows setup still blocks conflicting development index services or shared COM registrations. Configure launch at login and API keys separately in Fylura.
 
 ## Core Capabilities
 

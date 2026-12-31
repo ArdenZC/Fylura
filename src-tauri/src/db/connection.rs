@@ -335,6 +335,7 @@ pub struct Database {
     managed_ai_waker: ManagedAiWakeSlot,
     pub(crate) automation_wake: Arc<Mutex<Option<std::sync::Weak<AutomationWake>>>>,
     initial_index_wal_checkpoint_state: Arc<InitialIndexWalCheckpointState>,
+    pub(crate) watcher_coverage: crate::watcher::WatcherCoverage,
     // Disposable scan hints only. A restart can safely rescan from the first
     // stale row. The repository rechecks every deletion against live SQLite.
     pub(crate) stale_index_scan_positions: Arc<Mutex<HashMap<String, i64>>>,
@@ -440,6 +441,7 @@ impl Database {
             managed_ai_waker: ManagedAiWakeSlot::default(),
             automation_wake: Arc::new(Mutex::new(None)),
             initial_index_wal_checkpoint_state: Arc::new(InitialIndexWalCheckpointState::default()),
+            watcher_coverage: Default::default(),
             stale_index_scan_positions: Default::default(),
             #[cfg(feature = "native-qa")]
             diagnostic_pool_sampler: Arc::new(DiagnosticPoolSampler::default()),

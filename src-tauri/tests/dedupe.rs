@@ -228,7 +228,7 @@ fn stale_rename_fingerprint_is_reused_for_the_same_physical_file() {
     let old_path_text = old_path.to_string_lossy().to_string();
     let renamed_path = dir.join("new-name.bin");
     fs::rename(&old_path, &renamed_path).expect("rename physical file");
-    db.remove_files_by_paths(std::slice::from_ref(&old_path_text))
+    db.mark_missing_files_stale_after_scan(&old_path_text, i64::MAX)
         .expect("invalidate old path");
     insert_path_only_indexed_file(&db, &renamed_path, "new-name.bin");
 

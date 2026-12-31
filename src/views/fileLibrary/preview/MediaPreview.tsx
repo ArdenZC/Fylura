@@ -5,6 +5,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 import type { Translator } from "../../../types/ui";
 import {
   CHUNK,
+  MAX_INLINE_MEDIA_BYTES,
   compatibleWave,
   mediaBlob,
   previewStreamUrl,
@@ -83,9 +84,10 @@ export function MediaPreview({ media, title, previewId, requestId, sourceVersion
         () => {
           if (!signal.aborted && !el.readyState) failed("timeout");
         },
-        lengthBytes <= 16 * CHUNK ? 4500 : 15000
+        lengthBytes <= MAX_INLINE_MEDIA_BYTES ? 4500 : 15000
       );
-      playbackFailure.current = () => finish("previewMediaUnsupported");
+      playbackFailure.current = () => finish(lengthBytes > MAX_INLINE_MEDIA_BYTES
+        ? "previewMediaLargeUnsupported" : "previewMediaUnsupported");
       el.src = src;
     };
     let triedStream = false;
@@ -144,7 +146,7 @@ export function MediaPreview({ media, title, previewId, requestId, sourceVersion
       if (
         !video &&
         !pcmRequested &&
-        lengthBytes <= 16 * CHUNK &&
+        lengthBytes <= MAX_INLINE_MEDIA_BYTES &&
         ["audio/flac", "audio/ogg", "audio/mp4", "audio/webm", "audio/aac", "audio/wav"].includes(mediaType)
       ) {
         pcmRequested = true;
@@ -155,7 +157,7 @@ export function MediaPreview({ media, title, previewId, requestId, sourceVersion
           /* Web-only hosts may have no native protocol. */
         }
       }
-      if (!triedBlob && lengthBytes <= 16 * CHUNK) {
+      if (!triedBlob && lengthBytes <= MAX_INLINE_MEDIA_BYTES) {
         void inline().catch(fail);
       } else if (
         !repacked &&
@@ -192,8 +194,8 @@ export function MediaPreview({ media, title, previewId, requestId, sourceVersion
           .catch(() => finish("previewMediaUnsupported"));
       } else {
         finish(cause === "timeout" ? "previewMediaTimeout"
-          : el.error?.code === 2 ? "previewMediaUnavailable"
-          : lengthBytes > 16 * CHUNK ? "previewMediaLargeUnsupported" : "previewMediaUnsupported");
+          : lengthBytes > MAX_INLINE_MEDIA_BYTES ? "previewMediaLargeUnsupported"
+          : el.error?.code === 2 ? "previewMediaUnavailable" : "previewMediaUnsupported");
       }
     };
     // Browsing past a track must not pull its entire contents just to draw

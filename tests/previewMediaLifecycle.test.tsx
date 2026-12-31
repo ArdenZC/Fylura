@@ -100,6 +100,19 @@ it.each([false, true])("retains only the audio labels and optional cover pixels 
   }
 });
 
+it("reports a range-only playback failure once without downloading a large fallback", async () => {
+  const request = vi.fn(async () => { throw new Error("unexpected blob read"); });
+  const player = show(movie, request);
+  Object.defineProperty(player, "error", { configurable: true, value: { code: 2 } });
+  send(player, "error");
+  send(player, "error");
+  await advance(40000);
+  expect(host.querySelector('[role="alert"]')?.textContent).toBe(t("previewMediaLargeUnsupported"));
+  expect(stream).toHaveBeenCalledTimes(1);
+  expect(request).not.toHaveBeenCalled();
+  expect(player.hasAttribute("src")).toBe(false);
+});
+
 it("detaches a revoked media stream and ignores delayed decoder errors and keepalives", async () => {
   const request = vi.fn(async (_: PreviewAssetRequest) => { throw new Error("Access revoked"); });
   const player = show(track, request);

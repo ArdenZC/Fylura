@@ -244,7 +244,7 @@ export function PdfPreviewRenderer({
         const name = error instanceof Error ? error.name : "";
         if (name === "PasswordException" || name === "PasswordResponses") {
           settleTerminal("encrypted");
-        } else if (name === "InvalidPDFException" || name === "MissingPDFException") {
+        } else if (name === "InvalidPDFException") {
           settleTerminal("corrupt");
         } else if (name === "AbortException") {
           settleTerminal("cancelled");

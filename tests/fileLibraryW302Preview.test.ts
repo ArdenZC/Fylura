@@ -650,6 +650,38 @@ describe("W3-02 Zen floating quick preview", () => {
     expect(fixture.previewDispose).toHaveBeenCalledWith({ previewId: "preview-1" });
   });
 
+  it("coalesces only pending image reads and rejects completed assets after the host retires", async () => {
+    const { api } = makePreviewApi();
+    const workspace = new FileWorkspaceController(api);
+    const item = source("photo")!;
+    const image = {
+      ...makeSnapshot("image", "view", item.previewSource, "ready"),
+      sourceVersion: "one",
+      representation: {
+        sourceVersion: "one", completeness: "complete", warnings: [], capabilities,
+        representation: { family: "image", assetToken: "pixels", mediaType: "image/png" },
+      },
+    } satisfies PreviewSnapshot;
+    vi.spyOn(api, "previewCreate").mockResolvedValue(image);
+    const result = { bytes: new Uint8Array([1]), mediaType: "image/png" };
+    const read = vi.spyOn(api, "previewAssetRequest").mockResolvedValue(result);
+    await workspace.createPreview({ requestId: image.requestId, source: item.previewSource, hostKind: "zen_floating" });
+    const request = { previewId: "image", requestId: "view", sourceVersion: "one", assetToken: "pixels" };
+    await expect(workspace.requestPreviewAsset({ ...request, sourceVersion: "old" })).rejects.toThrow("preview_asset_unavailable");
+    expect(read).not.toHaveBeenCalled();
+    const responses = await Promise.all([workspace.requestPreviewAsset(request), workspace.requestPreviewAsset(request)]);
+    expect(responses).toEqual([result, result]);
+    expect(read).toHaveBeenCalledTimes(1);
+    const pending = deferred<typeof result>();
+    read.mockReturnValueOnce(pending.promise);
+    const late = workspace.requestPreviewAsset(request);
+    expect(read).toHaveBeenCalledTimes(2);
+    await workspace.disposePreview("image");
+    pending.resolve(result);
+    await expect(late).rejects.toThrow("preview_asset_unavailable");
+    await workspace.dispose();
+  });
+
   it("rejects a stale snapshot from an older preview id after a newer host create", async () => {
     const fixture = makePreviewApi({ deferSnapshots: true });
     const workspace = new FileWorkspaceController(fixture.api);

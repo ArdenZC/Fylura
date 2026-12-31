@@ -242,6 +242,41 @@ mod tests {
     }
 
     #[test]
+    fn shell_parser_resolves_the_exported_canonical_unicode_path() {
+        use windows::{
+            core::PCWSTR,
+            Win32::{
+                System::Com::{
+                    CoInitializeEx, CoTaskMemFree, CoUninitialize, COINIT_APARTMENTTHREADED,
+                },
+                UI::Shell::SHParseDisplayName,
+            },
+        };
+        let dir =
+            crate::path_filter::managed_test_temp_dir().join(uuid::Uuid::new_v4().to_string());
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("中文 空格 %25.txt");
+        std::fs::write(&path, b"fixture").unwrap();
+        let ticket = crate::path_identity::normalize_path(&path.canonicalize().unwrap());
+        let value = crate::path_identity::shell_clipboard_path(&ticket).unwrap();
+        assert!(!value.starts_with(r"\\?\"));
+        let wide = value.encode_utf16().chain(Some(0)).collect::<Vec<_>>();
+        unsafe {
+            CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().unwrap();
+            let mut item = std::ptr::null_mut();
+            let result = SHParseDisplayName(PCWSTR(wide.as_ptr()), None, &mut item, 0, None);
+            let valid = !item.is_null();
+            if valid {
+                CoTaskMemFree(Some(item.cast()));
+            }
+            CoUninitialize();
+            result.unwrap();
+            assert!(valid);
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn completion_requires_both_clipboard_owner_and_generation() {
         let cut = super::super::ExternalCut {
             revision: NonZeroU64::new(21).unwrap(),

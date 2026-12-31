@@ -235,6 +235,8 @@ Both ADRs are **Owner-accepted for PR #334 and become effective only when that P
 
 The paused #417 materializer, slot and shadow reader had no runtime entry point. Managed browsing and selection use File Library Query V2 and backend LibrarySelectionV1 resolution. The files writer still uses library_identity, including SourceUID, RootEpoch and conflict checks. Schema 52 validation and migration remain mandatory.
 
+The #380 P3-A candidate writer, seal and recovery code had no production consumers. Global Index still publishes through the source-owned repository transactions, checkpoints and FTS maintenance. The coordinator still recovers interrupted work. Schema 42 objects, signatures, triggers and FTS validation remain part of Schema 52. Phase 3 must review dormant database objects and migration fixtures separately before any DDL change.
+
 ## Compatibility bridges
 
 Compatibility code is allowed only when it translates into a single current authority and has a deletion condition.

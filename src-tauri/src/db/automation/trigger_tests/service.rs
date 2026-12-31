@@ -172,14 +172,23 @@ fn manual_reanalysis_never_adopts_disabled_membership_or_revives_cancelled_jobs(
         .unwrap()
         .execute("UPDATE managed_entries SET enabled=0", [])
         .unwrap();
-    assert_eq!(admit(), 0);
+    let denied = admit();
+    assert_eq!(denied.queued, 0);
+    assert_eq!(
+        denied.blocker,
+        Some("managed_ai_index_or_membership_unavailable")
+    );
     db.conn()
         .unwrap()
         .execute("UPDATE managed_entries SET enabled=1", [])
         .unwrap();
-    assert_eq!(admit(), 1);
+    let accepted = admit();
+    assert_eq!(accepted.queued, 1);
+    assert!(accepted.blocker.is_none());
     assert_eq!(db.cancel_managed_ai_queue().unwrap(), 1);
-    assert_eq!(admit(), 0);
+    let canceled = admit();
+    assert_eq!(canceled.queued, 0);
+    assert_eq!(canceled.blocker, Some("managed_ai_job_canceled"));
     assert_eq!(
         db.conn()
             .unwrap()

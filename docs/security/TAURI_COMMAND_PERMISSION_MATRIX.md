@@ -207,8 +207,8 @@ compatibility contract.
 | `list_ai_request_traces` | `read_only` | main | Read in-memory diagnostics | default | no | trace redaction tests |
 | `clear_ai_request_traces` | `main_state_mutation` | main | Clear in-memory diagnostics | default | yes | trace lifecycle tests |
 | `export_ai_request_traces` | `read_only` | main | Export in-memory diagnostics | default | no | trace redaction tests |
-| `classify_files_with_ai` | `main_state_mutation` | main | Write classifications | default | yes | command permission contract |
-| `classify_selected_files_with_ai` | `main_state_mutation` | main | Write classifications | default | yes | command permission contract |
+| `classify_files_with_ai` | `main_state_mutation` | main | Request Managed AI admission only | default | yes | command permission contract |
+| `classify_selected_files_with_ai` | `main_state_mutation` | main | Request Managed AI admission only | default | yes | command permission contract |
 | `cancel_ai_classification` | `main_state_mutation` | main | Cancel classification job | default | yes | command permission contract |
 | `debug_ai_classification_once` | `debug_only` | main/debug | Debug provider request | default (runtime-gated) | yes | release debug gate |
 | `get_runtime_capabilities` | `read_only` | main/search | Read feature flags | default/search-window | no | capability allow-list |

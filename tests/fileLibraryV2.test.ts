@@ -203,7 +203,7 @@ describe("Task 05 File Library Query V2 contracts", () => {
       "src-tauri/src/db/queries/scan.rs",
       "src-tauri/src/db/queries/dedupe/mod.rs",
       "src-tauri/src/db/classification/engine.rs",
-      "src-tauri/src/ai/classification.rs",
+      "src-tauri/src/global_index/managed_worker_hardened.rs",
       "src-tauri/src/db/learning.rs"
     ]) {
       expect(read(relativePath), relativePath).toContain("bump_library_query_revision_in_transaction");

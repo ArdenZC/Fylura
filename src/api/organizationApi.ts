@@ -57,7 +57,7 @@ export const organizationApi = {
   deleteOrganizationPlan(request: { planId: string; expectedPlanRevision: number; confirmed: boolean }): Promise<boolean> {
     return invokeCommand<boolean>("delete_organization_plan", { request });
   },
-  analyzeOrganizationPlanItems(request: { planId: string; expectedPlanRevision: number; itemIds?: string[]; oneOffConsent?: boolean }): Promise<{ planId: string; queuedCount: number; requiresRefresh: boolean }> {
+  analyzeOrganizationPlanItems(request: { planId: string; expectedPlanRevision: number; itemIds?: string[]; oneOffConsent?: boolean }): Promise<{ planId: string; queuedCount: number; blockerCode?: string | null; requiresRefresh: boolean }> {
     return invokeCommand("analyze_organization_plan_items", { request });
   },
   getOrganizationPlanDryRun(request: { planId: string; expectedPlanRevision: number; itemIds?: string[]; allAccepted: boolean }): Promise<OrganizationPlanDryRun> {

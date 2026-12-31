@@ -302,7 +302,12 @@ impl Database {
             };
             queued += result.queued_count;
             if result.queued_count < batch.len() as i64 {
-                blocker.get_or_insert("automation_analysis_not_queued".into());
+                blocker.get_or_insert(
+                    result
+                        .blocker_code
+                        .unwrap_or("automation_analysis_not_queued")
+                        .into(),
+                );
             }
         }
         Ok((queued, blocker))

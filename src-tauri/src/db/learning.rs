@@ -37,6 +37,15 @@ struct ClassificationSnapshot {
     matched_rules: Vec<String>,
 }
 
+pub(crate) fn has_user_classification(markers: &str) -> bool {
+    serde_json::from_str::<Vec<String>>(markers)
+        .map(|v| {
+            v.iter()
+                .any(|m| matches!(m.as_str(), "user_correction" | "user_confirmed"))
+        })
+        .unwrap_or(true)
+}
+
 impl Database {
     pub fn confirm_classification_for_file(&self, file_id: &str) -> Result<(), DbError> {
         let _catalog_guard = crate::db::catalog_execution_guard();

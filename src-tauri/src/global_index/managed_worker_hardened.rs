@@ -691,6 +691,7 @@ impl Database {
             "#,
             params![job.global_entry_id, job.input_fingerprint, now, job.id],
         )?;
+        crate::db::bump_library_query_revision_in_transaction(transaction)?;
         Ok(())
     }
 

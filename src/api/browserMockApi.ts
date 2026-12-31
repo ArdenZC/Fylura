@@ -72,7 +72,6 @@ import type {
   RuleProposal,
   RuleProposalImpact,
   RuleExecutionMode,
-  RuleExecutionSummary,
   ContentArtifact,
   ContentScopePolicy,
   MutateFileUserTagsRequest,
@@ -1292,9 +1291,8 @@ export async function mockInvokeCommand<T>(command: string, args?: Record<string
     case "understand_content_artifacts":
       throw new Error("browser_mock_content_unavailable: native content extraction/provider/persistence is unavailable in the browser mock");
     case "classify_files_with_ai":
-      return mockAIClassifyFiles(args) as T;
     case "classify_selected_files_with_ai":
-      return mockAIClassifySelectedFiles(args) as T;
+      throw new Error("browser_mock_managed_ai_queue_unavailable");
     case "list_user_rules_v2":
       return mockRules as T;
     case "get_rule_catalog_state":
@@ -4808,69 +4806,6 @@ function mockAIDebugClassification(args?: Record<string, unknown>): AIDebugClass
     missingOptionalFields: ["suggestedName", "keywords", "context", "requiresConfirmation"],
     fallbackApplied: true,
     itemParseWarnings: ["requiresConfirmation missing; safe fallback applied"]
-  };
-}
-
-function mockAIClassifyFiles(args?: Record<string, unknown>): RuleExecutionSummary {
-  const options = args?.options as {
-    pendingOnly?: boolean;
-    onlyUnclassified?: boolean;
-    onlyLowConfidence?: boolean;
-    limit?: number;
-    force?: boolean;
-    allowOverwriteUserCorrections?: boolean;
-  } | null | undefined;
-  const limit = Math.max(1, Number(options?.limit ?? mockFiles.length));
-  const candidates = mockFiles
-    .filter((file) => !options?.pendingOnly || (
-      file.classification_status !== "classified"
-      || file.confidence < 0.65
-      || file.requires_confirmation
-    ))
-    .filter((file) => !options?.onlyUnclassified || file.classification_status !== "classified")
-    .filter((file) => !options?.onlyLowConfidence || file.confidence < 0.65)
-    .filter((file) => {
-      const protectedByUser = file.matched_rules.some((rule) =>
-        rule === "user_correction"
-        || rule === "user_confirmed"
-        || rule === "manual"
-        || rule.startsWith("learned:")
-      );
-      if (protectedByUser && !options?.allowOverwriteUserCorrections) return false;
-      if (options?.force) return true;
-      return !(
-        file.classification_status === "classified"
-        && !file.requires_confirmation
-        && file.matched_rules.some((rule) => rule.startsWith("ai:"))
-      );
-    })
-    .slice(0, limit);
-  return applyMockAIClassification(candidates);
-}
-
-function mockAIClassifySelectedFiles(args?: Record<string, unknown>): RuleExecutionSummary {
-  const ids = new Set(Array.isArray(args?.fileIds) ? args.fileIds.map(String) : []);
-  return applyMockAIClassification(mockFiles.filter((file) => ids.has(file.id)));
-}
-
-function applyMockAIClassification(files: FileRecord[]): RuleExecutionSummary {
-  for (const file of files) {
-    file.classification_status = "classified";
-    file.classification_reason = "AI browser mock classified this file from metadata only.";
-    file.matched_rules = ["ai:browser-mock:model"];
-    file.confidence = Math.max(file.confidence, 0.82);
-    if (file.purpose === "Unknown") file.purpose = "Work";
-    if (file.suggested_action === "Keep") {
-      file.suggested_action = "Move";
-      file.suggested_target_path = `${file.directory}/Fylura/${file.file_type}`;
-    }
-    file.requires_confirmation = file.requires_confirmation || file.confidence < 0.65 || file.risk_level === "Sensitive";
-  }
-  return {
-    scanned: files.length,
-    updated: files.length,
-    skipped: 0,
-    needsConfirmation: files.filter((file) => file.requires_confirmation).length
   };
 }
 

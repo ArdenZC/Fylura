@@ -10,16 +10,22 @@ import type {
   AIRequestTrace,
   AISettings,
   LibraryScope,
-  RuleExecutionSummary,
   RuntimeCapabilities
 } from "../types/domain";
 
+export interface ClassificationAdmission {
+  scanned: number;
+  queued: number;
+  skipped: number;
+  blockerCode: string | null;
+}
+
 export const aiApi = {
-  classifyFilesWithAI(scope: LibraryScope, options?: { pendingOnly?: boolean; onlyUnclassified?: boolean; onlyLowConfidence?: boolean; limit?: number; force?: boolean; allowOverwriteUserCorrections?: boolean }): Promise<RuleExecutionSummary> {
-    return invokeCommand<RuleExecutionSummary>("classify_files_with_ai", { scope, options: options ?? null });
+  classifyFilesWithAI(scope: LibraryScope, options?: { pendingOnly?: boolean; onlyUnclassified?: boolean; onlyLowConfidence?: boolean; limit?: number; force?: boolean; allowOverwriteUserCorrections?: boolean }): Promise<ClassificationAdmission> {
+    return invokeCommand<ClassificationAdmission>("classify_files_with_ai", { scope, options: options ?? null });
   },
-  classifySelectedFilesWithAI(fileIds: string[]): Promise<RuleExecutionSummary> {
-    return invokeCommand<RuleExecutionSummary>("classify_selected_files_with_ai", { fileIds });
+  classifySelectedFilesWithAI(fileIds: string[]): Promise<ClassificationAdmission> {
+    return invokeCommand<ClassificationAdmission>("classify_selected_files_with_ai", { fileIds });
   },
   cancelAIClassification(): Promise<void> {
     return invokeCommand<void>("cancel_ai_classification");

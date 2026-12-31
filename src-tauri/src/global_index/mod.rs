@@ -31,7 +31,7 @@ pub use coordinator::{
 };
 pub use managed_worker::ManagedAiWorker;
 pub use models::*;
-pub(crate) use repository::enqueue_managed_ai_for_library_files;
+pub(crate) use repository::{enqueue_managed_ai_for_library_files, managed_scope_still_matches};
 pub use search::search_global_entries;
 
 pub(crate) fn validate_saved_search(text: &str, filters: &SearchFilters) -> Result<(), String> {

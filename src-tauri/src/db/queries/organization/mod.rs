@@ -31,7 +31,7 @@ pub(crate) use one_off::{
 mod cursor;
 mod projection;
 mod queries;
-mod semantic;
+pub(super) mod semantic;
 mod validation;
 
 #[cfg(test)]
@@ -466,6 +466,7 @@ pub struct AnalyzeOrganizationPlanItemsRequest {
 pub struct AnalyzeOrganizationPlanItemsResult {
     pub plan_id: String,
     pub queued_count: i64,
+    pub blocker_code: Option<&'static str>,
     pub requires_refresh: bool,
 }
 
@@ -1275,19 +1276,24 @@ impl Database {
             .take(100)
             .map(|(_, file_id)| file_id)
             .collect::<Vec<_>>();
-        let queued_count = crate::global_index::enqueue_managed_ai_for_library_files(
+        let admission = crate::global_index::enqueue_managed_ai_for_library_files(
             &tx,
             file_ids.iter().map(String::as_str),
             false,
         )?;
         tx.commit()?;
-        if queued_count > 0 {
+        if admission.queued > 0 {
             self.notify_managed_ai_work();
         }
         Ok(AnalyzeOrganizationPlanItemsResult {
             plan_id,
-            queued_count: queued_count as i64,
-            requires_refresh: true,
+            queued_count: admission.queued as i64,
+            blocker_code: admission.blocker,
+            requires_refresh: admission.queued > 0
+                || matches!(
+                    admission.blocker,
+                    Some("managed_ai_already_queued" | "managed_ai_already_analyzed")
+                ),
         })
     }
 
@@ -3176,9 +3182,17 @@ pub(crate) mod tests {
                 id, path, global_entry_id, enabled,
                 allow_local_ai, allow_cloud_ai, created_at, updated_at
              ) VALUES (
-                'organization-test-semantic-scope', '/', NULL, 1, 0, 1, 1, 1
+                'organization-test-semantic-scope', ?1, NULL, 1, 0, 1, 1, 1
              )",
-            [],
+            [if row.path.starts_with('/') {
+                "/".to_string()
+            } else {
+                crate::global_index::models::normalize_path(&row.path)
+                    .split('/')
+                    .next()
+                    .unwrap()
+                    .to_string()
+            }],
         )
         .expect("seed semantic fixture managed scope");
         tx.execute(
@@ -3405,6 +3419,64 @@ pub(crate) mod tests {
             params![proposal.fingerprint],
         )
         .expect("bind seeded organization fingerprint");
+    }
+
+    #[test]
+    fn inspector_and_plan_require_the_same_live_assessment_and_protect_corrections() {
+        let (db, _path) = test_database();
+        seed_plan(&db, "ready");
+        seed_current_managed_semantics_for_file(&db, "file-test");
+        let detail = || db.get_file_library_detail("file-test").unwrap();
+        let conn = db.conn().unwrap();
+        let projection = || {
+            current_organization_projection(
+                &conn,
+                &load_indexed_file_by_id(&conn, "file-test")
+                    .unwrap()
+                    .unwrap(),
+            )
+            .unwrap()
+        };
+        assert_eq!(
+            detail().classification_reason,
+            "current semantic organization test fixture"
+        );
+        assert_eq!(
+            projection().semantic_explanation.unwrap().reason,
+            detail().classification_reason
+        );
+        conn.execute("UPDATE managed_entries SET enabled=0", [])
+            .unwrap();
+        assert_ne!(
+            detail().classification_reason,
+            "current semantic organization test fixture"
+        );
+        assert!(projection().semantic_explanation.is_none());
+        conn.execute("UPDATE managed_entries SET enabled=1", [])
+            .unwrap();
+        db.correct_classification_for_file(
+            "file-test",
+            crate::db::ClassificationCorrectionRequest {
+                file_type: "Document".into(),
+                purpose: "Teaching".into(),
+                lifecycle: "Active".into(),
+                context: "Lesson".into(),
+                risk_level: "Normal".into(),
+                suggested_action: "Rename".into(),
+                target_template: String::new(),
+                suggested_name: Some("corrected.txt".into()),
+                reason: Some("manual".into()),
+            },
+        )
+        .unwrap();
+        assert_eq!(detail().purpose, "Teaching");
+        let manual = projection();
+        assert!(manual.semantic_explanation.is_none());
+        assert_eq!(manual.proposal.name, "corrected.txt");
+        assert!(manual.proposal.requires_confirmation);
+        conn.execute("UPDATE files SET mtime=mtime+1", []).unwrap();
+        assert!(projection().preview.is_none());
+        assert!(detail().suggested_name.is_empty());
     }
 
     #[allow(clippy::too_many_arguments)]

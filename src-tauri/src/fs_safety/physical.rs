@@ -297,13 +297,17 @@ fn open_attributes(path: &Path, require_read: bool) -> io::Result<fs::File> {
 
 /// Bind content extraction to the same object and version before and after a
 /// read. A provider tag alone grants neither access nor identity.
-#[cfg(windows)]
 pub(crate) fn verify_content_handle(
     path: &Path,
     file: &fs::File,
     expected: &PhysicalFileIdentity,
 ) -> io::Result<()> {
-    let opened = identity_from_metadata(&file.metadata()?, windows_identity(file));
+    let metadata = file.metadata()?;
+    #[cfg(windows)]
+    let native = windows_identity(file);
+    #[cfg(not(windows))]
+    let native = platform_identity(path, &metadata);
+    let opened = identity_from_metadata(&metadata, native);
     if expected.physical_key.is_none()
         || &opened != expected
         || !capture_library_observation(path).is_ok_and(|(m, id)| m.is_file() && id == opened)
@@ -387,7 +391,7 @@ mod tests {
     }
     use std::fs;
 
-    #[cfg(windows)]
+    #[cfg(any(windows, unix))]
     #[test]
     fn content_read_rechecks_handle_and_path_even_for_identical_replacement_bytes() {
         let dir =
@@ -396,7 +400,12 @@ mod tests {
         let path = dir.join("中文.txt");
         fs::write(&path, b"same").unwrap();
         let (_, expected) = capture_library_observation(&path).unwrap();
+        #[cfg(windows)]
         let file = crate::platform::windows::cloud_metadata::open_transfer_content(&path).unwrap();
+        #[cfg(target_os = "macos")]
+        let file = crate::platform::macos::file_semantics::open_content_read(&path).unwrap();
+        #[cfg(all(unix, not(target_os = "macos")))]
+        let file = fs::File::open(&path).unwrap();
         verify_content_handle(&path, &file, &expected).unwrap();
         fs::rename(&path, dir.join("old")).unwrap();
         fs::write(&path, b"same").unwrap();

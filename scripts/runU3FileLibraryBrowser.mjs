@@ -190,7 +190,7 @@ try {
   }
   await openComparison();
   await compare.getByRole("table").waitFor();
-  for (const name of ["All 141", "Visible only on left 3", "Visible only on right 2", "Metadata differs 2", "Selected metadata matches 133", "Subfolder · not compared 1"]) {
+  for (const name of ["All 141", "Visible only on left 2", "Visible only on right 1", "Name or type conflict 2", "Metadata differs 2", "Selected metadata matches 133", "Subfolder · not compared 1"]) {
     assert.equal(await compare.getByRole("button", { name, exact: true }).count(), 1);
   }
   assert.equal(await compare.locator(".u3-batch-details").evaluate((details) => details.open), false);
@@ -224,7 +224,7 @@ try {
   await compare.getByRole("button", { name: "Left → Right", exact: true }).click();
   const recursive = compare.getByRole("checkbox", { name: "Include subfolders" });
   await recursive.check();
-  await compare.getByRole("button", { name: "Visible only on left 6", exact: true }).click();
+  await compare.getByRole("button", { name: "Visible only on left 5", exact: true }).click();
   await compare.getByText("MoveFolder/nested/payload.txt", { exact: true }).waitFor();
   await screenshot("02-recursive.png");
   await recursive.uncheck();
@@ -287,7 +287,8 @@ try {
   await reopen.waitFor();
   await reopen.press("Enter");
   await compare.locator(".u3-comparison-panel").waitFor();
-  await compare.getByRole("button", { name: "Visible only on left 2", exact: true }).waitFor();
+  await compare.getByRole("button", { name: "Visible only on left 1", exact: true }).waitFor();
+  await compare.getByRole("button", { name: "Name or type conflict 2", exact: true }).waitFor();
   assert.equal(await page.locator(".fm-notice[role=alert]")
     .filter({ hasText: "The source selection or destination changed." }).count(), 0);
   checks.push("Explicit no-conflict Move auto-executes without a confirmation dialog and refreshes comparison");

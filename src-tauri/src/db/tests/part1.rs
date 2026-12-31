@@ -1474,10 +1474,14 @@
 
     #[test]
     fn get_operation_previews_for_scope_uses_full_scope_not_first_page() {
+        let root = test_dir();
+        let target = normalized_test_path(&root.join("ZenCanvas/20_Areas/Projects"));
         let db = Database::open(test_db_path()).expect("open test database");
         for index in 0..60 {
             let name = format!("project-{index:02}.txt");
-            let path = format!("/tmp/root-a/{name}");
+            let source = root.join(&name);
+            fs::write(&source, [0; 2_048]).expect("create preview source");
+            let path = normalized_test_path(&source);
             insert_test_file_at_path(
                 &db,
                 &format!("file-{index:02}"),
@@ -1491,7 +1495,7 @@
                 &db,
                 &path,
                 "Move",
-                "/tmp/root-a/ZenCanvas/20_Areas/Projects",
+                &target,
                 &name,
                 "Normal",
                 0.91,
@@ -1502,7 +1506,7 @@
         let result = db
             .get_operation_previews_for_scope(
                 &LibraryScope::Roots {
-                    roots: vec!["/tmp/root-a".to_string()],
+                    roots: vec![normalized_test_path(&root)],
                 },
                 None,
                 Some(100),
@@ -1527,6 +1531,7 @@
             .previews
             .iter()
             .all(|preview| preview.is_executable != Some(false)));
+        fs::remove_dir_all(root).expect("remove isolated preview files");
     }
 
     #[test]
@@ -1690,11 +1695,12 @@
 
     #[test]
     fn operation_preview_preserves_indexed_extensions_and_blocks_legacy_changes() {
+        let root = test_dir();
+        let target = normalized_test_path(&root.join("ZenCanvas/20_Areas/Projects"));
         let db = Database::open(test_db_path()).expect("open test database");
         let cases = [
             (
                 "preview-lnk",
-                "/tmp/root-a/Install_Package.lnk",
                 "Install_Package.lnk",
                 "lnk",
                 "Install_Package",
@@ -1702,7 +1708,6 @@
             ),
             (
                 "preview-url",
-                "/tmp/root-a/Website.url",
                 "Website.url",
                 "url",
                 "Website_Archive",
@@ -1710,7 +1715,6 @@
             ),
             (
                 "preview-appref",
-                "/tmp/root-a/Product.appref-ms",
                 "Product.appref-ms",
                 "appref-ms",
                 "Product_Archive.appref-ms",
@@ -1718,7 +1722,6 @@
             ),
             (
                 "preview-pdf",
-                "/tmp/root-a/Report.pdf",
                 "Report.pdf",
                 "pdf",
                 "Report_2026",
@@ -1726,7 +1729,6 @@
             ),
             (
                 "preview-uppercase",
-                "/tmp/root-a/My_Shortcut.LNK",
                 "My_Shortcut.LNK",
                 "lnk",
                 "Renamed.lnk",
@@ -1734,7 +1736,6 @@
             ),
             (
                 "preview-no-extension",
-                "/tmp/root-a/README",
                 "README",
                 "",
                 "README_Archive",
@@ -1742,7 +1743,6 @@
             ),
             (
                 "preview-dotfile",
-                "/tmp/root-a/.gitignore",
                 ".gitignore",
                 "",
                 ".gitignore",
@@ -1750,11 +1750,14 @@
             ),
         ];
 
-        for (id, path, name, extension, suggested_name, _expected_name) in cases {
+        for (id, name, extension, suggested_name, _expected_name) in cases {
+            let source = root.join(name);
+            fs::write(&source, [0; 2_048]).expect("create preview source");
+            let path = normalized_test_path(&source);
             insert_test_file_at_path(
                 &db,
                 id,
-                path,
+                &path,
                 name,
                 extension,
                 2_048,
@@ -1762,19 +1765,22 @@
             );
             set_file_operation_suggestion(
                 &db,
-                path,
+                &path,
                 "Move",
-                "/tmp/root-a/ZenCanvas/20_Areas/Projects",
+                &target,
                 suggested_name,
                 "Normal",
                 0.95,
                 false,
             );
         }
+        let legacy = root.join("Install_Package_legacy.lnk");
+        fs::write(&legacy, [0; 2_048]).expect("create legacy preview source");
+        let legacy = normalized_test_path(&legacy);
         insert_test_file_at_path(
             &db,
             "preview-legacy-change",
-            "/tmp/root-a/Install_Package_legacy.lnk",
+            &legacy,
             "Install_Package_legacy.lnk",
             "lnk",
             2_048,
@@ -1782,7 +1788,7 @@
         );
         set_file_operation_suggestion(
             &db,
-            "/tmp/root-a/Install_Package_legacy.lnk",
+            &legacy,
             "Rename",
             "",
             "Install_Package_legacy.exe",
@@ -1796,7 +1802,7 @@
             .expect("operation previews")
             .previews;
 
-        for (id, _, _, _, _, expected_name) in cases {
+        for (id, _, _, _, expected_name) in cases {
             let preview = previews
                 .iter()
                 .find(|preview| preview.file_id == id)
@@ -1828,6 +1834,7 @@
             .unwrap_or_default()
             .contains("Changing a file extension is not allowed"));
         assert_eq!(blocked.new_name, blocked.old_name);
+        fs::remove_dir_all(root).expect("remove isolated preview files");
     }
 
     #[test]

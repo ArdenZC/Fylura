@@ -12,6 +12,8 @@ use rusqlite::{
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
+mod candidates;
+use candidates::small_candidate_rowids;
 mod personal;
 mod saved_views;
 mod tags;
@@ -543,6 +545,7 @@ struct CanonicalQuery {
 
 #[derive(Debug, Clone)]
 pub(crate) struct ResolvedScope {
+    small_candidate_rowids: Option<String>,
     pub(crate) clause: String,
     pub(crate) params: Vec<SqlValue>,
     pub(crate) health: LibraryScopeHealthDto,
@@ -752,7 +755,7 @@ impl Database {
         let tx = conn.transaction()?;
         let revision = current_library_revision(&tx)?;
         let count_key = membership_fingerprint(&canonical.spec)?;
-        let scope = resolve_scope(&tx, &canonical.spec.scope)?;
+        let mut scope = resolve_scope(&tx, &canonical.spec.scope)?;
         let cursor = request.cursor.as_deref().map(decode_cursor).transpose()?;
         if let Some(cursor) = cursor.as_ref() {
             validate_cursor_binding(cursor, &canonical)?;
@@ -784,6 +787,9 @@ impl Database {
         #[cfg(feature = "performance-test-tauri")]
         let count_decision_started = std::time::Instant::now();
         let tag_invalid = query_has_missing_tags(&tx, &canonical.spec.filters)?;
+        if !tag_invalid {
+            scope.small_candidate_rowids = small_candidate_rowids(&tx, &canonical.spec, &scope)?;
+        }
         let defer_count = cursor.as_ref().is_some_and(|cursor| cursor.total_count < 0)
             || (cursor.is_none()
                 && query_supports_deferred_count(&canonical.spec)
@@ -963,13 +969,14 @@ impl Database {
         if revision != token.revision {
             return Err(DbError::Validation("library_snapshot_expired".to_string()));
         }
-        let scope = resolve_scope(&tx, &canonical.spec.scope)?;
+        let mut scope = resolve_scope(&tx, &canonical.spec.scope)?;
         if scope.health.state != "healthy" || query_has_missing_tags(&tx, &canonical.spec.filters)?
         {
             return Err(DbError::Validation(
                 "library_count_scope_unavailable".to_string(),
             ));
         }
+        scope.small_candidate_rowids = small_candidate_rowids(&tx, &canonical.spec, &scope)?;
         let (sql, sql_params) = build_library_count_query(&tx, &canonical, &scope, false)?;
         let total_count =
             tx.query_row(&sql, params_from_iter(sql_params.iter()), |row| row.get(0))?;
@@ -1212,7 +1219,7 @@ pub(crate) fn resolve_scope(
     let roots_sql = match root_ids.as_ref() {
         None => "SELECT id, display_name, health_status, enabled, current_generation,
                         needs_reconciliation, watcher_rule_recovery_required,
-                        watcher_revision, watcher_applied_revision
+                        watcher_revision, watcher_applied_revision, normalized_path
                  FROM scan_roots
                  WHERE source_kind = 'file_library' AND enabled = 1
                  ORDER BY id"
@@ -1220,13 +1227,13 @@ pub(crate) fn resolve_scope(
         Some(ids) if ids.is_empty() => "SELECT id, display_name, health_status, enabled,
                         current_generation, needs_reconciliation,
                         watcher_rule_recovery_required, watcher_revision,
-                        watcher_applied_revision
+                        watcher_applied_revision, normalized_path
                  FROM scan_roots WHERE 0"
             .to_string(),
         Some(ids) => format!(
             "SELECT id, display_name, health_status, enabled, current_generation,
                     needs_reconciliation, watcher_rule_recovery_required,
-                    watcher_revision, watcher_applied_revision
+                    watcher_revision, watcher_applied_revision, normalized_path
              FROM scan_roots
              WHERE source_kind = 'file_library' AND id IN ({})
              ORDER BY id",
@@ -1252,6 +1259,7 @@ pub(crate) fn resolve_scope(
         let watcher_revision = row.get::<_, i64>(7)?;
         let watcher_applied_revision = row.get::<_, i64>(8)?;
         Ok((
+            row.get::<_, String>(9)?,
             id,
             display_name,
             health_status,
@@ -1263,8 +1271,10 @@ pub(crate) fn resolve_scope(
             watcher_applied_revision,
         ))
     })?;
+    let mut available_paths = Vec::new();
     for row in rows {
         let (
+            normalized_path,
             id,
             display_name,
             health_status,
@@ -1281,6 +1291,9 @@ pub(crate) fn resolve_scope(
             && !needs_reconciliation
             && !watcher_rule_recovery_required
             && watcher_revision == watcher_applied_revision;
+        if available {
+            available_paths.push(normalized_path);
+        }
         roots.push(LibraryScopeRootHealthDto {
             id,
             display_name,
@@ -1307,18 +1320,9 @@ pub(crate) fn resolve_scope(
     } else {
         "healthy"
     };
-    let available_roots = roots
-        .iter()
-        .filter(|root| root.available)
-        .collect::<Vec<_>>();
     let mut clauses = Vec::new();
     let mut params = Vec::new();
-    for root in available_roots {
-        let path: String = conn.query_row(
-            "SELECT normalized_path FROM scan_roots WHERE id = ?1",
-            params![root.id],
-            |row| row.get(0),
-        )?;
+    for path in available_paths {
         let path = normalize_path_text(&path);
 
         clauses.push("(f.path = ? OR f.path GLOB ? OR f.path GLOB ?)".to_string());
@@ -1332,6 +1336,7 @@ pub(crate) fn resolve_scope(
         clauses.join(" OR ")
     };
     Ok(ResolvedScope {
+        small_candidate_rowids: None,
         clause,
         params,
         health: LibraryScopeHealthDto {
@@ -1448,6 +1453,9 @@ fn build_query_parts(
         );
         params.push(SqlValue::Text(fts_query));
         "files AS f JOIN fts_matches AS fm ON fm.rowid = f.rowid".to_string()
+    } else if let Some(ids) = &scope.small_candidate_rowids {
+        params.push(SqlValue::Text(ids.clone()));
+        "json_each(?) AS candidates CROSS JOIN files AS f ON f.rowid=candidates.value".into()
     } else {
         // The root scope expands to several path predicates (exact path plus
         // slash and backslash descendants). SQLite otherwise prefers the
@@ -1456,7 +1464,10 @@ fn build_query_parts(
         // sort index and apply the scope/filter predicates until the page is
         // full. These names are a closed mapping to indexes installed by the
         // File Library schema migration.
-        if options.force_sort_index {
+        if options.force_sort_index
+            && matches!(canonical.spec.scope, FileLibraryScopeV2::AllEnabledRoots)
+            && canonical.spec.filters == FileQueryFiltersV2::default()
+        {
             format!(
                 "files AS f INDEXED BY {}",
                 library_sort_index(&canonical.spec.sort)

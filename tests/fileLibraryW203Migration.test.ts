@@ -32,6 +32,15 @@ function summary(id: string): FileLibrarySummary {
 }
 
 describe("W2-03 Library source-owner migration contracts", () => {
+  it("reuses only the same managed summary and reprojects replacements with a matching ID", () => {
+    const item = summary("row");
+    const first = libraryPresentationEntryAt([item], 0);
+    expect(libraryPresentationEntryAt([item], 0)).toBe(first);
+    const replacement = libraryPresentationEntryAt([{ ...item, name: "next.txt" }], 0);
+    expect(replacement).not.toBe(first);
+    expect(replacement?.displayName).toBe("next.txt");
+  });
+
   it("replaces the whole Vault handoff with a concrete Library source slot", () => {
     const workspace = read("src/views/fileLibrary/FileLibraryWorkspace.tsx");
     const mode = read("src/views/fileLibrary/library/LibraryMode.tsx");

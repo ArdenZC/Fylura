@@ -12,12 +12,14 @@ import { formatBytesCompact, formatRelativeDate } from "../../../utils/format";
 import { buttonSecondary, cn, virtualSpacer } from "../../../utils/tw";
 import type {
   BrowsePresentationEntry,
-  LibraryPresentationEntry,
   PresentationEntry
 } from "../presentation/contracts";
 import { fileKindToken } from "../presentation/fileKind";
-import type { PresentationInteractionProjection, PresentationSelectionIntent } from "./interactionContracts";
-import { entryClickIntent } from "./interactionAdapters";
+import type { PresentationInteractionProjection } from "./interactionContracts";
+import {
+  useEntryActions, selectInteractionEntry, focusInteractionEntry,
+  isInteractionEntryFocused, isInteractionEntrySelected,
+} from "./useEntryActions";
 import { FileSelectionToggle } from "./FileSelectionToggle";
 import { resolvePresentationContextMenuTarget } from "./contextMenuTarget";
 import { createThumbnailBlobUrl, releaseThumbnailBlobUrl } from "./thumbnailBlobUrl";
@@ -132,6 +134,7 @@ export function SharedFileGrid({
 }) {
   const pane = usePane();
   const gridRef = useRef<HTMLDivElement | null>(null);
+  const actions = useEntryActions(gridRef, interaction, onActivate, onContextMenu);
   const marquee = useBrowseMarqueeSelection(gridRef, interaction);
   const loadMoreInFlightRef = useRef(false);
   const typeAheadRef = useRef({ text: "", time: 0 });
@@ -262,8 +265,8 @@ export function SharedFileGrid({
       const nextIndex = nextGridIndex(event.key, interaction.focusedIndex, interaction.loadedRowCount, columns, gridRef.current);
       const entry = interaction.entryAt(nextIndex);
       if (!entry) return;
-      if (event.shiftKey) selectGridEntry(interaction, entry, nextIndex, "range");
-      else focusGridEntry(interaction, entry, nextIndex);
+      if (event.shiftKey) selectInteractionEntry(interaction, entry, nextIndex, "range");
+      else focusInteractionEntry(interaction, entry, nextIndex);
       rowVirtualizer.scrollToIndex(Math.floor(nextIndex / columns), {
         align: event.key === "PageUp" || event.key === "PageDown" ? "start" : "auto"
       });
@@ -348,22 +351,15 @@ export function SharedFileGrid({
                       entry={entry}
                       alias={aliases.get(entry.renderKey)}
                       index={index}
-                      selected={isGridEntrySelected(interaction, entry)}
-                      focused={isGridEntryFocused(interaction, entry)}
+                      selected={isInteractionEntrySelected(interaction, entry)}
+                      focused={isInteractionEntryFocused(interaction, entry)}
                       overscan={!!viewport && (virtualRow.index < viewport.startIndex || virtualRow.index > viewport.endIndex)}
                       cellWidth={cellWidth}
                       language={language}
                       t={t}
                       controller={controller}
                       columnIndex={columnIndex}
-                      onEntryClick={(event) => {
-                        const intent = entryClickIntent(entry, event);
-                        if (!intent) return;
-                        gridRef.current?.focus({ preventScroll: true });
-                        if (intent === "activate") void onActivate?.(entry, event.currentTarget);
-                        else selectGridEntry(interaction, entry, index, intent);
-                      }}
-                      onContextMenu={(event) => onContextMenu?.(event, entry, index)}
+                      actions={actions}
                     />
                   );
                 })}
@@ -400,8 +396,7 @@ const SharedFileGridCell = memo(function SharedFileGridCell({
   t,
   controller,
   columnIndex,
-  onEntryClick,
-  onContextMenu
+  actions,
 }: {
   entry: PresentationEntry;
   alias?: string;
@@ -414,10 +409,10 @@ const SharedFileGridCell = memo(function SharedFileGridCell({
   t: Translator;
   controller: FileWorkspaceController;
   columnIndex: number;
-  onEntryClick: (event: MouseEvent<HTMLDivElement>) => void;
-  onContextMenu: (event: MouseEvent<HTMLDivElement>) => void;
+  actions: ReturnType<typeof useEntryActions>;
 }) {
   const pane = usePane();
+  const onEntryClick = (event: MouseEvent<HTMLDivElement>) => actions.click(event, entry, index);
   const devicePixelRatio = typeof window === "undefined" ? 1 : window.devicePixelRatio || 1;
   const variant = thumbnailVariantForCell(cellWidth, devicePixelRatio);
   const { thumbnail, setThumbnail, settledImageUrlRef } = useEntryThumbnail(
@@ -462,7 +457,7 @@ const SharedFileGridCell = memo(function SharedFileGridCell({
       data-browse-grid-entry-kind={entry.source === "browse" ? entry.entryKind : undefined}
       onClick={onEntryClick}
       onDoubleClick={onEntryClick}
-      onContextMenu={onContextMenu}
+      onContextMenu={event => actions.menu(event, entry, index)}
     >
       {entry.source === "browse" && <FileSelectionToggle selected={selected} />}
       <div className="shared-file-grid-thumbnail" data-file-kind={fileKindToken(entry, isDirectory)} aria-hidden="true">
@@ -612,33 +607,6 @@ function presentationSourceKey(entry: PresentationEntry) {
   return entry.source === "library"
     ? `managed:${entry.entryRef.fileId}`
     : `browse:${entry.entryRef.browseSessionId}:${entry.entryRef.entryId}`;
-}
-
-function selectGridEntry(
-  interaction: PresentationInteractionProjection,
-  entry: PresentationEntry,
-  index: number,
-  intent: PresentationSelectionIntent
-) {
-  if (interaction.source === "library" && entry.source === "library") interaction.actions.select(entry, index, intent);
-  if (interaction.source === "browse" && entry.source === "browse") interaction.actions.select(entry, index, intent);
-}
-
-function focusGridEntry(interaction: PresentationInteractionProjection, entry: PresentationEntry, index: number) {
-  if (interaction.source === "library" && entry.source === "library") interaction.actions.focus(entry, index);
-  if (interaction.source === "browse" && entry.source === "browse") interaction.actions.focus(entry, index);
-}
-
-function isGridEntrySelected(interaction: PresentationInteractionProjection, entry: PresentationEntry) {
-  if (interaction.source === "library" && entry.source === "library") return interaction.isSelected(entry);
-  if (interaction.source === "browse" && entry.source === "browse") return interaction.isSelected(entry);
-  return false;
-}
-
-function isGridEntryFocused(interaction: PresentationInteractionProjection, entry: PresentationEntry) {
-  if (interaction.source === "library" && entry.source === "library") return interaction.isFocused(entry);
-  if (interaction.source === "browse" && entry.source === "browse") return interaction.isFocused(entry);
-  return false;
 }
 
 export function nextGridIndex(

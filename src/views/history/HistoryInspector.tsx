@@ -134,7 +134,7 @@ function suggestedRecoveryTarget(log: OperationLog) {
 }
 
 function DetailRow({ label, value, title, path = false }: { label: string; value: string; title?: string; path?: boolean }) {
-  return <div className="grid min-w-0 gap-0.5"><dt className="text-[11px] font-semibold text-[var(--zc-text-tertiary)]">{label}</dt><dd className={cn("min-w-0 text-xs text-[var(--muted)]", path ? "break-words font-mono leading-5 [overflow-wrap:anywhere]" : "truncate")} title={title ?? value}>{value || "-"}</dd></div>;
+  return <div className="grid min-w-0 gap-0.5"><dt className="text-[11px] font-semibold text-[var(--zc-text-tertiary)]">{label}</dt><dd className={cn("min-w-0 text-xs text-[var(--zc-text-secondary)]", path ? "break-words font-mono leading-5 [overflow-wrap:anywhere]" : "truncate")} title={title ?? value}>{value || "-"}</dd></div>;
 }
 
 export function HistoryInspector({
@@ -163,7 +163,7 @@ export function HistoryInspector({
   const [recoveryBusyId, setRecoveryBusyId] = useState("");
   const [recoveryError, setRecoveryError] = useState("");
   const recoveryTargetRef = useRef<HTMLInputElement | null>(null);
-  if (!batch) return <div className="grid min-h-56 place-items-center text-sm text-[var(--muted)]">{t("historyNoSelection")}</div>;
+  if (!batch) return <div className="grid min-h-56 place-items-center text-sm text-[var(--zc-text-secondary)]">{t("historyNoSelection")}</div>;
 
   async function reveal(log: OperationLog, explicitPath?: string) {
     const path = explicitPath || operationCurrentPath(log);
@@ -229,10 +229,10 @@ export function HistoryInspector({
         <div className="min-w-0 flex-1">
           <h2 id="history-inspector-title" className="text-base font-semibold">{t("historyInspector")}</h2>
           <div className="mt-2 grid grid-cols-2 gap-2 text-xs sm:grid-cols-4">
-            <div className="grid gap-0.5"><span className="text-[var(--muted)]">{t("historySummaryOperations")}</span><strong className="tabular-nums">{batch.total}</strong></div>
-            <div className="grid gap-0.5"><span className="text-[var(--muted)]">{t("historyOperationStatus")}</span><strong>{batchStateLabel(batch.executionState, t)}</strong></div>
-            <div className="grid gap-0.5"><span className="text-[var(--muted)]">{t("historyRestoreStatus")}</span><strong>{batchStateLabel(batch.restoreState, t)}</strong></div>
-            <div className="grid gap-0.5"><span className="text-[var(--muted)]">{t("historySummaryRestorable")}</span><strong className="tabular-nums">{batch.restorable}</strong></div>
+            <div className="grid gap-0.5"><span className="text-[var(--zc-text-secondary)]">{t("historySummaryOperations")}</span><strong className="tabular-nums">{batch.total}</strong></div>
+            <div className="grid gap-0.5"><span className="text-[var(--zc-text-secondary)]">{t("historyOperationStatus")}</span><strong>{batchStateLabel(batch.executionState, t)}</strong></div>
+            <div className="grid gap-0.5"><span className="text-[var(--zc-text-secondary)]">{t("historyRestoreStatus")}</span><strong>{batchStateLabel(batch.restoreState, t)}</strong></div>
+            <div className="grid gap-0.5"><span className="text-[var(--zc-text-secondary)]">{t("historySummaryRestorable")}</span><strong className="tabular-nums">{batch.restorable}</strong></div>
           </div>
         </div>
       </div>
@@ -259,11 +259,11 @@ export function HistoryInspector({
                 <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap items-center gap-2">
                     <strong className="truncate text-sm" title={`${operationDisplayName(log)} · ${formatDisplayPath(currentPath)}`}>{operationDisplayName(log)}</strong>
-                    <span className="text-xs text-[var(--muted)]">{operationTypeLabel(log, t)}</span>
-                    <span className="text-[11px] text-[var(--muted)]">
+                    <span className="text-xs text-[var(--zc-text-secondary)]">{operationTypeLabel(log, t)}</span>
+                    <span className="text-[11px] text-[var(--zc-text-secondary)]">
                       {t("historyOperationStatus")} · {operationExecutionStatusLabel(log, t)}
                     </span>
-                    <span className="text-[11px] text-[var(--muted)]">
+                    <span className="text-[11px] text-[var(--zc-text-secondary)]">
                       {t("historyRestoreStatus")} · {operationRestoreStatusLabel(log, t)}
                     </span>
                   </div>
@@ -271,7 +271,7 @@ export function HistoryInspector({
                     <DetailRow label={t("historyCreatedAt")} value={formatDate(log.created_at, t)} />
                     <DetailRow label={t("historyRestoreEligibility")} value={restoreEligibilityLabel(log, t)} />
                   </dl>
-                  <div className="mt-1.5 flex min-w-0 items-center gap-2 text-[11px] text-[var(--muted)]">
+                  <div className="mt-1.5 flex min-w-0 items-center gap-2 text-[11px] text-[var(--zc-text-secondary)]">
                     <span className="min-w-0 truncate font-mono" title={`${t("historyCurrentPath")}: ${formatDisplayPath(currentPath)}`}>{formatDisplayPath(currentPath)}</span>
                     <ArrowRight size={12} aria-hidden="true" className="shrink-0 opacity-60" />
                     <span className="min-w-0 truncate font-mono" title={`${t("historyRestoreDestination")}: ${formatDisplayPath(originalPath)}`}>{formatDisplayPath(originalPath)}</span>
@@ -280,12 +280,12 @@ export function HistoryInspector({
                   <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
                     {rawError && <button type="button" className="text-[var(--zc-primary)]" aria-expanded={technical} onClick={() => toggleTechnical(log.id)}>{technical ? t("historyRestoreHideTechnical") : t("historyRestoreShowTechnical")}</button>}
                   </div>
-                  {systemTrashCompleted && <p className="mt-1 text-xs text-[var(--muted)]">{t("historySystemTrashRestoreNote")}</p>}
+                  {systemTrashCompleted && <p className="mt-1 text-xs text-[var(--zc-text-secondary)]">{t("historySystemTrashRestoreNote")}</p>}
                   {revealError[log.id] && <p className="mt-1 text-xs text-[var(--zc-danger-text)]">{revealError[log.id]}</p>}
                   {rawError && <p className="mt-1 text-xs text-[var(--zc-danger-text)]">{localizedRestoreMessage(rawError, t)}</p>}
-                  {technical && log.restore_claim_path && <div className="mt-2 flex min-w-0 items-center gap-2 rounded-[var(--zc-radius-control)] bg-[var(--zc-surface-subtle)] p-2 text-[11px] text-[var(--muted)]"><span className="shrink-0 font-semibold">{t("historyRestoreClaimPath")}:</span><button type="button" className="min-w-0 break-words text-left font-mono underline [overflow-wrap:anywhere]" title={formatDisplayPath(log.restore_claim_path)} onClick={() => void revealClaim(log)}>{formatDisplayPath(log.restore_claim_path)}</button></div>}
-                  {technical && log.source_claim_path && <div className="mt-2 flex min-w-0 items-center gap-2 rounded-[var(--zc-radius-control)] bg-[var(--zc-surface-subtle)] p-2 text-[11px] text-[var(--muted)]"><span className="shrink-0 font-semibold">{t("historySourceClaimPath")}:</span><button type="button" className="min-w-0 break-words text-left font-mono underline [overflow-wrap:anywhere]" title={formatDisplayPath(log.source_claim_path)} onClick={() => void revealSourceClaim(log)}>{formatDisplayPath(log.source_claim_path)}</button></div>}
-                  {technical && rawError && <pre className="mt-2 max-h-24 overflow-auto whitespace-pre-wrap break-words rounded-[var(--zc-radius-control)] bg-[var(--zc-surface-subtle)] p-2 text-[11px] text-[var(--muted)]">{rawError}</pre>}
+                  {technical && log.restore_claim_path && <div className="mt-2 flex min-w-0 items-center gap-2 rounded-[var(--zc-radius-control)] bg-[var(--zc-surface-subtle)] p-2 text-[11px] text-[var(--zc-text-secondary)]"><span className="shrink-0 font-semibold">{t("historyRestoreClaimPath")}:</span><button type="button" className="min-w-0 break-words text-left font-mono underline [overflow-wrap:anywhere]" title={formatDisplayPath(log.restore_claim_path)} onClick={() => void revealClaim(log)}>{formatDisplayPath(log.restore_claim_path)}</button></div>}
+                  {technical && log.source_claim_path && <div className="mt-2 flex min-w-0 items-center gap-2 rounded-[var(--zc-radius-control)] bg-[var(--zc-surface-subtle)] p-2 text-[11px] text-[var(--zc-text-secondary)]"><span className="shrink-0 font-semibold">{t("historySourceClaimPath")}:</span><button type="button" className="min-w-0 break-words text-left font-mono underline [overflow-wrap:anywhere]" title={formatDisplayPath(log.source_claim_path)} onClick={() => void revealSourceClaim(log)}>{formatDisplayPath(log.source_claim_path)}</button></div>}
+                  {technical && rawError && <pre className="mt-2 max-h-24 overflow-auto whitespace-pre-wrap break-words rounded-[var(--zc-radius-control)] bg-[var(--zc-surface-subtle)] p-2 text-[11px] text-[var(--zc-text-secondary)]">{rawError}</pre>}
                   {onRecoveryAction && log.status === "manual_review" && (log.restore_status === "manual_review" || log.operation_phase === "source_cleanup_pending") && (log.restore_claim_path || log.source_claim_path || log.operation_type === "replace") && <div className="mt-3 grid gap-2 rounded-[var(--zc-radius-control)] border border-[var(--zc-warning-border)] bg-[var(--zc-warning-soft)] p-3 text-xs text-[var(--zc-warning-text)]">
                     <div className="flex items-start gap-2"><ShieldAlertIcon /><div><strong className="block">{t("historyRecoveryActionsTitle")}</strong><p className="mt-1 leading-5">{t(log.operation_phase === "source_cleanup_pending"
                       ? permanentDeleteAvailable ? "historyRecoverySourceCleanupDesc" : "historyRecoverySourcePreserveDesc"
@@ -384,7 +384,7 @@ export function CleanupInspector({
 }) {
   const [technicalOpen, setTechnicalOpen] = useState<Set<string>>(new Set());
   const [revealError, setRevealError] = useState<Record<string, string>>({});
-  if (!batch) return <div className="grid min-h-40 place-items-center text-sm text-[var(--muted)]">{t("cleanupTrashEmpty")}</div>;
+  if (!batch) return <div className="grid min-h-40 place-items-center text-sm text-[var(--zc-text-secondary)]">{t("cleanupTrashEmpty")}</div>;
 
   async function reveal(item: CleanupTrashItem) {
     const path = item.status === "restored" ? item.originalPath : item.trashPath;
@@ -421,7 +421,7 @@ export function CleanupInspector({
       <div>
         <div className="flex items-start gap-2">{onBack && <button type="button" className={buttonSecondary} onClick={onBack} aria-label={t("historyInspectorBack")}><ArrowLeft size={16} /></button>}<h2 id="cleanup-inspector-title" className="text-base font-semibold">{t("historyCleanupScope")}</h2></div>
         <p className={cn(mutedText, "mt-1")}>{t("historyCleanupRestoreDesc")}</p>
-        {previewState !== "ready" && <div className={cn("mt-2 flex flex-wrap items-center gap-2 rounded-[var(--zc-radius-control)] border px-3 py-2 text-xs", previewState === "failed" ? "border-[var(--zc-danger-border)] text-[var(--zc-danger-text)]" : "border-[var(--zc-control-border)] text-[var(--muted)]")} role="status">
+        {previewState !== "ready" && <div className={cn("mt-2 flex flex-wrap items-center gap-2 rounded-[var(--zc-radius-control)] border px-3 py-2 text-xs", previewState === "failed" ? "border-[var(--zc-danger-border)] text-[var(--zc-danger-text)]" : "border-[var(--zc-control-border)] text-[var(--zc-text-secondary)]")} role="status">
           <span>{previewState === "loading" ? t("cleanupPreviewLoading") : previewState === "failed" ? t("cleanupPreviewFailed") : t("cleanupPreviewPending")}</span>
           {previewError && <button type="button" className="text-[var(--zc-primary)]" title={previewError} onClick={() => setTechnicalOpen((current) => new Set(current).add("__preview__"))}>{t("historyRestoreShowTechnical")}</button>}
           {onPreview && <button type="button" className={buttonSecondary} disabled={previewState === "loading"} onClick={onPreview}>{previewState === "failed" ? t("cleanupPreviewRetry") : t("cleanupPreviewBatch")}</button>}
@@ -457,18 +457,18 @@ export function CleanupInspector({
                     <DetailRow path label={t("historyCleanupCurrentPath")} value={formatDisplayPath(currentPath)} />
                   </dl>
                   <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
-                    <span className={cn("font-medium", eligible ? "text-[var(--zc-success-text)]" : "text-[var(--muted)]")}>{cleanupStatusLabel(item, preview, previewState, t)}</span>
+                    <span className={cn("font-medium", eligible ? "text-[var(--zc-success-text)]" : "text-[var(--zc-text-secondary)]")}>{cleanupStatusLabel(item, preview, previewState, t)}</span>
                     {rawMessage && <button type="button" className="text-[var(--zc-primary)]" aria-expanded={technical} onClick={() => toggleTechnical(item.id)}>{technical ? t("historyRestoreHideTechnical") : t("historyRestoreShowTechnical")}</button>}
                   </div>
                   {revealError[item.id] && <p className="mt-1 text-xs text-[var(--zc-danger-text)]">{revealError[item.id]}</p>}
                   {rawMessage && <p className="mt-1 text-xs text-[var(--zc-danger-text)]">{localizedCleanupMessage(rawMessage, t)}</p>}
-                  {technical && item.sourceClaimPath && <div className="mt-2 flex min-w-0 items-center gap-2 rounded-[var(--zc-radius-control)] bg-[var(--zc-surface-subtle)] p-2 text-[11px] text-[var(--muted)]"><span className="shrink-0 font-semibold">{t("historyRestoreClaimPath")}:</span><button type="button" className="min-w-0 break-words text-left font-mono underline [overflow-wrap:anywhere]" title={formatDisplayPath(item.sourceClaimPath)} onClick={() => void revealClaim(item)}>{formatDisplayPath(item.sourceClaimPath)}</button></div>}
-                  {technical && rawMessage && <pre className="mt-2 max-h-24 overflow-auto whitespace-pre-wrap break-words rounded-[var(--zc-radius-control)] bg-[var(--zc-surface-subtle)] p-2 text-[11px] text-[var(--muted)]">{rawMessage}</pre>}
+                  {technical && item.sourceClaimPath && <div className="mt-2 flex min-w-0 items-center gap-2 rounded-[var(--zc-radius-control)] bg-[var(--zc-surface-subtle)] p-2 text-[11px] text-[var(--zc-text-secondary)]"><span className="shrink-0 font-semibold">{t("historyRestoreClaimPath")}:</span><button type="button" className="min-w-0 break-words text-left font-mono underline [overflow-wrap:anywhere]" title={formatDisplayPath(item.sourceClaimPath)} onClick={() => void revealClaim(item)}>{formatDisplayPath(item.sourceClaimPath)}</button></div>}
+                  {technical && rawMessage && <pre className="mt-2 max-h-24 overflow-auto whitespace-pre-wrap break-words rounded-[var(--zc-radius-control)] bg-[var(--zc-surface-subtle)] p-2 text-[11px] text-[var(--zc-text-secondary)]">{rawMessage}</pre>}
                 </div>
                 <button type="button" className={buttonGhost} aria-label={`${t("historyOpenPath")}: ${item.name}`} title={formatDisplayPath(currentPath)} onClick={() => void reveal(item)}>
                   <ExternalLink size={15} />
                 </button>
-                {previewState === "ready" && !eligible && item.status !== "restored" && <FileWarning size={16} className="text-[var(--muted)]" aria-hidden="true" />}
+                {previewState === "ready" && !eligible && item.status !== "restored" && <FileWarning size={16} className="text-[var(--zc-text-secondary)]" aria-hidden="true" />}
               </div>
             </div>
           );

@@ -68,7 +68,6 @@
   border-radius: var(--zc-radius-control);
   color: var(--zc-text-secondary);
 }
-.wb-split-button,
 .wb-side-button,
 .wb-cross-button {
   display: inline-flex;
@@ -81,8 +80,7 @@
   border-radius: var(--zc-radius-control);
   white-space: nowrap;
 }
-.wb-side-button[aria-pressed="true"],
-.wb-split-button[aria-pressed="true"] {
+.wb-side-button[aria-pressed="true"] {
   background: var(--zc-surface-selected);
   color: var(--zc-text-primary);
 }
@@ -96,24 +94,6 @@
 .wb-workbench :is(button, input):focus-visible {
   outline: 2px solid var(--zc-focus);
   outline-offset: -2px;
-}
-.wb-pane-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 4px;
-  padding: 3px 2px;
-  border-bottom: 1px solid var(--zc-divider);
-  flex: 0 0 auto;
-}
-.wb-pane-hint {
-  flex: 1;
-  font-size: 11px;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--zc-text-tertiary);
 }
 .wb-tab-panel {
   display: grid;
@@ -298,16 +278,11 @@
 
 .wb-workbench { position: relative; }
 .wb-pane .file-library-workspace { gap: 3px; }
-.wb-pane-actions { flex-wrap: nowrap; min-height: 30px; }
-.wb-pane-hint { display: none; }
 .wb-workbench[data-wide="true"] .wb-side-button { display: none; }
 .wb-tabs-row { min-height: 34px; padding-bottom: 3px; }
 .wb-workbench .file-library-location-row .file-library-command-bar { padding-bottom: 0; }
 
 .wb-tabs-row { flex-wrap: wrap; }
-.wb-tabs-row > .wb-pane-actions { border: 0; padding: 0; margin-left: auto; flex: 0 0 auto; }
-.wb-workbench[data-wide="false"] .wb-tabs-row > .wb-pane-actions { flex: 1 0 100%; }
-.wb-workbench[data-wide="false"] .wb-cross-label { display: none; }
 
 .wb-layout { display: grid; position: relative; gap: var(--wb-gap, 8px); min-height: 0; min-width: 0; height: 100%; }
 .wb-pane-cell { min-height: 0; min-width: 0; overflow: hidden; contain: layout paint; }
@@ -318,8 +293,6 @@
 .wb-divider-row { left: 0; right: 0; height: 8px; transform: translateY(-50%); cursor: row-resize; }
 .wb-divider:focus-visible { outline: none; }
 .wb-workbench[data-wide="true"] .wb-side-button { display: inline-flex; }
-.wb-pane-actions { max-width: 100%; flex-wrap: wrap; }
-.wb-pane-actions select { min-width: 60px; max-width: 200px; background: var(--zc-surface); color: var(--zc-text-primary); }
 .wb-tabs-row select:focus-visible { outline: 2px solid var(--zc-focus); }
 
 .wb-link-warning {

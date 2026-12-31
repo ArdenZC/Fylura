@@ -121,7 +121,7 @@ export function RuleProposalWorkspace({ rules, onOpenManualBuilder, onEditCandid
         <div className="flex flex-wrap items-center gap-2 text-xs">
           <Bot size={15} aria-hidden="true" />
           <span>{providerLabel}</span>
-          <span className="text-[var(--muted)]">·</span>
+          <span className="text-[var(--zc-text-secondary)]">·</span>
           <span className="inline-flex items-center gap-1 text-[var(--zc-success-text)]">
             <ShieldCheck size={14} />{t("ruleProposalPrivacy")}
           </span>
@@ -167,7 +167,7 @@ export function RuleProposalWorkspace({ rules, onOpenManualBuilder, onEditCandid
         />
         <div className="flex flex-wrap items-center justify-between gap-2">
           <p className={cn(mutedText, "text-xs")}>{t("ruleProposalExamples")}</p>
-          <span className="text-xs tabular-nums text-[var(--muted)]">{prompt.length}/4000</span>
+          <span className="text-xs tabular-nums text-[var(--zc-text-secondary)]">{prompt.length}/4000</span>
         </div>
         <div className="flex flex-wrap gap-2">
           <button
@@ -203,9 +203,9 @@ export function RuleProposalWorkspace({ rules, onOpenManualBuilder, onEditCandid
         <div className="grid content-start gap-2">
           <div className="flex items-center justify-between">
             <h3 className="text-sm font-semibold">{t("ruleProposalHistory")}</h3>
-            <span className="text-xs tabular-nums text-[var(--muted)]">{proposals.length}</span>
+            <span className="text-xs tabular-nums text-[var(--zc-text-secondary)]">{proposals.length}</span>
           </div>
-          {proposals.length === 0 ? <p className={cn(contentPanel, "p-3 text-sm text-[var(--muted)]")}>{t("ruleProposalEmpty")}</p> : (
+          {proposals.length === 0 ? <p className={cn(contentPanel, "p-3 text-sm text-[var(--zc-text-secondary)]")}>{t("ruleProposalEmpty")}</p> : (
             <ul className="grid max-h-80 gap-2 overflow-auto" aria-label={t("ruleProposalHistory")}>
               {proposals.map((proposal) => (
                 <li key={proposal.id}>
@@ -222,7 +222,7 @@ export function RuleProposalWorkspace({ rules, onOpenManualBuilder, onEditCandid
                   >
                     <span className="min-w-0">
                       <strong className="block truncate text-sm">{proposal.candidate?.name ?? proposal.prompt}</strong>
-                      <span className="mt-1 block text-xs text-[var(--muted)]">{proposal.status} · r{proposal.revision}</span>
+                      <span className="mt-1 block text-xs text-[var(--zc-text-secondary)]">{proposal.status} · r{proposal.revision}</span>
                     </span>
                     <ChevronRight size={15} aria-hidden="true" />
                   </button>
@@ -309,8 +309,8 @@ export function RuleProposalWorkspace({ rules, onOpenManualBuilder, onEditCandid
                         {impact.sampleRows.map((sample) => (
                           <li key={sample.fileId} className="grid gap-1 rounded bg-[var(--zc-panel)] px-2 py-1">
                             <span className="flex justify-between gap-3"><span className="truncate">{sample.name}</span><span className="shrink-0 tabular-nums">{sample.size.toLocaleString()} B</span></span>
-                            <span className="break-words text-[var(--muted)]">{sample.beforeAction} → {sample.afterAction ?? "—"} · {sample.beforePurpose ?? "—"} → {sample.afterPurpose ?? "—"} · winner {sample.beforeWinnerRule ?? "—"} → {sample.afterWinnerRule ?? "—"} · runner {sample.beforeRunnerRule ?? "—"} → {sample.afterRunnerRule ?? "—"}</span>
-                            {sample.afterReason ? <span className="break-words text-[var(--muted)]">{sample.beforeReason ?? "—"} → {sample.afterReason}</span> : null}
+                            <span className="break-words text-[var(--zc-text-secondary)]">{sample.beforeAction} → {sample.afterAction ?? "—"} · {sample.beforePurpose ?? "—"} → {sample.afterPurpose ?? "—"} · winner {sample.beforeWinnerRule ?? "—"} → {sample.afterWinnerRule ?? "—"} · runner {sample.beforeRunnerRule ?? "—"} → {sample.afterRunnerRule ?? "—"}</span>
+                            {sample.afterReason ? <span className="break-words text-[var(--zc-text-secondary)]">{sample.beforeReason ?? "—"} → {sample.afterReason}</span> : null}
                           </li>
                         ))}
                       </ul>

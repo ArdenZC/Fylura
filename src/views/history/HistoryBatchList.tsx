@@ -125,7 +125,7 @@ export function HistoryBatchList({
             </span>
             <div className="min-w-0">
               <strong className="block truncate text-[13.5px] font-semibold text-[var(--zc-text-primary)]">{semanticTitle}</strong>
-              <div className="mt-1 flex min-w-0 flex-wrap items-center gap-1.5 text-[11.5px] text-[var(--muted)]">
+              <div className="mt-1 flex min-w-0 flex-wrap items-center gap-1.5 text-[11.5px] text-[var(--zc-text-secondary)]">
                 <time className="shrink-0 tabular-nums">{formattedTime}</time>
                 <span aria-hidden="true">·</span>
                 <span className="min-w-0 truncate" title={first ? formatDisplayPath(first.path_after || first.target_path) : undefined} aria-label={first ? formatDisplayPath(first.path_after || first.target_path) : t("historyBatch")}>
@@ -138,7 +138,7 @@ export function HistoryBatchList({
                 {issueCount > 0 ? <span className="zc-history-pill is-warn">{t("historyFilterNeedsAttention")} {issueCount}</span> : null}
               </div>
             </div>
-            <ChevronRight size={16} className="mt-1.5 text-[var(--muted)]" aria-hidden="true" />
+            <ChevronRight size={16} className="mt-1.5 text-[var(--zc-text-secondary)]" aria-hidden="true" />
           </div>
         );
       })}

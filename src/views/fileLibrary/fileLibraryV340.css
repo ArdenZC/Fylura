@@ -110,20 +110,6 @@
   color: var(--zc-text-primary);
 }
 
-.wb-split-button {
-  min-height: 28px;
-  border: 0;
-  border-radius: var(--zc-radius-control);
-  background: transparent;
-  padding: 0 6px;
-  color: var(--zc-text-secondary);
-  font-size: 11.5px;
-}
-
-.wb-split-button:hover {
-  background: var(--zc-surface-hover);
-}
-
 /* ---------------------------------------------------------- location row */
 
 .file-library-location-row,
@@ -734,15 +720,6 @@
 @container (max-width: 620px) {
   /* browseMode.css is imported by the view after this stylesheet, so these
    * narrowing rules carry the extra class to win the cascade. */
-  .browse-mode .browse-mode-header {
-    flex-direction: column;
-    align-items: stretch;
-    gap: 6px;
-  }
-
-  .browse-mode-header .browse-mode-description {
-    display: none;
-  }
 
   .browse-mode .browse-location-grid {
     grid-template-columns: minmax(0, 1fr);

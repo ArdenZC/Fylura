@@ -614,7 +614,7 @@ export function SwitchField({
     createElement(
       "div",
       null,
-      createElement("strong", { className: "block text-sm text-[var(--ink)]" }, label),
+      createElement("strong", { className: "block text-sm text-[var(--zc-text-primary)]" }, label),
       description ? createElement("span", { className: metadataText }, description) : null
     ),
     createElement(SwitchButton, { checked, disabled, label, onChange, statusLabel })

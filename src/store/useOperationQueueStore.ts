@@ -32,7 +32,7 @@ import {
   prepareCleanupRestoreIntent
 } from "./operationQueue/cleanupRestoreController";
 import { executeSelected, runDispatch } from "./operationQueue/operationExecutionController";
-import { cancelOperations, initializeOperationQueue } from "./operationQueue/operationProgressController";
+import { cancelOperations, initializeOperationQueue, releaseOperationListeners } from "./operationQueue/operationProgressController";
 import {
   confirmOperationRestore,
   prepareOperationRestoreIntent
@@ -101,6 +101,7 @@ export interface OperationQueueStore {
   registrationPromise: Promise<void> | null;
   unlistener?: UnlistenFn;
   initializeOperationQueue: () => Promise<void>;
+  releaseOperationListeners: () => void;
   loadPersistedOperationLogs: () => Promise<void>;
   refreshOperationLogs: () => Promise<OperationLog[]>;
   setPreviewResult: (result: OperationPreviewResult, scope: LibraryScope, selection?: LibrarySelectionV1 | null) => void;
@@ -189,6 +190,7 @@ export const useOperationQueueStore = create<OperationQueueStore>((set, get) => 
   listenersRegistered: false,
   registrationPromise: null,
   initializeOperationQueue: () => initializeOperationQueue({ get, set }),
+  releaseOperationListeners: () => releaseOperationListeners({ get, set }),
   loadPersistedOperationLogs: async () => {
     try {
       const persistedLogs = await tauriApi.getOperationLogs(MAX_LOGS);

@@ -279,7 +279,7 @@ describe("app settings helpers", () => {
   it("restarts the backend file watcher when saved scan roots change", () => {
     const settingsSource = readFileSync(resolve("src-tauri/src/settings.rs"), "utf8");
     const mainSource = readFileSync(resolve("src-tauri/src/main.rs"), "utf8");
-    const runtimeProvidersSource = readFileSync(resolve("src/components/AppRuntimeProviders.tsx"), "utf8");
+    const runtimeProvidersSource = readFileSync(resolve("src/hooks/useRuntimeSettings.ts"), "utf8") + readFileSync(resolve("src/components/AppRuntimeProviders.tsx"), "utf8");
     const i18nSource = readFileSync(resolve("src/i18n/dictionary.ts"), "utf8");
 
     expect(mainSource).toContain("FileWatcherManager::default()");
@@ -317,7 +317,7 @@ describe("app settings helpers", () => {
     const appControlSource = readFileSync(resolve("src-tauri/src/app_control.rs"), "utf8");
     const mainSource = readFileSync(resolve("src-tauri/src/main.rs"), "utf8");
     const settingsViewSource = readFileSync(resolve("src/views/settings/SettingsView.tsx"), "utf8");
-    const runtimeProvidersSource = readFileSync(resolve("src/components/AppRuntimeProviders.tsx"), "utf8");
+    const runtimeProvidersSource = readFileSync(resolve("src/hooks/useRuntimeSettings.ts"), "utf8") + readFileSync(resolve("src/components/AppRuntimeProviders.tsx"), "utf8");
 
     expect(appControlSource).toContain("get_global_hotkey_status");
     expect(appControlSource).toContain("register_global_search_hotkey");

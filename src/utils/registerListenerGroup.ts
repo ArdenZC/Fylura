@@ -19,14 +19,17 @@ async function cleanupInReverse(cleanups: readonly ListenerCleanup[]) {
  * when a later registration fails.
  */
 export async function registerListenerGroup(
-  registrations: readonly ListenerRegistration[]
+  registrations: readonly ListenerRegistration[],
+  signal?: AbortSignal
 ): Promise<() => Promise<void>> {
   const cleanups: ListenerCleanup[] = [];
   try {
     for (const register of registrations) {
+      signal?.throwIfAborted();
       const cleanup = await register();
       if (typeof cleanup !== "function") throw new Error("Listener registration did not return a cleanup function.");
       cleanups.push(cleanup);
+      signal?.throwIfAborted();
     }
   } catch (error) {
     try {

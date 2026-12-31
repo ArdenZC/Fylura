@@ -107,6 +107,7 @@ export interface ScanManagerStore {
   listenersRegistered: boolean;
   registrationPromise: Promise<void> | null;
   unlisteners: UnlistenFn[];
+  releaseScanListeners: () => void;
   initializeScanListeners: () => Promise<void>;
   refreshManagedScanState: () => Promise<void>;
   setDefaultScanRoots: (roots: ScanRootSetting[]) => void;
@@ -251,11 +252,11 @@ function setManagedSessionState(input: {
   }));
 }
 
-async function hydrateManagedScanState() {
+async function hydrateManagedScanState(signal?: AbortSignal) {
   const request = activeManagedRequest;
   if (request) {
     const snapshot = await tauriApi.startManagedScan(request);
-    applyManagedStartSnapshot(snapshot);
+    if (!signal?.aborted) applyManagedStartSnapshot(snapshot);
     return;
   }
 
@@ -265,8 +266,9 @@ async function hydrateManagedScanState() {
     ?? (await tauriApi.listScanRuns(undefined, undefined, 100))
       .find((run) => run.parentSessionId && ["queued", "running", "cancelling"].includes(run.status))
       ?.parentSessionId;
-  if (!sessionId) return;
+  if (!sessionId || signal?.aborted) return;
   const snapshot = await tauriApi.getManagedScanSnapshot(sessionId);
+  if (signal?.aborted) return;
   activeManagedSessionId = sessionId;
   applyManagedStartSnapshot({
     session: snapshot.session,
@@ -314,6 +316,8 @@ async function askForScanPath() {
   return selectedPath?.trim() ?? "";
 }
 
+let scanListeners: AbortController | undefined;
+
 export const useScanManagerStore = create<ScanManagerStore>((set, get) => ({
   selectedFolders: [],
   defaultScanRoots: [],
@@ -330,21 +334,30 @@ export const useScanManagerStore = create<ScanManagerStore>((set, get) => ({
   listenersRegistered: false,
   registrationPromise: null,
   unlisteners: [],
+  releaseScanListeners: () => {
+    scanListeners?.abort();
+    scanListeners = undefined;
+    const previous = get().unlisteners;
+    set({ listenersRegistered: false, registrationPromise: null, unlisteners: [] });
+    for (const release of previous) void release();
+  },
   initializeScanListeners: () => {
     if (get().listenersRegistered) return Promise.resolve();
     const registrationPromise = get().registrationPromise;
     if (registrationPromise) return registrationPromise;
 
+    const { signal } = scanListeners = new AbortController();
     const promise = (async () => {
       try {
         try {
-          await hydrateManagedScanState();
+          await hydrateManagedScanState(signal);
         } catch {
           // Listener registration remains available when optional startup
           // hydration is temporarily unavailable.
         }
         const unlistenGroup = await registerListenerGroup([
           () => tauriApi.onManagedScanEvent(async (event) => {
+            if (signal.aborted) return;
             if (event.parentSessionId !== activeManagedSessionId) return;
             const state = useScanManagerStore.getState();
             const previousRun = state.scanRuns.find((run) => run.id === event.runId);
@@ -360,8 +373,9 @@ export const useScanManagerStore = create<ScanManagerStore>((set, get) => ({
             if (decision === "ignore") return;
             if (decision === "refresh") {
               try {
-                await hydrateManagedScanState();
+                await hydrateManagedScanState(signal);
               } catch (error) {
+                if (signal.aborted) return;
                 set((current) => ({
                   scanState: { ...current.scanState, error: readableError(error) }
                 }));
@@ -394,6 +408,7 @@ export const useScanManagerStore = create<ScanManagerStore>((set, get) => ({
             });
           }),
           () => tauriApi.onScanProgress((progress) => {
+            if (signal.aborted) return;
             if (progress.jobId !== activeScanJobId) return;
             set((state) => ({
               scanState: {
@@ -405,6 +420,7 @@ export const useScanManagerStore = create<ScanManagerStore>((set, get) => ({
             }));
           }),
           () => tauriApi.onScanBatch((batch: ScanBatchPayload) => {
+            if (signal.aborted) return;
             if (batch.jobId !== activeScanJobId) return;
             set((state) => ({
               scanState: {
@@ -416,6 +432,7 @@ export const useScanManagerStore = create<ScanManagerStore>((set, get) => ({
             }));
           }),
           () => tauriApi.onScanComplete((summary: ScanSummary) => {
+            if (signal.aborted) return;
             if (summary.jobId !== activeScanJobId) return;
             set((state) => ({
               scanState: {
@@ -427,12 +444,14 @@ export const useScanManagerStore = create<ScanManagerStore>((set, get) => ({
             }));
           }),
           () => tauriApi.onScanCanceled((summary: ScanSummary) => {
+            if (signal.aborted) return;
             if (summary.jobId !== activeScanJobId) return;
             set((state) => ({
               scanState: { ...state.scanState, status: "canceled", progress: summary, error: null }
             }));
           }),
           () => tauriApi.onScanError((payload) => {
+            if (signal.aborted) return;
             if (payload.jobId !== activeScanJobId) return;
             set((state) => ({
               scanState: {
@@ -456,10 +475,12 @@ export const useScanManagerStore = create<ScanManagerStore>((set, get) => ({
             }));
           }),
           () => tauriApi.onDedupeProgress((payload) => {
+            if (signal.aborted) return;
             if (!isCurrentDedupeEvent(payload, activeDedupeParentScanJobId, activeDedupeJobId)) return;
             activeDedupeJobId ??= payload.dedupeJobId;
           }),
           () => tauriApi.onDedupeComplete((payload: DedupeCompletePayload) => {
+            if (signal.aborted) return;
             if (!isCurrentDedupeEvent(payload, activeDedupeParentScanJobId, activeDedupeJobId)) return;
             activeDedupeJobId = null;
             activeDedupeParentScanJobId = null;
@@ -467,9 +488,11 @@ export const useScanManagerStore = create<ScanManagerStore>((set, get) => ({
               void refreshManagedViews();
             }
           })
-        ]);
+        ], signal);
+        if (signal.aborted) return void unlistenGroup();
         set({ listenersRegistered: true, registrationPromise: null, unlisteners: [unlistenGroup] });
       } catch (error) {
+        if (signal.aborted) return;
         set((state) => ({
           registrationPromise: null,
           scanState: { ...state.scanState, status: "error", error: readableError(error) }

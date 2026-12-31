@@ -197,10 +197,10 @@ describe("scan manager progress callbacks", () => {
       "utf8"
     );
     const start = storeSource.indexOf("tauriApi.onScanError");
-    const scanErrorHandler = storeSource.slice(
-      start,
-      storeSource.indexOf("])", start)
-    );
+    const end = storeSource.indexOf("tauriApi.onDedupeProgress", start);
+    expect(start).toBeGreaterThan(0);
+    expect(end).toBeGreaterThan(start);
+    const scanErrorHandler = storeSource.slice(start, end);
 
     expect(scanErrorHandler).not.toContain('status: "error"');
     expect(scanErrorHandler).toContain("progress.errors");

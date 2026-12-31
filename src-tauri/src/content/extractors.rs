@@ -316,6 +316,9 @@ pub(super) fn pdf_text_extraction_with_limits_and_hook(
                 return Ok(pdf_stop_extraction(stop));
             }
         }
+        if let Err(stop) = state.finish_page() {
+            return Ok(pdf_stop_extraction(stop));
+        }
     }
     if accumulator.text.trim().is_empty() {
         return blocked("ocr_only_or_no_text_layer");
@@ -723,7 +726,7 @@ fn parse_pdf_text_stream(
                     accumulator.push_mapped_bytes(&decoded, state.map(maps, &empty));
                 }
             }
-            _ => index += state.advance(&stream[index..], page),
+            _ => index += state.advance(&stream[index..], page)?,
         }
     }
     Ok(())

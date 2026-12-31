@@ -9,6 +9,7 @@ use std::{
 };
 
 pub(super) mod objects;
+mod visibility;
 mod xref;
 
 const AMBIGUOUS: PdfStop = PdfStop::Limit("content_pdf_ambiguous_revision");
@@ -210,16 +211,23 @@ impl<'a> Graph<'a> {
         }
         let tree = catalog.field(b"/Pages").ok_or(AMBIGUOUS)?.reference()?;
         let mut visited = HashSet::new();
-        let mut stack = vec![(tree, None)];
+        let mut stack = vec![(tree, None, None)];
         let mut pages = Vec::new();
         let mut remaining = PDF_MAX_OBJECTS;
-        while let Some((id, inherited)) = stack.pop() {
+        while let Some((id, inherited, inherited_box)) = stack.pop() {
             pdf_budget_check(visited.len(), bytes.len(), deadline, cancel)?;
             if !visited.insert(id) {
                 return Err(AMBIGUOUS);
             }
             let node = &self.get(id)?.value;
             let resources = node.field(b"/Resources").or(inherited);
+            let media = node.field(b"/MediaBox").or(inherited_box);
+            if let Some(crop) = node.field(b"/CropBox") {
+                let area = visibility::bounds(self.resolve(crop)?)?;
+                if area != visibility::bounds(self.resolve(media.ok_or(AMBIGUOUS)?)?)? {
+                    return Err(AMBIGUOUS);
+                }
+            }
             match node.kind() {
                 b"/Pages" => {
                     let kids = self.resolve(node.field(b"/Kids").ok_or(AMBIGUOUS)?)?;
@@ -228,7 +236,7 @@ impl<'a> Graph<'a> {
                     };
                     remaining = remaining.checked_sub(kids.len()).ok_or(AMBIGUOUS)?;
                     for kid in kids.iter().rev() {
-                        stack.push((kid.reference()?, resources));
+                        stack.push((kid.reference()?, resources, media));
                     }
                 }
                 b"/Page" => {
@@ -242,7 +250,12 @@ impl<'a> Graph<'a> {
                     let Some(contents) = node.field(b"/Contents") else {
                         continue;
                     };
-                    let mut page = Page::default();
+                    let mut page = Page {
+                        bounds: media
+                            .map(|v| visibility::bounds(self.resolve(v)?))
+                            .transpose()?,
+                        ..Page::default()
+                    };
                     let refs = match self.resolve(contents)? {
                         Value::Array(list) => list.as_slice(),
                         _ => std::slice::from_ref(contents),
@@ -279,6 +292,7 @@ impl<'a> Graph<'a> {
 
 #[derive(Default)]
 pub(super) struct Page<'a> {
+    bounds: Option<[f64; 4]>,
     pub(super) streams: Vec<usize>,
     pub(super) fonts: HashMap<&'a [u8], usize>,
 }
@@ -288,6 +302,7 @@ pub(super) struct TextState {
     active: Option<usize>,
     in_text: bool,
     array: bool,
+    visibility: visibility::Visibility,
 }
 
 pub(super) type Maps = HashMap<usize, HashMap<Vec<u8>, String>>;
@@ -309,12 +324,21 @@ impl TextState {
         self.array || matches!(token(&mut rest), Some(b"Tj" | b"'" | b"\""))
     }
 
-    pub(super) fn advance(&mut self, bytes: &[u8], page: &Page<'_>) -> usize {
+    pub(super) fn finish_page(&self) -> Result<(), PdfStop> {
+        if self.in_text || self.array || !self.visibility.complete() {
+            Err(AMBIGUOUS)
+        } else {
+            Ok(())
+        }
+    }
+
+    pub(super) fn advance(&mut self, bytes: &[u8], page: &Page<'_>) -> Result<usize, PdfStop> {
         let mut rest = bytes;
-        let Some(op) = token(&mut rest) else {
-            return bytes.len();
-        };
+        let op = token(&mut rest).ok_or(AMBIGUOUS)?;
+        self.visibility.observe(op, &mut rest, page.bounds)?;
         match op {
+            b"BT" if self.in_text => return Err(AMBIGUOUS),
+            b"ET" if !self.in_text || self.array => return Err(AMBIGUOUS),
             b"BT" => {
                 self.in_text = true;
                 self.array = false;
@@ -344,7 +368,7 @@ impl TextState {
             }
             _ => {}
         }
-        bytes.len() - rest.len()
+        Ok(bytes.len() - rest.len())
     }
 }
 
@@ -400,6 +424,41 @@ mod tests {
             assert!(out.text.is_empty());
         }
     }
+    #[test]
+    fn visibility_guards_apply_to_operators_and_discard_earlier_page_text() {
+        for extra in [
+            "BT 3 Tr (invisible) Tj ET",
+            "BT 3\0Tr (invisible) Tj ET",
+            "q 0 0 1 1 re W* n",
+            "/Span <</MCID 4 /OC 8 0 R>> BDC BT (optional) Tj ET EMC",
+            "q 1 1 1 rg BT (white) Tj ET Q",
+            "/OC /Layer BDC BT (hidden) Tj ET EMC",
+            "q 0 0 100 30 re f Q",
+            "/Form Do",
+            "/Fade gs",
+            "W n",
+            "1 g",
+            "BT (unfinished) Tj",
+        ] {
+            let out = extract(&[
+                "<< /Type/Catalog /Pages 2 0 R >>",
+                "<< /Type/Pages /Kids [3 0 R] >>",
+                "<< /Type/Page /Contents [4 0 R 5 0 R] >>",
+                &stream("BT (before) Tj ET"),
+                &stream(extra),
+            ]);
+            assert_eq!(out.status, "blocked", "{extra}");
+            assert!(out.text.is_empty());
+        }
+        let out = extract(&[
+            "<< /Type/Catalog /Pages 2 0 R >>",
+            "<< /Type/Pages /Kids [3 0 R] >>",
+            "<< /Type/Page /Contents 4 0 R >>",
+            &stream("BT 0 Tr (3 Tr Do BDC f) Tj ET"),
+        ]);
+        assert_eq!(out.text, "3 Tr Do BDC f");
+    }
+
     #[test]
     fn walks_only_reachable_pages_in_kids_and_contents_order() {
         let result = extract(&[

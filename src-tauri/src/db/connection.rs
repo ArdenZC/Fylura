@@ -359,7 +359,19 @@ impl Database {
         path: impl AsRef<Path>,
         cancel: super::upgrade::UpgradeCancellation,
     ) -> Result<Self, DbError> {
-        Self::open_with_connection_hook_policy(path, cancel, None, Duration::ZERO)
+        Self::open_with_connection_hook_policy(path, cancel, None, Duration::ZERO, true)
+    }
+
+    /// Startup fast path. A concurrent change after the version probe must
+    /// never admit a hidden upgrade in the background or on the UI thread.
+    pub fn open_current_or_new(path: impl AsRef<Path>) -> Result<Self, DbError> {
+        Self::open_with_connection_hook_policy(
+            path,
+            Arc::new(AtomicBool::new(false)),
+            None,
+            Duration::ZERO,
+            false,
+        )
     }
 
     #[cfg(test)]
@@ -372,6 +384,7 @@ impl Database {
             Arc::new(AtomicBool::new(false)),
             Some(install_candidate_hooks),
             Duration::ZERO,
+            true,
         )
     }
 
@@ -385,6 +398,7 @@ impl Database {
             Arc::new(AtomicBool::new(false)),
             None,
             recovery_delay,
+            true,
         )
     }
 
@@ -393,6 +407,7 @@ impl Database {
         cancel: super::upgrade::UpgradeCancellation,
         _test_hook_policy: Option<bool>,
         recovery_delay: Duration,
+        allow_upgrade: bool,
     ) -> Result<Self, DbError> {
         super::upgrade::check_cancelled(&cancel)?;
         let path = path.as_ref().to_path_buf();
@@ -428,7 +443,7 @@ impl Database {
             .build(manager)?;
         {
             let conn = pool.get()?;
-            super::schema::migrate_with_cancellation(&conn, cancel)?;
+            super::schema::open_schema(&conn, cancel, allow_upgrade)?;
         }
 
         let database = Self {

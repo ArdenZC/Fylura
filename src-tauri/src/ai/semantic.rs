@@ -522,7 +522,7 @@ fn valid_target_template_option(value: Option<&str>) -> bool {
     value.is_none_or(valid_target_template)
 }
 
-fn valid_target_template(value: &str) -> bool {
+pub(crate) fn valid_target_template(value: &str) -> bool {
     if value.is_empty()
         || value.len() > 512
         || value.starts_with('/')

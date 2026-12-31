@@ -103,6 +103,51 @@ pub(super) struct CapturedFolder {
 struct CapturedSource {
     row: IndexedFileRow,
     identity: FileIdentityFingerprint,
+    keep: Option<&'static str>,
+}
+
+const KEPT_LINK: &str = "one_off_unsupported_entry_kept";
+const KEPT_CLOUD: &str = "one_off_cloud_not_local";
+
+fn keep_reason(path: &Path, metadata: &std::fs::Metadata) -> Option<&'static str> {
+    if metadata.is_symlink() || (!metadata.is_dir() && !metadata.is_file()) {
+        return Some(KEPT_LINK);
+    }
+    #[cfg(windows)]
+    {
+        use crate::platform::windows::cloud_metadata;
+        use std::os::windows::fs::MetadataExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+        if cloud_metadata::metadata_needs_download(metadata) {
+            return Some(KEPT_CLOUD);
+        }
+        if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return match cloud_metadata::cloud_entry_locality(path, metadata.is_dir()) {
+                Some(true) => None,
+                Some(false) => Some(KEPT_CLOUD),
+                None => Some(KEPT_LINK),
+            };
+        }
+    }
+    #[cfg(target_os = "macos")]
+    if metadata.is_file()
+        && !matches!(
+            crate::platform::macos::file_semantics::content_read_eligibility(path),
+            crate::platform::macos::file_semantics::MacContentReadEligibility::Eligible
+        )
+    {
+        return Some(KEPT_CLOUD);
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    let _ = path;
+    None
+}
+
+fn valid_group_target(template: &str) -> bool {
+    crate::ai::semantic::valid_target_template(template)
+        && template.split('/').all(|part| {
+            part.trim() == part && crate::file_ops::validate_safe_file_name(part).is_ok()
+        })
 }
 
 pub(super) fn is_source_id(id: &str) -> bool {
@@ -131,35 +176,55 @@ pub(super) fn capture_folder(
     if paths.len() > MAX_ITEMS {
         return Err(validation("one_off_folder_too_large"));
     }
-    // Match the existing transfer admission: capture through the selected
-    // namespace, then use canonical backend paths. In particular macOS /var
-    // and /tmp aliases must not leak into missing-parent creation proofs.
-    let path = path.canonicalize()?;
-    let paths = paths
-        .into_iter()
-        .map(|source| {
-            file_namespace_fingerprint(&source).map_err(DbError::Validation)?;
-            source.canonicalize().map_err(DbError::from)
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    let expected = paths.iter().cloned().collect::<HashSet<_>>();
-    if expected.len() != paths.len() || paths.iter().any(|p| p.parent() != Some(path.as_path())) {
+    // Resolve the selected parent only. Canonicalizing a child first could
+    // follow a link outside that parent or touch an offline provider.
+    let root_meta = std::fs::symlink_metadata(&path)?;
+    if !root_meta.is_dir() || keep_reason(&path, &root_meta).is_some() {
         return Err(validation("one_off_folder_source_invalid"));
     }
-    let actual = std::fs::read_dir(&path)?
-        .take(MAX_ITEMS + 1)
-        .map(|entry| entry.map(|entry| entry.path()))
-        .collect::<Result<HashSet<_>, _>>()?;
-    if actual != expected {
-        return Err(validation("one_off_folder_changed_or_incomplete"));
-    }
-    let mut sources = Vec::with_capacity(paths.len());
-    for path in paths {
-        let metadata = std::fs::symlink_metadata(&path)?;
-        if metadata.is_symlink() || (!metadata.is_dir() && !metadata.is_file()) {
-            return Err(validation("one_off_source_type_unsupported"));
+    let path = path.canonicalize()?;
+    let mut expected = HashSet::new();
+    for source in paths {
+        let Some(name) = source.file_name() else {
+            return Err(validation("one_off_folder_source_invalid"));
+        };
+        if source
+            .parent()
+            .ok_or_else(|| validation("one_off_folder_source_invalid"))?
+            .canonicalize()?
+            != path
+            || !expected.insert(name.to_owned())
+        {
+            return Err(validation("one_off_folder_source_invalid"));
         }
-        let identity = file_namespace_fingerprint(&path).map_err(DbError::Validation)?;
+    }
+    let mut sources = Vec::with_capacity(expected.len());
+    for entry in std::fs::read_dir(&path)?.take(MAX_ITEMS + 1) {
+        if sources.len() >= MAX_ITEMS {
+            return Err(validation("one_off_folder_too_large"));
+        }
+        let entry = entry?;
+        let path = entry.path();
+        let metadata = std::fs::symlink_metadata(&path)?;
+        let keep = keep_reason(&path, &metadata);
+        // Only backend-proven ineligible children may be missing from Browse.
+        // A new or omitted ordinary file invalidates the whole snapshot.
+        if !expected.remove(&entry.file_name()) && keep.is_none() {
+            return Err(validation("one_off_folder_changed_or_incomplete"));
+        }
+        let identity = if keep.is_some() {
+            // Display only. A blocked row has no executable native identity.
+            FileIdentityFingerprint {
+                size: metadata.len(),
+                modified_ns: None,
+                platform_volume_id: None,
+                platform_file_id: None,
+                quick_hash: None,
+                full_hash: None,
+            }
+        } else {
+            file_namespace_fingerprint(&path).map_err(DbError::Validation)?
+        };
         let id = format!("{SOURCE_PREFIX}{}", uuid::Uuid::new_v4());
         let name = path
             .file_name()
@@ -187,7 +252,14 @@ pub(super) fn capture_folder(
             mtime,
             metadata.is_dir(),
         );
-        sources.push(CapturedSource { row, identity });
+        sources.push(CapturedSource {
+            row,
+            identity,
+            keep,
+        });
+    }
+    if !expected.is_empty() {
+        return Err(validation("one_off_folder_changed_or_incomplete"));
     }
     Ok(CapturedFolder { path, sources })
 }
@@ -249,22 +321,25 @@ pub(super) fn persist_sources(
     )?;
     for source in &folder.sources {
         let row = &source.row;
-        conn.execute("INSERT INTO organization_plan_sources(id,plan_id,version,path,name,size,mtime,is_dir,identity_json) VALUES(?1,?2,1,?3,?4,?5,?6,?7,?8)",
-            params![row.id,plan_id,row.path,row.name,row.size,row.mtime,row.is_dir,serde_json::to_string(&source.identity)?])?;
+        conn.execute("INSERT INTO organization_plan_sources(id,plan_id,version,path,name,size,mtime,is_dir,identity_json,analysis_error) VALUES(?1,?2,1,?3,?4,?5,?6,?7,?8,?9)",
+            params![row.id,plan_id,row.path,row.name,row.size,row.mtime,row.is_dir,serde_json::to_string(&source.identity)?,source.keep])?;
     }
     Ok(())
 }
 
 pub(super) fn load_source(conn: &Connection, id: &str) -> Result<Option<IndexedFileRow>, DbError> {
-    let source = conn.query_row("SELECT path,name,size,mtime,is_dir,identity_json FROM organization_plan_sources WHERE id=?1", [id], |r| {
-        Ok((source_row(id,&r.get::<_,String>(0)?,&r.get::<_,String>(1)?,r.get(2)?,r.get(3)?,r.get(4)?),r.get::<_,String>(5)?))
+    let source = conn.query_row("SELECT path,name,size,mtime,is_dir,identity_json,analysis_error FROM organization_plan_sources WHERE id=?1", [id], |r| {
+        Ok((source_row(id,&r.get::<_,String>(0)?,&r.get::<_,String>(1)?,r.get(2)?,r.get(3)?,r.get(4)?),r.get::<_,String>(5)?,r.get::<_,Option<String>>(6)?))
     }).optional()?;
-    let Some((row, raw)) = source else {
+    let Some((row, raw, error)) = source else {
         return Ok(None);
     };
+    if matches!(error.as_deref(), Some(KEPT_LINK | KEPT_CLOUD)) {
+        return Ok(Some(row));
+    }
     let expected: FileIdentityFingerprint = serde_json::from_str(&raw)?;
     if std::fs::symlink_metadata(&row.path).map_or(true, |meta| {
-        meta.is_symlink() || meta.is_dir() != row.is_dir
+        keep_reason(Path::new(&row.path), &meta).is_some() || meta.is_dir() != row.is_dir
     }) {
         return Ok(None);
     }
@@ -285,6 +360,22 @@ pub(super) fn projection(
         [&row.id],
         |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
     )?;
+    if let Some(code @ (KEPT_LINK | KEPT_CLOUD)) = error.as_deref() {
+        let mut proposal = semantic::unavailable_proposal(row, code);
+        proposal.blocking_detail = Some(
+            if code == KEPT_CLOUD {
+                "Cloud content is unavailable locally. The item stays in place."
+            } else {
+                "Links and unsupported entries stay in place."
+            }
+            .into(),
+        );
+        return Ok(OrganizationCurrentProjection {
+            proposal,
+            preview: None,
+            semantic_explanation: None,
+        });
+    }
     if row.is_dir {
         let mut proposal = semantic::unavailable_proposal(row, "one_off_subdirectory_kept");
         proposal.blocking_detail = Some(
@@ -346,6 +437,9 @@ pub(super) fn projection(
         .as_deref()
         .or(assessment.target_template.as_deref())
         .unwrap_or(&assessment.file_type);
+    if !valid_group_target(template) {
+        return Err(validation("one_off_group_folder_invalid"));
+    }
     semantic_row.suggested_target_path = if assessment.suggested_action.as_str() == "Rename"
         && assessment.target_template.is_none()
         && edited_template.is_none()
@@ -423,11 +517,7 @@ pub(super) fn edit_group_target(
     items: &[OrganizationPlanItemDto],
     template: &str,
 ) -> Result<(), DbError> {
-    if !is_plan(conn, plan)?
-        || template.trim() != template
-        || template.chars().count() > 80
-        || crate::file_ops::validate_safe_file_name(template).is_err()
-    {
+    if !is_plan(conn, plan)? || template.chars().count() > 80 || !valid_group_target(template) {
         return Err(validation("one_off_group_folder_invalid"));
     }
     for item in items {
@@ -523,6 +613,21 @@ fn provider_kind_wire(provider: AIProviderKind) -> &'static str {
 }
 
 impl Database {
+    pub(crate) fn preflight_one_off_operation(
+        &self,
+        operation: &crate::file_ops::OperationPreviewRequest,
+    ) -> Result<(), String> {
+        if !is_source_id(&operation.file_id) {
+            return Ok(());
+        }
+        let path = Path::new(&operation.source_path);
+        let metadata = std::fs::symlink_metadata(path).map_err(|_| "one_off_source_changed")?;
+        if !metadata.is_file() || keep_reason(path, &metadata).is_some() {
+            return Err("one_off_source_unavailable".into());
+        }
+        self.validate_one_off_operation_identity(operation, &file_namespace_fingerprint(path)?)
+    }
+
     pub(crate) fn validate_one_off_operation_identity(
         &self,
         operation: &crate::file_ops::OperationPreviewRequest,
@@ -541,7 +646,9 @@ impl Database {
             .map_err(|e| e.to_string())?;
         let expected: FileIdentityFingerprint =
             serde_json::from_str(&raw).map_err(|e| e.to_string())?;
-        if operation.source_path != path
+        if expected.platform_volume_id.is_none()
+            || expected.platform_file_id.is_none()
+            || operation.source_path != path
             || actual.size != expected.size
             || actual.modified_ns != expected.modified_ns
             || actual.platform_volume_id != expected.platform_volume_id
@@ -671,7 +778,7 @@ impl Database {
             let wanted = request.item_ids.first().map(String::as_str);
             let candidate: Option<(String, String)> = conn.query_row(
                 "SELECT item.id,item.file_id_snapshot FROM organization_plan_items item JOIN organization_plan_sources source ON source.id=item.file_id_snapshot
-                 WHERE item.plan_id=?1 AND source.is_dir=0 AND source.assessment_json IS NULL AND item.validity NOT IN ('executed','executing') AND (?2 IS NULL OR item.id=?2) ORDER BY item.ordinal LIMIT 1",
+                 WHERE item.plan_id=?1 AND source.is_dir=0 AND source.assessment_json IS NULL AND COALESCE(source.analysis_error,'') NOT IN ('one_off_unsupported_entry_kept','one_off_cloud_not_local') AND item.validity NOT IN ('executed','executing') AND (?2 IS NULL OR item.id=?2) ORDER BY item.ordinal LIMIT 1",
                 params![request.plan_id,wanted], |r| Ok((r.get(0)?,r.get(1)?))).optional()?;
             let Some((item, id)) = candidate else {
                 return Ok(AnalyzeOrganizationPlanItemsResult {

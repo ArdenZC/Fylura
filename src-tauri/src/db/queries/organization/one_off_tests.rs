@@ -510,7 +510,24 @@ fn one_off_group_folder_edit_is_bounded_and_does_not_approve_items() {
         .to_string()
         .contains("folder_invalid"));
     let mut request = request;
-    request.edited_target_template = Some("Project Documents".into());
+    for invalid in [
+        "/root",
+        "C:/disk",
+        "A/../B",
+        "A//B",
+        "A/CON.txt",
+        "A/trailing.",
+        "A/ hidden",
+        r"A\B",
+    ] {
+        request.edited_target_template = Some(invalid.into());
+        assert!(
+            f.db.update_organization_plan_group_decision(request.clone())
+                .is_err(),
+            "{invalid}"
+        );
+    }
+    request.edited_target_template = Some("Study/Notes".into());
     let edited =
         f.db.update_organization_plan_group_decision(request)
             .unwrap()
@@ -534,9 +551,10 @@ fn one_off_group_folder_edit_is_bounded_and_does_not_approve_items() {
         .target_directory
         .as_ref()
         .unwrap()
-        .ends_with("Project Documents"));
+        .replace('\\', "/")
+        .ends_with("Study/Notes"));
     assert!(f.source.join("invoice.txt").exists());
-    assert!(!f.source.join("Project Documents").exists());
+    assert!(!f.source.join("Study/Notes").exists());
 }
 
 #[test]
@@ -1044,4 +1062,88 @@ fn organization_transfer_root_allows_regular_files_into_missing_children_only() 
         TransferAction::Move
     )
     .is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn one_off_omitted_link_is_blocked_and_never_followed() {
+    let f = Fixture::new();
+    let target = f.root.join("private.txt");
+    std::fs::write(&target, b"untouched").unwrap();
+    std::os::unix::fs::symlink(&target, f.source.join("link")).unwrap();
+    let paths = ["invoice.txt", "notes.txt", "Subfolder"]
+        .map(|n| f.source.join(n))
+        .to_vec();
+    let captured = capture_folder(f.source.clone(), paths).unwrap();
+    let plan =
+        f.db.materialize_one_off_folder("link".into(), None, captured)
+            .unwrap();
+    assert_eq!(plan.summary.blocked, 2);
+    assert_eq!(plan.summary.needs_analysis, 2);
+    assert_eq!(std::fs::read(target).unwrap(), b"untouched");
+}
+
+#[cfg(windows)]
+#[test]
+fn one_off_offline_file_is_blocked_at_capture_and_again_before_journal() {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        SetFileAttributesW, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_OFFLINE,
+    };
+    let f = Fixture::new();
+    let plan = f.plan();
+    let (file_id, source_path): (String, String) = f
+        .db
+        .conn()
+        .unwrap()
+        .query_row(
+            "SELECT id,path FROM organization_plan_sources WHERE plan_id=?1 AND name='invoice.txt'",
+            [&plan.id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    let op = crate::file_ops::OperationPreviewRequest {
+        id: "fixture".into(),
+        file_id,
+        source_path,
+        operation_type: "move".into(),
+        target_path: f
+            .source
+            .join("Study/Notes/invoice.txt")
+            .to_string_lossy()
+            .into_owned(),
+        old_name: "invoice.txt".into(),
+        new_name: "invoice.txt".into(),
+        is_executable: Some(true),
+    };
+    f.db.preflight_one_off_operation(&op).unwrap();
+    let wide = f
+        .source
+        .join("invoice.txt")
+        .as_os_str()
+        .encode_wide()
+        .chain(Some(0))
+        .collect::<Vec<_>>();
+    assert_ne!(
+        unsafe { SetFileAttributesW(wide.as_ptr(), FILE_ATTRIBUTE_OFFLINE) },
+        0
+    );
+    assert!(f.db.preflight_one_off_operation(&op).is_err());
+    assert!(load_source(&f.db.conn().unwrap(), &op.file_id)
+        .unwrap()
+        .is_none());
+    let paths = ["notes.txt", "Subfolder"]
+        .map(|n| f.source.join(n))
+        .to_vec();
+    let captured = capture_folder(f.source.clone(), paths).unwrap();
+    let plan =
+        f.db.materialize_one_off_folder("offline".into(), None, captured)
+            .unwrap();
+    assert_eq!(plan.summary.blocked, 2);
+    assert_eq!(plan.summary.needs_analysis, 1);
+    assert_ne!(
+        unsafe { SetFileAttributesW(wide.as_ptr(), FILE_ATTRIBUTE_NORMAL) },
+        0
+    );
+    assert!(!f.source.join("Study").exists());
 }

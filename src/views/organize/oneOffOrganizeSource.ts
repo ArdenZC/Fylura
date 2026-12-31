@@ -32,9 +32,12 @@ export async function withOneOffOrganizeSource<T>(
     const entries: BrowseEntry[] = [];
     while (page) {
       checkCancellation();
-      if ((page.skippedEntries ?? 0) > 0) throw new Error("one_off_folder_incomplete");
+      // Browse counts skipped rows cumulatively. Only the backend can prove
+      // they are blocked links or non-local items before materializing a Plan.
+      if (entries.length + page.entries.length + (page.skippedEntries ?? 0) > options.maxItems) {
+        throw new Error("one_off_folder_too_large");
+      }
       entries.push(...page.entries);
-      if (entries.length > options.maxItems) throw new Error("one_off_folder_too_large");
       if (!page.nextCursor) {
         if (page.completion !== "complete") throw new Error("one_off_folder_incomplete");
         return await consume({ folder, entries });

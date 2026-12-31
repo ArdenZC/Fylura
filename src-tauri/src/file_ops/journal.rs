@@ -22,6 +22,65 @@ pub(crate) fn apply_source_fingerprint(
     log.source_full_hash = fingerprint.full_hash.clone();
 }
 
+/// A successful handle-relative move already verified the digest before
+/// releasing the claim. Bind the destination to that object on both immediate
+/// and batch finalization. A later occupant must never acquire Undo rights.
+pub(super) fn bind_moved_file(log: &mut OperationLogDto, path: &Path) -> bool {
+    if !cfg!(windows)
+        || !matches!(
+            log.operation_type.as_str(),
+            "rename" | "move" | "move_rename" | "move_to_trash"
+        )
+        || log.source_full_hash.is_none()
+        || log.source_size.is_none()
+        || log.source_modified_ns.is_none()
+        || [
+            log.source_platform_file_id.as_deref(),
+            log.source_platform_volume_id.as_deref(),
+        ]
+        .iter()
+        .any(|id| id.is_none_or(|v| v.is_empty() || v == "0"))
+    {
+        return false;
+    }
+    if let Ok(current) = file_namespace_fingerprint(path) {
+        // Cross-volume publication needs its own independent copy proof.
+        if current.platform_volume_id != log.source_platform_volume_id
+            && log.operation_type != "rename"
+            && log.target_platform_volume_id != log.source_platform_volume_id
+        {
+            return false;
+        }
+        if current.platform_volume_id == log.source_platform_volume_id
+            && current.platform_file_id == log.source_platform_file_id
+            && Some(current.size) == log.source_size
+            && current.modified_ns.map(|ns| ns.to_string()) == log.source_modified_ns
+            && log
+                .target_platform_file_id
+                .as_ref()
+                .is_none_or(|id| Some(id) == current.platform_file_id.as_ref())
+            && log
+                .target_platform_volume_id
+                .as_ref()
+                .is_none_or(|id| Some(id) == current.platform_volume_id.as_ref())
+        {
+            log.target_platform_file_id = current.platform_file_id;
+            log.target_platform_volume_id = current.platform_volume_id;
+            log.target_full_hash.clone_from(&log.source_full_hash);
+            return true;
+        }
+    }
+    log.status = "manual_review".into();
+    log.can_undo = false;
+    log.can_restore = false;
+    log.operation_phase = "target_committed".into();
+    log.error_message = Some(
+        "target_committed_identity_mismatch: moved object changed before journal finalization"
+            .into(),
+    );
+    true
+}
+
 pub(crate) fn apply_target_fingerprint(
     log: &mut OperationLogDto,
     fingerprint: &FileIdentityFingerprint,

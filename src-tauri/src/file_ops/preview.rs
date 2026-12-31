@@ -210,6 +210,9 @@ pub(crate) fn execute_preview_operation_with_app_data(
         } else {
             PathBuf::from(&log.path_after)
         };
+        if super::journal::bind_moved_file(&mut log, &identity_path) {
+            return log;
+        }
         if cfg!(windows) && matches!(operation.operation_type.as_str(), "copy" | "duplicate") {
             if let Ok(mut target_fingerprint) =
                 crate::file_ops::identity::file_namespace_fingerprint(&identity_path)

@@ -137,6 +137,18 @@ fn m1_r4_manual_rename_preview_execute_history_restore_preserves_file_and_tags()
         let request = resolve_execute_selections(db, fixture.selection(&preview)).unwrap();
         let result = execute_moves_with_persistence(db, request).unwrap();
         assert_eq!(result.logs[0].status, "success");
+        #[cfg(windows)]
+        {
+            let mut log = result.logs[0].clone();
+            assert!(log.source_full_hash.is_some());
+            assert_eq!(log.target_full_hash, log.source_full_hash);
+            assert_eq!(log.target_platform_file_id, log.source_platform_file_id);
+            let impostor = fixture.root.join("impostor.txt");
+            fs::copy(&log.path_after, &impostor).unwrap();
+            assert!(super::journal::bind_moved_file(&mut log, &impostor));
+            assert_eq!(log.status, "manual_review");
+            assert!(!log.can_restore && !log.can_undo);
+        }
         assert!(!fixture.source.exists());
         assert_eq!(fs::read(&preview.target_path).unwrap(), b"owned fixture");
         let renamed_id = if legacy {

@@ -184,6 +184,45 @@ pub fn capture_namespace_identity_only(
     .into_expected())
 }
 
+/// After verification through the still-open claim handle, check the
+/// directory entry against that handle. This function never authorizes an
+/// independent copy, a new claim, or historical recovery.
+pub(crate) fn verified_claim_path_matches(
+    verified: &ExpectedFileIdentity,
+    path: &Path,
+    cancel: Option<&AtomicBool>,
+    retained_regular_file: bool,
+) -> Result<bool, IdentityError> {
+    #[cfg(windows)]
+    if retained_regular_file
+        && verified.full_hash.is_some()
+        && verified.modified_ns.is_some()
+        && verified
+            .platform_file_id
+            .as_deref()
+            .is_some_and(|id| !id.is_empty() && id != "0")
+        && verified
+            .platform_volume_id
+            .as_deref()
+            .is_some_and(|id| !id.is_empty() && id != "0")
+    {
+        ensure_supported_entry(path)?;
+        let actual = capture_namespace_identity_only(path, cancel)?;
+        return Ok(verified.platform_volume_id == actual.platform_volume_id
+            && verified.platform_file_id == actual.platform_file_id
+            && verified.size == actual.size
+            && verified.modified_ns == actual.modified_ns);
+    }
+    #[cfg(not(windows))]
+    let _ = retained_regular_file;
+    let observed = if verified.full_hash.is_some() || verified.sample_hash.is_some() {
+        capture_namespace_identity(path, cancel)
+    } else {
+        capture_namespace_identity_only(path, cancel)
+    }?;
+    Ok(identity_matches(verified, &observed))
+}
+
 pub fn identity_matches(expected: &ExpectedFileIdentity, actual: &ExpectedFileIdentity) -> bool {
     identity_components_match(expected, actual)
         && modified_time_matches(expected.modified_ns, actual.modified_ns)

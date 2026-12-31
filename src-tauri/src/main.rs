@@ -36,6 +36,19 @@ fn qualification_startup_checkpoint(name: &str) {
 fn main() {
     qualification_startup_checkpoint("process_main_entered");
     let launch_args = std::env::args().collect::<Vec<_>>();
+    #[cfg(all(windows, not(feature = "native-qa")))]
+    if launch_args
+        .get(1)
+        .is_some_and(|arg| arg == "--fylura-uninstall-verify-user")
+    {
+        match fylura_tauri::uninstall::verify_interactive_owner() {
+            Ok(()) => std::process::exit(0),
+            Err(error) => {
+                eprintln!("{error}");
+                std::process::exit(2);
+            }
+        }
+    }
     #[cfg(all(
         any(target_os = "windows", target_os = "macos"),
         not(feature = "native-qa")

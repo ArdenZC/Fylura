@@ -581,6 +581,11 @@ describe("W4-04 package NSIS lifecycle", () => {
     expect(fullCleanupEnabled).toBeGreaterThan(confirmationRequest);
     expect(uninstallSection.indexOf("Call un.ZCPrepareUninstallLifecycle")).toBeGreaterThan(fullCleanupEnabled);
     const startupCleanup = uninstallSection.indexOf("Call un.ZCRemoveFyluraStartup");
+    const account = uninstallSection.indexOf("--fylura-uninstall-verify-user");
+    expect(account).toBeGreaterThan(uninstallSection.indexOf("Call un.ZCPrepareUninstallLifecycle"));
+    expect(startupCleanup).toBeGreaterThan(account);
+    expect(uninstallSection.slice(account, startupCleanup)).toContain("Call un.ZCRecoverUninstallReversible");
+    expect(uninstallSection.slice(account, startupCleanup)).toContain("Quit");
     const mainDelete = uninstallSection.indexOf('Delete "$INSTDIR\\${MAINBINARYNAME}.exe"');
     expect(startupCleanup).toBeGreaterThan(uninstallSection.indexOf("Call un.ZCPrepareUninstallLifecycle"));
     expect(startupCleanup).toBeLessThan(mainDelete);

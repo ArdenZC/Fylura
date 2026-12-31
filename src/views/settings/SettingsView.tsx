@@ -330,7 +330,6 @@ export function SettingsView() {
       organizeRootMode,
       organizeRootPath,
       useLegacyBuiltinClassificationRules,
-      useLearnedRulesAsAutoRules
     },
     isLoadingSettings,
     updateSettings,
@@ -1358,7 +1357,7 @@ export function SettingsView() {
                     </div>
                   </SettingsControlGroup>
                   <SettingsControlGroup title={t("aiAdvancedPrivacy")} description={t("aiAdvancedPrivacyDesc")}>
-                    <SettingsSwitch id="settings-ai-learned-rules" label={t("aiLearnedRulesLabel")} description={t("aiLearnedRulesDesc")} checked={useLearnedRulesAsAutoRules} disabled={aiDependentControlsDisabled} onChange={(next) => void updateSettings({ useLearnedRulesAsAutoRules: next })} />
+                    <p className="text-sm text-[var(--zc-text-secondary)]">{t("aiLearnedRulesDesc")}</p>
                     <SettingsSwitch id="settings-ai-legacy-rules" label={t("aiLegacyRulesLabel")} description={t("aiLegacyRulesDesc")} checked={useLegacyBuiltinClassificationRules} disabled={aiDependentControlsDisabled} onChange={(next) => void updateSettings({ useLegacyBuiltinClassificationRules: next })} />
                     <SettingsSwitch id="settings-ai-force-json" label={t("aiForceJsonLabel")} description={t("aiForceJsonDesc")} checked={aiSettings.forceJsonOutput} disabled={aiDependentControlsDisabled} onChange={(next) => updateAISettings({ forceJsonOutput: next })} />
                     <SettingsSwitch id="settings-ai-thinking" label={t("aiThinkingLabel")} description={t("aiThinkingDesc")} checked={aiSettings.enableThinking} disabled={aiDependentControlsDisabled} onChange={(next) => updateAISettings({ enableThinking: next })} />

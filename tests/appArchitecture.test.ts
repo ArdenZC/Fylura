@@ -178,7 +178,8 @@ describe("app render architecture", () => {
     expect(settings).toContain('label={t("aiConcurrencyLabel")}');
     expect(settings).toContain("AI_CLASSIFICATION_LABEL_KEYS");
     expect(settings).toContain("t(AI_CLASSIFICATION_LABEL_KEYS[presetId])");
-    expect(settings).toContain('description={t("aiLearnedRulesDesc")}');
+    expect(settings).toContain('t("aiLearnedRulesDesc")');
+    expect(settings).not.toContain("settings-ai-learned-rules");
     expect(settings).toContain('label={t("aiLegacyRulesLabel")}');
     expect(settings).toContain('description={t("aiLegacyRulesDesc")}');
     expect(settings).toContain('label={t("aiCleanupEnabledLabel")}');

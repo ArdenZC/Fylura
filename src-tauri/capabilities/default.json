@@ -90,8 +90,6 @@
     "allow-update-user-rule-v2",
     "allow-set-user-rule-enabled-v2",
     "allow-delete-user-rule-v2",
-    "allow-confirm-classification",
-    "allow-correct-classification",
     "allow-execute-rules-for-scope-v2",
     "allow-get-content-scope-policy",
     "allow-get-content-catalog-revision",

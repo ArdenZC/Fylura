@@ -470,18 +470,6 @@ export interface RuleExecutionSummary {
   warning?: string;
 }
 
-export interface ClassificationCorrectionRequest {
-  fileType: FileType;
-  purpose: Purpose;
-  lifecycle: Lifecycle;
-  context: string;
-  riskLevel: RiskLevel;
-  suggestedAction: SuggestedAction;
-  targetTemplate: string;
-  suggestedName?: string;
-  reason?: string;
-}
-
 export interface ScanRootSetting {
   id: string;
   path: string;

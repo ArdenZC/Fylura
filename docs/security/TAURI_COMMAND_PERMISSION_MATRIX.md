@@ -168,8 +168,6 @@ compatibility contract.
 | `update_user_rule_v2` | `main_state_mutation` | main | Update canonical AST under rule/catalog revision CAS | default | yes | Rule Repository V2 update/CAS tests |
 | `set_user_rule_enabled_v2` | `main_state_mutation` | main | Independently enable/disable a user rule under rule/catalog CAS | default | yes | toggle separation tests |
 | `delete_user_rule_v2` | `main_state_mutation` | main | Confirmed source=user delete under rule/catalog CAS | default | yes | Rule Repository V2 delete tests |
-| `confirm_classification` | `main_state_mutation` | main | Persist user confirmation | default | yes | command permission contract |
-| `correct_classification` | `main_state_mutation` | main | Persist user correction | default | yes | command permission contract |
 | `execute_rules_for_scope_v2` | `main_state_mutation` | main | Load enabled rules from SQLite and update classification/suggestion metadata in a durable-ID scope | default | yes | backend-authoritative execution tests |
 | `get_content_scope_policy` | `read_only` | main | Read the consent policy for one durable File Library root | default | yes | content policy/CAS tests |
 | `get_content_catalog_revision` | `read_only` | main | Read the schema34 content catalog revision used by keyset search cursors | default | yes | content catalog/search tests |

@@ -1,10 +1,6 @@
 use super::*;
-use crate::window_auth::require_main_window;
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
-use sha2::{Digest, Sha256};
-use tauri::{Runtime, State, WebviewWindow};
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -18,11 +14,6 @@ pub struct ClassificationCorrectionRequest {
     pub target_template: String,
     pub suggested_name: Option<String>,
     pub reason: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct LearnedRuleHint {
-    pub summary: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -49,12 +40,13 @@ struct ClassificationSnapshot {
 impl Database {
     pub fn confirm_classification_for_file(&self, file_id: &str) -> Result<(), DbError> {
         let _catalog_guard = crate::db::catalog_execution_guard();
-        let row = indexed_file_by_id(self, file_id)?;
-        let source = classification_source(&row.matched_rules);
-        let keywords = extract_learning_keywords(&row.name, &row.path, &row.extension);
-        let snapshot = ClassificationSnapshot::from_row(&row, source, keywords);
         let mut conn = self.conn()?;
-        let tx = conn.transaction()?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let row = indexed_file_by_id(&tx, file_id)?;
+
+        let source = classification_source(&row.matched_rules);
+        let keywords = Vec::new();
+        let snapshot = ClassificationSnapshot::from_row(&row, source, keywords);
         insert_classification_history(&tx, &snapshot, true)?;
         tx.execute(
             "UPDATE files SET matched_rules = ?2 WHERE id = ?1",
@@ -63,9 +55,6 @@ impl Database {
                 append_matched_rule_marker(&row.matched_rules, "user_confirmed")?
             ],
         )?;
-        if let Some(rule) = learn_rule_from_confirmed_classification(&snapshot)? {
-            insert_learned_rule(&tx, &rule)?;
-        }
         crate::db::bump_library_query_revision_in_transaction(&tx)?;
         tx.commit()?;
         Ok(())
@@ -77,9 +66,21 @@ impl Database {
         correction: ClassificationCorrectionRequest,
     ) -> Result<(), DbError> {
         let _catalog_guard = crate::db::catalog_execution_guard();
-        let row = indexed_file_by_id(self, file_id)?;
+        let mut conn = self.conn()?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let row = indexed_file_by_id(&tx, file_id)?;
+
         let correction = sanitize_correction(correction)?;
-        let app_settings = crate::settings::get_app_settings(self)?;
+        let settings: Option<String> = rusqlite::OptionalExtension::optional(tx.query_row(
+            "SELECT value FROM app_settings WHERE key=?1",
+            [crate::settings::APP_SETTINGS_KEY],
+            |r| r.get(0),
+        ))?;
+        let app_settings: crate::settings::AppSettings = settings
+            .as_deref()
+            .map(serde_json::from_str)
+            .transpose()?
+            .unwrap_or_default();
         let suggested_target_path = build_target_path(
             &row,
             &correction.file_type,
@@ -99,9 +100,9 @@ impl Database {
         let original = ClassificationSnapshot::from_row(
             &row,
             classification_source(&row.matched_rules),
-            extract_learning_keywords(&row.name, &row.path, &row.extension),
+            Vec::new(),
         );
-        let keywords = extract_learning_keywords(&row.name, &row.path, &row.extension);
+        let keywords = Vec::new();
         let corrected = ClassificationSnapshot {
             file_id: row.id.clone(),
             file_name: row.name.clone(),
@@ -122,8 +123,6 @@ impl Database {
             matched_rules: vec!["user_correction".to_string()],
         };
 
-        let mut conn = self.conn()?;
-        let tx = conn.transaction()?;
         tx.execute(
             r#"
             UPDATE files
@@ -167,66 +166,10 @@ impl Database {
         )?;
         insert_classification_feedback(&tx, &original, &corrected)?;
         insert_classification_history(&tx, &corrected, true)?;
-        if let Some(rule) = learn_rule_from_correction(&corrected, &correction)? {
-            insert_learned_rule(&tx, &rule)?;
-        }
         crate::db::bump_library_query_revision_in_transaction(&tx)?;
         tx.commit()?;
         Ok(())
     }
-
-    pub fn learned_rule_hints(&self, limit: usize) -> Result<Vec<LearnedRuleHint>, DbError> {
-        let conn = self.conn()?;
-        let mut stmt = conn.prepare(
-            r#"
-            SELECT name, groups_json, action_json
-            FROM rules
-            WHERE source = 'learned'
-            ORDER BY priority DESC, weight DESC, updated_at DESC
-            LIMIT ?1
-            "#,
-        )?;
-        let rows = stmt.query_map(params![limit as i64], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, String>(2)?,
-            ))
-        })?;
-        let mut hints = Vec::new();
-        for row in rows {
-            let (name, groups_json, action_json) = row?;
-            let groups = serde_json::from_str::<Vec<RuleConditionGroup>>(&groups_json)?;
-            let action = serde_json::from_str::<RuleAction>(&action_json)?;
-            hints.push(LearnedRuleHint {
-                summary: learned_rule_summary(&name, &groups, &action),
-            });
-        }
-        Ok(hints)
-    }
-}
-
-#[tauri::command]
-pub fn confirm_classification<R: Runtime>(
-    window: WebviewWindow<R>,
-    db: State<'_, Database>,
-    file_id: String,
-) -> Result<(), String> {
-    require_main_window(&window)?;
-    db.confirm_classification_for_file(&file_id)
-        .map_err(|error| error.to_string())
-}
-
-#[tauri::command]
-pub fn correct_classification<R: Runtime>(
-    window: WebviewWindow<R>,
-    db: State<'_, Database>,
-    file_id: String,
-    correction: ClassificationCorrectionRequest,
-) -> Result<(), String> {
-    require_main_window(&window)?;
-    db.correct_classification_for_file(&file_id, correction)
-        .map_err(|error| error.to_string())
 }
 
 impl ClassificationSnapshot {
@@ -260,113 +203,10 @@ impl ClassificationCorrectionRequest {
     }
 }
 
-fn learn_rule_from_confirmed_classification(
-    snapshot: &ClassificationSnapshot,
-) -> Result<Option<Rule>, DbError> {
-    learned_rule_from_snapshot(snapshot, None)
-}
-
-fn learn_rule_from_correction(
-    snapshot: &ClassificationSnapshot,
-    correction: &ClassificationCorrectionRequest,
-) -> Result<Option<Rule>, DbError> {
-    learned_rule_from_snapshot(snapshot, Some(correction.target_template.as_str()))
-}
-
-pub(crate) fn extract_learning_keywords(name: &str, path: &str, extension: &str) -> Vec<String> {
-    if is_dangerous_learning_path(path) {
-        return Vec::new();
-    }
-    let mut keywords = Vec::new();
-    for token in tokenize_learning_text(name) {
-        push_learning_keyword(&mut keywords, token);
-    }
-    for parent in parent_segments(path).into_iter().rev().take(2) {
-        for token in tokenize_learning_text(&parent) {
-            push_learning_keyword(&mut keywords, token);
-        }
-    }
-    let extension = extension
-        .trim()
-        .trim_start_matches('.')
-        .to_ascii_lowercase();
-    if !extension.is_empty() && !COMMON_LEARNING_WORDS.contains(&extension.as_str()) {
-        push_learning_keyword(&mut keywords, format!("ext:{extension}"));
-    }
-    keywords.truncate(8);
-    keywords
-}
-
-fn learned_rule_from_snapshot(
-    snapshot: &ClassificationSnapshot,
-    target_template: Option<&str>,
-) -> Result<Option<Rule>, DbError> {
-    let keywords = extract_learning_keywords(
-        &snapshot.file_name,
-        &snapshot.file_path,
-        &snapshot.extension,
-    );
-    if keywords.is_empty() {
-        return Ok(None);
-    }
-    let mut groups = Vec::new();
-    for keyword in &keywords {
-        let (field, operator, value) = if let Some(extension) = keyword.strip_prefix("ext:") {
-            ("extension", "equals", Value::String(extension.to_string()))
-        } else if parent_segments(&snapshot.file_path)
-            .iter()
-            .any(|parent| parent.eq_ignore_ascii_case(keyword))
-        {
-            ("path", "contains", Value::String(keyword.clone()))
-        } else {
-            ("name", "contains", Value::String(keyword.clone()))
-        };
-        groups.push(RuleConditionGroup {
-            id: format!("learned_group_{}", stable_id(keyword)),
-            operator: "AND".into(),
-            conditions: vec![RuleCondition {
-                id: format!("learned_condition_{}", stable_id(keyword)),
-                field: field.into(),
-                operator: operator.into(),
-                value,
-            }],
-        });
-    }
-
-    let now = current_rule_timestamp();
-    let action = RuleAction {
-        purpose: Some(snapshot.purpose.clone().into()),
-        lifecycle: Some(snapshot.lifecycle.clone().into()),
-        context: (!snapshot.context.trim().is_empty()).then(|| snapshot.context.clone()),
-        risk_level: Some(snapshot.risk_level.clone().into()),
-        suggested_action: Some(snapshot.suggested_action.clone().into()),
-        target_template: target_template
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .map(ToString::to_string),
-        rename_template: (!snapshot.suggested_name.trim().is_empty())
-            .then(|| snapshot.suggested_name.clone()),
-    };
-    Ok(Some(Rule {
-        id: format!(
-            "learned_{}",
-            stable_id(&format!("{}:{}", snapshot.file_id, keywords.join("|")))
-        ),
-        name: format!("learned: {}", keywords.join(", ")),
-        source: "learned".into(),
-        enabled: false,
-        priority: 88.0,
-        weight: 85.0,
-        root_operator: "OR".into(),
-        groups,
-        action,
-        created_at: now.clone(),
-        updated_at: now,
-    }))
-}
-
-fn indexed_file_by_id(db: &Database, file_id: &str) -> Result<IndexedFileRow, DbError> {
-    let conn = db.conn()?;
+fn indexed_file_by_id(
+    conn: &rusqlite::Connection,
+    file_id: &str,
+) -> Result<IndexedFileRow, DbError> {
     conn.query_row(
         r#"
         SELECT f.id, f.path, f.name, f.extension, f.size,
@@ -381,9 +221,9 @@ fn indexed_file_by_id(db: &Database, file_id: &str) -> Result<IndexedFileRow, Db
                f.last_classified_at, f.classified_rule_version,
                f.last_classified_mtime, f.last_classified_size
         FROM files AS f
-        WHERE f.id = ?1
+        WHERE f.id = ?1 AND f.is_stale=0 AND f.is_dir=0
         "#,
-        params![file_id.trim()],
+        params![file_id],
         indexed_file_from_row,
     )
     .map_err(DbError::from)
@@ -450,44 +290,6 @@ fn insert_classification_feedback(
             current_unix_seconds()
         ],
     )?;
-    Ok(())
-}
-
-fn insert_learned_rule(conn: &rusqlite::Transaction<'_>, rule: &Rule) -> Result<(), DbError> {
-    conn.execute(
-        r#"
-        INSERT INTO rules (
-            id, name, source, enabled, priority, weight, root_operator,
-            groups_json, action_json, created_at, updated_at
-        )
-        VALUES (?1, ?2, 'learned', 1, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
-        ON CONFLICT(id) DO UPDATE SET
-            name = excluded.name,
-            source = 'learned',
-            enabled = 1,
-            priority = excluded.priority,
-            weight = excluded.weight,
-            root_operator = excluded.root_operator,
-            groups_json = excluded.groups_json,
-            action_json = excluded.action_json,
-            updated_at = excluded.updated_at
-        "#,
-        params![
-            rule.id,
-            rule.name,
-            rule.priority,
-            rule.weight,
-            rule.root_operator.as_str(),
-            serde_json::to_string(&rule.groups)?,
-            serde_json::to_string(&rule.action)?,
-            rule.created_at,
-            rule.updated_at
-        ],
-    )?;
-    // Learned insert/update/enable is an effective rule-catalog mutation. Keep
-    // the catalog revision in the same transaction so an execution snapshot
-    // cannot validate one ruleset and run another.
-    crate::db::queries::rules_repo::bump_catalog_revision_unconditional(conn)?;
     Ok(())
 }
 
@@ -621,165 +423,8 @@ fn append_matched_rule_marker(
     serde_json::to_string(&rules)
 }
 
-fn tokenize_learning_text(value: &str) -> Vec<String> {
-    let mut tokens = Vec::new();
-    let mut ascii = String::new();
-    let mut chinese = String::new();
-    for ch in value.chars() {
-        if ch.is_ascii_alphanumeric() {
-            if !chinese.is_empty() {
-                tokens.push(std::mem::take(&mut chinese));
-            }
-            ascii.push(ch.to_ascii_lowercase());
-        } else if is_cjk(ch) {
-            if !ascii.is_empty() {
-                tokens.push(std::mem::take(&mut ascii));
-            }
-            chinese.push(ch);
-        } else {
-            if !ascii.is_empty() {
-                tokens.push(std::mem::take(&mut ascii));
-            }
-            if !chinese.is_empty() {
-                tokens.push(std::mem::take(&mut chinese));
-            }
-        }
-    }
-    if !ascii.is_empty() {
-        tokens.push(ascii);
-    }
-    if !chinese.is_empty() {
-        tokens.push(chinese);
-    }
-    tokens
-}
-
-fn push_learning_keyword(keywords: &mut Vec<String>, token: String) {
-    let token = token.trim().trim_matches('.').to_string();
-    if token.is_empty() || keywords.iter().any(|existing| existing == &token) {
-        return;
-    }
-    let normalized = token.to_ascii_lowercase();
-    if COMMON_LEARNING_WORDS.contains(&normalized.as_str()) {
-        return;
-    }
-    if normalized.chars().all(|ch| ch.is_ascii_digit()) && normalized.chars().count() < 4 {
-        return;
-    }
-    if token.starts_with("ext:") {
-        keywords.push(token);
-        return;
-    }
-    let char_count = token.chars().count();
-    if char_count < 2 {
-        return;
-    }
-    keywords.push(token);
-}
-
-fn parent_segments(path: &str) -> Vec<String> {
-    let normalized = path.replace('\\', "/");
-    let mut parts = normalized
-        .split('/')
-        .filter(|part| !part.trim().is_empty())
-        .map(ToString::to_string)
-        .collect::<Vec<_>>();
-    if !parts.is_empty() {
-        parts.pop();
-    }
-    parts
-}
-
-fn is_dangerous_learning_path(path: &str) -> bool {
-    let lower = path.replace('\\', "/").to_ascii_lowercase();
-    lower.contains("/windows/")
-        || lower.ends_with("/windows")
-        || lower.contains("/program files/")
-        || lower.contains("/program files (x86)/")
-        || lower.contains("/programdata/")
-        || lower.contains("/system volume information/")
-        || matches!(
-            lower.as_str(),
-            "/" | "/system"
-                | "/usr"
-                | "/etc"
-                | "/var"
-                | "/bin"
-                | "/sbin"
-                | "/library"
-                | "/applications"
-                | "/private"
-        )
-        || [
-            "/system/",
-            "/usr/",
-            "/etc/",
-            "/var/",
-            "/bin/",
-            "/sbin/",
-            "/library/",
-            "/applications/",
-            "/private/",
-        ]
-        .iter()
-        .any(|prefix| lower.starts_with(prefix))
-}
-
-fn is_cjk(ch: char) -> bool {
-    ('\u{4e00}'..='\u{9fff}').contains(&ch)
-}
-
-fn stable_id(value: &str) -> String {
-    let digest = Sha256::digest(value.as_bytes());
-    digest
-        .iter()
-        .take(8)
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
-}
-
 fn new_learning_id(prefix: &str, _file_id: &str) -> String {
     crate::ids::new_job_id(prefix)
-}
-
-fn current_rule_timestamp() -> String {
-    current_unix_seconds().to_string()
-}
-
-fn learned_rule_summary(name: &str, groups: &[RuleConditionGroup], action: &RuleAction) -> String {
-    let patterns = groups
-        .iter()
-        .filter_map(|group| group.conditions.first())
-        .filter_map(condition_summary)
-        .take(3)
-        .collect::<Vec<_>>();
-    let target = [
-        action.purpose.as_deref(),
-        action.context.as_deref(),
-        action.lifecycle.as_deref(),
-    ]
-    .into_iter()
-    .flatten()
-    .filter(|value| !value.trim().is_empty())
-    .collect::<Vec<_>>()
-    .join(" / ");
-    if patterns.is_empty() || target.is_empty() {
-        name.to_string()
-    } else {
-        format!("包含 {} 的文件通常归类为 {}", patterns.join("、"), target)
-    }
-}
-
-fn condition_summary(condition: &RuleCondition) -> Option<String> {
-    match (
-        &condition.field[..],
-        &condition.operator[..],
-        &condition.value,
-    ) {
-        ("name" | "path", "contains", Value::String(value)) => Some(format!("\"{value}\"")),
-        ("extension", "equals", Value::String(value)) => Some(format!(".{value}")),
-        _ => None,
-    }
 }
 
 const FILE_TYPES: &[&str] = &[
@@ -828,11 +473,6 @@ const SUGGESTED_ACTIONS: &[&str] = &[
     "Review",
     "DeleteCandidate",
 ];
-const COMMON_LEARNING_WORDS: &[&str] = &[
-    "final", "copy", "new", "temp", "tmp", "old", "backup", "draft", "文件", "资料", "文档",
-    "新建", "副本", "最终", "临时",
-];
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -843,7 +483,7 @@ mod tests {
     };
 
     #[test]
-    fn confirm_writes_history_and_learned_rule() {
+    fn confirm_preserves_history_without_creating_a_rule() {
         let db = test_db();
         insert_learning_file(&db, "file-1", "/tmp/Scala/Scala试卷.pdf");
         db.confirm_classification_for_file("file-1")
@@ -858,13 +498,6 @@ mod tests {
                 |row| row.get(0),
             )
             .expect("confirmed");
-        let source: String = conn
-            .query_row(
-                "SELECT source FROM rules WHERE source = 'learned'",
-                [],
-                |row| row.get(0),
-            )
-            .expect("learned source");
         let matched_rules: String = conn
             .query_row(
                 "SELECT matched_rules FROM files WHERE id = 'file-1'",
@@ -873,7 +506,7 @@ mod tests {
             )
             .expect("matched rules");
         assert_eq!(confirmed, 1);
-        assert_eq!(source, "learned");
+        assert_eq!(row_count(&conn, "rules"), 0);
         assert!(matched_rules.contains("user_confirmed"));
     }
 
@@ -905,8 +538,7 @@ mod tests {
         insert_learning_file(&db, "file-1", "/tmp/Scala/Scala讲义.pdf");
         db.correct_classification_for_file("file-1", valid_correction())
             .expect("learn normal rule");
-        let learned = db.learned_rule_hints(20).expect("learned hints");
-        assert!(!learned.is_empty());
+        assert!(db.load_enabled_persisted_rules().unwrap().is_empty());
 
         insert_learning_file(&db, "file-2", "/tmp/Scala/passport Scala.pdf");
         db.execute_rules_for_paths(&["/tmp/Scala/passport Scala.pdf".to_string()], Vec::new())
@@ -923,14 +555,43 @@ mod tests {
     }
 
     #[test]
-    fn learned_rule_hints_include_user_habit_for_ai_prompt() {
+    fn correction_never_promotes_or_reenables_historical_learned_rows() {
         let db = test_db();
-        insert_learning_file(&db, "file-1", "/tmp/Scala/Scala试卷.pdf");
-        db.correct_classification_for_file("file-1", valid_correction())
-            .expect("correct classification");
-        let hints = db.learned_rule_hints(20).expect("hints");
-        assert!(hints.iter().any(|hint| hint.summary.contains("Scala")));
-        assert!(hints.iter().any(|hint| hint.summary.contains("Teaching")));
+        let conn = Connection::open(db.path()).unwrap();
+        conn.execute_batch(
+            "INSERT INTO rules(id,name,source,enabled,groups_json) VALUES
+          ('unsafe','old','learned',1,'invalid'), ('off','off','learned',0,'invalid');",
+        )
+        .unwrap();
+        insert_learning_file(&db, "one", "/Users/test/Desktop/a.pdf");
+        db.correct_classification_for_file("one", valid_correction())
+            .unwrap();
+        assert!(db.load_enabled_persisted_rules().unwrap().is_empty());
+        assert_eq!(row_count(&conn, "rules"), 2);
+        assert_eq!(
+            conn.query_row("SELECT enabled FROM rules WHERE id='off'", [], |r| r
+                .get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
+        assert_eq!(row_count(&conn, "classification_feedback"), 1);
+        for i in 0..16 {
+            let path = format!("/Users/test/Desktop/unrelated-{i}.pdf");
+            db.insert_file(InsertFileRequest {
+                id: format!("other{i}"),
+                name: format!("unrelated-{i}.pdf"),
+                path: path.clone(),
+                extension: "pdf".into(),
+                size: 1,
+                mtime: 1,
+                ctime: 1,
+                is_dir: false,
+                state_code: 0,
+            })
+            .unwrap();
+            db.execute_rules_for_paths(&[path], Vec::new()).unwrap();
+        }
+        assert_eq!(conn.query_row("SELECT COUNT(*) FROM files WHERE id!='one' AND (purpose='Teaching' OR matched_rules LIKE '%learned%')",[],|r| r.get::<_,i64>(0)).unwrap(),0);
     }
 
     #[test]

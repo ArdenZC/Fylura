@@ -566,8 +566,6 @@ fn main() {
             fylura_tauri::db::update_user_rule_v2,
             fylura_tauri::db::set_user_rule_enabled_v2,
             fylura_tauri::db::delete_user_rule_v2,
-            fylura_tauri::db::confirm_classification,
-            fylura_tauri::db::correct_classification,
             fylura_tauri::db::execute_rules_for_scope_v2,
             fylura_tauri::content::get_content_scope_policy,
             fylura_tauri::content::get_content_catalog_revision,

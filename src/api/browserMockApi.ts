@@ -15,7 +15,6 @@ import type {
   AddManagedScopeRequest,
   AiManagementStatus,
   AppSettings,
-  ClassificationCorrectionRequest,
   CleanupRestorePreview,
   CleanupRestoreResult,
   CleanupTrashBatch,
@@ -1296,10 +1295,6 @@ export async function mockInvokeCommand<T>(command: string, args?: Record<string
       return mockAIClassifyFiles(args) as T;
     case "classify_selected_files_with_ai":
       return mockAIClassifySelectedFiles(args) as T;
-    case "confirm_classification":
-      return undefined as T;
-    case "correct_classification":
-      return mockCorrectClassification(args) as T;
     case "list_user_rules_v2":
       return mockRules as T;
     case "get_rule_catalog_state":
@@ -4856,26 +4851,6 @@ function mockAIClassifyFiles(args?: Record<string, unknown>): RuleExecutionSumma
 function mockAIClassifySelectedFiles(args?: Record<string, unknown>): RuleExecutionSummary {
   const ids = new Set(Array.isArray(args?.fileIds) ? args.fileIds.map(String) : []);
   return applyMockAIClassification(mockFiles.filter((file) => ids.has(file.id)));
-}
-
-function mockCorrectClassification(args?: Record<string, unknown>): void {
-  const fileId = String(args?.fileId ?? "");
-  const correction = args?.correction as ClassificationCorrectionRequest | undefined;
-  const file = mockFiles.find((item) => item.id === fileId);
-  if (!file || !correction) return;
-  file.file_type = correction.fileType;
-  file.purpose = correction.purpose;
-  file.lifecycle = correction.lifecycle;
-  file.context = correction.context;
-  file.risk_level = correction.riskLevel;
-  file.suggested_action = correction.suggestedAction;
-  file.suggested_target_path = correction.targetTemplate;
-  file.suggested_name = correction.suggestedName ?? "";
-  file.classification_reason = correction.reason || "User corrected classification.";
-  file.classification_status = "classified";
-  file.matched_rules = ["learned:browser-mock"];
-  file.confidence = 1;
-  file.requires_confirmation = correction.riskLevel === "Sensitive" || correction.suggestedAction === "Review";
 }
 
 function applyMockAIClassification(files: FileRecord[]): RuleExecutionSummary {

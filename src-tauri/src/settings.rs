@@ -410,7 +410,6 @@ fn settings_affects_rule_catalog(previous: &AppSettings, next: &AppSettings) -> 
         || previous.organize_root_path != next.organize_root_path
         || previous.use_legacy_builtin_classification_rules
             != next.use_legacy_builtin_classification_rules
-        || previous.use_learned_rules_as_auto_rules != next.use_learned_rules_as_auto_rules
 }
 
 fn deserialize_scan_roots<'de, D>(deserializer: D) -> Result<Vec<ScanRootSetting>, D::Error>

@@ -9,7 +9,6 @@ import type {
   AIProviderPreset,
   AIRequestTrace,
   AISettings,
-  ClassificationCorrectionRequest,
   LibraryScope,
   RuleExecutionSummary,
   RuntimeCapabilities
@@ -24,12 +23,6 @@ export const aiApi = {
   },
   cancelAIClassification(): Promise<void> {
     return invokeCommand<void>("cancel_ai_classification");
-  },
-  confirmClassification(fileId: string): Promise<void> {
-    return invokeCommand<void>("confirm_classification", { fileId });
-  },
-  correctClassification(fileId: string, correction: ClassificationCorrectionRequest): Promise<void> {
-    return invokeCommand<void>("correct_classification", { fileId, correction });
   },
   getAISettings(): Promise<AISettings> {
     return invokeCommand<AISettings>("get_ai_settings");

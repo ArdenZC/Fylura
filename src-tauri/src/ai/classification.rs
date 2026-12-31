@@ -592,15 +592,13 @@ pub(crate) fn collect_selected_ai_classification_targets(
 pub(crate) fn build_ai_classification_prompt(
     targets: &[IndexedFileRow],
     settings: &AISettings,
-    learned_rules: &[String],
 ) -> Result<Vec<AIChatMessage>, String> {
-    build_ai_classification_prompt_with_ref_ids(targets, settings, learned_rules, None)
+    build_ai_classification_prompt_with_ref_ids(targets, settings, None)
 }
 
 fn build_ai_classification_prompt_with_ref_ids(
     targets: &[IndexedFileRow],
     settings: &AISettings,
-    learned_rules: &[String],
     ref_ids: Option<&[String]>,
 ) -> Result<Vec<AIChatMessage>, String> {
     let id_map = ref_ids
@@ -611,7 +609,7 @@ fn build_ai_classification_prompt_with_ref_ids(
         .zip(id_map.entries.iter())
         .map(|(row, entry)| ai_input_file_from_row(row, settings, &entry.ref_id))
         .collect::<Vec<_>>();
-    let user_prompt = build_ai_classification_prompt_body(&files, learned_rules)?;
+    let user_prompt = build_ai_classification_prompt_body(&files)?;
     Ok(vec![
         AIChatMessage {
             role: "system".to_string(),
@@ -628,7 +626,6 @@ pub(crate) fn call_ai_classification_provider(
     provider: &dyn AIProvider,
     settings: &AISettings,
     targets: &[IndexedFileRow],
-    learned_rules: &[String],
     retry_json_only: bool,
     ref_ids: Option<&[String]>,
     trace_context: Option<AITraceContext>,
@@ -640,12 +637,8 @@ pub(crate) fn call_ai_classification_provider(
     } else {
         settings.clone()
     };
-    let mut messages = build_ai_classification_prompt_with_ref_ids(
-        targets,
-        &prompt_settings,
-        learned_rules,
-        ref_ids,
-    )?;
+    let mut messages =
+        build_ai_classification_prompt_with_ref_ids(targets, &prompt_settings, ref_ids)?;
     if retry_json_only {
         messages.push(AIChatMessage {
             role: "user".to_string(),
@@ -982,20 +975,7 @@ fn classify_ai_targets_with_configured_provider(
         }
         AIProviderKind::Ollama => Arc::new(OllamaProvider::new(settings.clone())),
     };
-    let learned_rules = db
-        .learned_rule_hints(10)
-        .map_err(string_error)?
-        .into_iter()
-        .map(|hint| truncate_chars(&hint.summary, 80))
-        .collect::<Vec<_>>();
-    classify_ai_targets_with_provider(
-        db,
-        targets,
-        settings,
-        provider.as_ref(),
-        &learned_rules,
-        runtime,
-    )
+    classify_ai_targets_with_provider(db, targets, settings, provider.as_ref(), runtime)
 }
 
 fn classify_ai_targets_with_provider(
@@ -1003,7 +983,6 @@ fn classify_ai_targets_with_provider(
     targets: Vec<IndexedFileRow>,
     settings: &AISettings,
     provider: &dyn AIProvider,
-    learned_rules: &[String],
     runtime: Option<(&dyn AIClassificationProgressEmitter, &AtomicBool)>,
 ) -> Result<RuleExecutionSummary, String> {
     let job_id = crate::ids::new_job_id("ai-classification");
@@ -1085,7 +1064,6 @@ fn classify_ai_targets_with_provider(
             let queue = Arc::clone(&queue);
             let tx = tx.clone();
             let settings = settings.clone();
-            let learned_rules = learned_rules.to_vec();
             scope.spawn(move || loop {
                 let task = {
                     let mut queue = queue.lock().expect("classification queue poisoned");
@@ -1098,7 +1076,7 @@ fn classify_ai_targets_with_provider(
                 {
                     break;
                 }
-                let result = run_ai_classification_batch(provider, &settings, &learned_rules, task);
+                let result = run_ai_classification_batch(provider, &settings, task);
                 if tx.send(result).is_err() {
                     break;
                 }
@@ -1311,10 +1289,9 @@ impl AIClassificationBatchRunResult {
 fn run_ai_classification_batch(
     provider: &dyn AIProvider,
     settings: &AISettings,
-    learned_rules: &[String],
     task: AIClassificationBatchTask,
 ) -> AIClassificationBatchRunResult {
-    match resolve_ai_classification_batch(provider, settings, learned_rules, &task, 0) {
+    match resolve_ai_classification_batch(provider, settings, &task, 0) {
         Ok(resolution) => AIClassificationBatchRunResult::Success {
             task,
             results: resolution.results,
@@ -1332,7 +1309,6 @@ struct AIClassificationBatchResolution {
 fn resolve_ai_classification_batch(
     provider: &dyn AIProvider,
     settings: &AISettings,
-    learned_rules: &[String],
     task: &AIClassificationBatchTask,
     depth: usize,
 ) -> Result<AIClassificationBatchResolution, String> {
@@ -1346,7 +1322,6 @@ fn resolve_ai_classification_batch(
     let initial = call_and_parse_ai_classification_batch(
         provider,
         settings,
-        learned_rules,
         &task.rows,
         &task.ref_ids,
         false,
@@ -1358,7 +1333,6 @@ fn resolve_ai_classification_batch(
             let retry = call_and_parse_ai_classification_batch(
                 provider,
                 settings,
-                learned_rules,
                 &task.rows,
                 &task.ref_ids,
                 true,
@@ -1370,7 +1344,6 @@ fn resolve_ai_classification_batch(
                     return split_and_resolve_ai_batch(
                         provider,
                         settings,
-                        learned_rules,
                         task,
                         depth,
                         format!("{retry_error} 已尝试 JSON-only 重试；原始错误：{initial_error}"),
@@ -1423,7 +1396,6 @@ fn resolve_ai_classification_batch(
     match call_and_parse_ai_classification_batch(
         provider,
         settings,
-        learned_rules,
         &missing_task.rows,
         &missing_task.ref_ids,
         true,
@@ -1440,14 +1412,8 @@ fn resolve_ai_classification_batch(
             results.extend(missing_results);
         }
         Err(error) if should_split_ai_batch(&error) && missing_task.rows.len() > 1 => {
-            let split = split_and_resolve_ai_batch(
-                provider,
-                settings,
-                learned_rules,
-                &missing_task,
-                depth,
-                error,
-            )?;
+            let split =
+                split_and_resolve_ai_batch(provider, settings, &missing_task, depth, error)?;
             results.extend(split.results);
             warning_parts.extend(split.warning);
         }
@@ -1482,7 +1448,6 @@ fn resolve_ai_classification_batch(
 fn call_and_parse_ai_classification_batch(
     provider: &dyn AIProvider,
     settings: &AISettings,
-    learned_rules: &[String],
     rows: &[IndexedFileRow],
     ref_ids: &[String],
     retry_json_only: bool,
@@ -1492,7 +1457,6 @@ fn call_and_parse_ai_classification_batch(
         provider,
         settings,
         rows,
-        learned_rules,
         retry_json_only,
         Some(ref_ids),
         context,
@@ -1536,7 +1500,6 @@ fn task_for_subset(
 fn split_and_resolve_ai_batch(
     provider: &dyn AIProvider,
     settings: &AISettings,
-    learned_rules: &[String],
     task: &AIClassificationBatchTask,
     depth: usize,
     reason: String,
@@ -1555,10 +1518,8 @@ fn split_and_resolve_ai_batch(
         task.rows[midpoint..].to_vec(),
         task.ref_ids[midpoint..].to_vec(),
     );
-    let left =
-        resolve_ai_classification_batch(provider, settings, learned_rules, &left, depth + 1)?;
-    let right =
-        resolve_ai_classification_batch(provider, settings, learned_rules, &right, depth + 1)?;
+    let left = resolve_ai_classification_batch(provider, settings, &left, depth + 1)?;
+    let right = resolve_ai_classification_batch(provider, settings, &right, depth + 1)?;
     let warning = [
         Some(format!("批次已自适应拆分：{}", reason)),
         left.warning,
@@ -1799,7 +1760,6 @@ fn call_ai_classification_provider_with_retries(
     provider: &dyn AIProvider,
     settings: &AISettings,
     targets: &[IndexedFileRow],
-    learned_rules: &[String],
     retry_json_only: bool,
     ref_ids: Option<&[String]>,
     batch_context: &AIClassificationBatchContext,
@@ -1810,7 +1770,6 @@ fn call_ai_classification_provider_with_retries(
             provider,
             settings,
             targets,
-            learned_rules,
             retry_json_only,
             ref_ids,
             Some(AITraceContext {
@@ -2514,9 +2473,8 @@ mod tests {
             Ok(valid_response("file-1", "Move", "Normal").to_string()),
         ]);
 
-        let summary =
-            classify_ai_targets_with_provider(&db, targets, &settings, &provider, &[], None)
-                .expect("retry and classify");
+        let summary = classify_ai_targets_with_provider(&db, targets, &settings, &provider, None)
+            .expect("retry and classify");
 
         assert_eq!(summary.updated, 1);
         assert_eq!(provider.call_count(), 2);
@@ -2855,9 +2813,8 @@ mod tests {
             Ok(valid_ref_response_with_refs(&["f1"])),
         ]);
 
-        let summary =
-            classify_ai_targets_with_provider(&db, targets, &settings, &provider, &[], None)
-                .expect("classify all targets");
+        let summary = classify_ai_targets_with_provider(&db, targets, &settings, &provider, None)
+            .expect("classify all targets");
 
         assert_eq!(summary.scanned, 5);
         assert_eq!(summary.updated, 5);
@@ -2884,9 +2841,8 @@ mod tests {
             .expect("collect targets");
         let provider = AdaptiveProvider::new(5, false);
 
-        let summary =
-            classify_ai_targets_with_provider(&db, targets, &settings, &provider, &[], None)
-                .expect("truncated batches should be split");
+        let summary = classify_ai_targets_with_provider(&db, targets, &settings, &provider, None)
+            .expect("truncated batches should be split");
 
         assert_eq!(summary.scanned, 20);
         assert_eq!(summary.updated, 20);
@@ -2916,9 +2872,8 @@ mod tests {
             .expect("collect targets");
         let provider = AdaptiveProvider::new(1, true);
 
-        let summary =
-            classify_ai_targets_with_provider(&db, targets, &settings, &provider, &[], None)
-                .expect("partial response should keep valid results");
+        let summary = classify_ai_targets_with_provider(&db, targets, &settings, &provider, None)
+            .expect("partial response should keep valid results");
 
         assert_eq!(summary.updated, 2);
         assert_eq!(summary.skipped, 2);
@@ -2954,9 +2909,8 @@ mod tests {
             Err(AIProviderError::new("HTTP 429 rate limit")),
         ]);
 
-        let summary =
-            classify_ai_targets_with_provider(&db, targets, &settings, &provider, &[], None)
-                .expect("partial success should return summary");
+        let summary = classify_ai_targets_with_provider(&db, targets, &settings, &provider, None)
+            .expect("partial success should return summary");
 
         assert_eq!(summary.scanned, 4);
         assert_eq!(summary.updated, 2);
@@ -2993,9 +2947,8 @@ mod tests {
             Err(AIProviderError::new("HTTP 429 rate limit ai-secret-key")),
         ]);
 
-        let error =
-            classify_ai_targets_with_provider(&db, targets, &settings, &provider, &[], None)
-                .expect_err("all batches should fail");
+        let error = classify_ai_targets_with_provider(&db, targets, &settings, &provider, None)
+            .expect_err("all batches should fail");
 
         assert!(error.contains("batch 1/1"));
         assert!(error.contains("batchSize=2"));
@@ -3019,9 +2972,8 @@ mod tests {
         let provider =
             SequenceProvider::new(vec![Err(AIProviderError::new("HTTP 400 invalid request"))]);
 
-        let error =
-            classify_ai_targets_with_provider(&db, targets, &settings, &provider, &[], None)
-                .expect_err("bad request should fail");
+        let error = classify_ai_targets_with_provider(&db, targets, &settings, &provider, None)
+            .expect_err("bad request should fail");
 
         assert!(error.contains("HTTP 400"));
         assert!(error.contains("response_format"));
@@ -3044,7 +2996,7 @@ mod tests {
             Err(AIProviderError::new("HTTP 500 provider unavailable")),
         ]);
 
-        let _ = classify_ai_targets_with_provider(&db, targets, &settings, &provider, &[], None)
+        let _ = classify_ai_targets_with_provider(&db, targets, &settings, &provider, None)
             .expect_err("server error should fail after retries");
 
         assert_eq!(provider.call_count(), 3);
@@ -3066,9 +3018,8 @@ mod tests {
             Err(AIProviderError::new("request timeout")),
         ]);
 
-        let error =
-            classify_ai_targets_with_provider(&db, targets, &settings, &provider, &[], None)
-                .expect_err("timeout should fail after retries");
+        let error = classify_ai_targets_with_provider(&db, targets, &settings, &provider, None)
+            .expect_err("timeout should fail after retries");
 
         assert!(error.contains("Timeout"));
         assert!(error.contains("Timeout Seconds"));
@@ -3086,7 +3037,7 @@ mod tests {
             response: Ok(valid_response("file-1", "Move", "Normal").to_string()),
         };
 
-        classify_ai_targets_with_provider(&db, targets, &settings, &provider, &[], None)
+        classify_ai_targets_with_provider(&db, targets, &settings, &provider, None)
             .expect("classify");
         let previews = db
             .get_operation_previews_for_scope(&LibraryScope::All, None, None, None)
@@ -3112,7 +3063,7 @@ mod tests {
             )),
         };
 
-        classify_ai_targets_with_provider(&db, targets, &settings, &provider, &[], None)
+        classify_ai_targets_with_provider(&db, targets, &settings, &provider, None)
             .expect("classify");
         let previews = db
             .get_operation_previews_for_scope(&LibraryScope::All, None, None, None)
@@ -3142,7 +3093,7 @@ mod tests {
             )),
         };
 
-        classify_ai_targets_with_provider(&db, targets, &settings, &provider, &[], None)
+        classify_ai_targets_with_provider(&db, targets, &settings, &provider, None)
             .expect("classify");
         let previews = db
             .get_operation_previews_for_scope(&LibraryScope::All, None, None, None)
@@ -3166,7 +3117,7 @@ mod tests {
             response: Ok(valid_response("file-1", "Review", "Normal").to_string()),
         };
 
-        classify_ai_targets_with_provider(&db, targets, &settings, &provider, &[], None)
+        classify_ai_targets_with_provider(&db, targets, &settings, &provider, None)
             .expect("classify");
         let previews = db
             .get_operation_previews_for_scope(&LibraryScope::All, None, None, None)
@@ -3329,9 +3280,8 @@ mod tests {
             response: Err(AIProviderError::new("bad ai-secret-key")),
         };
 
-        let error =
-            classify_ai_targets_with_provider(&db, targets, &settings, &provider, &[], None)
-                .expect_err("provider should fail");
+        let error = classify_ai_targets_with_provider(&db, targets, &settings, &provider, None)
+            .expect_err("provider should fail");
         let status = file_status(&db, "file-1");
 
         assert!(!error.contains("ai-secret-key"));
@@ -3349,9 +3299,8 @@ mod tests {
             response: Ok(valid_response("file-1", "Move", "Normal").to_string()),
         };
 
-        let summary =
-            classify_ai_targets_with_provider(&db, targets, &settings, &provider, &[], None)
-                .expect("classify");
+        let summary = classify_ai_targets_with_provider(&db, targets, &settings, &provider, None)
+            .expect("classify");
 
         assert_eq!(summary.scanned, 1);
         assert_eq!(summary.updated, 1);
@@ -3383,9 +3332,8 @@ mod tests {
             )),
         };
 
-        let summary =
-            classify_ai_targets_with_provider(&db, targets, &settings, &provider, &[], None)
-                .expect("classify valid item");
+        let summary = classify_ai_targets_with_provider(&db, targets, &settings, &provider, None)
+            .expect("classify valid item");
 
         assert_eq!(summary.updated, 1);
         assert_eq!(file_status(&db, "real-file-1"), "classified");
@@ -3402,9 +3350,8 @@ mod tests {
             response: Ok(valid_ref_response("f1").to_string()),
         };
 
-        let summary =
-            classify_ai_targets_with_provider(&db, targets, &settings, &provider, &[], None)
-                .expect("classify");
+        let summary = classify_ai_targets_with_provider(&db, targets, &settings, &provider, None)
+            .expect("classify");
 
         assert_eq!(summary.updated, 1);
         assert_eq!(file_status(&db, "real-file-1"), "classified");
@@ -3421,9 +3368,8 @@ mod tests {
             response: Ok(valid_id_response("f1")),
         };
 
-        let summary =
-            classify_ai_targets_with_provider(&db, targets, &settings, &provider, &[], None)
-                .expect("classify");
+        let summary = classify_ai_targets_with_provider(&db, targets, &settings, &provider, None)
+            .expect("classify");
 
         assert_eq!(summary.updated, 1);
         assert_eq!(file_status(&db, "real-file-1"), "classified");
@@ -3440,9 +3386,8 @@ mod tests {
             response: Ok(valid_id_response("real-file-1")),
         };
 
-        let summary =
-            classify_ai_targets_with_provider(&db, targets, &settings, &provider, &[], None)
-                .expect("classify");
+        let summary = classify_ai_targets_with_provider(&db, targets, &settings, &provider, None)
+            .expect("classify");
 
         assert_eq!(summary.updated, 1);
         assert_eq!(file_status(&db, "real-file-1"), "classified");
@@ -3465,9 +3410,8 @@ mod tests {
             )),
         };
 
-        let summary =
-            classify_ai_targets_with_provider(&db, targets, &settings, &provider, &[], None)
-                .expect("classify");
+        let summary = classify_ai_targets_with_provider(&db, targets, &settings, &provider, None)
+            .expect("classify");
 
         assert_eq!(summary.updated, 1);
         assert_eq!(file_status(&db, "real-file-1"), "classified");
@@ -3484,9 +3428,8 @@ mod tests {
             response: Ok(valid_id_response("unknown")),
         };
 
-        let summary =
-            classify_ai_targets_with_provider(&db, targets, &settings, &provider, &[], None)
-                .expect("classify");
+        let summary = classify_ai_targets_with_provider(&db, targets, &settings, &provider, None)
+            .expect("classify");
 
         assert_eq!(summary.updated, 0);
         assert_eq!(file_status(&db, "real-file-1"), "unclassified");
@@ -3507,31 +3450,25 @@ mod tests {
             )),
         };
 
-        let summary =
-            classify_ai_targets_with_provider(&db, targets, &settings, &provider, &[], None)
-                .expect("classify");
+        let summary = classify_ai_targets_with_provider(&db, targets, &settings, &provider, None)
+            .expect("classify");
 
         assert_eq!(summary.updated, 1);
     }
 
     #[test]
-    fn prompt_includes_learned_rule_hints() {
+    fn prompt_rejects_unreviewed_history() {
         let db = test_db();
         insert_test_file(&db, "file-1", "/tmp/Scala期末复习题.pdf");
         let settings = enabled_settings();
         let targets = collect_selected_ai_classification_targets(&db, &["file-1".to_string()])
             .expect("collect targets");
 
-        let messages = build_ai_classification_prompt(
-            &targets,
-            &settings,
-            &["包含 \"Scala\" 的文档通常归类为 Teaching / Scala".to_string()],
-        )
-        .expect("build prompt");
+        let messages = build_ai_classification_prompt(&targets, &settings).expect("build prompt");
 
-        assert!(messages[1].content.contains("用户确认/纠正形成的习惯"));
+        assert!(!messages[1].content.contains("learnedRules"));
         assert!(messages[1].content.contains("Scala"));
-        assert!(messages[1].content.contains("Teaching"));
+        assert!(!messages[1].content.contains("Teaching / Scala"));
         assert!(messages[1].content.contains("\"refId\": \"f1\""));
         assert!(!messages[1].content.contains("\"id\": \"file-1\""));
         assert!(messages[0]

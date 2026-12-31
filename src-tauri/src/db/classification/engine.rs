@@ -124,7 +124,7 @@ impl Database {
             .iter()
             .filter(|rule| match rule.source {
                 RuleSource::User => true,
-                RuleSource::Learned => settings.use_learned_rules_as_auto_rules,
+                RuleSource::Learned => false,
                 RuleSource::System => settings.use_legacy_builtin_classification_rules,
                 _ => false,
             })
@@ -475,7 +475,6 @@ fn active_rules_for_manual_rules(rules: Vec<Rule>, settings: &AppSettings) -> Ve
         .filter(|rule| rule.enabled)
         .filter(|rule| {
             rule.source == RuleSource::User
-                || (settings.use_learned_rules_as_auto_rules && rule.source == RuleSource::Learned)
                 || (settings.use_legacy_builtin_classification_rules
                     && rule.source == RuleSource::System)
         });

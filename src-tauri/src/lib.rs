@@ -88,8 +88,8 @@ pub use app_control::{
 };
 pub use content::*;
 pub use db::{
-    confirm_classification, correct_classification, create_user_rule_v2, delete_user_rule_v2,
-    execute_rules_for_scope_v2, get_latest_operation_batch, get_manual_move_operation_preview,
+    create_user_rule_v2, delete_user_rule_v2, execute_rules_for_scope_v2,
+    get_latest_operation_batch, get_manual_move_operation_preview,
     get_manual_rename_operation_preview, get_operation_batch, get_operation_logs,
     get_operation_logs_by_ids, get_operation_previews_by_file_ids,
     get_operation_previews_for_scope, get_operation_previews_for_selection,

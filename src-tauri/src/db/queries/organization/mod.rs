@@ -1266,10 +1266,13 @@ impl Database {
             .take(100)
             .map(|(_, file_id)| file_id)
             .collect::<Vec<_>>();
-        let (queued_count, has_eligible_pending_work) =
-            crate::global_index::enqueue_managed_ai_for_library_files(&tx, &file_ids)?;
+        let queued_count = crate::global_index::enqueue_managed_ai_for_library_files(
+            &tx,
+            file_ids.iter().map(String::as_str),
+            false,
+        )?;
         tx.commit()?;
-        if has_eligible_pending_work {
+        if queued_count > 0 {
             self.notify_managed_ai_work();
         }
         Ok(AnalyzeOrganizationPlanItemsResult {

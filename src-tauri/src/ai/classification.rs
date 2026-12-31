@@ -328,6 +328,27 @@ impl AIClassificationIdMap {
     }
 }
 
+fn queue_classification(
+    db: &Database,
+    targets: &[IndexedFileRow],
+    force: bool,
+) -> Result<RuleExecutionSummary, DbError> {
+    let scanned = targets.len() as i64;
+    let mut conn = db.conn()?;
+    let tx = conn.transaction()?;
+    let queued = crate::global_index::enqueue_managed_ai_for_library_files(
+        &tx,
+        targets.iter().map(|row| row.id.as_str()),
+        force,
+    )? as i64;
+    tx.commit()?;
+    if queued > 0 {
+        db.notify_managed_ai_work();
+    }
+    Ok(RuleExecutionSummary{scanned,updated:queued,skipped:scanned-queued,needs_confirmation:0,failed_batches:None,failed_files:None,
+        warning: (queued>0).then(||"Managed AI tasks queued. Results require policy validation and background processing.".to_string())})
+}
+
 pub async fn classify_files_with_ai_for_db(
     db: Database,
     scope: LibraryScope,
@@ -344,8 +365,7 @@ pub async fn classify_files_with_ai_for_db(
             .unwrap_or(false);
         let targets = collect_ai_classification_targets(&db, &scope, options.as_ref(), &settings)
             .map_err(string_error)?;
-        db.enqueue_legacy_targets_for_managed_ai(&targets, force)
-            .map_err(string_error)
+        queue_classification(&db, &targets, force).map_err(string_error)
     })
     .await
     .map_err(|error| error.to_string())?
@@ -362,8 +382,7 @@ pub async fn classify_selected_files_with_ai_for_db(
         }
         let targets =
             collect_selected_ai_classification_targets(&db, &file_ids).map_err(string_error)?;
-        db.enqueue_legacy_targets_for_managed_ai(&targets, true)
-            .map_err(string_error)
+        queue_classification(&db, &targets, true).map_err(string_error)
     })
     .await
     .map_err(|error| error.to_string())?
@@ -398,8 +417,7 @@ pub async fn classify_files_with_ai<R: Runtime>(
             .unwrap_or(false);
         let targets = collect_ai_classification_targets(&db, &scope, options.as_ref(), &settings)
             .map_err(string_error)?;
-        db.enqueue_legacy_targets_for_managed_ai(&targets, force)
-            .map_err(string_error)
+        queue_classification(&db, &targets, force).map_err(string_error)
     })
     .await
     .map_err(|error| error.to_string())?
@@ -429,8 +447,7 @@ pub async fn classify_selected_files_with_ai<R: Runtime>(
         }
         let targets =
             collect_selected_ai_classification_targets(&db, &file_ids).map_err(string_error)?;
-        db.enqueue_legacy_targets_for_managed_ai(&targets, true)
-            .map_err(string_error)
+        queue_classification(&db, &targets, true).map_err(string_error)
     })
     .await
     .map_err(|error| error.to_string())?

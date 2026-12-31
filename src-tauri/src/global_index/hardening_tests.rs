@@ -90,7 +90,9 @@ fn canceled_jobs_do_not_revive_when_the_entry_is_reindexed() {
         allow_cloud_ai: false,
     })
     .expect("add scope");
-    db.cancel_managed_ai_queue().expect("cancel jobs");
+    assert_eq!(db.cancel_managed_ai_queue().expect("cancel jobs"), 1);
+    db.conn().unwrap().execute_batch("CREATE TRIGGER protect_history BEFORE UPDATE ON ai_job_items WHEN OLD.status='canceled' BEGIN SELECT RAISE(ABORT,'cancel history rewrite'); END;").unwrap();
+    assert_eq!(db.cancel_managed_ai_queue().unwrap(), 0);
     assert_eq!(job_status(&db), AI_JOB_CANCELED);
 
     db.upsert_global_entries_batch(std::slice::from_ref(&input))

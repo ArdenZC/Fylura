@@ -359,6 +359,18 @@ describe("operation queue store callbacks", () => {
     expect(apiMocks.executeMoves).toHaveBeenCalledWith([allowed]);
   });
 
+  it("leaves uncoordinated placeholders blocked even after execution confirmation", async () => {
+    const item = {
+      ...preview("offline",false), operation_type:"copy" as const,
+      is_executable:false, blocking_reason:"cloud_file_requires_download",
+      providerCoordination:false, materialization_requirement:"explicit_download_required"
+    };
+    useOperationQueueStore.setState({ previews:[item], displayPreviews:[item], selectedOperationIds:new Set([item.id]) });
+    await useOperationQueueStore.getState().executeSelected(true);
+    expect(apiMocks.materializeProviderPreview).not.toHaveBeenCalled();
+    expect(apiMocks.executeMoves).not.toHaveBeenCalled();
+  });
+
   it("materializes explicit-download previews before retrying the original selection", async () => {
     const previewWithDownload = {
       ...preview("download-first", false),

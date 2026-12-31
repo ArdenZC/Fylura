@@ -1,6 +1,7 @@
+use super::super::destination::Reservation;
 use super::*;
+#[cfg(test)]
 use crate::path_identity::reservation_key;
-use std::path::PathBuf;
 
 pub(super) fn build_organization_dry_run(
     conn: &rusqlite::Connection,
@@ -383,87 +384,9 @@ fn selected_plan_items(
     Ok(items)
 }
 
-// This is a risk projection, never execution authority. Bind the nearest
-// existing parent to the dry-run fingerprint so a same-path replacement or
-// creation of a previously missing ancestor requires another preview.
-pub(super) fn destination_evidence(source: &str, target: &str) -> (bool, String, Reservation) {
-    use std::path::Path;
-    let unknown = || {
-        (
-            true,
-            "parent-unverified".to_owned(),
-            (None, reservation_key(Path::new(target))),
-        )
-    };
-    let Ok(source_id) =
-        crate::fs_safety::physical::capture_source_object_identity(Path::new(source))
-    else {
-        return unknown();
-    };
-    let Some(volume) = source_id.platform_volume_id else {
-        return unknown();
-    };
-    for (depth, parent) in Path::new(target).ancestors().skip(1).enumerate() {
-        match std::fs::symlink_metadata(parent) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-            Ok(meta) if meta.is_dir() && !meta.is_symlink() => {}
-            _ => return unknown(),
-        }
-        let Ok(bound) = crate::fs_safety::VerifiedDirectory::open_existing(parent) else {
-            return unknown();
-        };
-        let id = bound.identity();
-        let cross = volume != id.volume_id || namespace_cross_volume(source, target);
-        let Ok(suffix) = Path::new(target).strip_prefix(parent) else {
-            return unknown();
-        };
-        let reservation = (
-            Some((id.volume_id.clone(), id.file_id.clone())),
-            reservation_key(suffix),
-        );
-        return (
-            cross,
-            format!("{depth}:{}:{}", id.volume_id, id.file_id),
-            reservation,
-        );
-    }
-    unknown()
-}
-
-// Different UNC shares remain a conservative boundary even when two
-// servers return the same serial. Equal drive letters alone prove nothing.
-pub(super) fn namespace_cross_volume(left: &str, right: &str) -> bool {
-    fn volume(path: &str) -> String {
-        let normalized = path.replace('\\', "/").to_ascii_lowercase();
-        let unc = normalized.strip_prefix("//?/unc/").or_else(|| {
-            if normalized.starts_with("//?/") {
-                None
-            } else {
-                normalized.strip_prefix("//")
-            }
-        });
-        if let Some(unc) = unc {
-            let mut parts = unc.split('/');
-            return format!(
-                "//{}/{}",
-                parts.next().unwrap_or_default(),
-                parts.next().unwrap_or_default()
-            );
-        }
-        normalized
-            .trim_start_matches("//?/")
-            .split('/')
-            .next()
-            .unwrap_or_default()
-            .to_owned()
-    }
-    volume(left) != volume(right)
-}
-
 // Reserve all names before selecting an execution prefix. The verified ancestor
 // separates unrelated directories. An unknown ancestor can only add a conflict.
 // A planned file also conflicts with a directory required by another item.
-type Reservation = (Option<(String, String)>, PathBuf);
 fn conflict_indices(reservations: &[(Reservation, i64)]) -> HashSet<usize> {
     let mut files = HashMap::with_capacity(reservations.len());
     let mut conflicts = HashSet::new();

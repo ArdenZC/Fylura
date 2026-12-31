@@ -3040,25 +3040,29 @@ fn operation_preview_semantics(
     source: &Path,
     target: &Path,
 ) -> OperationPreviewSemantics {
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     let _ = source;
     #[cfg(target_os = "macos")]
     let strategy =
         crate::platform::macos::strategy::select(source, target.parent().unwrap_or(target));
     #[cfg(target_os = "macos")]
     let strategy_label = Some(strategy.label());
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
+    let (strategy_label, native_requirement) =
+        super::destination::windows_preview(operation_type, source, target);
+    #[cfg(not(windows))]
+    let native_requirement = MaterializationRequirement::None;
+    #[cfg(not(any(windows, target_os = "macos")))]
     let strategy_label = None;
 
     let target_exists = target.symlink_metadata().is_ok();
     let will_replace = operation_type == "replace";
     let will_trash = matches!(operation_type, "move_to_trash" | "replace");
     let will_copy = matches!(operation_type, "copy" | "duplicate" | "replace")
-        || (cfg!(target_os = "macos")
-            && matches!(
-                strategy_label,
-                Some("cross_volume_copy_verify" | "local_portable" | "network_portable")
-            ));
+        || matches!(
+            strategy_label,
+            Some("cross_volume_copy_verify" | "local_portable" | "network_portable")
+        );
     let will_move = matches!(
         operation_type,
         "move" | "rename" | "move_rename" | "move_to_trash"
@@ -3108,7 +3112,7 @@ fn operation_preview_semantics(
             _ => MaterializationRequirement::None,
         }
     } else {
-        MaterializationRequirement::None
+        native_requirement
     };
     #[cfg(target_os = "macos")]
     let (
@@ -3142,7 +3146,7 @@ fn operation_preview_semantics(
         source_retirement_eligible,
         source_retirement_probe_required,
     ) = ("not_applicable", true, false);
-    let runtime_blocking_reason = if cfg!(target_os = "macos") {
+    let runtime_blocking_reason = if cfg!(any(windows, target_os = "macos")) {
         if matches!(
             materialization_requirement,
             MaterializationRequirement::ExplicitDownloadRequired

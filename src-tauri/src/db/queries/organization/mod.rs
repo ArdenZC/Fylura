@@ -21,9 +21,10 @@ use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
 mod dry_run;
+use super::destination::destination_evidence;
 #[cfg(test)]
-use dry_run::namespace_cross_volume;
-use dry_run::{build_organization_dry_run, destination_evidence};
+use super::destination::namespace_cross_volume;
+use dry_run::build_organization_dry_run;
 mod materialize;
 mod one_off;
 #[cfg(test)]

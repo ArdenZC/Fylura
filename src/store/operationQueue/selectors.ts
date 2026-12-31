@@ -37,7 +37,7 @@ export function isPreviewBackendApproved(preview: OperationPreview): boolean {
 
 export function requiresExplicitMaterialization(preview: OperationPreview): boolean {
   const requirement = preview.materialization_requirement ?? preview.materializationRequirement;
-  return (requirement === "explicit_download_required" || requirement === "required")
+  return preview.providerCoordination !== false && (requirement === "explicit_download_required" || requirement === "required")
     && (preview.operation_type === "copy" || preview.operation_type === "duplicate" || preview.operation_type === "replace");
 }
 

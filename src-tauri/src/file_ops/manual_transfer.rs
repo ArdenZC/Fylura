@@ -3770,6 +3770,16 @@ pub(crate) async fn execute_registered<R: Runtime>(
         if duplicate_review.is_some() && (tree_step.is_some() || image_copy.is_some()) {
             return Err("sync_comparison_changed".into());
         }
+        #[cfg(windows)]
+        let clipboard_ids = runtime
+            .inner
+            .transfers
+            .lock()
+            .map_err(|_| "transfer_state_unavailable")?
+            .previews
+            .get(&request.preview_id)
+            .map(|plan| plan.ticket_ids.clone())
+            .unwrap_or_default();
         let (request, selection_sources) = runtime.take_transfer_with_sources(request)?;
         let paths = request
             .operations
@@ -3817,6 +3827,8 @@ pub(crate) async fn execute_registered<R: Runtime>(
             )
         })?;
         complete_browse_selection_batch(&runtime, &selection_sources, &result.logs);
+        #[cfg(windows)]
+        runtime.finish_external_cut(&clipboard_ids, &result.logs);
         if let Some(step) = tree_step {
             step.record(&runtime, &result)
                 .map_err(|_| "sync_history_incomplete")?;

@@ -155,6 +155,23 @@ pub fn normalize_extended_windows_path_text(value: &str) -> Result<Option<String
     }
 }
 
+/// CF_HDROP carries Win32 names. This conversion does not prove identity.
+#[cfg(windows)]
+pub(crate) fn shell_clipboard_path(value: &str) -> Result<String, &'static str> {
+    let plain =
+        normalize_extended_windows_path_text(value)?.unwrap_or_else(|| value.replace('\\', "/"));
+    let extended = if let Some(rest) = plain.strip_prefix("//") {
+        format!("//?/UNC/{rest}")
+    } else {
+        format!("//?/{plain}")
+    };
+    if plain.contains("///") || plain.trim_start_matches('/').contains("//") {
+        return Err("ambiguous Windows clipboard spelling");
+    }
+    validate_windows_path_text(&extended)?;
+    Ok(plain.replace('/', "\\"))
+}
+
 pub fn normalize_text_for_platform(value: &str, platform: PathPlatform) -> String {
     let normalized = if platform == PathPlatform::Windows {
         normalize_extended_windows_path_text(value)

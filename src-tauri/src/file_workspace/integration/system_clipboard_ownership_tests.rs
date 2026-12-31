@@ -82,6 +82,7 @@ fn paste(
                     move_files,
                 },
                 NonZeroU64::new(revision),
+                None,
             ))
         },
         |_| unreachable!(),

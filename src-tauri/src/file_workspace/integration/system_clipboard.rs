@@ -49,9 +49,21 @@ pub(super) struct ClipboardWrite {
     revision: NonZeroU64,
     ticket_ids: Vec<String>,
     move_files: bool,
+    #[cfg(windows)]
+    external: Option<(ExternalCut, Vec<String>)>,
 }
 
-type ClipboardSnapshot = (ClipboardFiles, Option<NonZeroU64>);
+#[cfg(windows)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct ExternalCut {
+    revision: NonZeroU64,
+    publisher: usize,
+    reader: usize,
+}
+#[cfg(not(windows))]
+type ExternalCut = ();
+
+type ClipboardSnapshot = (ClipboardFiles, Option<NonZeroU64>, Option<ExternalCut>);
 
 #[cfg(target_os = "macos")]
 fn file_url_to_path(value: &str) -> Result<PathBuf, &'static str> {
@@ -78,6 +90,37 @@ impl ClipboardFiles {
 }
 
 impl FileWorkspaceRuntime {
+    // Only a complete, journaled move of this exact cut can consume its
+    // native selection. Never repeat a move if the clipboard is busy.
+    #[cfg(windows)]
+    pub(crate) fn finish_external_cut(
+        &self,
+        ids: &[String],
+        logs: &[crate::file_ops::OperationLogDto],
+    ) {
+        let Ok(mut current) = self.inner.clipboard_write.lock() else {
+            return;
+        };
+        let Some(record) = current.as_ref().filter(|p| p.ticket_ids == ids) else {
+            return;
+        };
+        let Some((stamp, paths)) = &record.external else {
+            return;
+        };
+        if paths.len() == logs.len()
+            && !paths.is_empty()
+            && logs
+                .iter()
+                .all(|log| log.status == "success" && log.operation_type == "move")
+            && paths
+                .iter()
+                .all(|path| logs.iter().any(|log| log.path_before == *path))
+            && native::consume_if_current(*stamp)
+        {
+            *current = None;
+        }
+    }
+
     pub(crate) fn system_clipboard(
         &self,
         request: SystemClipboardRequest,
@@ -109,10 +152,34 @@ impl FileWorkspaceRuntime {
                     .clipboard_write
                     .lock()
                     .map_err(|_| "workspace_clipboard_unavailable")?;
-                let (files, revision) = read()?;
+                let (files, revision, external) = read()?;
                 files.validate()?;
+                #[cfg(not(windows))]
+                let _ = external;
+                #[cfg(windows)]
+                if let Some(stamp) = external {
+                    if let Some(previous) = last
+                        .as_ref()
+                        .filter(|p| p.external.as_ref().is_some_and(|(s, _)| *s == stamp))
+                    {
+                        let ids = previous.ticket_ids.clone();
+                        drop(last);
+                        let tickets = self
+                            .clipboard_owned_tickets(&ids, &files.paths)?
+                            .ok_or("transfer_source_changed")?;
+                        return Ok(SystemClipboardTransfer {
+                            tickets,
+                            owned: false,
+                            action: TransferAction::Move,
+                        });
+                    }
+                }
                 let owned = match last.as_ref() {
                     Some(published) if Some(published.revision) == revision => {
+                        #[cfg(windows)]
+                        if published.external.is_some() {
+                            return Err("transfer_source_changed".into());
+                        }
                         if published.ticket_ids != ticket_ids
                             || published.move_files != files.move_files
                         {
@@ -151,6 +218,23 @@ impl FileWorkspaceRuntime {
                     release_ids: Vec::new(),
                     external_paths: files.paths,
                 })?;
+                #[cfg(windows)]
+                if let Some(stamp) = external {
+                    let mut current = self
+                        .inner
+                        .clipboard_write
+                        .lock()
+                        .map_err(|_| "workspace_clipboard_unavailable")?;
+                    if current.is_some() || tickets.is_empty() {
+                        return Err("workspace_clipboard_changed".into());
+                    }
+                    *current = Some(ClipboardWrite {
+                        revision: stamp.revision,
+                        ticket_ids: tickets.iter().map(|t| t.id.clone()).collect(),
+                        move_files: true,
+                        external: Some((stamp, tickets.iter().map(|t| t.path.clone()).collect())),
+                    });
+                }
                 Ok(SystemClipboardTransfer {
                     tickets,
                     owned: false,
@@ -185,6 +269,8 @@ impl FileWorkspaceRuntime {
                     revision,
                     ticket_ids,
                     move_files,
+                    #[cfg(windows)]
+                    external: None,
                 });
                 Ok(SystemClipboardTransfer {
                     tickets: Vec::new(),

@@ -59,7 +59,7 @@ fn owned_revision(owner: Option<usize>) -> Result<Option<NonZeroU64>, String> {
 pub(super) fn read(owner: Option<usize>) -> Result<ClipboardSnapshot, String> {
     let _clipboard = open(owner)?;
     if unsafe { IsClipboardFormatAvailable(CF_HDROP) } == 0 {
-        return Ok((ClipboardFiles::default(), None));
+        return Ok((ClipboardFiles::default(), None, None));
     }
     // Explorer may advertise a delayed format and fail to render it. This
     // needs a retryable failure, not the message for a text-only clipboard.
@@ -98,7 +98,39 @@ pub(super) fn read(owner: Option<usize>) -> Result<ClipboardSnapshot, String> {
             }
         }
     }
-    Ok((ClipboardFiles { paths, move_files }, owned_revision(owner)?))
+    let revision = owned_revision(owner)?;
+    let external = if move_files && revision.is_none() {
+        let publisher = unsafe { GetClipboardOwner() } as usize;
+        let revision = NonZeroU64::new(unsafe { GetClipboardSequenceNumber() } as u64)
+            .ok_or("workspace_clipboard_unavailable")?;
+        Some(super::ExternalCut {
+            revision,
+            publisher,
+            reader: owner.ok_or("workspace_clipboard_unavailable")?,
+        })
+    } else {
+        None
+    };
+    Ok((ClipboardFiles { paths, move_files }, revision, external))
+}
+
+fn matches_cut(cut: super::ExternalCut, publisher: usize, revision: u32) -> bool {
+    cut.publisher != 0 && cut.publisher == publisher && cut.revision.get() == u64::from(revision)
+}
+
+pub(super) fn consume_if_current(cut: super::ExternalCut) -> bool {
+    let Ok(_guard) = open(Some(cut.reader)) else {
+        return false;
+    };
+    // Check and consume in one exclusive clipboard section. A read or a
+    // successful filesystem move is never by itself permission to clear it.
+    unsafe {
+        matches_cut(
+            cut,
+            GetClipboardOwner() as usize,
+            GetClipboardSequenceNumber(),
+        ) && EmptyClipboard() != 0
+    }
 }
 
 struct Memory(HGLOBAL);
@@ -139,7 +171,7 @@ impl Memory {
 pub(super) fn write(files: &ClipboardFiles, owner: Option<usize>) -> Result<NonZeroU64, String> {
     let mut names = Vec::<u16>::new();
     for path in &files.paths {
-        names.extend(path.replace('/', "\\").encode_utf16());
+        names.extend(crate::path_identity::shell_clipboard_path(path)?.encode_utf16());
         names.push(0);
     }
     names.push(0);
@@ -183,6 +215,46 @@ mod tests {
     use windows_sys::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow};
 
     #[test]
+    fn shell_paths_preserve_unicode_unc_and_long_names_and_reject_device_spelling() {
+        use crate::path_identity::shell_clipboard_path as shell;
+        assert_eq!(shell("//?/C:/中文/a b.txt").unwrap(), r"C:\中文\a b.txt");
+        assert_eq!(
+            shell("//?/UNC/server/share/中文.txt").unwrap(),
+            r"\\server\share\中文.txt"
+        );
+        let long = format!("C:/{}中文.txt", "dir/".repeat(90));
+        assert_eq!(
+            shell(&format!("//?/{long}")).unwrap(),
+            long.replace('/', "\\")
+        );
+        for invalid in [
+            "//./PhysicalDrive0",
+            "//?/C:/a./b",
+            "//?/C:/file:stream",
+            "//?/GLOBALROOT/x",
+            "C:/../other",
+            "//?/UNC/server",
+            "C:/con",
+            "relative",
+        ] {
+            assert!(shell(invalid).is_err(), "{invalid}");
+        }
+    }
+
+    #[test]
+    fn completion_requires_both_clipboard_owner_and_generation() {
+        let cut = super::super::ExternalCut {
+            revision: NonZeroU64::new(21).unwrap(),
+            publisher: 7,
+            reader: 8,
+        };
+        assert!(matches_cut(cut, 7, 21));
+        assert!(!matches_cut(cut, 7, 22));
+        assert!(!matches_cut(cut, 9, 21));
+        assert!(!matches_cut(cut, 0, 21));
+    }
+
+    #[test]
     #[ignore = "uses the Windows runner's native clipboard; invoke from Windows hosted CI"]
     fn native_cf_hdrop_copy_and_move_round_trip() {
         let class = "STATIC\0".encode_utf16().collect::<Vec<_>>();
@@ -222,15 +294,18 @@ mod tests {
 
         for move_files in [false, true] {
             let requested = ClipboardFiles {
-                paths: files.paths.clone(),
+                paths: vec![crate::path_identity::normalize_path(
+                    &file.canonicalize().unwrap(),
+                )],
                 move_files,
             };
             let published =
                 write(&requested, Some(owner as usize)).expect("publish native file-drop formats");
-            let (actual, revision) =
+            let (actual, revision, external) =
                 read(Some(owner as usize)).expect("read native file-drop formats");
+            assert!(external.is_none());
             assert_eq!(revision, Some(published));
-            assert_eq!(actual.paths, requested.paths);
+            assert_eq!(actual.paths, files.paths);
             assert_eq!(actual.move_files, move_files);
         }
 

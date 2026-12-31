@@ -995,15 +995,13 @@ fn run_worker(
                 AIProviderKind::Ollama => "local",
                 AIProviderKind::OpenAICompatible => "cloud",
             };
-            let Ok(pending_work) = db.has_eligible_managed_ai_work(desired_provider) else {
-                let _ = wake_rx.recv_timeout(RESOURCE_POLICY_RECHECK);
-                continue;
-            };
-            if !pending_work {
-                signal_test_idle_wait(&idle_ready);
-                if wake_rx.recv().is_err() {
-                    break;
-                }
+            // Settings can change while the credential store is open. Re-arm
+            // with the new provider before reserving resources. The claim still
+            // validates the actual queue and policy in its transaction.
+            if !config
+                .as_ref()
+                .is_some_and(|c| c.provider == settings.provider)
+            {
                 continue;
             }
             let activity_policy = scheduler.policy_decision(WorkClass::Background);

@@ -421,3 +421,42 @@ fn a_claim_does_not_rewrite_unrelated_jobs_and_restart_recovers_only_running() {
         assert_eq!(counts, (2, 1));
     }
 }
+
+#[test]
+fn reopening_existing_jobs_keeps_consent_boundaries_and_recovers_only_interrupted_work() {
+    let file = TestDbFile(test_db_path());
+    {
+        let db = Database::open(&file.0).unwrap();
+        db.upsert_global_volume(&volume()).unwrap();
+        for folder in ["Running", "Pending", "Granted"] {
+            let root = format!(r"C:\Managed\{folder}");
+            db.upsert_global_entries_batch(&[entry(&format!(r"{root}\note.txt"))])
+                .unwrap();
+            db.add_managed_scope(local_scope(&root)).unwrap();
+        }
+        let conn = db.conn().unwrap();
+        conn.execute_batch(
+            r"
+            UPDATE ai_jobs SET status='running' WHERE managed_scope_id IN
+                (SELECT id FROM managed_scopes WHERE path LIKE '%Running');
+            UPDATE managed_entries SET enabled=0 WHERE managed_scope_id IN
+                (SELECT id FROM managed_scopes WHERE path NOT LIKE '%Granted');
+        ",
+        )
+        .unwrap();
+    }
+    let db = Database::open(&file.0).unwrap();
+    db.reset_running_managed_ai_jobs().unwrap();
+    let active = db.claim_next_managed_ai_job("local").unwrap().unwrap();
+    assert!(active.path.contains("Granted"));
+    assert!(db.claim_next_managed_ai_job("local").unwrap().is_none());
+    let conn = db.conn().unwrap();
+    let counts: (i64, i64, i64) = conn
+        .query_row(
+            "SELECT count(*), sum(status='blocked_by_policy'),sum(status='pending') FROM ai_jobs",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(counts, (3, 1, 1));
+}

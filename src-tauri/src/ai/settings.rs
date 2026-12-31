@@ -632,7 +632,6 @@ fn stored_ai_settings_json_on(conn: &rusqlite::Connection) -> Result<Option<Stri
         .optional()?)
 }
 
-#[cfg(test)]
 pub(crate) fn stored_ai_settings(db: &Database) -> Result<Option<AISettings>, DbError> {
     stored_ai_settings_json(db)?
         .map(|value| serde_json::from_str::<AISettings>(&value).map_err(DbError::from))

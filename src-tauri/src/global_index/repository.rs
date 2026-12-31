@@ -3428,6 +3428,9 @@ pub(crate) fn enqueue_managed_ai_for_library_files<'a>(
          WHERE entry.path_normalized=?1 AND entry.is_stale=0 AND entry.is_directory=0
          AND volume.enabled=1 AND (volume.platform!='windows' OR volume.scope_authorization_state='authorized')
          AND entry.scope_decision IN ('include','undetermined')
+         AND EXISTS (SELECT 1 FROM managed_entries membership
+                     WHERE membership.global_entry_id=entry.id
+                       AND membership.managed_scope_id=?2 AND membership.enabled=1)
          ORDER BY entry.last_seen_at DESC,entry.id LIMIT 1")?;
     for id in file_ids {
         let Some(path) = file
@@ -3447,7 +3450,7 @@ pub(crate) fn enqueue_managed_ai_for_library_files<'a>(
             continue;
         }
         let Some((entry_id, input)) = current
-            .query_row([normalized], |row| {
+            .query_row(params![normalized, scope.id], |row| {
                 Ok((row.get::<_, String>(15)?, global_entry_input_from_row(row)?))
             })
             .optional()?
@@ -3458,7 +3461,7 @@ pub(crate) fn enqueue_managed_ai_for_library_files<'a>(
             transaction.execute(
                 "UPDATE ai_jobs SET status='stale', completed_at=?3, last_error='manual_reanalysis_requested'
                  WHERE global_entry_id=?1 AND managed_scope_id=?2 AND input_fingerprint=?4
-                 AND status IN ('completed','failed','blocked_by_policy','canceled')
+                 AND status IN ('completed','failed','blocked_by_policy')
                  AND NOT EXISTS (SELECT 1 FROM ai_analysis_state WHERE global_entry_id=?1 AND user_corrected=1)",
                 params![entry_id,scope.id,unix_now(),metadata_fingerprint(&input)])?;
         }

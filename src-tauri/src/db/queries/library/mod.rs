@@ -835,14 +835,25 @@ impl Database {
                 force_sort_index: true,
             },
         )?;
+        let page = format!(
+            "{} WHERE {} ORDER BY {} LIMIT ?",
+            parts.from, parts.where_clause, parts.order
+        );
+        // A relevance sort can admit thousands of candidates to its top-N
+        // heap. Run the correlated tag and duplicate lookups only for the
+        // bounded page. Keep all predicates, cursor checks and tie breakers
+        // inside the limit, then repeat the same ordering in this snapshot.
+        let (ctes, rank, from) = if canonical.spec.text.is_some() {
+            (
+                format!("{}, page_hits AS MATERIALIZED (SELECT f.rowid AS rid, fm.rank AS rank FROM {page})", parts.ctes),
+                "fm.rank",
+                format!("page_hits AS fm CROSS JOIN files AS f ON f.rowid = fm.rid ORDER BY {}", parts.order),
+            )
+        } else {
+            (parts.ctes, "NULL", page)
+        };
         let row_sql = format!(
-            "{} SELECT f.id, f.name, f.path, f.extension, f.size, f.mtime, f.ctime, f.is_dir, f.file_type, f.purpose, f.lifecycle, f.risk_level, f.confidence, (EXISTS (SELECT 1 FROM active_duplicate_membership AS adm WHERE adm.file_id = f.id)) AS is_duplicate, f.requires_confirmation, f.is_stale, {}, (SELECT COALESCE(json_group_array(json_object('id', t.id, 'displayName', t.display_name, 'colorToken', t.color_token)), '[]') FROM (SELECT t.id, t.display_name, t.color_token FROM file_user_tags AS fut JOIN user_tags AS t ON t.id = fut.tag_id WHERE fut.file_id = f.id ORDER BY t.normalized_name COLLATE NOCASE, t.id LIMIT {}) AS t), (SELECT COUNT(*) FROM file_user_tags AS fut WHERE fut.file_id = f.id) FROM {} WHERE {} ORDER BY {} LIMIT ?",
-            parts.ctes,
-            if canonical.spec.text.is_some() { "fm.rank" } else { "NULL" },
-            LIBRARY_TAG_PREVIEW_LIMIT,
-            parts.from,
-            parts.where_clause,
-            parts.order,
+            "{ctes} SELECT f.id, f.name, f.path, f.extension, f.size, f.mtime, f.ctime, f.is_dir, f.file_type, f.purpose, f.lifecycle, f.risk_level, f.confidence, (EXISTS (SELECT 1 FROM active_duplicate_membership AS adm WHERE adm.file_id = f.id)) AS is_duplicate, f.requires_confirmation, f.is_stale, {rank}, (SELECT COALESCE(json_group_array(json_object('id', t.id, 'displayName', t.display_name, 'colorToken', t.color_token)), '[]') FROM (SELECT t.id, t.display_name, t.color_token FROM file_user_tags AS fut JOIN user_tags AS t ON t.id = fut.tag_id WHERE fut.file_id = f.id ORDER BY t.normalized_name COLLATE NOCASE, t.id LIMIT {LIBRARY_TAG_PREVIEW_LIMIT}) AS t), (SELECT COUNT(*) FROM file_user_tags AS fut WHERE fut.file_id = f.id) FROM {from}"
         );
         let mut row_params = parts.params.clone();
         row_params.push(SqlValue::Integer(i64::from(request.page_size) + 1));
@@ -3011,8 +3022,18 @@ mod tests {
             },
         ])
         .expect("insert relevance files");
+        Connection::open(&path).unwrap().execute_batch(
+            "INSERT INTO files(id,name,path,mtime) VALUES ('outside','report.txt','/elsewhere/report.txt',99);
+             INSERT INTO user_tags(id,display_name,normalized_name,created_at,updated_at)
+                 VALUES ('tag','Report','report',1,1);
+             INSERT INTO file_user_tags(file_id,tag_id,created_at) VALUES ('relevance-two','tag',1);",
+        ).unwrap();
 
-        for direction in [LibrarySortDirection::Asc, LibrarySortDirection::Desc] {
+        for (kind, direction) in [
+            (LibrarySortKind::Relevance, LibrarySortDirection::Asc),
+            (LibrarySortKind::Relevance, LibrarySortDirection::Desc),
+            (LibrarySortKind::Modified, LibrarySortDirection::Desc),
+        ] {
             let mut cursor = None;
             let mut ids = Vec::new();
             loop {
@@ -3025,7 +3046,7 @@ mod tests {
                             text: Some("report".into()),
                             filters: Default::default(),
                             sort: FileLibrarySortV2 {
-                                kind: LibrarySortKind::Relevance,
+                                kind: kind.clone(),
                                 direction: direction.clone(),
                             },
                         },
@@ -3033,12 +3054,23 @@ mod tests {
                         cursor,
                     })
                     .expect("query relevance page");
+                assert_eq!(page.total_count, Some(3));
+                assert_eq!(page.files.len(), 1);
+                let hit = &page.files[0];
+                assert!(hit.rank.is_some());
+                assert_ne!(hit.id, "outside");
+                let tagged = hit.id == "relevance-two";
+                assert_eq!(hit.tag_count, i64::from(tagged));
+                assert_eq!(hit.tags.len(), usize::from(tagged));
                 let has_more = page.has_more;
                 cursor = page.next_cursor;
                 ids.extend(page.files.into_iter().map(|file| file.id));
                 if !has_more {
                     break;
                 }
+            }
+            if kind == LibrarySortKind::Modified {
+                assert_eq!(ids, ["relevance-three", "relevance-two", "relevance-one"]);
             }
             let count = ids.len();
             ids.sort();

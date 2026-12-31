@@ -11,7 +11,7 @@ use crate::file_workspace::WorkClass;
 use crate::ids::new_job_id;
 #[cfg(test)]
 use crate::path_filter::is_ignored_dir_name;
-use crate::path_filter::{metadata_is_link_or_reparse, ManagedPathFilter};
+use crate::path_filter::{managed_entry, ManagedEntry, ManagedPathFilter};
 use crate::scheduler::{
     adapters::ManagedScanResourceLeaseAdapter, AcquireError, CancellationToken, ResourceLease,
 };
@@ -1253,22 +1253,31 @@ fn run_scan_run<R: Runtime>(
                 return;
             }
             // jwalk filters a whole directory before yielding its first child.
-            children.retain(|entry_result| {
+            children.retain_mut(|entry_result| {
                 #[cfg(windows)]
                 filter_pace.checkpoint();
-                match entry_result {
-                    Ok(entry)
-                        if path_filter.excludes(&entry.path(), entry.file_type().is_dir())
-                            || entry.file_type().is_dir()
-                                && entry.metadata().is_ok_and(|metadata| {
-                                    metadata_is_link_or_reparse(&metadata)
-                                }) =>
-                    {
-                        skipped_for_filter.fetch_add(1, Ordering::Relaxed);
-                        false
-                    }
-                    _ => true,
+                let Ok(entry) = entry_result else {
+                    return true;
+                };
+                let path = entry.path();
+                let is_dir = entry.file_type().is_dir();
+                let excluded = path_filter.excludes(&path, is_dir)
+                    || is_dir
+                        && match entry.metadata() {
+                            Ok(metadata) => {
+                                managed_entry(&path, &metadata) != ManagedEntry::Allowed
+                            }
+                            Err(error) => {
+                                // Surface the coverage error without descending into
+                                // a directory whose provider state could not be read.
+                                *entry_result = Err(error);
+                                return true;
+                            }
+                        };
+                if excluded {
+                    skipped_for_filter.fetch_add(1, Ordering::Relaxed);
                 }
+                !excluded
             });
         });
 
@@ -1975,7 +1984,7 @@ fn entry_to_payload<C: ClientState>(
         path: normalize_path(&path),
         source,
     })?;
-    if metadata_is_link_or_reparse(&metadata) {
+    if managed_entry(&path, &metadata) != ManagedEntry::Allowed {
         return Ok(None);
     }
     let mtime = modified_unix_seconds(&metadata);
@@ -2045,9 +2054,10 @@ fn validate_root(root: &Path) -> Result<(), ScanError> {
     if !root.exists() {
         return Err(ScanError::MissingRoot(normalize_path(root)));
     }
-    if crate::fs_safety::identity::ensure_supported_entry(root).is_err()
-        || (!root.is_dir() && !root.is_file())
-    {
+    if !std::fs::symlink_metadata(root).is_ok_and(|metadata| {
+        (metadata.is_dir() || metadata.is_file())
+            && managed_entry(root, &metadata) == ManagedEntry::Allowed
+    }) {
         return Err(ScanError::InvalidRoot(normalize_path(root)));
     }
     Ok(())

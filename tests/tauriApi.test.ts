@@ -165,6 +165,11 @@ describe("tauriApi", () => {
     });
   });
 
+  it("requests one durable analysis finding by ID", async () => {
+    await tauriApi.getAnalysisFinding("finding-1");
+    expect(apiMocks.invoke).toHaveBeenCalledWith("get_analysis_finding", { findingId: "finding-1" });
+  });
+
   it("calls storage cleanup commands with conservative arguments", async () => {
     const selections = [{ findingId: "storage-safe-1", expectedRevision: 3 }];
     await tauriApi.startStorageCleanupScan(["F:/Downloads"]);

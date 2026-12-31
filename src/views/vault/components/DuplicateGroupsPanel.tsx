@@ -1,3 +1,4 @@
+import { displayPathWithoutNamespace } from "../../../utils/viewHelpers";
 import { ChevronDown, LoaderCircle, Play, RefreshCw, Square } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { tauriApi, type ScanRootDto } from "../../../api/tauriApi";
@@ -135,7 +136,7 @@ export function DuplicateGroupsPanel() {
         <select className={cn(buttonSubtle, "min-h-9 min-w-0 max-w-full px-2")} value={rootId} disabled={scanning || locked || !!activeRun || !!busyAction}
           onChange={(event) => { setRootId(event.target.value); setScopeError(null); }}>
           <option value="">{en ? "All library folders" : "文件库中的所有文件夹"}</option>
-          {roots.map((root) => <option key={root.id} value={root.id}>{root.normalizedPath}</option>)}
+          {roots.map((root) => <option key={root.id} value={root.id}>{displayPathWithoutNamespace(root.normalizedPath)}</option>)}
         </select>
       </label>
       {rootId ? <div className="grid gap-1">
@@ -188,7 +189,7 @@ export function DuplicateGroupsPanel() {
           return <div key={group.id} className="grid gap-2 rounded-[var(--zc-radius-field)] border border-[var(--zc-border)] bg-[var(--zc-surface-subtle)] p-3">
             <button type="button" className="flex min-w-0 items-start justify-between gap-3 text-left" disabled={locked} aria-expanded={expanded} onClick={() => void toggleGroup(group.id)}>
               <span className="min-w-0">
-                <span className="block truncate text-sm font-medium text-[var(--zc-text-primary)]">{group.representativePaths[0] ?? group.fullHash}</span>
+                <span className="block truncate text-sm font-medium text-[var(--zc-text-primary)]">{group.representativePaths[0] ? displayPathWithoutNamespace(group.representativePaths[0]) : group.fullHash}</span>
                 <span className="mt-1 block text-xs text-[var(--zc-text-secondary)]">{t("duplicateGroupsSummary").replace("{groups}", "1").replace("{members}", String(group.memberCount)).replace("{bytes}", formatBytes(group.potentialReclaimableBytes))}</span>
               </span>
               <ChevronDown size={16} className={cn("shrink-0 transition-transform", expanded && "rotate-180")} aria-hidden="true" />

@@ -143,16 +143,21 @@ pub fn get_file_library_selection_summary<R: Runtime>(
 }
 
 #[tauri::command]
-pub fn reveal_file_library_entry<R: Runtime>(
+pub async fn reveal_file_library_entry<R: Runtime>(
     window: WebviewWindow<R>,
     db: State<'_, Database>,
     file_id: String,
 ) -> Result<(), String> {
     require_main_window(&window)?;
-    let path = db
-        .resolve_file_library_path(&file_id)
-        .map_err(command_error)?;
-    crate::file_ops::reveal_in_folder(path)
+    let db = db.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let path = db
+            .resolve_file_library_path(&file_id)
+            .map_err(command_error)?;
+        crate::file_ops::reveal_path(path)
+    })
+    .await
+    .map_err(|_| "library_reveal_task_failed".to_string())?
 }
 
 #[tauri::command]
@@ -244,23 +249,28 @@ pub fn delete_library_saved_view<R: Runtime>(
 }
 
 #[tauri::command]
-pub fn create_organization_plan<R: Runtime>(
+pub async fn create_organization_plan<R: Runtime>(
     window: WebviewWindow<R>,
     db: State<'_, Database>,
     runtime: State<'_, crate::file_workspace::integration::FileWorkspaceRuntimeOwner>,
     request: CreateOrganizationPlanCommand,
 ) -> Result<OrganizationPlanDto, String> {
     require_main_window(&window)?;
+    let db = db.inner().clone();
     match request {
         CreateOrganizationPlanCommand::Managed(request) => {
-            db.create_organization_plan(request).map_err(command_error)
+            tauri::async_runtime::spawn_blocking(move || db.create_organization_plan(request))
         }
         CreateOrganizationPlanCommand::OneOff(request) => {
             let runtime = runtime.acquire_for_window(&window)?;
-            db.create_one_off_organization_plan(request, &runtime)
-                .map_err(command_error)
+            tauri::async_runtime::spawn_blocking(move || {
+                db.create_one_off_organization_plan(request, &runtime)
+            })
         }
     }
+    .await
+    .map_err(|_| "organization_plan_creation_task_failed".to_string())?
+    .map_err(command_error)
 }
 
 #[tauri::command]
@@ -404,13 +414,16 @@ pub async fn analyze_organization_plan_items<R: Runtime>(
 }
 
 #[tauri::command]
-pub fn get_organization_plan_dry_run<R: Runtime>(
+pub async fn get_organization_plan_dry_run<R: Runtime>(
     window: WebviewWindow<R>,
     db: State<'_, Database>,
     request: OrganizationPlanSelectionRequest,
 ) -> Result<OrganizationPlanDryRunDto, String> {
     require_main_window(&window)?;
-    db.get_organization_plan_dry_run(request)
+    let db = db.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || db.get_organization_plan_dry_run(request))
+        .await
+        .map_err(|_| "get_organization_plan_dry_run_task_failed".to_string())?
         .map_err(command_error)
 }
 
@@ -423,6 +436,7 @@ pub async fn execute_organization_plan<R: Runtime>(
     request: ExecuteOrganizationPlanRequest,
 ) -> Result<ExecuteOrganizationPlanResultDto, String> {
     require_main_window(&window)?;
+    let _file_task = cancel.exit_intent.begin_file_task()?;
     let database = db.inner().clone();
     let dispatch = database
         .begin_organization_plan_execution(&request)
@@ -454,24 +468,34 @@ pub async fn execute_organization_plan<R: Runtime>(
 }
 
 #[tauri::command]
-pub fn get_operation_previews_for_scope(
+pub async fn get_operation_previews_for_scope(
     db: State<'_, Database>,
     scope: LibraryScope,
     filter: Option<FileLibraryFilter>,
     limit: Option<u32>,
     offset: Option<u32>,
 ) -> Result<OperationPreviewScopeResult, String> {
-    db.get_operation_previews_for_scope(&scope, filter.as_ref(), limit, offset)
-        .map_err(command_error)
+    let db = db.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        db.get_operation_previews_for_scope(&scope, filter.as_ref(), limit, offset)
+            .map_err(command_error)
+    })
+    .await
+    .map_err(|error| format!("operation preview task failed: {error}"))?
 }
 
 #[tauri::command]
-pub fn get_operation_previews_by_file_ids(
+pub async fn get_operation_previews_by_file_ids(
     db: State<'_, Database>,
     file_ids: Vec<String>,
 ) -> Result<Vec<OperationPreviewDto>, String> {
-    db.get_operation_previews_by_file_ids(&file_ids)
-        .map_err(command_error)
+    let db = db.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        db.get_operation_previews_by_file_ids(&file_ids)
+            .map_err(command_error)
+    })
+    .await
+    .map_err(|error| format!("operation preview task failed: {error}"))?
 }
 
 #[tauri::command]
@@ -510,14 +534,19 @@ pub fn get_permanent_delete_operation_preview(
 }
 
 #[tauri::command]
-pub fn get_operation_previews_for_selection(
+pub async fn get_operation_previews_for_selection(
     db: State<'_, Database>,
     selection: LibrarySelectionV1,
     limit: Option<u32>,
     offset: Option<u32>,
 ) -> Result<OperationPreviewScopeResult, String> {
-    db.get_operation_previews_for_selection(&selection, limit, offset)
-        .map_err(command_error)
+    let db = db.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        db.get_operation_previews_for_selection(&selection, limit, offset)
+            .map_err(command_error)
+    })
+    .await
+    .map_err(|error| format!("operation preview task failed: {error}"))?
 }
 
 #[tauri::command]

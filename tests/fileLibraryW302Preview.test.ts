@@ -3,6 +3,7 @@
 import { act, createElement, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import * as previewApi from "../src/api/fileWorkspaceApi";
 import type { FileWorkspaceApi } from "../src/api/fileWorkspaceApi";
 import { FileWorkspaceController } from "../src/fileWorkspace";
 import { makeTranslator } from "../src/i18n";
@@ -1334,6 +1335,130 @@ describe("W3-02 Zen floating quick preview", () => {
     expect(workspace.getState().previews["preview-1"]?.source).toEqual(second.previewSource);
   });
 
+  it("skips redundant IPC for a fast media turn but still observes a slow preview", async () => {
+    vi.useFakeTimers();
+    const fixture = makePreviewApi({ deferSnapshots: true });
+    const controller = new PreviewExperienceController(new FileWorkspaceController(fixture.api));
+    const trigger = document.body.appendChild(document.createElement("button"));
+    controller.open({ ...source("clip")!, extension: "mp4", materialization: "local" }, trigger);
+    await flush();
+    expect(fixture.starts).toHaveLength(1);
+    fixture.resolveStart(fixture.starts[0]!);
+    await flush();
+    vi.advanceTimersByTime(500);
+    expect(fixture.snapshots).toHaveLength(0);
+    controller.open({ ...source("deck")!, extension: "pptx", materialization: "boundary_readable" }, trigger);
+    await flush();
+    expect(fixture.starts).toHaveLength(2);
+    vi.advanceTimersByTime(100);
+    expect(fixture.snapshots).toHaveLength(1);
+    await controller.dispose();
+  });
+
+  it("continues observing slow Office loads but lays out a ready opening only once", async () => {
+    vi.useFakeTimers();
+    const fixture = makePreviewApi({ deferSnapshots: true });
+    const controller = new PreviewExperienceController(new FileWorkspaceController(fixture.api));
+    const current = { ...source("report")!, extension: "docx" };
+    const layouts: string[] = [];
+    controller.subscribe(({ phase, snapshot }) => {
+      if (phase === "content") layouts.push(snapshot!.requestId);
+    });
+    controller.open(current, null);
+    await flush();
+    const { previewId, requestId } = fixture.starts[0];
+    const ready: PreviewSnapshot = {
+      ...makeSnapshot(previewId, requestId, current.previewSource, "ready"), sourceVersion: "v1",
+      representation: {
+        representation: { family: "text", language: "docx", text: "Title",
+          office: { pages: [{ k: "document" }], styles: [], incomplete: false } },
+        sourceVersion: "v1", completeness: "partial", warnings: [], capabilities
+      }
+    };
+    fixture.snapshots[0].deferred.resolve(ready);
+    await flush();
+    fixture.starts[0].deferred.resolve(structuredClone(ready));
+    await flush();
+    expect(layouts).toEqual([requestId]);
+    await controller.dispose();
+  });
+
+  it("warms one loaded neighbor in the last turn direction and cancels superseded timers", async () => {
+    vi.useFakeTimers();
+    const read = vi.spyOn(previewApi, "preloadPreviewNeighbor").mockRejectedValue(new Error("offline"));
+    const fixture = makePreviewApi();
+    const controller = new PreviewExperienceController(new FileWorkspaceController(fixture.api));
+    const entries = ["a", "b", "c", "d"].map(id => ({ ...source(id)!, materialization: "unknown" as const }));
+    const settle = async (index: number) => {
+      await flush();
+      const { previewId, requestId, source, deferred } = fixture.starts.at(-1)!;
+      deferred.resolve({
+        ...makeSnapshot(previewId, requestId, source, "ready"), sourceVersion: "v" + index,
+        representation: {
+          representation: { family: "text", language: null, text: "Entry " + index },
+          sourceVersion: "v" + index, completeness: "complete", warnings: [], capabilities
+        }
+      });
+      await flush();
+    };
+    function navigation(index: number) {
+      const entry = entries[index];
+      controller.setSiblingNavigation({
+        source: entry.source, generation: entry.generation, currentKey: entry.key,
+        currentIndex: index, loadedCount: entries.length, hasMore: true,
+        neighbor: (d) => entries[index + (d === "next" ? 1 : -1)] ?? null,
+        move: (d) => {
+          const to = index + (d === "next" ? 1 : -1);
+          controller.observeSource(entries[to]);
+          navigation(to);
+          return true;
+        }
+      });
+    }
+    try {
+      controller.open(entries[2], null);
+      navigation(2);
+      await settle(2);
+      vi.advanceTimersByTime(150);
+      expect(read).not.toHaveBeenCalled();
+      await controller.moveSibling("previous");
+      await settle(1);
+      vi.advanceTimersByTime(360);
+      expect(read).toHaveBeenCalledExactlyOnceWith({
+        previewId: "preview-1", requestId: fixture.starts[1].requestId,
+        sourceVersion: "v1", source: entries[0].previewSource
+      });
+      navigation(1);
+      vi.advanceTimersByTime(500);
+      expect(controller.getState().source).toEqual(entries[1]);
+      expect(controller.getState().phase).toBe("content");
+      await controller.moveSibling("next");
+      await settle(2);
+      const last = entries[3];
+      const base = {
+        source: entries[2].source, generation: entries[2].generation,
+        currentKey: entries[2].key, currentIndex: 2, loadedCount: 4, hasMore: true,
+        move: () => false
+      };
+      for (const invalid of [
+        { ...last, materialization: "remote_placeholder" as const },
+        { ...last, entryKind: "directory" as const },
+        { ...last, generation: "stale" }
+      ]) {
+        controller.setSiblingNavigation({ ...base, neighbor: () => invalid });
+        vi.advanceTimersByTime(500);
+      }
+      navigation(2);
+      controller.close();
+      vi.advanceTimersByTime(500);
+      expect(read).toHaveBeenCalledTimes(1);
+      expect(fixture.starts).toHaveLength(3);
+    } finally {
+      read.mockRestore();
+      await controller.dispose();
+    }
+  });
+
   it("publishes bounded progressive snapshots before start settles and ignores stale A observation", async () => {
     vi.useFakeTimers();
     const progressiveApi = makePreviewApi({ deferSnapshots: true });
@@ -1534,6 +1659,10 @@ describe("W3-02 Zen floating quick preview", () => {
       event(content, { repeat: true }),
       event(content, { isComposing: true }),
       event(content, { altKey: true }),
+      event(content, { ctrlKey: true }),
+      event(content, { metaKey: true }),
+      event(content, { shiftKey: true }),
+      event(content, { keyCode: 229 }),
       event(dialog.appendChild(document.createElement("input"))),
       event(dialog.appendChild(document.createElement("textarea"))),
       event(textbox),
@@ -1543,7 +1672,7 @@ describe("W3-02 Zen floating quick preview", () => {
       expect(handleFloatingPreviewSpace(guarded, close)).toBe(false);
     }
 
-    for (const [tag, role] of [["button", undefined], ["a", undefined], ["div", "button"], ["div", "menuitem"], ["div", "option"]] as const) {
+    for (const [tag, role] of [["button", undefined], ["a", undefined], ["div", "button"], ["div", "menuitem"], ["div", "option"], ["div", "slider"]] as const) {
       const target = dialog.appendChild(document.createElement(tag));
       if (tag === "a") target.setAttribute("href", "#");
       if (role !== undefined) target.setAttribute("role", role);

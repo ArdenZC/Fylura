@@ -5,11 +5,13 @@
 //! `service.rs`. It never receives arbitrary file-operation commands.
 
 use super::service::{
-    IndexServiceCommand, IndexServiceConnection, IndexServiceEvent, IndexServiceLookupResponse,
-    IndexServiceRequest, IndexServiceResponse,
+    ClientIdentity, IndexServiceCommand, IndexServiceConnection, IndexServiceEvent,
+    IndexServiceLookupResponse, IndexServiceRequest, IndexServiceResponse,
 };
 use super::{volumes, DirectWindowsGlobalIndexProvider};
-use crate::global_index::coordinator::{GlobalIndexError, GlobalIndexProvider, GlobalIndexSink};
+use crate::global_index::coordinator::{
+    DirectoryReconciliation, GlobalIndexError, GlobalIndexProvider, GlobalIndexSink,
+};
 use crate::global_index::models::{
     GlobalEntry, GlobalEntryInput, GlobalSourceDescriptor, GlobalVolume, INDEX_STATUS_PAUSED,
     INDEX_STATUS_READY, PROVIDER_WINDOWS_MFT_USN, PROVIDER_WINDOWS_RECURSIVE_FALLBACK,
@@ -60,6 +62,7 @@ struct ServiceRuntime {
     stop: Arc<AtomicBool>,
     cancel: Arc<AtomicBool>,
     busy: AtomicBool,
+    owner: Mutex<Option<(ClientIdentity, String)>>,
     state: Mutex<ServiceLifecycleState>,
     operation_lock: Mutex<()>,
     provider: Box<dyn GlobalIndexProvider>,
@@ -68,10 +71,16 @@ struct ServiceRuntime {
 #[derive(Debug)]
 struct BusyReservation<'a> {
     busy: &'a AtomicBool,
+    owner: &'a Mutex<Option<(ClientIdentity, String)>>,
 }
 
 impl Drop for BusyReservation<'_> {
     fn drop(&mut self) {
+        let mut owner = self
+            .owner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *owner = None;
         self.busy.store(false, Ordering::Release);
     }
 }
@@ -92,6 +101,7 @@ impl ServiceRuntime {
             stop: Arc::new(AtomicBool::new(false)),
             cancel: Arc::new(AtomicBool::new(false)),
             busy: AtomicBool::new(false),
+            owner: Mutex::new(None),
             state: Mutex::new(ServiceLifecycleState {
                 status: "starting".to_string(),
                 last_error: None,
@@ -123,8 +133,8 @@ impl ServiceRuntime {
     }
 
     fn request_stop(&self) {
-        self.cancel.store(true, Ordering::Release);
         self.stop.store(true, Ordering::Release);
+        self.cancel.store(true, Ordering::Release);
         let _ = self.provider.pause();
         self.set_state("stopping", None);
     }
@@ -222,9 +232,32 @@ impl ServiceRuntime {
                 }
             },
             IndexServiceCommand::Pause => {
-                self.cancel.store(true, Ordering::Release);
-                self.provider.pause().map_err(|error| error.to_string())?;
-                self.set_state(INDEX_STATUS_PAUSED, None);
+                let owner = self
+                    .owner
+                    .lock()
+                    .map_err(|_| "index_service_owner_poisoned")?;
+                if let Some((client, id)) = owner.as_ref() {
+                    if *client != connection.client_identity()
+                        || request.pause_operation_id.as_deref() != Some(id.as_str())
+                    {
+                        drop(owner);
+                        return self.send_error(
+                            &request,
+                            connection,
+                            "index_service_busy",
+                            "Pause does not own this operation",
+                            "indexing",
+                        );
+                    }
+                }
+                // A late targeted Pause is harmless after the reservation
+                // ends. Never change the health of a successor or an idle host.
+                if owner.is_some() || request.pause_operation_id.is_none() {
+                    self.cancel.store(true, Ordering::Release);
+                    self.provider.pause().map_err(|error| error.to_string())?;
+                    self.set_state(INDEX_STATUS_PAUSED, None);
+                }
+                drop(owner);
                 connection.send_response(self.response(
                     &request,
                     true,
@@ -257,10 +290,11 @@ impl ServiceRuntime {
         request: IndexServiceRequest,
         connection: &mut dyn IndexServiceConnection,
     ) -> Result<(), String> {
-        let _reservation = match self.try_begin_index_request(&request) {
-            Ok(reservation) => reservation,
-            Err(response) => return connection.send_response(response),
-        };
+        let _reservation =
+            match self.try_begin_index_request(&request, connection.client_identity()) {
+                Ok(reservation) => reservation,
+                Err(response) => return connection.send_response(response),
+            };
         let operation_result: Result<(), (String, String, &'static str)> = (|| {
             let _operation_guard = self.operation_lock.lock().map_err(|_| {
                 (
@@ -279,12 +313,8 @@ impl ServiceRuntime {
                         crate::global_index::models::INDEX_STATUS_ERROR,
                     )
                 })?;
-            // Publish the initial cancellation generation before the Sources
-            // event. The desktop can issue Pause from its Sources/admission
-            // callback on another pipe; resetting cancel *after* this event
-            // would erase an already acknowledged Pause and let indexing
-            // complete as Ready.
-            self.cancel.store(false, Ordering::Release);
+            // The reservation published the cancellation generation before
+            // discovery. Never reset an acknowledged Pause or SCM stop here.
             connection
                 .send_event(IndexServiceEvent::Sources {
                     sources: vec![source.volume.clone()],
@@ -302,6 +332,8 @@ impl ServiceRuntime {
                 should_defer_initial_mft_metadata(&command, filename_first_enabled);
             let mut sink = PipeSink {
                 connection,
+                request_id: &request.request_id,
+                lookup_sequence: 0,
                 cancel: self.cancel.clone(),
                 defer_initial_mft_metadata,
             };
@@ -352,19 +384,32 @@ impl ServiceRuntime {
     fn try_begin_index_request(
         &self,
         request: &IndexServiceRequest,
+        client: ClientIdentity,
     ) -> Result<BusyReservation<'_>, IndexServiceResponse> {
-        self.busy
-            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-            .map(|_| BusyReservation { busy: &self.busy })
-            .map_err(|_| {
-                self.response(
-                    request,
-                    false,
-                    Some("index_service_busy"),
-                    Some("Another global index operation is already running".to_string()),
-                    Some(self.status()),
-                )
-            })
+        let mut owner = self
+            .owner
+            .lock()
+            .map_err(|_| self.response(request, false, Some("index_failed"), None, None))?;
+        if owner.is_some() || self.stop.load(Ordering::Acquire) {
+            return Err(self.response(
+                request,
+                false,
+                Some("index_service_busy"),
+                Some("Another global index operation is already running".to_string()),
+                Some(self.status()),
+            ));
+        }
+        self.cancel.store(false, Ordering::Release);
+        if self.stop.load(Ordering::Acquire) {
+            self.cancel.store(true, Ordering::Release);
+            return Err(self.response(request, false, Some("index_paused"), None, None));
+        }
+        *owner = Some((client, request.request_id.clone()));
+        self.busy.store(true, Ordering::Release);
+        Ok(BusyReservation {
+            busy: &self.busy,
+            owner: &self.owner,
+        })
     }
 
     fn validated_source(
@@ -443,6 +488,8 @@ fn source_id(command: &IndexServiceCommand) -> &str {
 
 struct PipeSink<'a> {
     connection: &'a mut dyn IndexServiceConnection,
+    request_id: &'a str,
+    lookup_sequence: u64,
     cancel: Arc<AtomicBool>,
     defer_initial_mft_metadata: bool,
 }
@@ -459,6 +506,17 @@ fn should_defer_initial_mft_metadata(
 }
 
 impl PipeSink<'_> {
+    fn next_lookup(&mut self) -> Result<String, GlobalIndexError> {
+        self.lookup_sequence = self
+            .lookup_sequence
+            .checked_add(1)
+            .ok_or_else(|| Self::lookup_error("lookup_sequence_exhausted".into()))?;
+        Ok(super::service::lookup_key(
+            self.request_id,
+            self.lookup_sequence,
+        ))
+    }
+
     fn ensure_running(&self) -> Result<(), GlobalIndexError> {
         if self.cancel.load(Ordering::Acquire) {
             Err(GlobalIndexError::Paused)
@@ -552,7 +610,7 @@ impl GlobalIndexSink for PipeSink<'_> {
         parent_platform_file_id: &str,
     ) -> Result<Option<String>, GlobalIndexError> {
         self.ensure_running()?;
-        let lookup_id = uuid::Uuid::new_v4().to_string();
+        let lookup_id = self.next_lookup()?;
         self.connection
             .send_event(IndexServiceEvent::ResolveParentPath {
                 lookup_id: lookup_id.clone(),
@@ -566,7 +624,7 @@ impl GlobalIndexSink for PipeSink<'_> {
             .map_err(Self::lookup_error)?
         {
             IndexServiceLookupResponse::ParentPath { path, .. } => Ok(path),
-            IndexServiceLookupResponse::Entry { .. } => Err(Self::lookup_error(
+            _ => Err(Self::lookup_error(
                 "unexpected entry lookup response".to_string(),
             )),
         }
@@ -580,7 +638,7 @@ impl GlobalIndexSink for PipeSink<'_> {
         name: &str,
     ) -> Result<Option<GlobalEntry>, GlobalIndexError> {
         self.ensure_running()?;
-        let lookup_id = uuid::Uuid::new_v4().to_string();
+        let lookup_id = self.next_lookup()?;
         self.connection
             .send_event(IndexServiceEvent::FindEntryByIdentity {
                 lookup_id: lookup_id.clone(),
@@ -596,9 +654,42 @@ impl GlobalIndexSink for PipeSink<'_> {
             .map_err(Self::lookup_error)?
         {
             IndexServiceLookupResponse::Entry { entry, .. } => Ok(*entry),
-            IndexServiceLookupResponse::ParentPath { .. } => Err(Self::lookup_error(
+            _ => Err(Self::lookup_error(
                 "unexpected parent-path lookup response".to_string(),
             )),
+        }
+    }
+
+    fn reconcile_directory(
+        &mut self,
+        volume_id: &str,
+        old_id: &str,
+        new_id: &str,
+    ) -> Result<DirectoryReconciliation, GlobalIndexError> {
+        self.ensure_running()?;
+        let lookup_id = self.next_lookup()?;
+        self.connection
+            .send_event(IndexServiceEvent::ReconcileDirectory {
+                lookup_id: lookup_id.clone(),
+                volume_id: volume_id.to_owned(),
+                old_id: old_id.to_owned(),
+                new_id: new_id.to_owned(),
+            })
+            .map_err(Self::lookup_error)?;
+        match self
+            .connection
+            .read_lookup_response(&lookup_id)
+            .map_err(Self::lookup_error)?
+        {
+            IndexServiceLookupResponse::ReconcilePending { .. } => {
+                Ok(DirectoryReconciliation::Pending)
+            }
+            IndexServiceLookupResponse::Reconciled { applied, .. } => Ok(if applied {
+                DirectoryReconciliation::Applied
+            } else {
+                DirectoryReconciliation::RebuildRequired
+            }),
+            _ => Err(Self::lookup_error("unexpected directory response".into())),
         }
     }
 
@@ -740,6 +831,42 @@ pub struct WindowsServiceStatus {
     pub state: String,
     pub process_id: u32,
     pub win32_exit_code: u32,
+}
+
+fn service_is_offline(status: &WindowsServiceStatus) -> bool {
+    status.process_id == 0
+        && matches!(
+            (status.installed, status.state.as_str()),
+            (true, "stopped") | (false, "not_installed")
+        )
+}
+
+/// SQLite records the desktop PID, not the service PID. Never treat an
+/// unavailable process snapshot or an inaccessible pipe as proof of exit.
+pub(super) fn service_operation_stopped(owner_pid: i64) -> bool {
+    use windows_sys::Win32::{
+        Foundation::{CloseHandle, ERROR_INVALID_PARAMETER},
+        System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION},
+    };
+    let Ok(pid) = u32::try_from(owner_pid) else {
+        return false;
+    };
+    if pid == 0 {
+        return false;
+    }
+    if pid != std::process::id() {
+        // A live (even reused) PID or access denied is inconclusive. This
+        // extra check protects against partial process enumerations.
+        let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+        if !process.is_null() {
+            unsafe { CloseHandle(process) };
+            return false;
+        }
+        if unsafe { GetLastError() } != ERROR_INVALID_PARAMETER {
+            return false;
+        }
+    }
+    query_service_status().is_ok_and(|status| service_is_offline(&status))
 }
 
 pub fn query_service_status() -> Result<WindowsServiceStatus, String> {
@@ -1063,6 +1190,12 @@ mod tests {
     struct CapturedResponseConnection(Option<IndexServiceResponse>);
 
     impl IndexServiceConnection for CapturedResponseConnection {
+        fn client_identity(&self) -> ClientIdentity {
+            ClientIdentity {
+                session: 1,
+                process: 2,
+            }
+        }
         fn send_event(&mut self, _event: IndexServiceEvent) -> Result<(), String> {
             Err("unexpected event in service mode check".into())
         }
@@ -1094,6 +1227,95 @@ mod tests {
                 "desktop={desktop} service={service}"
             );
         }
+    }
+
+    #[test]
+    fn stopped_service_proof_requires_a_terminal_scm_state_and_no_pid() {
+        for (installed, state, process_id, expected) in [
+            (true, "stopped", 0, true),
+            (false, "not_installed", 0, true),
+            (true, "not_installed", 0, false),
+            (false, "stopped", 0, false),
+            (true, "stopped", 123, false),
+            (true, "running", 123, false),
+            (true, "stop_pending", 0, false),
+            (true, "start_pending", 0, false),
+            (true, "unknown", 0, false),
+        ] {
+            assert_eq!(
+                service_is_offline(&WindowsServiceStatus {
+                    installed,
+                    state: state.into(),
+                    process_id,
+                    win32_exit_code: 0
+                }),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn pause_cannot_cancel_another_client_or_a_successor() {
+        let calls = ProviderCalls::default();
+        let runtime = ServiceRuntime::with_provider(Box::new(CountingProvider(calls.clone())));
+        let local = ClientIdentity {
+            session: 1,
+            process: 2,
+        };
+        let active = IndexServiceRequest::new(
+            IndexServiceCommand::Rebuild {
+                source_id: "source-a".into(),
+            },
+            Some(authorized_test_source()),
+        );
+        for (owner, target, allowed) in [
+            (
+                ClientIdentity {
+                    session: 3,
+                    ..local
+                },
+                Some(active.request_id.as_str()),
+                false,
+            ),
+            (
+                ClientIdentity {
+                    process: 3,
+                    ..local
+                },
+                Some(active.request_id.as_str()),
+                false,
+            ),
+            (local, None, false),
+            (local, Some("stale-operation"), false),
+            (local, Some(active.request_id.as_str()), true),
+        ] {
+            let reservation = runtime.try_begin_index_request(&active, owner).unwrap();
+            let request = target
+                .map(IndexServiceRequest::pause_operation)
+                .unwrap_or_else(|| IndexServiceRequest::new(IndexServiceCommand::Pause, None));
+            let mut response = CapturedResponseConnection::default();
+            runtime.handle_request(request, &mut response).unwrap();
+            let response = response.0.unwrap();
+            assert_eq!(response.ok, allowed);
+            if !allowed {
+                assert_eq!(response.error_code.as_deref(), Some("index_service_busy"));
+                assert_eq!(calls.pauses.load(Ordering::SeqCst), 0);
+            }
+            assert_eq!(runtime.cancel.load(Ordering::Acquire), allowed);
+            assert!(runtime.busy.load(Ordering::Acquire));
+            drop(reservation);
+        }
+        assert_eq!(calls.pauses.load(Ordering::SeqCst), 1);
+        runtime.set_state("ready", None);
+        let mut response = CapturedResponseConnection::default();
+        runtime
+            .handle_request(
+                IndexServiceRequest::pause_operation(&active.request_id),
+                &mut response,
+            )
+            .unwrap();
+        assert_eq!(runtime.status(), "ready");
+        assert_eq!(calls.pauses.load(Ordering::SeqCst), 1);
     }
 
     #[test]
@@ -1248,6 +1470,7 @@ mod tests {
         IndexServiceRequest {
             protocol_version: super::super::service::IPC_PROTOCOL_VERSION,
             request_id: request_id.to_string(),
+            pause_operation_id: None,
             command,
             source: None,
             filename_first_enabled: false,
@@ -1317,7 +1540,13 @@ mod tests {
             },
         );
         let _active_reservation = runtime
-            .try_begin_index_request(&active)
+            .try_begin_index_request(
+                &active,
+                ClientIdentity {
+                    session: 1,
+                    process: 2,
+                },
+            )
             .expect("first operation owns the service slot");
         runtime.set_state("indexing", None);
 
@@ -1344,7 +1573,13 @@ mod tests {
             let request = index_request(request_id, command);
             assert_eq!(source_id(&request.command), "source-a");
             let response = runtime
-                .try_begin_index_request(&request)
+                .try_begin_index_request(
+                    &request,
+                    ClientIdentity {
+                        session: 1,
+                        process: 2,
+                    },
+                )
                 .expect_err("overlapping request must be rejected as busy");
             assert!(!response.ok);
             assert_eq!(response.request_id, request_id);

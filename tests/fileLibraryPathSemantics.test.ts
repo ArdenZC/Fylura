@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  browsePathCrumbs,
   fileLibraryPathCrumbs,
   appendFileLibraryPathSegments,
   isFileLibraryPathWithinRoot,
@@ -10,6 +11,31 @@ import {
 } from "../src/views/fileLibrary/pathSemantics";
 
 describe("File Library absolute path semantics", () => {
+  it("allows Browse Up from a typed canonical drive path without leaking its namespace into labels", () => {
+    const parent = "\\\\?\\F:\\资料 文件";
+    const crumbs = browsePathCrumbs("//?/F:/资料 文件/子目录/", "windows");
+    expect(crumbs).toEqual([
+      { label: "F:", path: "\\\\?\\F:\\" },
+      { label: "资料 文件", path: parent },
+      { label: "子目录", path: parent + "\\子目录" }
+    ]);
+    expect(browsePathCrumbs(parent, "windows").at(-2)?.path).toBe("\\\\?\\F:\\");
+    expect(browsePathCrumbs("\\\\?\\F:\\", "windows").at(-2)).toBeUndefined();
+    expect(normalizeFileLibraryPath(parent, "windows")).toBeNull();
+  });
+
+  it("stops at the UNC share, rejects ambiguous and device paths and preserves POSIX travel", () => {
+    expect(browsePathCrumbs("\\\\?\\UNC\\nas\\Share\\leaf", "windows")).toEqual([
+      { label: "\\\\nas\\Share", path: "\\\\?\\UNC\\nas\\Share\\" },
+      { label: "leaf", path: "\\\\?\\UNC\\nas\\Share\\leaf" }
+    ]);
+    expect(browsePathCrumbs("//?/unc/nas/Share", "windows").at(-2)).toBeUndefined();
+    for (const hint of ["//?/C:/a/../b", "//?/UNC/nas", "//?/GLOBALROOT/Device", "//./PhysicalDrive0", "relative"]) {
+      expect(browsePathCrumbs(hint, "windows")).toEqual([]);
+    }
+    expect(browsePathCrumbs("/Users/Example", "posix").at(-2)?.path).toBe("/Users");
+  });
+
   it("routes Windows paste and Restore updates without admitting device paths", () => {
     expect(mutationRefreshKey("//?/d:/Q01/child/", "windows")).toBe(mutationRefreshKey("D:\\Q01\\child", "windows"));
     expect(mutationRefreshKey("\\\\?\\UNC\\nas\\docs\\A", "windows")).toBe(mutationRefreshKey("//nas/docs/A", "windows"));

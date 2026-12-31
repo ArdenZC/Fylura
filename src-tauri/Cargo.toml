@@ -66,12 +66,26 @@ global-search-windows-release-performance-contract = [
 [dependencies]
 regex = "1"
 pinyin = { version = "0.11", default-features = false, features = ["plain", "heteronym"] }
-tokio = { version = "1", features = ["sync"] }
+tokio = { version = "1", features = ["sync", "time"] }
+base64 = "0.22.1"
 blake3 = "1"
 csv = "1.4"
 dirs = "5"
 flate2 = "1"
-image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"] }
+gif = { version = "0.14.2", default-features = false, features = ["std"] }
+icu_normalizer = { version = "2.2", default-features = false, features = ["compiled_data"] }
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "bmp", "webp", "tiff"] }
+heifer = { version = "1.11", default-features = false, features = ["heic", "avif"] }
+resvg = { version = "0.51", default-features = false, features = ["text", "system-fonts"] }
+roxmltree = "0.21.3"
+encoding_rs = "0.8.35"
+symphonia = { version = "0.5.5", default-features = false, features = ["flac", "ogg", "vorbis", "alac", "isomp4", "mkv", "aac", "pcm", "wav"] }
+office_oxide = { version = "0.1.17", default-features = false }
+rar-reader = "0.1"
+sevenz-rust2 = { version = "0.30", default-features = false }
+tar = { version = "0.4", default-features = false }
+lofty = { version = "0.26", default-features = false }
+png = "0.18.1"
 jwalk = "0.8.1"
 jiff = { version = "=0.2.37", default-features = false, features = ["std", "tz-fat", "tzdb-bundle-always"] }
 log = "0.4"
@@ -91,6 +105,8 @@ sysinfo = "0.32"
 tauri = { version = "2", default-features = false, features = ["macos-private-api", "protocol-asset"] }
 tauri-plugin-autostart = "2.5.1"
 tauri-plugin-dialog = "2.7.1"
+tauri-plugin-updater = { version = "2.14.1", default-features = false, features = ["rustls-tls", "zip", "system-proxy"] }
+semver = "1"
 tauri-plugin-global-shortcut = "2"
 tauri-plugin-single-instance = "2"
 thiserror = "2"
@@ -107,7 +123,7 @@ libc = "0.2"
 drag = "2.1.0"
 keyring = { version = "3.6.3", default-features = false, features = ["windows-native"] }
 trash = { version = "5.3.0", default-features = false, features = ["coinit_apartmentthreaded"] }
-winreg = "0.55.0"
+winreg = { version = "0.55.0", features = ["transactions"] }
 windows-sys = { version = "0.61.2", features = [
     "Win32_Devices_DeviceAndDriverInstallation",
     "Wdk_Foundation",
@@ -140,6 +156,7 @@ windows-sys = { version = "0.61.2", features = [
     "Win32_NetworkManagement_WNet",
 ] }
 windows = { version = "0.61.3", features = [
+    "Win32_System_Ole",
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
     "Win32_System_Com",

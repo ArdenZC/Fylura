@@ -119,7 +119,7 @@ describe("mounted CommandModal IME behavior", () => {
     const requests = vi.spyOn(tauriApi, "searchGlobalEntries").mockImplementation(async req => {
       const n = ++count;
       if (n === 5) await new Promise<void>(resolve => { release = resolve; });
-      return { ...scopeResponse(req, "ready"), nextOffset: 0, nextCursor: "window-" + n,
+      return { ...scopeResponse(req, "ready"), sourceRevision: "progress-" + n, nextOffset: 0, nextCursor: "window-" + n,
         results: n === 245 ? [{ id: "hit", name: "重庆Lab.txt", path: "C:/重庆Lab.txt", isDirectory: false } as GlobalSearchResponse["results"][number]] : [] };
     });
     await act(async () => {
@@ -215,12 +215,13 @@ describe("mounted CommandModal IME behavior", () => {
     expect(next()).toBeUndefined();
   });
 
-  it("follows opaque cursors across a zero-visible page and restarts an invalidated search", async () => {
+  it("keeps opaque page positions across progress updates and refreshes expired results only on request", async () => {
     const request = vi.spyOn(tauriApi, "searchGlobalEntries").mockImplementation(async req => {
       if (req.cursor === "s3-second") throw new Error("global_search_cursor_stale");
       const response = scopeResponse(req, "ready");
       return {
         ...response,
+        sourceRevision: req.cursor ? "index-progress" : "index-initial",
         nextOffset: 0,
         nextCursor: req.cursor === "s3-first" ? "s3-second" : "s3-first"
       };
@@ -250,10 +251,46 @@ describe("mounted CommandModal IME behavior", () => {
     click(t("globalSearchNext"));
     await tick();
     await tick();
-    expect(request.mock.calls.at(-2)?.[0].cursor).toBe("s3-second");
-    expect(request.mock.calls.at(-1)?.[0]).toMatchObject({ cursor: null, offset: 0 });
+    expect(request.mock.calls.at(-1)?.[0].cursor).toBe("s3-second");
+    expect(request).toHaveBeenCalledTimes(5);
     expect(container.textContent).toContain(t("globalSearchRefreshCursor"));
+    expect(container.textContent).not.toContain(t("globalSearchNext"));
+    click(t("globalSearchRefreshResults"));
+    await tick();
+    expect(request).toHaveBeenCalledTimes(6);
+    expect(request.mock.calls.at(-1)?.[0]).toMatchObject({ query: "opaque-query", cursor: null, offset: 0 });
+    expect(document.activeElement).toBe(input);
+    expect(container.textContent).not.toContain(t("globalSearchRefreshCursor"));
     expect(container.textContent).toContain("Page 1");
+  });
+
+  it("stops an expired automatic scan before its first visible page and keeps the filters for a manual retry", async () => {
+    const request = vi.spyOn(tauriApi, "searchGlobalEntries").mockImplementation(async req => {
+      if (req.cursor) throw new Error("global_search_cursor_stale");
+      return { ...scopeResponse(req, "ready"), nextOffset: 80, nextCursor: "s3-expired" };
+    });
+    await act(async () => {
+      root = createRoot(container);
+      root.render(<CommandModal inputRef={{ current: null }} setView={vi.fn()} setSelectedFileId={vi.fn()}
+        continuation={{ id: "seed", query: "report", filters: { extension: "pdf" } }}
+        onClose={vi.fn()} platform="browser" t={t} />);
+    });
+    const tick = () => act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+    await tick();
+    await tick();
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(container.textContent).toContain(t("globalSearchRefreshCursor"));
+    const refresh = [...container.querySelectorAll("button")].find(b => b.textContent === t("globalSearchRefreshResults"))!;
+    act(() => refresh.click());
+    await tick();
+    await tick();
+    expect(request).toHaveBeenCalledTimes(4);
+    expect(request.mock.calls[2][0]).toMatchObject({ query: "report", filters: { extension: "pdf" }, cursor: null });
+    expect(container.textContent).toContain(t("globalSearchRefreshCursor"));
+    act(() => setInputValue(container.querySelector<HTMLInputElement>('input[role="combobox"]')!, "other"));
+    expect(container.textContent).not.toContain(t("globalSearchRefreshCursor"));
+    await tick();
+    expect(request.mock.calls[4][0]).toMatchObject({ query: "other", offset: 0, cursor: null });
   });
 
   it("limits automatic advanced search continuation to three empty windows", async () => {

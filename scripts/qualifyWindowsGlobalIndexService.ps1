@@ -590,7 +590,7 @@ function Test-OrdinaryAccountIsolation {
                 }
             } finally { $process.Dispose() }
             $observed = Get-Content -LiteralPath $report -Raw | ConvertFrom-Json
-            if ($observed.phase -cne $phase -or $observed.protocol -ne 6 -or -not $observed.ownRowVerified -or
+            if ($observed.phase -cne $phase -or $observed.protocol -ne 7 -or -not $observed.ownRowVerified -or
                 -not $observed.peerDenied -or $observed.revocableVisible -ne ($phase -eq 'first') -or
                 -not $observed.staleVolumeDenied -or $observed.warmIdentityCheckNs.Count -ne 32) { throw "Invalid ordinary-user evidence for $phase" }
             if ($role -eq 'alpha' -and ($observed.cachedQueryAndGuardNs.Count -ne 16 -or $observed.cachedAccess -isnot [bool] -or
@@ -912,7 +912,7 @@ try {
         Test-OrdinaryAccountIsolation
     }
 
-    # Same installed executable / actual v6 service pipe; no force-direct test.
+    # Same installed executable / actual v7 service pipe; no force-direct test.
     $recoveryReport = Join-Path $taskRoot "service-recovery.json"
     $recoveryClientMode = [Environment]::GetEnvironmentVariable('ZC_GLOBAL_INDEX_FILENAME_FIRST', 'Process')
     Remove-Item Env:ZC_GLOBAL_INDEX_FILENAME_FIRST -ErrorAction SilentlyContinue

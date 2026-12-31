@@ -32,14 +32,53 @@ pub fn is_cloud_tag(tag: u32) -> bool {
     tag & !0x0000_f000 == 0x9000_001a
 }
 
-pub fn reparse_tag(path: &Path) -> io::Result<u32> {
+fn path_attribute_tag(path: &Path) -> io::Result<FILE_ATTRIBUTE_TAG_INFO> {
     let file = fs::OpenOptions::new()
         .access_mode(FILE_READ_ATTRIBUTES)
         .custom_flags(
             FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_OPEN_NO_RECALL,
         )
         .open(path)?;
-    handle_tag(&file)
+    attribute_tag_info(&file)
+}
+
+pub fn reparse_tag(path: &Path) -> io::Result<u32> {
+    Ok(path_attribute_tag(path)?.ReparseTag)
+}
+
+/// Admit only fully local Cloud Files for metadata measurement. Recheck
+/// attributes together with the tag on the same non-following handle.
+pub(crate) fn local_cloud_entry(path: &Path, directory: bool) -> bool {
+    cloud_entry_locality(path, directory) == Some(true)
+}
+
+/// None means unverified, including a link, an unknown provider or a failed
+/// probe. Only an identified Cloud Files object can return Some(false).
+pub(crate) fn cloud_entry_locality(path: &Path, directory: bool) -> Option<bool> {
+    cloud_locality(path_attribute_tag(path).ok()?, directory)
+}
+
+pub(crate) fn local_cloud_handle(file: &fs::File, directory: bool) -> bool {
+    attribute_tag_info(file)
+        .ok()
+        .and_then(|info| cloud_locality(info, directory))
+        == Some(true)
+}
+
+fn cloud_locality(info: FILE_ATTRIBUTE_TAG_INFO, directory: bool) -> Option<bool> {
+    use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_DIRECTORY;
+    let attributes = info.FileAttributes;
+    if (attributes & FILE_ATTRIBUTE_DIRECTORY != 0) != directory
+        || attributes & FILE_ATTRIBUTE_REPARSE_POINT == 0
+        || !is_cloud_tag(info.ReparseTag)
+    {
+        return None;
+    }
+    let state = placeholder_state(attributes, info.ReparseTag);
+    if state == CF_PLACEHOLDER_STATE_INVALID || state & CF_PLACEHOLDER_STATE_PLACEHOLDER == 0 {
+        return None;
+    }
+    Some(!needs_download(attributes) && ensure_placeholder_availability(state).is_ok())
 }
 
 fn attribute_tag_info(file: &fs::File) -> io::Result<FILE_ATTRIBUTE_TAG_INFO> {
@@ -128,6 +167,24 @@ pub fn unsupported_reparse_handle(file: &fs::File) -> io::Result<bool> {
         file.metadata()?.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
             && !is_cloud_tag(handle_tag(file)?),
     )
+}
+
+/// A directory handle must be checked before enumerating it. Unlike
+/// ensure_transfer_content this path must also accept ordinary directories.
+pub(crate) fn ensure_tree_entry_available(file: &fs::File, attributes: u32) -> io::Result<()> {
+    if needs_download(attributes) {
+        return Err(io::Error::new(
+            io::ErrorKind::WouldBlock,
+            "cloud_file_requires_download",
+        ));
+    }
+    if attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        let tag = handle_tag(file)?;
+        if is_cloud_tag(tag) {
+            ensure_placeholder_availability(placeholder_state(attributes, tag))?;
+        }
+    }
+    Ok(())
 }
 
 pub fn metadata_needs_download(metadata: &fs::Metadata) -> bool {
@@ -320,6 +377,38 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn managed_cloud_requires_a_local_cfapi_state_and_matching_type() {
+        use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_DIRECTORY;
+        let info = |tag, extra| FILE_ATTRIBUTE_TAG_INFO {
+            FileAttributes: FILE_ATTRIBUTE_REPARSE_POINT | extra,
+            ReparseTag: tag,
+        };
+        // Synthetic CLOUD_2 has local bytes. CLOUD without the on-disk
+        // modifier reports PARTIALLY_ON_DISK even without recall flags.
+        let local = 0x9000_201a;
+        assert_eq!(cloud_locality(info(local, 0), false), Some(true));
+        assert_eq!(
+            cloud_locality(info(local, FILE_ATTRIBUTE_DIRECTORY), true),
+            Some(true)
+        );
+        assert_eq!(
+            cloud_locality(info(local, FILE_ATTRIBUTE_DIRECTORY), false),
+            None
+        );
+        assert_eq!(cloud_locality(info(0x9000_001a, 0), false), Some(false));
+        for flag in [
+            FILE_ATTRIBUTE_OFFLINE,
+            FILE_ATTRIBUTE_RECALL_ON_OPEN,
+            FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS,
+        ] {
+            assert_eq!(cloud_locality(info(local, flag), false), Some(false));
+        }
+        for tag in [0xa000_0003, 0xa000_000c, 0x8000_001b, 0] {
+            assert_eq!(cloud_locality(info(tag, 0), false), None);
+        }
+    }
+
     #[test]
     fn cloud_flags_do_not_confuse_links_or_pinning_with_content_availability() {
         for variant in 0..16 {

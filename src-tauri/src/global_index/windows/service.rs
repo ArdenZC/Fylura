@@ -9,8 +9,8 @@
 use crate::global_index::models::{GlobalEntry, GlobalEntryInput, GlobalVolume};
 use serde::{Deserialize, Serialize};
 
-pub const IPC_PROTOCOL_VERSION: u16 = 6;
-pub const INDEX_SERVICE_PIPE: &str = r"\\.\pipe\Fylura.GlobalIndex.v6";
+pub const IPC_PROTOCOL_VERSION: u16 = 7;
+pub const INDEX_SERVICE_PIPE: &str = r"\\.\pipe\Fylura.GlobalIndex.v7";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -37,6 +37,10 @@ pub enum IndexServiceCommand {
 pub struct IndexServiceRequest {
     pub protocol_version: u16,
     pub request_id: String,
+    // Present only for a targeted Pause. Older v7 services reject unknown
+    // fields instead of interpreting it as a machine-wide cancellation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pause_operation_id: Option<String>,
     pub command: IndexServiceCommand,
     #[serde(default)]
     pub source: Option<GlobalVolume>,
@@ -70,6 +74,12 @@ pub enum IndexServiceEvent {
     },
     EntryStale {
         entry_id: String,
+    },
+    ReconcileDirectory {
+        lookup_id: String,
+        volume_id: String,
+        old_id: String,
+        new_id: String,
     },
     VolumeEntriesStale {
         volume_id: String,
@@ -111,6 +121,15 @@ pub enum IndexServiceEvent {
 #[serde(rename_all = "snake_case", tag = "response")]
 #[serde(deny_unknown_fields)]
 pub enum IndexServiceLookupResponse {
+    // A distinct tag is deliberate. A pre-continuation v7 peer must reject
+    // the frame, never mistake an intermediate page for a completed repair.
+    ReconcilePending {
+        lookup_id: String,
+    },
+    Reconciled {
+        lookup_id: String,
+        applied: bool,
+    },
     ParentPath {
         lookup_id: String,
         path: Option<String>,
@@ -142,10 +161,17 @@ impl IndexServiceRequest {
         Self {
             protocol_version: IPC_PROTOCOL_VERSION,
             request_id: uuid::Uuid::new_v4().to_string(),
+            pause_operation_id: None,
             command,
             source,
             filename_first_enabled: crate::global_index::filename_first_enabled(),
         }
+    }
+
+    pub(crate) fn pause_operation(operation_id: &str) -> Self {
+        let mut request = Self::new(IndexServiceCommand::Pause, None);
+        request.pause_operation_id = Some(operation_id.to_owned());
+        request
     }
 
     #[cfg(test)]
@@ -157,6 +183,7 @@ impl IndexServiceRequest {
         Self {
             protocol_version: IPC_PROTOCOL_VERSION,
             request_id: uuid::Uuid::new_v4().to_string(),
+            pause_operation_id: None,
             command,
             source,
             filename_first_enabled,
@@ -170,6 +197,14 @@ pub fn validate_request(request: &IndexServiceRequest) -> Result<(), String> {
     }
     if request.request_id.trim().is_empty() || request.request_id.len() > 128 {
         return Err("invalid_index_service_request_id".to_string());
+    }
+    if let Some(id) = &request.pause_operation_id {
+        if !matches!(request.command, IndexServiceCommand::Pause)
+            || id.trim().is_empty()
+            || id.len() > 128
+        {
+            return Err("invalid_index_service_pause_target".into());
+        }
     }
     match &request.command {
         IndexServiceCommand::StartInitialIndex { source_id }
@@ -266,7 +301,7 @@ where
 {
     validate_request(request).map_err(IndexServiceCallError::Protocol)?;
     io.send_request(request)?;
-    let mut entry_batcher = IndexServiceEntryBatcher::default();
+    let mut entry_batcher = IndexServiceEntryBatcher::for_request(request);
     loop {
         let frame = match io.read_frame() {
             Ok(frame) => frame,
@@ -329,6 +364,10 @@ const MAX_COALESCED_ENTRY_BYTES: usize = 512 * 1024;
 pub(crate) struct IndexServiceEntryBatcher {
     entries: Vec<GlobalEntryInput>,
     estimated_bytes: usize,
+    // The incremental service checks one opaque ID and parent per USN row.
+    // Only a read of pending data needs to force a repository write.
+    pending_ids: Option<std::collections::HashSet<String>>,
+    pending_directories: std::collections::HashSet<String>,
     #[cfg(feature = "native-qa")]
     qualification: IndexServiceBatchQualification,
 }
@@ -347,6 +386,17 @@ struct IndexServiceBatchQualification {
 }
 
 impl IndexServiceEntryBatcher {
+    fn for_request(request: &IndexServiceRequest) -> Self {
+        Self {
+            pending_ids: matches!(
+                request.command,
+                IndexServiceCommand::ResumeIncrementalSync { .. }
+            )
+            .then(std::collections::HashSet::new),
+            ..Self::default()
+        }
+    }
+
     fn dispatch<F, E>(&mut self, event: IndexServiceEvent, callback: &mut F) -> Result<(), E>
     where
         F: FnMut(IndexServiceEvent) -> Result<(), E>,
@@ -368,6 +418,13 @@ impl IndexServiceEntryBatcher {
                         self.flush(callback)?;
                     }
                     self.estimated_bytes = self.estimated_bytes.saturating_add(entry_bytes);
+                    if let Some(ids) = &mut self.pending_ids {
+                        ids.insert(entry.entry_id());
+                        if entry.is_directory {
+                            self.pending_directories
+                                .insert(entry.platform_file_id.clone());
+                        }
+                    }
                     self.entries.push(entry);
                     if self.entries.len() >= MAX_COALESCED_ENTRY_COUNT
                         || self.estimated_bytes >= MAX_COALESCED_ENTRY_BYTES
@@ -376,6 +433,22 @@ impl IndexServiceEntryBatcher {
                     }
                 }
                 Ok(())
+            }
+            IndexServiceEvent::FindEntryById { ref entry_id, .. }
+                if self
+                    .pending_ids
+                    .as_ref()
+                    .is_some_and(|ids| !ids.contains(entry_id)) =>
+            {
+                callback(event)
+            }
+            IndexServiceEvent::ResolveParentPath {
+                ref parent_platform_file_id,
+                ..
+            } if self.pending_ids.is_some()
+                && !self.pending_directories.contains(parent_platform_file_id) =>
+            {
+                callback(event)
             }
             other => {
                 #[cfg(feature = "native-qa")]
@@ -405,6 +478,10 @@ impl IndexServiceEntryBatcher {
             return Ok(());
         }
         self.estimated_bytes = 0;
+        if let Some(ids) = &mut self.pending_ids {
+            ids.clear();
+            self.pending_directories.clear();
+        }
         let entries = std::mem::take(&mut self.entries);
         #[cfg(feature = "native-qa")]
         let entry_count = entries.len();
@@ -495,7 +572,14 @@ fn entry_buffer_size(entry: &GlobalEntryInput) -> usize {
         .sum::<usize>()
 }
 
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub(crate) struct ClientIdentity {
+    pub session: u32,
+    pub process: u32,
+}
+
 pub(crate) trait IndexServiceConnection: Send {
+    fn client_identity(&self) -> ClientIdentity;
     fn send_event(&mut self, event: IndexServiceEvent) -> Result<(), String>;
     fn send_response(&mut self, response: IndexServiceResponse) -> Result<(), String>;
     fn read_lookup_response(
@@ -504,7 +588,7 @@ pub(crate) trait IndexServiceConnection: Send {
     ) -> Result<IndexServiceLookupResponse, String>;
 }
 
-/// In-memory validation of an identity-bound v3 scan stream, not a persistent
+/// In-memory validation of an identity-bound v7 scan stream, not a persistent
 /// Source ownership claim. EntryStale retains its original one-field wire shape.
 pub(crate) struct IndexServiceAdmission<'a> {
     request: &'a IndexServiceRequest,
@@ -513,8 +597,20 @@ pub(crate) struct IndexServiceAdmission<'a> {
     stale: bool,
     checkpoint: bool,
     fault: Option<String>,
-    lookups: std::collections::HashSet<String>,
-    owned_entries: std::collections::HashSet<String>,
+    lookup_sequence: u64,
+    owned_entries: std::collections::VecDeque<String>,
+    pending_directory: Option<(String, String)>,
+    directory_rejected: bool,
+}
+
+// v7 uses a request-bound, strictly increasing sequence. A journal replay
+// needs one counter, not a set of every lookup ID seen since admission.
+pub(super) fn lookup_key(request: &str, sequence: u64) -> String {
+    if request.len() <= 96 {
+        format!("r{request}:{sequence}")
+    } else {
+        format!("h{}:{sequence}", blake3::hash(request.as_bytes()).to_hex())
+    }
 }
 
 impl<'a> IndexServiceAdmission<'a> {
@@ -526,9 +622,40 @@ impl<'a> IndexServiceAdmission<'a> {
             stale: false,
             checkpoint: false,
             fault: None,
-            lookups: Default::default(),
+            lookup_sequence: 0,
             owned_entries: Default::default(),
+            pending_directory: None,
+            directory_rejected: false,
         }
+    }
+
+    fn accept_lookup(&mut self, id: &str) -> bool {
+        let Some(next) = self.lookup_sequence.checked_add(1) else {
+            return false;
+        };
+        if id != lookup_key(&self.request.request_id, next) {
+            return false;
+        }
+        self.lookup_sequence = next;
+        true
+    }
+
+    // A delete needs the last successful identity, a rename the two sides
+    // of the pair. Never retain a reusable proof for the entire volume.
+    fn remember_entry(&mut self, id: String) {
+        self.take_entry(&id);
+        if self.owned_entries.len() == 2 {
+            self.owned_entries.pop_front();
+        }
+        self.owned_entries.push_back(id);
+    }
+
+    fn take_entry(&mut self, id: &str) -> bool {
+        let Some(index) = self.owned_entries.iter().position(|proof| proof == id) else {
+            return false;
+        };
+        self.owned_entries.remove(index);
+        true
     }
 
     fn reject(message: &str) -> IndexServiceCallError {
@@ -596,12 +723,29 @@ impl<'a> IndexServiceAdmission<'a> {
             | IndexServiceEvent::SourceProvider { volume_id, .. }
             | IndexServiceEvent::VolumeEntriesStale { volume_id }
             | IndexServiceEvent::ResolveParentPath { volume_id, .. }
+            | IndexServiceEvent::ReconcileDirectory { volume_id, .. }
             | IndexServiceEvent::FindEntryById { volume_id, .. }
             | IndexServiceEvent::FindEntryByIdentity { volume_id, .. } => Some(volume_id),
             _ => None,
         };
         if volume.is_some_and(|id| id != &source.id) {
             return Err(Self::reject("foreign volume event"));
+        }
+        if let Some((old, new)) = &self.pending_directory {
+            if !matches!(&event, IndexServiceEvent::ReconcileDirectory { old_id, new_id, .. }
+                if old_id == old && new_id == new)
+            {
+                return Err(Self::reject("interleaved directory reconciliation"));
+            }
+        }
+        if self.directory_rejected
+            && !matches!(
+                &event,
+                IndexServiceEvent::VolumeEntriesStale { .. }
+                    | IndexServiceEvent::SourceState { .. }
+            )
+        {
+            return Err(Self::reject("unreconciled directory change"));
         }
         let full = !matches!(
             self.request.command,
@@ -641,8 +785,40 @@ impl<'a> IndexServiceAdmission<'a> {
                 }
                 sink.write_batch(&entries)?;
             }
+            IndexServiceEvent::ReconcileDirectory {
+                lookup_id,
+                volume_id,
+                old_id,
+                new_id,
+            } => {
+                use crate::global_index::coordinator::DirectoryReconciliation;
+                if full
+                    || !self.provider
+                    || self.checkpoint
+                    || self.stale
+                    || !self.accept_lookup(&lookup_id)
+                    || old_id == new_id
+                    || (self.pending_directory.is_none()
+                        && (!self.take_entry(&old_id) || !self.take_entry(&new_id)))
+                {
+                    return Err(Self::reject("unproven directory reconciliation"));
+                }
+                let result = sink.reconcile_directory(&volume_id, &old_id, &new_id)?;
+                if result == DirectoryReconciliation::Pending {
+                    self.pending_directory = Some((old_id, new_id));
+                    return Ok(Some(IndexServiceLookupResponse::ReconcilePending {
+                        lookup_id,
+                    }));
+                }
+                self.pending_directory = None;
+                self.directory_rejected = result == DirectoryReconciliation::RebuildRequired;
+                return Ok(Some(IndexServiceLookupResponse::Reconciled {
+                    lookup_id,
+                    applied: !self.directory_rejected,
+                }));
+            }
             IndexServiceEvent::EntryStale { entry_id } => {
-                if !self.provider || self.checkpoint || !self.owned_entries.remove(&entry_id) {
+                if !self.provider || self.checkpoint || !self.take_entry(&entry_id) {
                     return Err(Self::reject("unproven stale entry identity"));
                 }
                 sink.mark_entry_stale(&entry_id)?;
@@ -717,11 +893,7 @@ impl<'a> IndexServiceAdmission<'a> {
                 volume_id,
                 parent_platform_file_id,
             } => {
-                if !self.provider
-                    || self.checkpoint
-                    || (lookup_id.trim().is_empty() || lookup_id.len() > 128)
-                    || !self.lookups.insert(lookup_id.clone())
-                {
+                if !self.provider || self.checkpoint || !self.accept_lookup(&lookup_id) {
                     return Err(Self::reject("invalid or replayed lookup"));
                 }
                 let path = sink.resolve_parent_path(&volume_id, &parent_platform_file_id)?;
@@ -738,9 +910,7 @@ impl<'a> IndexServiceAdmission<'a> {
                 if full
                     || !self.provider
                     || self.checkpoint
-                    || lookup_id.trim().is_empty()
-                    || lookup_id.len() > 128
-                    || !self.lookups.insert(lookup_id.clone())
+                    || !self.accept_lookup(&lookup_id)
                     || !entry_id.strip_prefix("ge_").is_some_and(|digest| {
                         digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_hexdigit())
                     })
@@ -752,7 +922,7 @@ impl<'a> IndexServiceAdmission<'a> {
                     if row.id != entry_id || row.volume_id != volume_id {
                         return Err(Self::reject("foreign opaque lookup"));
                     }
-                    self.owned_entries.insert(entry_id);
+                    self.remember_entry(entry_id);
                 }
                 return Ok(Some(IndexServiceLookupResponse::Entry {
                     lookup_id,
@@ -766,11 +936,7 @@ impl<'a> IndexServiceAdmission<'a> {
                 parent_platform_file_id,
                 name,
             } => {
-                if !self.provider
-                    || self.checkpoint
-                    || (lookup_id.trim().is_empty() || lookup_id.len() > 128)
-                    || !self.lookups.insert(lookup_id.clone())
-                {
+                if !self.provider || self.checkpoint || !self.accept_lookup(&lookup_id) {
                     return Err(Self::reject("invalid or replayed lookup"));
                 }
                 let entry = sink.find_entry_by_identity(
@@ -788,7 +954,7 @@ impl<'a> IndexServiceAdmission<'a> {
                     {
                         return Err(Self::reject("foreign lookup result identity"));
                     }
-                    self.owned_entries.insert(entry.id.clone());
+                    self.remember_entry(entry.id.clone());
                 }
                 return Ok(Some(IndexServiceLookupResponse::Entry {
                     lookup_id,
@@ -836,7 +1002,12 @@ impl<'a> IndexServiceAdmission<'a> {
 pub(crate) mod visibility;
 
 #[cfg(windows)]
+#[path = "service_deadline.rs"]
+mod pipe_deadline;
+
+#[cfg(windows)]
 mod named_pipe {
+    use super::pipe_deadline;
     use super::{
         validate_request, IndexServiceEvent, IndexServiceFrame, IndexServiceLookupResponse,
         IndexServiceRequest, IndexServiceResponse, INDEX_SERVICE_PIPE,
@@ -963,7 +1134,7 @@ mod named_pipe {
         validate_request(request)?;
         let mut client = connect()?;
         client.send_request(request)?;
-        let mut entry_batcher = super::IndexServiceEntryBatcher::default();
+        let mut entry_batcher = super::IndexServiceEntryBatcher::for_request(request);
         loop {
             let frame = match client.read_frame() {
                 Ok(frame) => frame,
@@ -1028,6 +1199,7 @@ mod named_pipe {
         pipe: HANDLE,
         request_id: String,
         client: OwnedHandle,
+        identity: super::ClientIdentity,
         previous: Option<String>,
     }
 
@@ -1067,6 +1239,8 @@ mod named_pipe {
             };
             let lookup_id = match &response {
                 IndexServiceLookupResponse::ParentPath { lookup_id, .. }
+                | IndexServiceLookupResponse::ReconcilePending { lookup_id }
+                | IndexServiceLookupResponse::Reconciled { lookup_id, .. }
                 | IndexServiceLookupResponse::Entry { lookup_id, .. } => lookup_id,
             };
             if lookup_id != expected_lookup_id {
@@ -1080,6 +1254,9 @@ mod named_pipe {
     }
 
     impl super::IndexServiceConnection for IndexServiceServerConnection {
+        fn client_identity(&self) -> super::ClientIdentity {
+            self.identity
+        }
         fn send_event(&mut self, event: IndexServiceEvent) -> Result<(), String> {
             IndexServiceServerConnection::send_event(self, event)
         }
@@ -1322,7 +1499,7 @@ mod named_pipe {
         let bytes = read_frame(pipe)?;
         // Reject failed authentication without issuing a blocking flush to
         // a peer which never intends to consume a reply.
-        let client = validate_pipe_client(pipe)?;
+        let (client, identity) = validate_pipe_client(pipe)?;
         let mut request_id = "unknown".to_string();
         let result = (|| {
             let request: IndexServiceRequest = serde_json::from_slice(&bytes)
@@ -1333,6 +1510,7 @@ mod named_pipe {
                 pipe,
                 request_id: request_id.clone(),
                 client,
+                identity,
                 previous: None,
             };
             handler(request, &mut connection)
@@ -1348,8 +1526,12 @@ mod named_pipe {
             };
             let _ = write_frame(pipe, &IndexServiceFrame::Response { response });
         }
-        unsafe { FlushFileBuffers(pipe) };
-        result
+        let flush = pipe_deadline::invoke(pipe_deadline::flush_deadline(), || unsafe {
+            FlushFileBuffers(pipe)
+        })
+        .map(|_| ())
+        .map_err(|error| error.to_string());
+        result.and(flush)
     }
 
     fn accept_and_handle(
@@ -1369,7 +1551,7 @@ mod named_pipe {
         }
         let result = (|| {
             let bytes = read_frame(pipe)?;
-            let client = validate_pipe_client(pipe)?;
+            let (client, identity) = validate_pipe_client(pipe)?;
             let request: IndexServiceRequest = serde_json::from_slice(&bytes)
                 .map_err(|error| format!("index_service_invalid_request: {error}"))?;
             validate_request(&request)?;
@@ -1378,16 +1560,21 @@ mod named_pipe {
                 pipe,
                 request_id,
                 client,
+                identity,
                 previous: None,
             };
             handler(request, &mut connection)
         })();
-        unsafe { FlushFileBuffers(pipe) };
+        let flush = pipe_deadline::invoke(pipe_deadline::flush_deadline(), || unsafe {
+            FlushFileBuffers(pipe)
+        })
+        .map(|_| ())
+        .map_err(|error| error.to_string());
         cleanup_pipe(pipe, security_descriptor);
-        result
+        result.and(flush)
     }
 
-    fn validate_pipe_client(pipe: HANDLE) -> Result<OwnedHandle, String> {
+    fn validate_pipe_client(pipe: HANDLE) -> Result<(OwnedHandle, super::ClientIdentity), String> {
         if unsafe { ImpersonateNamedPipeClient(pipe) } == 0 {
             return Err(format!(
                 "index_service_client_impersonation_failed: {}",
@@ -1451,7 +1638,13 @@ mod named_pipe {
         if normalize_windows_path(&client_path) != normalize_windows_path(&current_path) {
             return Err("index_service_client_executable_mismatch".to_string());
         }
-        Ok(token)
+        Ok((
+            token,
+            super::ClientIdentity {
+                session: session_id,
+                process: process_id,
+            },
+        ))
     }
 
     fn process_image_path(process_id: u32) -> Result<PathBuf, String> {
@@ -1562,7 +1755,7 @@ mod named_pipe {
             ));
         }
         let mut written = 0u32;
-        let ok = unsafe {
+        let (ok, error) = pipe_deadline::invoke(pipe_deadline::frame_deadline(), || unsafe {
             WriteFile(
                 pipe,
                 frame.as_ptr(),
@@ -1570,11 +1763,11 @@ mod named_pipe {
                 &mut written,
                 ptr::null_mut(),
             )
-        };
+        })?;
         if ok == 0 || written as usize != frame.len() {
             return Err(super::IndexServiceCallError::UnknownOutcome(format!(
                 "index_service_pipe_write_failed: {}",
-                unsafe { GetLastError() }
+                error
             )));
         }
         Ok(())
@@ -1585,6 +1778,7 @@ mod named_pipe {
     }
 
     fn read_frame_typed(pipe: HANDLE) -> Result<Vec<u8>, super::IndexServiceCallError> {
+        let deadline = pipe_deadline::frame_deadline();
         let mut frame = Vec::with_capacity(PIPE_BUFFER_BYTES as usize);
         loop {
             if frame.len() >= MAX_FRAME_BYTES {
@@ -1597,7 +1791,7 @@ mod named_pipe {
             let start = frame.len();
             frame.resize(start + chunk_len, 0);
             let mut read = 0u32;
-            let ok = unsafe {
+            let (ok, error) = pipe_deadline::invoke(deadline, || unsafe {
                 ReadFile(
                     pipe,
                     frame[start..].as_mut_ptr(),
@@ -1605,12 +1799,11 @@ mod named_pipe {
                     &mut read,
                     ptr::null_mut(),
                 )
-            };
+            })?;
             frame.truncate(start + read as usize);
             if ok != 0 {
                 break;
             }
-            let error = unsafe { GetLastError() };
             if error != ERROR_MORE_DATA {
                 return Err(super::IndexServiceCallError::UnknownOutcome(format!(
                     "index_service_pipe_read_failed: {error}"
@@ -1648,10 +1841,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn pause_operation_id_is_only_valid_on_a_bounded_pause_request() {
+        let mut request = IndexServiceRequest::pause_operation("operation-1");
+        validate_request(&request).unwrap();
+        let bytes = serde_json::to_vec(&request).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<IndexServiceRequest>(&bytes).unwrap(),
+            request
+        );
+        request.command = IndexServiceCommand::Status;
+        assert!(validate_request(&request).is_err());
+        for target in [" ".to_owned(), "x".repeat(129)] {
+            assert!(validate_request(&IndexServiceRequest::pause_operation(&target)).is_err());
+        }
+    }
+
+    #[test]
     fn rejects_unknown_protocol_and_shutdown_over_ipc() {
         let request = IndexServiceRequest {
             protocol_version: IPC_PROTOCOL_VERSION + 1,
             request_id: "request".to_string(),
+            pause_operation_id: None,
             command: IndexServiceCommand::Status,
             source: None,
             filename_first_enabled: false,
@@ -1676,6 +1886,7 @@ mod tests {
         let legacy_request = IndexServiceRequest {
             protocol_version: 3,
             request_id: "legacy-v3-index".into(),
+            pause_operation_id: None,
             command: IndexServiceCommand::StartInitialIndex {
                 source_id: unapproved.id.clone(),
             },
@@ -1685,7 +1896,7 @@ mod tests {
         assert_eq!(
             validate_request(&legacy_request),
             Err("unsupported_index_service_protocol".to_string()),
-            "protocol rejection must happen before an old request can enter the v6 service"
+            "protocol rejection must happen before an old request can enter the v7 service"
         );
 
         let current_request = IndexServiceRequest {
@@ -1693,10 +1904,10 @@ mod tests {
             ..legacy_request
         };
         // The service-host authorization test exercises the next boundary:
-        // after a structurally valid v6 envelope, it rejects this source
+        // after a structurally valid v7 envelope, it rejects this source
         // before provider discovery or index work.
         validate_request(&current_request)
-            .expect("v6 validates the envelope before runtime authorization");
+            .expect("v7 validates the envelope before runtime authorization");
     }
 
     #[test]
@@ -1714,21 +1925,22 @@ mod tests {
     }
 
     #[test]
-    fn v6_service_protocol_and_event_frame_shape_remain_stable() {
-        assert_eq!(IPC_PROTOCOL_VERSION, 6);
-        assert_eq!(INDEX_SERVICE_PIPE, r"\\.\pipe\Fylura.GlobalIndex.v6");
+    fn v7_service_protocol_and_event_frame_shape_remain_stable() {
+        assert_eq!(IPC_PROTOCOL_VERSION, 7);
+        assert_eq!(INDEX_SERVICE_PIPE, r"\\.\pipe\Fylura.GlobalIndex.v7");
 
         let request = IndexServiceRequest {
             protocol_version: IPC_PROTOCOL_VERSION,
             request_id: "request-1".to_string(),
+            pause_operation_id: None,
             command: IndexServiceCommand::Status,
             source: None,
             filename_first_enabled: false,
         };
         assert_eq!(
-            serde_json::to_value(request).expect("serialize v6 request"),
+            serde_json::to_value(request).expect("serialize v7 request"),
             serde_json::json!({
-                "protocol_version": 6,
+                "protocol_version": 7,
                 "request_id": "request-1",
                 "command": "status",
                 "source": null,

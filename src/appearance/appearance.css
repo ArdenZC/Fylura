@@ -83,7 +83,10 @@
   --zc-text-primary: var(--glass-ink);
   --zc-text-secondary: var(--glass-muted);
   --zc-text-tertiary: var(--glass-muted);
-  --glass-panel: inset 0 1px 1px var(--glass-rim), inset 0 0 0 1px color-mix(in srgb,var(--glass-rim) 54%,transparent), 0 9px 28px -12px var(--glass-shadow);
+  --glass-panel-edge: inset 0 1px 1px var(--glass-rim), inset 0 0 0 1px color-mix(in srgb,var(--glass-rim) 54%,transparent);
+  --glass-panel: var(--glass-panel-edge), 0 9px 28px -12px var(--glass-shadow);
+  /* Keep the first row's shadow in the gutter below the title bar. */
+  --glass-shell-panel: var(--glass-panel-edge), 0 10px 21px -16px var(--glass-shadow);
 }
 /* The opaque wallpaper base already covers the classic canvas gradients. */
 :root[data-appearance="liquid"] .zc-app-frame:has(> .appearance-layer) { background: var(--zc-canvas); }
@@ -91,8 +94,8 @@
 :root[data-appearance="liquid"] .zc-app-frame #zc-main-sidebar,
 :root[data-appearance="liquid"] .zc-app-frame :is(.zc-titlebar,.zc-app-workspace) {
   --alpha: var(--glass-read);
-  background: linear-gradient(132deg,#ffffff12,transparent 50%), rgb(var(--glass-rgb) / clamp(max(.3,var(--glass-floor,0)),calc(var(--alpha) + var(--glass-bias)),.98));
-  box-shadow: var(--glass-panel);
+  background: linear-gradient(132deg,rgb(255 255 255 / calc(.07 * var(--glass-strength, 1))),transparent 50%), rgb(var(--glass-rgb) / calc(var(--glass-strength, 1) * clamp(max(.3,var(--glass-floor,0)),calc(var(--alpha) + var(--glass-bias)),.98)));
+  box-shadow: var(--glass-shell-panel);
   border-radius: 20px;
   -webkit-backdrop-filter: blur(28px) saturate(155%);
   backdrop-filter: blur(28px) saturate(155%);
@@ -100,6 +103,10 @@
 :root[data-appearance="liquid"] .zc-app-frame .zc-titlebar {
   --alpha: var(--glass-clear);
   border-radius: 18px;
+  box-shadow: var(--glass-panel);
+}
+:root[data-appearance="liquid"] #app-shell-content.zc-shell {
+  row-gap: var(--zc-shell-gap);
 }
 :root[data-appearance="liquid"] .zc-app-frame #zc-main-sidebar { --alpha: var(--glass-nav); }
 :root[data-appearance="liquid"] .zc-app-frame :is(#zc-main-sidebar, .zc-app-workspace) {
@@ -134,9 +141,9 @@
 }
 :root[data-appearance="liquid"] .wb-workbench {
   --browse-icon-width: 23px;
-  --panel-read: rgb(var(--glass-rgb) / clamp(max(.62,var(--glass-floor,0)),calc(var(--glass-read) + var(--glass-bias)),.98));
-  --panel-tree: rgb(var(--glass-rgb) / clamp(max(.42,var(--glass-floor,0)),calc(var(--glass-tree) + var(--glass-bias)),.98));
-  --panel-inspect: rgb(var(--glass-rgb) / clamp(max(.48,var(--glass-floor,0)),calc(var(--glass-inspect) + var(--glass-bias)),.98));
+  --panel-read: rgb(var(--glass-rgb) / calc(var(--glass-strength, 1) * clamp(max(.62,var(--glass-floor,0)),calc(var(--glass-read) + var(--glass-bias)),.98)));
+  --panel-tree: rgb(var(--glass-rgb) / calc(var(--glass-strength, 1) * clamp(max(.42,var(--glass-floor,0)),calc(var(--glass-tree) + var(--glass-bias)),.98)));
+  --panel-inspect: rgb(var(--glass-rgb) / calc(var(--glass-strength, 1) * clamp(max(.48,var(--glass-floor,0)),calc(var(--glass-inspect) + var(--glass-bias)),.98)));
 }
 :root[data-appearance="liquid"] .wb-workbench :where(.wb-multi-toolbar,.wb-multi-status-slot:not(:empty),.file-library-status-host:not(:empty),
   .file-library-navigation-slot:not([aria-hidden="true"]),.wb-shared-multi-tree,
@@ -152,7 +159,7 @@
   backdrop-filter: blur(25px) saturate(140%);
 }
 :root[data-appearance="liquid"] .wb-workbench :is(.wb-multi-toolbar,.file-library-status-host:not(:empty),.wb-multi-status-slot:not(:empty)) {
-  background: rgb(var(--glass-rgb) / clamp(max(.46,var(--glass-floor,0)),calc(.53 + var(--glass-bias)),.96));
+  background: rgb(var(--glass-rgb) / calc(var(--glass-strength, 1) * clamp(max(.46,var(--glass-floor,0)),calc(.53 + var(--glass-bias)),.96)));
   border-radius: 16px;
   margin-block: 3px;
 }
@@ -190,9 +197,6 @@
 }
 :root[data-appearance="liquid"][data-glass-tint="auto"] .zc-preview-image-stage {
   background: radial-gradient(ellipse at center, var(--preview-tint, transparent), var(--zc-surface));
-}
-:root[data-appearance="liquid"] .wb-workbench .wb-tab-panel[data-multiple="true"] .wb-pane[data-focused="true"] {
-  box-shadow: var(--glass-panel), inset 0 0 0 1px color-mix(in srgb,var(--zc-primary) 58%,transparent);
 }
 :root[data-appearance="liquid"] .wb-tab-panel:not([data-multiple="true"]) .file-library-workspace[data-tree-inline="true"] .file-library-workspace-body {
   column-gap: 10px;
@@ -238,9 +242,9 @@
 :root[data-appearance="classic"]:is([data-custom-glass],[data-solid-glass]) {
   --classic-rgb: 255 255 255;
   --classic-adjust: calc(var(--glass-adjust) + var(--glass-protection));
-  --zc-glass-titlebar: rgb(var(--classic-rgb) / clamp(max(.34,var(--glass-floor,0)),calc(.46 + var(--classic-adjust)),.98));
-  --zc-glass-sidebar: rgb(var(--classic-rgb) / clamp(max(.38,var(--glass-floor,0)),calc(.52 + var(--classic-adjust)),.98));
-  --zc-glass-main: rgb(var(--classic-rgb) / clamp(max(.78,var(--glass-floor,0)),calc(.90 + var(--classic-adjust)),.98));
+  --zc-glass-titlebar: rgb(var(--classic-rgb) / calc(var(--glass-strength, 1) * clamp(max(.34,var(--glass-floor,0)),calc(.46 + var(--classic-adjust)),.98)));
+  --zc-glass-sidebar: rgb(var(--classic-rgb) / calc(var(--glass-strength, 1) * clamp(max(.38,var(--glass-floor,0)),calc(.52 + var(--classic-adjust)),.98)));
+  --zc-glass-main: rgb(var(--classic-rgb) / calc(var(--glass-strength, 1) * clamp(max(.78,var(--glass-floor,0)),calc(.90 + var(--classic-adjust)),.98)));
 }
 :root.dark[data-appearance="classic"] { --classic-rgb: 22 29 39; }
 :root[data-appearance="classic"][data-solid-glass] { --classic-adjust: .6; }
@@ -260,9 +264,13 @@
   width: 14px;
   height: 14px;
 }
+/* Inset the header and rows together to preserve column alignment. */
+:root[data-appearance="liquid"] .wb-workbench .shared-file-list-shell {
+  padding: 5px 5px 0;
+}
 :root[data-appearance="liquid"] .wb-workbench .shared-file-list-header {
   background: rgb(var(--glass-rgb) / .24);
-  border-radius: 13px;
+  border-radius: 13px 13px 8px 8px;
   font-size: var(--glass-caption-size);
   font-weight: 560;
 }
@@ -287,9 +295,79 @@
 
 /* Large sheets share the wallpaper blur. Keep live refraction on small
    controls, floating menus and dialogs, where the underlying content moves. */
-:root[data-appearance="liquid"] .zc-app-frame :is(.zc-app-workspace,
+:root[data-appearance="liquid"] .zc-app-frame :is(.zc-titlebar, .zc-app-workspace,
   .file-library-navigation-slot, .file-library-content-slot, .browse-folder-with-location-row,
   .wb-shared-multi-tree, .file-library-context-panel-inline) {
   -webkit-backdrop-filter: none !important;
   backdrop-filter: none !important;
+}
+
+/* Clear panel material only. Never lower the opacity of the content tree.
+   Keep menus, dialogs, controls, selection, alerts and sticky headers legible. */
+@media (forced-colors: none) {
+  :root[data-clear-glass] {
+    & .appearance-layer::after { background: none; }
+    & #app-shell-content :is(
+      .zc-titlebar, #zc-main-sidebar, .zc-app-workspace,
+      .v340-panel, .v340-status-band, .v340-timeline,
+      [data-metric-strip], [data-metric-strip] dl > div,
+      .settings-v340-group-rows, .settings-file-shortcuts, .ap-settings,
+      [data-cleanup-scope], [data-cleanup-findings], [data-organize-groups],
+      .wb-tabs-row, .wb-tabs, .wb-tab-actions, .wb-tab-navigation,
+      .wb-multi-toolbar, .wb-multi-status-slot, .wb-shared-multi-tree,
+      .wb-pane, .file-library-status-host, .file-library-location-row,
+      .file-library-content-slot, .browse-folder-with-location-row,
+      .file-library-context-panel-inline,
+      [data-tree-inline="true"] .file-library-navigation-slot
+    ),
+    & .ap-mini > div {
+      background: transparent !important;
+      box-shadow: none !important;
+      -webkit-backdrop-filter: none !important;
+      backdrop-filter: none !important;
+    }
+  }
+  :root[data-wallpaper-ink] {
+    /* Keep the theme's text palette for filled controls and floating surfaces. */
+    & .zc-app-frame {
+      --control-ink: var(--zc-text-primary);
+      --control-muted: var(--zc-text-secondary);
+      --control-quiet: var(--zc-text-tertiary);
+    }
+    & #app-shell-content {
+      --glass-ink: #09192c;
+      --glass-muted: #142339;
+      --zc-text-primary: var(--glass-ink);
+      --zc-text-secondary: var(--glass-muted);
+      --zc-text-tertiary: var(--glass-muted);
+      color: var(--zc-text-primary);
+      text-shadow: 0 1px 2px rgb(255 255 255 / .35);
+    }
+    &[data-dark-wallpaper] #app-shell-content {
+      --glass-ink: #fff;
+      --glass-muted: #f4f7ff;
+      text-shadow: 0 1px 3px rgb(6 13 28 / .7);
+    }
+    & #app-shell-content :is(
+      .zc-titlebar-search, .ap-trigger, .zc-nav-item[aria-current],
+      .settings-v340-nav-item.is-active, .settings-v340-search, .settings-v340-segmented,
+      .file-library-command-search, [data-file-library-view][aria-pressed="true"],
+      .settings-v340-row-control button, .settings-v340-row-control kbd,
+      .zc-seg, .wb-tab[data-active="true"], .shared-file-list-header,
+      .zc-trash-table-head, [data-notice-banner], button[class*="bg-"],
+      input, select, textarea, [role="menu"], [role="dialog"]
+    ) {
+      --glass-ink: var(--control-ink);
+      --glass-muted: var(--control-muted);
+      --zc-text-primary: var(--control-ink);
+      --zc-text-secondary: var(--control-muted);
+      --zc-text-tertiary: var(--control-quiet);
+      text-shadow: none;
+    }
+    & #app-shell-content :is(.ap-trigger, .file-library-command-search, kbd,
+      [data-file-library-view][aria-pressed="true"], .settings-v340-row-control button:not([aria-pressed]):not([class*="bg-"])) {
+      color: var(--control-ink);
+      text-shadow: none;
+    }
+  }
 }

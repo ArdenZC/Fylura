@@ -1,5 +1,8 @@
 use super::*;
 
+mod replacement;
+pub(crate) use replacement::{is_replacement_log, retain_verified_replacement_backup};
+
 pub fn reconcile_pending_operation_journal(db: &Database) -> Result<usize, String> {
     let pending = db
         .get_pending_operation_logs()
@@ -9,6 +12,11 @@ pub fn reconcile_pending_operation_journal(db: &Database) -> Result<usize, Strin
         .map_err(|error| error.to_string())?;
     let mut by_batch = std::collections::HashMap::<String, Vec<OperationLogDto>>::new();
     for mut log in pending {
+        if is_replacement_log(&log) {
+            replacement::reconcile(&mut log);
+            by_batch.entry(log.batch_id.clone()).or_default().push(log);
+            continue;
+        }
         let before = Path::new(&log.path_before);
         let after = Path::new(&log.path_after);
         let claim = log.source_claim_path.as_deref().map(Path::new);
@@ -16,6 +24,7 @@ pub fn reconcile_pending_operation_journal(db: &Database) -> Result<usize, Strin
             operation_journal_path_state(before, |path| journal_identity_matches(&log, path));
         let after_state =
             operation_journal_path_state(after, |path| journal_target_identity_matches(&log, path));
+        let (before_state, after_state) = rename_path_states(&log, before_state, after_state);
         let claim_state = claim.map_or(OperationJournalPathState::Missing, |path| {
             operation_journal_path_state(path, |candidate| {
                 journal_identity_matches(&log, candidate)
@@ -234,6 +243,11 @@ pub fn reconcile_pending_operation_journal(db: &Database) -> Result<usize, Strin
             let after_state = operation_journal_path_state(after, |path| {
                 operation_restore_identity_matches(&log, path)
             });
+            let observed_after = after_state;
+            let (before_state, after_state) = rename_path_states(&log, before_state, after_state);
+            let source_path_reappeared = source_path_reappeared
+                && !(observed_after == OperationJournalPathState::Matches
+                    && after_state == OperationJournalPathState::Missing);
             let claim_state = claim.map_or(OperationJournalPathState::Missing, |path| {
                 operation_journal_path_state(path, |candidate| {
                     restore_claim_identity_matches(&log, candidate)
@@ -727,35 +741,22 @@ pub(crate) fn journal_target_identity_matches(
     let Some(size) = log.source_size else {
         return Err(());
     };
-    let expected = if log.operation_type == "replace" {
-        // Replacement target fields describe the retained old destination;
-        // the visible target holds the original source after publication.
-        crate::fs_safety::ExpectedFileIdentity {
-            size,
-            modified_ns: None,
-            platform_volume_id: None,
-            platform_file_id: None,
-            sample_hash: log.source_quick_hash.clone(),
-            full_hash: log.source_full_hash.clone(),
-        }
-    } else {
-        crate::fs_safety::ExpectedFileIdentity {
-            size,
-            modified_ns: if log.target_platform_file_id.is_none() {
-                log.source_modified_ns
-                    .as_deref()
-                    .and_then(|value| value.parse::<i128>().ok())
-            } else {
-                None
-            },
-            platform_volume_id: log.target_platform_volume_id.clone(),
-            platform_file_id: log.target_platform_file_id.clone(),
-            sample_hash: log.source_quick_hash.clone(),
-            full_hash: log
-                .target_full_hash
-                .clone()
-                .or_else(|| log.source_full_hash.clone()),
-        }
+    let expected = crate::fs_safety::ExpectedFileIdentity {
+        size,
+        modified_ns: if log.target_platform_file_id.is_none() {
+            log.source_modified_ns
+                .as_deref()
+                .and_then(|value| value.parse::<i128>().ok())
+        } else {
+            None
+        },
+        platform_volume_id: log.target_platform_volume_id.clone(),
+        platform_file_id: log.target_platform_file_id.clone(),
+        sample_hash: log.source_quick_hash.clone(),
+        full_hash: log
+            .target_full_hash
+            .clone()
+            .or_else(|| log.source_full_hash.clone()),
     };
     let capture = capture_recovery_identity(path, &expected);
     capture
@@ -830,14 +831,20 @@ pub(crate) fn operation_restore_identity_result(
 }
 
 /// The old destination of a replacement is retained at a deterministic
-/// private path. macOS deliberately records namespace identity here so a
-/// clone/replace does not trigger another full content scan. Other platforms
-/// may persist a content hash instead. At least one complete identity proof
+/// private path. Older namespace-only rows do not require another content
+/// scan. Rows with content proof must match it. At least one complete proof
 /// must be present before the retained object can participate in restore.
 pub(crate) fn replacement_backup_identity_result(
     log: &OperationLogDto,
     path: &Path,
 ) -> Result<(), crate::recovery::RecoveryFailure> {
+    verified_replacement_backup_identity(log, path).map(|_| ())
+}
+
+pub(crate) fn verified_replacement_backup_identity(
+    log: &OperationLogDto,
+    path: &Path,
+) -> Result<crate::fs_safety::ExpectedFileIdentity, crate::recovery::RecoveryFailure> {
     let expected_hash = log.target_full_hash.as_deref();
     let has_physical_identity =
         log.target_platform_volume_id.is_some() && log.target_platform_file_id.is_some();
@@ -847,7 +854,12 @@ pub(crate) fn replacement_backup_identity_result(
             "replacement backup identity is incomplete",
         ));
     }
-    let actual = crate::fs_safety::capture_namespace_identity(path, None).map_err(|error| {
+    let actual = if expected_hash.is_some() {
+        crate::fs_safety::capture_namespace_identity(path, None)
+    } else {
+        crate::fs_safety::capture_namespace_identity_only(path, None)
+    }
+    .map_err(|error| {
         crate::recovery::RecoveryFailure::new(
             crate::recovery::RecoveryErrorCode::TargetCommittedIdentityUnreadable,
             format!("replacement backup identity could not be read: {error}"),
@@ -870,7 +882,7 @@ pub(crate) fn replacement_backup_identity_result(
             "replacement backup identity does not match the operation journal",
         ));
     }
-    Ok(())
+    Ok(actual)
 }
 
 pub(crate) fn replacement_backup_path_for_log(log: &OperationLogDto) -> PathBuf {
@@ -1044,6 +1056,8 @@ pub(crate) fn operation_restore_final_identity_check(
     }
     let source = Path::new(&log.path_after);
     match fs::symlink_metadata(source) {
+        Ok(_) if log.operation_type == "rename"
+            && crate::fs_safety::case_alias(Path::new(&log.path_before), source) => {}
         Ok(_) => {
             return Err(crate::recovery::RecoveryFailure::new(
                 crate::recovery::RecoveryErrorCode::RestoreSourcePathReappeared,
@@ -1115,4 +1129,24 @@ pub(crate) fn classify_operation_journal_path_state(
         Err(error) if error.kind() == io::ErrorKind::NotFound => OperationJournalPathState::Missing,
         Err(_) => OperationJournalPathState::Unreadable,
     }
+}
+
+// Both paths can resolve after a case-only rename. Count a spelling as absent
+// only after both identity checks and an exact on-disk name check succeeded.
+fn rename_path_states(
+    log: &OperationLogDto,
+    before: OperationJournalPathState,
+    after: OperationJournalPathState,
+) -> (OperationJournalPathState, OperationJournalPathState) {
+    use OperationJournalPathState::{Matches, Missing};
+    if log.operation_type == "rename" && before == Matches && after == Matches {
+        let (a, b) = (Path::new(&log.path_before), Path::new(&log.path_after));
+        if crate::fs_safety::case_alias(a, b) {
+            return (Matches, Missing);
+        }
+        if crate::fs_safety::case_alias(b, a) {
+            return (Missing, Matches);
+        }
+    }
+    (before, after)
 }

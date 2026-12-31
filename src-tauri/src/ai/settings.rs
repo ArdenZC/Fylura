@@ -20,6 +20,9 @@ use crate::{
     window_auth::require_main_window,
 };
 
+mod credential_change;
+use credential_change::{Change, Slots};
+
 pub const AI_SETTINGS_KEY: &str = "ai_settings_v1";
 #[cfg(any(target_os = "windows", target_os = "macos"))]
 const AI_CREDENTIAL_SERVICE: &str = "com.startlan.fylura";
@@ -35,6 +38,14 @@ const AI_CREDENTIAL_USER: &str = "ai-api-key";
 const SYSTEM_CREDENTIAL_STORE_UNSUPPORTED_PLATFORM: &str =
     "system_credential_store_unsupported_platform";
 static AI_SETTINGS_SAVE_LOCK: Mutex<()> = Mutex::new(());
+
+// Always acquire this guard before leasing a database connection. Credential
+// reads for a request, including inactive profiles, share the same snapshot.
+fn credential_transaction() -> Result<std::sync::MutexGuard<'static, ()>, DbError> {
+    AI_SETTINGS_SAVE_LOCK
+        .lock()
+        .map_err(|_| DbError::Validation("credential_transaction_lock_poisoned".to_string()))
+}
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -55,6 +66,11 @@ pub struct AISettings {
     pub chat_path: String,
     #[serde(default)]
     pub models_path: Option<String>,
+    pub auto_refresh_models: bool,
+    /// Read-only recovery hints. The pending slots are owned by the stored
+    /// settings row and can never be supplied by the renderer.
+    #[serde(skip_deserializing, skip_serializing_if = "Slots::is_empty")]
+    pub credential_recovery: Slots,
     pub api_key: String,
     #[serde(default, skip_serializing)]
     pub api_key_action: ApiKeyAction,
@@ -95,10 +111,12 @@ impl Default for AISettings {
             base_url: "https://api.deepseek.com".to_string(),
             chat_path: "/chat/completions".to_string(),
             models_path: Some("/models".to_string()),
+            auto_refresh_models: true,
+            credential_recovery: Slots::new(),
             api_key: String::new(),
             api_key_action: ApiKeyAction::Preserve,
             api_key_configured: false,
-            model: "deepseek-v4-flash".to_string(),
+            model: "deepseek-flash".to_string(),
             temperature: 0.0,
             max_tokens: 8192,
             batch_size: 10,
@@ -143,25 +161,28 @@ pub(crate) fn get_ai_settings_with_store_and_revision(
     db: &Database,
     credentials: &impl CredentialStore,
 ) -> Result<(AISettings, String), DbError> {
-    let conn = db.conn()?;
-    let mut settings_json = conn
-        .query_row(
-            "SELECT value FROM app_settings WHERE key = ?1",
-            params![AI_SETTINGS_KEY],
-            |row| row.get::<_, String>(0),
-        )
-        .optional()?;
+    let guard = credential_transaction()?;
+    read_ai_settings_locked(db, credentials, &guard)
+}
 
-    let mut settings = match settings_json.as_deref() {
-        Some(value) => serde_json::from_str(value)
-            .map(normalize_ai_settings)
-            .map_err(DbError::from)?,
-        None => AISettings::default(),
+fn read_ai_settings_locked(
+    db: &Database,
+    credentials: &impl CredentialStore,
+    _guard: &std::sync::MutexGuard<'_, ()>,
+) -> Result<(AISettings, String), DbError> {
+    // Return the connection to the pool before keyring calls or migration.
+    let mut settings_json = stored_ai_settings_json(db)?;
+
+    let (mut settings, blocked) = match settings_json.as_deref() {
+        Some(value) => credential_change::decode(value)?,
+        None => (AISettings::default(), Slots::new()),
     };
-    let _credential_migration_guard = AI_SETTINGS_SAVE_LOCK
-        .lock()
-        .map_err(|_| DbError::Validation("credential_transaction_lock_poisoned".to_string()))?;
-    migrate_legacy_profile_credentials(credentials, &settings)?;
+    settings = normalize_ai_settings(settings);
+    for profile in &settings.custom_profiles {
+        if !blocked.contains(&Some(profile.id.clone())) {
+            migrate_legacy_credential(credentials, Some(&profile.id))?;
+        }
+    }
     if !settings.api_key.is_empty() {
         migrate_legacy_credential(credentials, None)?;
         if credential_get(credentials, None)?.is_none() {
@@ -173,36 +194,41 @@ pub(crate) fn get_ai_settings_with_store_and_revision(
         // Clear the obsolete plaintext only after the system store is verified.
         settings.api_key.clear();
         persist_ai_settings_without_secret(db, &settings)?;
-        let conn = db.conn()?;
-        settings_json = conn
-            .query_row(
-                "SELECT value FROM app_settings WHERE key = ?1",
-                params![AI_SETTINGS_KEY],
-                |row| row.get::<_, String>(0),
-            )
-            .optional()?;
-    } else {
+        settings_json = stored_ai_settings_json(db)?;
+    } else if !blocked.contains(&None) {
         migrate_legacy_credential(credentials, None)?;
     }
     let settings_revision = app_setting_value_fingerprint(settings_json.as_deref());
-    settings.api_key = credentials
-        .get()
-        .map_err(DbError::Validation)?
-        .unwrap_or_default();
-    for profile in &mut settings.custom_profiles {
-        profile.api_key_configured = credentials
-            .get_profile(&profile.id)
-            .map_err(DbError::Validation)?
-            .is_some();
+    let active = active_profile_id(&settings).map(str::to_owned);
+    if blocked.contains(&active) {
+        settings.enabled = false;
+    } else if active.is_none() {
+        settings.api_key = credential_get(credentials, None)?.unwrap_or_default();
     }
-    if let Some(profile_id) = active_profile_id(&settings) {
-        settings.api_key = credentials
-            .get_profile(profile_id)
-            .map_err(DbError::Validation)?
-            .unwrap_or_default();
+    settings.credential_recovery = blocked;
+    for profile in &mut settings.custom_profiles {
+        let key = if settings
+            .credential_recovery
+            .contains(&Some(profile.id.clone()))
+        {
+            None
+        } else {
+            credential_get(credentials, Some(&profile.id))?
+        };
+        profile.api_key_configured = key.is_some();
+        if active.as_deref() == Some(profile.id.as_str()) {
+            settings.api_key = key.unwrap_or_default();
+        }
     }
     settings.api_key_action = ApiKeyAction::Preserve;
     settings.api_key_configured = !settings.api_key.is_empty();
+    // Another process can have staged a key change during a keyring read.
+    // Compare after returning the original connection to the pool.
+    if stored_ai_settings_json(db)? != settings_json {
+        return Err(DbError::Validation(
+            "ai_credential_recovery_required".into(),
+        ));
+    }
     Ok((settings, settings_revision))
 }
 
@@ -218,10 +244,25 @@ pub fn save_ai_settings_with_store(
     settings: &AISettings,
     credentials: &impl CredentialStore,
 ) -> Result<AISettings, DbError> {
-    let _transaction_guard = AI_SETTINGS_SAVE_LOCK
-        .lock()
-        .map_err(|_| DbError::Validation("credential_transaction_lock_poisoned".to_string()))?;
-    let previous_settings = stored_ai_settings(db)?;
+    let guard = credential_transaction()?;
+    let mut original = stored_ai_settings_json(db)?;
+    let (mut previous_settings, blocked) = match original.as_deref() {
+        Some(json) => {
+            let (settings, pending) = credential_change::decode(json)?;
+            (Some(settings), pending)
+        }
+        None => (None, Slots::new()),
+    };
+    // Complete the existing legacy plaintext migration before writing a
+    // recovery snapshot. No rollback path may write a secret to SQLite.
+    if previous_settings
+        .as_ref()
+        .is_some_and(|s| !s.api_key.is_empty())
+    {
+        read_ai_settings_locked(db, credentials, &guard)?;
+        original = stored_ai_settings_json(db)?;
+        previous_settings = original.as_deref().map(serde_json::from_str).transpose()?;
+    }
     let previous_profile_ids = previous_settings
         .as_ref()
         .map(|settings| {
@@ -234,6 +275,13 @@ pub fn save_ai_settings_with_store(
         .unwrap_or_default();
     let mut normalized = normalize_ai_settings(settings.clone());
     validate_ai_settings(&normalized, !cfg!(debug_assertions)).map_err(DbError::Validation)?;
+    let profile_id = active_profile_id(&normalized).map(ToString::to_string);
+    normalized.credential_recovery = blocked.clone();
+    if normalized.api_key_action == ApiKeyAction::Preserve && blocked.contains(&profile_id) {
+        return Err(DbError::Validation(
+            "ai_credential_recovery_required".into(),
+        ));
+    }
     validate_preserved_credential_sources(previous_settings.as_ref(), &normalized, credentials)?;
     let next_profile_ids = normalized
         .custom_profiles
@@ -246,67 +294,42 @@ pub fn save_ai_settings_with_store(
         .cloned()
         .collect::<Vec<_>>();
     removed_profile_ids.sort();
-    let removed_profile_credentials = removed_profile_ids
-        .iter()
-        .map(|profile_id| {
-            Ok(ProfileCredentialSnapshot {
-                id: profile_id.clone(),
-                value: credentials
-                    .get_profile(profile_id)
-                    .map_err(DbError::Validation)?,
-            })
-        })
-        .collect::<Result<Vec<_>, DbError>>()?;
-    let profile_id = active_profile_id(&normalized).map(ToString::to_string);
     let previous_key = credential_get(credentials, profile_id.as_deref())?;
-    // Acquire the database transaction before touching credentials. If the
-    // database cannot provide a transaction, no keyring mutation has occurred
-    // that would need compensation.
-    let mut conn = db.conn()?;
-    let transaction = conn.transaction()?;
-    let mut credential_changed = false;
+    let mut changes = Vec::new();
     match normalized.api_key_action {
-        ApiKeyAction::Preserve => {
-            normalized.api_key = previous_key.clone().unwrap_or_default();
-        }
-        ApiKeyAction::Replace => {
-            if normalized.api_key.is_empty() {
+        ApiKeyAction::Preserve => normalized.api_key = previous_key.unwrap_or_default(),
+        action => {
+            if action == ApiKeyAction::Clear {
+                normalized.api_key.clear();
+            } else if normalized.api_key.is_empty() {
                 return Err(DbError::Validation(
                     "Replacing the AI API key requires a non-empty value.".to_string(),
                 ));
             }
-            credential_set(credentials, profile_id.as_deref(), &normalized.api_key)?;
-            credential_changed = true;
-            verify_credential_change(
-                credentials,
-                profile_id.as_deref(),
-                Some(normalized.api_key.as_str()),
-                previous_key.as_deref(),
-            )?;
-        }
-        ApiKeyAction::Clear => {
-            credential_delete(credentials, profile_id.as_deref())?;
-            credential_changed = true;
-            verify_credential_change(
-                credentials,
-                profile_id.as_deref(),
-                None,
-                previous_key.as_deref(),
-            )?;
-            normalized.api_key.clear();
+            normalized.credential_recovery.remove(&profile_id);
+            changes.push(Change {
+                slot: profile_id,
+                before: previous_key,
+                after: (action == ApiKeyAction::Replace).then(|| normalized.api_key.clone()),
+            });
         }
     }
     if normalized.enabled
         && normalized.provider != AIProviderKind::Ollama
         && normalized.api_key.is_empty()
     {
-        if credential_changed {
-            rollback_credential_change(credentials, profile_id.as_deref(), previous_key.as_deref())
-                .map_err(DbError::Validation)?;
-        }
         return Err(DbError::Validation(
             "Enabled cloud AI providers require a configured API key.".to_string(),
         ));
+    }
+    for id in removed_profile_ids {
+        let slot = Some(id);
+        normalized.credential_recovery.remove(&slot);
+        changes.push(Change {
+            before: credential_get(credentials, slot.as_deref())?,
+            slot,
+            after: None,
+        });
     }
     normalized.api_key_action = ApiKeyAction::Preserve;
     normalized.api_key_configured = !normalized.api_key.is_empty();
@@ -318,83 +341,17 @@ pub fn save_ai_settings_with_store(
             .unwrap_or(false)
             && normalized.api_key_configured;
     }
-    if let Err(error) = persist_ai_settings_in_transaction(&transaction, &normalized) {
-        drop(transaction);
-        if credential_changed {
-            rollback_credential_change(credentials, profile_id.as_deref(), previous_key.as_deref())
-                .map_err(|rollback| {
-                    DbError::Validation(format!(
-                        "AI settings save failed: {error}; credential rollback failed: {rollback}"
-                    ))
-                })?;
-        }
-        return Err(error);
-    }
-    for snapshot in &removed_profile_credentials {
-        if credential_delete(credentials, Some(&snapshot.id)).is_err() {
-            drop(transaction);
-            let restore_error =
-                restore_profile_credentials(credentials, &removed_profile_credentials).err();
-            let active_restore_error = if credential_changed {
-                rollback_credential_change(
-                    credentials,
-                    profile_id.as_deref(),
-                    previous_key.as_deref(),
-                )
-                .err()
-            } else {
-                None
-            };
-            if restore_error.is_some() || active_restore_error.is_some() {
-                return Err(DbError::Validation(
-                    "ai_provider_profile_credential_consistency_error".to_string(),
-                ));
-            }
-            return Err(DbError::Validation(
-                "AI provider profile deletion failed; database changes were rolled back."
-                    .to_string(),
-            ));
-        }
-    }
-    if let Err(error) = transaction.commit() {
-        let restore_error =
-            restore_profile_credentials(credentials, &removed_profile_credentials).err();
-        let active_restore_error = if credential_changed {
-            rollback_credential_change(credentials, profile_id.as_deref(), previous_key.as_deref())
-                .err()
-        } else {
-            None
-        };
-        if restore_error.is_some() || active_restore_error.is_some() {
-            return Err(DbError::Validation(
-                "ai_provider_profile_credential_consistency_error".to_string(),
-            ));
-        }
-        return Err(DbError::from(error));
-    }
+    credential_change::commit(
+        db,
+        credentials,
+        original.as_deref(),
+        previous_settings.as_ref(),
+        &normalized,
+        blocked,
+        &changes,
+    )?;
     db.notify_managed_ai_control_wake();
     Ok(normalized)
-}
-
-struct ProfileCredentialSnapshot {
-    id: String,
-    value: Option<String>,
-}
-
-fn restore_profile_credentials(
-    credentials: &impl CredentialStore,
-    snapshots: &[ProfileCredentialSnapshot],
-) -> Result<(), String> {
-    for snapshot in snapshots {
-        let result = match snapshot.value.as_deref() {
-            Some(value) => credential_set(credentials, Some(&snapshot.id), value),
-            None => credential_delete(credentials, Some(&snapshot.id)),
-        };
-        if result.is_err() {
-            return Err("profile credential restore failed".to_string());
-        }
-    }
-    Ok(())
 }
 
 fn verify_credential_change(
@@ -406,7 +363,7 @@ fn verify_credential_change(
     match credential_get(credentials, profile_id) {
         Ok(actual) if actual.as_deref() == expected => Ok(()),
         Ok(_) => {
-            rollback_credential_change(credentials, profile_id, previous).map_err(|rollback| {
+            write_credential(credentials, profile_id, previous).map_err(|rollback| {
                 DbError::Validation(format!(
                     "credential read-back verification failed; credential rollback failed: {rollback}"
                 ))
@@ -416,7 +373,7 @@ fn verify_credential_change(
             ))
         }
         Err(read_error) => {
-            rollback_credential_change(credentials, profile_id, previous).map_err(|rollback| {
+            write_credential(credentials, profile_id, previous).map_err(|rollback| {
                 DbError::Validation(format!(
                     "credential read-back failed: {read_error}; credential rollback failed: {rollback}"
                 ))
@@ -428,7 +385,7 @@ fn verify_credential_change(
     }
 }
 
-fn rollback_credential_change(
+fn write_credential(
     credentials: &impl CredentialStore,
     profile_id: Option<&str>,
     previous: Option<&str>,
@@ -525,16 +482,6 @@ fn migrate_legacy_credential(
             delete_legacy_credential(credentials, profile_id)
         }
     }
-}
-
-fn migrate_legacy_profile_credentials(
-    credentials: &impl CredentialStore,
-    settings: &AISettings,
-) -> Result<(), DbError> {
-    for profile in &settings.custom_profiles {
-        migrate_legacy_credential(credentials, Some(&profile.id))?;
-    }
-    Ok(())
 }
 
 #[cfg_attr(feature = "native-qa", allow(dead_code))]
@@ -658,30 +605,42 @@ fn is_valid_profile_id(value: &str) -> bool {
 fn persist_ai_settings_without_secret(db: &Database, settings: &AISettings) -> Result<(), DbError> {
     let mut conn = db.conn()?;
     let transaction = conn.transaction()?;
-    persist_ai_settings_in_transaction(&transaction, settings)?;
+    persist_ai_settings_in_transaction(&transaction, settings, &Slots::new())?;
     transaction.commit()?;
     Ok(())
+}
+
+fn secret_free_settings(settings: &AISettings) -> AISettings {
+    let mut persisted = settings.clone();
+    persisted.api_key.clear();
+    persisted.api_key_configured = false;
+    persisted.credential_recovery.clear();
+    for profile in &mut persisted.custom_profiles {
+        profile.api_key_configured = false;
+    }
+    persisted
 }
 
 fn persist_ai_settings_in_transaction(
     transaction: &rusqlite::Transaction<'_>,
     settings: &AISettings,
+    blocked: &Slots,
 ) -> Result<(), DbError> {
-    let mut persisted = settings.clone();
-    persisted.api_key.clear();
-    persisted.api_key_configured = false;
-    for profile in &mut persisted.custom_profiles {
-        profile.api_key_configured = false;
-    }
-    let settings_json = serde_json::to_string(&persisted)?;
-    transaction.execute(
+    let settings_json = credential_change::encode(settings, blocked)?;
+    let changed = transaction.execute(
         r#"
         INSERT INTO app_settings (key, value)
         VALUES (?1, ?2)
         ON CONFLICT(key) DO UPDATE SET value = excluded.value
+        WHERE app_settings.value IS NOT excluded.value
         "#,
         params![AI_SETTINGS_KEY, settings_json],
     )?;
+    if changed != 0 {
+        // Retire the current attempts in the same commit, including a switch
+        // away and back or a key-only change through the recovery marker.
+        crate::global_index::managed_worker::retire_changed_settings_claims(transaction)?;
+    }
     // Provider/model/prompt policy changes invalidate provider-derived content
     // facts without deleting the deterministic local extraction. The next
     // explicit, consented understanding run may publish a new current fact.
@@ -707,16 +666,30 @@ fn stored_custom_profile_ids(db: &Database) -> Result<std::collections::HashSet<
         .unwrap_or_default())
 }
 
-fn stored_ai_settings(db: &Database) -> Result<Option<AISettings>, DbError> {
+fn stored_ai_settings_json(db: &Database) -> Result<Option<String>, DbError> {
     let conn = db.conn()?;
-    let value = conn
+    stored_ai_settings_json_on(&conn)
+}
+
+pub(crate) fn ai_settings_revision_on(conn: &rusqlite::Connection) -> Result<String, DbError> {
+    Ok(app_setting_value_fingerprint(
+        stored_ai_settings_json_on(conn)?.as_deref(),
+    ))
+}
+
+fn stored_ai_settings_json_on(conn: &rusqlite::Connection) -> Result<Option<String>, DbError> {
+    Ok(conn
         .query_row(
             "SELECT value FROM app_settings WHERE key = ?1",
             params![AI_SETTINGS_KEY],
             |row| row.get::<_, String>(0),
         )
-        .optional()?;
-    value
+        .optional()?)
+}
+
+#[cfg(test)]
+fn stored_ai_settings(db: &Database) -> Result<Option<AISettings>, DbError> {
+    stored_ai_settings_json(db)?
         .map(|value| serde_json::from_str::<AISettings>(&value).map_err(DbError::from))
         .transpose()
 }
@@ -1754,18 +1727,22 @@ pub fn list_ai_models_for_settings(settings: AISettings) -> Result<Vec<AIModelIn
     validate_ai_settings(&settings, !cfg!(debug_assertions))?;
     let provider = provider_for_settings(&settings);
     let preset = provider_preset(settings.preset);
-    let mut models = match provider.discover_models() {
-        Ok(models) => models,
-        Err(_error)
-            if preset
-                .as_ref()
-                .map(|preset| preset.models_path.is_none())
-                .unwrap_or(false) =>
-        {
-            Vec::new()
-        }
-        Err(error) => return Err(sanitize_ai_error(error.to_string(), &settings.api_key)),
+    let mut models = if settings.models_path.is_none() {
+        Vec::new()
+    } else {
+        provider
+            .discover_models()
+            .map_err(|error| sanitize_ai_error(error.to_string(), &settings.api_key))?
     };
+    // A remote catalogue is untrusted. Never echo credentials, including in a
+    // successful response, or offer an ID that settings cannot accept.
+    let safe_field = |value: &str| {
+        value.len() <= 200
+            && !value.chars().any(char::is_control)
+            && (settings.api_key.is_empty() || !value.contains(&settings.api_key))
+    };
+    models
+        .retain(|model| safe_field(&model.id) && model.owned_by.as_deref().is_none_or(safe_field));
     if let Some(preset) = preset {
         let mut seen = models
             .iter()
@@ -1785,22 +1762,32 @@ pub fn list_ai_models_for_settings(settings: AISettings) -> Result<Vec<AIModelIn
 }
 
 #[tauri::command]
-pub fn get_ai_settings(db: State<'_, Database>) -> Result<AISettings, String> {
-    get_ai_settings_for_db(db.inner())
-        .map(public_ai_settings)
-        .map_err(|error| error.to_string())
+pub async fn get_ai_settings(db: State<'_, Database>) -> Result<AISettings, String> {
+    let db = db.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        get_ai_settings_for_db(&db)
+            .map(public_ai_settings)
+            .map_err(|error| error.to_string())
+    })
+    .await
+    .map_err(|_| "ai_settings_task_failed".to_string())?
 }
 
 #[tauri::command]
-pub fn save_ai_settings<R: Runtime>(
+pub async fn save_ai_settings<R: Runtime>(
     window: WebviewWindow<R>,
     db: State<'_, Database>,
     settings: AISettings,
 ) -> Result<AISettings, String> {
     require_main_window(&window)?;
-    save_ai_settings_for_db(db.inner(), &settings)
-        .map(public_ai_settings)
-        .map_err(|error| error.to_string())
+    let db = db.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        save_ai_settings_for_db(&db, &settings)
+            .map(public_ai_settings)
+            .map_err(|error| error.to_string())
+    })
+    .await
+    .map_err(|_| "ai_settings_task_failed".to_string())?
 }
 
 #[tauri::command]
@@ -1826,14 +1813,56 @@ pub async fn test_ai_provider_connection(
 pub async fn list_ai_models(
     db: State<'_, Database>,
     settings: Option<AISettings>,
+    automatic: Option<bool>,
 ) -> Result<Vec<AIModelInfo>, String> {
     let db = db.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let settings = get_ai_settings_for_request(&db, settings)?;
+        let settings = if automatic.unwrap_or(false) {
+            let saved = get_ai_settings_for_db(&db).map_err(|error| error.to_string())?;
+            automatic_model_settings(saved, settings.as_ref())?
+        } else {
+            get_ai_settings_for_request(&db, settings)?
+        };
         list_ai_models_for_settings(settings)
     })
     .await
     .map_err(|error| error.to_string())?
+}
+
+// Only the persisted service may be contacted automatically. The UI snapshot
+// identifies it, but cannot choose a destination or supply a credential.
+fn automatic_model_settings(
+    saved: AISettings,
+    snapshot: Option<&AISettings>,
+) -> Result<AISettings, String> {
+    let denied = || "AI model refresh requires matching saved settings.".to_string();
+    let snapshot = snapshot.ok_or_else(denied)?;
+    let url = url::Url::parse(&saved.base_url).map_err(|_| denied())?;
+    let local = matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
+    let allowed = match saved.provider {
+        AIProviderKind::Ollama => local,
+        AIProviderKind::OpenAICompatible => {
+            (url.scheme() == "https" || local) && !saved.api_key.trim().is_empty()
+        }
+    };
+    if !allowed
+        || !saved.enabled
+        || !saved.auto_refresh_models
+        || !snapshot.enabled
+        || !snapshot.auto_refresh_models
+        || !snapshot.api_key.is_empty()
+        || snapshot.api_key_action != ApiKeyAction::Preserve
+        || !ai_key_source_matches(&saved, snapshot)
+        || saved.base_url != snapshot.base_url
+        || saved.chat_path != snapshot.chat_path
+        || saved.models_path.is_none()
+        || saved.models_path != snapshot.models_path
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return Err(denied());
+    }
+    Ok(saved)
 }
 
 fn get_ai_settings_for_request(
@@ -1862,35 +1891,31 @@ fn get_ai_settings_for_request_with_store(
             ApiKeyAction::Preserve => {}
         }
     }
-    let saved_settings =
-        get_ai_settings_with_store(db, credentials).map_err(|error| error.to_string())?;
-    resolve_ai_settings_for_request_with_store(saved_settings, request_settings, credentials)
-}
-
-fn resolve_ai_settings_for_request_with_store(
-    saved_settings: AISettings,
-    request_settings: Option<AISettings>,
-    credentials: &impl CredentialStore,
-) -> Result<AISettings, String> {
+    let guard = credential_transaction().map_err(|error| error.to_string())?;
+    let (saved_settings, revision) =
+        read_ai_settings_locked(db, credentials, &guard).map_err(|error| error.to_string())?;
     let Some(request_settings) = request_settings else {
-        return Ok(normalize_ai_settings(saved_settings));
+        return Ok(saved_settings);
     };
     let mut requested = normalize_ai_settings(request_settings);
-    if requested.api_key_action != ApiKeyAction::Preserve || !requested.api_key.is_empty() {
-        return Ok(requested);
-    }
+    requested.api_key_configured = false;
 
     if let Some(profile_id) = active_profile_id(&requested) {
         let source_matches = saved_profile(&saved_settings, profile_id)
-            .zip(saved_profile(&requested, profile_id))
-            .is_some_and(|(saved, requested)| {
-                same_provider_origin(&saved.base_url, &requested.base_url)
-            });
-        if source_matches {
+            .is_some_and(|saved| same_provider_origin(&saved.base_url, &requested.base_url));
+        if source_matches
+            && !saved_settings
+                .credential_recovery
+                .contains(&Some(profile_id.to_owned()))
+        {
             if let Some(api_key) = credentials
                 .get_profile(profile_id)
                 .map_err(|error| error.to_string())?
             {
+                let current = stored_ai_settings_json(db).map_err(|err| err.to_string())?;
+                if app_setting_value_fingerprint(current.as_deref()) != revision {
+                    return Err("ai_credential_recovery_required".into());
+                }
                 requested.api_key = api_key;
                 requested.api_key_configured = true;
                 return Ok(requested);
@@ -1899,7 +1924,9 @@ fn resolve_ai_settings_for_request_with_store(
         return Ok(requested);
     }
 
-    if ai_key_source_matches(&saved_settings, &requested) {
+    if !saved_settings.credential_recovery.contains(&None)
+        && ai_key_source_matches(&saved_settings, &requested)
+    {
         requested.api_key = saved_settings.api_key;
         requested.api_key_configured = !requested.api_key.is_empty();
     }
@@ -1974,6 +2001,7 @@ fn sanitize_ai_error(message: String, api_key: &str) -> String {
 
 #[cfg(test)]
 mod validation_tests {
+    mod interrupted_save;
     use super::*;
     use std::{
         io::{Read, Write},
@@ -1986,6 +2014,116 @@ mod validation_tests {
         thread,
         time::Duration,
     };
+
+    #[test]
+    fn automatic_model_refresh_uses_only_matching_saved_settings() {
+        let saved = AISettings {
+            enabled: true,
+            api_key: "test-provider-key".to_string(),
+            ..AISettings::default()
+        };
+        let snapshot = public_ai_settings(saved.clone());
+        let resolved = automatic_model_settings(saved.clone(), Some(&snapshot)).unwrap();
+        assert_eq!(resolved.api_key, saved.api_key);
+        assert!(automatic_model_settings(saved.clone(), None).is_err());
+        for draft in [
+            AISettings {
+                enabled: false,
+                ..snapshot.clone()
+            },
+            AISettings {
+                auto_refresh_models: false,
+                ..snapshot.clone()
+            },
+            AISettings {
+                api_key_action: ApiKeyAction::Clear,
+                ..snapshot.clone()
+            },
+            AISettings {
+                api_key: "draft-key".into(),
+                ..snapshot.clone()
+            },
+            AISettings {
+                preset: AIProviderPresetId::Gemini,
+                ..snapshot.clone()
+            },
+            AISettings {
+                active_custom_profile_id: Some("other".into()),
+                ..snapshot.clone()
+            },
+            AISettings {
+                base_url: "https://api.deepseek.com/v2".into(),
+                ..snapshot.clone()
+            },
+            AISettings {
+                models_path: Some("/other".into()),
+                ..snapshot.clone()
+            },
+        ] {
+            assert!(automatic_model_settings(saved.clone(), Some(&draft)).is_err());
+        }
+        for blocked in [
+            AISettings {
+                enabled: false,
+                ..saved.clone()
+            },
+            AISettings {
+                auto_refresh_models: false,
+                ..saved.clone()
+            },
+            AISettings {
+                api_key: String::new(),
+                ..saved.clone()
+            },
+            AISettings {
+                base_url: "http://example.test".into(),
+                ..saved
+            },
+        ] {
+            assert!(
+                automatic_model_settings(blocked.clone(), Some(&public_ai_settings(blocked)))
+                    .is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn automatic_model_refresh_allows_only_loopback_ollama() {
+        for (base_url, allowed) in [
+            ("http://localhost:11434", true),
+            ("http://127.0.0.1:11434", true),
+            ("http://[::1]:11434", true),
+            ("https://example.test", false),
+            ("http://localhost.example.test", false),
+        ] {
+            let settings = AISettings {
+                enabled: true,
+                preset: AIProviderPresetId::Ollama,
+                provider: AIProviderKind::Ollama,
+                base_url: base_url.into(),
+                chat_path: "/api/chat".into(),
+                models_path: Some("/api/tags".into()),
+                ..AISettings::default()
+            };
+            assert_eq!(
+                automatic_model_settings(settings.clone(), Some(&settings)).is_ok(),
+                allowed
+            );
+        }
+    }
+
+    #[test]
+    fn automatic_model_refresh_preserves_saved_ids_and_opt_out() {
+        let old: AISettings = serde_json::from_str(r#"{"model":"deepseek-v4-flash"}"#).unwrap();
+        assert!(old.auto_refresh_models);
+        assert_eq!(normalize_ai_settings(old).model, "deepseek-v4-flash");
+        let disabled: AISettings = serde_json::from_str(r#"{"autoRefreshModels":false}"#).unwrap();
+        assert!(!disabled.auto_refresh_models);
+        assert_eq!(
+            serde_json::to_value(disabled).unwrap()["autoRefreshModels"],
+            false
+        );
+    }
 
     #[test]
     fn windows_profile_credential_discovery_requires_the_exact_service_and_account() {
@@ -2881,8 +3019,18 @@ mod validation_tests {
         credentials.set("current-fylura-test-key").unwrap();
         *credentials.legacy_main.lock().unwrap() = Some("old-legacy-test-key".to_string());
 
+        // Legacy migration reads, persists, and rechecks the row. Each step
+        // must return its lease before the next one checks out a connection.
+        let mut slots = 0;
+        db.for_each_test_connection(|_| {
+            slots += 1;
+            Ok(())
+        })
+        .unwrap();
+        let held = (1..slots).map(|_| db.conn().unwrap()).collect::<Vec<_>>();
         let migrated = get_ai_settings_with_store(&db, &credentials)
-            .expect("read the current credential and clear database plaintext");
+            .expect("read the current credential and clear plaintext with one available lease");
+        drop(held);
         assert_eq!(migrated.api_key, "current-fylura-test-key");
         assert_eq!(
             credentials.get().unwrap().as_deref(),
@@ -2981,6 +3129,83 @@ mod validation_tests {
 
         drop(db);
         let _ = std::fs::remove_file(db_path);
+    }
+
+    #[test]
+    fn concurrent_request_readers_never_pair_an_old_origin_with_a_new_key() {
+        let path = concurrency_test_db_path("origin-key-snapshot");
+        let db = Database::open(&path).unwrap();
+        let credentials = InMemoryCredentialStore::default();
+        let settings_for = |name: &str| AISettings {
+            enabled: true,
+            base_url: format!("https://{name}.example.test/v1"),
+            api_key: format!("test-key-{name}"),
+            api_key_action: ApiKeyAction::Replace,
+            ..AISettings::default()
+        };
+        let a = settings_for("alpha");
+        let b = settings_for("beta");
+        save_ai_settings_with_store(&db, &a, &credentials).unwrap();
+        let barrier = std::sync::Barrier::new(5);
+        thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| {
+                    barrier.wait();
+                    for _ in 0..12 {
+                        let snapshot =
+                            get_ai_settings_for_request_with_store(&db, None, &credentials)
+                                .unwrap();
+                        assert!([&a, &b]
+                            .iter()
+                            .any(|saved| snapshot.base_url == saved.base_url
+                                && snapshot.api_key == saved.api_key));
+                        let alpha = get_ai_settings_for_request_with_store(
+                            &db,
+                            Some(public_ai_settings(a.clone())),
+                            &credentials,
+                        )
+                        .unwrap();
+                        assert!(alpha.api_key.is_empty() || alpha.api_key == a.api_key);
+                    }
+                });
+            }
+            barrier.wait();
+            for settings in [&b, &a].into_iter().cycle().take(12) {
+                save_ai_settings_with_store(&db, settings, &credentials).unwrap();
+            }
+        });
+        drop(db);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn waiting_settings_readers_leave_the_database_pool_available() {
+        let path = concurrency_test_db_path("settings-reader-pressure");
+        let db = Database::open(&path).unwrap();
+        let credentials = InMemoryCredentialStore::default();
+        let guard = credential_transaction().unwrap();
+        let barrier = std::sync::Barrier::new(9);
+        thread::scope(|scope| {
+            for _ in 0..8 {
+                scope.spawn(|| {
+                    barrier.wait();
+                    get_ai_settings_with_store(&db, &credentials).unwrap();
+                });
+            }
+            barrier.wait();
+            let (tx, rx) = mpsc::channel();
+            let shared = &db;
+            scope.spawn(move || {
+                tx.send(shared.for_each_test_connection(|_| Ok(())))
+                    .unwrap();
+            });
+            let pool = rx.recv_timeout(Duration::from_secs(5));
+            drop(guard);
+            pool.expect("waiting for the AI lock must not exhaust the pool")
+                .unwrap();
+        });
+        drop(db);
+        let _ = std::fs::remove_file(path);
     }
 
     #[test]

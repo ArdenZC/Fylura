@@ -100,7 +100,9 @@ export function buildFyluraNsisTemplate(upstream) {
     "!insertmacro MUI_RESERVEFILE_LANGDLL",
     lines(
       'LangString FyluraFullCleanupWarning ${LANG_ENGLISH} "Full cleanup deletes Fylura settings, database, History, Journal, Restore records, cache, and AI credentials. Safe Trash files and organized files stay in place, but remaining Safe Trash files may lose their restore records. Continue?"',
+      "!ifdef LANG_SIMPCHINESE",
       'LangString FyluraFullCleanupWarning ${LANG_SIMPCHINESE} "彻底清理会删除 Fylura 设置、数据库、History、Journal、Restore 记录、缓存和 AI 凭据。Safe Trash 中的文件和已整理文件会保留，但 Safe Trash 文件可能失去恢复记录。是否继续？"',
+      "!endif",
       "!insertmacro MUI_RESERVEFILE_LANGDLL",
     ),
     "localize full-cleanup consequence confirmation",
@@ -389,7 +391,7 @@ export function buildFyluraNsisTemplate(upstream) {
       "    Call un.ZCRemoveFyluraStartup",
       "    ${If} $ZC_UNINSTALL_STARTUP_CLEAN != 1",
       "      Call un.ZCRecoverUninstallReversible",
-      '      MessageBox MB_ICONSTOP|MB_OK "Fylura startup entries could not be verified as removed. The program files were preserved." /SD IDOK',
+      '      MessageBox MB_ICONSTOP|MB_OK "Fylura startup or folder settings could not be verified as restored. The program files were preserved." /SD IDOK',
       "      SetErrorLevel 2",
       "      Quit",
       "    ${EndIf}",

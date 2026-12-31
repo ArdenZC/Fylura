@@ -17,6 +17,11 @@ export default defineConfig({
   server: {
     port: 5173,
     strictPort: true,
+    // Generated HTML from packaging or a parallel browser test must not
+    // reload a live workspace and discard the current navigation state.
+    watch: {
+      ignored: ["**/src-tauri/target/**", "**/src-tauri/native/target/**", "**/.tmp-tests/**"]
+    },
     fs: {
       allow: [workspaceRoot, dependencyRoot]
     }

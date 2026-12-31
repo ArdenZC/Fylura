@@ -1,0 +1,341 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Fylura 安装与卸载界面预览</title>
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<style>
+  :root{
+    --surface:#fff; --raised:#fafcff; --subtle:#edf3fb; --hover:#e8f0fa;
+    --t1:#16202c; --t2:#58697c; --t3:#64758a;
+    --divider:#e2e8f1; --line:#c3cedd;
+    --primary:#1071dc; --primary-h:#0a63c6; --primary-soft:#e6f0fd; --on-primary:#fff;
+    --success:#286443; --success-soft:#eaf5ee;
+    --danger:#a32c3b;
+    --r-ctl:8px;
+    --ease:cubic-bezier(.2,0,0,1);
+    --sp:cubic-bezier(.32,.72,0,1);
+  }
+  *{box-sizing:border-box;-webkit-user-select:none;user-select:none}
+  html,body{height:100%;margin:0;overflow:hidden;background:var(--surface)}
+  body{
+    font-family:-apple-system,"Segoe UI","Microsoft YaHei UI","PingFang SC",sans-serif;
+    color:var(--t1);display:flex;flex-direction:column;
+  }
+  button{font:inherit}
+
+  /* 安装器设计预览，无系统操作。 */
+  .bar{
+    display:flex;align-items:center;gap:9px;flex:none;
+    height:50px;padding:0 10px 0 16px;
+    border-bottom:1px solid var(--divider);
+    background:linear-gradient(180deg,#fff,#fdfefe);
+    cursor:default;
+  }
+  .mark{
+    position:relative;width:22px;height:22px;border-radius:6px;flex:none;overflow:hidden;pointer-events:none;
+    background:linear-gradient(160deg,#fdfefe,#e9f1fb);box-shadow:0 1px 2px rgba(23,30,40,.16),inset 0 0 0 .5px rgba(60,90,120,.10);
+  }
+  .mark::before{content:"";position:absolute;right:-3px;top:-3px;width:16px;height:16px;border-radius:50%;
+    background:linear-gradient(160deg,#3f9df6,#0f6fe0)}
+  .mark::after{content:"";position:absolute;left:2.5px;bottom:2.5px;width:13px;height:13px;border-radius:4px;
+    background:linear-gradient(160deg,#fff,#d9ebfb);box-shadow:0 1px 2px rgba(20,50,80,.18)}
+  .bar-t{font-size:12.5px;font-weight:500;color:var(--t2);white-space:nowrap;pointer-events:none}
+  .dev{
+    margin-left:6px;padding:1px 5px;border-radius:4px;font-size:9.5px;font-weight:700;
+    letter-spacing:.03em;background:var(--subtle);color:var(--t3);pointer-events:none;
+  }
+  .body{padding:24px 28px 20px;flex:1;min-height:0;display:flex;flex-direction:column}
+  .pane{display:flex;flex-direction:column;flex:1 0 auto;min-width:0}
+
+  h1{margin:0;font-size:22px;font-weight:600;letter-spacing:-.022em;line-height:1.3}
+  .lead{margin:9px 0 0;font-size:13px;line-height:1.65;color:var(--t2)}
+
+  .lbl{margin:22px 0 7px;font-size:11.5px;font-weight:600;color:var(--t3)}
+  .path{display:flex;align-items:center;gap:8px}
+  .path-box{
+    flex:1;min-width:0;height:36px;display:flex;align-items:center;padding:0 12px;
+    background:var(--raised);border:1px solid var(--divider);border-radius:var(--r-ctl);
+    font-size:12px;color:var(--t2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+  }
+  .opts{margin:18px 0 0;display:grid;gap:11px}
+  .check{display:flex;align-items:flex-start;gap:9px;font-size:12.5px;line-height:1.5;color:var(--t2);cursor:pointer}
+  .check input{position:absolute;opacity:0;pointer-events:none}
+  .box{
+    width:16px;height:16px;flex:none;margin-top:1px;border-radius:4px;display:grid;place-items:center;
+    background:var(--surface);box-shadow:inset 0 0 0 1px var(--line);color:#fff;
+    transition:background 120ms var(--ease),box-shadow 120ms var(--ease);
+  }
+  .box svg{width:10px;height:10px;opacity:0;transition:opacity 110ms var(--ease)}
+  .check input:checked + .box{background:var(--primary);box-shadow:none}
+  .check input:checked + .box svg{opacity:1}
+  .check small{display:block;margin-top:2px;font-size:11.5px;color:var(--t3)}
+
+  .ptrack{height:4px;border-radius:2px;background:var(--divider);overflow:hidden;margin:20px 0 0}
+  .ptrack i{display:block;height:100%;border-radius:2px;background:var(--primary);width:0;transition:width 320ms var(--sp)}
+  .pmeta{display:flex;justify-content:space-between;margin-top:8px;font-size:11.5px;color:var(--t3);font-variant-numeric:tabular-nums}
+
+  .steps{list-style:none;margin:20px 0 0;padding:0;display:grid;gap:2px}
+  .step{display:flex;align-items:center;gap:11px;height:34px;font-size:12.5px;color:var(--t3)}
+  .dot{
+    width:18px;height:18px;flex:none;border-radius:50%;display:grid;place-items:center;
+    box-shadow:inset 0 0 0 1px var(--line);color:transparent;
+    transition:background 200ms var(--ease),box-shadow 200ms var(--ease);
+  }
+  .dot svg{width:10px;height:10px}
+  .step.done{color:var(--t2)}
+  .step.done .dot{background:var(--success-soft);box-shadow:none;color:var(--success)}
+  .step.now{color:var(--t1);font-weight:500}
+  .step.now .dot{box-shadow:none;border:2px solid var(--divider);border-top-color:var(--primary);animation:spin .9s linear infinite}
+  @keyframes spin{to{transform:rotate(360deg)}}
+  .step .sub{margin-left:auto;font-size:11.5px;color:var(--t3);font-weight:400}
+
+  .ring{
+    width:40px;height:40px;border-radius:50%;display:grid;place-items:center;
+    background:var(--success-soft);color:var(--success);margin-bottom:16px;
+  }
+  .ring svg{width:19px;height:19px}
+  .ring.err{background:#fdeef0;color:var(--danger)}
+
+  .reassure{display:flex;align-items:flex-start;gap:8px;margin:16px 0 0;font-size:12.5px;line-height:1.6;color:var(--t2)}
+  .reassure svg{width:15px;height:15px;flex:none;margin-top:2px;color:var(--success)}
+
+  .summary{
+    margin:auto 0 0;padding:18px 0 0;
+    display:grid;grid-template-columns:58px minmax(0,1fr);row-gap:3px;
+    font-size:11.5px;line-height:1.75;color:var(--t3);
+  }
+  .summary dd{margin:0;color:var(--t2)}
+
+  .foot{
+    display:flex;align-items:center;gap:10px;flex:none;
+    padding:14px 20px;border-top:1px solid var(--divider);background:var(--surface);
+  }
+  .foot .meta{font-size:11.5px;color:var(--t3);font-variant-numeric:tabular-nums}
+  .foot .sp{flex:1}
+  .btn{
+    height:32px;min-width:78px;padding:0 14px;border-radius:var(--r-ctl);
+    border:1px solid transparent;font-size:12.5px;font-weight:500;cursor:pointer;
+    display:inline-flex;align-items:center;justify-content:center;gap:6px;
+    transition:background 120ms var(--ease),border-color 120ms var(--ease),transform 200ms var(--sp);
+  }
+  .btn:active{transform:scale(.975)}
+  .btn.primary{background:var(--primary);color:var(--on-primary);border-color:var(--primary)}
+  .btn.primary:hover{background:var(--primary-h);border-color:var(--primary-h)}
+  .btn.secondary{background:var(--surface);color:var(--t1);border-color:var(--line)}
+  .btn.secondary:hover{background:var(--hover)}
+  .btn.danger{background:var(--danger);color:#fff;border-color:var(--danger)}
+  .btn[disabled]{opacity:.45;pointer-events:none}
+  body{max-width:560px;max-height:440px;margin:auto;box-shadow:0 8px 48px #2134551a}
+  html{background:#eef3f9;display:grid;grid-template:minmax(0,1fr) / minmax(0,1fr);place-items:center}
+  body{width:100%;min-width:0}
+  .body{overflow:auto}
+  .bar{padding:0 14px;flex-wrap:wrap;height:auto;min-height:50px}
+  .dev{font-size:11px;padding:4px 7px;color:var(--t2)}
+  select{margin-left:auto;padding:4px;background:white;color:var(--t2);border:1px solid var(--line);border-radius:6px}
+  .foot{flex-wrap:wrap}
+  .check input:focus-visible + .box,button:focus-visible,select:focus-visible{outline:2px solid var(--t1);outline-offset:2px}
+  @media(max-width:480px),(max-height:440px){
+    .body{padding:12px 16px}
+    .opts,.reassure,.steps{margin-top:10px}
+    .summary{padding-top:10px}
+    .foot{padding:10px 14px}
+    .bar{padding-block:6px}
+  }
+  @media(max-width:400px){.bar-t{display:none}.foot .meta{width:100%}}
+  @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+  <header class="bar" id="bar">
+    <span class="mark" aria-hidden="true"></span>
+    <span class="bar-t" id="barTitle">Fylura 安装程序</span>
+    <span class="dev">仅预览，不更改系统</span>
+    <select aria-label="选择预览状态" id="state">
+      <option value="install">安装</option>
+      <option value="progress">安装中</option>
+      <option value="finish">安装完成</option>
+      <option value="error">安装失败</option>
+      <option value="uninstall">卸载</option>
+      <option value="uninstalling">卸载中</option>
+      <option value="uninstalled">卸载完成</option>
+    </select>
+  </header>
+
+  <main class="body" id="body" aria-live="polite"></main>
+  <footer class="foot" id="foot"></footer>
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-check" viewBox="0 0 16 16"><path d="M3.5 8.5l3 3 6-7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-shield" viewBox="0 0 16 16"><path d="M8 1.8l5 2v3.6c0 3-2 5.5-5 6.8-3-1.3-5-3.8-5-6.8V3.8z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/><path d="M5.8 7.9l1.6 1.6 2.9-3.2" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-close" viewBox="0 0 16 16"><path d="M4 4l8 8M12 4l-8 8" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></symbol>
+</svg>
+
+<script>
+(function(){
+  const state = document.getElementById('state');
+  const body = document.getElementById('body');
+  const foot = document.getElementById('foot');
+  const barTitle = document.getElementById('barTitle');
+
+  const STEPS_INSTALL = ['准备安装','复制应用文件','写入卸载信息','收尾'];
+  const STEPS_UNINSTALL = ['停止后台组件','移除程序文件','清理系统集成'];
+
+  const CHECK = '<svg><use href="#i-check"/></svg>';
+  const dot = (state) => {
+    if (state === 'done') return '<span class="dot">' + CHECK + '</span>';
+    return '<span class="dot"></span>';
+  };
+
+  function stepsHTML(names, current, status){
+    return '<ul class="steps">' + names.map((n, i) => {
+      const st = status === 'done' ? 'done' : i < current ? 'done' : i === current ? 'now' : '';
+      return '<li class="step ' + st + '">' + dot(st) + n + '</li>';
+    }).join('') + '</ul>';
+  }
+
+  function render(name){
+    state.value = name;
+    const s = {dir:'C:\\Program Files\\Fylura', pct:50, step:1};
+    if(name === 'error') s.label = '示例故障。请检查可用空间和安装目录权限。';
+    if(name === 'progress') s.label = STEPS_INSTALL[s.step];
+    if(name === 'uninstalling') s.label = STEPS_UNINSTALL[s.step];
+    if (name === 'install') {
+      barTitle.textContent = 'Fylura 安装程序';
+      body.innerHTML = `
+        <div class="pane">
+          <h1>安装 Fylura</h1>
+          <p class="lead">浏览本地文件，预览整理建议，按需还原已回收的项目。</p>
+          <div class="lbl">安装位置</div>
+          <div class="path">
+            <div class="path-box" title="${s.dir || ''}">${s.dir || '…'}</div>
+          </div>
+          <div class="opts">
+            <label class="check"><input type="checkbox" checked><span class="box">${CHECK}</span><span>创建桌面快捷方式</span></label>
+            <label class="check"><input type="checkbox" checked><span class="box">${CHECK}</span><span>安装完成后打开 Fylura</span></label>
+          </div>
+          <dl class="summary">
+            <dt>将安装</dt><dd>主程序 · 索引服务 · 文件预览扩展</dd>
+            <dt>预览说明</dt><dd>此处的选项不会写入系统。</dd>
+          </dl>
+        </div>`;
+      foot.innerHTML = `<span class="meta">示例安装位置</span><span class="sp"></span>
+        <button class="btn secondary" data-cmd="close">取消</button>
+        <button class="btn primary" data-cmd="install">安装</button>`;
+    }
+
+    if (name === 'progress') {
+      barTitle.textContent = 'Fylura 安装程序';
+      body.innerHTML = `
+        <div class="pane">
+          <h1>正在安装</h1>
+          <p class="lead">正在复制程序文件并配置系统组件。</p>
+          <div class="ptrack"><i style="width:${s.pct || 0}%"></i></div>
+          <div class="pmeta"><span>${s.label || '准备中…'}</span><span>${s.pct || 0}%</span></div>
+          ${stepsHTML(STEPS_INSTALL, s.step || 0, s.done ? 'done' : '')}
+        </div>`;
+      foot.innerHTML = `<span class="meta">演示进度</span><span class="sp"></span>
+        <button class="btn secondary" data-cmd="cancel">取消</button>`;
+    }
+
+    if (name === 'finish') {
+      barTitle.textContent = 'Fylura 安装程序';
+      body.innerHTML = `
+        <div class="pane">
+          <div class="ring">${CHECK}</div>
+          <h1>安装完成</h1>
+          <p class="lead">打开 Fylura 后，可以在产品导览中了解常用功能。</p>
+          <div class="lbl">安装位置</div>
+          <div class="path"><div class="path-box">${s.dir || ''}</div></div>
+        </div>`;
+      foot.innerHTML = `<span class="meta">界面预览</span><span class="sp"></span>
+        <button class="btn secondary" data-cmd="close">关闭</button>
+        <button class="btn primary" data-cmd="launch">预览卸载</button>`;
+    }
+
+    if (name === 'error') {
+      barTitle.textContent = 'Fylura 安装程序';
+      body.innerHTML = `
+        <div class="pane">
+          <div class="ring err"><svg><use href="#i-close"/></svg></div>
+          <h1>安装没有完成</h1>
+          <p class="lead">${s.label || '发生了未知错误'}</p>
+          <p class="lead" style="margin-top:10px;color:var(--t3);font-size:12px">此预览不会写入文件。</p>
+        </div>`;
+      foot.innerHTML = `<span class="sp"></span><button class="btn primary" data-cmd="close">关闭</button>`;
+    }
+
+    if (name === 'uninstall') {
+      barTitle.textContent = 'Fylura 卸载程序';
+      body.innerHTML = `
+        <div class="pane">
+          <h1>卸载 Fylura</h1>
+          <p class="lead">卸载会移除程序本身与系统集成，不会动你的文件。</p>
+          <p class="reassure"><svg><use href="#i-shield"/></svg><span>索引、历史与设置默认保留，重新安装后可以继续用。</span></p>
+          <div class="opts" style="margin-top:16px">
+            <label class="check"><input type="checkbox"><span class="box">${CHECK}</span>
+              <span>同时删除索引与历史记录<small>删除后无法恢复；你的原始文件永远不会被删除。</small></span></label>
+          </div>
+          <dl class="summary">
+            <dt>将移除</dt><dd>主程序 · 文件预览扩展 · 右键菜单</dd>
+            <dt>不会移除</dt><dd>你的文件；索引与历史默认保留</dd>
+          </dl>
+        </div>`;
+      foot.innerHTML = `<span class="sp"></span>
+        <button class="btn secondary" data-cmd="close">取消</button>
+        <button class="btn danger" data-cmd="uninstall">卸载</button>`;
+    }
+
+    if (name === 'uninstalling') {
+      barTitle.textContent = 'Fylura 卸载程序';
+      body.innerHTML = `
+        <div class="pane">
+          <h1>正在卸载</h1>
+          <p class="lead">你的文件不会被删除。</p>
+          <div class="ptrack"><i style="width:${s.pct || 0}%"></i></div>
+          <div class="pmeta"><span>${s.label || '正在卸载…'}</span><span>${s.pct || 0}%</span></div>
+          ${stepsHTML(STEPS_UNINSTALL, s.step || 0, s.done ? 'done' : '')}
+        </div>`;
+      foot.innerHTML = `<span class="sp"></span><button class="btn secondary" disabled>取消</button>`;
+    }
+
+    if (name === 'uninstalled') {
+      barTitle.textContent = 'Fylura 卸载程序';
+      body.innerHTML = `
+        <div class="pane">
+          <div class="ring">${CHECK}</div>
+          <h1>已卸载</h1>
+          <p class="lead">Fylura 已从这台电脑移除。索引与历史已按你选择的方式处理。</p>
+        </div>`;
+      foot.innerHTML = `<span class="sp"></span><button class="btn primary" data-cmd="close">关闭</button>`;
+    }
+
+    if (name === 'progress' || name === 'uninstalling') {
+      const next = document.createElement('button');
+      next.className = 'btn primary';
+      next.dataset.cmd = name === 'progress' ? 'finish' : 'uninstalled';
+      next.textContent = '预览完成页';
+      foot.append(next);
+    }
+    body.scrollTop = 0;
+  }
+
+  // Never connect this design exercise to an installer or to system IPC.
+  const actions = {
+    install: 'progress', uninstall: 'uninstalling', launch: 'uninstall',
+    finish: 'finish', uninstalled: 'uninstalled', cancel: 'install', close: 'install',
+  };
+  foot.addEventListener('click', event => {
+    const cmd = event.target.closest('button')?.dataset.cmd;
+    if (Object.hasOwn(actions, cmd)) {
+      render(actions[cmd]);
+      state.focus({preventScroll:true});
+    }
+  });
+  state.addEventListener('change', () => render(state.value));
+  render('install');
+})();
+</script>
+</body>
+</html>

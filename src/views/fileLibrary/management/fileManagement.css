@@ -127,7 +127,7 @@
 .fm-conflict-all > span { margin-right: auto; font-size: 12px; color: var(--zc-text-secondary); }
 .fm-conflicts li { grid-template-columns: minmax(0, 1fr) minmax(150px, 210px); }
 .fm-conflicts .fm-item-error { margin-top: 3px; }
-.fm-workflow :is(button, input, summary):focus-visible, .fm-dialog :is(button, input, select, summary):focus-visible { outline: 2px solid var(--zc-primary); outline-offset: 2px; }
+.fm-workflow :is(button, input, summary):focus-visible, .fm-dialog :is(button, input, select, summary):focus-visible { outline: 2px solid var(--zc-focus); outline-offset: 2px; }
 @container (max-width: 560px) {
   .fm-primary-toolbar { gap: 2px; }
   .fm-primary-toolbar > button { padding-inline: 6px; gap: 4px; }

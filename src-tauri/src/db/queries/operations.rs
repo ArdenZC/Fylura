@@ -13,12 +13,30 @@ impl Database {
         next: &OperationLogDto,
         restart: bool,
     ) -> Result<bool, DbError> {
-        let mut conn = self.conn()?;
+        let mut conn = self.journal_conn()?;
         let tx = conn.transaction()?;
-        if tx.execute("UPDATE operation_logs SET target_full_hash=NULL,error_message='copy_checkpoint_transferred' WHERE id=?1 AND status='manual_review' AND operation_type='copy' AND target_full_hash=?2",
-            params![previous.id,previous.target_full_hash])?!=1 {return Ok(false);}
-        if tx.execute("UPDATE operation_logs SET target_full_hash=?1, operation_phase='copying' WHERE id=?2 AND status='pending' AND operation_phase='prepared' AND operation_type='copy'",
-            params![if restart {None} else {previous.target_full_hash.as_deref()},next.id])?!=1 {return Ok(false);}
+        // Restart can be requested because the partial file was modified.
+        // Keep its complete proof on the review row, outside the resumable
+        // prefix. Only a resume moves the writable session to the next row.
+        if tx.execute(
+            "UPDATE operation_logs
+             SET target_full_hash = CASE WHEN ?3 THEN 'retained:' || target_full_hash ELSE NULL END,
+                 error_message = CASE WHEN ?3 THEN 'copy_checkpoint_retained_after_restart'
+                                      ELSE 'copy_checkpoint_transferred' END
+             WHERE id=?1 AND status='manual_review' AND operation_type='copy'
+               AND target_full_hash=?2 AND target_full_hash GLOB 'copy-range-v1:*'",
+            params![previous.id, previous.target_full_hash, restart],
+        )? != 1
+        {
+            return Ok(false);
+        }
+        if tx.execute(
+            "UPDATE operation_logs SET target_full_hash=?1, operation_phase='copying'
+             WHERE id=?2 AND status='pending' AND operation_phase='prepared' AND operation_type='copy'",
+            params![if restart {None} else {previous.target_full_hash.as_deref()}, next.id],
+        )? != 1 {
+            return Ok(false);
+        }
         tx.commit()?;
         Ok(true)
     }
@@ -274,7 +292,7 @@ impl Database {
             return Ok(());
         }
 
-        let mut conn = self.conn()?;
+        let mut conn = self.journal_conn()?;
         let tx = conn.transaction()?;
         {
             let mut stmt = tx.prepare(
@@ -322,7 +340,7 @@ impl Database {
     }
 
     pub fn mark_operation_restores_pending(&self, ids: &[String]) -> Result<(), DbError> {
-        let mut conn = self.conn()?;
+        let mut conn = self.journal_conn()?;
         let tx = conn.transaction()?;
         {
             let mut stmt = tx.prepare(
@@ -354,7 +372,7 @@ impl Database {
         let _probe_journal =
             crate::file_ops::rename_probe::span(crate::file_ops::rename_probe::Phase::Journal);
 
-        let mut conn = self.conn()?;
+        let mut conn = self.journal_conn()?;
         let tx = conn.transaction()?;
         let created_at = logs
             .first()
@@ -532,8 +550,8 @@ impl Database {
         let _probe_journal =
             crate::file_ops::rename_probe::span(crate::file_ops::rename_probe::Phase::Journal);
 
-        let conn = self.conn()?;
-        conn.execute(
+        let conn = self.journal_conn()?;
+        let updated = conn.execute(
             r#"
             UPDATE operation_logs
             SET status = ?2,
@@ -547,7 +565,7 @@ impl Database {
                 target_platform_file_id = ?10,
                 target_platform_volume_id = ?11,
                 target_full_hash = ?12
-            WHERE id = ?1
+            WHERE id = ?1 AND status = 'pending' AND operation_type = ?13
             "#,
             params![
                 log.id,
@@ -561,9 +579,15 @@ impl Database {
                 log.claim_full_hash,
                 log.target_platform_file_id,
                 log.target_platform_volume_id,
-                log.target_full_hash
+                log.target_full_hash,
+                log.operation_type
             ],
         )?;
+        if updated != 1 {
+            return Err(DbError::Validation(
+                "pending operation journal changed".into(),
+            ));
+        }
         Ok(())
     }
 
@@ -576,7 +600,7 @@ impl Database {
         let _probe_journal =
             crate::file_ops::rename_probe::span(crate::file_ops::rename_probe::Phase::Journal);
 
-        let conn = self.conn()?;
+        let conn = self.journal_conn()?;
         conn.execute(
             r#"
             UPDATE operation_logs
@@ -612,7 +636,7 @@ impl Database {
         let _probe_journal =
             crate::file_ops::rename_probe::span(crate::file_ops::rename_probe::Phase::Journal);
 
-        let conn = self.conn()?;
+        let conn = self.journal_conn()?;
         conn.execute(
             r#"
             UPDATE operation_logs
@@ -648,7 +672,7 @@ impl Database {
             return Ok(());
         }
 
-        let mut conn = self.conn()?;
+        let mut conn = self.journal_conn()?;
         let tx = conn.transaction()?;
         {
             let mut stmt = tx.prepare(
@@ -717,7 +741,7 @@ impl Database {
         log: &OperationLogDto,
         expected_claim_path: Option<&str>,
     ) -> Result<(), DbError> {
-        let conn = self.conn()?;
+        let conn = self.journal_conn()?;
         let updated = conn.execute(
             r#"
             UPDATE operation_logs
@@ -775,7 +799,7 @@ impl Database {
         expected_claim_path: &str,
         can_restore: bool,
     ) -> Result<(), DbError> {
-        let conn = self.conn()?;
+        let conn = self.journal_conn()?;
         let updated = conn.execute(
             r#"
             UPDATE operation_logs
@@ -809,7 +833,7 @@ impl Database {
         log: &OperationLogDto,
         expected_claim_path: &str,
     ) -> Result<(), DbError> {
-        let conn = self.conn()?;
+        let conn = self.journal_conn()?;
         let updated = conn.execute(
             r#"
             UPDATE operation_logs
@@ -870,20 +894,25 @@ impl Database {
         let mut conn = self.conn()?;
         let tx = conn.transaction()?;
 
+        // Age alone cannot discharge a journal obligation. Keep unknown phases,
+        // pending work, manual review and both kinds of outstanding source claim.
+        // Only invalidate a batch if one of its rows will actually be pruned.
+        const PRUNABLE: &str = "
+            created_at < ?1
+            AND status IN ('success', 'failed', 'skipped')
+            AND operation_phase IN ('completed', 'rolled_back')
+            AND restore_status IN ('not_restored', 'restored', 'failed', 'unavailable', 'canceled')
+            AND restore_phase IN ('idle', 'completed', 'rolled_back')
+            AND source_claim_path IS NULL AND restore_claim_path IS NULL";
         tx.execute(
-            r#"
-            UPDATE operation_batches
-            SET is_complete = 0
-            WHERE id IN (
-                SELECT DISTINCT batch_id
-                FROM operation_logs
-                WHERE created_at < ?1
-            )
-            "#,
+            &format!(
+                "UPDATE operation_batches SET is_complete = 0
+                WHERE id IN (SELECT DISTINCT batch_id FROM operation_logs WHERE {PRUNABLE})"
+            ),
             params![prune_before],
         )?;
         tx.execute(
-            "DELETE FROM operation_logs WHERE created_at < ?1",
+            &format!("DELETE FROM operation_logs WHERE {PRUNABLE}"),
             params![prune_before],
         )?;
         tx.execute(

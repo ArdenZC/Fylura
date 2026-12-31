@@ -557,6 +557,13 @@ struct QueryParts {
     order: String,
 }
 
+#[derive(Debug, Clone, Copy)]
+struct QueryPartsOptions {
+    include_rank: bool,
+    materialize_fts: bool,
+    force_sort_index: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct LibraryCursor {
@@ -731,6 +738,10 @@ impl Database {
         &self,
         request: FileQueryRequestV2,
     ) -> Result<FileQueryResponseV2, DbError> {
+        #[cfg(feature = "performance-test-tauri")]
+        let performance_request_id = request.request_id.clone();
+        #[cfg(feature = "performance-test-tauri")]
+        let performance_started = std::time::Instant::now();
         validate_query_request(&request)?;
         let (spec, _json, fingerprint) = canonicalize_file_query_spec(request.query)?;
         let canonical = CanonicalQuery {
@@ -770,14 +781,26 @@ impl Database {
             ));
         }
 
+        #[cfg(feature = "performance-test-tauri")]
+        let count_decision_started = std::time::Instant::now();
         let tag_invalid = query_has_missing_tags(&tx, &canonical.spec.filters)?;
         let defer_count = cursor.as_ref().is_some_and(|cursor| cursor.total_count < 0)
             || (cursor.is_none()
                 && query_supports_deferred_count(&canonical.spec)
                 && active_library_rows_exceed_deferred_threshold(&tx)?);
+        #[cfg(feature = "performance-test-tauri")]
+        let count_decision_ms = count_decision_started.elapsed().as_secs_f64() * 1000.0;
+        #[cfg(feature = "performance-test-tauri")]
+        let count_started = std::time::Instant::now();
+        #[cfg(feature = "performance-test-tauri")]
+        let mut count_cache_hit = false;
         let total_count = if defer_count {
             None
         } else if let Some(cached) = self.cached_library_count(revision, &count_key) {
+            #[cfg(feature = "performance-test-tauri")]
+            {
+                count_cache_hit = true;
+            }
             Some(cached)
         } else {
             let (count_sql, count_params) =
@@ -789,6 +812,8 @@ impl Database {
             self.cache_library_count(revision, count_key, total_count);
             Some(total_count)
         };
+        #[cfg(feature = "performance-test-tauri")]
+        let count_ms = count_started.elapsed().as_secs_f64() * 1000.0;
         if let Some(cursor) = cursor.as_ref() {
             validate_cursor_authority(&tx, &canonical, &scope, cursor, tag_invalid, total_count)?;
         }
@@ -798,8 +823,11 @@ impl Database {
             &scope,
             cursor.as_ref(),
             tag_invalid,
-            true,
-            !defer_count,
+            QueryPartsOptions {
+                include_rank: true,
+                materialize_fts: !defer_count,
+                force_sort_index: true,
+            },
         )?;
         let row_sql = format!(
             "{} SELECT f.id, f.name, f.path, f.extension, f.size, f.mtime, f.ctime, f.is_dir, f.file_type, f.purpose, f.lifecycle, f.risk_level, f.confidence, (EXISTS (SELECT 1 FROM active_duplicate_membership AS adm WHERE adm.file_id = f.id)) AS is_duplicate, f.requires_confirmation, f.is_stale, {}, (SELECT COALESCE(json_group_array(json_object('id', t.id, 'displayName', t.display_name, 'colorToken', t.color_token)), '[]') FROM (SELECT t.id, t.display_name, t.color_token FROM file_user_tags AS fut JOIN user_tags AS t ON t.id = fut.tag_id WHERE fut.file_id = f.id ORDER BY t.normalized_name COLLATE NOCASE, t.id LIMIT {}) AS t), (SELECT COUNT(*) FROM file_user_tags AS fut WHERE fut.file_id = f.id) FROM {} WHERE {} ORDER BY {} LIMIT ?",
@@ -812,11 +840,15 @@ impl Database {
         );
         let mut row_params = parts.params.clone();
         row_params.push(SqlValue::Integer(i64::from(request.page_size) + 1));
+        #[cfg(feature = "performance-test-tauri")]
+        let page_started = std::time::Instant::now();
         let mut summaries = {
             let mut stmt = tx.prepare(&row_sql)?;
             let rows = stmt.query_map(params_from_iter(row_params.iter()), summary_from_row)?;
             rows.collect::<Result<Vec<_>, _>>()?
         };
+        #[cfg(feature = "performance-test-tauri")]
+        let page_ms = page_started.elapsed().as_secs_f64() * 1000.0;
         let has_more = summaries.len() > usize::try_from(request.page_size).unwrap_or(0);
         if has_more {
             summaries.truncate(usize::try_from(request.page_size).unwrap_or(0));
@@ -860,6 +892,14 @@ impl Database {
             if let Some(path) = summary.native_path.take() {
                 summary.native_semantics = native_semantics_for_path(&path);
             }
+        }
+        #[cfg(feature = "performance-test-tauri")]
+        if performance_request_id.starts_with("task05-benchmark") {
+            eprintln!(
+                "[task05-query-phase] id={performance_request_id} decision_ms={count_decision_ms:.3} count_ms={count_ms:.3} count_cache_hit={count_cache_hit} page_ms={page_ms:.3} total_ms={:.3} rows={}",
+                performance_started.elapsed().as_secs_f64() * 1000.0,
+                summaries.len()
+            );
         }
         Ok(FileQueryResponseV2 {
             version: LIBRARY_QUERY_VERSION,
@@ -1280,13 +1320,11 @@ pub(crate) fn resolve_scope(
             |row| row.get(0),
         )?;
         let path = normalize_path_text(&path);
-        let escaped = escape_like_pattern(&path);
-        clauses.push(
-            "(f.path = ? OR f.path LIKE ? ESCAPE '~' OR f.path LIKE ? ESCAPE '~')".to_string(),
-        );
-        params.push(SqlValue::Text(path));
-        params.push(SqlValue::Text(format!("{escaped}/%")));
-        params.push(SqlValue::Text(format!("{escaped}\\%")));
+
+        clauses.push("(f.path = ? OR f.path GLOB ? OR f.path GLOB ?)".to_string());
+        params.push(SqlValue::Text(path.clone()));
+        params.push(SqlValue::Text(super::descendant_glob(&path, '/')));
+        params.push(SqlValue::Text(super::descendant_glob(&path, '\\')));
     }
     let clause = if clauses.is_empty() {
         "1 = 0".to_string()
@@ -1385,8 +1423,7 @@ fn build_query_parts(
     scope: &ResolvedScope,
     cursor: Option<&LibraryCursor>,
     tag_invalid: bool,
-    include_rank: bool,
-    materialize_fts: bool,
+    options: QueryPartsOptions,
 ) -> Result<QueryParts, DbError> {
     let mut ctes = String::new();
     let mut params = Vec::new();
@@ -1396,12 +1433,12 @@ fn build_query_parts(
                 "library_query_text_invalid".to_string(),
             ));
         };
-        let rank_projection = if include_rank {
+        let rank_projection = if options.include_rank {
             ", bm25(files_fts, 6.0, 1.5) AS rank"
         } else {
             ""
         };
-        let materialization = if materialize_fts {
+        let materialization = if options.materialize_fts {
             "MATERIALIZED"
         } else {
             "NOT MATERIALIZED"
@@ -1412,7 +1449,21 @@ fn build_query_parts(
         params.push(SqlValue::Text(fts_query));
         "files AS f JOIN fts_matches AS fm ON fm.rowid = f.rowid".to_string()
     } else {
-        "files AS f".to_string()
+        // The root scope expands to several path predicates (exact path plus
+        // slash and backslash descendants). SQLite otherwise prefers the
+        // path index and sorts every matching row into a temporary B-tree.
+        // File Library pages are ordered and bounded, so walk the matching
+        // sort index and apply the scope/filter predicates until the page is
+        // full. These names are a closed mapping to indexes installed by the
+        // File Library schema migration.
+        if options.force_sort_index {
+            format!(
+                "files AS f INDEXED BY {}",
+                library_sort_index(&canonical.spec.sort)
+            )
+        } else {
+            "files AS f".to_string()
+        }
     };
     let mut conditions = vec!["f.is_stale = 0".to_string(), format!("({})", scope.clause)];
     params.extend(scope.params.clone());
@@ -1456,7 +1507,18 @@ fn build_library_count_query(
             spec: count_spec,
             fingerprint: String::new(),
         };
-        let parts = build_query_parts(conn, &count_canonical, scope, None, false, false, true)?;
+        let parts = build_query_parts(
+            conn,
+            &count_canonical,
+            scope,
+            None,
+            false,
+            QueryPartsOptions {
+                include_rank: false,
+                materialize_fts: true,
+                force_sort_index: false,
+            },
+        )?;
         let any_placeholders = std::iter::repeat_n("?", any_tags.len())
             .collect::<Vec<_>>()
             .join(",");
@@ -1487,7 +1549,18 @@ fn build_library_count_query(
         return Ok((sql, params));
     }
 
-    let parts = build_query_parts(conn, canonical, scope, None, tag_invalid, false, true)?;
+    let parts = build_query_parts(
+        conn,
+        canonical,
+        scope,
+        None,
+        tag_invalid,
+        QueryPartsOptions {
+            include_rank: false,
+            materialize_fts: true,
+            force_sort_index: false,
+        },
+    )?;
     let sql = format!(
         "{} SELECT COUNT(*) FROM {} WHERE {}",
         parts.ctes, parts.from, parts.where_clause
@@ -1676,6 +1749,16 @@ pub(super) fn order_clause(sort: &FileLibrarySortV2, has_text: bool) -> String {
         LibrarySortKind::Size => format!("f.size {direction}, f.id ASC"),
         LibrarySortKind::Confidence => format!("f.confidence {direction}, f.id ASC"),
         LibrarySortKind::Relevance => "f.mtime DESC, f.id ASC".to_string(),
+    }
+}
+
+fn library_sort_index(sort: &FileLibrarySortV2) -> &'static str {
+    match sort.kind {
+        LibrarySortKind::Modified | LibrarySortKind::Relevance => "idx_library_files_modified",
+        LibrarySortKind::Created => "idx_library_files_created",
+        LibrarySortKind::Name => "idx_library_files_name",
+        LibrarySortKind::Size => "idx_library_files_size",
+        LibrarySortKind::Confidence => "idx_library_files_confidence",
     }
 }
 
@@ -1898,8 +1981,11 @@ fn validate_cursor_authority(
         scope,
         None,
         tag_invalid,
-        true,
-        cursor.total_count >= 0,
+        QueryPartsOptions {
+            include_rank: true,
+            materialize_fts: cursor.total_count >= 0,
+            force_sort_index: false,
+        },
     )?;
     let sql = format!(
         "{} SELECT f.mtime, f.ctime, f.name, f.size, f.confidence, {} \
@@ -2442,17 +2528,6 @@ pub(super) fn map_saved_view_write_error(error: rusqlite::Error) -> DbError {
     } else {
         DbError::Sqlite(error)
     }
-}
-
-fn escape_like_pattern(value: &str) -> String {
-    let mut result = String::with_capacity(value.len());
-    for ch in value.chars() {
-        if matches!(ch, '~' | '%' | '_') {
-            result.push('~');
-        }
-        result.push(ch);
-    }
-    result
 }
 
 impl Database {

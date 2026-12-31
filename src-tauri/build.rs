@@ -136,6 +136,11 @@ const COMMANDS: &[&str] = &[
     "acknowledge_search_navigation",
     "get_global_hotkey_status",
     "register_global_search_hotkey",
+    "check_app_update",
+    "install_app_update",
+    "get_windows_file_manager_status",
+    "set_windows_file_manager",
+    "take_windows_folder_request",
     "start_managed_scan",
     "cancel_scan_run",
     "get_managed_scan_snapshot",
@@ -227,6 +232,8 @@ const COMMANDS: &[&str] = &[
     "file_workspace_preview_cancel",
     "file_workspace_preview_dispose",
     "file_workspace_preview_switch_source",
+    "file_workspace_preview_preload",
+    "file_workspace_preview_open_external",
     "file_workspace_preview_asset_request",
     "execute_moves",
     "materialize_provider_preview",
@@ -248,9 +255,46 @@ const COMMANDS: &[&str] = &[
 ];
 
 fn main() {
+    // libtest has no dynamic skip. Separate real-device probes from the
+    // always-on local contracts and let Cargo recount them when fixtures change.
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+        for (flag, variable) in [
+            ("has_icloud_fixture", "ZEN_CANVAS_ICLOUD_FIXTURE"),
+            (
+                "has_file_provider_fixture",
+                "ZEN_CANVAS_FILE_PROVIDER_FIXTURE",
+            ),
+            (
+                "has_external_apfs_fixture",
+                "ZEN_CANVAS_EXTERNAL_APFS_FIXTURE",
+            ),
+            ("has_exfat_fixture", "ZEN_CANVAS_EXFAT_FIXTURE"),
+            ("has_network_fixture", "ZEN_CANVAS_NETWORK_VOLUME_FIXTURE"),
+            ("has_cross_volume_fixture", "FYLURA_EXTERNAL_APFS_FIXTURE"),
+        ] {
+            println!("cargo:rustc-check-cfg=cfg({flag})");
+            println!("cargo:rerun-if-env-changed={variable}");
+            if std::env::var_os(variable).is_some() {
+                println!("cargo:rustc-cfg={flag}");
+            }
+        }
+    }
+
     tauri_build::try_build(
         tauri_build::Attributes::new()
             .app_manifest(tauri_build::AppManifest::new().commands(COMMANDS)),
     )
     .expect("failed to generate Tauri command permissions");
+
+    // Tauri links its Windows resource into binary targets only. Make the
+    // same manifest available to the library's desktop mock test harness.
+    if cfg!(all(
+        feature = "desktop-runtime",
+        feature = "performance-test-tauri"
+    )) && std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows")
+        && std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc")
+    {
+        let out = std::env::var("OUT_DIR").expect("Cargo OUT_DIR");
+        println!("cargo:rustc-link-search=native={out}");
+    }
 }

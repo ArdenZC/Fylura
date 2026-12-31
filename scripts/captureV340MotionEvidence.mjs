@@ -66,7 +66,7 @@ await page.waitForTimeout(260);
 await page.screenshot({ path: path.join(outDir, "tree-reopened.png"), clip: { x: 300, y: 100, width: 700, height: 760 } });
 
 const row = page.locator("[role='option']").first();
-await row.click();
+await row.locator("[data-row-select-toggle]").click();
 await page.waitForTimeout(20);
 metrics.selection = await row.evaluate((el) => ({
   transitionDuration: getComputedStyle(el).transitionDuration,

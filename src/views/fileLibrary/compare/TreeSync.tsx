@@ -1,5 +1,5 @@
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
-import { fileManagementApi as api, type TreeSyncScan } from "../../../api/fileManagementApi";
+import { fileManagementApi as api, type TreeSyncProgress, type TreeSyncScan } from "../../../api/fileManagementApi";
 import { useI18nContext } from "../../../contexts/AppContexts";
 import { useOperationQueueStore } from "../../../store/useOperationQueueStore";
 import type { BrowseSourceOwner } from "../browse/browseSourceOwner";
@@ -25,6 +25,7 @@ const dispose = (id: string) => api.disposeTree(id).catch(() => undefined);
 export function TreeSync({ sources, ready, locked, onBusy }: Props) {
   const zh = useI18nContext().language === "zh";
   const [scope, setScope] = useState<TreeSyncScan>();
+  const [pending, setPending] = useState<TreeSyncProgress>();
   const items = scope?.items;
   const [direction, setDirection] = useState<Direction>("both");
   const [overwrite, setOverwrite] = useState(false);
@@ -52,21 +53,23 @@ export function TreeSync({ sources, ready, locked, onBusy }: Props) {
   function clear() {
     if (current.current) void dispose(current.current);
     current.current = "";
-    setScope(undefined); setResult(undefined); setError(""); setConfirm(false);
+    setPending(undefined); setScope(undefined); setResult(undefined); setError(""); setConfirm(false);
     setMirror(false); setOverwrite(false); setExcluded(new Set()); setPage(0);
     setBusy(false); onBusy(false);
   }
   async function scan() {
-    const id = crypto.randomUUID();
+    const id = pending ? current.current : crypto.randomUUID();
     current.current = id;
     setError(""); setBusy(true); onBusy(true);
     const root = (source: BrowseSourceOwner) => ({ sessionId: source.sessionId!, pathRef: source.currentPathRef! });
     try {
-      const rows = await api.scanTree(id, [root(sources[0]), root(sources[1])]);
-      if (current.current === id) setScope(rows);
-      else void dispose(id);
+      const rows = pending ? await api.resumeTree(id, pending.cursor)
+        : await api.scanTree(id, [root(sources[0]), root(sources[1])]);
+      if (current.current !== id) void dispose(id);
+      else if ("cursor" in rows) setPending(rows);
+      else { setPending(undefined); setScope(rows); }
     } catch (reason) {
-      if (current.current === id) setError(String(reason));
+      if (current.current === id) { setPending(undefined); setError(String(reason)); }
       void dispose(id);
     } finally {
       if (current.current === id) { setBusy(false); onBusy(false); }
@@ -89,9 +92,16 @@ export function TreeSync({ sources, ready, locked, onBusy }: Props) {
     }
   }
   if (!scope || !items) return <div className="u3-compare-controls">
-    {busy ? <button onClick={clear}>{zh ? "取消整树核验" : "Cancel tree scan"}</button> :
-      <button disabled={locked || !ready} onClick={scan}>{zh ? "核验并规划整树同步" : "Verify and plan tree sync"}</button>}
-    {error && <span role="alert">{error.includes("sync_file_limit") ? (zh ? "存在超过 2 GiB 的文件，未生成计划。" : "A file exceeds 2 GiB. No plan was created.") :
+    {pending && <span role="status">{zh
+      ? `两侧已核验 ${pending.verified.toLocaleString()} 项，共 ${pending.verifiedBytes.toLocaleString()} 字节。尚未生成计划。每次最多读取 4 GiB，限时 30 秒。`
+      : `Verified ${pending.verified.toLocaleString()} entries and ${pending.verifiedBytes.toLocaleString()} bytes across both sides. No plan yet. Each pass allows 4 GiB and 30 seconds.`}</span>}
+    {!busy && <button disabled={locked || !ready} onClick={scan}>
+      {pending ? (zh ? "继续核验" : "Continue verification") : (zh ? "核验并规划整树同步" : "Verify and plan tree sync")}
+    </button>}
+    {(busy || pending) && <button onClick={clear}>{zh ? "取消整树核验" : "Cancel tree scan"}</button>}
+    {error && <span role="alert">{error.includes("sync_time_limit") || error.includes("sync_read_limit")
+      ? (zh ? "核验超出单次读取或时间上限，未生成计划。请选择较小的目录重试。" : "Verification exceeded the read or time limit. No plan was created. Try smaller folders.") :
+      error.includes("sync_file_limit") ? (zh ? "存在超过 2 GiB 的文件，未生成计划。" : "A file exceeds 2 GiB. No plan was created.") :
       error.includes("sync_depth") || error.includes("sync_capacity") ? (zh ? "超过 128 层或 20 万项，未生成计划。" : "Depth or entry limit exceeded. No plan was created.") : zh ? "无法完整核验。请检查目录重叠、链接、名称、权限或设备。" : "Verification failed. Check overlap, links, names, access and devices."}</span>}
   </div>;
   const frozen = blocked || !!result || confirm;

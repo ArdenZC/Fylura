@@ -3,7 +3,9 @@ use super::mft::{
     MftRecord,
 };
 use super::{mft, volumes::volume_device_path};
-use crate::global_index::coordinator::{GlobalIndexError, GlobalIndexSink};
+use crate::global_index::coordinator::{
+    DirectoryReconciliation, GlobalIndexError, GlobalIndexSink,
+};
 use crate::global_index::models::{
     GlobalEntry, GlobalEntryInput, GlobalSourceDescriptor, PROVIDER_WINDOWS_MFT_USN,
 };
@@ -91,7 +93,7 @@ fn sync_with_handle(
             directory_path_changed: false,
         });
     }
-    let mut directory_path_changed = false;
+    let mut output = vec![0u8; READ_BUFFER_SIZE];
     loop {
         if cancel.load(Ordering::Acquire) {
             return Err(GlobalIndexError::Paused);
@@ -110,7 +112,6 @@ fn sync_with_handle(
                 std::mem::size_of::<READ_USN_JOURNAL_DATA_V0>(),
             )
         };
-        let mut output = vec![0u8; READ_BUFFER_SIZE];
         let bytes = match unsafe {
             device_io_control_bytes(handle, FSCTL_READ_USN_JOURNAL, input_bytes, &mut output)
         } {
@@ -118,48 +119,26 @@ fn sync_with_handle(
             Err(error) if mft::is_win32_error(&error, ERROR_HANDLE_EOF) => break,
             Err(error) => return classify_read_error(&source.volume.id, sink, error),
         };
-        let (next_cursor, records) = parse_sync_page(
-            &source.volume.id,
-            sink,
-            &output[..bytes],
-            cursor,
-            journal.NextUsn,
-        )?;
+        // The volume may grow between QUERY_USN_JOURNAL and READ_USN_JOURNAL.
+        // Accept an advanced boundary only after proving it on the same journal.
+        let upper = if bytes >= 8
+            && i64::from_le_bytes(output[..8].try_into().unwrap()) > journal.NextUsn
+        {
+            let current = query_journal(handle)?;
+            if current.UsnJournalID != journal.UsnJournalID || current.FirstUsn > cursor {
+                return require_rebuild(&source.volume.id, sink, "USN journal changed during read");
+            }
+            current.NextUsn
+        } else {
+            journal.NextUsn
+        };
+        let (next_cursor, records) =
+            parse_sync_page(&source.volume.id, sink, &output[..bytes], cursor, upper)?;
 
-        for record in records {
-            if cancel.load(Ordering::Acquire) {
-                return Err(GlobalIndexError::Paused);
-            }
-            match classify_usn_change(record.reason) {
-                UsnChangeAction::Stale => {
-                    if let Some(entry) = sink.find_entry_by_identity(
-                        &source.volume.id,
-                        &record.file_reference,
-                        &record.parent_reference,
-                        &record.name,
-                    )? {
-                        sink.mark_entry_stale(&entry.id)?;
-                    }
-                    if record.reason & USN_REASON_RENAME_OLD_NAME != 0 {
-                        directory_path_changed |= record.attributes & 0x10 != 0;
-                    }
-                    continue;
-                }
-                UsnChangeAction::Ignore => continue,
-                UsnChangeAction::Upsert => {}
-            }
-            let existing = sink.find_entry_by_identity(
-                &source.volume.id,
-                &record.file_reference,
-                &record.parent_reference,
-                &record.name,
-            )?;
-            let path = resolve_change_path(source, sink, &record)?;
-            let input = change_to_entry(source, &record, path, existing.as_ref());
-            sink.write_batch(std::slice::from_ref(&input))?;
-            if record.reason & USN_REASON_RENAME_NEW_NAME != 0 && record.attributes & 0x10 != 0 {
-                directory_path_changed = true;
-            }
+        if apply_records(source, sink, records, cancel)? {
+            return Ok(UsnSyncResult {
+                directory_path_changed: true,
+            });
         }
         cursor = next_cursor as i64;
         if cursor <= saved_cursor || cursor >= journal.NextUsn {
@@ -172,8 +151,177 @@ fn sync_with_handle(
         Some(&cursor.to_string()),
     )?;
     Ok(UsnSyncResult {
-        directory_path_changed,
+        directory_path_changed: false,
     })
+}
+
+/// Return true when the page cannot be reconciled without a rebuild.
+/// The caller must leave the durable checkpoint untouched in that case.
+fn apply_records(
+    source: &GlobalSourceDescriptor,
+    sink: &mut dyn GlobalIndexSink,
+    records: Vec<MftRecord>,
+    cancel: &AtomicBool,
+) -> Result<bool, GlobalIndexError> {
+    let mut records = records.into_iter().peekable();
+    while let Some(record) = records.next() {
+        if cancel.load(Ordering::Acquire) {
+            return Err(GlobalIndexError::Paused);
+        }
+        if directory_rename(&record) {
+            // The journal emits OLD and NEW separately. Only coalesce an
+            // adjacent pair for the same physical directory. Split or
+            // ambiguous events cannot safely advance the checkpoint.
+            if let Some(next) = records.next_if(|next| rename_pair(&record, next)) {
+                if try_directory_pair(source, sink, &record, &next, cancel)? {
+                    // A close can repeat NEW_NAME for the same handle.
+                    // Consume only the immediately adjacent duplicate.
+                    records.next_if(|close| {
+                        close.reason == (USN_REASON_RENAME_NEW_NAME | USN_REASON_CLOSE)
+                            && close.file_reference == next.file_reference
+                            && close.parent_reference == next.parent_reference
+                            && close.attributes == next.attributes
+                            && close.name == next.name
+                    });
+                    continue;
+                }
+            }
+            return Ok(true);
+        }
+        match classify_usn_change(record.reason) {
+            UsnChangeAction::Stale => {
+                if let Some(entry) = sink.find_entry_by_identity(
+                    &source.volume.id,
+                    &record.file_reference,
+                    &record.parent_reference,
+                    &record.name,
+                )? {
+                    sink.mark_entry_stale(&entry.id)?;
+                }
+                continue;
+            }
+            UsnChangeAction::Ignore => continue,
+            UsnChangeAction::Upsert => {}
+        }
+        let existing = sink.find_entry_by_identity(
+            &source.volume.id,
+            &record.file_reference,
+            &record.parent_reference,
+            &record.name,
+        )?;
+        let Some(path) = resolve_change_path(source, sink, &record)? else {
+            // A missing parent is not the volume root. The service cannot
+            // project this row to the client without a verified path.
+            if let Some(entry) = existing {
+                sink.mark_entry_stale(&entry.id)?;
+            }
+            continue;
+        };
+        let input = change_to_entry(source, &record, path, existing.as_ref());
+        sink.write_batch(std::slice::from_ref(&input))?;
+    }
+    Ok(false)
+}
+
+fn directory_rename(record: &MftRecord) -> bool {
+    record.attributes & 0x10 != 0
+        && record.reason & (USN_REASON_RENAME_OLD_NAME | USN_REASON_RENAME_NEW_NAME) != 0
+}
+
+fn rename_pair(old: &MftRecord, new: &MftRecord) -> bool {
+    let mask = USN_REASON_RENAME_OLD_NAME | USN_REASON_RENAME_NEW_NAME | USN_REASON_FILE_DELETE;
+    old.reason & mask == USN_REASON_RENAME_OLD_NAME
+        && new.reason & mask == USN_REASON_RENAME_NEW_NAME
+        && new.attributes & 0x10 != 0
+        && (old.attributes | new.attributes) & 0x400 == 0
+        && !mft::is_ntfs_root_reference(&old.file_reference)
+        && old.file_reference == new.file_reference
+        && (old.parent_reference != new.parent_reference || old.name != new.name)
+        && [old, new].into_iter().all(|record| {
+            record.file_reference != record.parent_reference
+                && !matches!(record.name.as_str(), "" | "." | "..")
+                && !record.name.contains([':', '\\', '/', '\0', '\u{fffd}'])
+        })
+}
+
+fn try_directory_pair(
+    source: &GlobalSourceDescriptor,
+    sink: &mut dyn GlobalIndexSink,
+    old: &MftRecord,
+    new: &MftRecord,
+    cancel: &AtomicBool,
+) -> Result<bool, GlobalIndexError> {
+    let volume = &source.volume;
+    let Some(new_path) = resolve_change_path(source, sink, new)? else {
+        return Ok(false);
+    };
+    // A move can cross a protected boundary without changing the basename.
+    // Never infer its old location from the destination parent.
+    let old_path = if old.parent_reference == new.parent_reference {
+        std::path::Path::new(&new_path)
+            .with_file_name(&old.name)
+            .to_string_lossy()
+            .into_owned()
+    } else if let Some(path) = resolve_change_path(source, sink, old)? {
+        path
+    } else {
+        return Ok(false);
+    };
+    let old_entry = sink.find_entry_by_identity(
+        &volume.id,
+        &old.file_reference,
+        &old.parent_reference,
+        &old.name,
+    )?;
+    let root = std::path::Path::new(&volume.mount_path);
+    let path = std::path::Path::new(&new_path);
+    // The system-reserved boundary is independent of the user's scope
+    // mode. Never skip a legacy visible entry or a boundary crossing.
+    let reserved =
+        |path: &std::path::Path| crate::global_index::coverage::reserved_tree(path, root, true);
+    if reserved(path) || reserved(std::path::Path::new(&old_path)) {
+        return Ok(reserved(path)
+            && reserved(std::path::Path::new(&old_path))
+            && old_entry
+                .as_ref()
+                .is_none_or(|row| row.is_stale && row.path == old_path));
+    }
+    let matches_record = |entry: &GlobalEntry, record: &MftRecord, path: &str| {
+        entry.is_directory
+            && entry.volume_id == volume.id
+            && entry.platform_file_id == record.file_reference
+            && entry.parent_platform_file_id == record.parent_reference
+            && entry.name == record.name
+            && entry.path == path
+    };
+    let Some(previous) = old_entry.filter(|entry| matches_record(entry, old, &old_path)) else {
+        return Ok(false);
+    };
+    // The service projects this through the original caller's token. Reading
+    // it back forces the pending batch to commit before resolving descendants.
+    let input = change_to_entry(source, new, new_path, Some(&previous));
+    sink.write_batch(std::slice::from_ref(&input))?;
+    let updated = sink.find_entry_by_identity(
+        &volume.id,
+        &new.file_reference,
+        &new.parent_reference,
+        &new.name,
+    )?;
+    let Some(updated) = updated.filter(|entry| {
+        matches_record(entry, new, &input.path) && entry.is_stale == previous.is_stale
+    }) else {
+        return Ok(false);
+    };
+    loop {
+        if cancel.load(Ordering::Acquire) {
+            return Err(GlobalIndexError::Paused);
+        }
+        match sink.reconcile_directory(&volume.id, &previous.id, &updated.id)? {
+            DirectoryReconciliation::Pending => continue,
+            DirectoryReconciliation::Applied => return Ok(true),
+            DirectoryReconciliation::RebuildRequired => return Ok(false),
+        }
+    }
 }
 
 pub(crate) fn require_rebuild<T>(
@@ -209,11 +357,19 @@ pub(super) fn validate_checkpoint(
             "USN Journal ID changed; a volume rebuild is required",
         );
     }
-    let cursor = source
-        .volume
-        .journal_cursor
-        .as_deref()
-        .and_then(|value| value.parse::<i64>().ok());
+    let cursor = source.volume.journal_cursor.as_deref().and_then(|value| {
+        value
+            .parse::<i64>()
+            .ok()
+            .filter(|v| *v >= 0 && v.to_string() == value)
+    });
+    if (source.volume.last_full_index_at.is_some()
+        || source.volume.journal_cursor.is_some()
+        || source.volume.journal_id.is_some())
+        && (cursor.is_none() || source.volume.journal_id.is_none())
+    {
+        return require_rebuild(&source.volume.id, sink, "USN checkpoint missing or invalid");
+    }
     if cursor.is_some_and(|cursor| cursor < first_usn || cursor > next_usn) {
         return require_rebuild(
             &source.volume.id,
@@ -292,20 +448,20 @@ fn resolve_change_path(
     source: &GlobalSourceDescriptor,
     sink: &mut dyn GlobalIndexSink,
     record: &MftRecord,
-) -> Result<String, GlobalIndexError> {
-    let parent = sink
-        .resolve_parent_path(&source.volume.id, &record.parent_reference)?
-        .unwrap_or_else(|| {
-            source
-                .volume
-                .mount_path
-                .trim_end_matches(['\\', '/'])
-                .to_string()
-        });
-    if parent.ends_with(['\\', '/']) {
-        Ok(format!("{parent}{}", record.name))
+) -> Result<Option<String>, GlobalIndexError> {
+    let parent = if mft::is_ntfs_root_reference(&record.parent_reference) {
+        source.volume.mount_path.clone()
+    } else if let Some(path) =
+        sink.resolve_parent_path(&source.volume.id, &record.parent_reference)?
+    {
+        path
     } else {
-        Ok(format!(r"{parent}\{}", record.name))
+        return Ok(None);
+    };
+    if parent.ends_with(['\\', '/']) {
+        Ok(Some(format!("{parent}{}", record.name)))
+    } else {
+        Ok(Some(format!(r"{parent}\{}", record.name)))
     }
 }
 
@@ -362,6 +518,156 @@ mod tests {
     use super::*;
     use crate::global_index::models::GlobalVolume;
     use crate::global_index::windows::mft::MftRecord;
+
+    fn directory(name: &str, reason: u32) -> MftRecord {
+        MftRecord {
+            file_reference: "000100000000001e".into(),
+            parent_reference: "0005000000000005".into(),
+            name: name.into(),
+            attributes: 0x10,
+            reason,
+            timestamp: Some(11),
+        }
+    }
+
+    #[test]
+    fn adjacent_directory_pair_and_close_reconcile_once_without_rebuilding() {
+        use super::super::service::p1_tests::{owned_entry, source, Sink};
+        let descriptor = GlobalSourceDescriptor { volume: source() };
+        let old = directory("old", USN_REASON_RENAME_OLD_NAME);
+        let new = directory("新目录", USN_REASON_RENAME_NEW_NAME);
+        let close = directory("新目录", USN_REASON_RENAME_NEW_NAME | USN_REASON_CLOSE);
+        for ancestor in [false, true] {
+            let mut previous = owned_entry();
+            previous.is_directory = true;
+            previous.is_stale = ancestor;
+            previous.platform_file_id = old.file_reference.clone();
+            previous.parent_platform_file_id = old.parent_reference.clone();
+            previous.name = old.name.clone();
+            previous.path = r"Z:\old".into();
+            let mut current = previous.clone();
+            current.name = new.name.clone();
+            current.id = "renamed".into();
+            current.path = r"Z:\新目录".into();
+            let mut sink = Sink::default();
+            sink.set_lookup(previous);
+            sink.renamed = Some(current);
+            assert!(!apply_records(
+                &descriptor,
+                &mut sink,
+                vec![old.clone(), new.clone(), close.clone()],
+                &AtomicBool::new(false)
+            )
+            .unwrap());
+            assert_eq!((sink.batch_writes, sink.reconciled), (1, 1));
+        }
+    }
+
+    #[test]
+    fn unproven_directory_change_leaves_checkpoint_for_recovery() {
+        use super::super::service::p1_tests::{source, Sink};
+        let descriptor = GlobalSourceDescriptor { volume: source() };
+        let old = directory("old", USN_REASON_RENAME_OLD_NAME);
+        let new = directory("new", USN_REASON_RENAME_NEW_NAME);
+        let mut moved = new.clone();
+        moved.parent_reference = "0001000000000010".into();
+        let mut foreign = new.clone();
+        foreign.file_reference = "0001000000000011".into();
+        for page in [
+            vec![old.clone()],
+            vec![new.clone()],
+            vec![old.clone(), foreign],
+            vec![old.clone(), moved],
+            vec![old, new],
+        ] {
+            let mut sink = Sink::default();
+            assert!(apply_records(&descriptor, &mut sink, page, &AtomicBool::new(false)).unwrap());
+            assert_eq!((sink.writes, sink.reconciled), (0, 0));
+        }
+    }
+
+    #[test]
+    fn directory_move_with_same_name_uses_both_parent_references_and_finishes_all_pages() {
+        use super::super::service::p1_tests::{owned_entry, source, Sink};
+        let descriptor = GlobalSourceDescriptor { volume: source() };
+        let mut old = directory("相册", USN_REASON_RENAME_OLD_NAME);
+        old.parent_reference = "0001000000000041".into();
+        let mut new = directory("相册", USN_REASON_RENAME_NEW_NAME);
+        new.parent_reference = "0001000000000042".into();
+        let mut previous = owned_entry();
+        previous.is_directory = true;
+        previous.platform_file_id = old.file_reference.clone();
+        previous.parent_platform_file_id = old.parent_reference.clone();
+        previous.name = old.name.clone();
+        previous.path = r"Z:\a\相册".into();
+        let mut current = previous.clone();
+        current.id = "new".into();
+        current.parent_platform_file_id = new.parent_reference.clone();
+        current.path = r"Z:\b\相册".into();
+        let mut sink = Sink::default();
+        sink.parents
+            .insert(old.parent_reference.clone(), r"Z:\a".into());
+        sink.parents
+            .insert(new.parent_reference.clone(), r"Z:\b".into());
+        sink.set_lookup(previous.clone());
+        sink.renamed = Some(current);
+        sink.pending_pages = 3;
+        assert!(!apply_records(
+            &descriptor,
+            &mut sink,
+            vec![old.clone(), new.clone()],
+            &AtomicBool::new(false)
+        )
+        .unwrap());
+        assert_eq!(
+            (sink.batch_writes, sink.reconciled, sink.pending_pages),
+            (1, 1, 0)
+        );
+
+        let mut invalid = Sink::default();
+        invalid.parents = sink.parents;
+        previous.path = r"Z:\different\相册".into();
+        invalid.set_lookup(previous);
+        assert!(apply_records(
+            &descriptor,
+            &mut invalid,
+            vec![old, new],
+            &AtomicBool::new(false)
+        )
+        .unwrap());
+        assert_eq!((invalid.batch_writes, invalid.reconciled), (0, 0));
+    }
+
+    #[test]
+    fn directory_move_skips_only_when_both_actual_parents_are_reserved() {
+        use super::super::service::p1_tests::{source, Sink};
+        let descriptor = GlobalSourceDescriptor { volume: source() };
+        let mut old = directory("cache", USN_REASON_RENAME_OLD_NAME);
+        old.parent_reference = "0001000000000041".into();
+        let mut new = directory("cache", USN_REASON_RENAME_NEW_NAME);
+        new.parent_reference = "0001000000000042".into();
+        for (from, to, rebuild) in [
+            (r"Z:\$Recycle.Bin\a", r"Z:\$Recycle.Bin\b", false),
+            (r"Z:\work", r"Z:\$Recycle.Bin\b", true),
+            (r"Z:\$Recycle.Bin\a", r"Z:\work", true),
+        ] {
+            let mut sink = Sink::default();
+            sink.parents
+                .insert(old.parent_reference.clone(), from.into());
+            sink.parents.insert(new.parent_reference.clone(), to.into());
+            assert_eq!(
+                apply_records(
+                    &descriptor,
+                    &mut sink,
+                    vec![old.clone(), new.clone()],
+                    &AtomicBool::new(false)
+                )
+                .unwrap(),
+                rebuild
+            );
+            assert_eq!((sink.writes, sink.reconciled), (0, 0));
+        }
+    }
 
     #[test]
     fn classifies_create_delete_and_rename_records_without_silent_drops() {

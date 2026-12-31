@@ -6,10 +6,16 @@ use serde_json::{json, Value};
 use super::{
     openai_compatible::join_base_url_and_chat_path,
     prompts::{clean_ai_json_text, extract_first_json_value},
-    provider::{AIProvider, AIProviderError},
+    provider::{
+        read_json_response, send_chat_http, AIProvider, AIProviderError, ChatDispatch,
+        MAX_CATALOG_BYTES, MAX_CATALOG_MODELS,
+    },
     schema::{AIChatMessage, AIChatRequest, AIConnectionTestResult, AIModelInfo},
     settings::AISettings,
-    trace::{now_iso, record_trace, AIRequestTrace, AITraceRequest, SecretRedactor},
+    trace::{
+        now_iso, record_trace, update_trace_with_secrets, AIRequestTrace, AITraceMode,
+        AITraceRequest, AITraceUpdate, SecretRedactor,
+    },
 };
 
 pub struct OllamaProvider {
@@ -21,6 +27,7 @@ impl OllamaProvider {
     pub fn new(settings: AISettings) -> Self {
         let client = Client::builder()
             .timeout(Duration::from_secs(settings.timeout_seconds.max(1)))
+            .redirect(reqwest::redirect::Policy::none())
             .build()
             .ok();
         Self { settings, client }
@@ -35,6 +42,18 @@ impl OllamaProvider {
 
 impl AIProvider for OllamaProvider {
     fn chat_json(&self, request: AIChatRequest) -> Result<String, AIProviderError> {
+        self.chat_json_with_cancellation(request, &|| false)
+    }
+
+    fn chat_json_with_dispatch(
+        &self,
+        request: AIChatRequest,
+        cancelled: &dyn Fn() -> bool,
+        dispatch: Option<&ChatDispatch<'_>>,
+    ) -> Result<String, AIProviderError> {
+        if cancelled() {
+            return Err(AIProviderError::new("AI request cancelled."));
+        }
         let url = join_base_url_and_chat_path(&self.settings.base_url, "/api/chat")?;
         let parsed_url = url::Url::parse(&url).ok();
         let context = request
@@ -93,13 +112,13 @@ impl AIProvider for OllamaProvider {
             body["format"] = json!("json");
         }
 
-        let response = match self
+        let builder = self
             .client()?
             .post(url)
+            .timeout(Duration::from_secs(self.settings.timeout_seconds.max(1)))
             .header(reqwest::header::CONTENT_TYPE, "application/json")
-            .json(&body)
-            .send()
-        {
+            .json(&body);
+        let response = match send_chat_http(builder, dispatch, cancelled) {
             Ok(response) => response,
             Err(error) => {
                 let message = format!("Ollama request failed: {error}");
@@ -112,7 +131,7 @@ impl AIProvider for OllamaProvider {
             }
         };
         let status = response.status();
-        let text = match response.text() {
+        let text = match response.read_json(cancelled) {
             Ok(text) => text,
             Err(error) => {
                 trace.elapsed_ms = started.elapsed().as_millis();
@@ -121,42 +140,59 @@ impl AIProvider for OllamaProvider {
                 trace.error_code = Some("response_read_error".to_string());
                 trace.error_message = Some(error.to_string());
                 record_trace(self.settings.diagnostics_mode, trace, true);
-                return Err(AIProviderError::new(format!(
-                    "failed to read Ollama response: {error}"
-                )));
+                return Err(error);
             }
         };
-        let redactor = SecretRedactor::new(trace_secrets.iter().map(String::as_str));
-        let (redacted_text, truncated) = redactor
-            .redact_optional_text(Some(&text), super::trace::MAX_RAW_PROVIDER_RESPONSE_CHARS);
+        let retain_body = dispatch.is_none()
+            && self.settings.diagnostics_mode != AITraceMode::Off
+            && !super::trace::is_content_trace_metadata_only(&trace);
+        if retain_body {
+            let redactor = SecretRedactor::new(trace_secrets.iter().map(String::as_str));
+            (trace.raw_provider_response, trace.truncated) = redactor
+                .redact_optional_text(Some(&text), super::trace::MAX_RAW_PROVIDER_RESPONSE_CHARS);
+        }
         trace.elapsed_ms = started.elapsed().as_millis();
         trace.response.http_status = Some(status.as_u16());
-        trace.raw_provider_response = redacted_text.clone();
-        trace.truncated |= truncated;
         if !status.is_success() {
             trace.parse_stage = "http_error".to_string();
             trace.error_code = Some(format!("http_{}", status.as_u16()));
             trace.error_message = Some(format!("Ollama returned HTTP {}", status.as_u16()));
             record_trace(self.settings.diagnostics_mode, trace, true);
             return Err(AIProviderError::new(format!(
-                "Ollama returned HTTP {status}: {}",
-                redacted_text.unwrap_or_default()
+                "Ollama returned HTTP {}",
+                status.as_u16()
             )));
         }
         match parse_ollama_content(&text) {
             Ok(content) => {
-                let cleaned = clean_ai_json_text(&content);
-                trace.extracted_content = Some(content.clone());
-                trace.cleaned_json_text = Some(cleaned.clone());
-                trace.parsed_json = serde_json::from_str(&cleaned).ok().or_else(|| {
-                    extract_first_json_value(&content)
-                        .and_then(|value| serde_json::from_str(&value).ok())
-                });
                 trace.parse_stage = "extracted_content".to_string();
-                record_trace(self.settings.diagnostics_mode, trace, false);
+                if let Some(id) = record_trace(self.settings.diagnostics_mode, trace, false)
+                    .filter(|_| retain_body)
+                {
+                    let cleaned = clean_ai_json_text(&content);
+                    let parsed_json = serde_json::from_str(&cleaned).ok().or_else(|| {
+                        extract_first_json_value(&content)
+                            .and_then(|value| serde_json::from_str(&value).ok())
+                    });
+                    update_trace_with_secrets(
+                        &id,
+                        AITraceUpdate {
+                            extracted_content: Some(content.clone()),
+                            cleaned_json_text: Some(cleaned),
+                            parsed_json,
+                            ..Default::default()
+                        },
+                        trace_secrets.iter().map(String::as_str),
+                    );
+                }
                 Ok(content)
             }
             Err(error) => {
+                let error = if dispatch.is_some() {
+                    AIProviderError::new("Ollama returned an invalid metadata response.")
+                } else {
+                    error
+                };
                 trace.parse_stage = "parse_error".to_string();
                 trace.error_code = Some("response_parse_error".to_string());
                 trace.error_message = Some(error.to_string());
@@ -182,7 +218,7 @@ impl AIProvider for OllamaProvider {
         })?;
         Ok(AIConnectionTestResult {
             ok: true,
-            message: format!("Ollama responded: {content}"),
+            message: format!("Ollama responded: {}", short_ollama_response(&content)),
             model: Some(self.settings.model.clone()),
             provider: Some(self.settings.provider),
             preset: Some(self.settings.preset),
@@ -195,22 +231,25 @@ impl AIProvider for OllamaProvider {
         let response = self
             .client()?
             .get(url)
+            .timeout(Duration::from_secs(
+                self.settings.timeout_seconds.clamp(1, 15),
+            ))
             .header(reqwest::header::ACCEPT, "application/json")
             .send()
             .map_err(|error| {
-                AIProviderError::new(format!("Ollama model discovery failed: {error}"))
+                AIProviderError::new(format!(
+                    "Ollama model discovery failed: {}",
+                    error.without_url()
+                ))
             })?;
         let status = response.status();
-        let text = response.text().map_err(|error| {
-            AIProviderError::new(format!("failed to read Ollama model list: {error}"))
-        })?;
         if !status.is_success() {
             return Err(AIProviderError::new(format!(
-                "Ollama model discovery returned HTTP {}: {}",
-                status.as_u16(),
-                short_ollama_response(&text)
+                "Ollama model discovery returned HTTP {}",
+                status.as_u16()
             )));
         }
+        let text = read_json_response(response, MAX_CATALOG_BYTES, &|| false)?;
         let value = serde_json::from_str::<Value>(&text).map_err(|error| {
             AIProviderError::new(format!("Ollama model list is invalid JSON: {error}"))
         })?;
@@ -218,6 +257,9 @@ impl AIProvider for OllamaProvider {
             .get("models")
             .and_then(Value::as_array)
             .ok_or_else(|| AIProviderError::new("Ollama model list did not contain models."))?;
+        if models.len() > MAX_CATALOG_MODELS {
+            return Err(AIProviderError::new("Ollama returned too many models."));
+        }
         let mut result = Vec::new();
         let mut seen = std::collections::HashSet::new();
         for model in models {

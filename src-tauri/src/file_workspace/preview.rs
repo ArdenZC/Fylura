@@ -194,6 +194,16 @@ pub enum PreviewRepresentationFamily {
     NativeOpaque,
 }
 
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AudioTags {
+    pub title: Option<String>,
+    pub artist: Option<String>,
+    pub album: Option<String>,
+    pub artwork: Option<String>,
+    pub artwork_mime: Option<String>,
+}
+
 /// Host-neutral representations. NativeOpaque is the only host-bound family
 /// and carries an opaque token that is meaningful only to the declared host.
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
@@ -203,6 +213,8 @@ pub enum PreviewRepresentation {
         metadata: PreviewMetadata,
     },
     Text {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        office: Option<Box<crate::content::OfficeLayout>>,
         text: String,
         language: Option<String>,
     },
@@ -218,6 +230,16 @@ pub enum PreviewRepresentation {
         encoded_table: String,
     },
     Image {
+        #[serde(
+            default,
+            rename = "originalSize",
+            skip_serializing_if = "Option::is_none"
+        )]
+        original_size: Option<[u32; 2]>,
+        // Bind edits to the original bytes that generated this preview.
+        // Never accept a digest from the renderer or publish it over IPC.
+        #[serde(skip)]
+        source_digest: Option<blake3::Hash>,
         #[serde(rename = "assetToken")]
         asset_token: String,
         #[serde(rename = "mediaType")]
@@ -236,6 +258,10 @@ pub enum PreviewRepresentation {
         asset_token: String,
         #[serde(rename = "mediaType")]
         media_type: String,
+        #[serde(rename = "lengthBytes")]
+        length_bytes: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tags: Option<Box<AudioTags>>,
     },
     FolderSummary {
         #[serde(rename = "encodedSummary")]
@@ -1398,6 +1424,7 @@ struct SessionInner {
     state: PreviewSessionState,
     cancellation: PreviewCancellation,
     running: bool,
+    preload_claimed: bool,
     source_snapshot: Option<PreviewSourceSnapshot>,
     representation: Option<PreviewRepresentationEnvelope>,
     publication_sequence: PublicationSequence,
@@ -1499,6 +1526,7 @@ impl PreviewSession {
                 state: PreviewSessionState::Idle,
                 cancellation,
                 running: false,
+                preload_claimed: false,
                 source_snapshot: None,
                 representation: None,
                 publication_sequence: PublicationSequence::default(),
@@ -1537,7 +1565,65 @@ impl PreviewSession {
         lock(&self.inner).effective_capabilities
     }
 
+    /// Match the published item under one lock, without cloning its payload.
+    pub(super) fn external_open_source(
+        &self,
+        request_id: &str,
+        version: &str,
+    ) -> Option<PreviewSourceRef> {
+        let inner = lock(&self.inner);
+        let source = inner.source_snapshot.as_ref()?;
+        let envelope = inner.representation.as_ref()?;
+        (matches!(
+            inner.state,
+            PreviewSessionState::Ready | PreviewSessionState::Failed
+        ) && !self.authority.disposed.load(Ordering::Acquire)
+            && inner.request.request_id == request_id
+            && inner.request.source == source.source
+            && source.entry_kind == PreviewEntryKind::File
+            && source.source_version == version
+            && envelope.source_version == version
+            && source.capabilities.can_open_external
+            && inner.effective_capabilities.can_open_external
+            && envelope.capabilities.can_open_external)
+            .then(|| source.source.clone())
+    }
+
+    // One speculative read per settled source, cancelled by the same operation
+    // as the foreground preview. No second provider or publication is started.
+    pub(super) fn claim_neighbor_read(
+        &self,
+        request_id: &str,
+        version: &str,
+    ) -> Option<(PreviewSourceRef, PreviewCancellation)> {
+        let mut inner = lock(&self.inner);
+        let current = inner.source_snapshot.as_ref()?;
+        if inner.preload_claimed
+            || inner.state != PreviewSessionState::Ready
+            || inner.cancellation.is_cancelled()
+            || !inner.host.capabilities.can_navigate_siblings
+            || inner.request.request_id != request_id
+            || current.source_version != version
+            || current.metadata.read_eligibility != ContentReadEligibility::Eligible
+            || current.entry_kind != PreviewEntryKind::File
+        {
+            return None;
+        }
+        inner.preload_claimed = true;
+        Some((inner.request.source.clone(), inner.cancellation.clone()))
+    }
+
     pub fn snapshot(&self) -> PreviewSessionSnapshot {
+        self.snapshot_with_content(true)
+    }
+
+    // Cleanup needs the old request/version and, on macOS, the native token.
+    // Avoid duplicating large document trees while holding the session lock.
+    pub(super) fn revocation_snapshot(&self) -> PreviewSessionSnapshot {
+        self.snapshot_with_content(false)
+    }
+
+    fn snapshot_with_content(&self, include_content: bool) -> PreviewSessionSnapshot {
         let inner = lock(&self.inner);
         PreviewSessionSnapshot {
             session_id: inner.session_id.clone(),
@@ -1549,7 +1635,17 @@ impl PreviewSession {
                 .source_snapshot
                 .as_ref()
                 .map(|snapshot| snapshot.source_version.clone()),
-            representation: inner.representation.clone(),
+            representation: inner
+                .representation
+                .as_ref()
+                .filter(|view| {
+                    include_content
+                        || matches!(
+                            view.representation,
+                            PreviewRepresentation::NativeOpaque { .. }
+                        )
+                })
+                .cloned(),
             effective_capabilities: inner.effective_capabilities,
             active_provider_id: inner
                 .active_provider
@@ -1573,6 +1669,7 @@ impl PreviewSession {
         self.authority.generation.fetch_add(1, Ordering::AcqRel);
         inner.cancellation = PreviewCancellation::default();
         inner.request = request;
+        inner.preload_claimed = false;
         inner.state = PreviewSessionState::Resolving;
         inner.running = false;
         inner.source_snapshot = None;
@@ -1694,6 +1791,139 @@ impl PreviewSession {
         inner.running = false;
         inner.active_provider.take();
         true
+    }
+
+    // A selector is meaningful only inside the exact ready representation.
+    // Acquire the member and generation atomically, then release the session
+    // lock before any I/O. A switch or disposal invalidates this context.
+    /// A compatibility decode can only consume the active playback token.
+    /// It confers no new authority to read a file or to select another track.
+    pub(super) fn audio_asset_request(
+        &self,
+        request: &super::preview_asset::PreviewAssetRequest,
+    ) -> Option<(PreviewOperationContext, u64, String)> {
+        let inner = lock(&self.inner);
+        let source = inner.source_snapshot.as_ref()?;
+        let view = inner.representation.as_ref()?;
+        let PreviewRepresentation::Media {
+            asset_token,
+            media_type,
+            length_bytes,
+            ..
+        } = &view.representation
+        else {
+            return None;
+        };
+        if inner.state != PreviewSessionState::Ready
+            || inner.session_id != request.session_id
+            || inner.request.request_id != request.request_id
+            || source.source_version != request.source_version
+            || view.source_version != request.source_version
+            || !view.capabilities.can_playback
+            || !source.capabilities.can_playback
+            || asset_token != &request.asset_token
+            || *length_bytes > 16 * 1024 * 1024
+            || !matches!(
+                media_type.as_str(),
+                "audio/ogg"
+                    | "audio/flac"
+                    | "audio/wav"
+                    | "audio/mp4"
+                    | "audio/aac"
+                    | "video/x-matroska"
+                    | "video/quicktime"
+                    | "video/webm"
+                    | "audio/webm"
+            )
+        {
+            return None;
+        }
+        let context = PreviewOperationContext {
+            session_id: inner.session_id.clone(),
+            request_id: inner.request.request_id.clone(),
+            source_version: Some(source.source_version.clone()),
+            host: inner.host.kind,
+            cancellation: inner.cancellation.clone(),
+            publication: self.token_for(&inner, Some(source.source_version.clone())),
+            deadline: Instant::now() + Duration::from_secs(6),
+        };
+        context.ensure_active().ok()?;
+        Some((context, *length_bytes, media_type.clone()))
+    }
+
+    pub(super) fn office_asset_request(
+        &self,
+        request: &super::preview_asset::PreviewAssetRequest,
+    ) -> Option<(
+        PreviewOperationContext,
+        PreviewSourceRef,
+        u64,
+        crate::content::OfficeAsset,
+    )> {
+        let inner = lock(&self.inner);
+        let source = inner.source_snapshot.as_ref()?;
+        let view = inner.representation.as_ref()?;
+        if inner.state != PreviewSessionState::Ready
+            || inner.session_id != request.session_id
+            || inner.request.request_id != request.request_id
+            || source.source_version != request.source_version
+            || view.source_version != request.source_version
+        {
+            return None;
+        }
+        let PreviewRepresentation::Text {
+            office: Some(office),
+            language: Some(family),
+            ..
+        } = &view.representation
+        else {
+            return None;
+        };
+        match family.as_str() {
+            "pptx" if office.word_tokens.is_empty() => {}
+            "docx" if !office.word_tokens.is_empty() && office.slide_tokens.is_empty() => {}
+            _ => return None,
+        }
+        let asset = office.office_asset(&request.asset_token)?;
+        let publication = self.token_for(&inner, Some(source.source_version.clone()));
+        let context = PreviewOperationContext {
+            session_id: inner.session_id.clone(),
+            request_id: inner.request.request_id.clone(),
+            source_version: Some(source.source_version.clone()),
+            host: inner.host.kind,
+            cancellation: inner.cancellation.clone(),
+            publication,
+            deadline: Instant::now() + Duration::from_secs(8),
+        };
+        context.ensure_active().ok()?;
+        Some((
+            context,
+            source.source.clone(),
+            source.metadata.size_bytes?,
+            asset,
+        ))
+    }
+
+    pub(super) fn register_page_pictures(
+        &self,
+        token: &PreviewPublicationToken,
+        page: &mut crate::content::OfficeLayout,
+    ) -> Option<()> {
+        let mut inner = lock(&self.inner);
+        if inner.state != PreviewSessionState::Ready
+            || !self.identity_current_locked(&inner, token)
+            || !token.is_current()
+        {
+            return None;
+        }
+        let PreviewRepresentation::Text {
+            office: Some(office),
+            ..
+        } = &mut inner.representation.as_mut()?.representation
+        else {
+            return None;
+        };
+        office.register_pictures(page)
     }
 
     pub fn current_publication(&self) -> Option<PreviewPublicationToken> {
@@ -2586,7 +2816,7 @@ impl PreviewPublicationSink for SessionPublicationSink {
     }
 }
 
-fn operation_context(
+pub(crate) fn operation_context(
     token: &PreviewPublicationToken,
     host: PreviewHostKind,
     source_version: Option<&str>,
@@ -2688,6 +2918,7 @@ mod tests {
     pub(super) fn text_result(text: &str) -> PreviewProviderResult {
         PreviewProviderResult {
             representation: PreviewRepresentation::Text {
+                office: None,
                 text: text.to_string(),
                 language: Some("text".to_string()),
             },
@@ -2699,6 +2930,7 @@ mod tests {
     pub(super) fn partial_text_result(text: &str) -> PreviewProviderResult {
         PreviewProviderResult {
             representation: PreviewRepresentation::Text {
+                office: None,
                 text: text.to_string(),
                 language: Some("text".to_string()),
             },
@@ -4046,6 +4278,7 @@ mod tests {
                 metadata: metadata("metadata"),
             },
             PreviewRepresentation::Text {
+                office: None,
                 text: "text".to_string(),
                 language: Some("text".to_string()),
             },
@@ -4059,6 +4292,8 @@ mod tests {
                 encoded_table: "[]".to_string(),
             },
             PreviewRepresentation::Image {
+                original_size: None,
+                source_digest: None,
                 asset_token: "preview-asset-image".to_string(),
                 media_type: "image/png".to_string(),
             },
@@ -4070,6 +4305,8 @@ mod tests {
             PreviewRepresentation::Media {
                 asset_token: "preview-asset-media".to_string(),
                 media_type: "audio/mpeg".to_string(),
+                length_bytes: 123,
+                tags: None,
             },
             PreviewRepresentation::FolderSummary {
                 encoded_summary: "{}".to_string(),

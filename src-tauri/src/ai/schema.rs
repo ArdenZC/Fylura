@@ -14,6 +14,20 @@ pub enum AIProviderKind {
 pub enum AIProviderPresetId {
     #[serde(rename = "deepseek")]
     DeepSeek,
+    #[serde(rename = "openai")]
+    OpenAI,
+    #[serde(rename = "anthropic")]
+    Anthropic,
+    #[serde(rename = "gemini")]
+    Gemini,
+    #[serde(rename = "xai")]
+    Xai,
+    #[serde(rename = "mistral")]
+    Mistral,
+    #[serde(rename = "groq")]
+    Groq,
+    #[serde(rename = "openrouter")]
+    OpenRouter,
     #[serde(rename = "kimi")]
     Kimi,
     #[serde(rename = "qwen_dashscope")]
@@ -30,6 +44,8 @@ pub enum AIProviderPresetId {
     Siliconflow,
     #[serde(rename = "hunyuan")]
     Hunyuan,
+    #[serde(rename = "tencent_tokenhub")]
+    TencentTokenHub,
     #[serde(rename = "baidu_qianfan")]
     BaiduQianfan,
     #[serde(rename = "stepfun")]

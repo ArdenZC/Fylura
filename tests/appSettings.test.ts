@@ -117,6 +117,7 @@ describe("app settings helpers", () => {
       restoreRetentionDays: 30,
       launchAtLogin: false,
       backgroundIndexOnStartup: true,
+      automaticUpdates: false,
       searchHotkey: "CmdOrCtrl+K",
       searchScopeMode: "all",
       customSearchRoots: [],
@@ -153,6 +154,7 @@ describe("app settings helpers", () => {
       restoreRetentionDays: 90,
       launchAtLogin: false,
       backgroundIndexOnStartup: true,
+      automaticUpdates: false,
       searchHotkey: "CmdOrCtrl+K",
       searchScopeMode: "all",
       customSearchRoots: [],
@@ -282,8 +284,16 @@ describe("app settings helpers", () => {
 
     expect(mainSource).toContain("FileWatcherManager::default()");
     expect(mainSource).toContain("reload_file_watcher_for_settings");
-    expect(settingsSource).toContain("watcher_manager: State<'_, FileWatcherManager>");
-    expect(settingsSource).toContain("reload_file_watcher_for_settings");
+    const save = settingsSource.split("pub async fn save_settings<")[1]?.split("\n}")[0] ?? "";
+    const dispatch = save.indexOf("spawn_blocking(");
+    const watcher = save.indexOf(".try_state::<FileWatcherManager>()");
+    const persist = save.indexOf("save_settings_with_watcher_reload(");
+    const reload = save.indexOf("reload_file_watcher_for_settings_with_stage(");
+    expect(dispatch).toBeGreaterThan(-1);
+    expect(watcher).toBeGreaterThan(dispatch);
+    expect(persist).toBeGreaterThan(watcher);
+    expect(reload).toBeGreaterThan(persist);
+    expect(save.slice(reload)).toContain("&watcher_manager");
     expect(runtimeProvidersSource).toContain("updateSettingsWithResult({ defaultScanFolders: next })");
     expect(runtimeProvidersSource).toContain(
       "const rootsMatch = defaultScanRootSettingsEqual(result.settings.defaultScanFolders, next)"

@@ -561,35 +561,44 @@ pub fn replace_rule_proposal_candidate<R: Runtime>(
 }
 
 #[tauri::command]
-pub fn preview_rule_proposal<R: Runtime>(
+pub async fn preview_rule_proposal<R: Runtime>(
     window: WebviewWindow<R>,
     db: State<'_, Database>,
     request: PreviewRuleProposalRequest,
 ) -> Result<RuleProposalImpactDto, String> {
     require_main_window(&window)?;
-    db.preview_rule_proposal(request)
+    let db = db.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || db.preview_rule_proposal(request))
+        .await
+        .map_err(|_| "preview_rule_proposal_task_failed".to_string())?
         .map_err(|error| error.to_string())
 }
 
 #[tauri::command]
-pub fn resolve_rule_proposal_exact_impact<R: Runtime>(
+pub async fn resolve_rule_proposal_exact_impact<R: Runtime>(
     window: WebviewWindow<R>,
     db: State<'_, Database>,
     request: ResolveRuleProposalExactImpactRequest,
 ) -> Result<RuleProposalImpactDto, String> {
     require_main_window(&window)?;
-    db.resolve_rule_proposal_exact_impact(request)
+    let db = db.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || db.resolve_rule_proposal_exact_impact(request))
+        .await
+        .map_err(|_| "resolve_rule_proposal_exact_impact_task_failed".to_string())?
         .map_err(|error| error.to_string())
 }
 
 #[tauri::command]
-pub fn apply_rule_proposal<R: Runtime>(
+pub async fn apply_rule_proposal<R: Runtime>(
     window: WebviewWindow<R>,
     db: State<'_, Database>,
     request: ApplyRuleProposalRequest,
 ) -> Result<ApplyRuleProposalResultDto, String> {
     require_main_window(&window)?;
-    db.apply_rule_proposal(request)
+    let db = db.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || db.apply_rule_proposal(request))
+        .await
+        .map_err(|_| "apply_rule_proposal_task_failed".to_string())?
         .map_err(|error| error.to_string())
 }
 

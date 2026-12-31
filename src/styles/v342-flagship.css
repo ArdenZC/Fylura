@@ -173,8 +173,8 @@
   border-color: rgba(255, 255, 255, 0.1) !important;
 }
 .zc-titlebar-search:focus-visible {
-  border-color: rgba(16, 113, 220, 0.36) !important;
-  box-shadow: 0 0 0 2px rgba(16, 113, 220, 0.1) !important;
+  border-color: var(--zc-focus) !important;
+  box-shadow: none !important;
 }
 
 /* ---- 2. Global Sidebar, Compact 60px Icon Rail & Workspace Menu --------- */
@@ -259,9 +259,12 @@
   left: 4px;
   right: 4px;
   bottom: calc(100% + 6px);
-  min-width: 184px;
+  min-width: 0;
+  max-height: calc(100vh - 170px);
+  overflow-y: auto;
   z-index: 45;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 2px;
   padding: 5px;
   border-radius: 10px;
@@ -273,6 +276,9 @@
   display: flex;
   align-items: center;
   width: 100%;
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
   min-height: 29px;
   padding: 0 9px;
   border: 0;
@@ -558,9 +564,9 @@
   box-shadow: none !important;
 }
 .file-library-command-search [data-search-field="true"]:focus-within {
-  border-color: var(--zc-primary) !important;
+  border-color: var(--zc-focus) !important;
   background: var(--zc-surface) !important;
-  box-shadow: 0 0 0 3px var(--zc-primary-soft) !important;
+  box-shadow: none !important;
 }
 .file-library-command-search [data-search-field="true"] input {
   font-size: 12px !important;
@@ -732,10 +738,6 @@
   border: 1px solid var(--zc-divider);
   background: var(--zc-surface);
   transition: border-color 120ms var(--zc-ease-standard), box-shadow 120ms var(--zc-ease-standard);
-}
-.wb-tab-panel[data-multiple="true"] .wb-pane[data-focused="true"] {
-  border-color: rgba(16, 113, 220, 0.42);
-  box-shadow: 0 0 0 2px rgba(16, 113, 220, 0.08);
 }
 .wb-subpane-head {
   display: flex;
@@ -1032,12 +1034,12 @@
   height: 22px;
   padding: 0 6px;
   border-radius: 5px;
-  border: 1px solid var(--zc-primary);
+  border: 1px solid var(--zc-focus);
   background: var(--zc-surface);
   color: var(--zc-text-primary);
   font-size: 11.5px;
   outline: none;
-  box-shadow: 0 0 0 2px var(--zc-focus-halo);
+  box-shadow: none;
 }
 
 .zc-filter-chip {
@@ -1060,7 +1062,7 @@
 }
 .zc-filter-chip.is-on {
   background: var(--zc-primary-soft);
-  border-color: var(--zc-primary-border);
+  border-color: transparent;
   color: var(--zc-primary-text);
 }
 
@@ -1348,6 +1350,18 @@
   width: 100%;
   justify-items: center;
 }
+.zc-shell-body[data-sidebar-mode="rail"] .zc-sidebar:has(.zc-ws-popover) {
+  position: relative;
+  z-index: 4;
+  overflow: visible;
+}
+.zc-shell-body[data-sidebar-mode="rail"] .zc-ws-popover {
+  left: calc(100% + 6px);
+  right: auto;
+  bottom: 0;
+  width: max-content;
+  min-width: 184px;
+}
 .zc-shell-body[data-sidebar-mode="rail"] .zc-sidebar-account {
   width: 40px !important;
   justify-content: center !important;
@@ -1368,15 +1382,21 @@
   transform: scale(0.982);
 }
 
-:root :is(input:not([type="checkbox"]):not([type="radio"]):not(.command-input), select, textarea):focus,
-:root :is(input:not([type="checkbox"]):not([type="radio"]):not(.command-input), select, textarea):focus-visible {
-  outline: none !important;
-  border-color: var(--zc-primary) !important;
-  box-shadow: 0 0 0 3px rgba(16, 113, 220, 0.16) !important;
-}
-:root.dark :is(input:not([type="checkbox"]):not([type="radio"]):not(.command-input), select, textarea):focus,
-:root.dark :is(input:not([type="checkbox"]):not([type="radio"]):not(.command-input), select, textarea):focus-visible {
-  box-shadow: 0 0 0 3px rgba(74, 158, 255, 0.22) !important;
+/* Compound fields draw focus on the wrapper. Sliders use the thumb. */
+@media not (forced-colors: active) {
+  :root :is(input:not([type="checkbox"], [type="radio"], .command-input), select, textarea):focus {
+    outline: none !important;
+    border-color: var(--zc-focus) !important;
+    box-shadow: none !important;
+  }
+  :root input[type="range"]:focus-visible::-webkit-slider-thumb {
+    outline: 2px solid var(--zc-focus);
+    outline-offset: 2px;
+  }
+  :root input[type="range"]:focus-visible::-moz-range-thumb {
+    outline: 2px solid var(--zc-focus);
+    outline-offset: 2px;
+  }
 }
 
 /* ---- 8.3 Custom macOS Form Controls (<select>, checkbox, .zc-radio-seg) -- */
@@ -1585,12 +1605,7 @@
   transition: background-color 120ms ease, box-shadow 120ms ease, transform 120ms ease !important;
 }
 .shared-file-grid-cell.is-selected {
-  background: rgba(16, 113, 220, 0.075) !important;
-  box-shadow: inset 0 0 0 1.5px rgba(16, 113, 220, 0.48) !important;
-}
-:root.dark .shared-file-grid-cell.is-selected {
-  background: rgba(88, 173, 255, 0.12) !important;
-  box-shadow: inset 0 0 0 1.5px rgba(88, 173, 255, 0.52) !important;
+  background: var(--zc-surface-selected) !important;
 }
 
 /* 标签栏右侧工具组微分隔线与「更多操作」毛玻璃菜单质感 */
@@ -1692,7 +1707,7 @@
 [data-history-search="true"]:focus-within,
 .v340-panel input[type="search"]:focus {
   background-color: var(--zc-surface) !important;
-  border-color: var(--zc-primary) !important;
+  border-color: var(--zc-focus) !important;
 }
 
 /* 概览任务行微交互（悬停箭头轻推） */
@@ -2084,7 +2099,7 @@
   font-size: 11px;
 }
 .zc-tag-picker-option.is-selected {
-  border-color: var(--zc-primary-border);
+  border-color: transparent;
   background: var(--zc-primary-soft);
   color: var(--zc-primary-text);
   font-weight: 550;
@@ -2405,7 +2420,7 @@
   color: var(--zc-text-primary);
 }
 .zc-cleanup-tier-pill.is-active {
-  border-color: var(--zc-primary-border);
+  border-color: transparent;
   background: var(--zc-primary-soft);
   color: var(--zc-primary-text);
   font-weight: 580;

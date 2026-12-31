@@ -10,12 +10,16 @@ use std::{
 };
 
 fn open_candidate_database() -> (Database, PathBuf) {
+    open_candidate_database_for(&test_volume())
+}
+
+fn open_candidate_database_for(volume: &GlobalVolume) -> (Database, PathBuf) {
     let path = test_db_path();
     let db = Database::open(&path).expect("open isolated filename-search database");
-    db.upsert_global_volume(&test_volume())
+    db.upsert_global_volume(volume)
         .expect("insert authorized source");
     db.update_global_volume_state(
-        "gv_test",
+        &volume.id,
         INDEX_STATUS_READY,
         None,
         None,
@@ -295,6 +299,11 @@ fn transient_filename_catalog_searches_before_rowids_and_respects_scope_fence() 
         .expect("short Unicode filename query searches packed names");
     assert_eq!(chinese_match.results.len(), 1);
     assert_eq!(chinese_match.results[0].path, chinese.path);
+    for query in ["算报", "报"] {
+        let matches = db.search_global_entries_snapshot(query, 20, 0).unwrap();
+        assert_eq!(matches.results.len(), 1);
+        assert_eq!(matches.results[0].path, chinese.path);
+    }
     let chinese_path_match = db
         .search_global_entries_snapshot("中文目录", 20, 0)
         .expect("Unicode parent path stays searchable");
@@ -460,6 +469,7 @@ fn transient_filename_catalog_keeps_existing_managed_link_during_rebuild() {
                 staged_policy_revision: catalog_revision
                     .expect("catalog retained its scope revision"),
                 owner: &owner,
+                cancellation: &Default::default(),
             },
         )
         .expect("persist in two bounded transactions");
@@ -517,6 +527,69 @@ fn transient_filename_catalog_keeps_existing_managed_link_during_rebuild() {
     assert!(second_results
         .iter()
         .any(|result| result.id == second.entry_id()));
+}
+
+#[test]
+fn fallback_rebuild_preserves_stale_postings_and_batches_only_new_rows() {
+    // The owned fallback path checks absolute paths using the host's Path
+    // semantics, even though the operation models a Windows MFT source.
+    let mut volume = test_volume();
+    if cfg!(unix) {
+        volume.mount_path = "/Global".into();
+    }
+    let root = PathBuf::from(&volume.mount_path);
+    let (db, _path) = open_candidate_database_for(&volume);
+    let mut reused = fixture_entry(
+        "gv_test",
+        &root.join("before.txt").to_string_lossy(),
+        "before.txt",
+        "txt",
+        Some(1),
+        false,
+    );
+    reused.platform_file_id = "mac:dev:1:ino:1".into();
+    let stale = test_entry(
+        &root.join("stale.txt").to_string_lossy(),
+        "stale.txt",
+        false,
+    );
+    db.upsert_global_entries_batch(&[reused.clone(), stale])
+        .unwrap();
+    db.mark_global_entries_stale_for_volume("gv_test").unwrap();
+    let owner = claim_transient_test_operation(&db, "rebuild-fallback");
+    let (started, _) = db
+        .begin_initial_global_source_fts_bulk_build_owned_timed(&owner)
+        .unwrap();
+    assert!(started);
+    let changed = test_entry(
+        &root.join("added.txt").to_string_lossy(),
+        "added.txt",
+        false,
+    );
+    reused.path = root.join("after.txt").to_string_lossy().into_owned();
+    reused.name = "after.txt".into();
+    db.upsert_mft_fallback_batch(&[reused, changed], &owner)
+        .unwrap();
+    db.finish_initial_global_source_fts_bulk_build_owned_timed(&owner)
+        .unwrap();
+    let conn = db.conn().unwrap();
+    conn.execute(
+        "INSERT INTO global_entries_fts(global_entries_fts,rank) VALUES('integrity-check',1)",
+        [],
+    )
+    .unwrap();
+    for (word, expected) in [("before", 0), ("after", 1), ("added", 1), ("stale", 0)] {
+        let found: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM global_entries_fts f
+             JOIN global_entries e ON e.rowid=f.rowid
+             WHERE global_entries_fts MATCH ?1 AND e.is_stale=0",
+                [word],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(found, expected, "{word}");
+    }
 }
 
 #[test]
@@ -581,6 +654,7 @@ fn new_source_transient_persistence_builds_fts_and_source_facts_in_batches() {
                 batch_size: 1,
                 staged_policy_revision: retained_revision.expect("Scope revision remains stable"),
                 owner: &owner,
+                cancellation: &Default::default(),
             },
         )
         .expect("persist rows and build their FTS postings");
@@ -750,6 +824,7 @@ fn transient_and_durable_progress_are_counted_once_between_write_batches() {
                 batch_size: 2,
                 staged_policy_revision: retained_revision.expect("Scope revision remains staged"),
                 owner: &owner,
+                cancellation: &Default::default(),
             },
             &mut observe_after_first_commit,
         )
@@ -1019,6 +1094,7 @@ fn transient_persistence_sqlite_full_restores_connection_and_recovers_on_reopen(
                 batch_size: 8_192,
                 staged_policy_revision: retained_revision.expect("Scope revision remains stable"),
                 owner: &owner,
+                cancellation: &Default::default(),
             },
         )
         .expect_err("bounded insert must hit SQLITE_FULL");
@@ -2294,6 +2370,96 @@ fn filename_overlay_tracks_batch_update_delete_and_rollback_without_stale_result
     let _ = std::fs::remove_file(path);
 }
 
+fn write_unrelated_setting(db: &Database, value: i64) {
+    db.conn()
+        .unwrap()
+        .execute(
+            "INSERT INTO app_settings(key,value) VALUES ('unrelated-test-setting',?1)
+         ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            [value.to_string()],
+        )
+        .unwrap();
+}
+
+#[test]
+fn compact_build_catches_up_with_settings_and_entry_commits_during_scan() {
+    let (db, path) = open_candidate_database();
+    let entry = fixture_entry(
+        "gv_test",
+        r"C:\Global\a-needle.txt",
+        "a-needle.txt",
+        "txt",
+        Some(1),
+        false,
+    );
+    db.upsert_global_entries_batch(&[entry]).unwrap();
+    db.filename_search
+        .rebuild_after_pin_for_test(|| {
+            for i in 0..10 {
+                write_unrelated_setting(&db, i);
+            }
+            let entry = fixture_entry(
+                "gv_test",
+                r"C:\Global\b-needle.txt",
+                "b-needle.txt",
+                "txt",
+                Some(2),
+                false,
+            );
+            db.upsert_global_entries_batch(&[entry]).unwrap();
+            write_unrelated_setting(&db, 11);
+        })
+        .unwrap();
+    let before = db.filename_search.diagnostics();
+    assert_eq!(before.index_entries, 1);
+    assert_page_matches_oracle(&db, "needle", 80, 0);
+    assert_page_matches_oracle(&db, "needle", 1, 1);
+    let after = db.filename_search.diagnostics();
+    assert!(after.ready && after.accepted_queries > before.accepted_queries);
+    assert_eq!(after.rebuilds, before.rebuilds);
+    assert_eq!(
+        after.fallback_untracked_change,
+        before.fallback_untracked_change
+    );
+    assert_eq!(after.overlay_rows, 1);
+    drop(db);
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn coalesced_local_and_external_commits_cannot_hide_renames_or_revocation() {
+    let (db, path) = open_candidate_database();
+    let writer = Database::open(&path).unwrap();
+    let mut entry = fixture_entry(
+        "gv_test",
+        r"C:\Global\original-needle.txt",
+        "original-needle.txt",
+        "txt",
+        Some(1),
+        false,
+    );
+    db.upsert_global_entries_batch(std::slice::from_ref(&entry))
+        .unwrap();
+    build_index(&db);
+    write_unrelated_setting(&db, 1);
+    entry.name = "file-revised.txt".into();
+    entry.path = r"C:\Global\file-revised.txt".into();
+    writer.upsert_global_entries_batch(&[entry]).unwrap();
+    assert_page_matches_oracle(&db, "needle", 10, 0);
+    assert_page_matches_oracle(&db, "revised", 10, 0);
+    assert_eq!(db.search_global_entries("revised", 10, 0).unwrap().len(), 1);
+    write_unrelated_setting(&db, 2);
+    writer.set_global_volume_enabled("gv_test", false).unwrap();
+    assert!(db
+        .search_global_entries("revised", 10, 0)
+        .unwrap()
+        .is_empty());
+    assert!(db.filename_search.diagnostics().fallback_source_change > 0);
+    drop(writer);
+    drop(db);
+    let _ = std::fs::remove_file(path);
+}
+
 #[test]
 fn separate_database_writer_and_source_revocation_fall_back_to_authoritative_sqlite() {
     let (reader, path) = open_candidate_database();
@@ -2428,6 +2594,10 @@ fn filename_candidate_unready_and_unsupported_shapes_keep_the_sqlite_fallback() 
     let before_ready = db
         .search_global_entries_snapshot("txt", 80, 0)
         .expect("unready candidate uses SQLite for an exact-extension search");
+    assert!(
+        !before_ready.filename_first,
+        "cursor must follow actual SQLite ordering"
+    );
     assert_eq!(before_ready.results.len(), 1);
     assert_eq!(before_ready.results[0].id, entry.entry_id());
     let after_unready_fallback = db.filename_search.diagnostics();
@@ -2445,6 +2615,13 @@ fn filename_candidate_unready_and_unsupported_shapes_keep_the_sqlite_fallback() 
     assert_eq!(unsupported.results.len(), 1);
     assert_eq!(unsupported.results[0].id, entry.entry_id());
 
+    assert!(!unsupported.filename_first);
+    db.filename_search.rebuild_now_for_test().unwrap();
+    let ready = db.search_global_entries_snapshot("txt", 80, 0).unwrap();
+    assert!(
+        ready.filename_first,
+        "ready compact index supplies filename ranking"
+    );
     drop(db);
     let _ = std::fs::remove_file(path);
 }

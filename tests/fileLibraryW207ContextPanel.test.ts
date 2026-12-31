@@ -223,6 +223,38 @@ describe("W2-07 Context Panel projection and visibility contracts", () => {
     expect(JSON.stringify(projection)).not.toContain("displayPath");
   });
 
+  it("reserves an open grid dock without selecting a file or opening an empty sheet", () => {
+    const projection = createBrowseContextProjection({
+      entries: [browseEntry()],
+      selectedIds: new Set(),
+      directorySelectionCount: null,
+      locationLabel: "Documents",
+      language: "en",
+      t
+    });
+    const render = (layout: "large" | "medium" | "compact", open: boolean, paneOverlay = false) =>
+      renderToStaticMarkup(createElement(ContextPanelPresentationProvider, {
+        layout, paneOverlay,
+        children: createElement(ContextPanel, {
+          idleGridFolder: "Invoices",
+          projection,
+          open,
+          onClose: vi.fn(),
+          restoreFocus: () => null
+        })
+      }));
+
+    const dock = render("large", true);
+    expect(projection.kind).toBe("none");
+    expect(dock).toContain('data-file-library-context-content="current-folder"');
+    expect(dock).toContain("Invoices");
+    expect(dock).not.toContain("Quick preview");
+    expect(dock).not.toContain("Show in folder");
+    expect(render("large", false)).toBe("");
+    expect(render("medium", true, true)).toBe("");
+    expect(render("compact", true)).toBe("");
+  });
+
   it.each([1, 0])("shows the directory count with %i loaded selected items", (loadedCount) => {
     const projection = createBrowseContextProjection({
       entries: loadedCount ? [browseEntry()] : [],
@@ -307,8 +339,8 @@ describe("W2-07 Context Panel projection and visibility contracts", () => {
     expect(libraryMode).not.toContain("InspectorLayout");
     expect(libraryMode).toContain("ContextPanel");
     expect(browseMode).toContain("ContextPanel");
-    expect(panel).toContain('value={friendlyLocation(selected.displayPath)} title={selected.displayPath}');
-    expect(panel).toContain('label={t("fileLibraryContextAbsolutePath")} value={selected.displayPath}');
+    expect(panel).toContain('value={parentDisplayLocation(selected.displayPath)} title={formatDisplayPath(selected.displayPath)}');
+    expect(panel).toContain('label={t("fileLibraryContextAbsolutePath")} value={formatDisplayPath(selected.displayPath)}');
     expect(panel).not.toContain("Preview Core");
   });
 });

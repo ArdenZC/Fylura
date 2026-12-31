@@ -22,6 +22,12 @@ use std::{
     io::{self, Seek, SeekFrom, Write},
 };
 
+mod export;
+mod formats;
+mod slide_gif;
+mod slide_tiff;
+pub(crate) use export::{read_original, RasterEdit};
+
 const ZEN_HOSTS: &[PreviewHostKind] = &[PreviewHostKind::ZenFloating, PreviewHostKind::ZenPinned];
 
 pub(crate) const IMAGE_PROVIDER_ID: &str = "builtin.image";
@@ -40,20 +46,28 @@ pub(crate) const MAX_IMAGE_ASSET_BYTES: usize = 12 * 1024 * 1024;
 enum RasterFormat {
     Png,
     Jpeg,
+    Bmp,
+    Webp,
+    Tiff,
+    Svg,
+    Heic,
+    Avif,
+    Gif,
 }
 
 impl RasterFormat {
     fn image_format(self) -> ImageFormat {
         match self {
-            Self::Png => ImageFormat::Png,
             Self::Jpeg => ImageFormat::Jpeg,
+            _ => ImageFormat::Png,
         }
     }
 
     fn media_type(self) -> &'static str {
         match self {
-            Self::Png => "image/png",
             Self::Jpeg => "image/jpeg",
+            Self::Gif => "image/gif",
+            _ => "image/png",
         }
     }
 }
@@ -80,7 +94,10 @@ impl ImagePreviewProvider {
             descriptor: PreviewProviderDescriptor::new(
                 IMAGE_PROVIDER_ID,
                 IMAGE_PROVIDER_PRIORITY,
-                PreviewCapabilities::default(),
+                PreviewCapabilities {
+                    can_open_external: true,
+                    ..PreviewCapabilities::default()
+                },
                 ZEN_HOSTS.to_vec(),
                 true,
             ),
@@ -146,6 +163,41 @@ impl PreparedPreview for PreparedImagePreview {
         let source = read_source_bounded(&self.source, &self.source_version, context, reader)?;
         context.ensure_active().map_err(map_context_error)?;
 
+        if matches!(
+            self.expected_format,
+            RasterFormat::Svg | RasterFormat::Heic | RasterFormat::Avif | RasterFormat::Gif
+        ) {
+            if !source.complete {
+                return Err(PreviewProviderError::Failed);
+            }
+            let _lease = decoder_admission
+                .try_acquire(
+                    context.request_id(),
+                    context.session_id(),
+                    context.scheduler_cancellation(),
+                )
+                .map_err(map_decoder_acquire_error)?;
+            let (bytes, partial) = formats::render(&source.bytes, self.expected_format, context)?;
+            context.ensure_active().map_err(map_context_error)?;
+            let mime = self.expected_format.media_type();
+            let asset_token = publisher
+                .publish_asset(context, mime, bytes)
+                .map_err(map_asset_error)?;
+            return Ok(PreviewProviderResult {
+                representation: PreviewRepresentation::Image {
+                    original_size: None,
+                    source_digest: None,
+                    asset_token,
+                    media_type: mime.into(),
+                },
+                completeness: if partial {
+                    PreviewCompleteness::Partial
+                } else {
+                    PreviewCompleteness::Complete
+                },
+                warnings: Vec::new(),
+            });
+        }
         // try_acquire is deliberately non-blocking: a full scheduler is a
         // provider-local fallback rather than an unbounded Preview worker
         // wait. The adapter's blocking acquire remains available to the
@@ -157,8 +209,22 @@ impl PreparedPreview for PreparedImagePreview {
             decoder_admission,
         )?;
 
+        // A single-frame PNG copy cannot preserve an animated source.
+        let still = self.expected_format == RasterFormat::Jpeg
+            || (self.expected_format == RasterFormat::Png
+                && image::codecs::png::PngDecoder::new(Cursor::new(&source.bytes))
+                    .and_then(|png| png.is_apng())
+                    .is_ok_and(|animated| !animated));
+        let original_size =
+            (source.complete && still).then_some([decoded.width(), decoded.height()]);
         let normalized = encode_normalized_image(decoded, self.expected_format)?;
-        let completeness = if source.complete && !normalized.reduced {
+        let completeness = if source.complete
+            && !normalized.reduced
+            && !matches!(self.expected_format, RasterFormat::Tiff)
+            && !(self.expected_format == RasterFormat::Webp
+                && source.bytes.get(12..16) == Some(b"VP8X")
+                && source.bytes.get(20).is_some_and(|v| v & 2 != 0))
+        {
             PreviewCompleteness::Complete
         } else {
             PreviewCompleteness::Partial
@@ -171,6 +237,8 @@ impl PreparedPreview for PreparedImagePreview {
 
         Ok(PreviewProviderResult {
             representation: PreviewRepresentation::Image {
+                original_size,
+                source_digest: original_size.map(|_| blake3::hash(&source.bytes)),
                 asset_token,
                 media_type: self.expected_format.media_type().to_string(),
             },
@@ -221,6 +289,13 @@ fn format_from_extension(extension: &str) -> Option<RasterFormat> {
         .as_str()
     {
         "png" => Some(RasterFormat::Png),
+        "bmp" => Some(RasterFormat::Bmp),
+        "webp" => Some(RasterFormat::Webp),
+        "tif" | "tiff" => Some(RasterFormat::Tiff),
+        "heic" | "heif" => Some(RasterFormat::Heic),
+        "avif" => Some(RasterFormat::Avif),
+        "gif" => Some(RasterFormat::Gif),
+        "svg" => Some(RasterFormat::Svg),
         "jpg" | "jpeg" => Some(RasterFormat::Jpeg),
         _ => None,
     }
@@ -229,6 +304,13 @@ fn format_from_extension(extension: &str) -> Option<RasterFormat> {
 fn format_from_media_type(media_type: &str) -> Option<RasterFormat> {
     match media_type.trim().to_ascii_lowercase().as_str() {
         "image/png" => Some(RasterFormat::Png),
+        "image/bmp" | "image/x-ms-bmp" => Some(RasterFormat::Bmp),
+        "image/webp" => Some(RasterFormat::Webp),
+        "image/tiff" => Some(RasterFormat::Tiff),
+        "image/heic" | "image/heif" => Some(RasterFormat::Heic),
+        "image/avif" => Some(RasterFormat::Avif),
+        "image/gif" => Some(RasterFormat::Gif),
+        "image/svg+xml" => Some(RasterFormat::Svg),
         "image/jpeg" | "image/jpg" => Some(RasterFormat::Jpeg),
         _ => None,
     }
@@ -286,11 +368,19 @@ fn decode_normalized_image(
     context: &PreviewOperationContext,
     decoder_admission: &PreviewDecoderResourceLeaseAdapter,
 ) -> Result<(image::DynamicImage, Option<ResourceLease>), PreviewProviderError> {
-    let reader = ImageReader::new(Cursor::new(source))
+    let mut reader = ImageReader::new(Cursor::new(source))
         .with_guessed_format()
         .map_err(|_| PreviewProviderError::CorruptSource)?;
+    let mut initial = Limits::default();
+    initial.max_alloc = Some(MAX_IMAGE_DECODE_BYTES);
+    initial.max_image_width = Some(MAX_IMAGE_SOURCE_WIDTH);
+    initial.max_image_height = Some(MAX_IMAGE_SOURCE_HEIGHT);
+    reader.limits(initial);
     let actual_format = match reader.format() {
         Some(ImageFormat::Png) => RasterFormat::Png,
+        Some(ImageFormat::Bmp) => RasterFormat::Bmp,
+        Some(ImageFormat::WebP) => RasterFormat::Webp,
+        Some(ImageFormat::Tiff) => RasterFormat::Tiff,
         Some(ImageFormat::Jpeg) => RasterFormat::Jpeg,
         _ => return Err(PreviewProviderError::Unsupported),
     };
@@ -298,9 +388,10 @@ fn decode_normalized_image(
         return Err(PreviewProviderError::CorruptSource);
     }
 
-    let mut decoder = reader
-        .into_decoder()
-        .map_err(|_| PreviewProviderError::CorruptSource)?;
+    let mut decoder = reader.into_decoder().map_err(|error| match error {
+        image::ImageError::Limits(_) => PreviewProviderError::Failed,
+        _ => PreviewProviderError::CorruptSource,
+    })?;
     let (width, height) = decoder.dimensions();
     let pixels = u64::from(width).saturating_mul(u64::from(height));
     if width == 0
@@ -337,6 +428,217 @@ fn decode_normalized_image(
     Ok((image, Some(decoder_lease)))
 }
 
+// Slides collect pictures after the XML. Preserve room to finish the layout
+// within the two-second document deadline. A dense slide can still afford
+// small icons when it is too late to start a multi-megapixel decoder.
+fn office_pixel_limit(slide_elapsed: Option<std::time::Duration>) -> u64 {
+    match slide_elapsed.map(|d| d.as_millis()) {
+        Some(1650..) => 0,
+        Some(1250..) => 128_000,
+        Some(900..) => 1_000_000,
+        _ => 4_000_000,
+    }
+}
+
+pub(super) fn publish_embedded(
+    data: &[u8],
+    context: &PreviewOperationContext,
+    env: PreviewProviderEnvironment<'_>,
+    slide_elapsed: Option<std::time::Duration>,
+) -> Option<(String, String)> {
+    let decoder = env.decoder_admission?;
+    let pixel_limit = office_pixel_limit(slide_elapsed);
+    if pixel_limit == 0 {
+        return None;
+    }
+    let format = match image::guess_format(data).ok()? {
+        ImageFormat::Png => RasterFormat::Png,
+        ImageFormat::Jpeg => RasterFormat::Jpeg,
+        kind @ (ImageFormat::Gif | ImageFormat::Tiff) if slide_elapsed.is_some() => {
+            let publisher = env.asset_publisher?;
+            let bytes = slide_poster(data, kind, pixel_limit, context, decoder)?;
+            let mime = RasterFormat::Png.media_type();
+            let token = publisher.publish_asset(context, mime, bytes).ok()?;
+            return Some((token, mime.into()));
+        }
+        _ => return None,
+    };
+    let (w, h) = ImageReader::with_format(Cursor::new(data), format.image_format())
+        .into_dimensions()
+        .ok()?;
+    if u64::from(w) * u64::from(h) > pixel_limit {
+        return None;
+    }
+    let (image, _lease) = decode_normalized_image(data, format, context, decoder).ok()?;
+    let bytes = encode_embedded(image, format)?;
+    context.ensure_active().ok()?;
+    let mime = format.media_type();
+    let token = env
+        .asset_publisher?
+        .publish_asset(context, mime, bytes)
+        .ok()?;
+    Some((token, mime.into()))
+}
+
+// The eager layout budget is unchanged. A separate one-image request can
+// use the normal still-image decoder under its own lease and deadline.
+// Downsample large sources before encoding or returning them to the webview.
+pub(super) fn slide_thumbnail(
+    data: &[u8],
+    mime: &str,
+    context: &PreviewOperationContext,
+    decoder: &PreviewDecoderResourceLeaseAdapter,
+) -> Option<Vec<u8>> {
+    let format = match mime {
+        "image/png" => RasterFormat::Png,
+        "image/jpeg" => RasterFormat::Jpeg,
+        "image/gif" | "image/tiff" => {
+            let kind = if mime == "image/gif" {
+                ImageFormat::Gif
+            } else {
+                ImageFormat::Tiff
+            };
+            return slide_poster(data, kind, office_pixel_limit(None), context, decoder);
+        }
+        _ => return None,
+    };
+    let (image, _lease) = if format == RasterFormat::Png && data.get(24..26) == Some(&[16, 6]) {
+        // A 16-bit RGBA PNG can exceed the byte budget even though its
+        // presentation-sized 8-bit pixels fit. Strip the low byte while
+        // decoding, without allocating a full 16-bit frame.
+        let lease = decoder
+            .try_acquire(
+                context.request_id(),
+                context.session_id(),
+                context.scheduler_cancellation(),
+            )
+            .ok()?;
+        context.ensure_active().ok()?;
+        (slide_rgba16(data)?, Some(lease))
+    } else {
+        decode_normalized_image(data, format, context, decoder).ok()?
+    };
+    context.ensure_active().ok()?;
+    let (w, h) = image.dimensions();
+    let image = if u64::from(w) * u64::from(h) > office_pixel_limit(None)
+        || w.max(h) > MAX_IMAGE_OUTPUT_EDGE
+    {
+        image.thumbnail(1600, 1600)
+    } else {
+        image
+    };
+    context.ensure_active().ok()?;
+    let bytes = encode_embedded(image, format)?;
+    context.ensure_active().ok()?;
+    Some(bytes)
+}
+
+// These formats are internal to PowerPoint. Both publish a still PNG under
+// the normal decoder lease, without enabling standalone image handlers.
+fn slide_poster(
+    data: &[u8],
+    kind: ImageFormat,
+    pixel_limit: u64,
+    context: &PreviewOperationContext,
+    decoder: &PreviewDecoderResourceLeaseAdapter,
+) -> Option<Vec<u8>> {
+    if data.len() > 4 * 1024 * 1024 || image::guess_format(data).ok()? != kind {
+        return None;
+    }
+    let _lease = decoder
+        .try_acquire(
+            context.request_id(),
+            context.session_id(),
+            context.scheduler_cancellation(),
+        )
+        .ok()?;
+    context.ensure_active().ok()?;
+    let limit = pixel_limit.min(office_pixel_limit(None));
+    let image = match kind {
+        ImageFormat::Gif => slide_gif::first_frame(data, limit)?,
+        ImageFormat::Tiff => slide_tiff::read(data, limit)?,
+        _ => return None,
+    };
+    context.ensure_active().ok()?;
+    let image = if image.width().max(image.height()) > MAX_IMAGE_OUTPUT_EDGE {
+        image.thumbnail(1600, 1600)
+    } else {
+        image
+    };
+    let bytes = encode_embedded(image, RasterFormat::Png)?;
+    context.ensure_active().ok()?;
+    Some(bytes)
+}
+
+fn slide_rgba16(data: &[u8]) -> Option<image::DynamicImage> {
+    const SCRATCH: usize = 8 * 1024 * 1024;
+    let mut decoder =
+        png::Decoder::new_with_limits(Cursor::new(data), png::Limits { bytes: SCRATCH });
+    decoder.set_transformations(png::Transformations::STRIP_16);
+    let mut reader = decoder.read_info().ok()?;
+    let info = reader.info();
+    let (w, h) = (info.width, info.height);
+    let pixels = u64::from(w) * u64::from(h);
+    if w == 0
+        || h == 0
+        || w > MAX_IMAGE_SOURCE_WIDTH
+        || h > MAX_IMAGE_SOURCE_HEIGHT
+        || pixels > MAX_IMAGE_SOURCE_PIXELS
+        || info.animation_control.is_some()
+        || info.bit_depth != png::BitDepth::Sixteen
+        || info.color_type != png::ColorType::Rgba
+    {
+        return None;
+    }
+    let orientation = info
+        .exif_metadata
+        .as_deref()
+        .and_then(image::metadata::Orientation::from_exif_chunk);
+    let size = reader.output_buffer_size()?;
+    if size as u64 != pixels * 4 || size > MAX_IMAGE_DECODE_BYTES as usize - SCRATCH {
+        return None;
+    }
+    let mut bytes = vec![0; size];
+    let frame = reader.next_frame(&mut bytes).ok()?;
+    if frame.width != w
+        || frame.height != h
+        || frame.bit_depth != png::BitDepth::Eight
+        || frame.color_type != png::ColorType::Rgba
+    {
+        return None;
+    }
+    reader.finish().ok()?;
+    let mut image = image::DynamicImage::ImageRgba8(image::RgbaImage::from_raw(w, h, bytes)?);
+    if let Some(orientation) = orientation {
+        image.apply_orientation(orientation);
+    }
+    Some(image)
+}
+
+fn encode_embedded(image: image::DynamicImage, format: RasterFormat) -> Option<Vec<u8>> {
+    let (w, h) = image.dimensions();
+    // Avoid an adaptive filter search per scanline for every document
+    // picture. Use the same bounded writer, orientation and pixel checks.
+    let bytes = if format == RasterFormat::Png && w.max(h) <= MAX_IMAGE_OUTPUT_EDGE {
+        use image::codecs::png::{CompressionType, FilterType, PngEncoder};
+        use image::ImageEncoder;
+        let mut writer = LimitedImageWriter::new(MAX_IMAGE_ASSET_BYTES);
+        let pixels = image.into_rgba8();
+        PngEncoder::new_with_quality(&mut writer, CompressionType::Fast, FilterType::Sub)
+            .write_image(
+                &pixels,
+                pixels.width(),
+                pixels.height(),
+                image::ExtendedColorType::Rgba8,
+            )
+            .ok()?;
+        writer.into_bytes()
+    } else {
+        encode_normalized_image(image, format).ok()?.bytes
+    };
+    Some(bytes)
+}
+
 fn encode_normalized_image(
     image: image::DynamicImage,
     format: RasterFormat,
@@ -354,9 +656,23 @@ fn encode_normalized_image(
         image
     };
     let mut writer = LimitedImageWriter::new(MAX_IMAGE_ASSET_BYTES);
-    image
-        .write_to(&mut writer, format.image_format())
-        .map_err(|_| PreviewProviderError::Failed)?;
+    if format == RasterFormat::Jpeg {
+        image
+            .write_to(&mut writer, format.image_format())
+            .map_err(|_| PreviewProviderError::Failed)?;
+    } else {
+        use image::codecs::png::{CompressionType, FilterType, PngEncoder};
+        use image::ImageEncoder;
+        let pixels = image.into_rgba8();
+        PngEncoder::new_with_quality(&mut writer, CompressionType::Fast, FilterType::Sub)
+            .write_image(
+                &pixels,
+                output_width,
+                output_height,
+                image::ExtendedColorType::Rgba8,
+            )
+            .map_err(|_| PreviewProviderError::Failed)?;
+    }
     Ok(NormalizedImage {
         bytes: writer.into_bytes(),
         reduced,
@@ -507,7 +823,18 @@ mod tests {
     }
 
     #[test]
-    fn image_hints_require_consistent_png_or_jpeg_metadata() {
+    fn office_late_slide_decode_keeps_icons_within_document_limits() {
+        let at = |ms| office_pixel_limit(Some(std::time::Duration::from_millis(ms)));
+        assert_eq!(office_pixel_limit(None), 4_000_000);
+        assert_eq!(at(0), 4_000_000);
+        assert!(at(900) < 1600 * 1600);
+        assert!(at(1420) >= 72 * 72 && at(1420) < 1000 * 1000);
+        assert_eq!(at(1650), 0);
+        assert_eq!(at(2000), 0);
+    }
+
+    #[test]
+    fn image_hints_require_consistent_image_metadata() {
         assert_eq!(
             hinted_format(Some("png"), Some("image/png")),
             Some(RasterFormat::Png)
@@ -518,7 +845,10 @@ mod tests {
         );
         assert_eq!(hinted_format(Some("png"), Some("image/jpeg")), None);
         assert_eq!(hinted_format(Some("txt"), Some("image/png")), None);
-        assert_eq!(hinted_format(Some("svg"), Some("image/svg+xml")), None);
+        assert_eq!(
+            hinted_format(Some("svg"), Some("image/svg+xml")),
+            Some(RasterFormat::Svg)
+        );
     }
 
     #[test]
@@ -529,6 +859,26 @@ mod tests {
         assert!(height <= MAX_IMAGE_OUTPUT_EDGE);
         assert!(u64::from(width) * u64::from(height) <= MAX_IMAGE_OUTPUT_PIXELS);
         assert_eq!(width * 4096, height * 8192);
+    }
+
+    #[test]
+    fn office_high_depth_slide_png_preserves_alpha_without_a_full_16_bit_frame() {
+        let mut out = Cursor::new(Vec::new());
+        let image =
+            image::ImageBuffer::from_pixel(3, 2, image::Rgba([0x12ffu16, 0x34ff, 0x56ff, 0x78ff]));
+        image.write_to(&mut out, ImageFormat::Png).unwrap();
+        let bytes = out.into_inner();
+        assert_eq!(
+            slide_rgba16(&bytes).unwrap().into_rgba8().get_pixel(2, 1).0,
+            [0x12, 0x34, 0x56, 0x78]
+        );
+        assert!(slide_rgba16(&bytes[..bytes.len() / 2]).is_none());
+        assert!(slide_rgba16(&encoded(RasterFormat::Png, 2, 2)).is_none());
+        let mut oversized = bytes;
+        oversized[16..20].copy_from_slice(&(MAX_IMAGE_SOURCE_WIDTH + 1).to_be_bytes());
+        let crc = png_crc32(&oversized[12..29]);
+        oversized[29..33].copy_from_slice(&crc.to_be_bytes());
+        assert!(slide_rgba16(&oversized).is_none());
     }
 
     #[test]
@@ -619,7 +969,7 @@ mod tests {
         !crc
     }
 
-    fn test_context() -> PreviewOperationContext {
+    pub(super) fn test_context() -> PreviewOperationContext {
         PreviewOperationContext::for_backend_content_read(
             "image-test-session",
             "image-test-request",

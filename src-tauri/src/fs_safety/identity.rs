@@ -114,17 +114,24 @@ pub fn capture_identity(
         }
     })?;
     let (size, sample_hash, full_hash) = if metadata.is_file() {
+        #[cfg(windows)]
+        {
+            let handle = crate::platform::windows::cloud_metadata::open_transfer_content(path)?;
+            return capture_identity_from_handle(&handle, path, cancel);
+        }
+        #[cfg(not(windows))]
         hash_file(path, metadata.len(), cancel)?
     } else if metadata.is_dir() {
         hash_directory(path, cancel)?
     } else {
         return Err(IdentityError::UnsupportedFileType);
     };
+    let (platform_volume_id, platform_file_id) = platform_ids(path, &metadata);
     Ok(ExpectedFileIdentity {
         size,
         modified_ns: modified_ns(&metadata),
-        platform_volume_id: platform_volume_id(path, &metadata),
-        platform_file_id: platform_file_id(path, &metadata),
+        platform_volume_id,
+        platform_file_id,
         sample_hash: Some(sample_hash),
         full_hash: Some(full_hash),
     })
@@ -132,6 +139,25 @@ pub fn capture_identity(
 
 /// Captures only namespace metadata.  Unlike `capture_identity`, this never
 /// opens a regular file for content reads and never walks a directory tree.
+#[cfg(windows)]
+pub fn capture_namespace_identity_only(
+    path: &Path,
+    cancel: Option<&AtomicBool>,
+) -> Result<ExpectedFileIdentity, IdentityError> {
+    if is_cancelled(cancel) {
+        return Err(IdentityError::Cancelled);
+    }
+    let handle = windows_identity_handle(path).map_err(|e| {
+        if e.kind() == io::ErrorKind::NotFound {
+            IdentityError::SourceMissing
+        } else {
+            IdentityError::Io(e)
+        }
+    })?;
+    capture_namespace_identity_from_handle(&handle, path, cancel)
+}
+
+#[cfg(not(windows))]
 pub fn capture_namespace_identity_only(
     path: &Path,
     cancel: Option<&AtomicBool>,
@@ -248,16 +274,26 @@ pub fn ensure_supported_entry(path: &Path) -> Result<(), IdentityError> {
     Ok(())
 }
 
+#[cfg(not(windows))]
 fn hash_file(
     path: &Path,
     size: u64,
     cancel: Option<&AtomicBool>,
 ) -> Result<(u64, String, String), IdentityError> {
+    with_hash_file(path, |file| hash_file_reader(file, size, cancel))
+}
+
+// Share the same platform-specific opening and materialization checks for
+// ordinary identity capture and bounded, full-hash-only comparisons.
+fn with_hash_file<T>(
+    path: &Path,
+    read: impl FnOnce(File) -> Result<T, IdentityError>,
+) -> Result<T, IdentityError> {
     #[cfg(target_os = "macos")]
     {
         let file = crate::platform::macos::file_semantics::open_content_read(path)
             .map_err(IdentityError::ContentReadRejected)?;
-        hash_file_reader(file, size, cancel)
+        read(file)
     }
 
     #[cfg(not(target_os = "macos"))]
@@ -266,13 +302,13 @@ fn hash_file(
         {
             let file = crate::platform::windows::cloud_metadata::open_transfer_content(path)?;
             crate::platform::windows::cloud_metadata::with_transfer_content_read(&file, || {
-                hash_file_reader(file.try_clone()?, size, cancel)
+                read(file.try_clone()?)
             })
         }
         #[cfg(not(windows))]
         {
             let file = File::open(path)?;
-            hash_file_reader(file, size, cancel)
+            read(file)
         }
     }
 }
@@ -321,15 +357,59 @@ pub fn capture_namespace_identity(
     capture_identity(path, cancel)
 }
 
+fn file_hasher(size: u64) -> blake3::Hasher {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"file\0");
+    hasher.update(&size.to_le_bytes());
+    hasher
+}
+
+/// Reads at most the admitted size, without the sample hash's tail reread.
+/// A changing file or an interrupted read must never publish a partial digest.
+pub(crate) fn bounded_file_hash(
+    path: &Path,
+    size: u64,
+    stopped: impl Fn() -> bool,
+) -> Result<String, IdentityError> {
+    ensure_supported_entry(path)?;
+    with_hash_file(path, |mut file| {
+        let before = file.metadata()?;
+        if !before.is_file() || before.len() != size {
+            return Err(IdentityError::UnsupportedFileType);
+        }
+        let mut hasher = file_hasher(size);
+        let mut buffer = vec![0; size.min(HASH_BUFFER_SIZE as u64) as usize];
+        let mut remaining = size;
+        while remaining > 0 {
+            if stopped() {
+                return Err(IdentityError::Cancelled);
+            }
+            let len = remaining.min(buffer.len() as u64) as usize;
+            let n = file.read(&mut buffer[..len])?;
+            if n == 0 {
+                return Err(io::Error::from(io::ErrorKind::UnexpectedEof).into());
+            }
+            hasher.update(&buffer[..n]);
+            remaining -= n as u64;
+        }
+        if stopped() {
+            return Err(IdentityError::Cancelled);
+        }
+        let after = file.metadata()?;
+        if before.modified()? != after.modified()? || after.len() != size {
+            return Err(io::Error::from(io::ErrorKind::InvalidData).into());
+        }
+        Ok(hasher.finalize().to_hex().to_string())
+    })
+}
+
 fn hash_file_reader(
     mut file: File,
     size: u64,
     cancel: Option<&AtomicBool>,
 ) -> Result<(u64, String, String), IdentityError> {
     file.seek(SeekFrom::Start(0))?;
-    let mut full_hasher = blake3::Hasher::new();
-    full_hasher.update(b"file\0");
-    full_hasher.update(&size.to_le_bytes());
+    let mut full_hasher = file_hasher(size);
     let mut first = Vec::with_capacity(SAMPLE_SIZE.min(size) as usize);
     let mut small = if size <= SAMPLE_SIZE * 2 {
         Some(Vec::with_capacity(size as usize))
@@ -393,7 +473,7 @@ pub(crate) fn capture_identity_from_handle(
         let file_id =
             (u64::from(info.nFileIndexHigh) << 32 | u64::from(info.nFileIndexLow)).to_string();
         let volume_id = info.dwVolumeSerialNumber.to_string();
-        let metadata = fs::metadata(path_hint)?;
+        let metadata = handle.metadata()?;
         let is_directory = info.dwFileAttributes
             & windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_DIRECTORY
             != 0;
@@ -469,6 +549,9 @@ pub(crate) fn capture_namespace_identity_from_handle(
             return Err(IdentityError::Io(io::Error::last_os_error()));
         }
         let metadata = handle.metadata()?;
+        if !(metadata.is_file() || metadata.is_dir() || metadata.file_type().is_symlink()) {
+            return Err(IdentityError::UnsupportedFileType);
+        }
         Ok(NamespaceIdentity {
             size: (u64::from(info.nFileSizeHigh) << 32) | u64::from(info.nFileSizeLow),
             modified_ns: modified_ns(&metadata),
@@ -531,6 +614,15 @@ fn hash_directory_at(
             "directory_depth_limit_exceeded",
         ));
     }
+    #[cfg(windows)]
+    if crate::platform::windows::cloud_metadata::path_needs_download(
+        path,
+        &fs::symlink_metadata(path)?,
+    ) {
+        return Err(IdentityError::ContentReadRejected(
+            "cloud_file_requires_download",
+        ));
+    }
     let mut entries_with_names = Vec::new();
     let mut reserved_name_bytes = 0usize;
     for entry in fs::read_dir(path)? {
@@ -578,7 +670,7 @@ fn hash_directory_at(
         }
         let child_path = entry.path();
         let child_metadata = fs::symlink_metadata(&child_path)?;
-        let child_volume = platform_volume_id(&child_path, &child_metadata);
+        let (child_volume, child_file_id) = platform_ids(&child_path, &child_metadata);
         if root_volume.is_some() && child_volume.as_deref() != root_volume {
             return Err(IdentityError::ContentReadRejected(
                 "nested_volume_entry_unsupported",
@@ -591,7 +683,7 @@ fn hash_directory_at(
                 size,
                 modified_ns: modified_ns(&child_metadata),
                 platform_volume_id: child_volume,
-                platform_file_id: platform_file_id(&child_path, &child_metadata),
+                platform_file_id: child_file_id,
                 sample_hash: Some(sample_hash),
                 full_hash: Some(full_hash),
             }
@@ -791,7 +883,7 @@ fn hash_directory_child(
     entry_count: &mut usize,
 ) -> Result<DirectoryChildIdentity, IdentityError> {
     let child_metadata = fs::symlink_metadata(child_path)?;
-    let child_volume = platform_volume_id(child_path, &child_metadata);
+    let (child_volume, child_file_id) = platform_ids(child_path, &child_metadata);
     if root_volume.is_some() && child_volume.as_deref() != root_volume {
         return Err(IdentityError::ContentReadRejected(
             "nested_volume_entry_unsupported",
@@ -810,7 +902,7 @@ fn hash_directory_child(
                 size,
                 modified_ns: modified_ns(&child_metadata),
                 platform_volume_id: child_volume,
-                platform_file_id: platform_file_id(child_path, &child_metadata),
+                platform_file_id: child_file_id,
                 sample_hash: Some(sample_hash),
                 full_hash: Some(full_hash),
             },
@@ -959,8 +1051,17 @@ fn platform_file_id(_path: &Path, metadata: &fs::Metadata) -> Option<String> {
 }
 
 #[cfg(windows)]
-fn platform_file_id(path: &Path, _metadata: &fs::Metadata) -> Option<String> {
-    windows_file_identity(path).map(|(_, file)| file)
+fn platform_ids(path: &Path, _metadata: &fs::Metadata) -> (Option<String>, Option<String>) {
+    windows_file_identity(path)
+        .map(|(volume, file)| (Some(volume), Some(file)))
+        .unwrap_or_default()
+}
+#[cfg(not(windows))]
+fn platform_ids(path: &Path, metadata: &fs::Metadata) -> (Option<String>, Option<String>) {
+    (
+        platform_volume_id(path, metadata),
+        platform_file_id(path, metadata),
+    )
 }
 
 #[cfg(not(any(unix, windows)))]
@@ -969,20 +1070,27 @@ fn platform_file_id(_path: &Path, _metadata: &fs::Metadata) -> Option<String> {
 }
 
 #[cfg(windows)]
-fn windows_file_identity(path: &Path) -> Option<(String, String)> {
+fn windows_identity_handle(path: &Path) -> io::Result<File> {
     use std::fs::OpenOptions;
-    use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+    use std::os::windows::fs::OpenOptionsExt;
     use windows_sys::Win32::Storage::FileSystem::{
-        GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, FILE_FLAG_BACKUP_SEMANTICS,
-        FILE_FLAG_OPEN_NO_RECALL, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_NO_RECALL, FILE_FLAG_OPEN_REPARSE_POINT,
+        FILE_READ_ATTRIBUTES,
     };
-    let file = OpenOptions::new()
+    OpenOptions::new()
         .access_mode(FILE_READ_ATTRIBUTES)
         .custom_flags(
             FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_OPEN_NO_RECALL,
         )
         .open(path)
-        .ok()?;
+}
+#[cfg(windows)]
+fn windows_file_identity(path: &Path) -> Option<(String, String)> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
+    };
+    let file = windows_identity_handle(path).ok()?;
     let mut info = unsafe { std::mem::zeroed::<BY_HANDLE_FILE_INFORMATION>() };
     let success = unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) };
     if success == 0 {
@@ -1034,6 +1142,32 @@ mod tests {
         assert_eq!(first.sample_hash, second.sample_hash);
         assert_ne!(first.full_hash, second.full_hash);
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn tree_sync_bounded_hash_matches_identity_and_interrupts_between_blocks() {
+        let root = fixture("bounded");
+        let path = root.join("large.bin");
+        let size = 3 * HASH_BUFFER_SIZE + 1;
+        fs::write(&path, vec![b'a'; size]).unwrap();
+        let size = size as u64;
+        let expected = capture_identity(&path, None).unwrap();
+        assert_eq!(
+            Some(bounded_file_hash(&path, size, || false).unwrap()),
+            expected.full_hash
+        );
+        assert!(bounded_file_hash(&path, size - 1, || false).is_err());
+        assert!(bounded_file_hash(&path, size + 1, || false).is_err());
+        let checks = std::cell::Cell::new(0);
+        assert!(matches!(
+            bounded_file_hash(&path, size, || {
+                checks.set(checks.get() + 1);
+                checks.get() == 2
+            }),
+            Err(IdentityError::Cancelled)
+        ));
+        assert_eq!(checks.get(), 2);
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

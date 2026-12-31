@@ -1,3 +1,4 @@
+import { displayPathWithoutNamespace } from "../../../utils/viewHelpers";
 import { Eye, FolderOpen, Trash2 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { tauriApi } from "../../../api/tauriApi";
@@ -164,7 +165,7 @@ export function DuplicateCopyReview({ group, members, onMoved, onReveal, locked,
           <input type="radio" name={group.id} checked={keeper?.fileId === member.fileId}
             disabled={!eligible || locked || busy} onChange={() => { discard(); setKeeper(member); setError(""); }} />
           <span className="grid min-w-0 gap-1">
-            <span className="break-all font-medium">{member.pathSnapshot}</span>
+            <span className="break-all font-medium">{displayPathWithoutNamespace(member.pathSnapshot)}</span>
             <span className="text-[var(--zc-text-secondary)]">{formatBytes(member.size)} · {en ? "Modified" : "修改时间"} {member.modifiedNs == null ? "—" : formatDate(String(Math.trunc(member.modifiedNs / 1e6)), language)}</span>
             {!eligible ? <span>{!inScope ? (en ? "Outside selected folder · review only" : "所选目录以外，仅可查看") : member.isHardlinkAlias ? t("duplicateGroupsHardlinkAlias") : en ? "Shared or unknown identity · review only" : "文件身份共享或未知，仅可查看"}</span> : null}
           </span>
@@ -181,8 +182,8 @@ export function DuplicateCopyReview({ group, members, onMoved, onReveal, locked,
     {error ? <div role="alert" className={cn(warningSurface, "break-all text-xs")}>{error}</div> : null}
     {busy ? <div role="status" className="text-xs">{en ? "Checking copies and operation…" : "正在核实副本和操作…"}</div> : null}
     {plan ? <div className={cn(warningSurface, "grid gap-2 break-all text-sm")} role="group" aria-label={en ? "Confirm Safe Trash" : "确认移入安全回收站"}>
-      <strong>{en ? "Move to Safe Trash" : "移入安全回收站"} · {plan.copy.pathSnapshot}</strong>
-      <span>{en ? "Keep" : "保留"} · {plan.keeper.pathSnapshot}</span>
+      <strong>{en ? "Move to Safe Trash" : "移入安全回收站"} · {displayPathWithoutNamespace(plan.copy.pathSnapshot)}</strong>
+      <span>{en ? "Keep" : "保留"} · {displayPathWithoutNamespace(plan.keeper.pathSnapshot)}</span>
       <span>{en ? "Both files will be hashed again. Safe Trash retains the file and does not free space immediately." : "执行前会重新核验两份文件的完整哈希。安全回收站仍保存文件，不会立即释放空间。"}</span>
       <div className="flex flex-wrap justify-end gap-2">
         <button type="button" className={cn(buttonSubtle, "px-3 py-2")} onClick={discard}>{t("cancel")}</button>

@@ -1,128 +1,165 @@
 use super::*;
 
 #[tauri::command]
-pub fn get_content_scope_policy<R: Runtime>(
+pub async fn get_content_scope_policy<R: Runtime>(
     window: WebviewWindow<R>,
     db: State<'_, Database>,
     root_id: String,
 ) -> Result<ContentScopePolicyDto, String> {
     require_main_window(&window)?;
-    db.get_content_scope_policy(&root_id)
+    let db = db.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || db.get_content_scope_policy(&root_id))
+        .await
+        .map_err(|_| "get_content_scope_policy_task_failed".to_string())?
         .map_err(|error| error.to_string())
 }
 
 #[tauri::command]
-pub fn get_content_catalog_revision<R: Runtime>(
+pub async fn get_content_catalog_revision<R: Runtime>(
     window: WebviewWindow<R>,
     db: State<'_, Database>,
 ) -> Result<i64, String> {
     require_main_window(&window)?;
-    db.get_content_catalog_revision()
+    let db = db.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || db.get_content_catalog_revision())
+        .await
+        .map_err(|_| "get_content_catalog_revision_task_failed".to_string())?
         .map_err(|error| error.to_string())
 }
 
 #[tauri::command]
-pub fn set_content_scope_policy<R: Runtime>(
+pub async fn set_content_scope_policy<R: Runtime>(
     window: WebviewWindow<R>,
     db: State<'_, Database>,
     request: SetContentScopePolicyRequest,
 ) -> Result<ContentScopePolicyDto, String> {
     require_main_window(&window)?;
-    db.set_content_scope_policy(request)
+    let db = db.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || db.set_content_scope_policy(request))
+        .await
+        .map_err(|_| "set_content_scope_policy_task_failed".to_string())?
         .map_err(|error| error.to_string())
 }
 
 #[tauri::command]
-pub fn preview_content<R: Runtime>(
+pub async fn preview_content<R: Runtime>(
     window: WebviewWindow<R>,
     db: State<'_, Database>,
     request: ContentPreviewRequest,
 ) -> Result<ContentPreviewDto, String> {
     require_main_window(&window)?;
-    db.preview_content(request)
+    let db = db.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || db.preview_content(request))
+        .await
+        .map_err(|_| "content_preview_task_failed".to_string())?
         .map_err(|error| error.to_string())
 }
 
 #[tauri::command]
-pub fn start_content_run<R: Runtime>(
+pub async fn start_content_run<R: Runtime>(
     window: WebviewWindow<R>,
     db: State<'_, Database>,
     manager: State<'_, ContentRunManager>,
     request: StartContentRunRequest,
 ) -> Result<ContentRunDto, String> {
     require_main_window(&window)?;
-    db.start_content_run_with_manager(request, manager.inner())
-        .map_err(|error| error.to_string())
+    let db = db.inner().clone();
+    let manager = manager.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        db.start_content_run_with_manager(request, &manager)
+    })
+    .await
+    .map_err(|_| "content_run_task_failed".to_string())?
+    .map_err(|error| error.to_string())
 }
 
 #[tauri::command]
-pub fn get_content_run<R: Runtime>(
+pub async fn get_content_run<R: Runtime>(
     window: WebviewWindow<R>,
     db: State<'_, Database>,
     run_id: String,
 ) -> Result<ContentRunDto, String> {
     require_main_window(&window)?;
-    db.get_content_run(&run_id)
+    let db = db.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || db.get_content_run(&run_id))
+        .await
+        .map_err(|_| "get_content_run_task_failed".to_string())?
         .map_err(|error| error.to_string())
 }
 
 #[tauri::command]
-pub fn list_content_runs<R: Runtime>(
+pub async fn list_content_runs<R: Runtime>(
     window: WebviewWindow<R>,
     db: State<'_, Database>,
     request: ContentRunPageRequest,
 ) -> Result<Vec<ContentRunDto>, String> {
     require_main_window(&window)?;
-    db.list_content_runs(request)
+    let db = db.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || db.list_content_runs(request))
+        .await
+        .map_err(|_| "list_content_runs_task_failed".to_string())?
         .map_err(|error| error.to_string())
 }
 
 #[tauri::command]
-pub fn get_active_content_run_for_file<R: Runtime>(
+pub async fn get_active_content_run_for_file<R: Runtime>(
     window: WebviewWindow<R>,
     db: State<'_, Database>,
     file_id: String,
 ) -> Result<Option<ActiveContentRunForFileDto>, String> {
     require_main_window(&window)?;
-    db.get_active_content_run_for_file(&file_id)
+    let db = db.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || db.get_active_content_run_for_file(&file_id))
+        .await
+        .map_err(|_| "get_active_content_run_for_file_task_failed".to_string())?
         .map_err(|error| error.to_string())
 }
 
 #[tauri::command]
-pub fn cancel_content_run<R: Runtime>(
+pub async fn cancel_content_run<R: Runtime>(
     window: WebviewWindow<R>,
     db: State<'_, Database>,
     manager: State<'_, ContentRunManager>,
     request: ContentRunIdRequest,
 ) -> Result<ContentRunDto, String> {
     require_main_window(&window)?;
-    let run_id = request.run_id.clone();
-    let run = db
-        .cancel_content_run(request)
-        .map_err(|error| error.to_string())?;
-    manager.cancel(&run_id);
-    Ok(run)
+    let db = db.inner().clone();
+    let manager = manager.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let run = db.cancel_content_run(request)?;
+        manager.cancel(&run.id);
+        Ok::<_, DbError>(run)
+    })
+    .await
+    .map_err(|_| "cancel_content_run_task_failed".to_string())?
+    .map_err(|error| error.to_string())
 }
 
 #[tauri::command]
-pub fn query_content_run_items<R: Runtime>(
+pub async fn query_content_run_items<R: Runtime>(
     window: WebviewWindow<R>,
     db: State<'_, Database>,
     request: ContentRunItemPageRequest,
 ) -> Result<ContentRunItemPageDto, String> {
     require_main_window(&window)?;
-    db.query_content_run_items(request)
+    let db = db.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || db.query_content_run_items(request))
+        .await
+        .map_err(|_| "query_content_run_items_task_failed".to_string())?
         .map_err(|error| error.to_string())
 }
 
 #[tauri::command]
-pub fn get_content_artifact<R: Runtime>(
+pub async fn get_content_artifact<R: Runtime>(
     window: WebviewWindow<R>,
     db: State<'_, Database>,
     file_id: String,
 ) -> Result<Option<ContentArtifactDto>, String> {
     require_main_window(&window)?;
-    db.get_readable_content_artifact(&file_id)
+    let db = db.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || db.get_readable_content_artifact(&file_id))
+        .await
+        .map_err(|_| "get_content_artifact_task_failed".to_string())?
         .map_err(|error| error.to_string())
 }
 
@@ -211,46 +248,118 @@ pub async fn query_content_artifacts<R: Runtime>(
 }
 
 #[tauri::command]
-pub fn rebuild_content_artifact<R: Runtime>(
+pub async fn rebuild_content_artifact<R: Runtime>(
     window: WebviewWindow<R>,
     db: State<'_, Database>,
     request: ContentArtifactMutationRequest,
 ) -> Result<ContentArtifactDto, String> {
     require_main_window(&window)?;
-    db.rebuild_content_artifact(request)
+    let db = db.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || db.rebuild_content_artifact(request))
+        .await
+        .map_err(|_| "content_rebuild_task_failed".to_string())?
         .map_err(|error| error.to_string())
 }
 
 #[tauri::command]
-pub fn delete_content_artifact<R: Runtime>(
+pub async fn delete_content_artifact<R: Runtime>(
     window: WebviewWindow<R>,
     db: State<'_, Database>,
     request: ContentArtifactMutationRequest,
 ) -> Result<bool, String> {
     require_main_window(&window)?;
-    db.delete_content_artifact(request)
+    let db = db.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || db.delete_content_artifact(request))
+        .await
+        .map_err(|_| "delete_content_artifact_task_failed".to_string())?
         .map_err(|error| error.to_string())
 }
 
 #[tauri::command]
-pub fn purge_content_scope<R: Runtime>(
+pub async fn purge_content_scope<R: Runtime>(
     window: WebviewWindow<R>,
     db: State<'_, Database>,
     request: PurgeContentScopeRequest,
 ) -> Result<i64, String> {
     require_main_window(&window)?;
-    db.purge_content_scope(request)
+    let db = db.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || db.purge_content_scope(request))
+        .await
+        .map_err(|_| "purge_content_scope_task_failed".to_string())?
         .map_err(|error| error.to_string())
 }
 
 #[tauri::command]
-pub fn understand_content_artifacts<R: Runtime>(
+pub async fn understand_content_artifacts<R: Runtime>(
     window: WebviewWindow<R>,
     db: State<'_, Database>,
     manager: State<'_, ContentRunManager>,
     request: UnderstandContentArtifactsRequest,
 ) -> Result<ContentUnderstandingResultDto, String> {
     require_main_window(&window)?;
-    db.understand_content_artifacts_with_manager(request, manager.inner())
-        .map_err(|error| error.to_string())
+    let db = db.inner().clone();
+    let manager = manager.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        db.understand_content_artifacts_with_manager(request, &manager)
+    })
+    .await
+    .map_err(|_| "content_understanding_task_failed".to_string())?
+    .map_err(|error| error.to_string())
+}
+
+#[cfg(all(test, feature = "performance-test-tauri"))]
+#[test]
+fn cancel_command_signals_the_owner_only_after_a_confirmed_revision_match() {
+    use tauri::Manager;
+
+    let id = uuid::Uuid::new_v4().to_string();
+    let path = std::env::temp_dir().join(format!("content-cancel-{id}.sqlite3"));
+    let db = Database::open(&path).unwrap();
+    db.conn()
+        .unwrap()
+        .execute(
+            "INSERT INTO content_runs(
+                id, scope_json, scope_fingerprint, mode, provider_mode, status,
+                expected_library_revision, policy_fingerprint, confirmation,
+                created_at, updated_at
+            ) VALUES (?1,'{}','scope','local','none','running',1,'policy',1,1,1)",
+            [&id],
+        )
+        .unwrap();
+    let manager = ContentRunManager::default();
+    let owner = manager.register(&id).unwrap();
+    let app = tauri::test::mock_app();
+    app.manage(db);
+    app.manage(manager);
+    let window = tauri::WebviewWindowBuilder::new(&app, "main", Default::default())
+        .build()
+        .unwrap();
+    let cancel = |expected_revision, confirmed| {
+        tauri::async_runtime::block_on(cancel_content_run(
+            window.clone(),
+            app.state(),
+            app.state(),
+            ContentRunIdRequest {
+                run_id: id.clone(),
+                expected_revision,
+                confirmed,
+            },
+        ))
+    };
+    assert!(cancel(1, false)
+        .unwrap_err()
+        .contains("content_cancel_confirmation_required"));
+    assert!(cancel(2, true)
+        .unwrap_err()
+        .contains("content_run_revision_conflict"));
+    assert!(!owner.token().is_cancelled());
+    let run = cancel(1, true).unwrap();
+    assert!(owner.token().is_cancelled());
+    assert!(run.cancel_requested);
+    assert_eq!(run.revision, 2);
+    let persisted =
+        tauri::async_runtime::block_on(get_content_run(window, app.state(), id)).unwrap();
+    assert_eq!(persisted.status, "cancelling");
+    drop(app);
+    let _ = std::fs::remove_file(path);
 }

@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useState } from "react";
+import { lazy, useDeferredValue, useEffect, useState } from "react";
 import { Plus, ShieldCheck, Zap } from "lucide-react";
 import { tauriApi } from "../../api/tauriApi";
 import type { ScanRootDto } from "../../api/types";
@@ -8,6 +8,7 @@ import { useAppStore } from "../../store/useAppStore";
 import type { AutomationIntent } from "../../types/automation";
 import { warningSurface } from "../../utils/tw";
 import { Button, ConfirmDialog, MetricStrip, PageHeader, ToneBadge, panelSurface, pageSurface } from "../shared/ui";
+import { DelayedStatus } from "../shared/DelayedStatus";
 import { AutomationIntentEditor } from "./AutomationIntentEditor";
 import { useAutomationIntents } from "./useAutomationIntents";
 
@@ -18,7 +19,7 @@ export function AutomationWorkspace() {
   const { rules } = useRulesContext();
   const automationSurface = useAppStore((state) => state.automationSurface);
   const setAutomationSurface = useAppStore((state) => state.setAutomationSurface);
-  const advanced = automationSurface === "advanced-policies";
+  const advanced = useDeferredValue(automationSurface) === "advanced-policies";
   const state = useAutomationIntents();
   const [editor, setEditor] = useState<AutomationIntent | "new" | null>(null);
   const [archiving, setArchiving] = useState<AutomationIntent | null>(null);
@@ -74,14 +75,14 @@ export function AutomationWorkspace() {
     </div>}
     {advanced ? <section id="automation-workspace-panel" aria-label={t("automationAdvancedPolicies")} className="min-w-0 space-y-4">
       <p className="max-w-3xl text-sm opacity-70">{t("automationAdvancedPoliciesDescription")}</p>
-      <Suspense fallback={<p>{t("loading")}</p>}><RulesView /></Suspense>
+      <RulesView />
     </section> : <section id="automation-workspace-panel" aria-label={t("automationIntents")} className="min-w-0 space-y-3">
       <p className="flex items-start gap-2 rounded-[var(--zc-radius-panel)] border border-[var(--zc-info-border)] bg-[var(--zc-info-soft)] px-3.5 py-2.5 text-xs leading-5 text-[var(--zc-text-secondary)]">
         <ShieldCheck size={15} className="mt-0.5 shrink-0 text-[var(--zc-success-text)]" aria-hidden="true" />
         <span><strong className="font-semibold text-[var(--zc-text-primary)]">{t("automationFixedPolicy")}</strong> · {t("automationPolicyReviewDetail")}</span>
       </p>
       {(state.error || openError) && <p role="alert" className={`${warningSurface} rounded-xl p-3`}>{t(openError ? "automationOpenFailed" : state.error === "revision" ? "automationRevisionConflict" : "automationActionFailed")}</p>}
-      {state.loading ? <p role="status" className="zc-delayed-loading">{t("loading")}</p> : state.intents.length === 0 ? <div data-automation-empty className="v340-panel p-7"><span aria-hidden="true" className="mb-3 grid size-9 place-items-center rounded-[10px] border border-[var(--zc-primary-border)] bg-[var(--zc-primary-soft)] text-[var(--zc-primary-text)]"><Zap size={17} strokeWidth={1.75} aria-hidden="true" /></span><h2 className="font-semibold">{t("automationIntentEmptyTitle")}</h2><p className="mt-1.5 text-sm text-[var(--zc-text-secondary)]">{t("automationEmptyDescription")}</p><div className="mt-4"><Button variant="secondary" disabled={Boolean(state.busy)} onClick={() => setEditor("new")}><Plus size={14} aria-hidden="true" />{t("automationCreateFirstIntentAction")}</Button></div></div> : <div className="space-y-2.5">{state.intents.map((intent) => {
+      {state.loading ? <DelayedStatus>{t("loading")}</DelayedStatus> : state.intents.length === 0 ? <div data-automation-empty className="v340-panel p-7"><span aria-hidden="true" className="mb-3 grid size-9 place-items-center rounded-[10px] border border-[var(--zc-primary-border)] bg-[var(--zc-primary-soft)] text-[var(--zc-primary-text)]"><Zap size={17} strokeWidth={1.75} aria-hidden="true" /></span><h2 className="font-semibold">{t("automationIntentEmptyTitle")}</h2><p className="mt-1.5 text-sm text-[var(--zc-text-secondary)]">{t("automationEmptyDescription")}</p><div className="mt-4"><Button variant="secondary" disabled={Boolean(state.busy)} onClick={() => setEditor("new")}><Plus size={14} aria-hidden="true" />{t("automationCreateFirstIntentAction")}</Button></div></div> : <div className="space-y-2.5">{state.intents.map((intent) => {
         const run = state.runs.find((item) => item.intentId === intent.id);
         const isPending = state.busy === intent.id;
         return <article key={intent.id} className="v340-panel grid gap-2.5 px-4 py-3.5">
@@ -111,7 +112,7 @@ export function AutomationWorkspace() {
           {intent.triggerState?.lastErrorCode === "automation_resource_deferred" && <p className="text-sm">{t("automationResourceDeferred")}</p>}
           {intent.triggerState?.lastErrorCode === "automation_scope_unavailable" && <p className="text-sm">{t("automationScopeBlocked")}</p>}
           {isPending && <p role="status">{t("automationPendingDescription")}</p>}
-          {run && <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--zc-divider)] pt-2"><div className="space-y-1"><p className="text-xs font-medium">{t("automationLatestRun")} · {t(run.errorCode === "automation_review_pending" ? "automationReviewPendingSkip" : run.status === "blocked" ? "automationRunBlocked" : run.status === "failed" ? "automationIntentRunFailed" : run.requiresPlanRefresh ? "automationRunAnalysisQueued" : "automationRunReady")}</p><p className="text-xs text-[var(--zc-text-secondary)]">{t(run.triggerKind === "schedule" ? "automationScheduled" : run.triggerKind === "managed_scope_change" ? "automationFilesChanged" : "automationManual")} · {new Date(run.createdAt * 1000).toLocaleString(language)} · {t("automationReviewRequired")}</p>
+          {run && <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--zc-divider)] pt-2"><div className="space-y-1"><p className="text-xs font-medium">{t("automationLatestRun")} · {t(run.errorCode === "automation_review_pending" ? "automationReviewPendingSkip" : run.status === "blocked" ? "automationRunBlocked" : run.status === "failed" ? "automationIntentRunFailed" : run.analysisBlockerCode && run.queuedAnalysisCount > 0 ? "automationAnalysisPartial" : run.requiresPlanRefresh ? "automationRunAnalysisQueued" : "automationRunReady")}{run.queuedAnalysisCount > 0 && ` · ${run.queuedAnalysisCount.toLocaleString()}`}</p><p className="text-xs text-[var(--zc-text-secondary)]">{t(run.triggerKind === "schedule" ? "automationScheduled" : run.triggerKind === "managed_scope_change" ? "automationFilesChanged" : "automationManual")} · {new Date(run.createdAt * 1000).toLocaleString(language)} · {t("automationReviewRequired")}</p>
             {run.analysisBlockerCode && <p className="text-sm">{t(run.analysisBlockerCode === "managed_scope_missing" ? "automationManagedScopeMissing" : run.analysisBlockerCode === "automation_analysis_admission_unconfirmed" ? "automationAnalysisUnconfirmed" : "automationAnalysisBlocked")}</p>}
             {run.errorCode === "automation_scope_unavailable" && <p className="text-sm">{t("automationScopeBlocked")}</p>}
             {run.requiresPlanRefresh && <p className="text-sm opacity-70">{t("automationRefreshInOrganize")}</p>}</div>

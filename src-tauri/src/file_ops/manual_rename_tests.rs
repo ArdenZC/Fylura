@@ -329,3 +329,42 @@ fn m1_r4_manual_rename_windows_sharing_denial_keeps_source() {
     assert_eq!(fs::read(&fixture.source).unwrap(), b"owned fixture");
     fixture.finish();
 }
+
+#[cfg(windows)]
+#[test]
+fn windows_case_only_manual_rename_round_trips_with_the_same_identity() {
+    let f = Fixture::new();
+    let db = &f.db;
+    let new_name = f.source.with_file_name("Original.txt");
+    assert!(crate::fs_safety::case_alias(&f.source, &new_name));
+    assert!(!crate::fs_safety::case_alias(&new_name, &f.source));
+    assert!(!crate::fs_safety::case_alias(&f.source, &f.source));
+    let alias = f.source.with_file_name("another.txt");
+    fs::hard_link(&f.source, &alias).unwrap();
+    assert!(!crate::fs_safety::case_alias(&f.source, &alias));
+    fs::remove_file(alias).unwrap();
+    let preview = db
+        .get_manual_rename_operation_preview(&f.id, "Original.txt")
+        .unwrap();
+    let request = resolve_execute_selections(db, f.selection(&preview)).unwrap();
+    let result = execute_moves_with_persistence(db, request).unwrap();
+    assert_eq!(
+        result.logs[0].status, "success",
+        "{:?}",
+        result.logs[0].error_message
+    );
+    let target = f.source.with_file_name("Original.txt");
+    assert_eq!(
+        target.canonicalize().unwrap().file_name(),
+        target.file_name()
+    );
+    let restored =
+        restore_moves_with_persistence(db, RestoreMovesRequest { logs: result.logs }).unwrap();
+    assert_eq!(restored.restored, 1, "{:?}", restored.logs[0].restore_error);
+    assert_eq!(
+        f.source.canonicalize().unwrap().file_name(),
+        f.source.file_name()
+    );
+    assert_eq!(fs::read(&f.source).unwrap(), b"owned fixture");
+    f.finish();
+}

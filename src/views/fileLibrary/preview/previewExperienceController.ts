@@ -10,6 +10,7 @@ import type {
   PreviewTerminalCondition,
   PreviewWarning
 } from "../../../types/fileWorkspace";
+import { PreviewReadAhead } from "./previewReadAhead";
 import type { FileWorkspaceController } from "../../../fileWorkspace";
 import type { PreviewSourceProjection } from "./previewSource";
 import {
@@ -91,16 +92,26 @@ export interface PreviewExperienceState {
   readonly phase: PreviewExperiencePhase;
   readonly navigation: PreviewSiblingNavigationState | null;
   readonly navigationBusy: boolean;
+  /** A completed move is waiting for the list's matching focus and neighbors. */
+  readonly awaitingSibling?: boolean;
 }
 
 export type PreviewOpenPreparation = () => void;
 
 export interface PreviewSpaceEvent {
   readonly altKey: boolean;
+  readonly ctrlKey?: boolean;
+  readonly metaKey?: boolean;
+  readonly shiftKey?: boolean;
+  readonly keyCode?: number;
   readonly defaultPrevented?: boolean;
   readonly isComposing?: boolean;
   readonly repeat?: boolean;
   readonly target: EventTarget | null;
+}
+
+interface SiblingMove {
+  queued?: { direction: PreviewSiblingDirection; deadline: number };
 }
 
 const CLOSED_STATE: PreviewExperienceState = {
@@ -118,6 +129,7 @@ const CLOSED_STATE: PreviewExperienceState = {
 
 const PREVIEW_SNAPSHOT_OBSERVATION_INTERVAL_MS = 250;
 const MAX_PREVIEW_SNAPSHOT_OBSERVATIONS = 16;
+const SIBLING_KEY_LIFETIME_MS = 400;
 
 interface PendingPreviewSnapshotObservation {
   readonly epoch: number;
@@ -143,7 +155,17 @@ export class PreviewExperienceController {
   private disposedValue = false;
   private nextRequest = 0;
   private siblingNavigationValue: PreviewSiblingNavigationProjection | null = null;
-  private navigationBusyValue = false;
+  private readonly readAhead = new PreviewReadAhead();
+  private moving: SiblingMove | null = null;
+  private pendingTurn: {
+    queued?: SiblingMove["queued"];
+    deadline: number;
+    expectedIndex: number;
+    previousKey: string;
+    generation: string;
+    epoch: number;
+    expiry?: ReturnType<typeof setTimeout>;
+  } | null = null;
   private pinnedSiblingObservationPending = false;
   private pinHandoffPromise: Promise<boolean> | null = null;
   private previewObservationValue: PendingPreviewSnapshotObservation | null = null;
@@ -226,6 +248,11 @@ export class PreviewExperienceController {
     if (!this.stateValue.visible || sameSource(this.stateValue.source, source)) return;
     if (this.stateValue.host === "pinned") {
       if (!this.pinnedSiblingObservationPending) return;
+      if (this.pendingTurn && performance.now() >= this.pendingTurn.deadline) {
+        this.clearPendingTurn();
+        this.emit();
+        return;
+      }
       this.pinnedSiblingObservationPending = false;
     }
     this.publishSource(source);
@@ -269,28 +296,111 @@ export class PreviewExperienceController {
   }
 
   async moveSibling(direction: PreviewSiblingDirection) {
-    const navigation = this.siblingNavigationValue;
-    const state = this.stateWithNavigation();
-    if (navigation === null || state.navigation === null || this.navigationBusyValue) return false;
-    const available = direction === "previous"
-      ? state.navigation.previousAvailable
-      : state.navigation.nextAvailable;
-    if (!available) return false;
-
-    this.navigationBusyValue = true;
-    if (this.stateValue.host === "pinned") this.pinnedSiblingObservationPending = true;
-    this.emit();
-    try {
-      const moved = await navigation.move(direction);
-      if (!moved) this.pinnedSiblingObservationPending = false;
-      return moved;
-    } catch (error) {
-      this.pinnedSiblingObservationPending = false;
-      throw error;
-    } finally {
-      this.navigationBusyValue = false;
+    // Coalesce key repeats while an owner is fetching a page. Never replay
+    // the whole keyboard backlog after a slow disk or directory responds.
+    if (this.moving) {
+      this.moving.queued = { direction, deadline: performance.now() + SIBLING_KEY_LIFETIME_MS };
+      return false;
+    }
+    // A successful move can settle before React publishes focus and neighbors.
+    // Replace the queued key in this gap instead of moving from the old row.
+    if (this.pendingTurn) {
+      const now = performance.now();
+      if (now < this.pendingTurn.deadline) {
+        this.pendingTurn.deadline = now + SIBLING_KEY_LIFETIME_MS;
+        this.pendingTurn.queued = { direction, deadline: this.pendingTurn.deadline };
+        clearTimeout(this.pendingTurn.expiry);
+        this.pendingTurn.expiry = undefined;
+        this.emit();
+        return false;
+      }
+      this.clearPendingTurn();
       this.emit();
     }
+    const navigation = this.siblingNavigationValue;
+    const state = this.stateWithNavigation();
+    if (!navigation || !state.navigation) return false;
+    const next = direction === "next";
+    if (!(next ? state.navigation.nextAvailable : state.navigation.previousAvailable)) return false;
+
+    const move: SiblingMove = {};
+    this.moving = move;
+    if (state.host === "pinned") this.pinnedSiblingObservationPending = true;
+    this.emit();
+    let moved = false;
+    try {
+      moved = await navigation.move(direction);
+      return moved;
+    } finally {
+      if (this.moving === move) {
+        this.moving = null;
+        if (moved) this.readAhead.direction = direction;
+        else this.pinnedSiblingObservationPending = false;
+        // Even a synchronous owner can return before the list commits. A
+        // second key in that interval must never re-use the previous cursor.
+        const now = performance.now();
+        const queued = move.queued && move.queued.deadline > now ? move.queued : undefined;
+        if (moved && (queued || this.stateValue.frontendEpoch === state.frontendEpoch
+          || !this.stateWithNavigation().navigation)) {
+          this.pendingTurn = {
+            // Waiting for the new cursor has its own deadline. Never replay a
+            // key that expired while reading a slow directory.
+            queued,
+            deadline: now + SIBLING_KEY_LIFETIME_MS,
+            expectedIndex: navigation.currentIndex + (next ? 1 : -1),
+            previousKey: navigation.currentKey,
+            generation: navigation.generation,
+            epoch: state.frontendEpoch + 1
+          };
+        }
+        this.emit();
+      }
+    }
+  }
+
+  private clearPendingTurn() {
+    clearTimeout(this.pendingTurn?.expiry);
+    this.pendingTurn = null;
+    this.pinnedSiblingObservationPending = false;
+  }
+
+  private resumeTurn() {
+    // Focus and the matching projection can be published in either order.
+    const pending = this.pendingTurn;
+    if (!pending) return;
+    const { source, frontendEpoch, navigation } = this.stateWithNavigation();
+    const now = performance.now();
+    const remaining = pending.deadline - now;
+    if (remaining <= 0 || source?.generation !== pending.generation
+      || frontendEpoch > pending.epoch) {
+      this.clearPendingTurn();
+      this.emit();
+      return;
+    }
+    if (!navigation || frontendEpoch !== pending.epoch) {
+      // Release busy controls even if the owner never publishes another row.
+      pending.expiry ??= setTimeout(() => {
+        if (this.pendingTurn !== pending) return;
+        this.clearPendingTurn();
+        this.emit();
+      }, Math.ceil(remaining));
+      return;
+    }
+    this.clearPendingTurn();
+    const queued = pending.queued;
+    if (queued && queued.deadline > now && navigation.currentIndex === pending.expectedIndex
+      && navigation.currentKey !== pending.previousKey
+      && (queued.direction === "next" ? navigation.nextAvailable : navigation.previousAvailable)) {
+      void this.moveSibling(queued.direction).catch(() => false);
+    } else {
+      this.emit();
+    }
+  }
+
+  private resetNavigation() {
+    this.readAhead.direction = "next";
+    this.moving = null;
+    this.clearPendingTurn();
   }
 
   setDetailsOpen(detailsOpen: boolean) {
@@ -358,6 +468,7 @@ export class PreviewExperienceController {
     }
 
     const nextEpoch = captured.frontendEpoch + 1;
+    this.resetNavigation();
     this.stateValue = {
       ...captured,
       host: "pinned",
@@ -385,7 +496,7 @@ export class PreviewExperienceController {
     const source = captured.source;
     if (source === null) return false;
     const nextEpoch = captured.frontendEpoch + 1;
-    this.pinnedSiblingObservationPending = false;
+    this.resetNavigation();
     this.stopPreviewObservation();
     this.stateValue = {
       ...captured,
@@ -406,7 +517,7 @@ export class PreviewExperienceController {
     this.stopPreviewObservation();
     if (!this.stateValue.visible) return false;
     const previewId = this.stateValue.previewId;
-    this.pinnedSiblingObservationPending = false;
+    this.resetNavigation();
     this.siblingNavigationValue = null;
     this.stateValue = {
       ...CLOSED_STATE,
@@ -550,7 +661,19 @@ export class PreviewExperienceController {
       timer: null
     };
     this.previewObservationValue = observation;
-    this.requestPreviewObservation(observation);
+    // startPreview returns the final snapshot itself. Avoid a racing second
+    // IPC and duplicate renders on fast turns, especially large Office trees.
+    // Progressive folder summaries and unknown/remote sources keep their
+    // immediate observation. No source authorization depends on this hint.
+    if (source.entryKind === "file"
+        && (source.materialization === "local" || source.materialization === "boundary_readable")) {
+      observation.timer = setTimeout(() => {
+        observation.timer = null;
+        this.requestPreviewObservation(observation);
+      }, 80);
+    } else {
+      this.requestPreviewObservation(observation);
+    }
   }
 
   private requestPreviewObservation(observation: PendingPreviewSnapshotObservation) {
@@ -567,6 +690,13 @@ export class PreviewExperienceController {
         if (!this.isPreviewObservationCurrent(observation)) return;
         if (snapshot === null || snapshot.previewId !== observation.previewId) {
           this.stopPreviewObservationIfCurrent(observation.epoch, observation.source, observation.previewId);
+          return;
+        }
+        // A ready Office layout is already on its way from startPreview.
+        // Publishing the poll copy would paginate the same opening twice.
+        const view = snapshot.representation?.representation;
+        if (snapshot.state === "ready" && view?.family === "text" && view.office) {
+          this.stopPreviewObservation();
           return;
         }
         this.publishSnapshot(observation.epoch, observation.source, snapshot);
@@ -666,26 +796,34 @@ export class PreviewExperienceController {
 
   private emit() {
     const state = this.stateWithNavigation();
+    this.readAhead.update(state, this.siblingNavigationValue);
     for (const listener of this.listeners) listener(state);
+    if (this.pendingTurn) queueMicrotask(() => this.resumeTurn());
   }
 
   private stateWithNavigation(): PreviewExperienceState {
     return {
       ...this.stateValue,
       navigation: previewSiblingNavigationState(this.siblingNavigationValue, this.stateValue.source),
-      navigationBusy: this.navigationBusyValue
+      navigationBusy: this.moving !== null || !!this.pendingTurn?.queued,
+      awaitingSibling: this.pendingTurn !== null
     };
   }
+}
+
+function plainSpace(event: PreviewSpaceEvent) {
+  return !event.defaultPrevented && !event.isComposing && event.keyCode !== 229
+    && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.repeat;
 }
 
 export function isPreviewWorkspaceSpaceEligible(
   event: PreviewSpaceEvent
 ) {
-  if (event.defaultPrevented === true || event.isComposing === true || event.altKey || event.repeat === true) return false;
-  const target = event.target instanceof HTMLElement ? event.target : null;
+  if (!plainSpace(event)) return false;
+  const target = event.target instanceof Element ? event.target : null;
   if (target === null) return true;
   return target.closest(
-    "input, textarea, select, [contenteditable='true'], [role='textbox'], [role='menu'], [role='dialog'], [aria-modal='true']"
+    "input, textarea, select, [contenteditable]:not([contenteditable='false']), [role='textbox'], [role='menu'], [role='dialog'], [aria-modal='true']"
   ) === null;
 }
 
@@ -693,7 +831,7 @@ const FLOATING_PREVIEW_INTERACTIVE_SELECTOR = [
   "input",
   "textarea",
   "select",
-  "[contenteditable='true']",
+  "[contenteditable]:not([contenteditable='false'])",
   "[role='textbox']",
   "button",
   "a[href]",
@@ -704,14 +842,18 @@ const FLOATING_PREVIEW_INTERACTIVE_SELECTOR = [
   "[role='radio']",
   "[role='switch']",
   "[role='tab']",
-  "[role='link']"
+  "[role='link']",
+  "[role='slider']",
+  "[data-preview-editing='true']",
+  "audio[controls]",
+  "video[controls]"
 ].join(", ");
 
 export function isFloatingPreviewCloseSpaceEligible(
   event: PreviewSpaceEvent
 ) {
-  if (event.defaultPrevented === true || event.isComposing === true || event.altKey || event.repeat === true) return false;
-  const target = event.target instanceof HTMLElement ? event.target : null;
+  if (!plainSpace(event)) return false;
+  const target = event.target instanceof Element ? event.target : null;
   if (target === null) return true;
   return target.closest(FLOATING_PREVIEW_INTERACTIVE_SELECTOR) === null;
 }
@@ -836,7 +978,7 @@ function phaseForSnapshot(snapshot: PreviewSnapshot): PreviewExperiencePhase {
 
   const representation = snapshot.representation?.representation;
   if (representation === undefined) return "metadata_fallback";
-  if (["text", "safe_html", "structured_tree", "table", "image", "pdf", "folder_summary", "archive_tree", "native_opaque"].includes(representation.family)) return "content";
+  if (["text", "safe_html", "structured_tree", "table", "image", "media", "pdf", "folder_summary", "archive_tree", "native_opaque"].includes(representation.family)) return "content";
   if (representation.family !== "metadata") return "unsupported_representation";
   return phaseForEligibility(representation.metadata.readEligibility);
 }

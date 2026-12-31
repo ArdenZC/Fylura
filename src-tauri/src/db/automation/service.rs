@@ -184,7 +184,9 @@ impl Database {
                 Ok((queued, blocker)) => {
                     run.queued_analysis_count = queued;
                     run.analysis_blocker_code = blocker;
-                    run.status = if run.analysis_blocker_code.is_some() {
+                    // The run records orchestration, not completion of analysis.
+                    // Keep the blocker visible for candidates we could not queue.
+                    run.status = if queued == 0 && run.analysis_blocker_code.is_some() {
                         "blocked"
                     } else {
                         "completed"
@@ -222,11 +224,14 @@ impl Database {
         let mut readiness_by_scope = std::collections::HashMap::new();
         let mut eligible = Vec::new();
         let mut blocker = None;
+        let mut index_lookup = conn.prepare(
+            "SELECT EXISTS(SELECT 1 FROM global_entries WHERE path_normalized=?1 AND is_stale=0)",
+        )?;
         for (item, path) in candidates {
             let normalized = crate::global_index::models::normalize_path(&path);
             // Match the existing enqueue owner's most-specific enabled path,
             // including scopes that have not yet created a managed-entry link.
-            let indexed: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM global_entries WHERE path_normalized=?1 AND is_stale=0)", [&normalized], |row| row.get(0))?;
+            let indexed: bool = index_lookup.query_row([&normalized], |row| row.get(0))?;
             if !indexed {
                 blocker.get_or_insert("managed_scope_missing".into());
                 continue;
@@ -265,6 +270,7 @@ impl Database {
                 }
             }
         }
+        drop(index_lookup);
         drop(conn);
         let mut queued = 0;
         for batch in eligible.chunks(100) {

@@ -22,11 +22,12 @@ export function useBrowseManagementSurface(source: BrowseSourceOwner, enabled: b
     browseSource: source, folderFilterRef, previewEntry,
     directorySelection: source.directorySelection,
     count: source.selectedCount,
-    hasDirectorySelection: Math.max(0, (source.directorySelection?.directoryCount ?? 0) - source.entries.filter(
-      (entry) => entry.entryKind === "directory" && source.directorySelection?.excludedEntryIds.has(entry.entryRef.entryId),
-    ).length) > 0 || source.entries.some(
-      (entry) => source.selectedIds.has(entry.entryRef.entryId) && entry.entryKind === "directory",
-    ),
+    hasDirectorySelection: source.selectedEntries.some(entry => entry.entryKind === "directory")
+      || (!!source.directorySelection?.excludedEntryIds.size
+        ? source.directorySelection.directoryCount > source.entries.filter(
+          entry => entry.entryKind === "directory" && source.directorySelection?.excludedEntryIds.has(entry.entryRef.entryId)
+        ).length
+        : (source.directorySelection?.directoryCount ?? 0) > 0),
     refs: [...source.selectedEntryRefs],
     browse: source.sessionId && source.currentPathRef
       ? { sessionId: source.sessionId, pathRef: source.currentPathRef } : undefined,

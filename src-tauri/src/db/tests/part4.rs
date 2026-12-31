@@ -1802,6 +1802,27 @@ fn dedupe_authority_is_global_and_diagnostic_root_runs_cannot_replace_it() {
         .expect("publish global run");
     assert_eq!(db.get_dedupe_authority().expect("healthy authority").status, "healthy");
 
+    let root_id = "authority-root-a";
+    let batch = db.begin_watcher_revision(root_id).unwrap().unwrap();
+    assert_eq!(db.get_dedupe_authority().unwrap().status, "rebuild_required");
+    let unchanged = db.apply_watcher_exact_mutations(
+        root_id, batch.watcher_revision, &[], &Default::default(),
+    ).unwrap();
+    assert!(db.complete_applied_watcher_batch(&batch, &unchanged).unwrap());
+    let preserved = db.get_dedupe_authority().unwrap();
+    assert_eq!(preserved.status, "healthy");
+    assert_eq!(preserved.last_authoritative_run_id.as_ref(), Some(&authoritative.id));
+
+    // A second writer must invalidate the first batch's proof of no change.
+    let batch = db.begin_watcher_revision(root_id).unwrap().unwrap();
+    let unchanged = db.apply_watcher_exact_mutations(
+        root_id, batch.watcher_revision, &[], &Default::default(),
+    ).unwrap();
+    let concurrent = db.begin_watcher_revision("authority-root-b").unwrap().unwrap();
+    assert!(db.complete_watcher_revision("authority-root-b", concurrent.watcher_revision).unwrap());
+    assert!(db.complete_applied_watcher_batch(&batch, &unchanged).unwrap());
+    assert_eq!(db.get_dedupe_authority().unwrap().status, "rebuild_required");
+
     let before = db
         .get_dedupe_authority()
         .expect("authority revision before unhealthy root");

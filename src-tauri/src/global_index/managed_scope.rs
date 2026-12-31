@@ -78,8 +78,9 @@ impl Database {
             params![path],
             map_managed_scope,
         )?;
-
+        super::managed_worker::retire_changed_scope_claims(&transaction)?;
         transaction.commit()?;
+        drop(conn);
         let backfill_result = backfill_managed_scope(self, &scope);
         self.notify_managed_ai_control_wake();
         backfill_result?;
@@ -89,20 +90,27 @@ impl Database {
     pub fn remove_managed_scope(&self, id: &str) -> Result<bool, DbError> {
         let mut conn = self.conn()?;
         let transaction = conn.transaction()?;
+        // Resolve the affected IDs before the membership cascade. A disabled
+        // sibling can still own history, and user corrections are never cache.
         transaction.execute(
-            "UPDATE ai_jobs SET status = 'canceled', completed_at = ?2, last_error = 'managed_scope_removed' WHERE managed_scope_id = ?1 AND status IN ('pending', 'running')",
-            params![id, unix_now()],
+            r#"
+            DELETE FROM ai_analysis_state
+            WHERE user_corrected = 0
+              AND global_entry_id IN (
+                  SELECT owned.global_entry_id FROM managed_entries owned
+                  WHERE owned.managed_scope_id = ?1
+                    AND NOT EXISTS (
+                        SELECT 1 FROM managed_entries other
+                        WHERE other.global_entry_id = owned.global_entry_id
+                          AND other.managed_scope_id <> ?1
+                    )
+              )
+            "#,
+            params![id],
         )?;
-        transaction.execute(
-            "UPDATE ai_job_items SET status = 'canceled', updated_at = ?2, last_error = 'managed_scope_removed' WHERE job_id IN (SELECT id FROM ai_jobs WHERE managed_scope_id = ?1)",
-            params![id, unix_now()],
-        )?;
+        // The existing foreign keys remove only this scope's jobs and items.
         let removed =
             transaction.execute("DELETE FROM managed_scopes WHERE id = ?1", params![id])?;
-        transaction.execute(
-            "DELETE FROM ai_analysis_state WHERE global_entry_id NOT IN (SELECT DISTINCT global_entry_id FROM managed_entries WHERE enabled = 1)",
-            [],
-        )?;
         transaction.commit()?;
         self.notify_managed_ai_control_wake();
         Ok(removed > 0)
@@ -148,20 +156,23 @@ impl Database {
             "UPDATE managed_entries SET enabled = ?2, updated_at = ?3 WHERE managed_scope_id = ?1",
             params![request.id, bool_to_i64(enabled), now],
         )?;
+        super::managed_worker::retire_changed_scope_claims(&transaction)?;
         if !enabled || (!allow_local_ai && !allow_cloud_ai) {
             transaction.execute(
                 "UPDATE ai_jobs SET status = 'blocked_by_policy', started_at = NULL, completed_at = ?2, last_error = 'managed_scope_policy_disabled' WHERE managed_scope_id = ?1 AND status IN ('pending', 'running')",
                 params![request.id, now],
             )?;
             transaction.execute(
-                "UPDATE ai_job_items SET status = 'blocked_by_policy', last_error = 'managed_scope_policy_disabled', updated_at = ?2 WHERE job_id IN (SELECT id FROM ai_jobs WHERE managed_scope_id = ?1)",
+                "UPDATE ai_job_items SET status = 'blocked_by_policy', last_error = 'managed_scope_policy_disabled', updated_at = ?2
+                 WHERE job_id IN (SELECT id FROM ai_jobs WHERE managed_scope_id = ?1 AND status = 'blocked_by_policy')",
                 params![request.id, now],
             )?;
             transaction.execute(
                 r#"
                 UPDATE ai_analysis_state
                 SET status = 'blocked_by_policy', last_error = 'managed_scope_policy_disabled', updated_at = ?2
-                WHERE global_entry_id IN (SELECT global_entry_id FROM ai_jobs WHERE managed_scope_id = ?1)
+                WHERE user_corrected = 0
+                  AND global_entry_id IN (SELECT global_entry_id FROM ai_jobs WHERE managed_scope_id = ?1 AND status = 'blocked_by_policy')
                   AND NOT EXISTS (
                       SELECT 1 FROM ai_jobs job
                       WHERE job.global_entry_id = ai_analysis_state.global_entry_id
@@ -181,7 +192,7 @@ impl Database {
                 params![request.id, now],
             )?;
             transaction.execute(
-                "UPDATE ai_analysis_state SET status = 'pending', last_error = NULL, updated_at = ?2 WHERE global_entry_id IN (SELECT global_entry_id FROM ai_jobs WHERE managed_scope_id = ?1) AND status = 'blocked_by_policy'",
+                "UPDATE ai_analysis_state SET status = 'pending', last_error = NULL, updated_at = ?2 WHERE global_entry_id IN (SELECT global_entry_id FROM ai_jobs WHERE managed_scope_id = ?1) AND status = 'blocked_by_policy' AND user_corrected = 0",
                 params![request.id, now],
             )?;
         }
@@ -228,6 +239,7 @@ impl Database {
             },
         )?;
         Ok(AiManagementStatus {
+            worker_state: None,
             enabled_scope_count,
             managed_entry_count,
             pending_job_count,
@@ -242,14 +254,29 @@ impl Database {
     }
 }
 
+// In BINARY order all descendants are in [dir/, dir0). The range and
+// the (path, rowid) cursor use the existing path index, including ties
+// from different volumes. Exact matches cover a single-file scope too.
+pub(super) const BACKFILL_SQL: &str = r#"
+    SELECT volume_id, platform_file_id, parent_platform_file_id, name, path,
+           extension, is_directory, size, created_at_fs, modified_at_fs,
+           file_attributes, is_hidden, is_system, source_provider, last_seen_at,
+           id, path_normalized, rowid
+    FROM global_entries INDEXED BY idx_global_entries_path_normalized
+    WHERE is_stale = 0
+      AND path_normalized >= ?4 AND path_normalized < ?2
+      AND (path_normalized = ?1 OR path_normalized >= ?3)
+      AND (path_normalized, rowid) > (?4, ?5)
+    ORDER BY path_normalized, rowid
+    LIMIT ?6
+"#;
+
 fn backfill_managed_scope(db: &Database, scope: &ManagedScope) -> Result<(), DbError> {
     const BATCH_SIZE: i64 = 512;
-    let normalized_scope = normalize_path(&scope.path);
-    let pattern = format!(
-        "{}%",
-        escape_like(normalized_scope.trim_end_matches('/')) + "/"
-    );
-    let mut last_id = String::new();
+    let base = scope.path.trim_end_matches('/');
+    let children = format!("{base}/");
+    let upper = format!("{base}0");
+    let mut cursor = (scope.path.clone(), i64::MIN);
     let mut remaining_initial_jobs =
         if scope.enabled && (scope.allow_local_ai || scope.allow_cloud_ai) {
             INITIAL_MANAGED_AI_JOB_LIMIT
@@ -257,37 +284,49 @@ fn backfill_managed_scope(db: &Database, scope: &ManagedScope) -> Result<(), DbE
             0
         };
     loop {
+        // Read and bind each page in the same short write transaction.
+        // A concurrent revocation or move must not be undone by a stale page.
+        let mut conn = db.conn()?;
+        let transaction =
+            conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let current = transaction
+            .query_row(
+                "SELECT id, path, global_entry_id, enabled, allow_local_ai, allow_cloud_ai,
+                    created_at, updated_at FROM managed_scopes WHERE id = ?1",
+                params![scope.id],
+                map_managed_scope,
+            )
+            .optional()?;
+        if current.as_ref() != Some(scope) {
+            return Err(DbError::Validation(
+                "managed scope changed during backfill".into(),
+            ));
+        }
         let entries = {
-            let conn = db.conn()?;
-            let mut statement = conn.prepare(
-                r#"
-                SELECT volume_id, platform_file_id, parent_platform_file_id, name, path,
-                       extension, is_directory, size, created_at_fs, modified_at_fs,
-                       file_attributes, is_hidden, is_system, source_provider, last_seen_at,
-                       id
-                FROM global_entries
-                WHERE is_stale = 0
-                  AND id > ?3
-                  AND (path_normalized = ?1 OR path_normalized LIKE ?2 ESCAPE '~')
-                ORDER BY id
-                LIMIT ?4
-                "#,
-            )?;
+            let mut statement = transaction.prepare_cached(BACKFILL_SQL)?;
             let rows = statement.query_map(
-                params![normalized_scope, pattern, last_id, BATCH_SIZE],
-                |row| Ok((global_entry_input_from_row(row)?, row.get::<_, String>(15)?)),
+                params![scope.path, upper, children, cursor.0, cursor.1, BATCH_SIZE],
+                |row| {
+                    Ok((
+                        global_entry_input_from_row(row)?,
+                        row.get::<_, String>(15)?,
+                        row.get::<_, String>(16)?,
+                        row.get::<_, i64>(17)?,
+                    ))
+                },
             )?;
             rows.collect::<Result<Vec<_>, _>>()?
         };
-        if entries.is_empty() {
+        let Some((_, _, path, rowid)) = entries.last() else {
             break;
-        }
-        last_id = entries.last().map(|(_, id)| id.clone()).unwrap_or_default();
-        let mut conn = db.conn()?;
-        let transaction = conn.transaction()?;
+        };
+        cursor = (path.clone(), *rowid);
         let policies = load_enabled_scope_policies(&transaction)?;
         let now = unix_now();
-        for (entry, entry_id) in &entries {
+        for (entry, entry_id, _, _) in &entries {
+            if !super::repository::path_is_within(&normalize_path(&entry.path), &scope.path) {
+                continue;
+            }
             upsert_managed_entry(&transaction, &scope.id, entry_id, scope.enabled, now)?;
             if remaining_initial_jobs > 0 && !entry.is_directory {
                 enqueue_ai_jobs_for_entry_with_scopes(&transaction, entry_id, entry, &policies)?;
@@ -299,6 +338,59 @@ fn backfill_managed_scope(db: &Database, scope: &ManagedScope) -> Result<(), DbE
             break;
         }
     }
+    Ok(())
+}
+
+/// An inode can move out of its scope without changing its metadata
+/// fingerprint. Retire only displaced links, including those in disabled
+/// scopes, so re-enabling a scope cannot revive their jobs.
+pub(super) fn retire_moved_memberships(
+    tx: &Transaction<'_>,
+    entry_id: &str,
+    normalized_path: &str,
+) -> Result<(), DbError> {
+    let mut statement = tx.prepare_cached(
+        "SELECT member.managed_scope_id, scope.path FROM managed_entries member
+         JOIN managed_scopes scope ON scope.id = member.managed_scope_id
+         WHERE member.global_entry_id = ?1",
+    )?;
+    let mut rows = statement.query(params![entry_id])?;
+    let mut displaced = Vec::new();
+    while let Some(row) = rows.next()? {
+        if !super::repository::path_is_within(normalized_path, &row.get::<_, String>(1)?) {
+            displaced.push(row.get::<_, String>(0)?);
+        }
+    }
+    drop(rows);
+    if displaced.is_empty() {
+        return Ok(());
+    }
+    let now = unix_now();
+    for id in displaced {
+        tx.execute(
+            "DELETE FROM managed_entries WHERE global_entry_id = ?1 AND managed_scope_id = ?2",
+            params![entry_id, id],
+        )?;
+        tx.execute(
+            "UPDATE ai_job_items SET status = 'stale', updated_at = ?3, last_error = 'managed_scope_moved'
+             WHERE job_id IN (SELECT id FROM ai_jobs WHERE global_entry_id = ?1 AND managed_scope_id = ?2)
+               AND status IN ('pending','running','completed','blocked_by_policy')",
+            params![entry_id, id, now],
+        )?;
+        tx.execute(
+            "UPDATE ai_jobs SET status = 'stale', completed_at = ?3, last_error = 'managed_scope_moved'
+             WHERE global_entry_id = ?1 AND managed_scope_id = ?2
+               AND status IN ('pending','running','completed','blocked_by_policy')",
+            params![entry_id, id, now],
+        )?;
+    }
+    tx.execute(
+        "UPDATE ai_analysis_state SET status = 'stale', updated_at = ?2, last_error = 'managed_scope_moved'
+         WHERE global_entry_id = ?1 AND user_corrected = 0 AND NOT EXISTS (
+             SELECT 1 FROM managed_entries WHERE global_entry_id = ?1 AND enabled = 1
+         )",
+        params![entry_id, now],
+    )?;
     Ok(())
 }
 
@@ -335,18 +427,6 @@ fn map_managed_scope(row: &rusqlite::Row<'_>) -> rusqlite::Result<ManagedScope> 
         created_at: row.get(6)?,
         updated_at: row.get(7)?,
     })
-}
-
-fn escape_like(value: &str) -> String {
-    value
-        .chars()
-        .fold(String::with_capacity(value.len()), |mut result, ch| {
-            if matches!(ch, '~' | '%' | '_') {
-                result.push('~');
-            }
-            result.push(ch);
-            result
-        })
 }
 
 fn bool_to_i64(value: bool) -> i64 {

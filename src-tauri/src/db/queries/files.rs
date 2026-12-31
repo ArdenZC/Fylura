@@ -459,8 +459,8 @@ impl Database {
                 WHERE is_stale = 0
                   AND (
                     path = ?1
-                    OR path LIKE ?2 ESCAPE '~'
-                    OR path LIKE ?3 ESCAPE '~'
+                    OR path GLOB ?2
+                    OR path GLOB ?3
                   )
                 "#,
             )?;
@@ -477,9 +477,8 @@ impl Database {
 
                 let normalized_path = normalize_path_text(path);
                 for candidate in path_lookup_candidates(path, &normalized_path) {
-                    let escaped_path = escape_like_pattern(&candidate);
-                    let slash_descendants = format!("{escaped_path}/%");
-                    let backslash_descendants = format!("{escaped_path}\\%");
+                    let slash_descendants = descendant_glob(&candidate, '/');
+                    let backslash_descendants = descendant_glob(&candidate, '\\');
                     removed +=
                         stmt.execute(params![candidate, slash_descendants, backslash_descendants])?;
                 }
@@ -516,19 +515,18 @@ impl Database {
                   AND last_seen_at < ?1
                   AND (
                     path = ?2
-                    OR path LIKE ?3 ESCAPE '~'
-                    OR path LIKE ?4 ESCAPE '~'
+                    OR path GLOB ?3
+                    OR path GLOB ?4
                   )
                 "#,
             )?;
 
             for candidate in path_lookup_candidates(root, &normalized_root) {
-                let escaped_path = escape_like_pattern(&candidate);
                 marked += stmt.execute(params![
                     scan_started_at,
                     candidate,
-                    descendant_like_pattern(&escaped_path, '/'),
-                    descendant_like_pattern(&escaped_path, '\\')
+                    descendant_glob(&candidate, '/'),
+                    descendant_glob(&candidate, '\\')
                 ])?;
             }
         }
@@ -679,7 +677,7 @@ impl Database {
         let is_dir = metadata.is_dir();
         let restored_at = current_unix_seconds();
         let target_candidates = path_lookup_candidates(&log.path_before, &normalized_target);
-        let mut conn = self.conn()?;
+        let mut conn = self.journal_conn()?;
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         crate::file_ops::validate_operation_restore_final_identity(log)
             .map_err(DbError::Validation)?;
@@ -1044,7 +1042,7 @@ impl Database {
 
         // Copy replacement Undo restores the prior destination object at the
         // same path, so its indexed row did not move. Finalize only the log.
-        let mut conn = self.conn()?;
+        let mut conn = self.journal_conn()?;
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         crate::file_ops::validate_operation_restore_final_identity(log)
             .map_err(DbError::Validation)?;
@@ -1119,7 +1117,7 @@ impl Database {
         let before_candidates = path_lookup_candidates(&log.path_before, &source_request.path);
         let after_candidates = path_lookup_candidates(&log.path_after, &target_request.path);
 
-        let mut conn = self.conn()?;
+        let mut conn = self.journal_conn()?;
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         crate::file_ops::validate_operation_restore_final_identity(log)
             .map_err(DbError::Validation)?;
@@ -2778,7 +2776,10 @@ fn operation_preview_from_indexed_with_id(
     } else {
         join_path_text(&target_directory, &new_name)
     };
+    let case_change = row.suggested_action == "Rename"
+        && crate::fs_safety::case_alias(Path::new(&row.path), Path::new(&target_path));
     if extension_blocking_reason.is_none()
+        && !case_change
         && normalize_path_for_compare_text(&row.path)
             == normalize_path_for_compare_text(&target_path)
     {
@@ -2797,7 +2798,7 @@ fn operation_preview_from_indexed_with_id(
         _ if is_move => "move",
         _ => "rename",
     };
-    let target_exists = Path::new(&target_path).symlink_metadata().is_ok();
+    let target_exists = !case_change && Path::new(&target_path).symlink_metadata().is_ok();
     let target_parent_exists = Path::new(&target_path)
         .parent()
         .map(|parent| parent.exists())

@@ -45,32 +45,35 @@ pub(crate) fn refresh_replacement_journal_identities(
     ) {
         return Ok(());
     }
-    let copy_replacement = matches!(
-        log.operation_type.as_str(),
-        "copy_replace" | "duplicate_replace"
-    );
-    let published = if copy_replacement {
-        file_namespace_fingerprint(Path::new(&log.path_after))
-            .map_err(|error| format!("published replacement identity unavailable: {error}"))?
-    } else {
-        file_operation_fingerprint(Path::new(&log.path_after), "replace")?
-    };
     let backup_path = crate::fs_safety::atomic_move::replacement_backup_path(
         Path::new(&log.path_before),
         Path::new(&log.path_after),
     );
-    let backup = if copy_replacement {
-        file_namespace_fingerprint(&backup_path)
-            .map_err(|error| format!("replacement backup identity unavailable: {error}"))?
-    } else {
-        file_operation_fingerprint(&backup_path, "replace")?
-    };
+    replacement_backup_identity_result(log, &backup_path).map_err(|failure| failure.message())?;
+    let copy_replacement = is_copy_replacement_log(log);
+    let same_volume_move =
+        !copy_replacement && restore_volume_relation(log) == RestoreVolumeRelation::SameVolume;
+    if !copy_replacement && !cfg!(target_os = "macos") && !same_volume_move {
+        return Ok(());
+    }
+    let published = file_namespace_fingerprint(Path::new(&log.path_after))
+        .map_err(|error| format!("published replacement identity unavailable: {error}"))?;
+    if cfg!(windows)
+        && (log.claim_platform_file_id.is_none()
+            || log.claim_platform_volume_id.is_none()
+            || log.claim_platform_file_id != published.platform_file_id
+            || log.claim_platform_volume_id != published.platform_volume_id)
+    {
+        return Err("published replacement no longer matches the claimed source".into());
+    }
+    if !copy_replacement && !cfg!(target_os = "macos") {
+        return Ok(());
+    }
     let expected_copy_hash = log.source_full_hash.clone();
     apply_source_fingerprint(log, &published);
     if copy_replacement {
         log.source_full_hash = expected_copy_hash;
     }
-    apply_target_fingerprint(log, &backup);
     Ok(())
 }
 

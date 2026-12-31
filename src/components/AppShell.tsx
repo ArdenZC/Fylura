@@ -40,7 +40,7 @@ import { PressMotion } from "./motion/PressMotion";
 import { SegmentedMotion } from "./motion/SegmentedMotion";
 import { CountBadge } from "./motion/CountBadge";
 import { prepareWorkspaceText } from "../utils/prepareWorkspaceText";
-import { playOverlayEnter, playOverlayExit, playLibraryEnter, playPageEnter, prefersReducedMotion } from "../utils/motion";
+import { playOverlayEnter, playOverlayExit, prefersReducedMotion } from "../utils/motion";
 import { AppearanceLayer } from "../appearance/AppearanceLayer";
 import { requestBatchRename, requestSettingsSection } from "./spotlight/commandRegistry";
 import { useCommandContext, useI18nContext, useNavigationContext, useThemeContext, useWindowContext } from "../contexts/AppContexts";
@@ -63,6 +63,7 @@ import { cn, focusVisibleState, statusToast, toastTone } from "../utils/tw";
 import { libraryScopeLabel, readableError } from "../utils/viewHelpers";
 import { projectAcceptedFileLibraryActivation } from "../utils/fileLibraryActivation";
 import { useSearchNavigationHandoff } from "../hooks/useSearchNavigationHandoff";
+import { useWindowsFolderHandoff } from "../hooks/useWindowsFolderHandoff";
 import type { SearchContinuation } from "../api/windowApi";
 import { FileLibraryExperienceProvider, useFileLibraryExperience } from "../views/fileLibrary/FileLibraryExperienceProvider";
 import { ScannerView } from "../views/scanner/ScannerView";
@@ -164,8 +165,12 @@ export function useNarrowRail() {
 export function AppShell() {
   const { isSearchMode, setIsCommandOpen, hotkeyLabel, isCommandOpen, platform } = useCommandContext();
   const { isCloseChoiceOpen, onCancelCloseChoice, requestClose, resolveCloseChoice } = useWindowContext();
-  const { view, setView } = useNavigationContext();
-  const [hasOpenedLibrary, setHasOpenedLibrary] = useState(view === "library");
+  const { view: requestedView, setView } = useNavigationContext();
+  // A single revealed Suspense boundary keeps the last complete workspace
+  // until the destination (including nested lazy modules) is ready to paint.
+  const view = useDeferredValue(requestedView);
+  const pending = view !== requestedView;
+  const [hasOpenedLibrary, setHasOpenedLibrary] = useState(false);
   const [continuation, setContinuation] = useState<SearchContinuation>();
   useLayoutEffect(() => { if (!isCommandOpen) setContinuation(undefined); }, [isCommandOpen]);
   const continueSearch = useCallback((seed: SearchContinuation) => {
@@ -176,20 +181,12 @@ export function AppShell() {
   // The spotlight is not a ModalPortal, so it participates in the same main
   // depth counter explicitly.
   useEffect(() => (isCommandOpen ? acquireMainDepth() : undefined), [isCommandOpen]);
-  const viewStageRef = useRef<HTMLDivElement | null>(null);
-  const viewMotionReadyRef = useRef(false);
   useLayoutEffect(() => {
-    if (!viewMotionReadyRef.current) {
-      viewMotionReadyRef.current = true;
-      return;
-    }
-    if (view === "library" && platform === "win32" && viewStageRef.current
-      && document.documentElement.dataset.appearance === "liquid") {
-      return playLibraryEnter(viewStageRef.current);
-    }
-    playPageEnter(viewStageRef.current);
-  }, [view]);
+    // Share the first read-only volume request with the picker while loading code.
+    if (!isSearchMode && requestedView === "library" && !hasOpenedLibrary) void mountedLocations.prepareEntry();
+  }, [hasOpenedLibrary, isSearchMode, requestedView]);
   const { language, t } = useI18nContext();
+  useWindowsFolderHandoff(!isSearchMode && platform === "win32", t("wbNavigationFailed"));
   const firstOverview = useRef(view === "scanner");
   useLayoutEffect(() => {
     const initial = firstOverview.current;
@@ -272,13 +269,14 @@ export function AppShell() {
             />
             <div className="zc-shell-body" data-sidebar-mode={sidebarMode}>
               <Sidebar
+                currentView={view}
                 groups={groups}
                 mode={sidebarMode}
                 canExpand={!narrow}
                 onExpand={() => { setSidebarHidden(false); setSidebarRail(false); }}
               />
-              <div className="zc-app-workspace">
-                <main data-workspace-view={view} data-flush={view === "library" || view === "settings" ? "true" : undefined}>
+              <Workspace pending={pending}>
+                <main data-workspace-view={view} inert={pending || undefined} data-flush={view === "library" || view === "settings" ? "true" : undefined}>
                   {view !== "library" && view !== "settings" && view !== "automation" && view !== "scanner" ? (
                     <ShellViewHeading
                       view={view}
@@ -343,20 +341,18 @@ export function AppShell() {
                     />
                   ) : null}
                   <ToastContainer />
-                  <div className={viewStageClass} ref={viewStageRef}>
+                  <div className={viewStageClass} data-workspace-stage>
                     {(hasOpenedLibrary || view === "library") && <div hidden={view !== "library"} className="h-full min-h-0 min-w-0">
                       <ViewErrorBoundary>
-                        <Suspense fallback={<ViewLoading />}>
-                          <LibraryStage active={view === "library"} />
-                        </Suspense>
+                        <LibraryStage active={view === "library"} />
                       </ViewErrorBoundary>
                     </div>}
                     {view !== "library" && <ViewErrorBoundary key={view}>
-                      <AppViewContent />
+                      <AppViewContent view={view} />
                     </ViewErrorBoundary>}
                   </div>
                 </main>
-              </div>
+              </Workspace>
             </div>
             {isCommandOpen && <CommandLauncher continuation={continuation} restoreFocusRef={spotlightTriggerRef} />}
             {isCloseChoiceOpen && (
@@ -598,17 +594,20 @@ function WindowsControls() {
 }
 
 export const Sidebar = memo(function Sidebar({
+  currentView,
   groups,
   mode = "expanded",
   canExpand = true,
   onExpand = () => undefined
 }: {
+  currentView?: View;
   groups: NavGroup[];
   mode?: SidebarMode;
   canExpand?: boolean;
   onExpand?: () => void;
 }) {
-  const { view, setView } = useNavigationContext();
+  const { view: requestedView, setView } = useNavigationContext();
+  const view = currentView ?? requestedView;
   const { t } = useI18nContext();
   const previewActionCount = useOrganizationPlanStore((state) => organizationPlanPendingReview(state.plans, state.activePlan));
   const operationLogs = useOperationQueueStore((state) => state.operationLogs);
@@ -724,8 +723,8 @@ export const Sidebar = memo(function Sidebar({
   }, [wsMenuOpen]);
 
   useEffect(() => {
-    if (floating && wsMenuOpen) wsMenuRef.current?.querySelector<HTMLButtonElement>('[role="menuitem"]')?.focus();
-  }, [floating, wsMenuOpen]);
+    if (wsMenuOpen) wsMenuRef.current?.querySelector<HTMLButtonElement>('[role="menuitem"]')?.focus({ preventScroll: true });
+  }, [wsMenuOpen]);
 
   function openAISettings() {
     openAIProcessingModeSettings(setView, requestSettingsSection);
@@ -814,7 +813,7 @@ export const Sidebar = memo(function Sidebar({
         {wsMenuOpen ? (
           <div className="zc-ws-popover" role="menu" aria-label={t("localWorkspace")}
             onKeyDown={event => {
-              if (!floating || !["ArrowUp", "ArrowDown", "Home", "End"].includes(event.key)) return;
+              if (!["ArrowUp", "ArrowDown", "Home", "End"].includes(event.key)) return;
               const entries = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'));
               const index = entries.indexOf(event.target as HTMLButtonElement);
               const next = event.key === "Home" ? 0 : event.key === "End" ? entries.length - 1
@@ -958,37 +957,24 @@ export const ToastContainer = memo(function ToastContainer() {
   );
 });
 
-// Keep the first deferred render local to the library, including on direct entry.
 const LibraryStage = memo(function LibraryStage({ active }: { active: boolean }) {
-  const ready = useDeferredValue(true, false);
-  useLayoutEffect(() => {
-    if (!active || ready) return;
-    // Start the read-only volume query on entry. The picker and navigation
-    // share the request even when it has just completed. Never probe locations on pointer hover.
-    void mountedLocations.prepareEntry();
-  }, [active, ready]);
-  return ready ? <FileLibraryWorkspace active={active} /> : <ViewLoading />;
+  return <FileLibraryWorkspace active={active} />;
 });
+
+function Workspace({ pending, children }: { pending: boolean; children: React.ReactNode }) {
+  return (
+    <div className="zc-app-workspace" aria-busy={pending || undefined}>
+      <Suspense fallback={<ViewLoading />}>{children}</Suspense>
+    </div>
+  );
+}
 
 function ViewLoading() {
   const { t } = useI18nContext();
   return <div role="status" className="zc-delayed-loading flex h-full min-h-32 items-center justify-center p-6 text-xs text-[var(--zc-text-tertiary)]"><span>{t("loading")}</span></div>;
 }
 
-// Only remember which lazy modules have rendered. No page state or DOM is retained.
-const renderedViews = new Set<View>();
-
-const AppViewContent = memo(function AppViewContent() {
-  const { view } = useNavigationContext();
-
-  // The parent is keyed by view. Let a cold module resolve in a deferred
-  // render without committing a Suspense fallback for each navigation.
-  // The native window opens on Overview. Include it in the shell commit to avoid a second layout.
-  const ready = useDeferredValue(true, view === "scanner" || renderedViews.has(view));
-  useEffect(() => {
-    if (ready) renderedViews.add(view);
-  }, [ready, view]);
-  const loading = <ViewLoading />;
+const AppViewContent = memo(function AppViewContent({ view }: { view: View }) {
   let content;
   if (view === "scanner") content = <ScannerView />;
   else if (view === "cleanup") content = <StorageCleanupView />;
@@ -998,7 +984,7 @@ const AppViewContent = memo(function AppViewContent() {
   else if (view === "restore") content = <RestoreView />;
   else if (view === "safe_trash") content = <RestoreView safeTrashOnly />;
   else content = <SettingsView />;
-  return <Suspense fallback={loading}>{ready ? content : loading}</Suspense>;
+  return content;
 });
 
 export function shouldShowAIProcessingModeStatus(state: AIProcessingModeState) {

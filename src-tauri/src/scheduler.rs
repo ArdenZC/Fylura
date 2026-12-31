@@ -89,6 +89,18 @@ impl ResourceHints {
             && self.provider_network <= available.provider_network
     }
 
+    // A waiting request only reserves dimensions it actually uses. Once a
+    // dimension is over its reduced limit, let existing leases drain there.
+    fn leaves_room_for(self, waiting: Self, available: Self) -> bool {
+        let spare = available.saturating_sub(waiting);
+        (waiting.cpu == 0 || self.cpu <= spare.cpu)
+            && (waiting.io == 0 || self.io <= spare.io)
+            && (waiting.open_handles == 0 || self.open_handles <= spare.open_handles)
+            && (waiting.decoder == 0 || self.decoder <= spare.decoder)
+            && (waiting.native_preview == 0 || self.native_preview <= spare.native_preview)
+            && (waiting.provider_network == 0 || self.provider_network <= spare.provider_network)
+    }
+
     fn saturating_add(self, other: Self) -> Self {
         Self {
             cpu: self.cpu.saturating_add(other.cpu),
@@ -1112,34 +1124,56 @@ impl WorkScheduler {
     }
 
     fn select_candidate_index(&self, state: &SchedulerState) -> Option<usize> {
-        let background = self.oldest_eligible_index(state, WorkClass::Background);
-        let background_pending = state
-            .queue
-            .iter()
-            .any(|queued| matches!(queued.request.class, WorkClass::Background));
-        if background_pending
-            && state.high_priority_grants_since_background
-                >= self.inner.config.background_fairness_after
-            && background.is_some()
-        {
-            return background;
+        let fair_turn = state.high_priority_grants_since_background
+            >= self.inner.config.background_fairness_after;
+        let mut background = None;
+        let mut reservation = None;
+        let mut background_policy = None;
+        for (index, queued) in state.queue.iter().enumerate() {
+            if queued.request.class != WorkClass::Background {
+                continue;
+            }
+            let policy = background_policy
+                .get_or_insert_with(|| self.policy_decision(WorkClass::Background));
+            if !policy.allow_background {
+                break;
+            }
+            let capacity = policy.effective_capacity.as_hints();
+            let needed = queued.request.resources;
+            if !needed.fits_in(capacity) {
+                continue;
+            }
+            let available = capacity.saturating_sub(state.granted);
+            if needed.fits_in(available) {
+                if fair_turn {
+                    return Some(index);
+                }
+                background = Some(index);
+                break;
+            }
+            if fair_turn {
+                // A stream of overlapping foreground leases can otherwise
+                // refill every released slot above the background limit.
+                // Recompute on each dispatch so cancellation or a policy
+                // change immediately removes an obsolete reservation.
+                reservation = Some((needed, available));
+                break;
+            }
         }
-        let foreground = self.oldest_eligible_index(state, WorkClass::Foreground);
-        if foreground.is_some() {
-            return foreground;
-        }
-        self.oldest_eligible_index(state, WorkClass::Interactive)
-            .or(background)
-    }
 
-    fn oldest_eligible_index(&self, state: &SchedulerState, class: WorkClass) -> Option<usize> {
-        state
-            .queue
-            .iter()
-            .enumerate()
-            .filter(|(_, queued)| queued.request.class == class)
-            .find(|(_, queued)| self.request_fits(state, &queued.request))
-            .map(|(index, _)| index)
+        let oldest = |class| {
+            state.queue.iter().position(|queued| {
+                let request = &queued.request;
+                request.class == class
+                    && reservation.is_none_or(|(needed, available)| {
+                        request.resources.leaves_room_for(needed, available)
+                    })
+                    && self.request_fits(state, request)
+            })
+        };
+        oldest(WorkClass::Foreground)
+            .or_else(|| oldest(WorkClass::Interactive))
+            .or(background)
     }
 
     fn grant_locked(&self, state: &mut SchedulerState, queued: QueuedRequest) {
@@ -1958,6 +1992,127 @@ mod tests {
         }
         background.join().expect("background thread");
         assert_eq!(scheduler.snapshot().running, 0);
+    }
+
+    // Exercise dispatch and lease release in a fixed order without depending
+    // on worker startup times or on the host's current power source.
+    fn enqueue_for_dispatch(scheduler: &WorkScheduler, request: WorkRequest) -> Arc<Waiter> {
+        scheduler.validate_request(&request).expect("valid request");
+        let waiter = Arc::new(Waiter::new());
+        let mut state = scheduler.inner.state.lock().expect("scheduler state");
+        let sequence = next_sequence(&mut state);
+        state.queue.push_back(QueuedRequest {
+            sequence,
+            request,
+            waiter: Arc::clone(&waiter),
+        });
+        scheduler.dispatch_locked(&mut state);
+        waiter
+    }
+
+    #[test]
+    fn reduced_background_capacity_bounds_overlapping_foreground_grants() {
+        let scheduler = WorkScheduler::new(
+            SchedulerConfig::default()
+                .with_capacities(ResourceCapacities::new(3, 4, 8, 1, 1, 1))
+                .with_policy(Arc::new(SwitchableCapacityPolicy(AtomicBool::new(false)))),
+        );
+        let foreground = || scheduler.try_acquire(request("foreground", WorkClass::Foreground));
+        let reader = || {
+            scheduler.try_acquire(WorkRequest::new(
+                "reader",
+                WorkClass::Interactive,
+                ResourceHints::cpu_io(0, 1),
+            ))
+        };
+
+        for _ in 0..64 {
+            let mut holders = (0..3)
+                .map(|_| foreground().expect("fill foreground capacity"))
+                .collect::<VecDeque<_>>();
+            let waiting =
+                enqueue_for_dispatch(&scheduler, request("waiting", WorkClass::Background));
+            for _ in 0..scheduler.config().background_fairness_after {
+                drop(holders.pop_front());
+                holders.push_back(foreground().expect("foreground retains priority"));
+            }
+
+            // Two CPU leases remain above the background cap of one. Do not
+            // refill CPU, but admit a reader while one I/O slot stays free.
+            drop(holders.pop_front());
+            assert!(matches!(foreground(), Err(AcquireError::WouldBlock)));
+            let spare = reader().expect("spare I/O remains interactive");
+            assert!(matches!(reader(), Err(AcquireError::WouldBlock)));
+            drop(holders.pop_front());
+            assert!(waiting.take_lease().is_none());
+            assert!(matches!(foreground(), Err(AcquireError::WouldBlock)));
+            drop(holders.pop_front());
+            let background = waiting
+                .take_lease()
+                .expect("admitted after existing leases drain");
+            assert_eq!(scheduler.snapshot().granted, ResourceHints::cpu_io(1, 2));
+            drop(foreground().expect("foreground resumes alongside background"));
+            drop(background);
+            drop(spare);
+            assert_eq!(scheduler.snapshot().granted, ResourceHints::empty());
+        }
+    }
+
+    #[test]
+    fn reduced_background_capacity_skips_oversized_and_cancelled_waiters() {
+        let scheduler = WorkScheduler::new(
+            SchedulerConfig::default()
+                .with_capacities(ResourceCapacities::new(3, 3, 8, 1, 1, 1))
+                .with_background_fairness_after(1)
+                .with_policy(Arc::new(SwitchableCapacityPolicy(AtomicBool::new(false)))),
+        );
+        let oversized = enqueue_for_dispatch(
+            &scheduler,
+            WorkRequest::new("oversized", WorkClass::Background, ResourceHints::cpu(2)),
+        );
+        let holder = scheduler
+            .try_acquire(request("holder", WorkClass::Foreground))
+            .expect("first grant");
+        drop(
+            scheduler
+                .try_acquire(request("next", WorkClass::Foreground))
+                .expect("oversized request cannot reserve CPU"),
+        );
+
+        let waiting = enqueue_for_dispatch(&scheduler, request("waiting", WorkClass::Background));
+        let foreground =
+            enqueue_for_dispatch(&scheduler, request("foreground", WorkClass::Foreground));
+        assert!(foreground.take_lease().is_none());
+        assert!(scheduler.cancel_request("waiting"));
+        drop(
+            foreground
+                .take_lease()
+                .expect("reservation removed on cancellation"),
+        );
+        drop(holder);
+        assert!(waiting.take_lease().is_none());
+        assert!(oversized.take_lease().is_none());
+        assert!(scheduler.cancel_request("oversized"));
+    }
+
+    #[test]
+    fn denied_background_work_never_reserves_foreground_capacity() {
+        let scheduler = WorkScheduler::new(
+            SchedulerConfig::default()
+                .with_capacities(ResourceCapacities::new(2, 2, 8, 1, 1, 1))
+                .with_background_fairness_after(1)
+                .with_policy(Arc::new(SwitchableResourcePolicy(AtomicBool::new(false)))),
+        );
+        let denied = enqueue_for_dispatch(&scheduler, request("denied", WorkClass::Background));
+        let first = scheduler
+            .try_acquire(request("first", WorkClass::Foreground))
+            .expect("first grant");
+        let second = scheduler
+            .try_acquire(request("second", WorkClass::Interactive))
+            .expect("still responsive");
+        drop((first, second));
+        assert!(denied.take_lease().is_none());
+        assert!(scheduler.cancel_request("denied"));
     }
 
     #[test]

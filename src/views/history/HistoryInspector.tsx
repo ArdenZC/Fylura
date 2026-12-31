@@ -143,12 +143,14 @@ export function HistoryInspector({
   onToggle,
   onBack,
   onRecoveryAction,
+  permanentDeleteAvailable = false,
   t
 }: {
   batch: OperationHistoryBatch | undefined;
   selectedIds: ReadonlySet<string>;
   onToggle: (log: OperationLog, checked: boolean) => void;
   onBack?: () => void;
+  permanentDeleteAvailable?: boolean;
   onRecoveryAction?: (log: OperationLog, action: RecoveryAction, targetPath?: string) => Promise<void>;
   t: Translator;
 }) {
@@ -156,7 +158,8 @@ export function HistoryInspector({
   const [revealError, setRevealError] = useState<Record<string, string>>({});
   const [recoveryTargetLog, setRecoveryTargetLog] = useState<OperationLog | null>(null);
   const [recoveryTarget, setRecoveryTarget] = useState("");
-  const [deleteRecoveryLog, setDeleteRecoveryLog] = useState<OperationLog | null>(null);
+  const [deletion, setDeletion] = useState<{ log: OperationLog; action: "retry_cleanup" | "delete" } | null>(null);
+  const pendingDeletion = permanentDeleteAvailable && deletion && batch?.logs.includes(deletion.log) ? deletion : null;
   const [recoveryBusyId, setRecoveryBusyId] = useState("");
   const [recoveryError, setRecoveryError] = useState("");
   const recoveryTargetRef = useRef<HTMLInputElement | null>(null);
@@ -205,12 +208,13 @@ export function HistoryInspector({
 
   async function runRecoveryAction(log: OperationLog, action: RecoveryAction, targetPath?: string) {
     if (!onRecoveryAction || recoveryBusyId) return;
+    if (!permanentDeleteAvailable && (action === "delete" || action === "retry_cleanup")) return;
     setRecoveryBusyId(log.id);
     setRecoveryError("");
     try {
       await onRecoveryAction(log, action, targetPath);
       setRecoveryTargetLog(null);
-      setDeleteRecoveryLog(null);
+      setDeletion(null);
     } catch (error) {
       setRecoveryError(error instanceof Error ? error.message : String(error));
     } finally {
@@ -283,16 +287,18 @@ export function HistoryInspector({
                   {technical && log.source_claim_path && <div className="mt-2 flex min-w-0 items-center gap-2 rounded-[var(--zc-radius-control)] bg-[var(--zc-surface-subtle)] p-2 text-[11px] text-[var(--muted)]"><span className="shrink-0 font-semibold">{t("historySourceClaimPath")}:</span><button type="button" className="min-w-0 break-words text-left font-mono underline [overflow-wrap:anywhere]" title={formatDisplayPath(log.source_claim_path)} onClick={() => void revealSourceClaim(log)}>{formatDisplayPath(log.source_claim_path)}</button></div>}
                   {technical && rawError && <pre className="mt-2 max-h-24 overflow-auto whitespace-pre-wrap break-words rounded-[var(--zc-radius-control)] bg-[var(--zc-surface-subtle)] p-2 text-[11px] text-[var(--muted)]">{rawError}</pre>}
                   {onRecoveryAction && log.status === "manual_review" && (log.restore_status === "manual_review" || log.operation_phase === "source_cleanup_pending") && (log.restore_claim_path || log.source_claim_path || log.operation_type === "replace") && <div className="mt-3 grid gap-2 rounded-[var(--zc-radius-control)] border border-[var(--zc-warning-border)] bg-[var(--zc-warning-soft)] p-3 text-xs text-[var(--zc-warning-text)]">
-                    <div className="flex items-start gap-2"><ShieldAlertIcon /><div><strong className="block">{t("historyRecoveryActionsTitle")}</strong><p className="mt-1 leading-5">{t(log.operation_phase === "source_cleanup_pending" ? "historyRecoverySourceCleanupDesc" : "historyRecoveryActionsDesc")}</p></div></div>
+                    <div className="flex items-start gap-2"><ShieldAlertIcon /><div><strong className="block">{t("historyRecoveryActionsTitle")}</strong><p className="mt-1 leading-5">{t(log.operation_phase === "source_cleanup_pending"
+                      ? permanentDeleteAvailable ? "historyRecoverySourceCleanupDesc" : "historyRecoverySourcePreserveDesc"
+                      : permanentDeleteAvailable ? "historyRecoveryActionsDesc" : "historyRecoveryPreserveDesc")}</p></div></div>
                     <div className="flex flex-wrap gap-2">
                       {log.operation_phase === "source_cleanup_pending" && <>
                         <button type="button" className={buttonSecondary} onClick={() => void reveal(log, log.path_before || log.source_path)}><ExternalLink size={14} aria-hidden="true" />{t("historyRecoveryRevealSource")}</button>
                         <button type="button" className={buttonSecondary} onClick={() => void reveal(log, log.path_after || log.target_path)}><ExternalLink size={14} aria-hidden="true" />{t("historyRecoveryRevealTarget")}</button>
                       </>}
-                      {log.operation_phase === "source_cleanup_pending" && log.source_claim_path && <button type="button" className={buttonSecondary} disabled={recoveryBusyId === log.id} onClick={() => void runRecoveryAction(log, "retry_cleanup")}><RotateCcw size={14} aria-hidden="true" />{recoveryBusyId === log.id ? t("historyRecoveryWorking") : t("historyRecoveryRetryCleanup")}</button>}
+                      {permanentDeleteAvailable && log.operation_phase === "source_cleanup_pending" && log.source_claim_path && <button type="button" className={buttonSecondary} disabled={recoveryBusyId === log.id} onClick={() => { setRecoveryError(""); setDeletion({ log, action: "retry_cleanup" }); }}><RotateCcw size={14} aria-hidden="true" />{recoveryBusyId === log.id ? t("historyRecoveryWorking") : t("historyRecoveryRetryCleanup")}</button>}
                       <button type="button" className={buttonSecondary} disabled={recoveryBusyId === log.id} onClick={() => void runRecoveryAction(log, "keep_both")}><Copy size={14} aria-hidden="true" />{recoveryBusyId === log.id ? t("historyRecoveryWorking") : t("historyRecoveryKeepBoth")}</button>
                       <button type="button" className={buttonSecondary} disabled={recoveryBusyId === log.id} onClick={() => { setRecoveryError(""); setRecoveryTargetLog(log); setRecoveryTarget(suggestedRecoveryTarget(log)); }}><Move size={14} aria-hidden="true" />{t("historyRecoveryMove")}</button>
-                      <button type="button" className={buttonDanger} disabled={recoveryBusyId === log.id} onClick={() => { setRecoveryError(""); setDeleteRecoveryLog(log); }}><Trash2 size={14} aria-hidden="true" />{t("historyRecoveryDelete")}</button>
+                      {permanentDeleteAvailable && <button type="button" className={buttonDanger} disabled={recoveryBusyId === log.id} onClick={() => { setRecoveryError(""); setDeletion({ log, action: "delete" }); }}><Trash2 size={14} aria-hidden="true" />{t("historyRecoveryDelete")}</button>}
                     </div>
                     {recoveryError && recoveryBusyId === "" && <p className="text-[var(--zc-danger-text)]" role="alert">{localizedRestoreMessage(recoveryError, t)}</p>}
                   </div>}
@@ -320,16 +326,16 @@ export function HistoryInspector({
         {recoveryError && recoveryTargetLog && <p className="mt-2 text-sm text-[var(--zc-danger-text)]" role="alert">{localizedRestoreMessage(recoveryError, t)}</p>}
       </SideSheet>
       <ConfirmDialog
-        open={Boolean(deleteRecoveryLog)}
+        open={Boolean(pendingDeletion)}
         tone="danger"
-        title={t("historyRecoveryDeleteTitle")}
+        title={t(pendingDeletion?.action === "retry_cleanup" ? "historyRecoveryRetryCleanup" : "historyRecoveryDeleteTitle")}
         description={t("historyRecoveryDeleteDesc")}
-        confirmLabel={t("historyRecoveryDeleteConfirm")}
+        confirmLabel={t(pendingDeletion?.action === "retry_cleanup" ? "historyRecoveryRetryCleanup" : "historyRecoveryDeleteConfirm")}
         cancelLabel={t("cancel")}
         isProcessing={Boolean(recoveryBusyId)}
         errorMessage={recoveryError ? localizedRestoreMessage(recoveryError, t) : undefined}
-        onCancel={() => { if (!recoveryBusyId) setDeleteRecoveryLog(null); }}
-        onConfirm={() => { if (deleteRecoveryLog) void runRecoveryAction(deleteRecoveryLog, "delete"); }}
+        onCancel={() => { if (!recoveryBusyId) setDeletion(null); }}
+        onConfirm={() => { if (pendingDeletion) void runRecoveryAction(pendingDeletion.log, pendingDeletion.action); }}
       />
     </section>
   );
@@ -340,9 +346,11 @@ function ShieldAlertIcon() {
 }
 
 export function cleanupStatusLabel(item: CleanupTrashItem, preview: CleanupRestorePreviewItem | undefined, previewState: CleanupPreviewState, t: Translator) {
+  if (item.status === "restored") return t("restored");
+  if (previewState === "unavailable") return t("cleanupPreviewPending");
   if (previewState === "loading") return t("cleanupPreviewLoading");
   if (previewState === "failed") return t("cleanupPreviewFailed");
-  if (previewState === "unavailable" || !preview) return t("cleanupPreviewUnavailable");
+  if (!preview) return t("cleanupPreviewUnavailable");
   const eligibility = cleanupRestoreEligibility(preview, previewState);
   if (eligibility.executable) return t("cleanupTrashMoved");
   if (eligibility.reason === "conflict") return t("historyCleanupConflict");
@@ -350,7 +358,6 @@ export function cleanupStatusLabel(item: CleanupTrashItem, preview: CleanupResto
   if (eligibility.reason === "failed") return t("historyCleanupFailed");
   if (eligibility.reason === "pending") return t("historyEligibilityPending");
   if (eligibility.reason === "manualReview") return t("historyCleanupManualReview");
-  if (item.status === "restored") return t("restored");
   return t("historyStatusUnavailable");
 }
 
@@ -359,7 +366,7 @@ export function CleanupInspector({
   previewById,
   previewState,
   previewError,
-  onRetry,
+  onPreview,
   onBack,
   selectedIds,
   onToggle,
@@ -369,7 +376,7 @@ export function CleanupInspector({
   previewById: ReadonlyMap<string, CleanupRestorePreviewItem>;
   previewState: CleanupPreviewState;
   previewError?: string;
-  onRetry?: () => void;
+  onPreview?: () => void;
   onBack?: () => void;
   selectedIds: ReadonlySet<string>;
   onToggle: (item: CleanupTrashItem, checked: boolean) => void;
@@ -414,7 +421,12 @@ export function CleanupInspector({
       <div>
         <div className="flex items-start gap-2">{onBack && <button type="button" className={buttonSecondary} onClick={onBack} aria-label={t("historyInspectorBack")}><ArrowLeft size={16} /></button>}<h2 id="cleanup-inspector-title" className="text-base font-semibold">{t("historyCleanupScope")}</h2></div>
         <p className={cn(mutedText, "mt-1")}>{t("historyCleanupRestoreDesc")}</p>
-        {previewState !== "ready" && <div className={cn("mt-2 flex flex-wrap items-center gap-2 rounded-[var(--zc-radius-control)] border px-3 py-2 text-xs", previewState === "failed" ? "border-[var(--zc-danger-border)] text-[var(--zc-danger-text)]" : "border-[var(--zc-control-border)] text-[var(--muted)]")} role="status"><span>{previewState === "loading" ? t("cleanupPreviewLoading") : previewState === "failed" ? t("cleanupPreviewFailed") : t("cleanupPreviewUnavailable")}</span>{previewError && <button type="button" className="text-[var(--zc-primary)]" title={previewError} onClick={() => setTechnicalOpen((current) => new Set(current).add("__preview__"))}>{t("historyRestoreShowTechnical")}</button>}{onRetry && <button type="button" className={buttonSecondary} disabled={previewState === "loading"} onClick={onRetry}>{t("cleanupPreviewRetry")}</button>}{technicalOpen.has("__preview__") && previewError && <pre className="basis-full whitespace-pre-wrap break-words">{previewError}</pre>}</div>}
+        {previewState !== "ready" && <div className={cn("mt-2 flex flex-wrap items-center gap-2 rounded-[var(--zc-radius-control)] border px-3 py-2 text-xs", previewState === "failed" ? "border-[var(--zc-danger-border)] text-[var(--zc-danger-text)]" : "border-[var(--zc-control-border)] text-[var(--muted)]")} role="status">
+          <span>{previewState === "loading" ? t("cleanupPreviewLoading") : previewState === "failed" ? t("cleanupPreviewFailed") : t("cleanupPreviewPending")}</span>
+          {previewError && <button type="button" className="text-[var(--zc-primary)]" title={previewError} onClick={() => setTechnicalOpen((current) => new Set(current).add("__preview__"))}>{t("historyRestoreShowTechnical")}</button>}
+          {onPreview && <button type="button" className={buttonSecondary} disabled={previewState === "loading"} onClick={onPreview}>{previewState === "failed" ? t("cleanupPreviewRetry") : t("cleanupPreviewBatch")}</button>}
+          {technicalOpen.has("__preview__") && previewError && <pre className="basis-full whitespace-pre-wrap break-words">{previewError}</pre>}
+        </div>}
       </div>
       <div className="grid gap-2" role="list">
         {batch.items.map((item) => {
@@ -456,13 +468,13 @@ export function CleanupInspector({
                 <button type="button" className={buttonGhost} aria-label={`${t("historyOpenPath")}: ${item.name}`} title={formatDisplayPath(currentPath)} onClick={() => void reveal(item)}>
                   <ExternalLink size={15} />
                 </button>
-                {!eligible && item.status !== "restored" && <FileWarning size={16} className="text-[var(--muted)]" aria-hidden="true" />}
+                {previewState === "ready" && !eligible && item.status !== "restored" && <FileWarning size={16} className="text-[var(--muted)]" aria-hidden="true" />}
               </div>
             </div>
           );
         })}
       </div>
-      <p className={cn(mutedText, "tabular-nums")}>{previewState === "ready" ? formatCount(t, cleanupBatchRestorableCount(batch, [...previewById.values()]), { zero: "historyBatchItemsZero", one: "historyBatchItemsOne", other: "historyBatchItemsOther" }) : t("cleanupPreviewUnavailable")}{previewState === "ready" && ` ${t("restorable")}`}</p>
+      {previewState === "ready" && <p role="status" className={cn(mutedText, "tabular-nums")}>{formatCount(t, cleanupBatchRestorableCount(batch, [...previewById.values()]), { zero: "historyBatchItemsZero", one: "historyBatchItemsOne", other: "historyBatchItemsOther" })} {t("restorable")}</p>}
     </section>
   );
 }

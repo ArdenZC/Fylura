@@ -8,8 +8,9 @@ use windows_sys::Win32::{
     Devices::DeviceAndDriverInstallation::*,
     Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE},
     Storage::FileSystem::{
-        CreateFileW, GetDiskFreeSpaceExW, GetDriveTypeW, GetVolumeInformationW, GetVolumePathNameW,
-        FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
+        CreateFileW, GetDiskFreeSpaceExW, GetDriveTypeW, GetVolumeInformationW,
+        GetVolumeNameForVolumeMountPointW, GetVolumePathNameW, FILE_SHARE_DELETE, FILE_SHARE_READ,
+        FILE_SHARE_WRITE, OPEN_EXISTING,
     },
     System::{
         Ioctl::{GUID_DEVINTERFACE_DISK, IOCTL_STORAGE_GET_DEVICE_NUMBER, STORAGE_DEVICE_NUMBER},
@@ -146,13 +147,10 @@ fn disk_device_by_number(number: u32) -> Option<DiskDevice> {
         {
             continue;
         }
-        let path = unsafe {
-            std::slice::from_raw_parts((*detail).DevicePath.as_ptr(), (length as usize - 4) / 2)
-        };
-        let Some(end) = path.iter().position(|unit| *unit == 0) else {
+        let Some(path) = interface_path(&buffer, length as usize) else {
             continue;
         };
-        if device_number(&path[..=end]) == Some(number) {
+        if device_number(path) == Some(number) {
             let mut instance_id = [0u16; 512];
             let mut required = 0u32;
             if unsafe {
@@ -183,21 +181,67 @@ fn disk_device_by_number(number: u32) -> Option<DiskDevice> {
     None
 }
 
+// DevicePath is a trailing, variable-length UTF-16 array. Derive the
+// slice from the actual aligned allocation, not from the [u16; 1] field.
+fn interface_path(buffer: &[u64], bytes: usize) -> Option<&[u16]> {
+    let offset = std::mem::offset_of!(SP_DEVICE_INTERFACE_DETAIL_DATA_W, DevicePath);
+    if bytes > std::mem::size_of_val(buffer)
+        || !bytes.is_multiple_of(2)
+        || !offset.is_multiple_of(2)
+    {
+        return None;
+    }
+    // SAFETY: the allocation is initialized and u64-aligned, every bit
+    // pattern is a valid u16, and the length is bounded by the buffer.
+    let data = unsafe { std::slice::from_raw_parts(buffer.as_ptr().cast::<u16>(), bytes / 2) };
+    let path = data.get(offset / 2..)?;
+    let end = path.iter().position(|unit| *unit == 0)?;
+    (end != 0).then_some(&path[..=end])
+}
+
+fn local_drive_path(path: &str) -> Option<&str> {
+    let path = path.strip_prefix(r"\\?\").unwrap_or(path);
+    let bytes = path.as_bytes();
+    (bytes.first()?.is_ascii_alphabetic() && bytes.get(1..3) == Some(b":\\")).then_some(path)
+}
+
 fn volume_root(path: &Path) -> Option<String> {
-    let encoded = wide(&path.to_string_lossy());
+    let path = path.to_str()?;
+    local_drive_path(path)?;
+    let encoded = wide(path);
     let mut root = [0u16; 32768];
     if unsafe { GetVolumePathNameW(encoded.as_ptr(), root.as_mut_ptr(), root.len() as u32) } == 0 {
         return None;
     }
     let end = root.iter().position(|unit| *unit == 0)?;
     let root = String::from_utf16(&root[..end]).ok()?;
-    (root.len() == 3 && root.as_bytes().get(1) == Some(&b':')).then_some(root)
+    let mount = local_drive_path(&root)?;
+    mount.ends_with('\\').then(|| mount.to_owned())
 }
 
 fn disk_device_for_path(path: &Path) -> Option<DiskDevice> {
-    let root = volume_root(path)?;
-    let number = device_number(&wide(&format!("\\\\.\\{}", &root[..2])))?;
-    disk_device_by_number(number)
+    // Never fall back to the enclosing drive for a directory mount. It can
+    // be a different disk entirely. An unresolved volume is not ejectable.
+    let root = wide(&volume_root(path)?);
+    if !matches!(
+        unsafe { GetDriveTypeW(root.as_ptr()) },
+        DRIVE_FIXED | DRIVE_REMOVABLE
+    ) {
+        return None;
+    }
+    let mut volume = [0u16; 64];
+    if unsafe {
+        GetVolumeNameForVolumeMountPointW(root.as_ptr(), volume.as_mut_ptr(), volume.len() as u32)
+    } == 0
+    {
+        return None;
+    }
+    let end = volume.iter().position(|unit| *unit == 0)?.checked_sub(1)?;
+    if volume[end] != b'\\' as u16 {
+        return None;
+    }
+    volume[end] = 0; // Open the volume, not the root directory.
+    disk_device_by_number(device_number(&volume[..=end])?)
 }
 
 fn system_device_instance_id() -> Option<String> {
@@ -222,10 +266,10 @@ pub(super) fn physical_device_identity(path: &Path) -> Option<String> {
 
 pub(super) fn is_network_path(path: &Path) -> bool {
     let path = path.to_string_lossy();
-    if path.starts_with(r"\\") {
-        return true;
-    }
-    let encoded = wide(&path);
+    let Some(local) = local_drive_path(&path) else {
+        return path.starts_with(r"\\") || path.starts_with("//");
+    };
+    let encoded = wide(&local[..3]);
     unsafe { GetDriveTypeW(encoded.as_ptr()) == DRIVE_REMOTE }
 }
 
@@ -301,7 +345,9 @@ pub(super) fn inspect(path: &Path, removal: bool) -> VolumeState {
     let Some(end) = root.iter().position(|unit| *unit == 0) else {
         return state;
     };
-    let root_name = String::from_utf16_lossy(&root[..end]);
+    let Ok(root_name) = String::from_utf16(&root[..end]) else {
+        return state;
+    };
     let kind = unsafe { GetDriveTypeW(root.as_ptr()) };
     state.kind = if kind == DRIVE_REMOTE {
         "network"
@@ -333,7 +379,8 @@ pub(super) fn inspect(path: &Path, removal: bool) -> VolumeState {
         state.total_bytes = Some(total);
     }
     let system = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into());
-    let is_system_root = root_name
+    let is_system_root = local_drive_path(&root_name)
+        .unwrap_or(&root_name)
         .trim_end_matches('\\')
         .eq_ignore_ascii_case(&system);
     let disk = (removal && !is_system_root)
@@ -436,6 +483,41 @@ mod tests {
         let share = Path::new(r"\\nas.example\documents");
         assert!(is_network_path(share));
         assert!(!same_physical_device_identity("device-key", share));
+    }
+
+    #[test]
+    fn extended_drive_paths_are_local_but_unc_and_device_names_are_not() {
+        assert_eq!(
+            super::local_drive_path(r"\\?\G:\文件夹\"),
+            Some(r"G:\文件夹\")
+        );
+        assert_eq!(
+            super::local_drive_path(r"D:\mnt\USB\"),
+            Some(r"D:\mnt\USB\")
+        );
+        for path in [
+            r"\\?\UNC\server\share\",
+            r"\\server\share",
+            r"\\.\C:\",
+            r"\\?\GLOBALROOT\Device\Disk",
+            "x:",
+            "",
+        ] {
+            assert_eq!(super::local_drive_path(path), None);
+        }
+    }
+
+    #[test]
+    fn detail_path_never_uses_alignment_padding_as_a_terminator() {
+        // Header, "AB", "C" and a terminator in the second word.
+        let buffer = [0x0042_0041_0000_0008u64, 0x0043];
+        assert_eq!(
+            super::interface_path(&buffer, 12),
+            Some(&[65, 66, 67, 0][..])
+        );
+        for len in [0, 2, 4, 8, 10, 11, 17, 18] {
+            assert!(super::interface_path(&buffer, len).is_none());
+        }
     }
 
     #[test]

@@ -1,3 +1,4 @@
+import { waitForBrowseFolder } from "./browseBreadcrumbs.mjs";
 import { mkdir, rm } from "node:fs/promises";
 import { execFileSync } from "node:child_process";
 import path from "node:path";
@@ -47,8 +48,8 @@ async function runScene(viewport) {
   page.on("pageerror", (error) => pageErrors.push(String(error)));
 
   try {
-    await page.goto(`${baseUrl}?browser-mock=1&w2-05-browser-fixture=interaction&w2-05-browser-stale=true&w2-04-browser-fixture=source-owner`, { waitUntil: "commit" });
-    await page.getByRole("button", { name: "File Library", exact: true }).click();
+    await page.goto(`${baseUrl}?browser-mock=1&managed-library-test=1&w2-05-browser-fixture=interaction&w2-05-browser-stale=true&w2-04-browser-fixture=source-owner`, { waitUntil: "commit" });
+    await page.getByRole("button", { name: "Files", exact: true }).click();
     await page.waitForSelector('.file-library-workspace[data-mode="library"]');
 
     const allIndexedFiles = page.getByRole("button", { name: "View all indexed files", exact: true });
@@ -114,7 +115,7 @@ async function runScene(viewport) {
     if (scrolledRows >= 100) throw new Error(`Library mounted row bound failed after scroll: ${scrolledRows}`);
     if (await page.locator('[data-library-selection-kind="all_matching"]').count() !== 1) throw new Error("Library all_matching selection was not retained");
 
-    await page.getByRole("tab", { name: "Browse", exact: true }).click();
+    await page.getByRole("tab", { name: "Browse Folder", exact: true }).click();
     await page.waitForSelector('.file-library-workspace[data-mode="browse"][data-detached-browse="true"]');
     const locations = page.locator('[data-browse-location="true"]');
     await locations.first().waitFor();
@@ -133,7 +134,7 @@ async function runScene(viewport) {
     if (await page.locator('[data-browse-known-count="4"]').count() !== 1) throw new Error("Browse complete known count was not published");
 
     await page.getByRole("button", { name: "Open folder: mock-folder", exact: true }).click();
-    await page.waitForFunction(() => document.querySelectorAll('[data-browse-breadcrumbs="true"] button').length >= 2);
+    await waitForBrowseFolder(page, "mock-folder");
     await page.getByRole("tab", { name: "Library", exact: true }).click();
     await page.waitForSelector('[data-shared-file-list-source="library"]');
     if (await page.locator('[data-library-selection-kind="all_matching"]').count() !== 1) throw new Error("Browse selection leaked into Library or Library selection was lost");

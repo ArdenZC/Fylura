@@ -87,6 +87,7 @@ describe("W3-09 merged-provider renderer security harness", () => {
     };
     const csp = config.app?.security?.csp ?? "";
     expect(csp).toContain("img-src 'self' blob: asset: https://asset.localhost");
+    expect(csp).toContain("media-src 'self' blob: fylura-media: fylura-media.localhost;");
     expect(csp).not.toContain("data:");
     expect(csp).not.toContain("http:");
   });

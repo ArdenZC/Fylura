@@ -1,8 +1,11 @@
-import { usePreviewPinch } from "./usePreviewPinch";
-import { sampleTint } from "../../../appearance/wallpaper";
-import { PreviewReader } from "./PreviewReader";
+import { OpenCurrentPreview } from "./PreviewOpenExternal";
+import { PageReader } from "./PageReader";
+import { MediaPreview } from "./MediaPreview";
+import { OfficeReadingView } from "./OfficeReadingView";
+import { PreviewImageViewer } from "./PreviewImageViewer";
+import { TextPreviewReader } from "./PreviewReader";
 import { File, Folder, LoaderCircle, TriangleAlert } from "lucide-react";
-import { Children, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { Children, memo, type ComponentProps, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type { PreviewMetadata, PreviewSnapshot } from "../../../types/fileWorkspace";
 import type {
   PreviewAssetArtifact,
@@ -128,6 +131,15 @@ export function usePreviewPdfPresentation(
   };
 }
 
+// Navigation state and the inspector change independently of the document.
+// Keep the asset identity as primitives so an unchanged layout can skip React work.
+type DocumentProps = ComponentProps<typeof OfficeReadingView>;
+const OfficePreview = memo(function OfficePreview({
+  previewId, requestId, sourceVersion, request, ...props
+}: Omit<DocumentProps, "assets"> & NonNullable<DocumentProps["assets"]>) {
+  return <OfficeReadingView {...props} assets={{ previewId, requestId, sourceVersion, request }} />;
+});
+
 export function renderPreviewBody(
   phase: PreviewExperiencePhase,
   source: PreviewExperienceState["source"],
@@ -139,7 +151,8 @@ export function renderPreviewBody(
   updateNativePreviewGeometry?: NativePreviewGeometryHandler,
   onImagePresentationState?: PreviewImagePresentationHandler,
   onPdfPresentationState?: PreviewPdfPresentationHandler,
-  fallback?: { icon: typeof File; action: ReactNode }
+  fallback?: { icon: typeof File; action: ReactNode },
+  onVideoSettled?: () => void
 ) {
   if (source === null || phase === "no_source") {
     return (
@@ -151,7 +164,7 @@ export function renderPreviewBody(
   }
 
   if (phase === "resolving" || phase === "loading") {
-    return <div className="zc-quick-preview-status" data-preview-progress="true"><LoaderCircle className="animate-spin" size={22} aria-hidden="true" /><span>{phase === "resolving" ? t("previewResolving") : t("previewLoading")}</span></div>;
+    return <div className="zc-quick-preview-status" data-preview-progress="true"><LoaderCircle className="animate-spin" size={22} aria-hidden="true" /><span>{t("previewLoading")}</span></div>;
   }
 
   if (phase === "content") {
@@ -168,9 +181,38 @@ export function renderPreviewBody(
       const zh = language === "zh";
       const canSearch = envelope.capabilities.canSearch && snapshot.effectiveCapabilities.canSearch;
       const canZoom = envelope.capabilities.canZoom && snapshot.effectiveCapabilities.canZoom;
+      if (representation.family === "text"
+        && (representation.language === "docx" || representation.language === "xlsx" || representation.language === "pptx")) {
+        return <OfficePreview key={JSON.stringify([snapshot.previewId, snapshot.requestId, envelope.sourceVersion])}
+          format={representation.language} text={representation.text} layout={representation.office}
+          previewId={snapshot.previewId} requestId={snapshot.requestId}
+          sourceVersion={snapshot.sourceVersion ?? envelope.sourceVersion} request={requestPreviewAsset}
+          completeness={envelope.completeness}
+          selectable={envelope.capabilities.canSelectText && snapshot.effectiveCapabilities.canSelectText}
+          canSearch={canSearch} canZoom={canZoom} zh={zh} t={t} />;
+      }
+      if (representation.family === "text" &&
+          (representation.language === "html" || representation.language === "epub")) {
+        return (
+          <PageReader
+            key={JSON.stringify([snapshot.previewId, snapshot.requestId, envelope.sourceVersion])}
+            assets={{
+              previewId: snapshot.previewId,
+              requestId: snapshot.requestId,
+              sourceVersion: snapshot.sourceVersion ?? envelope.sourceVersion,
+              request: requestPreviewAsset
+            }}
+            book={representation.language === "epub"}
+            text={representation.text}
+            partial={envelope.completeness !== "complete"}
+            selectable={envelope.capabilities.canSelectText && snapshot.effectiveCapabilities.canSelectText}
+            canSearch={canSearch} canZoom={canZoom} zh={zh} t={t}
+          />
+        );
+      }
       const markdown = representation.family === "safe_html";
       const body = representation.family === "text"
-        ? <pre className="zc-preview-text-value">{representation.text}</pre>
+        ? <pre className="zc-preview-text-value" aria-label={representation.language ?? t("previewTextContent")}>{representation.text}</pre>
         : <div className="zc-preview-safe-html-root" dangerouslySetInnerHTML={{ __html: representation.html }} />;
       const extracted = /^(docx?|pptx?|xlsx?|odt|odp|ods|rtf|pdf)$/i.test(source.extension ?? "");
       return (
@@ -181,15 +223,15 @@ export function renderPreviewBody(
           data-preview-degraded={envelope.completeness === "complete" ? "false" : "true"}
           data-preview-selectable={envelope.capabilities.canSelectText ? "true" : "false"}
         >
-          <div className="zc-preview-representation-meta">
-            <span>{representation.family === "safe_html" ? "Markdown" : extracted
-              ? (zh ? "提取的文本 · 不含原始排版" : "Extracted text · original layout omitted")
-              : representation.language ?? t("previewTextContent")}</span>
-            {envelope.completeness !== "complete" ? <span data-preview-partial="true">{t("previewPartialContent")}</span> : null}
-          </div>
+          {(extracted || envelope.completeness !== "complete") && (
+            <div className="zc-preview-representation-meta">
+              {extracted && <span>{zh ? "提取的文本 · 不含原始排版" : "Extracted text · original layout omitted"}</span>}
+              {envelope.completeness !== "complete" && <span data-preview-partial="true">{t("previewPartialContent")}</span>}
+            </div>
+          )}
           {canSearch || canZoom ? (
-            <PreviewReader key={JSON.stringify([snapshot.previewId, snapshot.requestId, envelope.sourceVersion, representation.family])}
-              canSearch={canSearch} canZoom={canZoom} zh={zh} t={t}>{body}</PreviewReader>
+            <TextPreviewReader key={JSON.stringify([snapshot.previewId, snapshot.requestId, envelope.sourceVersion, representation.family])}
+              canSearch={canSearch} canZoom={canZoom} zh={zh} t={t}>{body}</TextPreviewReader>
           ) : body}
         </article>
       );
@@ -247,6 +289,15 @@ export function renderPreviewBody(
       } catch {
         return <InvalidPayloadState t={t} />;
       }
+    }
+    if (representation.family === "media") {
+      if (!envelope.capabilities.canPlayback || !snapshot.effectiveCapabilities.canPlayback || !requestPreviewAsset) {
+        return <InvalidPayloadState t={t} />;
+      }
+      return <MediaPreview key={representation.assetToken} media={representation} title={source.displayName}
+        onVideoSettled={onVideoSettled}
+        previewId={snapshot.previewId} requestId={snapshot.requestId} sourceVersion={snapshot.sourceVersion ?? envelope.sourceVersion}
+        request={requestPreviewAsset} t={t} />;
     }
     if (representation.family === "image") {
       return (
@@ -333,7 +384,10 @@ export function renderPreviewBody(
         <strong>{fallbackTitle}</strong>
         <span>{fallbackDescription}</span>
       </div>
-      {fallback?.action}
+      <div className="zc-preview-fallback-actions">
+        <OpenCurrentPreview />
+        {fallback?.action}
+      </div>
     </div>
   );
 }
@@ -479,6 +533,7 @@ function PreviewStatus({
         <strong>{title}</strong>
         <span>{description}</span>
       </div>
+      {!dataPayloadInvalid && <OpenCurrentPreview />}
     </div>
   );
 }
@@ -632,33 +687,6 @@ function ImageRepresentation({
     setAsset({ key: requestKey, status: "ready", url: loadedUrl, failure: undefined });
   };
 
-  const stage = useRef<HTMLDivElement>(null);
-  const [magnification, setMagnification] = useState(1);
-  useLayoutEffect(() => setMagnification(1), [requestKey]);
-  usePreviewPinch(stage, displayedAsset.status === "ready" ? displayedAsset.url : null,
-    magnification, 1, 5, setMagnification);
-  const imageElement = displayedAsset.url === null ? null : (
-    <img
-      className="zc-preview-image-value"
-      style={magnification > 1 ? {
-        maxWidth: 100 / magnification + "%", maxHeight: 100 / magnification + "%",
-        transform: "scale(" + magnification + ")"
-      } : undefined}
-      src={displayedAsset.url}
-      alt={alt}
-      onLoad={event => {
-        handleImageLoad(displayedAsset.url!);
-        const image = event.currentTarget;
-        if (document.documentElement.dataset.appearance !== "liquid") return;
-        // Only use pixels already granted to the preview. Never re-open a file.
-        try {
-          const tint = sampleTint(image);
-          image.closest<HTMLElement>(".zc-preview-image-stage")?.style.setProperty("--preview-tint", tint);
-        } catch { /* keep the neutral stage when canvas access is unavailable */ }
-      }}
-      onError={() => markImageFailure("failed")}
-    />
-  );
   return (
     <article
       className="zc-preview-representation zc-preview-image"
@@ -675,12 +703,12 @@ function ImageRepresentation({
         </div>
       ) : null}
       {displayedAsset.status === "ready" && displayedAsset.url !== null ? (
-        <div ref={stage} className="zc-preview-image-stage"
-          onDoubleClick={() => setMagnification(1)}>
-          <div className="zc-preview-image-plane" style={{ width: magnification * 100 + "%", height: magnification * 100 + "%" }}>
-            {imageElement}
-          </div>
-        </div>
+        <PreviewImageViewer key={displayedAsset.url} url={displayedAsset.url} alt={alt}
+          original={snapshot && representation.originalSize ? {
+            previewId:snapshot.previewId,requestId:snapshot.requestId,sourceVersion,
+            assetToken:representation.assetToken,size:representation.originalSize,name:source.displayName
+          }:undefined}
+          loaded={handleImageLoad} failed={() => markImageFailure("failed")} t={t} />
       ) : displayedAsset.status === "loading" ? (
         <div className="zc-preview-image-stage" data-preview-image-loading="true">
           <div className="zc-quick-preview-status">
@@ -719,12 +747,13 @@ function ImageFailureState({
         <strong>{copy.title}</strong>
         <span>{copy.description}</span>
       </div>
+      {failure !== "unavailable" && <OpenCurrentPreview />}
     </div>
   );
 }
 
 function isSupportedImageMediaType(mediaType: string) {
-  return mediaType === "image/png" || mediaType === "image/jpeg";
+  return mediaType === "image/png" || mediaType === "image/jpeg" || mediaType === "image/gif";
 }
 
 function safeImageAlt(displayName: string, t: ReturnType<typeof useI18nContext>["t"]) {
@@ -904,7 +933,7 @@ function ArchiveTreeRepresentation({
       data-preview-selectable="false"
     >
       <div className="zc-preview-representation-meta">
-        <span>{t("previewArchiveContent")}</span>
+        <span>{payload.format.toUpperCase()} {t("previewArchiveContent")}</span>
         <span data-preview-archive-completeness="true">{partial ? t("previewArchivePartial") : t("previewArchiveComplete")}</span>
         <span>{inspected}</span>
         <span>{observed}</span>
@@ -1016,7 +1045,9 @@ function FolderSummaryRepresentation({
             {payload.sample.map((item, index) => (
               <li key={`${item.name}-${index}`}>
                 <span>{item.name}</span>
-                <span>{item.kind === "file" && item.sizeBytes !== null ? formatBytes(item.sizeBytes) : item.kind}</span>
+                <span>{item.kind === "directory" ? t("browseFolder")
+                  : item.kind === "other" ? t("previewFolderOther")
+                  : item.sizeBytes === null ? t("browseFile") : formatBytes(item.sizeBytes)}</span>
               </li>
             ))}
           </ul>

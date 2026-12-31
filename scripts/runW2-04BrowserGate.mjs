@@ -1,3 +1,4 @@
+import { captureBrowseParent, waitForBrowseFolder } from "./browseBreadcrumbs.mjs";
 import { mkdir, rm } from "node:fs/promises";
 import { execFileSync } from "node:child_process";
 import path from "node:path";
@@ -69,19 +70,25 @@ async function runScene(viewport) {
     await page.waitForSelector('[data-browse-enumeration-completion="complete"]');
     if (await page.locator('[data-browse-known-count="4"]').count() !== 1) throw new Error("exact Browse knownCount missing after completion");
 
-    const crumbs = page.locator('[data-browse-breadcrumbs="true"] button.browse-breadcrumb');
-    const current = crumbs.and(page.locator('[aria-current="page"]'));
+    const returnToParent = await captureBrowseParent(page);
+    const current = page.locator('[data-browse-breadcrumbs] button[aria-current="page"]');
     const root = await current.innerText();
     const openChild = async () => {
       await page.getByRole("button", { name: "Open folder: mock-folder", exact: true }).click();
-      await current.and(page.getByText("mock-folder", { exact: true })).waitFor();
+      await waitForBrowseFolder(page, "mock-folder");
     };
     const waitForRoot = async () => {
-      await current.and(page.getByText(root, { exact: true })).waitFor({ state: "attached" });
+      await waitForBrowseFolder(page, root);
       await page.getByRole("button", { name: "Open folder: mock-folder", exact: true }).waitFor({ state: "visible" });
     };
     await openChild();
-    await crumbs.and(page.getByText(root, { exact: true })).click();
+    await returnToParent();
+    await waitForRoot();
+    // A deliberate click on the current folder still opens the path editor.
+    await current.click();
+    const editor = page.locator(".wb-path-edit input");
+    await editor.waitFor({ state: "visible" });
+    await editor.press("Escape");
     await waitForRoot();
     await openChild();
     await page.getByRole("button", { name: "Back", exact: true }).click();

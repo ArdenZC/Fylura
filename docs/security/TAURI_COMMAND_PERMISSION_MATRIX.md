@@ -2,6 +2,14 @@
 
 `src-tauri/build.rs` is the single generated AppManifest input. Its `COMMANDS` list must stay byte-for-byte complete with the `tauri::generate_handler!` list in `src-tauri/src/main.rs`. The `default` capability is attached only to `main`; `search-window` receives only the read-only/window-internal subset below.
 
+Rust dispatch also admits app commands only from main or, for the ten commands
+granted in search.json, search. Other window labels are rejected. The internal
+guard column describes additional checks inside individual commands.
+Quit and update installation reject active or queued file mutations. Installation
+requires a verified download and acknowledged worker shutdown. Operation
+preview lookups by scope, selection or file IDs run off the command thread
+with unchanged permissions.
+
 U3 extends the existing Browse start/change-refresh query with optional `sort`
 (field/direction/foldersFirst) and Browse pages with cumulative `skippedEntries`.
 Sorting is read-only, session-scoped and bounded to 20,000 raw children; cursor
@@ -19,7 +27,7 @@ existing Main-only capture/preview/confirm/execute permission boundary.
 | `update_automation_intent` | `main_state_mutation` | main | PM-02B Trigger V2 Intent CAS/reset or manual plan generation for any enabled trigger; reserved automatic keys rejected; no filesystem execution | default | no | PM-02A/PM-02B + command permission tests |
 | `set_automation_intent_enabled` | `main_state_mutation` | main | PM-02B Trigger V2 Intent CAS/reset or manual plan generation for any enabled trigger; reserved automatic keys rejected; no filesystem execution | default | no | PM-02A/PM-02B + command permission tests |
 | `archive_automation_intent` | `main_state_mutation` | main | PM-02B Trigger V2 Intent CAS/reset or manual plan generation for any enabled trigger; reserved automatic keys rejected; no filesystem execution | default | no | PM-02A/PM-02B + command permission tests |
-| `run_automation_intent_manual` | `main_state_mutation` | main | PM-02B Trigger V2 Intent CAS/reset or manual plan generation for any enabled trigger; reserved automatic keys rejected; no filesystem execution | default | no | PM-02A/PM-02B + command permission tests |
+| `run_automation_intent_manual` | `main_state_mutation` | main | Generate a manual plan on a worker for an enabled trigger under PM-02B Trigger V2 CAS. Reject reserved automatic keys and perform no filesystem execution. | default | no | PM-02A/PM-02B + command permission tests |
 | `init_db` | `main_state_mutation` | main | Initialize database | default | yes | command permission contract |
 | `insert_file` | `main_state_mutation` | main | Write indexed file | default | yes | command permission contract |
 | `remove_files_by_paths` | `main_state_mutation` | main | Remove index rows | default | yes | command permission contract |
@@ -34,13 +42,13 @@ existing Main-only capture/preview/confirm/execute permission boundary.
 | `rebuild_global_index_source` | `main_state_mutation` | main | Rebuild one global index source | default | yes | command permission contract |
 | `set_global_index_source_enabled` | `main_state_mutation` | main | Enable or disable one global index source | default | yes | command permission contract |
 | `authorize_global_index_source` | `main_state_mutation` | main | Record explicit full-volume consent before enabling a supported Windows NTFS source | default | yes | command permission contract |
-| `open_global_search_result` | `read_only` | main/search | Open a global search result | default/search-window | no | global search navigation tests |
-| `reveal_global_search_result` | `read_only` | main/search | Reveal a global search result | default/search-window | no | global search navigation tests |
+| `open_global_search_result` | `read_only` | main/search | Revalidate ID off-thread in main/search, open ordinary folders and allowed document types, otherwise reveal | default/search-window | no | global search navigation tests |
+| `reveal_global_search_result` | `read_only` | main/search | Revalidate ID off-thread in main/search and reveal the resolved result | default/search-window | no | global search navigation tests |
 | `list_managed_scopes` | `read_only` | main | Read AI-managed scopes | default | no | managed scope isolation tests |
 | `add_managed_scope` | `main_state_mutation` | main | Add an explicit AI-managed scope | default | yes | managed scope isolation tests |
 | `remove_managed_scope` | `main_state_mutation` | main | Remove an AI-managed scope | default | yes | managed scope isolation tests |
 | `update_managed_scope_policy` | `main_state_mutation` | main | Update AI processing policy for a scope | default | yes | managed scope isolation tests |
-| `get_ai_management_status` | `read_only` | main | Read AI-managed queue status | default | no | managed scope isolation tests |
+| `get_ai_management_status` | `read_only` | main | Read AI-managed queue status and worker recovery / availability | default | no | managed scope isolation tests |
 | `get_paged_files` | `read_only` | main | Read file library | default | no | capability allow-list |
 | `query_file_library_v2` | `read_only` | main | Read the durable File Library query snapshot | default | no | File Library V2 query tests |
 | `resolve_file_library_exact_count_v2` | `read_only` | main | Resolve a deferred exact count bound to the canonical query snapshot | default | no | File Library V2 deferred-count tests |
@@ -60,11 +68,11 @@ existing Main-only capture/preview/confirm/execute permission boundary.
 | `file_workspace_basket_remove` | `main_state_mutation` | main | Remove explicitly selected persisted basket entry IDs | default | yes | basket lifecycle tests |
 | `file_workspace_basket_clear` | `main_state_mutation` | main | Clear persisted basket entries on explicit user request | default | yes | basket lifecycle tests |
 | `file_workspace_basket_reconcile_moves` | `main_state_mutation` | main | Update persisted basket location only from a successful journaled Move log and matching destination physical identity | default | yes | basket move reconciliation tests |
-| `file_workspace_sync_plan` | `main_state_mutation` | main | Compare two Browse-bound local roots and prepare single-use Transfer or Safe Trash previews. No execution. | default | yes | S06 tree sync |
-| `file_workspace_transfer_preview` | `main_state_mutation` | main | Prepare identity-bound manual Copy/Move previews and non-overwrite conflicts, reject overlapping Browse roots for sync Copy and folder creation | default | yes | U1 transfer regressions |
+| `file_workspace_sync_plan` | `main_state_mutation` | main | Compare two Browse-bound local roots. Resume a pending scan with its single-use cursor. Only a completed scan can prepare Transfer or Safe Trash previews. No execution. | default | yes | S06 tree sync |
+| `file_workspace_transfer_preview` | `main_state_mutation` | main | Prepare session-bound, same-folder PNG image copy or identity-bound manual Copy/Move previews with Windows hard-link expansion notice and non-overwrite conflicts, reject overlapping Browse roots for sync Copy and folder creation | default | yes | U1 transfer regressions |
 | `file_workspace_transfer_tasks` | `read_only` | main | Project scheduled tasks with first source and destination, item progress and queue order | default | yes | Transfer queue tests |
 | `file_workspace_transfer_control` | `main_state_mutation` | main | Reorder or cancel a queued or active preview-bound Transfer, pause at item boundaries, resume or pace streaming copies | default | yes | Transfer control regression |
-| `file_workspace_transfer_execute` | `filesystem_mutation` | main | Execute confirmed opaque preview through existing cancellation, journal and reconciliation. Duplicate review additionally revalidates group revision, keeper, copy identities and full hashes before Safe Trash | default | yes | U1 transfer regressions |
+| `file_workspace_transfer_execute` | `filesystem_mutation` | main | Execute confirmed opaque preview through existing cancellation, journal and reconciliation. PNG creates revalidate the active preview and original before publishing without replacement. Duplicate review additionally revalidates group revision, keeper, copy identities and full hashes before Safe Trash | default | yes | U1 transfer regressions |
 | `file_workspace_zip_create` | `filesystem_mutation` | main | Create a ZIP from bounded identity tickets, stream into a temporary sibling, publish without replacement, record in operation history and report progress/cancellation | default | yes | ZIP safety and operation history tests |
 | `file_workspace_zip_extract` | `filesystem_mutation` | main | Revalidate a ZIP ticket, preflight archive paths/types/size and stream files through temporary siblings with no overwrite; record partial outcomes in operation history | default | yes | ZIP traversal, conflict, cancellation and integrity tests |
 | `file_workspace_places` | `main_state_mutation` | main | Store navigation hints in existing SQLite settings and recheck availability | default | yes | U1 transfer regressions |
@@ -101,9 +109,26 @@ existing Main-only capture/preview/confirm/execute permission boundary.
 | `file_workspace_preview_cancel` | `main_state_mutation` | main | Cancel one disposable W1 Preview operation | default | yes | W1-10 integration tests |
 | `file_workspace_preview_dispose` | `main_state_mutation` | main | Dispose one headless W1 Preview session | default | yes | W1-10 integration tests |
 | `file_workspace_preview_switch_source` | `main_state_mutation` | main | Switch one disposable W1 Preview session to a new opaque source ref | default | yes | W1-10 integration tests |
-| `file_workspace_preview_asset_request` | `main_state_mutation` | main | Read one bounded Preview asset by exact session/request/sourceVersion-bound opaque token | default | yes | W3-01 asset transport tests |
+| `file_workspace_preview_preload` | `main_state_mutation` | main | One cancellable read-ahead per ready preview, for a local sibling in the same scope. Opaque IDs only, at most two 128 KiB windows via Read Gate. No bytes returned, no materialization. | default | yes | Preview neighbor tests |
+| `file_workspace_preview_open_external` | `main_state_mutation` | main | Explicitly open a supported local file in its default system app after checking the live Preview session, request, source version, capabilities, Read Gate and current file identity. No renderer path, program, verb or URL. | default | yes | Preview launch authorization tests |
+| `file_workspace_preview_asset_request` | `main_state_mutation` | main | Read one bounded Preview asset by exact session/request/sourceVersion-bound opaque token, including audio/video ranges up to 1 MiB, bounded WAVE audio for compatible media tokens without a range, validated EPUB/ODF raster illustrations or a live backend-issued PPTX selector for one validated slide layout or one internal picture (PNG, JPEG, static GIF first frame or supported raw TIFF, both latter formats returned as PNG) without ranges | default | yes | W3-01 asset transport tests |
 | `list_user_tags` | `read_only` | main | Read durable File Library user tags | default | no | File Library V2 tag tests |
 | `create_user_tag` | `main_state_mutation` | main | Create a durable File Library user tag | default | yes | File Library V2 tag tests |
+
+The `fylura-media` URI handler is an alternate transport for the main window's
+active playback asset. It accepts only GET and HEAD with an encoded preview ID,
+request ID, source version and asset token. It accepts no filesystem path. Each
+GET uses the existing preview asset gate and reads a single range of at most
+1 MiB. Switching the active source or closing the preview invalidates the old
+binding. The search window has no access to this handler.
+
+For a local playback fallback the same bound token can request an in-memory
+PCM rendition. Both input and decoded output are capped at 16 MiB. Decoding
+acquires a scheduler lease and reads the original through the range gate.
+The `pcm-` URI variant is audio-only and serves up to 1 MiB of WAVE per
+response after revalidating the original asset. Its buffer shares the existing
+asset registry budget and expires or is revoked with the original token.
+The command and window allowlists are unchanged.
 
 The Windows Shell menu uses the classic `IContextMenu` family and forwards
 `IContextMenu2/3` menu messages inside a short-lived same-user helper process.
@@ -133,7 +158,7 @@ compatibility contract.
 | `cancel_organization_plan` | `main_state_mutation` | main | Cancel a non-terminal plan with revision CAS | default | yes | organization plan state tests |
 | `delete_organization_plan` | `main_state_mutation` | main | Delete a confirmed terminal plan with revision CAS | default | yes | organization plan retention tests |
 | `analyze_organization_plan_items` | `main_state_mutation` | main | Enqueue legacy managed-scope items, or analyze one explicitly consented one-off Plan source through the configured provider with identity/policy revalidation; metadata only, no automatic root/index registration | default | yes | organization managed-AI adapter tests |
-| `get_organization_plan_dry_run` | `read_only` | main | Build a live metadata-only authoritative dry run by plan and item IDs | default | no | organization dry-run tests |
+| `get_organization_plan_dry_run` | `read_only` | main | Build a live metadata-only authoritative dry run by plan and item IDs on a background worker | default | no | organization dry-run tests |
 | `execute_organization_plan` | `filesystem_mutation` | main | Execute a confirmed non-stale dry run through the existing operation journal | default | yes | organization execution and recovery tests |
 | `get_operation_previews_for_scope` | `read_only` | main | Read preview data | default | no | capability allow-list |
 | `get_stats_summary` | `read_only` | main | Read statistics | default | no | capability allow-list |
@@ -153,7 +178,7 @@ compatibility contract.
 | `execute_authoritative_rules_for_paths` | `main_state_mutation` | main | Run canonical persisted rules for watcher paths | default | yes | watcher canonical-classifier contract |
 | `get_content_scope_policy` | `read_only` | main | Read the consent policy for one durable File Library root | default | yes | content policy/CAS tests |
 | `get_content_catalog_revision` | `read_only` | main | Read the schema34 content catalog revision used by keyset search cursors | default | yes | content catalog/search tests |
-| `set_content_scope_policy` | `main_state_mutation` | main | Change one root's content consent and invalidate its artifacts under policy CAS | default | yes | content policy/CAS tests |
+| `set_content_scope_policy` | `main_state_mutation` | main | Change one root's content consent and invalidate its artifacts under policy CAS on a background worker | default | yes | content policy/CAS tests |
 | `preview_content` | `read_only` | main | Build a bounded, backend-authoritative content preview from durable scope/selection IDs | default | yes | content preview/privacy tests |
 | `start_content_run` | `main_state_mutation` | main | Confirm and materialize a bounded local extraction run; source files remain unchanged | default | yes | content run/identity tests |
 | `get_content_run` | `read_only` | main | Read one durable content run by opaque ID | default | yes | content lifecycle tests |
@@ -165,8 +190,8 @@ compatibility contract.
 | `get_content_artifact` | `read_only` | main | Read bounded content facts by durable file ID | default | yes | artifact identity/privacy tests |
 | `query_content_artifacts` | `read_only` | main | Search current managed Content Artifacts with scope IDs and keyset cursor | default | yes | managed content FTS tests |
 | `rebuild_content_artifact` | `main_state_mutation` | main | Confirm and rebuild one identity-bound artifact | default | yes | rebuild/stale tests |
-| `delete_content_artifact` | `main_state_mutation` | main | Confirmed SQL-only deletion of one artifact/FTS fact, never its source file | default | yes | delete safety tests |
-| `purge_content_scope` | `main_state_mutation` | main | Confirmed deletion of content facts/runs for a durable managed scope | default | yes | purge/source safety tests |
+| `delete_content_artifact` | `main_state_mutation` | main | Delete one confirmed artifact and its FTS fact on a worker. Leave the source file intact. | default | yes | delete safety tests |
+| `purge_content_scope` | `main_state_mutation` | main | Confirmed deletion of content facts/runs for a durable managed scope on a background worker | default | yes | purge/source safety tests |
 | `understand_content_artifacts` | `main_state_mutation` | main | Confirmed, sequential provider understanding for at most 20 current artifacts; payload is bounded text only | default | yes | provider privacy/envelope tests |
 | `create_rule_proposal` | `main_state_mutation` | main | Persist a draft, claim one interactive generation owner and store only validated canonical output | default | yes | proposal lifecycle/AI boundary tests |
 | `regenerate_rule_proposal` | `main_state_mutation` | main | Regenerate an eligible proposal under revision/target CAS | default | yes | owner/cancel/latest-wins tests |
@@ -175,16 +200,16 @@ compatibility contract.
 | `cancel_rule_proposal` | `main_state_mutation` | main | Cancel an eligible proposal and signal its process-local request owner | default | yes | cancel/late-response tests |
 | `delete_rule_proposal` | `main_state_mutation` | main | Delete only a confirmed terminal proposal under revision CAS | default | yes | terminal retention tests |
 | `replace_rule_proposal_candidate` | `main_state_mutation` | main | Recanonicalize, revalidate and refingerprint a manually edited candidate | default | yes | correction/stale-preview tests |
-| `preview_rule_proposal` | `read_only` | main | Compute bounded metadata-only exact/deferred impact in a managed scope | default | yes | impact truthfulness tests |
-| `resolve_rule_proposal_exact_impact` | `read_only` | main | Resolve an opaque bound impact token to an exact count | default | yes | token/stale tests |
-| `apply_rule_proposal` | `main_state_mutation` | main | Atomically apply an exact, confirmed proposal as a disabled user rule | default | yes | Apply CAS/atomicity/no-file-mutation tests |
-| `get_settings` | `read_only` | main/search | Read app settings | default/search-window | no | capability allow-list |
-| `save_settings` | `main_state_mutation` | main | Write settings and watcher state | default | yes | command permission contract |
+| `preview_rule_proposal` | `read_only` | main | Compute bounded metadata-only exact/deferred impact in a managed scope on a background worker | default | yes | impact truthfulness tests |
+| `resolve_rule_proposal_exact_impact` | `read_only` | main | Resolve an opaque bound impact token to an exact count on a background worker | default | yes | token/stale tests |
+| `apply_rule_proposal` | `main_state_mutation` | main | Atomically apply an exact, confirmed proposal as a disabled user rule on a background worker | default | yes | Apply CAS/atomicity/no-file-mutation tests |
+| `get_settings` | `read_only` | main/search | Read app settings on a background worker | default/search-window | no | capability allow-list |
+| `save_settings` | `main_state_mutation` | main | Write settings and watcher state on a background worker | default | yes | command permission contract |
 | `get_ai_settings` | `read_only` | main | Read AI metadata | default | no | command permission contract |
 | `get_ai_feature_readiness` | `read_only` | main | Read the current provider, Managed AI scope and Cleanup readiness projection | default | no | readiness projection contract |
 | `save_ai_settings` | `credential_mutation` | main | Credential store plus metadata | default | yes | credential transaction tests |
 | `list_ai_provider_presets` | `read_only` | main | Read static presets | default | no | command permission contract |
-| `list_ai_models` | `read_only` | main | Network request, no persistence | default | no | model discovery tests |
+| `list_ai_models` | `read_only` | main | Model list GET only. Automatic requests require enabled, saved, same-origin settings or local Ollama. No file contents. | default | no | model discovery tests |
 | `test_ai_provider_connection` | `read_only` | main | Network request, no persistence | default | no | redirect tests |
 | `list_ai_request_traces` | `read_only` | main | Read in-memory diagnostics | default | no | trace redaction tests |
 | `clear_ai_request_traces` | `main_state_mutation` | main | Clear in-memory diagnostics | default | yes | trace lifecycle tests |
@@ -207,6 +232,11 @@ compatibility contract.
 | `acknowledge_search_navigation` | `window_internal` | main | Confirm applied/rejected navigation with fixed generation/nonce/Search session/revision/outcome DTO; caller generation and armed Rust request must match; no view/path/SQL or execution authority | default | yes | shared Rust handoff and mounted commit tests |
 | `get_global_hotkey_status` | `read_only` | main | Read hotkey status | default | no | command permission contract |
 | `register_global_search_hotkey` | `main_state_mutation` | main | Register global shortcut | default | yes | command permission contract |
+| `check_app_update` | `read_only` | main | Read stable release metadata from the fixed Fylura repository | default | no | command permission contract |
+| `install_app_update` | `main_state_mutation` | main | Recheck newer stable release, require native confirmation and verify version-bound signature before install | default | yes | command permission contract |
+| `get_windows_file_manager_status` | `read_only` | main | Read per-user Windows folder integration on a background worker | default | no | command permission contract |
+| `set_windows_file_manager` | `main_state_mutation` | main | Apply or restore the three fixed current-user Shell entries on a background worker | default | yes | command permission contract |
+| `take_windows_folder_request` | `main_state_mutation` | main | Consume a transient Browse navigation request | default | yes | command permission contract |
 | `start_managed_scan` | `main_state_mutation` | main | Start durable File Library scan session | default | yes | command permission contract |
 | `cancel_scan_run` | `main_state_mutation` | main | Request durable scan run cancellation | default | yes | command permission contract |
 | `get_managed_scan_snapshot` | `read_only` | main | Read durable scan session mappings and runs | default | no | command permission contract |
@@ -243,7 +273,7 @@ compatibility contract.
 | `get_dedupe_authority` | `read_only` | main | Read the global duplicate authority watermark | default | no | authority tests |
 | `set_analysis_finding_decision` | `main_state_mutation` | main | Persist a triage decision with CAS | default | yes | decision tests |
 | `revalidate_analysis_finding` | `main_state_mutation` | main | Revalidate a finding identity and stale state | default | yes | cleanup safety tests |
-| `reveal_in_folder` | `read_only` | main | Open containing folder | default | no | command permission contract |
+| `reveal_in_folder` | `read_only` | main | Reveal an absolute path from the main window, restricted to drive paths on Windows | default | no | command permission contract |
 | `get_operation_previews_by_file_ids` | `read_only` | main | Read operation previews for exact File Library file IDs | default | no | operation queue exact-selection tests |
 | `get_manual_move_operation_preview` | `read_only` | main | Preview an explicit file-ID/destination/basename same-volume move without filesystem mutation | default | no | manual move authority tests |
 | `get_manual_rename_operation_preview` | `read_only` | main | Preview an explicit file-ID/basename rename without filesystem mutation | default | no | manual rename authority tests |
@@ -258,7 +288,7 @@ compatibility contract.
 | `get_storage_cleanup_scan_status` | `read_only` | main | Read cleanup status | default | no | capability allow-list |
 | `get_storage_cleanup_candidate_page` | `read_only` | main | Read cleanup candidates | default | no | capability allow-list |
 | `cancel_storage_cleanup_scan` | `main_state_mutation` | main | Cancel cleanup scan | default | yes | cleanup cancel tests |
-| `reveal_storage_candidate` | `read_only` | main | Open candidate folder | default | no | command permission contract |
+| `reveal_storage_candidate` | `read_only` | main | Reveal a storage candidate from the main window with the same path validation as reveal_in_folder | default | no | command permission contract |
 | `preview_cleanup_candidates` | `read_only` | main | Build cleanup preview | default | no | preview tests |
 | `preview_cleanup_operations` | `read_only` | main | Preview qualified and refused Finding selections for app-owned Safe Trash | default | no | preview tests |
 | `move_cleanup_candidates_to_safe_trash` | `filesystem_mutation` | main | Revalidate selections, journal Safe Trash and return Finding-bound outcomes/batch | default | yes | cleanup safety tests |

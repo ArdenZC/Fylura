@@ -7,6 +7,8 @@
 //! `zip` crate.  The provider never calls an entry payload `Read` method and
 //! never creates an extraction target.
 
+mod formats;
+
 use super::{
     contracts::{ContentReadEligibility, PreviewHostKind, PreviewSourceRef},
     preview::{
@@ -133,11 +135,13 @@ impl PreviewProvider for ArchiveZipPreviewProvider {
             source: snapshot.source.clone(),
             source_version: snapshot.source_version.clone(),
             source_size,
+            format: formats::hint(snapshot).unwrap_or("zip"),
         }))
     }
 }
 
 struct PreparedArchiveZipPreview {
+    format: &'static str,
     source: PreviewSourceRef,
     source_version: String,
     source_size: u64,
@@ -167,6 +171,13 @@ impl PreparedPreview for PreparedArchiveZipPreview {
             Arc::clone(&read_state),
         );
 
+        if self.format != "zip" {
+            let result = formats::list(self.format, &mut reader, context);
+            if let Some(error) = read_state_snapshot(&read_state).failure {
+                return Err(error);
+            }
+            return result;
+        }
         let preflight = match preflight_zip(&mut reader) {
             Ok(preflight) => preflight,
             Err(error) => {
@@ -221,7 +232,10 @@ impl PreparedPreview for PreparedArchiveZipPreview {
         let config = Config {
             archive_offset: ArchiveOffset::Known(preflight.archive_offset),
         };
-        let mut archive = match ZipArchive::with_config(config, reader) {
+        // Coalesce short central-directory reads just as the OOXML viewer does.
+        // The parser never opens an entry stream or seeks to its payload.
+        let directory = DocumentReader(io::BufReader::with_capacity(4096, reader));
+        let archive = match ZipArchive::with_config(config, directory) {
             Ok(archive) => archive,
             Err(_error) => {
                 let state = read_state_snapshot(&read_state);
@@ -281,7 +295,7 @@ impl PreparedPreview for PreparedArchiveZipPreview {
                 Err(error) => return Err(map_context_error(error)),
             }
 
-            let metadata = match archive.by_index_raw(index) {
+            let metadata = match archive.by_index_data(index) {
                 Ok(file) => ArchiveEntryMetadata {
                     name: file
                         .name()
@@ -376,10 +390,11 @@ impl PreparedPreview for PreparedArchiveZipPreview {
 
 fn source_can_render_archive(snapshot: &PreviewSourceSnapshot) -> bool {
     snapshot.metadata.read_eligibility == ContentReadEligibility::Eligible
-        && is_zip_hint(
-            snapshot.metadata.extension.as_deref(),
-            snapshot.metadata.media_type.as_deref(),
-        )
+        && (formats::hint(snapshot).is_some()
+            || is_zip_hint(
+                snapshot.metadata.extension.as_deref(),
+                snapshot.metadata.media_type.as_deref(),
+            ))
 }
 
 fn is_zip_hint(extension: Option<&str>, media_type: Option<&str>) -> bool {
@@ -488,7 +503,8 @@ struct BytePatch {
     bytes: Vec<u8>,
 }
 
-struct PreviewArchiveReader<'a> {
+pub(super) struct PreviewArchiveReader<'a> {
+    exact_length: bool,
     read_gate: &'a dyn PreviewContentReadAccess,
     source: PreviewSourceRef,
     source_version: String,
@@ -509,6 +525,7 @@ impl<'a> PreviewArchiveReader<'a> {
         state: Arc<Mutex<ArchiveReadState>>,
     ) -> Self {
         Self {
+            exact_length: false,
             read_gate,
             source,
             source_version,
@@ -619,6 +636,91 @@ impl<'a> PreviewArchiveReader<'a> {
     }
 }
 
+/// The ZIP reader walks the central directory twice, seeking past short
+/// variable fields on every entry. Ordinary BufReader::seek discards its
+/// unread bytes each time. Consume only forward skips in the current 4 KiB
+/// buffer. Backward or out-of-window seeks still go through the same reader.
+pub(super) struct DocumentReader<'a>(io::BufReader<PreviewArchiveReader<'a>>);
+
+impl DocumentReader<'_> {
+    fn check_window(&self) -> io::Result<()> {
+        let reader = self.0.get_ref();
+        reader.ensure_work_window().map_err(|error| {
+            reader.record_failure(error);
+            io::Error::other(error)
+        })
+    }
+}
+
+impl Read for DocumentReader<'_> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        self.check_window()?;
+        self.0.read(buffer)
+    }
+}
+
+impl Seek for DocumentReader<'_> {
+    fn seek(&mut self, position: SeekFrom) -> io::Result<u64> {
+        use std::io::BufRead;
+        self.check_window()?;
+        let end = self.0.get_ref().position;
+        let current = end - self.0.buffer().len() as u64;
+        let target = match position {
+            SeekFrom::Start(offset) => Some(offset),
+            SeekFrom::Current(offset) => add_signed_offset(current, offset),
+            SeekFrom::End(_) => None,
+        };
+        if let Some(next) = target.filter(|x| (current..=end).contains(x)) {
+            self.0.consume((next - current) as usize);
+            return Ok(next);
+        }
+        self.0.seek(position)
+    }
+}
+
+/// Internal OOXML consumers may use the same bounded source reader after a
+/// *complete* central directory check. Never pass a patched or partial ZIP
+/// to a document parser. The archive tree provider remains metadata-only.
+pub(super) fn with_document_reader<T>(
+    context: &PreviewOperationContext,
+    env: PreviewProviderEnvironment<'_>,
+    source: &PreviewSourceRef,
+    version: &str,
+    size: u64,
+    parse: impl FnOnce(DocumentReader<'_>) -> Option<T>,
+) -> Result<T, PreviewProviderError> {
+    let _lease = acquire_archive_lease(context, env.archive_admission)?;
+    let state = Arc::new(Mutex::new(ArchiveReadState::default()));
+    let mut reader = PreviewArchiveReader::new(
+        env.preview_read.ok_or(PreviewProviderError::Failed)?,
+        source.clone(),
+        version.to_owned(),
+        size,
+        context.clone(),
+        Arc::clone(&state),
+    );
+    reader.exact_length = true;
+    let preflight = preflight_zip(&mut reader)?;
+    if !preflight.structure_validated
+        || preflight.limit_reason.is_some()
+        || preflight.declared_entries > 1000
+        || preflight.inspected_entries != preflight.declared_entries
+        || preflight.archive_offset != 0
+    {
+        return Err(PreviewProviderError::CorruptSource);
+    }
+    let result = parse(DocumentReader(io::BufReader::with_capacity(
+        4 * 1024,
+        reader,
+    )));
+    let status = read_state_snapshot(&state);
+    if let Some(error) = status.failure {
+        return Err(error);
+    }
+    context.ensure_active().map_err(map_context_error)?;
+    result.ok_or(PreviewProviderError::CorruptSource)
+}
+
 impl Read for PreviewArchiveReader<'_> {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
         if buffer.is_empty() {
@@ -626,7 +728,8 @@ impl Read for PreviewArchiveReader<'_> {
         }
         if let Err(error) = self.ensure_work_window() {
             self.record_failure(error);
-            return Err(io::Error::new(io::ErrorKind::Interrupted, error));
+            // read_exact retries Interrupted forever, even after cancellation.
+            return Err(io::Error::other(error));
         }
         if self.position >= self.source_size {
             return Ok(0);
@@ -677,6 +780,13 @@ impl Read for PreviewArchiveReader<'_> {
             ));
         }
         let count = read.bytes.len();
+        if self.exact_length
+            && (count != requested as usize
+                || read.complete != (offset + count as u64 == self.source_size))
+        {
+            self.record_failure(PreviewProviderError::IdentityChanged);
+            return Err(io::Error::other(PreviewProviderError::IdentityChanged));
+        }
         buffer[..count].copy_from_slice(&read.bytes);
         self.apply_patches(offset, &mut buffer[..count]);
         self.position = self.position.checked_add(count as u64).ok_or_else(|| {
@@ -693,7 +803,7 @@ impl Seek for PreviewArchiveReader<'_> {
     fn seek(&mut self, position: SeekFrom) -> io::Result<u64> {
         if let Err(error) = self.ensure_work_window() {
             self.record_failure(error);
-            return Err(io::Error::new(io::ErrorKind::Interrupted, error));
+            return Err(io::Error::other(error));
         }
         let next = match position {
             SeekFrom::Start(offset) => Some(offset),
@@ -832,8 +942,18 @@ impl ArchiveNode {
             kind: ArchiveNodeKind::File,
             name: name.into(),
             children: Vec::new(),
-            compressed_size: safe_json_size(metadata.compressed_size),
-            uncompressed_size_declared: safe_json_size(metadata.uncompressed_size),
+            compressed_size: if metadata.compression_method == "gzip"
+                || (metadata.compressed_size == 0 && metadata.uncompressed_size > 0)
+            {
+                None
+            } else {
+                safe_json_size(metadata.compressed_size)
+            },
+            uncompressed_size_declared: if metadata.compression_method == "gzip" {
+                None
+            } else {
+                safe_json_size(metadata.uncompressed_size)
+            },
             compression_method: Some(metadata.compression_method.clone()),
             encrypted: metadata.encrypted,
             unsafe_name,
@@ -999,13 +1119,20 @@ impl ArchiveTreeBuilder {
         }
     }
 
-    fn encode(mut self, complete: bool) -> Result<String, PreviewProviderError> {
+    fn encode(self, complete: bool) -> Result<String, PreviewProviderError> {
+        self.encode_as("zip", complete)
+    }
+    fn encode_as(
+        mut self,
+        format: &'static str,
+        complete: bool,
+    ) -> Result<String, PreviewProviderError> {
         if !complete && self.limit_reason.is_none() {
             self.set_limit(ArchiveLimitReason::MetadataLimit);
         }
         let payload = ArchiveTreePayload {
             version: 1,
-            format: "zip",
+            format,
             progress: ArchiveProgress {
                 inspected_entries: self.inspected_entries,
                 state: if complete {
@@ -2160,6 +2287,109 @@ mod tests {
             .iter()
             .any(|warning| matches!(warning, PreviewWarning::MetadataFallback)));
         assert!(gate.requests().is_empty());
+    }
+
+    #[test]
+    fn office_forward_seeks_consume_only_unread_validated_bytes() {
+        let gate = TestArchiveReadGate::new((0..32).collect());
+        let context = PreviewOperationContext::for_backend_content_read(
+            "office-session",
+            "office-request",
+            "v1",
+            Default::default(),
+            std::time::Instant::now() + std::time::Duration::from_secs(30),
+        );
+        let state = Arc::new(Mutex::new(ArchiveReadState::default()));
+        let mut reader = PreviewArchiveReader::new(
+            &gate,
+            PreviewSourceRef::HostProvided {
+                host_token: "office".into(),
+            },
+            "v1".into(),
+            32,
+            context.clone(),
+            state.clone(),
+        );
+        reader.exact_length = true;
+        let mut buffered = DocumentReader(io::BufReader::with_capacity(16, reader));
+        let mut out = [0; 2];
+        buffered.read_exact(&mut out).unwrap();
+        assert_eq!(buffered.stream_position().unwrap(), 2);
+        assert_eq!(buffered.seek(SeekFrom::Current(2)).unwrap(), 4);
+        buffered.read_exact(&mut out).unwrap();
+        assert_eq!(out, [4, 5]);
+        assert_eq!(buffered.seek(SeekFrom::Start(10)).unwrap(), 10);
+        buffered.read_exact(&mut out).unwrap();
+        assert_eq!(out, [10, 11]);
+        assert_eq!(gate.requests().len(), 1);
+        assert_eq!(read_state_snapshot(&state).charged_bytes, 16);
+        assert_eq!(buffered.seek(SeekFrom::Current(-10)).unwrap(), 2);
+        buffered.read_exact(&mut out).unwrap();
+        assert_eq!(out, [2, 3]);
+        assert_eq!(gate.requests().len(), 2);
+        assert_eq!(buffered.seek(SeekFrom::End(-3)).unwrap(), 29);
+        buffered.read_exact(&mut out).unwrap();
+        assert_eq!(out, [29, 30]);
+        assert_eq!(gate.requests().len(), 3);
+        context.cancellation().cancel();
+        assert!(buffered.stream_position().is_err());
+        assert!(buffered.read(&mut out).is_err());
+        assert_eq!(
+            read_state_snapshot(&state).failure,
+            Some(PreviewProviderError::Cancelled)
+        );
+    }
+
+    #[test]
+    fn office_range_reader_rejects_truncation_and_does_not_retry_a_cancelled_read() {
+        let gate = TestArchiveReadGate::new(vec![1; 12]);
+        let context = PreviewOperationContext::for_backend_content_read(
+            "document-range-session",
+            "document-range-request",
+            "v1",
+            Default::default(),
+            std::time::Instant::now() + std::time::Duration::from_secs(30),
+        );
+        let source = PreviewSourceRef::HostProvided {
+            host_token: "document-range".into(),
+        };
+        for size in [8, 16] {
+            let state = Arc::new(Mutex::new(ArchiveReadState::default()));
+            let mut reader = PreviewArchiveReader::new(
+                &gate,
+                source.clone(),
+                "v1".into(),
+                size,
+                context.clone(),
+                state.clone(),
+            );
+            reader.exact_length = true;
+            assert!(reader.read(&mut [0; 16]).is_err());
+            assert_eq!(
+                read_state_snapshot(&state).failure,
+                Some(PreviewProviderError::IdentityChanged)
+            );
+        }
+        let state = Arc::new(Mutex::new(ArchiveReadState::default()));
+        let mut reader = PreviewArchiveReader::new(
+            &gate,
+            source,
+            "v1".into(),
+            12,
+            context.clone(),
+            state.clone(),
+        );
+        reader.exact_length = true;
+        context.cancellation().cancel();
+        assert_ne!(
+            reader.read(&mut [0; 12]).unwrap_err().kind(),
+            io::ErrorKind::Interrupted
+        );
+        assert_eq!(
+            read_state_snapshot(&state).failure,
+            Some(PreviewProviderError::Cancelled)
+        );
+        assert_eq!(gate.requests().len(), 2);
     }
 
     #[test]

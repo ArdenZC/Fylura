@@ -1758,6 +1758,7 @@ mod tests {
                 "builtin.markdown",
                 "builtin.folder",
                 "builtin.image",
+                "builtin.media",
                 "builtin.archive-zip",
                 "builtin.structured-json",
                 "builtin.structured-yaml",

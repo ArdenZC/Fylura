@@ -475,6 +475,23 @@ pub struct PreviewNativeBounds {
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PreviewPreloadRequest {
+    pub preview_id: String,
+    pub request_id: String,
+    pub source_version: String,
+    pub source: PreviewSourceRef,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PreviewOpenExternalRequest {
+    pub preview_id: String,
+    pub request_id: String,
+    pub source_version: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PreviewSwitchSourceRequest {
     pub preview_id: String,
     pub request_id: String,

@@ -27,7 +27,7 @@ import type { Translator, View } from "../../types/ui";
 import { formatBytes } from "../../utils/format";
 import { useFileMutationUnavailableCode } from "../../utils/fileMutationCapability";
 import { isBrowserMockEnabled } from "../../utils/runtimeMode";
-import { localizedStableError, readableError, compactPath } from "../../utils/viewHelpers";
+import { localizedStableError, readableError, compactPath, displayPathWithoutNamespace } from "../../utils/viewHelpers";
 import { CLEANUP_SCOPE_HANDOFF_EVENT, consumeCleanupScopeHandoff } from "../../utils/workspaceHandoff";
 import { cn } from "../../utils/tw";
 import {
@@ -71,11 +71,38 @@ import { useCleanupAnalysisController } from "./useCleanupAnalysisController";
 import { useCleanupExecutionController } from "./useCleanupExecutionController";
 import { useCleanupSelectionController } from "./useCleanupSelectionController";
 import { AIReadinessNotice, cleanupReadinessText } from "../shared/AIReadinessNotice";
+import { DelayedProgress } from "../shared/DelayedStatus";
 
 import { StorageUsageContent } from "./StorageUsagePanel";
 import { storageCopy } from "./storageUsageCopy";
 
 const FINDING_VIRTUALIZATION_THRESHOLD = 20;
+// Keep the provider batch size independent of the number of concurrent SQLite reads.
+const FINDING_READ_CONCURRENCY = 4;
+
+async function readReviewFindings(
+  api: CleanupApi,
+  runId: string,
+  ids: readonly string[],
+  stillCurrent: () => boolean
+): Promise<(AnalysisFinding | null)[]> {
+  const findings = Array<AnalysisFinding | null>(ids.length).fill(null);
+  let next = 0;
+  async function readNext() {
+    while (next < ids.length && stillCurrent()) {
+      const index = next++;
+      const id = ids[index];
+      try {
+        const finding = await api.getAnalysisFinding?.(id);
+        if (isAnalysisFinding(finding) && finding.id === id && finding.runId === runId) findings[index] = finding;
+      } catch {
+        // Preserve the failed slot so the caller invalidates just that selection.
+      }
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(FINDING_READ_CONCURRENCY, ids.length) }, readNext));
+  return findings;
+}
 
 type Props = {
   initialRoots?: string[];
@@ -886,17 +913,14 @@ function StorageCleanupPanel({
     ) => {
       if (!ownsSettlement()) return false;
       if (!findingIds.length) return true;
-      const readbacks = await Promise.allSettled(findingIds.map(async (id) => {
-        if (!api.getAnalysisFinding) return null;
-        return api.getAnalysisFinding(id);
-      }));
+      // A canceled provider call may already have published any subset of this batch.
+      const readbacks = await readReviewFindings(api, reviewRunId, findingIds, ownsSettlement);
       if (!ownsSettlement()) return false;
       const authoritative: AnalysisFinding[] = [];
       const failedReadbackIds: string[] = [];
-      readbacks.forEach((result, index) => {
-        const id = findingIds[index];
-        if (result.status === "fulfilled" && result.value && isAnalysisFinding(result.value)) authoritative.push(result.value);
-        else failedReadbackIds.push(id);
+      readbacks.forEach((finding, index) => {
+        if (finding) authoritative.push(finding);
+        else failedReadbackIds.push(findingIds[index]);
       });
       readbackFailed += failedReadbackIds.length;
       if (authoritative.length) reconcileUpdatedFindings(authoritative);
@@ -958,15 +982,13 @@ function StorageCleanupPanel({
           { processed, total: ids.length }
         ));
         if (isSelectedSafeAssessment) {
-          const beforeAnalysis = await Promise.allSettled(batch.map((id) => api.getAnalysisFinding!(id)));
+          const beforeAnalysis = await readReviewFindings(api, reviewRunId, batch, ownsOperation);
           if (stopAfterCancellation()) return;
           if (!ownsOperation()) return;
           const eligible: AnalysisFinding[] = [];
           const rejectedIds: string[] = [];
-          beforeAnalysis.forEach((result, index) => {
-            const finding = result.status === "fulfilled" ? result.value : null;
-            if (finding && isAnalysisFinding(finding) && finding.runId === reviewRunId
-              && finding.tier === "safe" && isFindingSelectable(finding)) {
+          beforeAnalysis.forEach((finding, index) => {
+            if (finding?.tier === "safe" && isFindingSelectable(finding)) {
               eligible.push(finding);
             } else {
               rejectedIds.push(batch[index]);
@@ -1068,6 +1090,7 @@ function StorageCleanupPanel({
   const runIsPartial = runState === "partial";
   const scopeLocked = isMutating || isAiWorking || isRunInProgress(run);
   const runScope = run ? scopePaths(run) : selectedRoots;
+  const displayedRoots = selectedRoots.map(displayPathWithoutNamespace);
   const canReviewFindings = Boolean(run && !isRunInProgress(run) && run.findingsPublished > 0);
   const previewExecutableCount = preview?.previews.filter(isCleanupPreviewExecutable).length ?? 0;
   const previewBlockedCount = preview ? preview.previews.length - previewExecutableCount : 0;
@@ -1123,9 +1146,9 @@ function StorageCleanupPanel({
           <div className="flex flex-wrap items-center justify-between gap-2.5">
             <div className="flex min-w-0 flex-wrap items-baseline gap-x-2.5 gap-y-0.5">
               <h2 className={sectionHeading}>{t("storageCleanupCurrentScope")}</h2>
-              <p className={cn(sectionDescription, "truncate")} title={selectedRoots.join(" / ")} aria-live="polite">
-                {selectedRoots.length
-                  ? selectedRoots.map((root) => replaceCopy("storageCleanupScopeValue", { path: root })).join(" / ")
+              <p className={cn(sectionDescription, "truncate")} title={displayedRoots.join(" / ")} aria-live="polite">
+                {displayedRoots.length
+                  ? displayedRoots.map((root) => replaceCopy("storageCleanupScopeValue", { path: root })).join(" / ")
                   : t("storageCleanupNoScopeSelected")}
               </p>
             </div>
@@ -1164,7 +1187,7 @@ function StorageCleanupPanel({
         {mutationKind === "preview" ? <DurableTaskStatus state="running" title={t("storageCleanupPreviewLoading")} description={t("storageCleanupPreviewUnavailableDesc")} density="compact" /> : null}
         {mutationKind === "safe_trash" ? <DurableTaskStatus state="running" title={t("storageCleanupExecuting")} description={t("storageCleanupSafetyNoticeDesc")} density="compact" /> : null}
 
-        {loading ? <DurableTaskStatus state="running" title={t("storageCleanupDurableLoading")} description={t("storageCleanupDurableLoadingDesc")} density="compact" /> : null}
+        {loading ? <DelayedProgress><DurableTaskStatus state="running" title={t("storageCleanupDurableLoading")} description={t("storageCleanupDurableLoadingDesc")} density="compact" /></DelayedProgress> : null}
 
         {run ? (
           <section className="grid gap-3" data-analysis-run-id={run.id} data-cleanup-analysis-state={runState}>
@@ -1258,7 +1281,7 @@ function StorageCleanupPanel({
             {groupRead !== null ? <div className="flex items-center justify-between gap-2 text-sm" role="status">{t("cleanupGroupReading").replace("{count}", String(groupRead))}<Button variant="secondary" size="compact" onClick={() => groupAbort.current?.abort()}>{t("cancel")}</Button></div> : null}
             {aiStatus ? <NoticeBanner tone="info" title={t("storageCleanupAIRecheck")}>{aiStatus}</NoticeBanner> : null}
             <section className="v340-panel min-w-0" data-cleanup-findings data-cleanup-findings-virtualized={virtualizeFindings}>
-              {loadingFindings && !findings.length ? <DurableTaskStatus state="running" title={t("storageCleanupFindingsLoading")} description={t("storageCleanupFindingsLoadingDesc")} density="compact" /> : null}
+              {loadingFindings && !findings.length ? <DelayedProgress><DurableTaskStatus state="running" title={t("storageCleanupFindingsLoading")} description={t("storageCleanupFindingsLoadingDesc")} density="compact" /></DelayedProgress> : null}
               {!loadingFindings && !findings.length ? <StateBlock tone={activeTier === "caution" ? "info" : "neutral"} title={t("storageCleanupNoFindingsTitle")} description={t("storageCleanupNoFindingsDesc")} density="compact" /> : null}
               {findings.length ? <div className="flex items-center justify-between gap-3 border-b border-[var(--zc-divider)] px-4 py-2 text-[11.5px] font-medium tracking-[0.01em] text-[var(--zc-text-tertiary)]" data-cleanup-findings-header>
                 <span>{t("storageCleanupFindingsHeaderName")}</span>

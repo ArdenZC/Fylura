@@ -1,4 +1,4 @@
-//! Disposable v6 transport qualification. Runs inside the exact installed
+//! Disposable v7 transport qualification. Runs inside the exact installed
 //! candidate under each ordinary account. No fallback or renderer projection.
 use super::service::{
     call_index_service_stream, visibility::readable_size, IndexServiceCommand, IndexServiceEvent,
@@ -120,7 +120,7 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
         || leaked(&serde_json::to_string(&response)?)
         || saw_revocable != revocable
     {
-        return Err("v6 response did not match ordinary-user access".into());
+        return Err("v7 response did not match ordinary-user access".into());
     }
     let own = own.ok_or("ordinary user's readable file missing")?;
     // Warm-path cost of the same handle, ACL, file-ID and volume-ID check

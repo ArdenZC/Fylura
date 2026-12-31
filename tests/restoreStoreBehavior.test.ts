@@ -34,6 +34,22 @@ describe("restore store authoritative selection", () => {
     useOperationQueueStore.setState({ operationLogs: [], lastRestoreResult: [], restoreError: "", restoreTechnicalError: "", restoreIntent: null, operationProgress: null, activeOperationKind: null });
   });
 
+  it("cannot revive a dismissed preview or submit a replaced confirmation", async () => {
+    const queue = useOperationQueueStore.getState();
+    api.getOperationLogsByIds.mockImplementation(async (ids: string[]) => ids.map((id) => log(id)));
+    const pending = queue.prepareOperationRestoreIntent(["old"]);
+    queue.invalidateRestoreIntent();
+    expect(await pending).toBeNull();
+    expect(useOperationQueueStore.getState().restoreIntent).toBeNull();
+    const previous = await queue.prepareOperationRestoreIntent(["old"]);
+    const confirming = queue.confirmOperationRestore(previous!.sessionId);
+    const current = await queue.prepareOperationRestoreIntent(["new"]);
+    expect((await confirming).status).toBe("rejected");
+    expect(api.restoreMoves).not.toHaveBeenCalled();
+    expect(useOperationQueueStore.getState().restoreIntent).toBe(current);
+    expect(current?.selectedIds).toEqual(new Set(["new"]));
+  });
+
   it("sends only the authoritative executable intersection", async () => {
     const ok = log("ok");
     const blocked = log("blocked", { can_restore: false });

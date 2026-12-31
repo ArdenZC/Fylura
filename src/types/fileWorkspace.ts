@@ -417,7 +417,7 @@ export interface PreviewAssetRequest {
   requestId: string;
   sourceVersion: string;
   assetToken: string;
-  /** Range requests are used only by range-backed local PDF previews. */
+  /** Bounded range for a local PDF or media stream. */
   offsetBytes?: number;
   maxBytes?: number;
 }
@@ -454,6 +454,23 @@ export interface PreviewMetadata {
   readEligibility: ContentReadEligibility;
 }
 
+/** Bounded style and placement vocabulary. No XML, paths or HTML. */
+export interface OfficeNode {
+  k: string;
+  a?: Record<string,string>;
+  c?: OfficeNode[];
+  t?: string;
+}
+export interface OfficeLayout {
+  pages: OfficeNode[];
+  styles: OfficeNode[];
+  incomplete: boolean;
+  /** Opaque per-session slide directory. The first slide is already in pages. */
+  slideTokens?: string[];
+  /** Each Word part is a flow of blocks, independently paginated by the viewer. */
+  wordTokens?: string[];
+}
+
 export type PreviewRepresentation =
   | {
       family: "metadata";
@@ -461,6 +478,7 @@ export type PreviewRepresentation =
     }
   | {
       family: "text";
+      office?: OfficeLayout;
       text: string;
       language: string | null;
     }
@@ -478,6 +496,7 @@ export type PreviewRepresentation =
     }
   | {
       family: "image";
+      originalSize?: [number,number];
       assetToken: string;
       mediaType: string;
     }
@@ -492,6 +511,14 @@ export type PreviewRepresentation =
       family: "media";
       assetToken: string;
       mediaType: string;
+      lengthBytes: number;
+      tags?: {
+        title: string | null;
+        artist: string | null;
+        album: string | null;
+        artwork: string | null;
+        artworkMime: string | null;
+      };
     }
   | {
       family: "folder_summary";

@@ -5,7 +5,7 @@ import { ModalPortal } from "../../../components/modal/ModalPortal";
 import type { FileLibrarySummary, OperationPreview } from "../../../types/domain";
 import type { Translator } from "../../../types/ui";
 import { buttonPrimary, buttonSecondary, cn, inputSurface, raisedSurface } from "../../../utils/tw";
-import { localizedStableError, readableError } from "../../../utils/viewHelpers";
+import { localizedStableError, readableError, displayPathWithoutNamespace } from "../../../utils/viewHelpers";
 
 export function ManualRenameDialog({ file, t, onClose, onPreview, restoreFocus, mode = "rename", initialDirectory = "", initialName }: {
   file: Pick<FileLibrarySummary, "id" | "name">;
@@ -87,7 +87,7 @@ export function ManualRenameDialog({ file, t, onClose, onPreview, restoreFocus, 
         <p className="break-all text-sm">{file.name}</p>
         {mode === "move" ? <div className="grid min-w-0 gap-2 text-sm">
           <span>{t("libraryMoveDestination")}</span>
-          <p className="break-all">{directory || t("libraryMoveNoDestination")}</p>
+          <p className="break-all">{directory ? displayPathWithoutNamespace(directory) : t("libraryMoveNoDestination")}</p>
           <button type="button" className={buttonSecondary} disabled={busy} onClick={() => void chooseDirectory()}>{t("libraryMoveChooseDestination")}</button>
         </div> : null}
         <label className="grid gap-2 text-sm">{t("libraryRenameNewName")}
@@ -99,7 +99,7 @@ export function ManualRenameDialog({ file, t, onClose, onPreview, restoreFocus, 
         {error ? <p id="manual-rename-error" role="alert" className="break-words text-sm text-[var(--zc-danger-text)]">{error}</p> : null}
         {blocked ? <div role="alert" className="grid min-w-0 gap-2 text-sm text-[var(--zc-danger-text)]">
           <p>{blocked.blocking_reason === "manual_file_target_exists" ? t("libraryManualConflict") : blocked.blocking_reason || t("operationBlocked")}</p>
-          <p className="break-all">{blocked.target_path}</p>
+          <p className="break-all">{displayPathWithoutNamespace(blocked.target_path)}</p>
           <p>{t(mode === "move" ? "libraryManualConflictNext" : "libraryRenameConflictNext")}</p>
         </div> : null}
         <div className="flex flex-wrap justify-end gap-2">

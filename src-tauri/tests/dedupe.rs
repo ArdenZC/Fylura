@@ -382,6 +382,7 @@ fn hardlink_aliases_share_identity_without_becoming_duplicate_copies() {
 
     let summary =
         run_duplicate_detection(&db, &NoopDedupeEventEmitter).expect("durable hardlink run");
+    assert_eq!(summary.hashed_files, 0);
     assert_eq!(summary.duplicate_files, 0);
     let conn = Connection::open(db.path()).expect("open database connection");
     let physical_keys: i64 = conn

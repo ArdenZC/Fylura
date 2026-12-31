@@ -63,6 +63,24 @@ const MAX_OVERLAY_ROWIDS: usize = 16_384;
 const MAX_OVERLAY_BATCHES: usize = 8_192;
 const MAX_ROWIDS_PER_TRANSACTION: usize = MAX_OVERLAY_ROWIDS;
 const REBUILD_RETRY_DELAY: Duration = Duration::from_secs(3);
+// Scanning a large volume again on the next keystroke cannot fix its size.
+// SQLite remains available throughout this cooldown.
+const CAPACITY_RETRY_DELAY: Duration = Duration::from_secs(15 * 60);
+
+fn capacity_error() -> rusqlite::Error {
+    rusqlite::Error::SqliteFailure(
+        rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_TOOBIG),
+        Some("filename projection exceeded its row or memory budget".into()),
+    )
+}
+
+fn rebuild_delay(error: &rusqlite::Error) -> Duration {
+    if error.sqlite_error_code() == Some(rusqlite::ErrorCode::TooBig) {
+        CAPACITY_RETRY_DELAY
+    } else {
+        REBUILD_RETRY_DELAY
+    }
+}
 // A 100k real NTFS fixture estimated 57.4 MB for the catalog, projecting to
 // roughly 548 MiB at 1M entries. Keep the catalog below 600 MiB so the rest of
 // the process retains headroom under the 768 MiB working-set target. If the
@@ -77,7 +95,7 @@ const FILENAME_INDEX_BUILD_SQL: &str =
     JOIN global_volumes gv ON gv.id=ge.volume_id
     WHERE gv.enabled=1 AND gv.coverage_pending=0 AND gv.fts_bulk_build=0
       AND (gv.platform != 'windows' OR gv.scope_authorization_state='authorized')
-      AND ge.is_stale=0
+      AND ge.is_stale=0 AND ge.id IS NOT NULL
     ORDER BY ge.name_normalized COLLATE BINARY";
 
 #[cfg(test)]
@@ -228,7 +246,7 @@ struct TransientFilenameCatalog {
     // distinct filename. Each filename contributes at most two integer keys
     // (one and two Unicode scalar values).
     by_name_prefix: HashMap<u64, Vec<u32>>,
-    by_extension: BTreeMap<String, Vec<u32>>,
+    by_extension: TransientExtensionIndex,
     // Filename postings are append-only and validated against current text.
     by_filename_gram: HashMap<u64, Vec<u32>>,
     // Parent folders are deduplicated, avoiding one path trigram list per file.
@@ -287,6 +305,12 @@ impl FilenameSearchManager {
         self.tracker.search_revision.load(AtomicOrdering::Acquire)
     }
 
+    pub(super) fn transient_revision(&self) -> u64 {
+        self.tracker
+            .transient_revision
+            .load(AtomicOrdering::Acquire)
+    }
+
     pub(crate) fn new(path: impl AsRef<Path>) -> Self {
         Self {
             path: path.as_ref().to_path_buf(),
@@ -316,7 +340,7 @@ impl FilenameSearchManager {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(volume_id.to_owned(), catalog);
         self.tracker
-            .search_revision
+            .transient_revision
             .fetch_add(1, AtomicOrdering::Release);
     }
 
@@ -379,7 +403,7 @@ impl FilenameSearchManager {
         }
         catalog.seek_order.take();
         self.tracker
-            .search_revision
+            .transient_revision
             .fetch_add(1, AtomicOrdering::Release);
         catalog.policy_revision = Some(policy_revision);
         {
@@ -441,8 +465,7 @@ impl FilenameSearchManager {
                 if let Some(index) = index {
                     let index_usize = index as usize;
                     let previous_visible = catalog_entries[index_usize].visible;
-                    remove_transient_key(
-                        by_extension,
+                    by_extension.remove(
                         strings.get(catalog_entries[index_usize].normalized_extension as usize),
                         index,
                     );
@@ -472,11 +495,8 @@ impl FilenameSearchManager {
                             by_name_prefix.entry(key).or_default().push(index);
                             *name_prefix_postings = (*name_prefix_postings).saturating_add(1);
                         }
-                        insert_transient_key(
-                            by_extension,
-                            strings
-                                .get(catalog_entries[index_usize].normalized_extension as usize)
-                                .to_owned(),
+                        by_extension.insert(
+                            strings.get(catalog_entries[index_usize].normalized_extension as usize),
                             index,
                         );
                         if catalog_entries[index_usize].parent_directory_index
@@ -518,11 +538,8 @@ impl FilenameSearchManager {
                             by_name_prefix.entry(key).or_default().push(index);
                             *name_prefix_postings = (*name_prefix_postings).saturating_add(1);
                         }
-                        insert_transient_key(
-                            by_extension,
-                            strings
-                                .get(catalog_entries[index_usize].normalized_extension as usize)
-                                .to_owned(),
+                        by_extension.insert(
+                            strings.get(catalog_entries[index_usize].normalized_extension as usize),
                             index,
                         );
                         if catalog_entries[index_usize].parent_directory_index
@@ -697,7 +714,7 @@ impl FilenameSearchManager {
         }
         catalog.seek_order.take();
         self.tracker
-            .search_revision
+            .transient_revision
             .fetch_add(1, AtomicOrdering::Release);
         for entry in entries {
             let id = entry_id_digest(entry);
@@ -872,7 +889,7 @@ impl FilenameSearchManager {
         if should_remove {
             catalogs.remove(volume_id);
             self.tracker
-                .search_revision
+                .transient_revision
                 .fetch_add(1, AtomicOrdering::Release);
         }
     }
@@ -943,6 +960,7 @@ impl FilenameSearchManager {
         if offset >= 4_096 {
             return Some(Vec::new());
         }
+        let short = super::search::short_literal(query);
         let normalized_query = query.to_lowercase();
         let mut heap = BinaryHeap::with_capacity(target.min(4_096));
         let mut found_active_catalog = false;
@@ -956,7 +974,7 @@ impl FilenameSearchManager {
             }
             found_active_catalog = true;
 
-            if normalized_query.chars().count() < 3 {
+            if short {
                 let prefix_key = transient_name_prefix_search_key(&normalized_query);
                 if let Some(prefix_key) = prefix_key {
                     if let Some(indices) = catalog.by_name_prefix.get(&prefix_key) {
@@ -975,6 +993,7 @@ impl FilenameSearchManager {
             }
             if let Some(indices) = catalog
                 .by_extension
+                .postings
                 .get(super::search::extension_key(&normalized_query))
             {
                 for index in indices {
@@ -982,7 +1001,11 @@ impl FilenameSearchManager {
                     push_transient_entry(&catalog, &mut heap, target, &mut seen, 2, entry);
                 }
             }
-            for (key, indices) in catalog.by_extension.range(normalized_query.clone()..) {
+            for (key, indices) in catalog
+                .by_extension
+                .postings
+                .range(normalized_query.clone()..)
+            {
                 if !key.starts_with(&normalized_query) {
                     break;
                 }
@@ -994,7 +1017,11 @@ impl FilenameSearchManager {
                     push_transient_entry(&catalog, &mut heap, target, &mut seen, 3, entry);
                 }
             }
-            let query_grams = filename_grams(&normalized_query);
+            let query_grams = if short {
+                Vec::new()
+            } else {
+                filename_grams(&normalized_query)
+            };
             if let Some(indices) =
                 most_selective_transient_gram(&query_grams, &catalog.by_filename_gram)
             {
@@ -1029,30 +1056,23 @@ impl FilenameSearchManager {
                     }
                 }
             } else if query_grams.is_empty() {
-                for entry in &catalog.entries {
+                // The offset API has no continuation for a sparse short query.
+                // The interactive cursor uses pages::window to keep advancing.
+                for entry in catalog
+                    .entries
+                    .iter()
+                    .take(super::search::MAX_TIER_CANDIDATES as usize)
+                {
                     if !entry.visible || seen.contains(&entry.id_digest) {
                         continue;
                     }
                     let normalized_name = catalog.strings.get(entry.normalized_name as usize);
-                    let normalized_extension =
-                        catalog.strings.get(entry.normalized_extension as usize);
                     if normalized_name.contains(&normalized_query) {
-                        let tier = 4 + filename_match_class(normalized_name, &normalized_query)
-                            .unwrap_or(SUBSTRING_CLASS);
-                        push_transient_entry(&catalog, &mut heap, target, &mut seen, tier, entry);
-                    } else if normalized_extension.contains(&normalized_query) {
-                        push_transient_entry(
-                            &catalog,
-                            &mut heap,
-                            target,
-                            &mut seen,
-                            4 + SUBSTRING_CLASS,
-                            entry,
-                        );
+                        push_transient_entry(&catalog, &mut heap, target, &mut seen, 4, entry);
                     }
                 }
             }
-            if heap.len() < target {
+            if heap.len() < target && !query_grams.is_empty() {
                 let normalized_path_query = normalized_query.replace('\\', "/");
                 let directory_fragment = normalized_path_query
                     .rsplit_once('/')
@@ -1102,14 +1122,14 @@ impl FilenameSearchManager {
         self.enabled.load(AtomicOrdering::Acquire)
     }
 
-    // On SQLite-only routes keep just an invalidation stamp. A rollback can
-    // conservatively invalidate a cursor, but never exposes an obsolete row.
+    // A changed stamp calls for validating the consumed candidate prefix.
+    // Source authorization and publication are checked in SQLite separately.
     #[cfg(not(test))]
     pub(crate) fn install_cursor_hook(&self, connection: &mut Connection) -> rusqlite::Result<()> {
         let tracker = Arc::clone(&self.tracker);
         connection.update_hook(Some(
             move |_action: Action, database: &str, table: &str, _rowid: i64| {
-                if database == "main" && matches!(table, "global_entries" | "global_volumes") {
+                if database == "main" && table == "global_entries" {
                     tracker
                         .search_revision
                         .fetch_add(1, AtomicOrdering::Release);
@@ -1285,7 +1305,6 @@ impl FilenameSearchManager {
                 return Ok(None);
             }
         };
-        let generation_before = self.tracker.generation();
         if let Err(error) = pin_read_snapshot(&transaction) {
             self.record_error(format!("reader_snapshot_pin:{error}"));
             drop(transaction);
@@ -1303,8 +1322,7 @@ impl FilenameSearchManager {
                 return Ok(None);
             }
         };
-        let generation_after = self.tracker.generation();
-        if version_before != version_after || generation_before != generation_after {
+        if version_before != version_after {
             drop(transaction);
             self.invalidate_if_current(&index);
             self.counters
@@ -1314,7 +1332,7 @@ impl FilenameSearchManager {
             return Ok(None);
         }
 
-        let changes = match self.tracker.changes_since(index.base_generation) {
+        let mut changes = match self.tracker.changes_since(index.base_generation) {
             Ok(changes) => changes,
             Err(ChangeGap::OverlayLimit) => {
                 drop(transaction);
@@ -1336,9 +1354,13 @@ impl FilenameSearchManager {
             }
         };
 
-        let local_commit_delta = changes.generation.saturating_sub(index.base_generation);
-        let data_version_delta = version_after.checked_sub(index.base_data_version);
-        if data_version_delta != i64::try_from(local_commit_delta).ok() {
+        // data_version is a per-connection change signal, not a commit count.
+        // Multiple writes can coalesce, including a write from a different
+        // process mixed with a tracked commit. In that case rank the current
+        // FTS hits on this pinned connection, never stale compact rowids.
+        let local_writes = changes.generation != index.base_generation;
+        changes.refresh_candidates = version_after != index.base_data_version;
+        if changes.refresh_candidates && !local_writes {
             drop(transaction);
             self.invalidate_if_current(&index);
             self.counters
@@ -1348,7 +1370,10 @@ impl FilenameSearchManager {
             return Ok(None);
         }
 
-        if changes.source_state_changed {
+        // A commit hook can precede visibility, or a no-op can leave the
+        // version unchanged. Neither makes the pinned snapshot unusable.
+        changes.refresh_candidates |= local_writes && !changes.changed_rowids.is_empty();
+        if changes.source_state_changed || changes.refresh_candidates {
             #[cfg(test)]
             let source_check_started = Instant::now();
             match index.active_sources_match(&transaction) {
@@ -1427,6 +1452,14 @@ impl FilenameSearchManager {
     #[cfg(test)]
     pub(crate) fn rebuild_now_for_test(&self) -> rusqlite::Result<()> {
         self.rebuild_once()
+    }
+
+    #[cfg(test)]
+    pub(super) fn rebuild_after_pin_for_test(
+        &self,
+        after_pin: impl FnOnce(),
+    ) -> rusqlite::Result<()> {
+        self.rebuild_after_pin(after_pin)
     }
 
     #[cfg(test)]
@@ -1537,7 +1570,13 @@ impl FilenameSearchManager {
     }
 
     fn request_rebuild(self: &Arc<Self>) {
-        if !self.is_enabled() {
+        if !self.is_enabled()
+            || self.state.try_lock().is_ok_and(|state| {
+                state
+                    .retry_after
+                    .is_some_and(|deadline| Instant::now() < deadline)
+            })
+        {
             return;
         }
         if self
@@ -1559,7 +1598,7 @@ impl FilenameSearchManager {
                         .state
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    state.retry_after = Some(Instant::now() + REBUILD_RETRY_DELAY);
+                    state.retry_after = Some(Instant::now() + rebuild_delay(&error));
                 }
                 manager
                     .rebuild_in_progress
@@ -1573,6 +1612,10 @@ impl FilenameSearchManager {
     }
 
     fn rebuild_once(&self) -> rusqlite::Result<()> {
+        self.rebuild_after_pin(|| {})
+    }
+
+    fn rebuild_after_pin(&self, after_pin: impl FnOnce()) -> rusqlite::Result<()> {
         let started = Instant::now();
         let shared_connection = {
             let mut state = self
@@ -1606,30 +1649,40 @@ impl FilenameSearchManager {
             return Err(rusqlite::Error::InvalidQuery);
         }
 
-        let index =
-            match FilenameSearchIndex::build(&transaction, data_version_bound, generation_bound) {
-                Ok(index) => Arc::new(index),
-                Err(error) => {
-                    drop(transaction);
-                    self.tracker.disable_row_capture();
-                    return Err(error);
-                }
-            };
-        let data_version_after = data_version(&transaction)?;
-        let generation_after = self.tracker.generation();
-        if data_version_bound != data_version_after || generation_bound != generation_after {
-            drop(transaction);
-            self.tracker.disable_row_capture();
-            return Err(rusqlite::Error::InvalidQuery);
-        }
-        transaction.commit()?;
-        if !self.tracker.publish_baseline(generation_bound) {
-            return Err(rusqlite::Error::InvalidQuery);
-        }
-        // The build used the bounded page cache above. Search can now use
-        // SQLite's mmap for selective FTS postings without faulting all the
-        // scanned base-table pages into the process working set.
-        connection.pragma_update(None, "mmap_size", 3_000_000_000_i64)?;
+        // Journal entry changes during the long scan. A writer that began
+        // before capture was armed marks the affected batch incomplete.
+        self.tracker
+            .capture_rowids
+            .store(true, AtomicOrdering::Release);
+        after_pin();
+        let result = (|| {
+            let index = FilenameSearchIndex::build(
+                &transaction,
+                data_version_bound,
+                generation_bound,
+                || self.is_enabled() && self.tracker.can_catch_up(generation_bound),
+            )?;
+            if data_version_bound != data_version(&transaction)? {
+                return Err(rusqlite::Error::InvalidQuery);
+            }
+            transaction.commit()?;
+            if !self.tracker.publish_baseline(generation_bound) {
+                return Err(rusqlite::Error::InvalidQuery);
+            }
+            Ok(Arc::new(index))
+        })();
+        // Re-enable selective FTS mmap only after releasing the pinned read.
+        // A failed publication must never leave row capture armed.
+        let index = result
+            .and_then(|index| {
+                connection.pragma_update(
+                    None,
+                    "mmap_size",
+                    crate::db::Database::SQLITE_MMAP_BYTES,
+                )?;
+                Ok(index)
+            })
+            .inspect_err(|_| self.tracker.disable_row_capture())?;
 
         let mut state = self
             .state
@@ -2082,18 +2135,7 @@ fn transient_catalog_estimated_bytes(catalog: &TransientFilenameCatalog) -> usiz
             catalog.path_directory_postings,
             catalog.path_directories.capacity(),
         ));
-    for (key, indices) in &catalog.by_extension {
-        bytes = bytes
-            .saturating_add(key.capacity())
-            .saturating_add(
-                indices
-                    .capacity()
-                    .max(4)
-                    .saturating_mul(std::mem::size_of::<u32>()),
-            )
-            .saturating_add(128);
-    }
-    bytes
+    bytes.saturating_add(catalog.by_extension.estimated_bytes)
 }
 
 fn estimated_posting_bytes(postings: usize, buckets: usize) -> usize {
@@ -2336,9 +2378,22 @@ struct MutationLog {
     events: VecDeque<CommitChange>,
 }
 
+impl MutationLog {
+    fn can_catch_up(&self, generation: u64) -> bool {
+        generation >= self.floor_generation
+            && generation <= self.generation
+            && !self.events.iter().any(|event| {
+                event.generation > generation
+                    && event.entries_changed
+                    && !event.entry_rowids_complete
+            })
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct MutationTracker {
     search_revision: std::sync::atomic::AtomicU64,
+    transient_revision: std::sync::atomic::AtomicU64,
     state: Mutex<MutationLog>,
     capture_rowids: AtomicBool,
 }
@@ -2354,11 +2409,12 @@ pub(crate) struct ChangeSet {
     pub(crate) generation: u64,
     pub(crate) changed_rowids: Vec<i64>,
     pub(crate) source_state_changed: bool,
+    pub(super) refresh_candidates: bool,
 }
 
 impl MutationTracker {
     fn record(&self, changes: PendingChanges) {
-        if changes.entries_changed || changes.source_state_changed {
+        if changes.entries_changed {
             self.search_revision.fetch_add(1, AtomicOrdering::Release);
         }
         let mut state = self
@@ -2366,6 +2422,11 @@ impl MutationTracker {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         state.generation = state.generation.saturating_add(1);
+        // Keep the change signal but do not let writes to settings, AI jobs
+        // or other unrelated tables evict a complete filename change log.
+        if !changes.entries_changed && !changes.source_state_changed {
+            return;
+        }
         let generation = state.generation;
         let entry_rowids_complete =
             changes.entry_rowids_complete && changes.entry_rowids.len() <= MAX_OVERLAY_ROWIDS;
@@ -2407,16 +2468,27 @@ impl MutationTracker {
         self.capture_rowids.store(false, AtomicOrdering::Release);
     }
 
+    fn can_catch_up(&self, generation: u64) -> bool {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .can_catch_up(generation)
+    }
+
     fn publish_baseline(&self, generation: u64) -> bool {
         let mut state = self
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if state.generation != generation {
+        if !state.can_catch_up(generation) {
             return false;
         }
-        state.events.clear();
-        state.rowid_count = 0;
+        state.events.retain(|event| event.generation > generation);
+        state.rowid_count = state
+            .events
+            .iter()
+            .map(|event| event.entry_rowids.len())
+            .sum();
         state.floor_generation = generation;
         self.capture_rowids.store(true, AtomicOrdering::Release);
         true
@@ -2431,7 +2503,6 @@ impl MutationTracker {
             return Err(ChangeGap::Missing);
         }
 
-        let mut next_generation = base_generation.saturating_add(1);
         let mut changed_rowids = Vec::new();
         let mut seen = HashSet::new();
         let mut source_state_changed = false;
@@ -2440,9 +2511,6 @@ impl MutationTracker {
             .iter()
             .filter(|event| event.generation > base_generation)
         {
-            if event.generation != next_generation {
-                return Err(ChangeGap::Missing);
-            }
             if event.source_state_changed {
                 source_state_changed = true;
             }
@@ -2457,15 +2525,12 @@ impl MutationTracker {
                     }
                 }
             }
-            next_generation = next_generation.saturating_add(1);
-        }
-        if next_generation != state.generation.saturating_add(1) {
-            return Err(ChangeGap::Missing);
         }
         Ok(ChangeSet {
             generation: state.generation,
             changed_rowids,
             source_state_changed,
+            refresh_candidates: false,
         })
     }
 }
@@ -2511,7 +2576,7 @@ pub(crate) struct FilenameSearchIndex {
     rowids: Vec<i64>,
     modified_at: Vec<i64>,
     modified_at_present: Vec<u8>,
-    stable_ids: PackedStrings,
+    stable_ids: PackedStableIds,
     name_ids: Vec<u32>,
     extension_ids: Vec<u32>,
     rowid_order: Vec<u32>,
@@ -2524,11 +2589,67 @@ pub(crate) struct FilenameSearchIndex {
     build_memory_profile: FilenameIndexBuildMemoryProfile,
 }
 
+// A generated ge_ ID is 67 ASCII bytes. Keep only its 32-byte payload and
+// a marker that can never start a UTF-8 string. Non-canonical IDs are kept
+// byte-for-byte, including hex in uppercase and arbitrary legacy identifiers.
+struct PackedStableIds {
+    bytes: Vec<u8>,
+    offsets: Vec<u32>,
+}
+
+impl PackedStableIds {
+    fn new() -> Self {
+        Self {
+            bytes: Vec::new(),
+            offsets: vec![0],
+        }
+    }
+
+    fn push(&mut self, text: &str) -> rusqlite::Result<()> {
+        let digest = transient_id_digest(text)
+            .filter(|_| !text.as_bytes().iter().any(u8::is_ascii_uppercase));
+        let len = if digest.is_some() { 33 } else { text.len() };
+        if self.bytes.len().saturating_add(len) > MAX_INDEX_PRIVATE_BYTES {
+            return Err(capacity_error());
+        }
+        // Avoid doubling a multi-megabyte buffer for the last few rows.
+        const STEP: usize = 4 * 1024 * 1024;
+        if self.bytes.len() >= STEP && self.bytes.capacity() - self.bytes.len() < len {
+            self.bytes.reserve_exact(STEP.max(len));
+        }
+        if let Some(value) = digest {
+            self.bytes.push(0xff);
+            self.bytes.extend_from_slice(&value);
+        } else {
+            self.bytes.extend_from_slice(text.as_bytes());
+        }
+        self.offsets.push(self.bytes.len() as u32);
+        Ok(())
+    }
+
+    fn get(&self, idx: usize) -> Cow<'_, [u8]> {
+        let bytes = &self.bytes[self.offsets[idx] as usize..self.offsets[idx + 1] as usize];
+        if let Some(payload) = bytes.strip_prefix(&[0xff]) {
+            let digest = payload
+                .try_into()
+                .expect("packed entry ID payload is 32 bytes");
+            Cow::Owned(transient_entry_id(digest).into_bytes())
+        } else {
+            Cow::Borrowed(bytes)
+        }
+    }
+
+    fn allocated_bytes(&self) -> usize {
+        self.bytes.capacity() + self.offsets.capacity() * std::mem::size_of::<u32>()
+    }
+}
+
 impl FilenameSearchIndex {
     fn build(
         connection: &Connection,
         base_data_version: i64,
         base_generation: u64,
+        still_current: impl Fn() -> bool,
     ) -> rusqlite::Result<Self> {
         #[cfg(test)]
         let build_started = Instant::now();
@@ -2550,7 +2671,7 @@ impl FilenameSearchIndex {
             rowids: Vec::new(),
             modified_at: Vec::new(),
             modified_at_present: Vec::new(),
-            stable_ids: PackedStrings::new(),
+            stable_ids: PackedStableIds::new(),
             name_ids: Vec::new(),
             extension_ids: Vec::new(),
             rowid_order: Vec::new(),
@@ -2576,8 +2697,13 @@ impl FilenameSearchIndex {
             let mut statement = connection.prepare(FILENAME_INDEX_BUILD_SQL)?;
             let mut rows = statement.query([])?;
             while let Some(row) = rows.next()? {
-                if index.rowids.len() >= MAX_INDEX_ENTRIES {
+                if index.rowids.len().is_multiple_of(16_384) && !still_current() {
+                    // Stop scanning once the bounded journal cannot bridge
+                    // this snapshot. Never publish a partially observed base.
                     return Err(rusqlite::Error::InvalidQuery);
+                }
+                if index.rowids.len() >= MAX_INDEX_ENTRIES {
+                    return Err(capacity_error());
                 }
                 let rowid = row.get::<_, i64>(0)?;
                 let stable_id = row.get::<_, String>(1)?;
@@ -2704,12 +2830,12 @@ impl FilenameSearchIndex {
                         extension_key_capacity_bytes,
                     );
                     if dictionary_bytes > MAX_EXTENSION_DICTIONARY_BUILD_BYTES {
-                        return Err(rusqlite::Error::InvalidQuery);
+                        return Err(capacity_error());
                     }
                     let estimated_peak = index.allocated_bytes().saturating_add(dictionary_bytes);
                     index.peak_build_bytes = index.peak_build_bytes.max(estimated_peak);
                     if estimated_peak > MAX_INDEX_PRIVATE_BYTES {
-                        return Err(rusqlite::Error::InvalidQuery);
+                        return Err(capacity_error());
                     }
                 }
             }
@@ -2742,7 +2868,7 @@ impl FilenameSearchIndex {
         let dictionary_bytes =
             extension_dictionary_build_bytes(&extension_ids, extension_key_capacity_bytes);
         if dictionary_bytes > MAX_EXTENSION_DICTIONARY_BUILD_BYTES {
-            return Err(rusqlite::Error::InvalidQuery);
+            return Err(capacity_error());
         }
         index.peak_build_bytes = index
             .peak_build_bytes
@@ -2768,11 +2894,11 @@ impl FilenameSearchIndex {
         }
         #[cfg(test)]
         let rowid_order_materialize_started = Instant::now();
-        index.rowid_order = (0..index.rowids.len())
-            .map(|entry_index| {
-                u32::try_from(entry_index).map_err(|_| rusqlite::Error::InvalidQuery)
-            })
-            .collect::<rusqlite::Result<Vec<_>>>()?;
+        if !still_current() {
+            return Err(rusqlite::Error::InvalidQuery);
+        }
+        let entry_count = u32::try_from(index.rowids.len()).map_err(|_| capacity_error())?;
+        index.rowid_order = (0..entry_count).collect();
         #[cfg(test)]
         {
             let rowid_order_capacity_bytes = index
@@ -2830,7 +2956,7 @@ impl FilenameSearchIndex {
         let estimated_peak = index.allocated_bytes();
         index.peak_build_bytes = index.peak_build_bytes.max(estimated_peak);
         if estimated_peak > MAX_INDEX_PRIVATE_BYTES {
-            return Err(rusqlite::Error::InvalidQuery);
+            return Err(capacity_error());
         }
         #[cfg(test)]
         {
@@ -2927,11 +3053,6 @@ impl FilenameSearchIndex {
                 continue;
             };
             let entry_index = self.rowid_order[position] as usize;
-            let id = self.stable_ids.get(entry_index).as_bytes();
-            if std::str::from_utf8(id).is_ok_and(|id| seen.contains(id) || overlay_ids.contains(id))
-            {
-                continue;
-            }
             let name = self.names.get(self.name_ids[entry_index] as usize);
             let name_class = filename_match_class(name, query);
             let extension_match = trigram_candidate.extension_match.unwrap_or_else(|| {
@@ -2945,6 +3066,12 @@ impl FilenameSearchIndex {
                 // path-only selector after filename candidates are ranked.
                 continue;
             };
+            let id = self.stable_ids.get(entry_index);
+            if std::str::from_utf8(id.as_ref())
+                .is_ok_and(|id| seen.contains(id) || overlay_ids.contains(id))
+            {
+                continue;
+            }
             push_ranked_candidate(
                 &mut heap,
                 capacity,
@@ -2953,7 +3080,7 @@ impl FilenameSearchIndex {
                     class,
                     modified_at: (self.modified_at_present[entry_index] != 0)
                         .then_some(self.modified_at[entry_index]),
-                    stable_id: Cow::Borrowed(id),
+                    stable_id: id,
                 },
             );
         }
@@ -3024,11 +3151,6 @@ impl FilenameSearchIndex {
                 continue;
             };
             let entry_index = self.rowid_order[position] as usize;
-            let id = self.stable_ids.get(entry_index).as_bytes();
-            if std::str::from_utf8(id).is_ok_and(|id| seen.contains(id) || overlay_ids.contains(id))
-            {
-                continue;
-            }
             let name = self.names.get(self.name_ids[entry_index] as usize);
             let name_class = filename_match_class(name, query);
             let extension_match = trigram_candidate.extension_match.unwrap_or_else(|| {
@@ -3040,12 +3162,18 @@ impl FilenameSearchIndex {
             else {
                 continue;
             };
+            let id = self.stable_ids.get(entry_index);
+            if std::str::from_utf8(id.as_ref())
+                .is_ok_and(|id| seen.contains(id) || overlay_ids.contains(id))
+            {
+                continue;
+            }
             candidates.push(RankedFileCandidate {
                 rowid,
                 class,
                 modified_at: (self.modified_at_present[entry_index] != 0)
                     .then_some(self.modified_at[entry_index]),
-                stable_id: Cow::Borrowed(id),
+                stable_id: id,
             });
         }
         for overlay in overlay_rows {
@@ -3377,6 +3505,18 @@ fn transient_row(
     }
 }
 
+impl ActiveTransientFilenameCatalogs {
+    pub(super) fn still_authorized_by(&self, current: &Self) -> bool {
+        self.policy_revision == current.policy_revision
+            && self.catalogs.iter().all(|(id, catalog)| {
+                current
+                    .catalogs
+                    .iter()
+                    .any(|(other_id, other)| id == other_id && Arc::ptr_eq(catalog, other))
+            })
+    }
+}
+
 impl super::pages::Overlay for ActiveTransientFilenameCatalogs {
     fn next_rows(
         &self,
@@ -3425,8 +3565,12 @@ impl super::pages::Overlay for ActiveTransientFilenameCatalogs {
                 }
                 let e = entry(index);
                 if let Some((q, tier)) = literal {
-                    let name = catalog.strings.get(e.normalized_name as usize);
-                    let ext = catalog.strings.get(e.normalized_extension as usize);
+                    let name = super::search::canonical::nfc(
+                        catalog.strings.get(e.normalized_name as usize),
+                    );
+                    let ext = super::search::canonical::nfc(
+                        catalog.strings.get(e.normalized_extension as usize),
+                    );
                     let possible = match tier {
                         0 => name == q,
                         1 => name.starts_with(q),
@@ -3489,16 +3633,45 @@ fn push_transient_entry(
     }
 }
 
-fn insert_transient_key(index: &mut BTreeMap<String, Vec<u32>>, key: String, value: u32) {
-    index.entry(key).or_default().push(value);
+// The memory limit is checked after every MFT batch. Account for the same
+// key, tree node and reserved posting slots as the full scan, at mutation time.
+#[derive(Default)]
+struct TransientExtensionIndex {
+    postings: BTreeMap<String, Vec<u32>>,
+    estimated_bytes: usize,
 }
 
-fn remove_transient_key(index: &mut BTreeMap<String, Vec<u32>>, key: &str, value: u32) {
-    if let Some(values) = index.get_mut(key) {
+impl TransientExtensionIndex {
+    fn insert(&mut self, key: &str, value: u32) {
+        if let Some(values) = self.postings.get_mut(key) {
+            let previous_capacity = values.capacity();
+            values.push(value);
+            self.estimated_bytes +=
+                (values.capacity() - previous_capacity) * std::mem::size_of::<u32>();
+        } else {
+            let key = key.to_owned();
+            let mut values = Vec::with_capacity(4);
+            values.push(value);
+            self.estimated_bytes += Self::bucket_bytes(key.capacity(), values.capacity());
+            self.postings.insert(key, values);
+        }
+    }
+
+    fn remove(&mut self, key: &str, value: u32) {
+        let Some(values) = self.postings.get_mut(key) else {
+            return;
+        };
+        // retain keeps the allocation. Only the last removal frees the bucket.
         values.retain(|index| *index != value);
         if values.is_empty() {
-            index.remove(key);
+            if let Some((key, values)) = self.postings.remove_entry(key) {
+                self.estimated_bytes -= Self::bucket_bytes(key.capacity(), values.capacity());
+            }
         }
+    }
+
+    fn bucket_bytes(key_capacity: usize, slots: usize) -> usize {
+        key_capacity + slots.max(4) * std::mem::size_of::<u32>() + 128
     }
 }
 
@@ -3526,7 +3699,7 @@ fn compare_candidates(left: &RankedFileCandidate<'_>, right: &RankedFileCandidat
         .then_with(|| left.stable_id.cmp(&right.stable_id))
 }
 
-fn push_ranked_candidate<'a>(
+pub(super) fn push_ranked_candidate<'a>(
     heap: &mut BinaryHeap<RankedFileCandidate<'a>>,
     capacity: usize,
     candidate: RankedFileCandidate<'a>,
@@ -3568,6 +3741,168 @@ fn is_ascii_word_character(character: char) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compact_ids_roundtrip_arbitrary_text_without_changing_order() {
+        let mut packed = PackedStableIds::new();
+        let canonical = transient_entry_id(&[0xab; 32]);
+        let uppercase = format!("ge_{}", "AB".repeat(32));
+        let values = [
+            "test",
+            canonical.as_str(),
+            &uppercase,
+            "文件",
+            "",
+            "ge_malformed",
+            &canonical,
+        ];
+        for text in values {
+            packed.push(text).unwrap();
+        }
+        for (i, text) in values.iter().enumerate() {
+            assert_eq!(packed.get(i).as_ref(), text.as_bytes());
+        }
+        assert_eq!(
+            packed.bytes.len(),
+            values.iter().map(|x| x.len()).sum::<usize>() - 2 * (67 - 33)
+        );
+    }
+
+    #[test]
+    fn capacity_cooldown_skips_thread_creation_while_other_failures_retry() {
+        let manager = Arc::new(FilenameSearchManager::new("unused"));
+        manager.enable_for_test();
+        assert_eq!(
+            rebuild_delay(&rusqlite::Error::InvalidQuery),
+            REBUILD_RETRY_DELAY
+        );
+        assert_eq!(rebuild_delay(&capacity_error()), CAPACITY_RETRY_DELAY);
+        manager.state.lock().unwrap().retry_after = Some(Instant::now() + CAPACITY_RETRY_DELAY);
+        for _ in 0..100 {
+            manager.request_rebuild();
+            assert!(!manager.rebuild_in_progress.load(AtomicOrdering::Acquire));
+        }
+    }
+
+    #[test]
+    fn unrelated_writes_never_evict_filename_rows_or_hide_capture_gaps() {
+        let tracker = MutationTracker::default();
+        tracker.record(PendingChanges {
+            entries_changed: true,
+            entry_rowids: vec![42],
+            ..Default::default()
+        });
+        for _ in 0..(MAX_OVERLAY_BATCHES + 1) {
+            tracker.record(PendingChanges::default());
+        }
+        assert!(tracker.publish_baseline(0));
+        assert_eq!(tracker.changes_since(0).unwrap().changed_rowids, [42]);
+        tracker.record(PendingChanges {
+            entries_changed: true,
+            entry_rowids_complete: false,
+            ..Default::default()
+        });
+        assert!(!tracker.publish_baseline(0));
+        assert!(matches!(
+            tracker.changes_since(0),
+            Err(ChangeGap::Incomplete)
+        ));
+    }
+
+    #[test]
+    #[ignore = "million-row synthetic SQLite projection; run with --ignored --nocapture"]
+    fn compact_filename_million_row_memory() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE global_volumes(id TEXT PRIMARY KEY, enabled, coverage_pending, fts_bulk_build, platform, scope_authorization_state);
+             INSERT INTO global_volumes VALUES('v',1,0,0,'windows','authorized');
+             CREATE TABLE global_entries(id TEXT, volume_id TEXT, name_normalized TEXT, extension TEXT, modified_at_fs INTEGER, is_stale INTEGER);
+             WITH RECURSIVE seq(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM seq WHERE i<1000000)
+             INSERT INTO global_entries
+             SELECT printf('ge_%064x',i),'v',printf('文档-%07d.txt',i),'txt',i,0 FROM seq;
+             CREATE INDEX idx_global_entries_active_name_order ON global_entries(name_normalized) WHERE is_stale=0;"
+        ).unwrap();
+        let start = Instant::now();
+        let index = FilenameSearchIndex::build(&conn, 0, 0, || true).unwrap();
+        assert_eq!(index.entry_count(), 1_000_000);
+        assert_eq!(
+            index.stable_ids.get(999_999).as_ref(),
+            format!("ge_{:064x}", 1_000_000).as_bytes()
+        );
+        assert!(index.peak_build_bytes <= MAX_INDEX_PRIVATE_BYTES);
+        eprintln!("synthetic count={} projection_bytes={} estimated_peak_bytes={} reallocation_upper_bytes={} stable_ids_bytes={} elapsed_ms={}",
+            index.entry_count(), index.estimated_bytes, index.peak_build_bytes,
+            index.build_memory_profile.vector_reallocation_conservative_peak_bytes, index.stable_ids.allocated_bytes(), start.elapsed().as_millis());
+    }
+
+    fn extension_scan_bytes(index: &TransientExtensionIndex) -> usize {
+        index
+            .postings
+            .iter()
+            .map(|(key, ids)| key.capacity() + ids.capacity().max(4) * 4 + 128)
+            .sum()
+    }
+
+    #[test]
+    #[ignore = "synthetic MFT memory-accounting comparison; run with --ignored --nocapture"]
+    fn transient_extension_memory_batch_cost() {
+        // Compare only the per-batch budget check, without filesystem or
+        // service access. Assert byte parity, never a machine-specific time.
+        let mut catalog = TransientFilenameCatalog::default();
+        let base = transient_catalog_estimated_bytes(&catalog);
+        let mut full_scan = Duration::ZERO;
+        let mut incremental = Duration::ZERO;
+        let mut visited = 0;
+        for batch in 0..128 {
+            for id in batch * 512..(batch + 1) * 512 {
+                catalog.by_extension.insert(&format!("ext{id:05}"), id);
+            }
+            let start = Instant::now();
+            let actual = transient_catalog_estimated_bytes(std::hint::black_box(&catalog));
+            incremental += start.elapsed();
+            let start = Instant::now();
+            let expected = base + extension_scan_bytes(std::hint::black_box(&catalog.by_extension));
+            full_scan += start.elapsed();
+            visited += catalog.by_extension.postings.len();
+            assert_eq!(actual, expected);
+        }
+        assert_eq!(visited, 4_227_072);
+        eprintln!(
+            "extension budget: 65536 keys, 128 batches; full scan {visited} keys in {full_scan:?}, incremental checks in {incremental:?}"
+        );
+    }
+
+    #[test]
+    fn transient_extension_memory_tracks_growth_replacement_and_removal() {
+        let mut catalog = TransientFilenameCatalog::default();
+        let baseline = transient_catalog_estimated_bytes(&catalog);
+        let check = |catalog: &TransientFilenameCatalog| {
+            assert_eq!(
+                transient_catalog_estimated_bytes(catalog),
+                baseline + extension_scan_bytes(&catalog.by_extension)
+            );
+        };
+        for id in 0..65 {
+            catalog.by_extension.insert("txt", id);
+            check(&catalog);
+        }
+        for id in 0..65 {
+            catalog.by_extension.remove("txt", id);
+            catalog
+                .by_extension
+                .insert(if id % 2 == 0 { "" } else { "文档" }, id);
+            check(&catalog);
+        }
+        catalog.by_extension.remove("missing", 0);
+        for id in 0..65 {
+            catalog
+                .by_extension
+                .remove(if id % 2 == 0 { "" } else { "文档" }, id);
+            check(&catalog);
+        }
+        assert!(catalog.by_extension.postings.is_empty());
+        assert_eq!(transient_catalog_estimated_bytes(&catalog), baseline);
+    }
 
     #[test]
     fn transient_compact_id_lookup_handles_hash_collisions() {

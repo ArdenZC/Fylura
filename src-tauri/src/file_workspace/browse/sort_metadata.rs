@@ -18,17 +18,18 @@ pub(super) fn observe(entry: DirEntry) -> Result<PendingEntry, BrowseError> {
         return read_entry(entry);
     }
     let path = entry.path();
-    let mut observed = project_entry(entry, path, metadata)?;
+    let mut observed = project_entry(entry, path, metadata, None)?;
     observed.from_directory_record = true;
     Ok(observed)
 }
 
-pub(super) fn still_current(entry: &PendingEntry) -> Result<bool, BrowseError> {
-    let metadata = match fs::symlink_metadata(&entry.path).map_err(map_entry_error) {
-        Ok(metadata) => metadata,
+pub(super) fn still_current(entry: &mut PendingEntry) -> Result<bool, BrowseError> {
+    let (metadata, identity) = match observe_entry_path(&entry.path) {
+        Ok(pair) => pair,
         Err(error) if is_skippable_child_error(error) => return Ok(false),
         Err(error) => return Err(error),
     };
+    entry.identity = identity;
     Ok(ordinary_file(&metadata)
         && entry.size == Some(metadata.len())
         && entry.modified_at == filesystem_time_seconds(&metadata, false)

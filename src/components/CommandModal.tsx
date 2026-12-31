@@ -228,12 +228,12 @@ export function CommandModal({
   // advances even when the count of previously displayed rows is still zero.
   const isContinuation = starts.length > 1;
   const [page, setPage] = useState<ResultPage | null>(null);
-  const [revisionChanged, setRevisionChanged] = useState(false);
+  const [cursorExpired, setCursorExpired] = useState(false);
   const filterCount = Object.keys(filters).length;
   const hasCriteria = filterCount > (filters.mode ? 1 : 0);
   const setCommittedSearch = useCallback((query: string) => {
     setStarts(firstPage);
-    setRevisionChanged(false);
+    setCursorExpired(false);
     commitQuery(query);
   }, []);
   const [globalResultState, setGlobalResultState] = useState<{ query: string; results: GlobalSearchResult[] }>({ query: "", results: [] });
@@ -322,14 +322,12 @@ export function CommandModal({
     !filtersOpen && !smartOpen && !isContinuation && page?.nextOffset == null &&
     trimmedSearch && trimmedSearch === committedSearch.trim() &&
     (queryState === "empty" || queryState === "no_source");
-  const shouldShowStateBlock = !showResults && hasQuery && queryState !== "idle";
+  const shouldShowStateBlock = !cursorExpired && !showResults && hasQuery && queryState !== "idle";
   const offerPinyin = queryState === "empty" && !isComposing && !isContinuation && !filtersOpen &&
     !smartOpen && page?.complete && page.nextOffset == null && trimmedSearch === committedSearch.trim() &&
     (!filters.mode || filters.mode === "literal") && /[a-z]/i.test(trimmedSearch) &&
     trimmedSearch.length > 1 && new TextEncoder().encode(trimmedSearch).length <= 128;
-  const showGlobalIndexMeta = !isStandaloneCollapsed && Boolean(
-    globalIndexStatus
-  );
+  const showGlobalIndexMeta = !isStandaloneCollapsed && (Boolean(globalIndexStatus) || cursorExpired);
   const globalSearchIndexMeta = globalIndexStatus
     ? `${t("globalIndexStatus")}: ${globalIndexStatusLabel(globalIndexStatus.status, t)} · ${t("globalSearchIndexMeta")}`
     : t("globalSearchIndexMeta");
@@ -464,6 +462,7 @@ export function CommandModal({
   }, [filtersOpen, hasQuery, isComposing]);
 
   useEffect(() => {
+    if (cursorExpired) return;
     const committedTrimmedSearch = committedSearch.trim();
     if (scan.current?.cursor !== cursor) scan.current = null;
     const scanning = scan.current;
@@ -482,6 +481,13 @@ export function CommandModal({
     setGlobalResultState({ query: committedTrimmedSearch, results: [] });
     setQueryState("pending");
     setFeedback(null);
+    function expireCursor() {
+      scan.current = null;
+      setSources([]);
+      setGlobalIndexStatus(null);
+      setQueryState("failed");
+      setCursorExpired(true);
+    }
     function fetchPage(start: number, token: string | null, remaining: number) {
       const request = queryControllerRef.current.nextRequest(committedTrimmedSearch, SEARCH_RESULT_LIMIT, start);
       request.cursor = token;
@@ -489,12 +495,11 @@ export function CommandModal({
       tauriApi.searchGlobalEntries(request)
         .then((response) => {
           if (cancelled || !queryControllerRef.current.accepts(response)) return;
-          // A fresh first page already reflects the new revision. Only a
-          // continuation needs restarting when the index changes.
-          if (queryControllerRef.current.acceptSourceRevision(response.sourceRevision) && (isContinuation || token != null)) {
-            setStarts(firstPage);
-            setRevisionChanged(true);
-            setRevisionRefetchNonce((value) => value + 1);
+          // Source health also changes with indexing progress. Only a legacy
+          // offset lacks a backend-validated seek position.
+          const healthChanged = queryControllerRef.current.acceptSourceRevision(response.sourceRevision);
+          if (healthChanged && (token == null ? isContinuation : /^\d+$/.test(token))) {
+            expireCursor();
             return;
           }
           // Advanced search may spend a whole scan budget without a hit.
@@ -523,14 +528,13 @@ export function CommandModal({
           setActiveIndex(0);
         })
         .catch((error) => {
-          if (cancelled) return;
+          if (cancelled || !queryControllerRef.current.accepts(request)) return;
           scan.current = null;
           setGlobalResultState({ query: committedTrimmedSearch, results: [] });
           setQueryState("failed");
           const message = readableError(error);
-          if ((isContinuation || token != null) && message === "global_search_cursor_stale") {
-            setStarts(firstPage);
-            setRevisionChanged(true);
+          if (message === "global_search_cursor_stale") {
+            expireCursor();
             return;
           }
           setCommandError(message === "global_search_preview_unsupported"
@@ -547,15 +551,15 @@ export function CommandModal({
         });
     }
     // The longer scan is explicitly requested and stops at the first visible
-    // page, cancellation, a revision change, 256 windows or ten seconds.
-    const timer = window.setTimeout(() => fetchPage(offset, cursor, scanning ? 255 : filterCount && !revisionChanged ? 3 : 0),
+    // page, cancellation, cursor expiry, 256 windows or ten seconds.
+    const timer = window.setTimeout(() => fetchPage(offset, cursor, scanning ? 255 : filterCount ? 3 : 0),
       isContinuation ? 0 : 50);
 
     return () => {
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [committedSearch, cursor, filterCount, filters, hasCriteria, isContinuation, offset, revisionChanged, revisionRefetchNonce, t]);
+  }, [committedSearch, cursor, filterCount, filters, hasCriteria, isContinuation, offset, cursorExpired, revisionRefetchNonce, t]);
 
   useEffect(() => {
     setActiveIndex((index) => Math.min(index, Math.max(0, visibleResults.length - 1)));
@@ -637,7 +641,7 @@ export function CommandModal({
   function applyFilters(next: GlobalSearchFilters) {
     setFilters(next);
     setStarts(firstPage);
-    setRevisionChanged(false);
+    setCursorExpired(false);
     setFiltersOpen(false);
     inputRef.current?.focus();
   }
@@ -926,7 +930,7 @@ export function CommandModal({
           <AdvancedSearchFilters t={t} filters={filters} sources={sources} apply={applyFilters}
             disabled={isComposing || libraryActionPending} />
         )}
-        {revisionChanged && <div role="status" className="px-4 py-1 text-xs">{t("globalSearchRefreshCursor")}</div>}
+        {cursorExpired && !isComposing && <div role="status" className="px-4 py-1 text-xs">{t("globalSearchRefreshCursor")}</div>}
         {commandError && queryState !== "failed" && (
           <div className="px-4 py-2 text-sm text-[var(--zc-text-primary)]" role="alert">{commandError}</div>
         )}
@@ -939,7 +943,13 @@ export function CommandModal({
             {hasQuery ? <button
               className={cn("shrink-0 rounded-md px-2 py-1 font-medium text-[var(--zc-primary-text)] hover:bg-[var(--zc-primary-soft)] disabled:opacity-50", focusVisibleState)}
               disabled={isComposing || queryState === "pending" || libraryActionPending}
-              onClick={() => { setStarts(firstPage); setRevisionChanged(false); setRevisionRefetchNonce((value) => value + 1); }}
+              onClick={() => {
+                if (isComposingRef.current) return;
+                setStarts(firstPage);
+                setCursorExpired(false);
+                setRevisionRefetchNonce((value) => value + 1);
+                inputRef.current?.focus();
+              }}
             >{t("globalSearchRefreshResults")}</button> : null}
             <button
               className={cn("shrink-0 rounded-md px-2 py-1 font-medium text-[var(--zc-primary-text)] hover:bg-[var(--zc-primary-soft)]", focusVisibleState)}
@@ -951,7 +961,7 @@ export function CommandModal({
             </button>
           </div>
         )}
-        {!isComposing && hasQuery && (isContinuation || page?.nextOffset != null || page?.windowFull) && (
+        {!isComposing && !cursorExpired && hasQuery && (isContinuation || page?.nextOffset != null || page?.windowFull) && (
           <div className="flex items-center justify-between gap-2 px-4 py-1 text-xs">
             <button className={focusVisibleState} disabled={!isContinuation || libraryActionPending || queryState === "pending"}
               onClick={() => setStarts(previous => previous.slice(0, -1))}>{t("globalSearchPrevious")}</button>

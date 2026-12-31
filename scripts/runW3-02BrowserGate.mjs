@@ -14,7 +14,7 @@ if (EXPECTED_CHECKOUT_SHA) assertCheckoutEvidence(EXPECTED_CHECKOUT_SHA, ACTUAL_
 
 const TASK_TEMP_DIR = path.resolve(".tmp-tests/w3-02-browser-runtime");
 const ARTIFACT_DIR = path.resolve(".tmp-tests/w3-02-browser-gate");
-const FIXTURE_QUERY = "w3-02-browser-fixture=preview&w2-04-browser-fixture=source-owner&w2-05-browser-fixture=interaction&w2-09-browser-fixture=platform";
+const FIXTURE_QUERY = "managed-library-test=1&w3-02-browser-fixture=preview&w2-04-browser-fixture=source-owner&w2-05-browser-fixture=interaction&w2-09-browser-fixture=platform";
 
 process.env.TEMP = TASK_TEMP_DIR;
 process.env.TMP = TASK_TEMP_DIR;
@@ -53,11 +53,15 @@ async function assertNoHorizontalOverflow(page, label) {
 
 async function waitForLibrary(page) {
   await page.getByRole("button", { name: "Files", exact: true }).click();
+  const mode = page.locator('[data-file-library-mode="library"]:visible');
+  await mode.waitFor();
+  if (await mode.getAttribute("aria-selected") !== "true") await mode.click();
   await page.waitForSelector('.file-library-workspace[data-mode="library"]');
   const allIndexedFiles = page.getByRole("button", { name: "View all indexed files", exact: true });
   if (await allIndexedFiles.count() > 0 && await allIndexedFiles.first().isVisible()) await allIndexedFiles.first().click();
   const list = page.locator('[data-shared-file-list="true"][data-shared-file-list-source="library"]');
   await list.waitFor({ state: "visible" });
+  await list.locator('[role="option"]').first().waitFor({ state: "visible" });
   return list;
 }
 
@@ -190,6 +194,23 @@ async function rapidSwitchLibrarySources(page) {
   assert(state.lateStarts >= 1, "Fixture did not observe at least one late stale Preview result");
 }
 
+async function keyboardRoundTrip(page) {
+  const card = page.locator('[data-preview-host="zen-floating"] [data-preview-card="true"]');
+  const original = await card.getAttribute("data-preview-identity");
+  const element = await card.elementHandle();
+  await card.focus();
+  await page.keyboard.press("Control+Space");
+  await page.keyboard.press("Meta+Space");
+  assert(await card.count() === 1, "Modified Space closed the floating preview");
+  await page.keyboard.press("ArrowLeft");
+  await resolvePreview(page);
+  assert(await card.getAttribute("data-preview-identity") !== original, "ArrowLeft did not move to the previous file");
+  await page.keyboard.press("ArrowRight");
+  await resolvePreview(page);
+  assert(await card.getAttribute("data-preview-identity") === original, "ArrowRight lost the original file");
+  assert(await element.evaluate(node => node === document.activeElement), "A keyboard turn replaced the dialog or lost focus");
+}
+
 async function openBrowseLocation(page) {
   await page.getByRole("tab", { name: "Browse Folder", exact: true }).click();
   await page.waitForSelector('.file-library-workspace[data-mode="browse"]');
@@ -257,6 +278,7 @@ async function exerciseViewport(viewport) {
     await assertSearchOwnsSpace(page);
     await openPreviewFromSurface(page, libraryList, { assertNoFocus: true });
     await rapidSwitchLibrarySources(page);
+    await keyboardRoundTrip(page);
     await closePreview(page, libraryList);
 
     const libraryGrid = await switchView(page, "grid");

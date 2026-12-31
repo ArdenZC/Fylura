@@ -103,6 +103,7 @@ export interface OperationQueueStore {
   restoreTechnicalError: string;
   restoreError: string;
   restoreIntent: RestoreExecutionIntent | null;
+  restorePreparationId: string | null;
   executionIntent: PreviewExecutionIntent;
   executionError: string;
   previewRequestId: number;
@@ -192,6 +193,7 @@ export const useOperationQueueStore = create<OperationQueueStore>((set, get) => 
   restoreTechnicalError: "",
   restoreError: "",
   restoreIntent: null,
+  restorePreparationId: null,
   executionIntent: null,
   executionError: "",
   previewRequestId: 0,
@@ -352,7 +354,7 @@ export const useOperationQueueStore = create<OperationQueueStore>((set, get) => 
   prepareCleanupRestoreIntent: (items) => prepareCleanupRestoreIntent({ get, set }, items),
   confirmOperationRestore: (sessionId) => confirmOperationRestore({ get, set }, sessionId),
   confirmCleanupRestore: (sessionId) => confirmCleanupRestore({ get, set }, sessionId),
-  invalidateRestoreIntent: () => set({ restoreIntent: null }),
+  invalidateRestoreIntent: () => set({ restoreIntent: null, restorePreparationId: null }),
   cancelOperations: () => cancelOperations({ get, set }),
   materializePreview: async (preview) => {
     if (get().activeOperationKind) {

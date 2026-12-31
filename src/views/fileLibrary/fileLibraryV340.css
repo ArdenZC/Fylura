@@ -672,12 +672,7 @@
 
 /* ------------------------------------------------------- multi-pane state */
 
-/* The focused pane is marked with a single inset rule, not a colour wash: the
- * rows inside it already own the selection colour. */
-.wb-tab-panel[data-multiple="true"] .wb-pane[data-focused="true"] {
-  box-shadow: inset 0 0 0 1px var(--zc-primary);
-}
-
+/* The header and letter badge identify the active pane. */
 .wb-tab-panel[data-multiple="true"] .wb-pane {
   border-radius: 8px;
 }
@@ -974,10 +969,13 @@
   outline-offset: 1px;
 }
 
-/* Keep the scroll thumb clear of the rounded corners and the tree resize handle. */
+/* Keep the scroll thumb clear of the corners and resize handle. Size the
+ * contents against the open track, including during the closing animation.
+ * Only the outer slot should shrink. Reserve 1px for the divider and 5px for the handle. */
+.file-library-workspace[data-layout="large"] .file-library-navigation-slot[aria-hidden="true"] > .file-library-navigation-panel,
 .file-library-workspace[data-tree-inline="true"] .file-library-navigation-slot > .file-library-navigation-panel {
   border: 0;
-  width: calc(100% - 5px);
+  width: calc(var(--file-tree-width, var(--zc-tree-width)) - 6px);
   height: calc(100% - 16px);
   margin-block: 8px;
   padding: 2px 2px 4px 6px !important;

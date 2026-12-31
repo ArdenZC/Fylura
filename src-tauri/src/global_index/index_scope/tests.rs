@@ -142,6 +142,19 @@ fn native_false_exclusion_oracle_preserves_user_files() {
         "资料/设计稿.png",
         "Program Files2/notes.txt",
         "node_modules/notes.md",
+        "node_modules/user/notes.md",
+        "AppData/Local/Settings/profile.json",
+        "AppData/Roaming/work.docx",
+        "AppData/LocalLow/notes.md",
+        "ProgramData/backup.zip",
+        "Archive/$Recycle.Bin/personal.jpg",
+        "Archive/System Volume Information/notes.md",
+        "Archive/$Extend/docs.txt",
+        ".git/objects/notes.md",
+        "src/__pycache__/notes.md",
+        ".cargo/registry/notes.md",
+        ".gradle/caches/modules-2/readme.txt",
+        "Cache/Cache_Data/index",
         "build/report.pdf",
         "target/notes.md",
         ".venv/notes.txt",
@@ -153,6 +166,163 @@ fn native_false_exclusion_oracle_preserves_user_files() {
         observe_batch(&CoveragePolicy::default(), &f.source, &entries),
         vec![Decision::Include; names.len()]
     );
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_boundaries_compare_whole_components_and_require_the_same_live_identity() {
+    use super::windows::matching_ancestor;
+    for (path, root, expected) in [
+        (r"C:\Windows\Fonts\a.ttf", r"C:\WINDOWS", r"C:\Windows"),
+        (r"C:\DÄTA\Cache\index", r"c:\däta\cache", r"C:\DÄTA\Cache"),
+        (r"\\?\C:\Windows\Temp", r"C:\WINDOWS", r"\\?\C:\Windows"),
+        (
+            r"\\nas\Files\Cache\index",
+            r"\\NAS\FILES\cache",
+            r"\\nas\Files\Cache",
+        ),
+        (
+            r"\\?\UNC\nas\Files\Cache\index",
+            r"\\NAS\FILES\cache",
+            r"\\?\UNC\nas\Files\Cache",
+        ),
+    ] {
+        assert_eq!(
+            matching_ancestor(Path::new(path), Path::new(root)),
+            Some(Path::new(expected))
+        );
+    }
+    for path in [
+        r"C:\Windows2\file",
+        r"C:\work\Windows",
+        r"D:\WINDOWS",
+        r"\\?\GLOBALROOT\WINDOWS",
+    ] {
+        assert_eq!(
+            matching_ancestor(Path::new(path), Path::new(r"C:\WINDOWS")),
+            None
+        );
+    }
+    assert!(
+        matching_ancestor(Path::new(r"\\nas\Files2\index"), Path::new(r"\\nas\Files")).is_none()
+    );
+
+    let f = Fixture::new();
+    f.file("WINDOWS/protected.txt");
+    let known = f.root.join("WINDOWS");
+    let mut boundary = super::native::KnownRoot::observe(known.clone(), &f.root).unwrap();
+    let spelling = f.root.join("Windows");
+    if spelling.exists() {
+        assert!(boundary.contains(&spelling.join("protected.txt")));
+        super::native::take_metadata_attempts();
+        assert!(boundary.contains(&spelling.join("another.txt")));
+        assert_eq!(super::native::take_metadata_attempts(), 0);
+    }
+    // A second, similarly named object must not inherit a case variant's proof.
+    let mut before_swap = super::native::KnownRoot::observe(known.clone(), &f.root).unwrap();
+    fs::rename(&known, f.root.join("saved")).unwrap();
+    f.file("Windows/other.txt");
+    assert!(!before_swap.contains(&spelling.join("other.txt")));
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_reserved_directories_only_match_the_drive_root() {
+    use super::windows::reserved_tree;
+    let root = Path::new(r"Q:\");
+    for name in ["$RECYCLE.BIN", "system volume information", "$eXtend"] {
+        assert!(reserved_tree(&root.join(name), root, true));
+        assert!(reserved_tree(
+            &Path::new(r"\\?\q:\").join(name).join("child"),
+            root,
+            false
+        ));
+        assert!(!reserved_tree(
+            &Path::new(r"\\?\r:\").join(name),
+            root,
+            true
+        ));
+        assert!(reserved_tree(&root.join(name).join("entry"), root, false));
+        assert!(!reserved_tree(&root.join(name), root, false));
+        assert!(!reserved_tree(&root.join("user").join(name), root, true));
+        assert!(!reserved_tree(
+            &root.join("user").join(name),
+            &root.join("user"),
+            true
+        ));
+        assert!(!reserved_tree(
+            &root.join(format!("{name}.backup")),
+            root,
+            true
+        ));
+    }
+    assert!(!reserved_tree(
+        Path::new(r"\\NAS\Files\$Recycle.Bin"),
+        Path::new(r"\\NAS\Files"),
+        true
+    ));
+}
+
+#[test]
+fn evidence_based_caches_allow_custom_includes_and_broad_recovery() {
+    let f = Fixture::new();
+    for marker in [
+        "bun/package.json",
+        "bun/bun.lock",
+        "workspace/package.json",
+        "workspace/node_modules/@scope/lib/package.json",
+        "project/.git/HEAD",
+        "project/.git/refs/heads/main",
+        "home/.cargo/registry/CACHEDIR.TAG",
+        "home/.cargo/registry/index/config.json",
+        "AppData/WebView/Cache/Cache_Data/index",
+        "AppData/WebView/Cache/Cache_Data/index-dir/the-real-index",
+    ] {
+        f.file(marker);
+    }
+    let candidates = [
+        f.file("bun/node_modules/lib/index.js"),
+        f.file("workspace/node_modules/@scope/lib/main.js"),
+        f.file("project/.git/objects/ab/1234"),
+        f.file("home/.cargo/registry/src/lib/main.rs"),
+        f.file("home/.gradle/caches/modules-2/files-2.1/lib.jar"),
+        f.file("AppData/WebView/Cache/Cache_Data/disk-cache"),
+        f.file("src/__pycache__/module.cpython-311.pyc"),
+        f.file("src/__pycache__/notes.md"),
+        f.file("workspace/node_modules/notes.txt"),
+        f.file("project/.git/config"),
+    ];
+    let decisions = observe_batch(&CoveragePolicy::default(), &f.source, &candidates);
+    assert_eq!(
+        decisions,
+        vec![
+            Decision::Exclude("npm_dependencies"),
+            Decision::Exclude("npm_dependencies"),
+            Decision::Exclude("git_objects"),
+            Decision::Exclude("cargo_registry"),
+            Decision::Exclude("gradle_modules"),
+            Decision::Exclude("browser_cache"),
+            Decision::Exclude("python_bytecode"),
+            Decision::Include,
+            Decision::Include,
+            Decision::Include,
+        ]
+    );
+    let mut policy = CoveragePolicy {
+        mode: CoverageMode::BroadCoverage,
+        ..CoveragePolicy::default()
+    };
+    assert_eq!(
+        observe_batch(&policy, &f.source, &candidates),
+        vec![Decision::Include; candidates.len()]
+    );
+    policy.mode = CoverageMode::Custom;
+    policy
+        .rules
+        .push(bind_rule(&f.source, &f.root.join("project").to_string_lossy(), true).unwrap());
+    let custom = observe_batch(&policy, &f.source, &candidates);
+    assert_eq!(custom[2], Decision::Include);
+    assert_eq!(custom[0], Decision::Exclude("npm_dependencies"));
 }
 
 #[test]
@@ -1632,4 +1802,52 @@ fn in_source_cmake_build_never_excludes_the_project_sources() {
             Decision::Include
         ]
     );
+}
+
+#[test]
+fn coverage_retirement_yields_between_committed_batches_and_resumes_after_cancellation() {
+    use std::cell::Cell;
+    let f = Fixture::new();
+    f.db.conn()
+        .unwrap()
+        .execute(
+            "WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i<1025)
+         INSERT INTO global_entries(id,volume_id,platform_file_id,name,name_normalized,
+          path,path_normalized,extension,size,modified_at_fs,source_provider,last_seen_at)
+         SELECT printf('item%04d',i),?1,printf('file%04d',i),'a.txt','a.txt',
+           '/docs/a.txt','/docs/a.txt','txt',i,1,'recursive_fallback',1 FROM seq",
+            [&f.source.id],
+        )
+        .unwrap();
+    f.db.save_global_index_coverage(1, CoverageMode::BroadCoverage, vec![])
+        .unwrap();
+    let owner = f.owner();
+    let cancelled = Cell::new(false);
+    let error =
+        f.db.retire_coverage_for_rebuild(
+            &owner,
+            || cancelled.get(),
+            || {
+                let conn = f.db.conn().unwrap();
+                conn.execute_batch("BEGIN IMMEDIATE; ROLLBACK;").unwrap();
+                cancelled.set(true);
+            },
+        )
+        .unwrap_err();
+    assert!(error
+        .to_string()
+        .contains("global_index_persistence_cancelled"));
+    let inactive = || {
+        f.db.conn().unwrap().query_row(
+        "SELECT count(*) FROM global_entries WHERE volume_id=?1 AND is_stale=1 AND scope_decision='unseen'",
+        [&f.source.id], |r|r.get::<_,i64>(0)).unwrap()
+    };
+    assert_eq!(inactive(), 512);
+    assert!(f.db.global_index_coverage().unwrap().sources[0].pending);
+    assert_eq!(
+        f.db.mark_global_entries_stale_for_volume_owned(&owner)
+            .unwrap(),
+        513
+    );
+    assert_eq!(inactive(), 1025);
 }

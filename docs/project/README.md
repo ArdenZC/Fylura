@@ -41,6 +41,8 @@ only when the task touches their domain or an ambiguity requires them.
 
 For rationale/history rather than current authorization, use `docs/project/research/`. In particular, [`research/file-library-preview/`](research/file-library-preview/) preserves the external-project research and reconstructed Round 1–4 synthesis behind the File Library 2.0 / Preview Platform architecture.
 
+The [P0/P1 findings snapshot from 2026-12-30](research/FYLURA_P0_P1_FINDINGS_2026-12-30.md) records the full PR #660 audit crosswalk. It is historical evidence, not the current work queue; revalidate its dispositions against the current source and project status before using it.
+
 `AGENTS.md` is the stable repository entry point. It must point here instead of embedding a changing project stage or baseline.
 
 A lower-level initiative, taskbook or PR may narrow this plan but must not silently expand or contradict the Master Development Plan. If implementation appears to require a cross-Wave feature, new durable authority, schema change or safety-boundary rewrite, stop and escalate through architecture/governance review.

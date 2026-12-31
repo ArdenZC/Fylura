@@ -1,4 +1,5 @@
 import { useEffect } from "react";
+import { isFileLibraryShortcutExcludedTarget } from "../fileLibraryInteraction";
 import { usePreviewExperience } from "./PreviewExperienceProvider";
 import { ZenQuickPreviewSurface } from "./ZenQuickPreviewSurface";
 
@@ -8,7 +9,14 @@ export function ZenPinnedPreview() {
   useEffect(() => {
     if (!state.visible || state.host !== "pinned") return undefined;
     const handleEscape = (event: globalThis.KeyboardEvent) => {
-      if (event.key !== "Escape") return;
+      // A pinned panel shares the window with editors and menus. Their
+      // Escape can bubble even after a dismiss handler consumed it.
+      if (event.key !== "Escape" || event.defaultPrevented || event.repeat
+        || event.isComposing || event.keyCode === 229) return;
+      const owner = event.target instanceof Element ? event.target : null;
+      if (owner?.closest('[role="menu"], [data-modal-layer], [contenteditable]:not([contenteditable="false"])')) return;
+      if (!owner?.closest("[data-preview-card]") && isFileLibraryShortcutExcludedTarget(owner)) return;
+      if (document.querySelector('[aria-modal="true"]')) return;
       event.preventDefault();
       closeAndRestoreFocus();
     };

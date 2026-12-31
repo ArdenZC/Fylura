@@ -264,7 +264,7 @@ fn resolve_directory_paths(
     (by_key, by_reference)
 }
 
-fn is_ntfs_root_reference(reference: &str) -> bool {
+pub(super) fn is_ntfs_root_reference(reference: &str) -> bool {
     let bytes = reference.as_bytes();
     if bytes.len() == 16 {
         return u64::from_str_radix(reference, 16)

@@ -173,7 +173,7 @@ button:disabled {
 }
 
 .zc-focus-within:focus-within {
-  border-color: var(--zc-primary);
+  border-color: var(--zc-focus);
   background: var(--zc-surface);
   box-shadow: none;
 }

@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import type { AIDebugClassificationResult, AIRequestTrace, AISettings } from "../../../types/domain";
 import type { Translator } from "../../../types/ui";
 import { buttonSecondary, cn } from "../../../utils/tw";
-import { compactPath } from "../../../utils/viewHelpers";
+import { displayPathWithoutNamespace, compactPath } from "../../../utils/viewHelpers";
 import { ConfirmDialog, quietText } from "../../shared/ui";
 import {
   SettingsControlGroup,
@@ -190,7 +190,7 @@ export function DeveloperDiagnosticsSection({
             <div className="grid gap-1 border-b border-[var(--zc-divider)] pb-3 text-xs text-[var(--zc-text-secondary)]">
               <span className="font-medium text-[var(--zc-text-primary)]">{t("aiSelectedFile")}</span>
               <span>{selectedLibraryFile.name}</span>
-              <span title={selectedLibraryFile.path}>{compactPath(selectedLibraryFile.path, 96)}</span>
+              <span title={displayPathWithoutNamespace(selectedLibraryFile.path)}>{compactPath(selectedLibraryFile.path, 96)}</span>
             </div>
           ) : <span className={quietText}>{t("aiNoSelectedFile")}</span>}
           <div className="grid min-w-0 gap-3 min-[841px]:grid-cols-[minmax(0,1fr)_auto_auto] min-[841px]:items-end">

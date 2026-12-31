@@ -3,6 +3,7 @@
 use super::FileWorkspaceRuntime;
 use crate::file_ops::manual_transfer::{CaptureRequest, TransferAction, TransferTicket};
 use serde::{Deserialize, Serialize};
+use std::num::NonZeroU64;
 #[cfg(target_os = "macos")]
 use std::path::PathBuf;
 
@@ -42,6 +43,16 @@ struct ClipboardFiles {
     move_files: bool,
 }
 
+// One successful publication per Main runtime. Never accept a generation or
+// ticket binding supplied by the renderer or recovered from the clipboard.
+pub(super) struct ClipboardWrite {
+    revision: NonZeroU64,
+    ticket_ids: Vec<String>,
+    move_files: bool,
+}
+
+type ClipboardSnapshot = (ClipboardFiles, Option<NonZeroU64>);
+
 #[cfg(target_os = "macos")]
 fn file_url_to_path(value: &str) -> Result<PathBuf, &'static str> {
     url::Url::parse(value)
@@ -72,15 +83,55 @@ impl FileWorkspaceRuntime {
         request: SystemClipboardRequest,
         owner: Option<usize>,
     ) -> Result<SystemClipboardTransfer, String> {
+        self.system_clipboard_with(
+            request,
+            || native::read(owner),
+            |files| native::write(files, owner),
+        )
+    }
+
+    fn system_clipboard_with(
+        &self,
+        request: SystemClipboardRequest,
+        read: impl FnOnce() -> Result<ClipboardSnapshot, String>,
+        write: impl FnOnce(&ClipboardFiles) -> Result<NonZeroU64, String>,
+    ) -> Result<SystemClipboardTransfer, String> {
         self.ensure_live()?;
         match request {
             SystemClipboardRequest::Read { ticket_ids } => {
                 if ticket_ids.len() > MAX_PATHS {
                     return Err("workspace_clipboard_invalid_files".into());
                 }
-                let files = native::read(owner)?;
+                // Serialize just the native handoff and generation check. No
+                // clipboard lock spans filesystem or Transfer registry work.
+                let mut last = self
+                    .inner
+                    .clipboard_write
+                    .lock()
+                    .map_err(|_| "workspace_clipboard_unavailable")?;
+                let (files, revision) = read()?;
                 files.validate()?;
-                if let Some(tickets) = self.clipboard_owned_tickets(&ticket_ids, &files.paths)? {
+                let owned = match last.as_ref() {
+                    Some(published) if Some(published.revision) == revision => {
+                        if published.ticket_ids != ticket_ids
+                            || published.move_files != files.move_files
+                        {
+                            return Err("transfer_source_changed".into());
+                        }
+                        true
+                    }
+                    _ => {
+                        *last = None;
+                        false
+                    }
+                };
+                drop(last);
+                if owned {
+                    // Never recapture a replacement using an unchanged cut
+                    // after its original tickets have expired or been used.
+                    let tickets = self
+                        .clipboard_owned_tickets(&ticket_ids, &files.paths)?
+                        .ok_or("transfer_source_changed")?;
                     return Ok(SystemClipboardTransfer {
                         tickets,
                         owned: true,
@@ -103,7 +154,9 @@ impl FileWorkspaceRuntime {
                 Ok(SystemClipboardTransfer {
                     tickets,
                     owned: false,
-                    action: if files.move_files {
+                    // Only Windows has a standard external move signal.
+                    // Fylura's private macOS cut metadata may have been replayed.
+                    action: if files.move_files && cfg!(target_os = "windows") {
                         TransferAction::Move
                     } else {
                         TransferAction::Copy
@@ -122,7 +175,17 @@ impl FileWorkspaceRuntime {
                     move_files,
                 };
                 files.validate()?;
-                native::write(&files, owner)?;
+                let mut last = self
+                    .inner
+                    .clipboard_write
+                    .lock()
+                    .map_err(|_| "workspace_clipboard_unavailable")?;
+                let revision = write(&files)?;
+                *last = Some(ClipboardWrite {
+                    revision,
+                    ticket_ids,
+                    move_files,
+                });
                 Ok(SystemClipboardTransfer {
                     tickets: Vec::new(),
                     owned: false,
@@ -148,14 +211,18 @@ mod native;
 
 #[cfg(not(any(target_os = "windows", target_os = "macos")))]
 mod native {
-    use super::ClipboardFiles;
-    pub(super) fn read(_owner: Option<usize>) -> Result<ClipboardFiles, String> {
+    use super::{ClipboardFiles, ClipboardSnapshot, NonZeroU64};
+    pub(super) fn read(_owner: Option<usize>) -> Result<ClipboardSnapshot, String> {
         Err("workspace_clipboard_platform_unsupported".into())
     }
-    pub(super) fn write(_: &ClipboardFiles, _owner: Option<usize>) -> Result<(), String> {
+    pub(super) fn write(_: &ClipboardFiles, _owner: Option<usize>) -> Result<NonZeroU64, String> {
         Err("workspace_clipboard_platform_unsupported".into())
     }
 }
+
+#[cfg(test)]
+#[path = "system_clipboard_ownership_tests.rs"]
+mod ownership_tests;
 
 #[cfg(test)]
 mod tests {

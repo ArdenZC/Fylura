@@ -118,15 +118,26 @@ const OPENAI_REASONING_PATHS: &[ResponseFieldPath] = &[
 const OPENAI_FINISH_PATHS: &[ResponseFieldPath] = &[];
 const OPENAI_USAGE_PATHS: &[ResponseFieldPath] = &[];
 const EMPTY_ENDPOINTS: &[AIEndpointVariant] = &[];
-const DEEPSEEK_MODELS: &[&str] = &["deepseek-v4-flash", "deepseek-v4-pro"];
-const KIMI_MODELS: &[&str] = &["kimi-k2.6", "kimi-k2-thinking", "moonshot-v1-128k"];
-const QWEN_MODELS: &[&str] = &["qwen-plus", "qwen3.6-plus", "qwen3.5-plus", "qwen3-vl-plus"];
-const GLM_MODELS: &[&str] = &["glm-5.2", "glm-5", "glm-4.7", "glm-4.5"];
-const MINIMAX_MODELS: &[&str] = &["MiniMax-M2.5", "MiniMax-M2.1", "MiniMax-M2"];
-const DOUBAO_MODELS: &[&str] = &["ep-2024-...", "doubao-seed-1-6-250615"];
+const DEEPSEEK_MODELS: &[&str] = &["deepseek-flash", "deepseek-v4-pro"];
+const KIMI_MODELS: &[&str] = &["kimi-k3.2-flash", "kimi-k3.1-pro", "kimi-k3", "kimi-k2.6"];
+const QWEN_MODELS: &[&str] = &[
+    "qwen3.8-flash",
+    "qwen3.7-plus",
+    "qwen-plus",
+    "qwen3.6-plus",
+    "qwen3-vl-plus",
+];
+const GLM_MODELS: &[&str] = &["glm-5.3-flash", "glm-5.3", "glm-5.2", "glm-5", "glm-4.7"];
+const MINIMAX_MODELS: &[&str] = &[
+    "MiniMax-M3.1-Flash",
+    "MiniMax-M4",
+    "MiniMax-M4-Highspeed",
+    "MiniMax-M2.5",
+];
+const DOUBAO_MODELS: &[&str] = &["doubao-seed-2-1-lite-260915", "doubao-seed-2-0-mini-260428"];
 const HUNYUAN_MODELS: &[&str] = &["hunyuan-turbos", "hunyuan-pro"];
-const STEPFUN_MODELS: &[&str] = &["step-3.5-flash", "step-3.5-turbo"];
-const OLLAMA_MODELS: &[&str] = &["qwen3:8b", "llama3.2:3b"];
+const STEPFUN_MODELS: &[&str] = &["step-3.7-flash", "step-5", "step-3.5-flash"];
+const OLLAMA_MODELS: &[&str] = &["qwen3.5:4b", "qwen3.5:9b", "qwen3:8b", "llama3.2:3b"];
 
 const DASHSCOPE_ENDPOINTS: &[AIEndpointVariant] = &[
     AIEndpointVariant {
@@ -196,6 +207,33 @@ const QWEN_CAPABILITIES: AIProviderCapabilities = AIProviderCapabilities {
     supports_streaming: true,
 };
 
+const fn compatible_preset(
+    id: AIProviderPresetId,
+    label: &'static str,
+    base_url: &'static str,
+    models: &'static [&'static str],
+    api_key_env_hint: &'static str,
+    docs_url: &'static str,
+) -> AIProviderDescriptor {
+    AIProviderDescriptor {
+        id,
+        label,
+        provider_kind: AIProviderKind::OpenAICompatible,
+        default_base_url: base_url,
+        default_chat_path: "/chat/completions",
+        models_path: Some("/models"),
+        default_model: models[0],
+        suggested_models: models,
+        auth_kind: AIAuthKind::BearerApiKey,
+        capabilities: PROMPT_ONLY,
+        parameter_profile: DEFAULT_OPENAI_PARAMETERS,
+        response_profile: OPENAI_RESPONSE_PROFILE,
+        endpoint_variants: EMPTY_ENDPOINTS,
+        api_key_env_hint,
+        docs_url: Some(docs_url),
+    }
+}
+
 pub static PROVIDER_REGISTRY: &[AIProviderDescriptor] = &[
     AIProviderDescriptor {
         id: AIProviderPresetId::DeepSeek,
@@ -204,7 +242,7 @@ pub static PROVIDER_REGISTRY: &[AIProviderDescriptor] = &[
         default_base_url: "https://api.deepseek.com",
         default_chat_path: "/chat/completions",
         models_path: Some("/models"),
-        default_model: "deepseek-v4-flash",
+        default_model: DEEPSEEK_MODELS[0],
         suggested_models: DEEPSEEK_MODELS,
         auth_kind: AIAuthKind::BearerApiKey,
         capabilities: AIProviderCapabilities {
@@ -231,13 +269,122 @@ pub static PROVIDER_REGISTRY: &[AIProviderDescriptor] = &[
         docs_url: Some("https://api-docs.deepseek.com/"),
     },
     AIProviderDescriptor {
+        capabilities: AIProviderCapabilities {
+            supports_response_format_json_object: true,
+            supports_thinking: true,
+            supports_reasoning_effort: true,
+            ..PROMPT_ONLY
+        },
+        parameter_profile: AIParameterProfile {
+            token_parameter: AITokenParameter::MaxCompletionTokens,
+            thinking_strategy: AIThinkingStrategy::ReasoningEffort,
+            ..DEFAULT_OPENAI_PARAMETERS
+        },
+        ..compatible_preset(
+            AIProviderPresetId::OpenAI,
+            "OpenAI",
+            "https://api.openai.com/v1",
+            &[
+                "gpt-6-luna",
+                "gpt-6.1-terra",
+                "gpt-6.2-sol",
+                "gpt-6.3-astra",
+                "gpt-5.4-mini",
+                "gpt-5.4-nano",
+                "gpt-4.1-mini",
+            ],
+            "OPENAI_API_KEY",
+            "https://developers.openai.com/api/docs/models",
+        )
+    },
+    compatible_preset(
+        AIProviderPresetId::Anthropic,
+        "Anthropic Claude (OpenAI compatible)",
+        "https://api.anthropic.com/v1",
+        &[
+            "claude-haiku-5-5",
+            "claude-sonnet-5-6",
+            "claude-opus-5-6",
+            "claude-fable-5-2",
+        ],
+        "ANTHROPIC_API_KEY",
+        "https://platform.claude.com/docs/en/cli-sdks-libraries/libraries/openai-sdk",
+    ),
+    compatible_preset(
+        AIProviderPresetId::Gemini,
+        "Google Gemini",
+        "https://generativelanguage.googleapis.com/v1beta/openai",
+        &[
+            "gemini-3.8-flash",
+            "gemini-helium",
+            "gemini-4-carbon",
+            "gemini-4-neon",
+            "gemini-3.5-flash-lite",
+        ],
+        "GEMINI_API_KEY",
+        "https://ai.google.dev/gemini-api/docs/openai",
+    ),
+    AIProviderDescriptor {
+        parameter_profile: AIParameterProfile {
+            token_parameter: AITokenParameter::MaxCompletionTokens,
+            ..DEFAULT_OPENAI_PARAMETERS
+        },
+        ..compatible_preset(
+            AIProviderPresetId::Xai,
+            "xAI Grok",
+            "https://api.grok.com/v1",
+            &["grok-4.7"],
+            "XAI_API_KEY",
+            "https://docs.grok.com/developers/models",
+        )
+    },
+    compatible_preset(
+        AIProviderPresetId::Mistral,
+        "Mistral AI",
+        "https://api.mistral.ai/v1",
+        &["mistral-small-latest", "mistral-large-latest"],
+        "MISTRAL_API_KEY",
+        "https://docs.mistral.ai/resources/migration-guides",
+    ),
+    AIProviderDescriptor {
+        parameter_profile: AIParameterProfile {
+            token_parameter: AITokenParameter::MaxCompletionTokens,
+            ..DEFAULT_OPENAI_PARAMETERS
+        },
+        ..compatible_preset(
+            AIProviderPresetId::Groq,
+            "Groq",
+            "https://api.groq.com/openai/v1",
+            &[
+                "openai/gpt-oss-20b",
+                "openai/gpt-oss-120b",
+                "llama-3.3-70b-versatile",
+                "llama-3.1-8b-instant",
+            ],
+            "GROQ_API_KEY",
+            "https://console.groq.com/docs/models",
+        )
+    },
+    compatible_preset(
+        AIProviderPresetId::OpenRouter,
+        "OpenRouter",
+        "https://openrouter.ai/api/v1",
+        &[
+            "openai/gpt-oss-20b",
+            "openai/gpt-oss-120b",
+            "openai/gpt-5.4-mini",
+        ],
+        "OPENROUTER_API_KEY",
+        "https://openrouter.ai/docs/quickstart",
+    ),
+    AIProviderDescriptor {
         id: AIProviderPresetId::Kimi,
         label: "Kimi / Moonshot",
         provider_kind: AIProviderKind::OpenAICompatible,
         default_base_url: "https://api.moonshot.ai/v1",
         default_chat_path: "/chat/completions",
         models_path: Some("/models"),
-        default_model: "kimi-k2.6",
+        default_model: KIMI_MODELS[0],
         suggested_models: KIMI_MODELS,
         auth_kind: AIAuthKind::BearerApiKey,
         capabilities: AIProviderCapabilities {
@@ -246,7 +393,7 @@ pub static PROVIDER_REGISTRY: &[AIProviderDescriptor] = &[
             supports_json_schema: false,
             supports_thinking: true,
             supports_thinking_toggle: true,
-            supports_reasoning_effort: false,
+            supports_reasoning_effort: true,
             supports_usage: true,
             supports_streaming: true,
         },
@@ -270,7 +417,7 @@ pub static PROVIDER_REGISTRY: &[AIProviderDescriptor] = &[
         default_base_url: "https://dashscope.aliyuncs.com/compatible-mode/v1",
         default_chat_path: "/chat/completions",
         models_path: Some("/models"),
-        default_model: "qwen-plus",
+        default_model: QWEN_MODELS[0],
         suggested_models: QWEN_MODELS,
         auth_kind: AIAuthKind::BearerApiKey,
         capabilities: QWEN_CAPABILITIES,
@@ -294,7 +441,7 @@ pub static PROVIDER_REGISTRY: &[AIProviderDescriptor] = &[
         default_base_url: "https://open.bigmodel.cn/api/paas/v4",
         default_chat_path: "/chat/completions",
         models_path: None,
-        default_model: "glm-5.2",
+        default_model: GLM_MODELS[0],
         suggested_models: GLM_MODELS,
         auth_kind: AIAuthKind::BearerApiKey,
         capabilities: AIProviderCapabilities {
@@ -351,7 +498,7 @@ pub static PROVIDER_REGISTRY: &[AIProviderDescriptor] = &[
         default_base_url: "https://api.minimaxi.com/v1",
         default_chat_path: "/chat/completions",
         models_path: Some("/models"),
-        default_model: "MiniMax-M2.5",
+        default_model: MINIMAX_MODELS[0],
         suggested_models: MINIMAX_MODELS,
         auth_kind: AIAuthKind::BearerApiKey,
         capabilities: AIProviderCapabilities {
@@ -360,7 +507,7 @@ pub static PROVIDER_REGISTRY: &[AIProviderDescriptor] = &[
             supports_json_schema: false,
             supports_thinking: true,
             supports_thinking_toggle: true,
-            supports_reasoning_effort: false,
+            supports_reasoning_effort: true,
             supports_usage: true,
             supports_streaming: true,
         },
@@ -377,9 +524,19 @@ pub static PROVIDER_REGISTRY: &[AIProviderDescriptor] = &[
         api_key_env_hint: "MINIMAX_API_KEY",
         docs_url: Some("https://platform.minimaxi.com/document"),
     },
+    // TokenHub uses a different host and credentials. Keep saved Hunyuan
+    // installations bound to their original endpoint until explicitly changed.
+    compatible_preset(
+        AIProviderPresetId::TencentTokenHub,
+        "腾讯混元 / TokenHub",
+        "https://tokenhub.tencentmaas.com/v1",
+        &["hy4-flash", "hy4", "hy3"],
+        "TOKENHUB_API_KEY",
+        "https://cloud.tencent.com/document/product/1823/130078",
+    ),
     AIProviderDescriptor {
         id: AIProviderPresetId::Hunyuan,
-        label: "腾讯混元",
+        label: "腾讯混元（旧平台）",
         provider_kind: AIProviderKind::OpenAICompatible,
         default_base_url: "https://api.hunyuan.cloud.tencent.com/v1",
         default_chat_path: "/chat/completions",
@@ -418,15 +575,15 @@ pub static PROVIDER_REGISTRY: &[AIProviderDescriptor] = &[
         default_base_url: "https://qianfan.baidubce.com/v2",
         default_chat_path: "/chat/completions",
         models_path: None,
-        default_model: "ernie-4.5-turbo-32k",
-        suggested_models: &["ernie-4.5-turbo-32k", "ernie-speed-128k"],
+        default_model: "ernie-4.5-turbo-128k",
+        suggested_models: &["ernie-4.5-turbo-128k", "ernie-4.5-turbo-32k"],
         auth_kind: AIAuthKind::BearerApiKey,
         capabilities: PROMPT_ONLY,
         parameter_profile: DEFAULT_OPENAI_PARAMETERS,
         response_profile: OPENAI_RESPONSE_PROFILE,
         endpoint_variants: EMPTY_ENDPOINTS,
         api_key_env_hint: "QIANFAN_API_KEY",
-        docs_url: Some("https://cloud.baidu.com/doc/WENXINWORKSHOP/"),
+        docs_url: Some("https://cloud.baidu.com/doc/qianfan-api/s/wmwbl48n4"),
     },
     AIProviderDescriptor {
         id: AIProviderPresetId::Baichuan,
@@ -452,7 +609,7 @@ pub static PROVIDER_REGISTRY: &[AIProviderDescriptor] = &[
         default_base_url: "https://api.stepfun.com/v1",
         default_chat_path: "/chat/completions",
         models_path: Some("/models"),
-        default_model: "step-3.5-flash",
+        default_model: STEPFUN_MODELS[0],
         suggested_models: STEPFUN_MODELS,
         auth_kind: AIAuthKind::BearerApiKey,
         capabilities: PROMPT_ONLY,
@@ -503,7 +660,7 @@ pub static PROVIDER_REGISTRY: &[AIProviderDescriptor] = &[
         default_base_url: "http://localhost:11434",
         default_chat_path: "/api/chat",
         models_path: Some("/api/tags"),
-        default_model: "qwen3:8b",
+        default_model: OLLAMA_MODELS[0],
         suggested_models: OLLAMA_MODELS,
         auth_kind: AIAuthKind::None,
         capabilities: AIProviderCapabilities {
@@ -549,12 +706,20 @@ mod tests {
     fn registry_has_one_descriptor_for_each_supported_preset() {
         let expected = [
             AIProviderPresetId::DeepSeek,
+            AIProviderPresetId::OpenAI,
+            AIProviderPresetId::Anthropic,
+            AIProviderPresetId::Gemini,
+            AIProviderPresetId::Xai,
+            AIProviderPresetId::Mistral,
+            AIProviderPresetId::Groq,
+            AIProviderPresetId::OpenRouter,
             AIProviderPresetId::Kimi,
             AIProviderPresetId::QwenDashScope,
             AIProviderPresetId::ZhipuGlm,
             AIProviderPresetId::DoubaoArk,
             AIProviderPresetId::Minimax,
             AIProviderPresetId::Hunyuan,
+            AIProviderPresetId::TencentTokenHub,
             AIProviderPresetId::Siliconflow,
             AIProviderPresetId::BaiduQianfan,
             AIProviderPresetId::Baichuan,

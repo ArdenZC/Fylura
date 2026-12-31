@@ -46,6 +46,7 @@ function experienceState(locations: LocationDescriptor[], mode: FileLibraryExper
     workspace: {
       session: session.getState(),
       suspended: false,
+      restoringBrowse: false,
       browse: null,
       page: null,
       change: null,

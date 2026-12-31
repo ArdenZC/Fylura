@@ -610,6 +610,20 @@ describe("operation queue store callbacks", () => {
     expect(useOperationQueueStore.getState().operationLogs.slice(0, 3)).toEqual(logs);
   });
 
+  it("retains the committed outcome if refreshing the library fails", async () => {
+    const operation = preview("committed", true);
+    const logs = [log("done", "success", true)];
+    apiMocks.executeMoves.mockResolvedValueOnce({ logs, batch_id: "committed" });
+    useOperationQueueStore.setState({ displayPreviews: [operation], selectedOperationIds: new Set([operation.id]) });
+    useFileLibraryStore.setState({ refresh: vi.fn().mockRejectedValue(new Error("offline")) });
+    expect(await useOperationQueueStore.getState().executeSelected(true)).toEqual(logs);
+    const state = useOperationQueueStore.getState();
+    expect(state.lastExecutionLogs).toEqual(logs);
+    expect(state.executionError).toBe("");
+    expect(state.selectedOperationIds.size).toBe(0);
+    expect(apiMocks.executeMoves).toHaveBeenCalledOnce();
+  });
+
   it("keeps an API execution failure as an in-page error state", async () => {
     const operation = preview("api-error", true);
     apiMocks.executeMoves.mockRejectedValue(new Error("backend unavailable"));

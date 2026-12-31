@@ -1,10 +1,11 @@
+import { displayPathWithoutNamespace } from "../../utils/viewHelpers";
 import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { ChevronRight, Folder, RotateCcw, ShieldCheck, SlidersHorizontal, Trash2 } from "lucide-react";
 import { FileTypeIcon } from "../../components/FileTypeIcon";
 import { fileKindToken } from "../fileLibrary/presentation/fileKind";
 import type { PresentationEntry } from "../fileLibrary/presentation/contracts";
 import { tauriApi } from "../../api/tauriApi";
-import { useI18nContext } from "../../contexts/AppContexts";
+import { useI18nContext, useRuntimeCapabilitiesContext } from "../../contexts/AppContexts";
 import { useMediaQuery } from "../../hooks/useMediaQuery";
 import { useOperationQueueStore } from "../../store/useOperationQueueStore";
 import type { CleanupRestorePreviewItem, CleanupTrashBatch, CleanupTrashItem, OperationLog, RecoveryAction } from "../../types/domain";
@@ -14,11 +15,11 @@ import { useFileMutationUnavailableCode } from "../../utils/fileMutationCapabili
 import { buttonGhost, cn, contentPanel, emptyState, focusVisibleState, buttonPrimary, selectedFocusVisibleState, selectedSurface } from "../../utils/tw";
 import { OperationProgressPanel } from "../timeline/TimelineView";
 import { ConfirmDialog, MetricStrip, mutedText, pageSurface } from "../shared/ui";
+import { DelayedStatus } from "../shared/DelayedStatus";
 import { HistoryBatchList, operationDisplayName } from "../history/HistoryBatchList";
 import { CleanupInspector, HistoryInspector, cleanupStatusLabel } from "../history/HistoryInspector";
 import { HistorySearchField } from "../history/HistorySearchField";
 import {
-  cleanupBatchRestorableCount,
   filterCleanupBatches,
   filterHistoryBatches,
   groupCleanupBatches,
@@ -29,7 +30,6 @@ import {
   isRestorableCleanupTrashItem,
   isRestorableLog,
   resolveCleanupRestoreSelection,
-  resolveHistorySummary,
   resolveOperationRestoreSelection,
   reconcileRestorableOperationSelection,
   restoreEligibility,
@@ -66,6 +66,7 @@ function formatDate(value: string, t: Translator) {
 
 export function RestoreView({ safeTrashOnly = false }: { safeTrashOnly?: boolean } = {}) {
   const { t } = useI18nContext();
+  const { capabilities } = useRuntimeCapabilitiesContext();
   const operationLogs = useOperationQueueStore((state) => state.operationLogs);
   const logs = useMemo(() => safeTrashOnly
     ? operationLogs.filter(isActiveSafeTrashLog)
@@ -95,7 +96,6 @@ export function RestoreView({ safeTrashOnly = false }: { safeTrashOnly?: boolean
   const [cleanupPreviewByBatch, setCleanupPreviewByBatch] = useState<Record<string, CleanupPreviewRecord>>({});
   const [operationLoadState, setOperationLoadState] = useState<"loading" | "ready" | "failed">("loading");
   const [cleanupLoadState, setCleanupLoadState] = useState<"loading" | "ready" | "failed">("loading");
-  const [cleanupLoadError, setCleanupLoadError] = useState("");
   const [activeBatchId, setActiveBatchId] = useState("");
   const [activeCleanupBatchId, setActiveCleanupBatchId] = useState("");
   const [selectedOperationIds, setSelectedOperationIds] = useState<Set<string>>(new Set());
@@ -116,20 +116,13 @@ export function RestoreView({ safeTrashOnly = false }: { safeTrashOnly?: boolean
   const moreFiltersTriggerRef = useRef<HTMLButtonElement | null>(null);
   const moreFiltersRef = useRef<HTMLDivElement | null>(null);
   const cleanupRefreshGeneration = useRef(0);
+  const pendingCleanupPreviews = useRef(new Set<string>());
   const isNarrow = useMediaQuery("(max-width: 1023px)");
 
   const operationBatches = useMemo(() => {
     const grouped = groupOperationLogs(logs);
     return filterHistoryBatches(grouped, query, filter === "cleanup" ? "all" : filter);
   }, [filter, logs, query]);
-  const cleanupPreviewItems = useMemo(
-    () => Object.values(cleanupPreviewByBatch).flatMap((record) => record.state === "ready" ? record.items : []),
-    [cleanupPreviewByBatch]
-  );
-  const cleanupPreviewById = useMemo(
-    () => new Map(cleanupPreviewItems.map((item) => [item.id, item])),
-    [cleanupPreviewItems]
-  );
   const cleanupAuthoritiesById = useMemo(() => {
     const authorities = new Map<string, CleanupPreviewAuthority>();
     for (const batch of cleanupBatches) {
@@ -146,11 +139,16 @@ export function RestoreView({ safeTrashOnly = false }: { safeTrashOnly?: boolean
     return authorities;
   }, [cleanupBatches, cleanupPreviewByBatch]);
   const cleanup = useMemo(
-    () => filterCleanupBatches(groupCleanupBatches(cleanupBatches), query, cleanupPreviewItems, cleanupAuthoritiesById),
-    [cleanupAuthoritiesById, cleanupBatches, cleanupPreviewItems, query]
+    () => filterCleanupBatches(groupCleanupBatches(cleanupBatches), query, [], cleanupAuthoritiesById),
+    [cleanupAuthoritiesById, cleanupBatches, query]
   );
   const activeBatch = operationBatches.find((batch) => batch.id === activeBatchId);
-  const activeCleanupBatch = cleanup.find((batch) => batch.id === activeCleanupBatchId) ?? (safeTrashOnly ? cleanup[0] : undefined);
+  const activeCleanupBatch = cleanup.find((batch) => batch.id === activeCleanupBatchId);
+  const activeCleanupPreview = cleanupPreviewByBatch[activeCleanupBatchId];
+  const cleanupPreviewById = useMemo(
+    () => new Map(activeCleanupPreview?.items.map((item) => [item.id, item])),
+    [activeCleanupPreview]
+  );
   const operationSelection = useMemo(
     () => resolveOperationRestoreSelection(logs, selectedOperationIds),
     [logs, selectedOperationIds]
@@ -168,16 +166,17 @@ export function RestoreView({ safeTrashOnly = false }: { safeTrashOnly?: boolean
   const selectedCount = selectedResolution.selectedCount;
   const executableCount = selectedResolution.executableCount;
   const excludedCount = selectedResolution.excludedCount;
-  const summary = useMemo(
-    () => resolveHistorySummary(logs, cleanupBatches.flatMap((batch) => batch.items), cleanupPreviewItems, cleanupAuthoritiesById),
-    [cleanupAuthoritiesById, cleanupBatches, cleanupPreviewItems, logs]
-  );
   const restoreProgress = operationProgress?.kind === "restore" ? operationProgress : null;
   const busy = Boolean(restoreProgress) || Boolean(cleanupRestoreProgress) || isPreparing || activeOperationKind === "restore";
   const showCleanup = filter === "cleanup";
   const visibleError = selectedMode === "cleanup_trash" ? cleanupRestoreError : restoreError;
 
-  const loadCleanupPreview = useCallback(async (batchId: string, generation = cleanupRefreshGeneration.current) => {
+  const loadCleanupPreview = useCallback(async (batchId: string) => {
+    const batch = cleanupBatches.find((candidate) => candidate.id === batchId);
+    const pending = pendingCleanupPreviews.current;
+    if (!batch || cleanupLoadState !== "ready" || pending.has(batchId)) return;
+    const generation = cleanupRefreshGeneration.current;
+    pending.add(batchId);
     setCleanupPreviewByBatch((current) => ({
       ...current,
       [batchId]: { state: "loading", items: [], error: "" }
@@ -185,21 +184,25 @@ export function RestoreView({ safeTrashOnly = false }: { safeTrashOnly?: boolean
     try {
       const preview = await tauriApi.previewRestoreCleanupTrash(batchId);
       if (generation !== cleanupRefreshGeneration.current) return;
+      const expected = new Set(batch.items.map((item) => item.id));
+      if (preview.batchId !== batchId || preview.items.some((item) => item.batchId !== batchId || !expected.delete(item.id)) || expected.size) {
+        throw new Error("cleanup_restore_preview_mismatch");
+      }
       setCleanupPreviewByBatch((current) => ({
         ...current,
         [batchId]: { state: "ready", items: preview.items, error: "" }
       }));
-      return true;
     } catch (error) {
-      if (generation !== cleanupRefreshGeneration.current) return false;
+      if (generation !== cleanupRefreshGeneration.current) return;
       const message = error instanceof Error ? error.message : String(error);
       setCleanupPreviewByBatch((current) => ({
         ...current,
         [batchId]: { state: "failed", items: [], error: message }
       }));
-      return false;
+    } finally {
+      if (generation === cleanupRefreshGeneration.current) pending.delete(batchId);
     }
-  }, []);
+  }, [cleanupBatches, cleanupLoadState]);
 
   const resolveRecoveryAction = useCallback(async (log: OperationLog, action: RecoveryAction, targetPath?: string) => {
     await tauriApi.resolveOperationRecovery(log.id, action, targetPath);
@@ -217,32 +220,27 @@ export function RestoreView({ safeTrashOnly = false }: { safeTrashOnly?: boolean
   }, [refreshOperationLogs]);
 
   const refreshCleanup = useCallback(async () => {
-    const generation = cleanupRefreshGeneration.current + 1;
-    cleanupRefreshGeneration.current = generation;
+    const generation = ++cleanupRefreshGeneration.current;
+    pendingCleanupPreviews.current.clear();
+    setCleanupPreviewByBatch({});
+    setSelectedCleanupIds(new Set());
+    setCleanupLoadState("loading");
     try {
-      setCleanupLoadState("loading");
-      setCleanupLoadError("");
       const batches = await tauriApi.listCleanupTrashBatches();
       if (generation !== cleanupRefreshGeneration.current) return;
       setCleanupLoadState("ready");
       setCleanupBatches(batches);
-      setCleanupPreviewByBatch(Object.fromEntries(batches.map((batch) => [batch.id, { state: "loading", items: [], error: "" }])));
-      const results = await Promise.all(batches.map((batch) => loadCleanupPreview(batch.id, generation)));
-      if (generation === cleanupRefreshGeneration.current && results.some((result) => result === false)) {
-        setCleanupLoadError(t("cleanupPreviewFailed"));
-      }
-    } catch (error) {
+    } catch {
       if (generation !== cleanupRefreshGeneration.current) return;
       setCleanupLoadState("failed");
-      setCleanupLoadError(error instanceof Error ? error.message : String(error));
       setCleanupBatches([]);
-      setCleanupPreviewByBatch({});
     }
-  }, [loadCleanupPreview, t]);
+  }, []);
 
   useEffect(() => {
     void loadOperationHistory();
     void refreshCleanup();
+    return () => { cleanupRefreshGeneration.current += 1; };
   }, [loadOperationHistory, refreshCleanup]);
 
   useEffect(() => {
@@ -258,7 +256,6 @@ export function RestoreView({ safeTrashOnly = false }: { safeTrashOnly?: boolean
       if (busy || confirmOpen || operationLoadState === "loading" || cleanupLoadState === "loading") return;
       invalidateRestoreIntent();
       setSelectedOperationIds(new Set());
-      setSelectedCleanupIds(new Set());
       void loadOperationHistory();
       void refreshCleanup();
       window.dispatchEvent(new CustomEvent("zc:safe-trash-updated"));
@@ -317,6 +314,10 @@ export function RestoreView({ safeTrashOnly = false }: { safeTrashOnly?: boolean
   }, [invalidateRestoreIntent, logs]);
 
   useEffect(() => () => invalidateRestoreIntent(), [invalidateRestoreIntent]);
+
+  useEffect(() => {
+    if (confirmOpen && !restoreIntent && !busy) setConfirmOpen(false);
+  }, [confirmOpen, restoreIntent, busy]);
 
   useEffect(() => {
     if (!isNarrow || narrowPane !== "details" || confirmOpen) return;
@@ -475,9 +476,11 @@ export function RestoreView({ safeTrashOnly = false }: { safeTrashOnly?: boolean
     return allSafeTrashCleanupItems.filter((item) => selectedCleanupIds.has(item.id)).reduce((sum, item) => sum + (item.size ?? 0), 0);
   }, [allSafeTrashCleanupItems, allSafeTrashOpLogs, selectedCleanupIds, selectedOperationIds]);
 
+  const selectCleanup = trashTab === "cleanup" || (trashTab === "all" && !allSafeTrashOpLogs.length);
+  const hasRestorableItems = selectCleanup ? cleanup.some((batch) => batch.restorable > 0) : allSafeTrashOpLogs.length > 0;
   function selectAllVisibleSafeTrash() {
     invalidateRestoreIntent();
-    if (trashTab === "cleanup" || (trashTab === "all" && allSafeTrashOpLogs.length === 0 && allSafeTrashCleanupItems.length > 0)) {
+    if (selectCleanup) {
       const restorableClean = allSafeTrashCleanupItems.filter((item) => {
         const auth = cleanupAuthoritiesById.get(item.id);
         return isRestorableCleanupTrashItem(item, auth?.preview, auth?.state);
@@ -524,15 +527,15 @@ export function RestoreView({ safeTrashOnly = false }: { safeTrashOnly?: boolean
   return (
     <div ref={pageScrollRef} className={cn(pageSurface, "overflow-x-hidden overflow-y-auto")}>
       <div className="mx-auto grid min-h-full max-w-[1600px] content-start gap-4 pb-8" data-history-surface={safeTrashOnly ? "trash" : "timeline"}>
-        {safeTrashOnly && trashReady && <div className="v340-kpi">
+        {safeTrashOnly && <div className="v340-kpi" aria-busy={operationLoadState === "loading" || cleanupLoadState === "loading"}>
           <MetricStrip
             ariaLabel={t("safeTrashNav")}
             density="compact"
             items={[
-              { label: t("safeTrashKpiPendingSpace"), value: formatBytes(totalTrashBytes), tone: "amber" },
-              { label: t("safeTrashKpiItems"), value: (allSafeTrashOpLogs.length + allSafeTrashCleanupItems.length).toLocaleString() },
+              { label: t("safeTrashKpiPendingSpace"), value: trashReady ? formatBytes(totalTrashBytes) : "—", tone: "amber" },
+              { label: t("safeTrashKpiItems"), value: trashReady ? (allSafeTrashOpLogs.length + allSafeTrashCleanupItems.length).toLocaleString() : "—" },
               { label: t("safeTrashKpiRetention"), value: t("safeTrashKpiRetentionValue"), hint: t("safeTrashKpiRetentionHint") },
-              { label: t("safeTrashKpiSelected"), value: selectedCount.toLocaleString(), hint: selectedCount > 0 ? formatBytes(selectedTrashBytes) : t("safeTrashKpiSelectedHint") }
+              { label: t("safeTrashKpiSelected"), value: trashReady ? selectedCount.toLocaleString() : "—", hint: trashReady && selectedCount > 0 ? formatBytes(selectedTrashBytes) : t("safeTrashKpiSelectedHint") }
             ]}
           />
         </div>}
@@ -545,13 +548,13 @@ export function RestoreView({ safeTrashOnly = false }: { safeTrashOnly?: boolean
                 <div className="flex flex-wrap items-center justify-between gap-2.5">
                   <div className="zc-seg" role="group" aria-label={t("safeTrashNav")}>
                     <button type="button" aria-pressed={trashTab === "all"} onClick={() => { setTrashTab("all"); if (showCleanup) changeFilter("all"); }}>
-                      {t("safeTrashFilterAll")} ({allSafeTrashOpLogs.length + allSafeTrashCleanupItems.length})
+                      {t("safeTrashFilterAll")} ({trashReady ? allSafeTrashOpLogs.length + allSafeTrashCleanupItems.length : "—"})
                     </button>
                     <button type="button" aria-pressed={trashTab === "ops"} onClick={() => { setTrashTab("ops"); if (showCleanup) changeFilter("all"); }}>
-                      {t("safeTrashSourceDelete")} ({allSafeTrashOpLogs.length})
+                      {t("safeTrashSourceDelete")} ({trashReady ? allSafeTrashOpLogs.length : "—"})
                     </button>
                     <button type="button" aria-pressed={trashTab === "cleanup"} onClick={() => { setTrashTab("cleanup"); }}>
-                      {t("safeTrashSourceCleanup")} ({allSafeTrashCleanupItems.length})
+                      {t("safeTrashSourceCleanup")} ({trashReady ? allSafeTrashCleanupItems.length : "—"})
                     </button>
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
@@ -561,7 +564,7 @@ export function RestoreView({ safeTrashOnly = false }: { safeTrashOnly?: boolean
                     <button
                       type="button"
                       className={cn("zc-filter-chip", focusVisibleState)}
-                      disabled={!trashReady || busy || allSafeTrashOpLogs.length + allSafeTrashCleanupItems.length === 0}
+                      disabled={!trashReady || busy || !hasRestorableItems}
                       onClick={selectAllVisibleSafeTrash}
                     >
                       {t("safeTrashSelectAll")}
@@ -575,7 +578,7 @@ export function RestoreView({ safeTrashOnly = false }: { safeTrashOnly?: boolean
                 {(operationLoadState === "failed" || cleanupLoadState === "failed") ? (
                   <div className={emptyState} role="alert">{t("historyLoadFailed")}</div>
                 ) : (operationLoadState === "loading" || cleanupLoadState === "loading") ? (
-                  <div className={cn(emptyState, "gap-2")} role="status" aria-live="polite"><span>{t("historyLoading")}</span></div>
+                  <DelayedStatus className={cn(emptyState, "gap-2")}>{t("historyLoading")}</DelayedStatus>
                 ) : (
                   <UnifiedSafeTrashTable
                     listRef={historyListRef}
@@ -585,10 +588,12 @@ export function RestoreView({ safeTrashOnly = false }: { safeTrashOnly?: boolean
                     cleanupAuthorities={cleanupAuthoritiesById}
                     selectedOperationIds={selectedOperationIds}
                     selectedCleanupIds={selectedCleanupIds}
-                    busy={busy || Boolean(mutationUnavailable)}
+                    busy={busy}
+                    mutationUnavailable={Boolean(mutationUnavailable)}
                     query={query}
                     onToggleOp={toggleOperation}
                     onToggleCleanup={toggleCleanup}
+                    onPreviewCleanup={loadCleanupPreview}
                     onRestoreSingleOp={(log) => void prepareSingleOperationRestore(log)}
                     onRestoreSingleCleanup={(item) => void prepareSingleCleanupRestore(item)}
                     onInspectOpBatch={(batchId) => { setFilter("all"); setActiveBatchId((cur) => !isNarrow && cur === batchId ? "" : batchId); if (isNarrow) setNarrowPane("details"); }}
@@ -615,31 +620,37 @@ export function RestoreView({ safeTrashOnly = false }: { safeTrashOnly?: boolean
                     <HistorySearchField mode={showCleanup ? "cleanup" : "operation"} value={query} onChange={(event) => setQuery(event.currentTarget.value)} placeholder={t("historySearchPlaceholder")} />
                   </div>
                 </div>
-                {!showCleanup && operationLoadState === "loading" && <div className={cn(emptyState, "gap-2")} role="status" aria-live="polite"><span>{t("historyLoading")}</span></div>}
+                {!showCleanup && operationLoadState === "loading" && <DelayedStatus className={cn(emptyState, "gap-2")}>{t("historyLoading")}</DelayedStatus>}
                 {!showCleanup && operationLoadState === "failed" && <div className={cn(emptyState, "grid gap-3")} role="alert"><span>{t("historyLoadFailed")}</span><button type="button" className={buttonGhost} onClick={() => void loadOperationHistory()}>{t("historyRetryLoad")}</button></div>}
                 {!showCleanup && operationLoadState === "ready" && operationBatches.length > 0 && (
                   <HistoryBatchList listRef={historyListRef} batches={operationBatches} activeBatchId={activeBatch?.id ?? ""}
                     onActiveBatch={(id) => { setActiveBatchId(id); if (isNarrow) setNarrowPane("details"); }} t={t} />
                 )}
                 {!showCleanup && operationLoadState === "ready" && operationBatches.length === 0 && <div className={emptyState}>{query ? t("historyNoMatches") : t("historyNoRecords")}</div>}
-                {showCleanup && cleanupLoadState === "loading" && <div className={cn(emptyState, "gap-2")} role="status" aria-live="polite"><span>{t("historyLoading")}</span></div>}
+                {showCleanup && cleanupLoadState === "loading" && <DelayedStatus className={cn(emptyState, "gap-2")}>{t("historyLoading")}</DelayedStatus>}
                 {showCleanup && cleanupLoadState === "failed" && <div className={cn(emptyState, "grid gap-3")} role="alert"><span>{t("historyLoadFailed")}</span><button type="button" className={buttonGhost} onClick={() => void refreshCleanup()}>{t("historyRetryLoad")}</button></div>}
-                {showCleanup && cleanupLoadState === "ready" && cleanupLoadError && <div className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--zc-radius-control)] border border-[var(--zc-warning-border)] bg-[var(--zc-warning-soft)] px-3 py-2 text-xs text-[var(--zc-warning-text)]" role="status"><span>{t("cleanupPreviewFailed")}</span><button type="button" className={buttonGhost} onClick={() => void refreshCleanup()}>{t("cleanupPreviewRetry")}</button></div>}
                 {showCleanup && cleanupLoadState === "ready" && cleanup.length > 0 && <div ref={cleanupListRef} className="grid gap-2" tabIndex={0}>{cleanup.map((batch) => {
                   const previewState = cleanupPreviewByBatch[batch.id]?.state ?? "unavailable";
-                  const previewFailed = previewState === "failed" || previewState === "unavailable";
+                  const previewSummary = previewState === "ready" ? `${batch.restorable} ${t("restorable")}`
+                    : previewState === "failed" ? t("cleanupPreviewFailed")
+                    : previewState === "loading" ? t("cleanupPreviewLoading") : t("cleanupPreviewPending");
                   const active = batch.id === activeCleanupBatch?.id;
-                  return <button key={batch.id} data-cleanup-history-batch-id={batch.id} type="button" className={cn(rowButton, active && selectedFocusVisibleState, active && selectedSurface)} onClick={() => { setActiveCleanupBatchId(batch.id); if (isNarrow) setNarrowPane("details"); }}><span className="min-w-0 text-left"><strong className="block text-sm">{formatDate(batch.createdAt, t)}</strong><span className="block truncate text-xs text-[var(--muted)]">{batch.totalItems} · {formatBytes(batch.totalSize)} · {previewFailed ? t("cleanupPreviewUnavailable") : previewState === "loading" ? t("cleanupPreviewLoading") : `${cleanupBatchRestorableCount(batch, cleanupPreviewItems, cleanupAuthoritiesById)} ${t("restorable")}`}</span></span><Trash2 size={15} aria-hidden="true" /></button>;
+                  return <button key={batch.id} data-cleanup-history-batch-id={batch.id} type="button" className={cn(rowButton, active && selectedFocusVisibleState, active && selectedSurface)} onClick={() => { setActiveCleanupBatchId(batch.id); if (isNarrow) setNarrowPane("details"); }}><span className="min-w-0 text-left"><strong className="block text-sm">{formatDate(batch.createdAt, t)}</strong><span className="block truncate text-xs text-[var(--muted)]">{batch.totalItems} · {formatBytes(batch.totalSize)} · {previewSummary}</span></span><Trash2 size={15} aria-hidden="true" /></button>;
                 })}</div>}
                 {showCleanup && cleanupLoadState === "ready" && cleanup.length === 0 && <div className={emptyState}>{query ? t("historyNoMatches") : t("cleanupTrashEmpty")}</div>}
               </>
             )}
           </div>
 
-          {(!safeTrashOnly ? (showCleanup ? activeCleanupBatch : activeBatch) : (showCleanup ? (activeCleanupBatchId ? cleanup.find((b) => b.id === activeCleanupBatchId) : undefined) : activeBatch)) && <div className={cn("min-w-0", isNarrow && narrowPane === "list" && "hidden")}>
+          {(showCleanup ? activeCleanupBatch : activeBatch) && <div className={cn("min-w-0", isNarrow && narrowPane === "list" && "hidden")}>
             {showCleanup
-              ? <CleanupInspector batch={cleanup.find((b) => b.id === activeCleanupBatchId) ?? activeCleanupBatch} previewById={cleanupPreviewById} previewState={(cleanup.find((b) => b.id === activeCleanupBatchId) ?? activeCleanupBatch) ? cleanupPreviewByBatch[(cleanup.find((b) => b.id === activeCleanupBatchId) ?? activeCleanupBatch)!.id]?.state ?? "unavailable" : "unavailable"} previewError={(cleanup.find((b) => b.id === activeCleanupBatchId) ?? activeCleanupBatch) ? cleanupPreviewByBatch[(cleanup.find((b) => b.id === activeCleanupBatchId) ?? activeCleanupBatch)!.id]?.error : undefined} onRetry={(cleanup.find((b) => b.id === activeCleanupBatchId) ?? activeCleanupBatch) ? () => void loadCleanupPreview((cleanup.find((b) => b.id === activeCleanupBatchId) ?? activeCleanupBatch)!.id) : undefined} onBack={isNarrow ? returnToList : undefined} selectedIds={selectedCleanupIds} onToggle={toggleCleanup} t={t} />
-              : <HistoryInspector batch={activeBatch} selectedIds={selectedOperationIds} onToggle={toggleOperation} onRecoveryAction={resolveRecoveryAction} onBack={isNarrow ? returnToList : undefined} t={t} />}
+              ? <CleanupInspector key={activeCleanupBatchId} batch={activeCleanupBatch}
+                  previewById={cleanupPreviewById}
+                  previewState={activeCleanupPreview?.state ?? "unavailable"}
+                  previewError={activeCleanupPreview?.error}
+                  onPreview={!busy && cleanupLoadState === "ready" ? () => void loadCleanupPreview(activeCleanupBatchId) : undefined}
+                  onBack={isNarrow ? returnToList : undefined} selectedIds={selectedCleanupIds} onToggle={toggleCleanup} t={t} />
+              : <HistoryInspector batch={activeBatch} selectedIds={selectedOperationIds} onToggle={toggleOperation} onRecoveryAction={resolveRecoveryAction} permanentDeleteAvailable={capabilities?.permanentDeleteAvailable === true} onBack={isNarrow ? returnToList : undefined} t={t} />}
           </div>}
           {!safeTrashOnly && <p className={mutedText}>{t("historySafetyBoundary")}</p>}
         </section>
@@ -693,9 +704,11 @@ function UnifiedSafeTrashTable({
   selectedOperationIds,
   selectedCleanupIds,
   busy,
+  mutationUnavailable,
   query,
   onToggleOp,
   onToggleCleanup,
+  onPreviewCleanup,
   onRestoreSingleOp,
   onRestoreSingleCleanup,
   onInspectOpBatch,
@@ -710,9 +723,11 @@ function UnifiedSafeTrashTable({
   selectedOperationIds: ReadonlySet<string>;
   selectedCleanupIds: ReadonlySet<string>;
   busy: boolean;
+  mutationUnavailable: boolean;
   query: string;
   onToggleOp: (log: OperationLog, checked: boolean) => void;
   onToggleCleanup: (item: CleanupTrashItem, checked: boolean) => void;
+  onPreviewCleanup: (batchId: string) => void;
   onRestoreSingleOp: (log: OperationLog) => void;
   onRestoreSingleCleanup: (item: CleanupTrashItem) => void;
   onInspectOpBatch: (batchId: string) => void;
@@ -782,6 +797,7 @@ function UnifiedSafeTrashTable({
           const isChecked = row.kind === "op" ? selectedOperationIds.has(row.log.id) : selectedCleanupIds.has(row.item.id);
           const ext = extensionFromName(row.name);
           const auth = row.kind === "cleanup" ? cleanupAuthorities.get(row.item.id) : undefined;
+          const needsPreview = row.kind === "cleanup" && auth?.state !== "ready";
           const isDirectory = isAuthoritativeSafeTrashDirectory(
             row.kind === "op"
               ? { kind: "op", log: row.log }
@@ -823,9 +839,9 @@ function UnifiedSafeTrashTable({
                 </span>
                 <div className="min-w-0">
                   <strong className="block truncate text-[13px] font-medium text-[var(--zc-text-primary)]" title={row.name}>{row.name}</strong>
-                  <span className="block truncate text-xs text-[var(--zc-text-tertiary)]" title={row.originalPath}>{row.originalPath}</span>
+                  <span className="block truncate text-xs text-[var(--zc-text-tertiary)]" title={displayPathWithoutNamespace(row.originalPath)}>{displayPathWithoutNamespace(row.originalPath)}</span>
                   {blockedReason ? (
-                    <span className="mt-0.5 block truncate text-[11px] font-medium text-[var(--zc-warning-text)]" title={blockedReason}>
+                    <span className={cn("mt-0.5 block truncate text-[11px] font-medium", needsPreview && auth?.state !== "failed" ? "text-[var(--zc-text-secondary)]" : "text-[var(--zc-warning-text)]")} title={blockedReason}>
                       {blockedReason}
                     </span>
                   ) : null}
@@ -845,16 +861,18 @@ function UnifiedSafeTrashTable({
               <div className="flex items-center justify-end gap-1">
                 <button
                   type="button"
-                  className="zc-trash-restore-btn"
-                  disabled={!row.restorable || busy}
-                  title={blockedReason}
+                  className={cn("zc-trash-restore-btn", focusVisibleState)}
+                  disabled={busy || (needsPreview ? auth?.state === "loading" : !row.restorable || mutationUnavailable)}
+                  title={needsPreview ? t("cleanupPreviewBatch") : blockedReason}
+                  aria-label={needsPreview ? `${t("cleanupPreviewBatch")}: ${row.name}` : undefined}
                   aria-description={blockedReason}
                   onClick={() => {
-                    if (row.kind === "op") onRestoreSingleOp(row.log);
+                    if (needsPreview) onPreviewCleanup(row.batchId);
+                    else if (row.kind === "op") onRestoreSingleOp(row.log);
                     else onRestoreSingleCleanup(row.item);
                   }}
                 >
-                  {t("safeTrashRestoreItem")}
+                  {needsPreview ? t("cleanupPreviewCheck") : t("safeTrashRestoreItem")}
                 </button>
                 <button
                   type="button"

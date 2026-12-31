@@ -2,7 +2,7 @@ import { Check, CircleMinus, FileSearch, FolderOpen, RefreshCw, Square } from "l
 import type { AnalysisFinding, AnalysisFindingEvidence } from "../../types/domain";
 import type { Translator } from "../../types/ui";
 import { formatBytes } from "../../utils/format";
-import { compactPath } from "../../utils/viewHelpers";
+import { compactPath, displayPathWithoutNamespace } from "../../utils/viewHelpers";
 import { isBrowserMockEnabled } from "../../utils/runtimeMode";
 import { cn } from "../../utils/tw";
 import { Button, ToneBadge, quietText } from "../shared/ui";
@@ -80,7 +80,7 @@ export function FindingRow({
             <strong className="truncate text-[13px] text-[var(--zc-text-primary)]">{finding.title || category}</strong>
             <ToneBadge tone={finding.tier === "safe" ? "success" : finding.tier === "review" ? "warning" : "danger"}>{tierLabel(finding.tier, t)}</ToneBadge>
           </div>
-          <p className="truncate text-xs text-[var(--zc-text-secondary)]" title={finding.pathSnapshot ?? undefined}>{finding.pathSnapshot ? compactPath(finding.pathSnapshot, 72) : t("storageCleanupPathUnavailable")}</p>
+          <p className="truncate text-xs text-[var(--zc-text-secondary)]" title={finding.pathSnapshot ? displayPathWithoutNamespace(finding.pathSnapshot) : undefined}>{finding.pathSnapshot ? compactPath(finding.pathSnapshot, 72) : t("storageCleanupPathUnavailable")}</p>
         </div>
         <div className="flex flex-wrap items-center justify-end gap-x-1" data-cleanup-row-actions>
           <span className="px-1 text-xs tabular-nums text-[var(--zc-text-primary)]">{formatBytes(finding.sizeBytes)}</span>

@@ -11,19 +11,26 @@ import {
   useChromeContext,
   useI18nContext,
 } from "../../../contexts/AppContexts";
-import { fileManagementApi } from "../../../api/fileManagementApi";
+import { fileManagementApi, type SavedPlace } from "../../../api/fileManagementApi";
 import { useFileLibraryExperience } from "../FileLibraryExperienceProvider";
+import { admittedBrowseTarget } from "../fileLibraryExperience";
 import { isFileLibraryShortcutExcludedTarget } from "../fileLibraryInteraction";
 import { historySwipe } from "./trackpad";
 import { usePane } from "./PaneContext";
-import { readableError } from "../../../utils/viewHelpers";
+import { displayPathWithoutNamespace, readableError } from "../../../utils/viewHelpers";
 import { isBrowserMockEnabled } from "../../../utils/runtimeMode";
-import { workbenchTargetKey } from "./workbenchModel";
-import { fileLibraryPathCrumbs, fileLibraryPathPlatform } from "../pathSemantics";
+import { currentWorkbenchBrowsePath, workbenchTargetKey } from "./workbenchModel";
+import { browsePathCrumbs, fileLibraryPathPlatform } from "../pathSemantics";
 
 export function pathCrumbs(path: string, platform?: string) {
-  const inferredPlatform = platform ?? (/^(?:[A-Za-z]:[\\/]|\\\\)/.test(path) ? "win32" : "darwin");
-  return fileLibraryPathCrumbs(path, fileLibraryPathPlatform(inferredPlatform));
+  const inferredPlatform = platform ?? (/^(?:[A-Za-z]:[\\/]|[\\/]{2})/.test(path) ? "win32" : "darwin");
+  return browsePathCrumbs(path, fileLibraryPathPlatform(inferredPlatform));
+}
+
+export interface PanePlaces {
+  sessionId: string;
+  pathRefId: string;
+  entries: SavedPlace[];
 }
 
 // A wide workbench mounts the shared path bar only for the focused pane.
@@ -33,32 +40,55 @@ export function usePaneLocation() {
   const pane = usePane();
   const { controller, state } = useFileLibraryExperience();
   const [error, setError] = useState("");
+  const [places, setPlaces] = useState<PanePlaces | null>(null);
   const visible = pane?.visible ?? true;
   const updateLocation = pane?.updateLocation;
-  const target = state.workspace.session.currentTarget;
+  const target = admittedBrowseTarget(state.workspace);
   const targetKey = workbenchTargetKey(target);
   useEffect(() => {
     if (!visible || !updateLocation) return;
     if (pane?.pathTargetKey !== targetKey) updateLocation("", targetKey);
     setError("");
-    if (target?.kind !== "browse" || target.location.kind !== "ephemeral") return;
+    if (target?.kind !== "browse" || target.location.kind !== "ephemeral") {
+      setPlaces(null);
+      return;
+    }
+    const sessionId = target.location.browseSessionId;
+    const pathRefId = target.pathRef.id;
     let cancelled = false;
     const isCurrent = () => !cancelled &&
-      workbenchTargetKey(controller.getState().workspace.session.currentTarget) === targetKey;
+      workbenchTargetKey(admittedBrowseTarget(controller.getState().workspace)) === targetKey;
     void fileManagementApi.fileLibraryPlaces({
-      sessionId: target.location.browseSessionId,
+      sessionId,
       pathRef: target.pathRef,
     }).then((places) => {
-      if (isCurrent()) updateLocation(places.find((place) => place.current)?.routingHint ?? "", targetKey);
+      if (!isCurrent()) return;
+      setPlaces({ sessionId, pathRefId, entries: places });
+      updateLocation(places.find((place) => place.current)?.routingHint ?? "", targetKey);
     }).catch((cause) => {
-      if (isCurrent()) setError(readableError(cause));
+      if (isCurrent()) {
+        setPlaces(null);
+        setError(readableError(cause));
+      }
     });
     return () => { cancelled = true; };
   }, [controller, visible, targetKey, updateLocation]);
-  return error;
+  const current = target?.location.kind === "ephemeral" && places?.sessionId === target.location.browseSessionId
+    && places.pathRefId === target.pathRef.id ? places : null;
+  // The admitted root is usable while Places checks recent locations. Its
+  // own restore locator is a navigation hint only. Never publish it as a
+  // resolved pane path, or use it for a child, a released session or a write.
+  let navigationHint = currentWorkbenchBrowsePath(pane?.routingHint ?? "", pane?.pathTargetKey, target);
+  if (!navigationHint && target?.location.kind === "ephemeral" && target.pathRef.id === state.workspace.browse?.rootPathRef.id
+    && workbenchTargetKey(controller.workspace.session.currentTarget) === targetKey) {
+    const locator = controller.workspace.session.serializeRestoreLocator();
+    if (locator?.kind === "browse") navigationHint = locator.routingHint;
+  }
+  const routingHint = state.detachedBrowse ? "" : state.mode === "browse" ? navigationHint ?? "" : pane?.routingHint ?? "";
+  return { error, places: current, routingHint };
 }
 
-export function PathBar({ locationError }: { locationError: string }) {
+export function PathBar({ locationError, routingHint }: { locationError: string; routingHint: string }) {
   const pane = usePane();
   const { controller, state } = useFileLibraryExperience();
   const { platform } = useChromeContext();
@@ -96,7 +126,7 @@ export function PathBar({ locationError }: { locationError: string }) {
     return () => { visibleRef.current = false; };
   }, []);
   const target = state.workspace.session.currentTarget;
-  const activePath = state.detachedBrowse ? "" : pane?.routingHint ?? "";
+  const activePath = platform === "win32" ? displayPathWithoutNamespace(routingHint) : routingHint;
   const canGoBack = state.workspace.session.historyIndex > 0 || (state.detachedBrowse && target !== null);
   const targetKey = workbenchTargetKey(target);
   useEffect(() => { setError(""); }, [targetKey]);
@@ -164,13 +194,16 @@ export function PathBar({ locationError }: { locationError: string }) {
 
   async function navigate(path: string) {
     if (busy || !path.trim()) return;
+    if (path === activePath && target?.kind === "browse" && !locationError) {
+      setEditing(false);
+      return;
+    }
     setBusy(true);
     setError("");
     try {
       const mockMode = isBrowserMockEnabled();
       if (platform !== "win32" && platform !== "darwin" && !mockMode)
         throw Error(t("wbPlatformUnavailable"));
-      await controller.workspace.releaseReadmittableHistorySessions();
       const admitted = await controller.openBrowse(
         {
           platform: platform === "darwin" ? "macos" : "windows",
@@ -180,8 +213,8 @@ export function PathBar({ locationError }: { locationError: string }) {
         () => visibleRef.current,
       );
       if (!admitted) throw Error(t("wbNavigationFailed"));
-      await controller.workspace.releaseReadmittableHistorySessions();
       setEditing(false);
+      void controller.workspace.releaseReadmittableHistorySessions();
     } catch (cause) {
       setError(readableError(cause));
     } finally {
@@ -194,7 +227,7 @@ export function PathBar({ locationError }: { locationError: string }) {
     setBusy(true);
     try {
       await controller[direction]();
-      await controller.workspace.releaseReadmittableHistorySessions();
+      void controller.workspace.releaseReadmittableHistorySessions();
     } catch (cause) {
       setError(readableError(cause));
     } finally {
@@ -208,12 +241,14 @@ export function PathBar({ locationError }: { locationError: string }) {
     const node = bar.current;
     if (!node || editing || busy || state.mode !== "browse") return;
     const begin = (event: MouseEvent) => {
-      if (!(event.target instanceof Element) || event.target.closest("button:not([aria-current]), input, form, a")) return;
+      if (!(event.target instanceof Element) || event.target.closest("button:not([aria-current]), input, select, form, a")) return;
       setValue(activePath);
       setEditing(true);
     };
-    node.addEventListener("click", begin);
-    return () => node.removeEventListener("click", begin);
+    // Read aria-current before the portal navigates. By the bubble phase
+    // React can have reused the clicked ancestor as the current folder.
+    node.addEventListener("click", begin, true);
+    return () => node.removeEventListener("click", begin, true);
   }, [activePath, editing, busy, state.mode]);
   const edit = () => {
     setValue(activePath);
@@ -252,7 +287,7 @@ export function PathBar({ locationError }: { locationError: string }) {
           <ArrowRight size={15} />
         </button>
         {pane && <div id={`wb-crumbs-${pane.id}`} className="wb-crumbs" hidden={editing || state.mode !== "browse" || state.detachedBrowse} />}
-        {!editing && !activePath && (
+        {!editing && !activePath && (state.detachedBrowse || target?.kind !== "browse") && (
           <span className="wb-crumbs-empty">{t(state.detachedBrowse ? "navStart" : "fileLibraryNoFolderOpen")}</span>
         )}
         {editing ? (
@@ -300,11 +335,11 @@ export function PathBar({ locationError }: { locationError: string }) {
           <>
             <nav className="wb-crumbs" hidden={!!pane && state.mode === "browse"} aria-label={t("browseBreadcrumbLabel")}>
               <FolderOpen size={14} />
-              {pane?.routingHint ? (
-                pathCrumbs(pane.routingHint, platform).map((crumb, index, crumbs) => (
+              {routingHint ? (
+                pathCrumbs(routingHint, platform).map((crumb, index, crumbs) => (
                   <button
                     key={crumb.path}
-                    title={crumb.path}
+                    title={displayPathWithoutNamespace(crumb.path)}
                     aria-current={
                       index === crumbs.length - 1 ? "page" : undefined
                     }

@@ -551,7 +551,7 @@ pub struct OrganizationPlanDryRunDto {
 
 impl Database {
     pub fn recover_organization_plans(&self) -> Result<usize, DbError> {
-        let mut conn = self.conn()?;
+        let mut conn = self.journal_conn()?;
         let tx = conn.transaction()?;
         let now = current_unix_seconds();
         let mut changed = tx.execute(
@@ -632,8 +632,8 @@ impl Database {
                 let log = tx
                     .query_row(
                         "SELECT id, status, operation_phase FROM operation_logs
-                         WHERE batch_id = ?1 AND id LIKE ?2 ORDER BY created_at DESC LIMIT 1",
-                        params![batch_id, format!("%-{preview_id}")],
+                         WHERE batch_id = ?1 AND substr(id, -length(?2)) = ?2 ORDER BY created_at DESC LIMIT 1",
+                        params![batch_id, format!("-{preview_id}")],
                         |row| {
                             Ok((
                                 row.get::<_, String>(0)?,
@@ -647,13 +647,7 @@ impl Database {
                     unknown += 1;
                     continue;
                 };
-                let validity = match status.as_str() {
-                    "success" if phase == "completed" => "executed",
-                    "failed" => "failed",
-                    "skipped" => "skipped",
-                    "pending" | "manual_review" => "executing",
-                    _ => "executing",
-                };
+                let validity = execution_item_validity(&status, &phase);
                 tx.execute(
                     "UPDATE organization_plan_items SET validity = ?2,
                             operation_log_id = ?3, revision = revision + 1, updated_at = ?4
@@ -1312,7 +1306,7 @@ impl Database {
         let mut conn = {
             #[cfg(test)]
             let _profile = OrganizationExecutionProfileTimer::new("execution.connection_checkout");
-            self.conn()?
+            self.journal_conn()?
         };
         let tx = {
             #[cfg(test)]
@@ -1393,7 +1387,7 @@ impl Database {
                     "organization_execution_item_changed".to_string(),
                 ));
             }
-            {
+            let claimed_preview_id = {
                 #[cfg(test)]
                 let _profile = OrganizationExecutionProfileTimer::new("execution.selection_build");
                 let preview_id = live_item.authoritative_preview_id.clone().ok_or_else(|| {
@@ -1427,7 +1421,7 @@ impl Database {
                     preview_id
                 };
                 selections.push(crate::file_ops::OperationPreviewRequest {
-                    id: preview_id,
+                    id: preview_id.clone(),
                     file_id,
                     operation_type: live_item.operation_kind.clone(),
                     source_path: live_item.from.clone(),
@@ -1442,16 +1436,18 @@ impl Database {
                         .to_string(),
                     is_executable: Some(true),
                 });
-            }
+                preview_id
+            };
             let claimed = {
                 #[cfg(test)]
                 let _profile =
                     OrganizationExecutionProfileTimer::new("execution.item_claim_update");
                 tx.execute(
                     "UPDATE organization_plan_items SET validity = 'executing',
-                            execution_id = ?2, revision = revision + 1, updated_at = ?3
+                            execution_id = ?2, revision = revision + 1, updated_at = ?3,
+                            authoritative_preview_id = ?4
                      WHERE id = ?1 AND validity IN ('ready', 'needs_review')",
-                    params![item_id, execution_id, now],
+                    params![item_id, execution_id, now, claimed_preview_id],
                 )?
             };
             if claimed != 1 {
@@ -1507,7 +1503,7 @@ impl Database {
                 "organization_execution_log_mapping_invalid".to_string(),
             ));
         }
-        let mut conn = self.conn()?;
+        let mut conn = self.journal_conn()?;
         let tx = conn.transaction()?;
         let owner: Option<(String, String)> = tx
             .query_row(
@@ -1532,20 +1528,13 @@ impl Database {
         let mut failed = 0_i64;
         let mut skipped = 0_i64;
         for (item_id, log) in dispatch.item_ids.iter().zip(logs.iter()) {
-            let validity = match log.status.as_str() {
-                "success" => {
-                    succeeded += 1;
-                    "executed"
-                }
-                "skipped" => {
-                    skipped += 1;
-                    "skipped"
-                }
-                _ => {
-                    failed += 1;
-                    "failed"
-                }
-            };
+            let validity = execution_item_validity(&log.status, &log.operation_phase);
+            match validity {
+                "executed" => succeeded += 1,
+                "skipped" => skipped += 1,
+                "failed" => failed += 1,
+                _ => {} // Unresolved journal rows keep the execution claim.
+            }
             tx.execute(
                 "UPDATE organization_plan_items SET validity = ?2,
                         operation_log_id = ?3, revision = revision + 1, updated_at = ?4
@@ -1555,8 +1544,10 @@ impl Database {
         }
         let projection = project_organization_plan(&tx, plan_id, false, now)?;
         tx.execute(
-            "UPDATE organization_plans SET status = ?2, active_execution_id = NULL,
-                    active_operation_batch_id = NULL, revision = revision + 1,
+            "UPDATE organization_plans SET status = ?2,
+                    active_execution_id = CASE WHEN ?2 = 'executing' THEN active_execution_id ELSE NULL END,
+                    active_operation_batch_id = CASE WHEN ?2 = 'executing' THEN active_operation_batch_id ELSE NULL END,
+                    revision = revision + 1,
                     updated_at = ?3, completed_at = ?4,
                     last_error_code = CASE WHEN ?5 > 0 THEN 'organization_items_failed' ELSE NULL END,
                     last_error_detail = CASE WHEN ?5 > 0 THEN CAST(?5 AS TEXT) || ' item(s) failed' ELSE NULL END
@@ -1589,7 +1580,7 @@ impl Database {
         dispatch: &OrganizationExecutionDispatch,
         error: &str,
     ) -> Result<(), DbError> {
-        let mut conn = self.conn()?;
+        let mut conn = self.journal_conn()?;
         let tx = conn.transaction()?;
         let journal_count: i64 = tx.query_row(
             "SELECT COUNT(*) FROM operation_logs WHERE batch_id = ?1",
@@ -1629,6 +1620,16 @@ impl Database {
 struct OrganizationPlanProjection {
     status: &'static str,
     completed_at: Option<i64>,
+}
+
+fn execution_item_validity(status: &str, phase: &str) -> &'static str {
+    match (status, phase) {
+        (_, "manual_review") => "executing",
+        ("success", "completed") => "executed",
+        ("failed", _) => "failed",
+        ("skipped", _) => "skipped",
+        _ => "executing",
+    }
 }
 
 fn project_organization_plan(
@@ -2940,13 +2941,44 @@ fn selected_plan_items(
 }
 
 fn paths_cross_volume(left: &str, right: &str) -> bool {
+    #[cfg(target_os = "macos")]
+    if left.starts_with('/') && right.starts_with('/') {
+        // This is a dry-run risk hint. The execution engine still revalidates
+        // both endpoints independently. Target folders may not exist yet.
+        let source = std::path::Path::new(left);
+        let Some(parent) = std::path::Path::new(right)
+            .ancestors()
+            .skip(1)
+            .find(|path| path.is_dir())
+        else {
+            return true;
+        };
+        return crate::platform::macos::volume::same_volume_diagnostic(source, parent)
+            != Some(true);
+    }
     fn volume(path: &str) -> String {
-        let normalized = path.replace('\\', "/");
+        let normalized = path.replace('\\', "/").to_ascii_lowercase();
+        let unc = normalized.strip_prefix("//?/unc/").or_else(|| {
+            if normalized.starts_with("//?/") {
+                None
+            } else {
+                normalized.strip_prefix("//")
+            }
+        });
+        if let Some(unc) = unc {
+            let mut parts = unc.split('/');
+            return format!(
+                "//{}/{}",
+                parts.next().unwrap_or_default(),
+                parts.next().unwrap_or_default()
+            );
+        }
         normalized
+            .trim_start_matches("//?/")
             .split('/')
             .next()
             .unwrap_or_default()
-            .to_ascii_lowercase()
+            .to_owned()
     }
     volume(left) != volume(right)
 }
@@ -2954,6 +2986,31 @@ fn paths_cross_volume(left: &str, right: &str) -> bool {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn dry_run_compares_volume_roots_including_verbatim_and_unc() {
+        assert!(paths_cross_volume(r"\\a\share\f", r"\\a\other\f"));
+        assert!(paths_cross_volume(r"\\a\share\f", r"\\b\share\f"));
+        assert!(!paths_cross_volume(r"\\?\UNC\a\Share\f", r"\\a\share\g"));
+        assert!(!paths_cross_volume(r"\\?\C:\a", r"c:\b"));
+        assert!(paths_cross_volume(r"C:\a", r"D:\b"));
+    }
+
+    #[test]
+    fn unresolved_journal_outcomes_do_not_become_retryable_failures() {
+        for (status, phase) in [
+            ("pending", "started"),
+            ("manual_review", "unknown"),
+            ("failed", "manual_review"),
+            ("success", "published"),
+            ("unknown", "unknown"),
+        ] {
+            assert_eq!(execution_item_validity(status, phase), "executing");
+        }
+        assert_eq!(execution_item_validity("success", "completed"), "executed");
+        assert_eq!(execution_item_validity("skipped", "completed"), "skipped");
+        assert_eq!(execution_item_validity("failed", "rolled_back"), "failed");
+    }
 
     fn test_database() -> (Database, std::path::PathBuf) {
         let path = std::env::temp_dir().join(format!(
@@ -5056,6 +5113,9 @@ pub(crate) mod tests {
         std::fs::create_dir_all(&fixture).expect("mixed decision directory");
         let decisions = ["accepted", "edited", "kept", "undecided"];
         for (index, decision) in decisions.iter().enumerate() {
+            // macOS checks the source file's volume against the target directory.
+            let source = fixture.join(format!("source-{decision}.txt"));
+            std::fs::write(source, b"0123456789").expect("mixed decision source");
             seed_live_group_item(&db, decision, index as i64 + 1, &fixture);
         }
         let mutations = decisions
@@ -5895,6 +5955,16 @@ pub(crate) mod tests {
             std::path::Path::new(&dispatch.selections[0].target_path),
             reviewed_target.as_path()
         );
+        let persisted_preview: String = db
+            .conn()
+            .unwrap()
+            .query_row(
+                "SELECT authoritative_preview_id FROM organization_plan_items WHERE id=?1",
+                [&dispatch.item_ids[0]],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(persisted_preview, dispatch.selections[0].id);
         let result = crate::file_ops::execute_moves_with_persistence(
             &db,
             crate::file_ops::ExecuteMovesRequest {

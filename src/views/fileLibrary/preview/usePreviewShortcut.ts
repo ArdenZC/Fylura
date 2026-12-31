@@ -13,6 +13,9 @@ export function usePreviewShortcut(open: (index: number, trigger: HTMLElement) =
     const preview = (event: KeyboardEvent) => {
       if (!matchesFileShortcut(event, "previewShortcut", settings, platform) ||
           isFileLibraryShortcutExcludedTarget(event.target) || document.querySelector('[aria-modal="true"]')) return;
+      if (event.target instanceof Element && event.target.closest(
+        '[role="menu"], [contenteditable]:not([contenteditable="false"])'
+      )) return;
       if (document.activeElement instanceof HTMLElement && open(0, document.activeElement)) event.preventDefault();
     };
     window.addEventListener("keydown", preview);

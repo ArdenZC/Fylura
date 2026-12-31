@@ -185,29 +185,32 @@ use fylura_tauri::storage_analyzer::{
 };
 
 #[test]
-fn storage_analyzer_preserves_dependency_folder_policy() {
+fn dependency_and_cache_names_are_not_regeneration_evidence() {
     let root = test_dir();
-    let project = root.join("workspace").join("node_modules");
-    write_file(&project.join("package").join("index.js"), 128);
-
-    let analysis = analyze_storage_roots_for_test(vec![root.clone()], Vec::new())
-        .expect("analyze storage roots");
-    let candidate = analysis
-        .candidates
-        .iter()
-        .find(|candidate| candidate.path.ends_with("node_modules"))
-        .expect("node_modules candidate");
-
-    assert_eq!(candidate.tier, CleanupTier::Safe);
-    assert_eq!(candidate.suggested_action, CleanupActionKind::MoveToTrash);
-    assert!(candidate.trash_allowed);
-    assert!(candidate.selected_by_default);
-    assert!(candidate
-        .risk_note
-        .as_deref()
-        .unwrap_or("")
-        .contains("dependency"));
-    assert!(analysis.reclaimable_estimate >= candidate.size);
+    let folders = [
+        "node_modules",
+        "npm-cache",
+        ".npm",
+        "PNPM-store",
+        ".pnpm-store",
+    ];
+    for folder in folders {
+        write_file(&root.join("workspace").join(folder).join("manual.txt"), 128);
+    }
+    let analysis = analyze_storage_roots_for_test(vec![root], Vec::new()).unwrap();
+    for folder in folders {
+        let candidate = analysis
+            .candidates
+            .iter()
+            .find(|c| c.name == folder)
+            .unwrap();
+        assert_eq!(candidate.tier, CleanupTier::Review);
+        assert_eq!(candidate.suggested_action, CleanupActionKind::Reveal);
+        assert!(!candidate.trash_allowed);
+        assert!(!candidate.selected_by_default);
+        assert!(candidate.risk_note.is_some());
+    }
+    assert_eq!(analysis.reclaimable_estimate, 0);
 }
 
 #[test]
@@ -841,7 +844,7 @@ fn storage_analyzer_requires_review_for_output_names_without_safety_evidence() {
 #[test]
 fn storage_analyzer_does_not_return_overlapping_safe_parent_and_child_candidates() {
     let root = test_dir();
-    let parent = root.join("node_modules");
+    let parent = root.join(".cargo/registry/cache");
     let child = parent.join("package").join("dist");
     write_file(&child.join("index.js"), 128);
 
@@ -854,7 +857,9 @@ fn storage_analyzer_does_not_return_overlapping_safe_parent_and_child_candidates
         .map(|candidate| candidate.path.as_str())
         .collect::<Vec<_>>();
 
-    assert!(safe_paths.iter().any(|path| path.ends_with("node_modules")));
+    assert!(safe_paths
+        .iter()
+        .any(|path| path.ends_with(".cargo/registry/cache")));
     assert!(!safe_paths.iter().any(|path| path.ends_with("package/dist")));
 }
 
@@ -933,7 +938,7 @@ fn storage_analyzer_ignores_current_and_legacy_safe_trash_paths() {
 #[test]
 fn cleanup_operation_preview_only_includes_safe_trash_candidates() {
     let root = test_dir();
-    let safe_path = root.join("node_modules");
+    let safe_path = root.join(".cargo/registry/cache");
     write_file(&safe_path.join("package").join("index.js"), 128);
     let safe = classify_candidate_for_test(&safe_path, 128);
     let review = classify_candidate_for_test(&root.join("Downloads").join("movie.mp4"), 128);
@@ -1021,7 +1026,7 @@ fn cleanup_operation_preview_rejects_system_and_app_data_paths() {
 fn move_cleanup_candidates_to_safe_trash_records_and_restores_items() {
     let root = test_dir();
     let db = Database::open(test_db_path()).expect("open db");
-    let safe_path = root.join("node_modules");
+    let safe_path = root.join(".cargo/registry/cache");
     write_file(&safe_path.join("package").join("index.js"), 128);
     let safe = classify_candidate_for_test(&safe_path, 128);
 
@@ -1049,7 +1054,9 @@ fn move_cleanup_candidates_to_safe_trash_records_and_restores_items() {
     assert!(item.source_platform_file_id.is_some());
     assert!(item.trash_platform_volume_id.is_some());
     assert!(item.trash_platform_file_id.is_some());
-    assert!(Path::new(&item.trash_path).starts_with(root.join(".fylura-trash")));
+    assert!(
+        Path::new(&item.trash_path).starts_with(safe_path.parent().unwrap().join(".fylura-trash"))
+    );
     assert!(Path::new(&item.trash_path).exists());
 
     let restore =
@@ -1065,6 +1072,14 @@ fn move_cleanup_candidates_to_safe_trash_records_and_restores_items() {
     assert!(restored_item.claim_created_at.is_none());
     assert!(restored_item.claim_platform_file_id.is_none());
     assert!(restored_item.claim_full_hash.is_none());
+    let repeated = restore_cleanup_trash_items_for_db(vec![item.id.clone()], &db).unwrap();
+    assert_eq!(repeated.restored, 1);
+    assert_eq!(repeated.failed, 0);
+    assert_eq!(repeated.logs[0].status, "restored");
+    assert_eq!(
+        db.cleanup_trash_item(&item.id).unwrap().unwrap(),
+        restored_item
+    );
     let terminal_preview = preview_cleanup_restore_item_for_test(restored_item);
     assert!(!terminal_preview.can_restore);
     assert_eq!(
@@ -1079,7 +1094,7 @@ fn safe_trash_restore_final_transaction_failure_preserves_claim_for_manual_revie
     let root = test_dir();
     let db_path = test_db_path();
     let db = Database::open(&db_path).expect("open db");
-    let safe_path = root.join("node_modules");
+    let safe_path = root.join(".cargo/registry/cache");
     write_file(&safe_path.join("package").join("index.js"), 128);
     let safe = classify_candidate_for_test(&safe_path, 128);
     move_cleanup_candidates_to_safe_trash_for_candidates(vec![safe.id.clone()], &[safe], &db, None)
@@ -1127,7 +1142,7 @@ fn safe_trash_restore_final_transaction_failure_preserves_claim_for_manual_revie
 fn pending_safe_trash_restore_reconciliation_finalizes_committed_target_and_clears_claim() {
     let root = test_dir();
     let db = Database::open(test_db_path()).expect("open db");
-    let safe_path = root.join("node_modules");
+    let safe_path = root.join(".cargo/registry/cache");
     write_file(&safe_path.join("package").join("index.js"), 128);
     let safe = classify_candidate_for_test(&safe_path, 128);
     move_cleanup_candidates_to_safe_trash_for_candidates(vec![safe.id.clone()], &[safe], &db, None)
@@ -1164,7 +1179,7 @@ fn pending_safe_trash_restore_reconciliation_finalizes_committed_target_and_clea
 fn assert_pending_safe_trash_restore_a_phase_is_idempotent(phase: &str) {
     let root = test_dir();
     let db = Database::open(test_db_path()).expect("open db");
-    let safe_path = root.join("node_modules");
+    let safe_path = root.join(".cargo/registry/cache");
     write_file(&safe_path.join("package").join("index.js"), 128);
     let safe = classify_candidate_for_test(&safe_path, 128);
     move_cleanup_candidates_to_safe_trash_for_candidates(vec![safe.id.clone()], &[safe], &db, None)
@@ -1222,7 +1237,7 @@ fn cleanup_restore_batch_failure_rolls_back_item_and_batch_together() {
     let root = test_dir();
     let db_path = test_db_path();
     let db = Database::open(&db_path).expect("open db");
-    let safe_path = root.join("node_modules");
+    let safe_path = root.join(".cargo/registry/cache");
     write_file(&safe_path.join("package").join("index.js"), 128);
     let safe = classify_candidate_for_test(&safe_path, 128);
     move_cleanup_candidates_to_safe_trash_for_candidates(vec![safe.id.clone()], &[safe], &db, None)
@@ -1276,7 +1291,7 @@ fn cleanup_restore_batch_failure_rolls_back_item_and_batch_together() {
 fn pending_safe_trash_restore_reconciliation_rolls_back_before_commit_and_remains_restorable() {
     let root = test_dir();
     let db = Database::open(test_db_path()).expect("open db");
-    let safe_path = root.join("node_modules");
+    let safe_path = root.join(".cargo/registry/cache");
     write_file(&safe_path.join("package").join("index.js"), 128);
     let safe = classify_candidate_for_test(&safe_path, 128);
     move_cleanup_candidates_to_safe_trash_for_candidates(vec![safe.id.clone()], &[safe], &db, None)
@@ -1323,7 +1338,7 @@ fn pending_safe_trash_restore_reconciliation_preserves_all_claim_fields_when_eve
 {
     let root = test_dir();
     let db = Database::open(test_db_path()).expect("open db");
-    let safe_path = root.join("node_modules");
+    let safe_path = root.join(".cargo/registry/cache");
     write_file(&safe_path.join("package").join("index.js"), 128);
     let safe = classify_candidate_for_test(&safe_path, 128);
     move_cleanup_candidates_to_safe_trash_for_candidates(vec![safe.id.clone()], &[safe], &db, None)
@@ -1370,7 +1385,7 @@ fn pending_safe_trash_restore_reconciliation_preserves_all_claim_fields_when_eve
 fn pending_safe_trash_journal_reconciles_a_completed_move_after_restart() {
     let root = test_dir();
     let db = Database::open(test_db_path()).expect("open db");
-    let safe_path = root.join("node_modules");
+    let safe_path = root.join(".cargo/registry/cache");
     write_file(&safe_path.join("package").join("index.js"), 128);
     let safe = classify_candidate_for_test(&safe_path, 128);
     move_cleanup_candidates_to_safe_trash_for_candidates(vec![safe.id.clone()], &[safe], &db, None)
@@ -1394,7 +1409,7 @@ fn pending_safe_trash_journal_reconciles_a_completed_move_after_restart() {
 fn pending_safe_trash_rejects_replaced_trash_identity() {
     let root = test_dir();
     let db = Database::open(test_db_path()).expect("open db");
-    let safe_path = root.join("node_modules");
+    let safe_path = root.join(".cargo/registry/cache");
     write_file(&safe_path.join("package").join("index.js"), 128);
     let safe = classify_candidate_for_test(&safe_path, 128);
     move_cleanup_candidates_to_safe_trash_for_candidates(vec![safe.id.clone()], &[safe], &db, None)
@@ -1430,7 +1445,7 @@ fn pending_safe_trash_rejects_replaced_trash_identity() {
 fn restore_safe_trash_rejects_identity_replaced_after_successful_move() {
     let root = test_dir();
     let db = Database::open(test_db_path()).expect("open db");
-    let safe_path = root.join("node_modules");
+    let safe_path = root.join(".cargo/registry/cache");
     write_file(&safe_path.join("package").join("index.js"), 128);
     let safe = classify_candidate_for_test(&safe_path, 128);
     move_cleanup_candidates_to_safe_trash_for_candidates(vec![safe.id.clone()], &[safe], &db, None)
@@ -1463,7 +1478,7 @@ fn restore_safe_trash_rejects_identity_replaced_after_successful_move() {
 fn move_cleanup_candidates_to_safe_trash_rejects_review_caution_missing_and_system_paths() {
     let root = test_dir();
     let db = Database::open(test_db_path()).expect("open db");
-    let safe_path = root.join("node_modules");
+    let safe_path = root.join(".cargo/registry/cache");
     write_file(&safe_path.join("package").join("index.js"), 128);
     let review = classify_candidate_for_test(&root.join("Downloads").join("movie.mp4"), 128);
     let caution = classify_candidate_for_test(&PathBuf::from("C:/Program Files/Example"), 128);
@@ -1507,7 +1522,7 @@ fn move_cleanup_candidates_to_safe_trash_rejects_review_caution_missing_and_syst
 fn restore_cleanup_trash_items_blocks_conflicts_and_marks_missing_trash_paths() {
     let root = test_dir();
     let db = Database::open(test_db_path()).expect("open db");
-    let safe_path = root.join("node_modules");
+    let safe_path = root.join(".cargo/registry/cache");
     write_file(&safe_path.join("package").join("index.js"), 128);
     let safe = classify_candidate_for_test(&safe_path, 128);
     let result = move_cleanup_candidates_to_safe_trash_for_candidates(
@@ -1553,7 +1568,7 @@ fn restore_cleanup_trash_items_blocks_conflicts_and_marks_missing_trash_paths() 
     }
     fs::remove_dir_all(&safe_path).expect("remove conflict");
 
-    let missing_path = root.join("second-project").join("node_modules");
+    let missing_path = root.join("second-project/.cargo/registry/cache");
     write_file(&missing_path.join("package").join("index.js"), 128);
     let missing_safe = classify_candidate_for_test(&missing_path, 128);
     let missing_move = move_cleanup_candidates_to_safe_trash_for_candidates(
@@ -1599,7 +1614,7 @@ fn restore_cleanup_trash_items_blocks_conflicts_and_marks_missing_trash_paths() 
 fn cleanup_restore_preview_marks_filesystem_conflicts_and_missing_sources() {
     let root = test_dir();
     let db = Database::open(test_db_path()).expect("open db");
-    let safe_path = root.join("node_modules");
+    let safe_path = root.join(".cargo/registry/cache");
     write_file(&safe_path.join("package").join("index.js"), 128);
     let safe = classify_candidate_for_test(&safe_path, 128);
     move_cleanup_candidates_to_safe_trash_for_candidates(vec![safe.id.clone()], &[safe], &db, None)
@@ -1632,7 +1647,7 @@ fn cleanup_restore_preview_marks_filesystem_conflicts_and_missing_sources() {
 fn cleanup_restore_preview_and_execution_reject_replacement_after_preview() {
     let root = test_dir();
     let db = Database::open(test_db_path()).expect("open db");
-    let safe_path = root.join("node_modules");
+    let safe_path = root.join(".cargo/registry/cache");
     write_file(&safe_path.join("package").join("index.js"), 128);
     let safe = classify_candidate_for_test(&safe_path, 128);
     move_cleanup_candidates_to_safe_trash_for_candidates(vec![safe.id.clone()], &[safe], &db, None)
@@ -1664,7 +1679,7 @@ fn cleanup_restore_preview_and_execution_reject_replacement_after_preview() {
 fn cleanup_restore_rejects_same_content_with_a_different_platform_identity() {
     let root = test_dir();
     let db = Database::open(test_db_path()).expect("open db");
-    let safe_path = root.join("node_modules");
+    let safe_path = root.join(".cargo/registry/cache");
     write_file(&safe_path.join("package").join("index.js"), 128);
     let safe = classify_candidate_for_test(&safe_path, 128);
     move_cleanup_candidates_to_safe_trash_for_candidates(vec![safe.id.clone()], &[safe], &db, None)
@@ -1697,7 +1712,7 @@ fn cleanup_restore_rejects_same_content_with_a_different_platform_identity() {
 fn legacy_safe_trash_identity_is_manual_review_only() {
     let root = test_dir();
     let db = Database::open(test_db_path()).expect("open db");
-    let safe_path = root.join("node_modules");
+    let safe_path = root.join(".cargo/registry/cache");
     write_file(&safe_path.join("package").join("index.js"), 128);
     let safe = classify_candidate_for_test(&safe_path, 128);
     move_cleanup_candidates_to_safe_trash_for_candidates(vec![safe.id.clone()], &[safe], &db, None)
@@ -1727,7 +1742,7 @@ fn legacy_safe_trash_identity_is_manual_review_only() {
 fn cleanup_restore_cancellation_skips_remaining_items_without_moving_files() {
     let root = test_dir();
     let db = Database::open(test_db_path()).expect("open db");
-    let safe_path = root.join("node_modules");
+    let safe_path = root.join(".cargo/registry/cache");
     write_file(&safe_path.join("package").join("index.js"), 128);
     let safe = classify_candidate_for_test(&safe_path, 128);
     move_cleanup_candidates_to_safe_trash_for_candidates(vec![safe.id.clone()], &[safe], &db, None)
@@ -1748,6 +1763,109 @@ fn cleanup_restore_cancellation_skips_remaining_items_without_moving_files() {
     assert!(!safe_path.exists());
     assert!(Path::new(&item.trash_path).exists());
     assert!(cancel.load(Ordering::Relaxed));
+    assert_eq!(db.cleanup_trash_item(&item.id).unwrap().unwrap(), item);
+    assert!(preview_cleanup_restore_item_for_test(item).can_restore);
+}
+
+#[test]
+#[cfg(windows)]
+fn cleanup_restore_concurrent_requests_preserve_the_winning_journal_and_file() {
+    let root = test_dir();
+    let db_path = test_db_path();
+    let db = Database::open(&db_path).unwrap();
+    let source = root.join(".cargo/registry/cache");
+    write_file(&source.join("package/index.js"), 128);
+    let candidate = classify_candidate_for_test(&source, 128);
+    move_cleanup_candidates_to_safe_trash_for_candidates(
+        vec![candidate.id.clone()],
+        &[candidate],
+        &db,
+        None,
+    )
+    .unwrap();
+    let item = db.list_cleanup_trash_batches().unwrap()[0].items[0].clone();
+    let start = Arc::new(std::sync::Barrier::new(2));
+    let workers = [0, 1].map(|_| {
+        let db = db.clone();
+        let id = item.id.clone();
+        let start = Arc::clone(&start);
+        thread::spawn(move || {
+            start.wait();
+            restore_cleanup_trash_items_for_db(vec![id], &db).unwrap()
+        })
+    });
+    let results = workers.map(|worker| worker.join().unwrap());
+    assert!(results.iter().any(|result| result.restored == 1));
+    assert!(results
+        .iter()
+        .all(|result| matches!(result.logs[0].status.as_str(), "restored" | "manual_review")));
+    let restored = db.cleanup_trash_item(&item.id).unwrap().unwrap();
+    assert_eq!(restored.status, "restored");
+    assert!(restored.restored_at.is_some());
+    assert!(restored.source_claim_path.is_none());
+    assert_eq!(
+        fs::read(source.join("package/index.js")).unwrap(),
+        vec![b'x'; 128]
+    );
+    assert!(!Path::new(&item.trash_path).exists());
+    drop(db);
+    let db = Database::open(&db_path).unwrap();
+    assert_eq!(reconcile_pending_cleanup_journal(&db).unwrap(), 0);
+    assert_eq!(db.cleanup_trash_item(&item.id).unwrap().unwrap(), restored);
+}
+
+#[test]
+#[cfg(windows)]
+fn cleanup_restore_stale_retry_or_cancel_never_overwrites_an_unresolved_claim() {
+    let root = test_dir();
+    let db_path = test_db_path();
+    let db = Database::open(&db_path).unwrap();
+    let source = root.join(".cargo/registry/cache");
+    write_file(&source.join("package").join("index.js"), 128);
+    let candidate = classify_candidate_for_test(&source, 128);
+    move_cleanup_candidates_to_safe_trash_for_candidates(
+        vec![candidate.id.clone()],
+        &[candidate],
+        &db,
+        None,
+    )
+    .unwrap();
+    let mut item = db.list_cleanup_trash_batches().unwrap()[0].items[0].clone();
+    let claim = root.join(".restore-claim");
+    fs::rename(&item.trash_path, &claim).unwrap();
+    item.status = "manual_review".into();
+    item.operation_phase = "source_claimed".into();
+    item.identity_status = "restore_pending_recovery".into();
+    item.source_claim_path = Some(claim.to_string_lossy().replace('\\', "/"));
+    item.claim_created_at = Some("1900000000000".into());
+    item.claim_platform_file_id = item.trash_platform_file_id.clone();
+    item.claim_full_hash = item.trash_full_hash.clone();
+    item.message = Some("Review the interrupted claim.".into());
+    db.update_cleanup_trash_item_status(&item).unwrap();
+    for cancel in [false, true] {
+        let result = restore_cleanup_trash_items_for_db_with_cancel_for_test(
+            vec![item.id.clone()],
+            &db,
+            Arc::new(AtomicBool::new(cancel)),
+        )
+        .unwrap();
+        assert_eq!(
+            result.logs[0].status,
+            if cancel { "canceled" } else { "manual_review" }
+        );
+        assert_eq!(db.cleanup_trash_item(&item.id).unwrap().unwrap(), item);
+    }
+    drop(db);
+    let db = Database::open(&db_path).unwrap();
+    let retained = db.cleanup_trash_item(&item.id).unwrap().unwrap();
+    assert_eq!(retained, item);
+    assert!(!preview_cleanup_restore_item_for_test(retained).can_restore);
+    assert_eq!(
+        fs::read(claim.join("package/index.js")).unwrap(),
+        vec![b'x'; 128]
+    );
+    assert!(!source.exists());
+    assert!(!Path::new(&item.trash_path).exists());
 }
 
 #[test]

@@ -13,7 +13,9 @@ use crate::file_workspace::{
 use crate::{
     db::Database,
     file_workspace::{
-        browse::{BrowseEntryKind, BrowseService},
+        browse::{
+            observe_entry_path, same_browse_object, BrowseEntryKind, BrowseError, BrowseService,
+        },
         contracts::{ContentReadEligibility, MaterializationState, PreviewSourceRef},
         preview::{
             BoundedContentReadRequest, PreviewContextError, PreviewEntryKind,
@@ -82,13 +84,15 @@ impl SourceResolver for WorkspacePreviewResolver {
             materialization,
             read_eligibility: eligibility,
         };
-        let capabilities = project_source_capabilities(
+        let mut capabilities = project_source_capabilities(
             &source,
             resolved.entry_kind,
             eligibility,
             materialization,
             true,
         );
+        capabilities.can_open_external &= resolved.entry_kind == PreviewSourceEntryKind::File
+            && super::launch::supports_preview_open(&resolved.path);
         Ok(
             PreviewSourceSnapshot::new(source, source_version, metadata, capabilities)
                 .with_entry_kind(match resolved.entry_kind {
@@ -139,6 +143,12 @@ impl WorkspacePreviewResolver {
         Ok(directory)
     }
 
+    pub(crate) fn image_source_path(&self, source: &PreviewSourceRef) -> Result<PathBuf, String> {
+        self.resolve_metadata(source)
+            .map(|file| file.path)
+            .map_err(|_| "image_source_changed".into())
+    }
+
     fn resolve_metadata(
         &self,
         source: &PreviewSourceRef,
@@ -183,7 +193,22 @@ impl WorkspacePreviewResolver {
                     .browse
                     .resolve_entry(&entry_ref)
                     .map_err(|_| SourceResolveError::SourceUnavailable)?;
-                let metadata = fs::symlink_metadata(&entry.path).map_err(map_metadata_error)?;
+                // Directory and metadata-only previews can legitimately
+                // bypass byte leases. Bind them to the displayed object too.
+                let (metadata, live) =
+                    observe_entry_path(&entry.path).map_err(|error| match error {
+                        BrowseError::EntryPermissionDenied => SourceResolveError::PermissionDenied,
+                        BrowseError::EntryNotFound => SourceResolveError::SourceUnavailable,
+                        _ => SourceResolveError::Failed,
+                    })?;
+                if !entry
+                    .identity
+                    .as_ref()
+                    .zip(live.as_ref())
+                    .is_some_and(|(expected, current)| same_browse_object(expected, current))
+                {
+                    return Err(SourceResolveError::IdentityChanged);
+                }
                 if !matches!(
                     entry.kind,
                     BrowseEntryKind::File | BrowseEntryKind::Directory
@@ -476,8 +501,10 @@ impl FileWorkspaceRuntime {
             .cloned()
             .ok_or_else(|| "preview_session_not_found".to_string())?;
         #[cfg(target_os = "macos")]
-        let superseded =
-            PreviewSnapshotDto::from_internal(request.preview_id.clone(), session.snapshot());
+        let superseded = PreviewSnapshotDto::from_internal(
+            request.preview_id.clone(),
+            session.revocation_snapshot(),
+        );
         let cancelled = session.cancel();
         #[cfg(target_os = "macos")]
         let detach_error = self
@@ -510,8 +537,10 @@ impl FileWorkspaceRuntime {
             .cloned()
             .ok_or_else(|| "preview_session_not_found".to_string())?;
         #[cfg(target_os = "macos")]
-        let superseded =
-            PreviewSnapshotDto::from_internal(request.preview_id.clone(), session.snapshot());
+        let superseded = PreviewSnapshotDto::from_internal(
+            request.preview_id.clone(),
+            session.revocation_snapshot(),
+        );
         let disposed = session.dispose();
         #[cfg(target_os = "macos")]
         let detach_error = self
@@ -555,7 +584,7 @@ impl FileWorkspaceRuntime {
             .get(&request.preview_id)
             .cloned()
             .ok_or_else(|| "preview_session_not_found".to_string())?;
-        let superseded_session = session.snapshot();
+        let superseded_session = session.revocation_snapshot();
         #[cfg(target_os = "macos")]
         let superseded = PreviewSnapshotDto::from_internal(
             request.preview_id.clone(),
@@ -594,6 +623,98 @@ impl FileWorkspaceRuntime {
         ))
     }
 
+    fn request_office_asset(
+        &self,
+        request: &crate::file_workspace::preview_asset::PreviewAssetRequest,
+    ) -> Option<PreviewAssetArtifactDto> {
+        use crate::file_workspace::{
+            preview::PreviewProviderEnvironment, preview_archive, preview_image,
+        };
+        use crate::scheduler::adapters::{
+            PreviewArchiveResourceLeaseAdapter, PreviewDecoderResourceLeaseAdapter,
+        };
+        let session = self
+            .inner
+            .preview_sessions
+            .lock()
+            .ok()?
+            .get(&request.session_id)?
+            .clone();
+        let (context, source, size, asset) = session.office_asset_request(request)?;
+        let archive = PreviewArchiveResourceLeaseAdapter::new(Arc::clone(&self.inner.scheduler));
+        let decoder = PreviewDecoderResourceLeaseAdapter::new(Arc::clone(&self.inner.scheduler));
+        let env = PreviewProviderEnvironment {
+            preview_read: Some(self.inner.preview_read.as_ref()),
+            archive_admission: Some(&archive),
+            content_read: None,
+            folder_enumeration: None,
+            publication: None,
+            asset_publisher: None,
+            decoder_admission: None,
+        };
+        let active = || context.ensure_active().is_ok();
+        let (media_type, bytes) = match asset {
+            crate::content::OfficeAsset::Page(page) => {
+                let (text, partial, mut office) = preview_archive::with_document_reader(
+                    &context,
+                    env,
+                    &source,
+                    &request.source_version,
+                    size,
+                    |reader| crate::content::preview_office_page(reader, &active, page),
+                )
+                .ok()?;
+                if let Some(layout) = office.as_deref_mut() {
+                    session.register_page_pictures(context.publication(), layout)?;
+                }
+                #[derive(serde::Serialize)]
+                struct Slide {
+                    text: String,
+                    partial: bool,
+                    office: Option<Box<crate::content::OfficeLayout>>,
+                }
+                let bytes = serde_json::to_vec(&Slide {
+                    text,
+                    partial,
+                    office,
+                })
+                .ok()?;
+                if bytes.len() > 2 * 1024 * 1024 {
+                    return None;
+                }
+                let mime = if page.word {
+                    "application/vnd.fylura.word+json"
+                } else {
+                    "application/vnd.fylura.slide+json"
+                };
+                (mime, bytes)
+            }
+            crate::content::OfficeAsset::Picture(picture) => {
+                let data = preview_archive::with_document_reader(
+                    &context,
+                    env,
+                    &source,
+                    &request.source_version,
+                    size,
+                    |reader| picture.load(reader, &active),
+                )
+                .ok()?;
+                let bytes =
+                    preview_image::slide_thumbnail(&data, picture.mime, &context, &decoder)?;
+                (picture.output_mime(), bytes)
+            }
+        };
+        if !session.can_publish(context.publication()) {
+            return None;
+        }
+        self.ensure_live().ok()?;
+        context.ensure_active().ok()?;
+        Some(PreviewAssetArtifactDto {
+            media_type: media_type.into(),
+            bytes,
+        })
+    }
+
     pub(crate) fn request_preview_asset(
         &self,
         request: PreviewAssetRequestDto,
@@ -605,12 +726,30 @@ impl FileWorkspaceRuntime {
             source_version: request.source_version,
             asset_token: request.asset_token,
         };
+        if asset_request
+            .asset_token
+            .starts_with("preview-asset-slide-")
+            || asset_request.asset_token.starts_with("preview-asset-page-")
+        {
+            if request.offset_bytes.is_some() || request.max_bytes.is_some() {
+                return Err("preview_asset_invalid_range_request".into());
+            }
+            return self
+                .request_office_asset(&asset_request)
+                .ok_or_else(|| "preview_asset_unavailable".into());
+        }
         let artifact = match (request.offset_bytes, request.max_bytes) {
-            (None, None) => self
-                .inner
-                .preview_assets
-                .read(&asset_request)
-                .map_err(|error| format!("preview_asset_{error}"))?,
+            (None, None) => match self.inner.preview_assets.read(&asset_request) {
+                Ok(asset) => asset,
+                Err(error) => crate::file_workspace::preview_asset::PreviewAssetArtifact {
+                    media_type: "audio/wav".into(),
+                    bytes: self
+                        .compatible_audio(&asset_request)
+                        .ok_or_else(|| format!("preview_asset_{error}"))?
+                        .as_ref()
+                        .clone(),
+                },
+            },
             (Some(offset_bytes), Some(max_bytes)) => self
                 .inner
                 .preview_assets

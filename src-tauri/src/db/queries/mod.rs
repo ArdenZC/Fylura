@@ -1,5 +1,5 @@
 use super::*;
-use crate::path_filter::{metadata_is_link_or_reparse, ManagedPathFilter};
+use crate::path_filter::{managed_entry, ManagedEntry, ManagedPathFilter};
 use rusqlite::{params, types::Value as SqlValue, Connection, OptionalExtension, Row};
 use serde::Serialize;
 use std::{
@@ -129,13 +129,14 @@ fn scope_path_filter(scope: Option<&LibraryScope>, alias: &str) -> ScopePathSql 
     let mut clauses = Vec::with_capacity(root_candidates.len());
     let mut params = Vec::with_capacity(root_candidates.len() * 3);
     for candidate in root_candidates {
-        let escaped_path = escape_like_pattern(&candidate);
         clauses.push(format!(
-            "({alias}.path = ? OR {alias}.path LIKE ? ESCAPE '~' OR {alias}.path LIKE ? ESCAPE '~')"
+            "({alias}.path = ? OR {alias}.path GLOB ? OR {alias}.path GLOB ?)"
         ));
-        params.push(SqlValue::Text(candidate));
-        params.push(SqlValue::Text(descendant_like_pattern(&escaped_path, '/')));
-        params.push(SqlValue::Text(descendant_like_pattern(&escaped_path, '\\')));
+        params.extend([
+            SqlValue::Text(candidate.clone()),
+            SqlValue::Text(descendant_glob(&candidate, '/')),
+        ]);
+        params.push(SqlValue::Text(descendant_glob(&candidate, '\\')));
     }
 
     ScopePathSql {
@@ -172,13 +173,32 @@ fn normalized_scope_root_candidates(roots: &[String]) -> Vec<String> {
     candidates
 }
 
-fn descendant_like_pattern(escaped_path: &str, separator: char) -> String {
-    if escaped_path.ends_with('/') || escaped_path.ends_with('\\') {
-        format!("{escaped_path}%")
-    } else {
-        format!("{escaped_path}{separator}%")
+// A filesystem scope is a literal prefix at a component boundary. SQLite
+// LIKE folds ASCII case, so adjacent case-sensitive roots can leak into each
+// other's reads and stale-row updates. Escape GLOB's own metacharacters.
+fn descendant_glob(path: &str, separator: char) -> String {
+    let mut pattern = String::with_capacity(path.len() + 2);
+    for ch in path.chars() {
+        match ch {
+            '[' => pattern.push_str("[[]"),
+            '?' => pattern.push_str("[?]"),
+            '*' => pattern.push_str("[*]"),
+            _ => pattern.push(ch),
+        }
     }
+    if !path.ends_with(['/', '\\']) {
+        pattern.push(separator);
+    }
+    pattern.push('*');
+    pattern
 }
+
+// For joins, the prefix is itself a column and can contain %, _, [ or *.
+// Keep drive roots (C:/) and the filesystem root (/) intact.
+pub(crate) const SCAN_ROOT_CONTAINS_FILE: &str = r"(sr.normalized_path <> '' AND
+    (f.path = sr.normalized_path COLLATE BINARY
+    OR instr(f.path, rtrim(sr.normalized_path, '/\') || '/') = 1
+    OR instr(f.path, rtrim(sr.normalized_path, '/\') || '\') = 1))";
 
 pub(crate) fn build_fts_query(input: &str) -> Option<String> {
     let phrases = input
@@ -323,6 +343,40 @@ mod active_file_resolution_tests {
     use super::*;
 
     #[test]
+    fn root_scope_is_literal_case_sensitive_and_component_bounded() {
+        let conn = Connection::open_in_memory().unwrap();
+        let sql=format!("SELECT {SCAN_ROOT_CONTAINS_FILE}, ({}) FROM (SELECT ?1 AS path) f, (SELECT ?2 AS normalized_path) sr",
+            "f.path = ?2 OR f.path GLOB ?3 OR f.path GLOB ?4");
+        for (root, path, expected) in [
+            ("/A_%[*?]", "/A_%[*?]/doc", true),
+            ("/A_%[*?]", "/a_%[*?]/doc", false),
+            ("/A_%", "/ABcd/doc", false),
+            ("/Case", "/case/doc", false),
+            ("/Case", "/CaseBackup/doc", false),
+            ("/Case", "/Case", true),
+            ("/", "/doc", true),
+            ("D:/", "D:/dir/doc", true),
+            (r"D:\", r"D:\dir\doc", true),
+            (r"D:\Test", r"D:\Test\doc", true),
+            (r"D:\Test", r"D:\test\doc", false),
+        ] {
+            let result: (bool, bool) = conn
+                .query_row(
+                    &sql,
+                    rusqlite::params![
+                        path,
+                        root,
+                        descendant_glob(root, '/'),
+                        descendant_glob(root, '\\')
+                    ],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .unwrap();
+            assert_eq!(result, (expected, expected), "{root} vs {path}");
+        }
+    }
+
+    #[test]
     fn active_path_resolution_wins_over_archived_primary_key_match() {
         let conn = Connection::open_in_memory().expect("open lookup fixture");
         conn.execute_batch(
@@ -445,10 +499,15 @@ fn collect_upsert_requests_for_path(
     {
         return Ok(());
     }
-    if !path_filter.direct_path_has_no_links(&path)? {
-        return Err(DbError::Validation(
-            "Bulk upsert cannot follow a linked ancestor inside the selected root.".into(),
-        ));
+    match path_filter.direct_path(&path)? {
+        ManagedEntry::Allowed => {}
+        #[cfg(windows)]
+        ManagedEntry::Unavailable(_) => return Ok(()),
+        ManagedEntry::Unsupported(_) => {
+            return Err(DbError::Validation(
+                "Bulk upsert cannot follow a linked ancestor inside the selected root.".into(),
+            ))
+        }
     }
     let mut stack = vec![path];
 
@@ -473,7 +532,7 @@ fn collect_upsert_requests_for_path(
             Err(error) => return Err(DbError::Io(error)),
         };
         if path_filter.excludes(&path_buf, metadata.is_dir())
-            || metadata_is_link_or_reparse(&metadata)
+            || managed_entry(&path_buf, &metadata) != ManagedEntry::Allowed
         {
             continue;
         }
@@ -928,7 +987,10 @@ mod tests {
                 .expect("create junction under selected root");
             assert!(output.status.success(), "junction creation: {output:?}");
             let metadata = fs::symlink_metadata(&linked).expect("read junction metadata");
-            assert!(metadata_is_link_or_reparse(&metadata));
+            assert_eq!(
+                managed_entry(&linked, &metadata),
+                ManagedEntry::Unsupported(&linked)
+            );
             assert_ne!(metadata.file_attributes() & 0x400, 0);
             eprintln!(
                 "issue375 Windows junction created: absolute paths with spaces; reparse attributes={:#x}",

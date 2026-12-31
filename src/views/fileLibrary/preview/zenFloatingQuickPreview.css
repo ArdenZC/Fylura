@@ -3,7 +3,7 @@
   inset: 0;
   display: grid;
   place-items: center;
-  padding: 1rem;
+  padding: min(1rem, 2vw, 2vh);
   background: transparent;
 }
 
@@ -23,6 +23,7 @@
 }
 
 .zc-quick-preview-card {
+  --zc-preview-video-canvas: #0d0f13;
   position: relative;
   isolation: isolate;
   display: grid;
@@ -35,6 +36,53 @@
   border-radius: 18px;
   background: var(--zc-surface-overlay);
   box-shadow: var(--zc-shadow-float);
+}
+
+/* The host stays mounted across turns. Keep dimensions independent of
+   provider latency and leave the user's pinned panel untouched. */
+.zc-quick-preview-backdrop > .zc-quick-preview-card[data-preview-size] {
+  --preview-width: 960px;
+  --preview-height: 680px;
+  --preview-inspector: 0px;
+  --preview-margin: clamp(16px, 4vw, 56px);
+  width: min(calc(var(--preview-width) + var(--preview-inspector)), 100%, calc(100vw - var(--preview-margin)));
+  height: min(var(--preview-height), 100%, calc(100vh - var(--preview-margin)));
+  min-width: 0;
+  min-height: 0;
+}
+.zc-quick-preview-backdrop > .zc-quick-preview-card[data-preview-size="audio"] {
+  --preview-width: 540px;
+  --preview-height: 510px;
+}
+.zc-quick-preview-backdrop > .zc-quick-preview-card[data-preview-size="folder"] {
+  --preview-width: 680px;
+  --preview-height: 640px;
+}
+.zc-quick-preview-backdrop > .zc-quick-preview-card[data-preview-size="archive"] {
+  --preview-width: 850px;
+}
+.zc-quick-preview-backdrop > .zc-quick-preview-card[data-preview-size="pages"] {
+  --preview-width: 980px;
+  --preview-height: 1240px;
+}
+.zc-quick-preview-backdrop > .zc-quick-preview-card[data-preview-size="sheet"] {
+  --preview-width: 1400px;
+  --preview-height: 930px;
+}
+.zc-quick-preview-backdrop > .zc-quick-preview-card:is([data-preview-size="image"], [data-preview-size="video"], [data-preview-size="slides"]) {
+  --preview-width: 1180px;
+  --preview-height: 790px;
+}
+@media (min-width: 721px) and (prefers-reduced-motion: no-preference) {
+  /* Avoid repeated page measurement and PDF rasterization during a resize. */
+  .zc-quick-preview-backdrop > .zc-quick-preview-card[data-preview-size]:not([data-preview-size="pages"]) {
+    transition: width 140ms ease-out, height 140ms ease-out;
+  }
+}
+@media (min-width: 721px) {
+  .zc-quick-preview-backdrop > .zc-quick-preview-card[data-preview-details-open="true"] {
+    --preview-inspector: 240px;
+  }
 }
 
 .zc-quick-preview-card:focus {
@@ -493,9 +541,9 @@
   word-break: break-word;
 }
 
-.zc-preview-archive-node {
+.zc-preview-archive-node,
+.zc-preview-tree-node {
   min-width: 0;
-  border-left: 1px solid var(--zc-divider);
   padding: .2rem 0 .2rem .75rem;
 }
 
@@ -541,12 +589,6 @@
   min-width: 0;
   gap: .2rem;
   margin: .25rem 0 0 .15rem;
-}
-
-.zc-preview-tree-node {
-  min-width: 0;
-  border-left: 1px solid var(--zc-divider);
-  padding: .2rem 0 .2rem .75rem;
 }
 
 .zc-preview-tree-children {
@@ -643,9 +685,27 @@
   text-align: center;
 }
 
+/* A long summary must start inside the scrollport, even after progressive
+   updates and in a short pinned preview. Center only on the horizontal axis. */
+.zc-quick-preview-content[data-preview-content-mode="folder_summary"] {
+  display: block;
+  overflow: auto;
+  overflow-anchor: none;
+  scrollbar-gutter: stable;
+}
 .zc-preview-folder-summary {
   min-width: 0;
-  overflow: hidden;
+  width: min(100%, 880px);
+  margin-inline: auto;
+  container-type: inline-size;
+}
+.zc-preview-folder-sample li > span:last-child {
+  flex: none;
+}
+@container (width < 520px) {
+  .zc-preview-folder-summary .zc-preview-folder-sections {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 .zc-preview-folder-progress {
@@ -869,6 +929,23 @@
   text-align: center;
 }
 
+.zc-preview-fallback-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: flex-start;
+  gap: 10px;
+}
+.zc-preview-external {
+  display: grid;
+  justify-items: center;
+  gap: 8px;
+}
+.zc-preview-external [role="alert"] {
+  max-width: 36ch;
+  font-size: .85rem;
+}
+
 .zc-quick-preview-entry-icon {
   display: grid;
   min-height: 3rem;
@@ -973,6 +1050,7 @@
  * the viewport. */
 .zc-preview-pdf {
   display: flex;
+  width: 100%;
   min-width: 0;
   min-height: 0;
   height: 100%;
@@ -982,6 +1060,8 @@
 
 .zc-preview-pdf-toolbar {
   display: flex;
+  flex: none;
+  flex-wrap: wrap;
   min-height: 30px;
   align-items: center;
   justify-content: space-between;
@@ -993,6 +1073,7 @@
 
 .zc-preview-pdf-toolbar-group {
   display: flex;
+  flex-wrap: wrap;
   min-width: 0;
   align-items: center;
   gap: 3px;
@@ -1075,11 +1156,14 @@
   box-shadow: var(--zc-shadow-subtle);
 }
 
+.zc-preview-pdf-page[data-preview-pdf-page-state="failed"] canvas {
+  display: none;
+}
+
 .zc-preview-pdf-page-error {
-  position: absolute;
   margin-top: 48px;
   color: var(--zc-danger-text);
-  font-size: 11px;
+  font-size: .85rem;
 }
 
 .zc-preview-pdf-limit {
@@ -1160,6 +1244,10 @@
     display: none;
   }
 
+  .zc-quick-preview-body[data-preview-details-open="true"] {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr) minmax(0, min(32%, 150px));
+  }
   .zc-quick-preview-body[data-preview-details-open="true"] .zc-quick-preview-inspector {
     display: block;
     border-top: 1px solid var(--zc-divider);
@@ -1255,8 +1343,38 @@
   min-height: 26px;
 }
 
+/* Only the document sits in the middle. Extra height belongs to the
+   margins, so an overflowing document always starts at its first line. */
+.zc-quick-preview-content[data-preview-content-mode="text"]:has(> .zc-preview-text) {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  overflow-anchor: none;
+}
+
+.zc-quick-preview-reader-action {
+  display: contents;
+}
+
 .zc-preview-text {
+  display: flex;
+  flex-direction: column;
   width: min(100%, 56rem);
+  min-height: 100%;
+  text-align: start;
+}
+
+.zc-preview-text > :is(.zc-preview-reader-body, .zc-preview-text-value) {
+  margin-block: auto;
+  flex: none;
+}
+
+.zc-preview-reader-tools[hidden] {
+  display: none;
+}
+
+.zc-preview-text > .zc-preview-reader-tools {
+  flex: none;
 }
 
 .zc-preview-reader-tools,
@@ -1302,11 +1420,11 @@
   border-radius: var(--zc-radius-control);
 }
 
-.zc-preview-reader-tools button:disabled {
+.zc-preview-reader-tools button:is(:disabled, [aria-disabled="true"]) {
   opacity: .45;
 }
 
-.zc-preview-reader-tools button:enabled:hover {
+.zc-preview-reader-tools button:enabled:not([aria-disabled="true"]):hover {
   background: var(--zc-surface-hover);
 }
 
@@ -1317,4 +1435,34 @@
 .zc-preview-reader-body mark {
   color: HighlightText;
   background: Highlight;
+}
+
+/* Give fast turns no intermediate label or spinner. Slow requests get
+   feedback at the same time for visual and screen-reader users. */
+.zc-quick-preview-card[data-preview-defer-progress="true"] :is(
+  [data-preview-progress="true"],
+  [data-preview-image-loading="true"] > .zc-quick-preview-status,
+  [data-preview-pdf-message="loading"]
+) {
+  visibility: hidden;
+}
+
+.zc-quick-preview-card[data-preview-size="video"][data-preview-defer-progress] .zc-quick-preview-content {
+  background: var(--zc-preview-video-canvas);
+}
+.zc-quick-preview-body:has(> .zc-preview-turn-frame:not([hidden])) {
+  position: relative;
+}
+.zc-preview-turn-frame:not([hidden]) {
+  position: absolute;
+  overflow: clip;
+  inset: 0;
+  z-index: 2;
+  width: 100%;
+  height: 100%;
+  background: var(--zc-preview-canvas);
+  pointer-events: none;
+}
+.zc-preview-turn-frame[data-video-frame]:not([hidden]) {
+  background: var(--zc-preview-video-canvas);
 }

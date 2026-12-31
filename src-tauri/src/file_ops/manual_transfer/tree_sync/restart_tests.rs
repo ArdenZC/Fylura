@@ -312,3 +312,80 @@ fn tree_sync_changed_authority_and_incomplete_coverage() {
     drop(rt);
     f.finish();
 }
+#[test]
+fn tree_sync_shared_budget_resumes_once_and_never_authorizes_partial_results() {
+    let f = Fixture::unindexed();
+    for side in ["left", "right"] {
+        fs::create_dir(f.root.join(side)).unwrap();
+        fs::write(f.root.join(side).join("same"), b"same").unwrap();
+        fs::write(f.root.join(side).join("different"), side.as_bytes()).unwrap();
+    }
+    let (rt, roots) = session(&f.root, &f.db);
+    let id = "budget".to_string();
+    let start = |budget: PageBudget| {
+        let cancel = Arc::new(AtomicBool::new(false));
+        rt.inner.transfers.lock().unwrap().tree.current = Some((id.clone(), cancel.clone()));
+        let scan = Scan::new(&rt, roots.clone(), cancel.clone());
+        run_page(&rt, cancel, scan, budget)
+    };
+    let pause = || {
+        let page = start(PageBudget {
+            remaining: 8,
+            ..PageBudget::new()
+        })
+        .unwrap();
+        assert_eq!(page["verified"], 2);
+        assert_eq!(page["verifiedBytes"], 8);
+        assert!(page.get("items").is_none() && page.get("mirrorAllowed").is_none());
+        for mirror in [true, false] {
+            assert!(handle(
+                &rt,
+                Request::Preview {
+                    id: id.clone(),
+                    index: 0,
+                    source: 0,
+                    mirror
+                }
+            )
+            .is_err());
+        }
+        page["cursor"].as_str().unwrap().to_owned()
+    };
+    let resume = |cursor| {
+        handle(
+            &rt,
+            Request::Resume {
+                id: id.clone(),
+                cursor,
+            },
+        )
+    };
+    let dispose = || handle(&rt, Request::Dispose { id: id.clone() }).unwrap();
+
+    let cursor = pause();
+    assert!(resume("wrong".into()).is_err());
+    let complete = resume(cursor.clone()).unwrap();
+    assert_eq!(complete["visible"], serde_json::json!([2, 2]));
+    assert_eq!(complete["items"].as_array().unwrap().len(), 1);
+    assert_eq!(complete["items"][0]["path"], "different");
+    assert!(resume(cursor).is_err());
+    dispose();
+
+    let cursor = pause();
+    dispose();
+    assert!(resume(cursor).is_err());
+    let cursor = pause();
+    fs::write(f.root.join("left/same"), b"changed").unwrap();
+    assert!(resume(cursor).is_err());
+    assert!(rt.inner.transfers.lock().unwrap().tree.current.is_none());
+
+    let timeout = PageBudget {
+        deadline: std::time::Instant::now(),
+        ..PageBudget::new()
+    };
+    assert_eq!(start(timeout).unwrap_err(), TIME_LIMIT);
+    assert!(rt.inner.transfers.lock().unwrap().tree.current.is_none());
+    rt.dispose();
+    drop(rt);
+    f.finish();
+}

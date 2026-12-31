@@ -173,3 +173,33 @@ fn collection_complete_requires_all_mixed_sources_ready() {
     drop(db);
     let _ = std::fs::remove_file(path);
 }
+
+#[test]
+fn published_undetermined_rows_are_not_an_active_job_or_complete_coverage() {
+    let path = test_db_path();
+    let db = Database::open(&path).expect("open db");
+    db.upsert_global_volume(&test_volume()).unwrap();
+    db.upsert_global_entries_batch(&[super::test_entry(
+        r"C:\Global\blocked.txt",
+        "blocked.txt",
+        false,
+    )])
+    .unwrap();
+    set_status(&db, "gv_test", INDEX_STATUS_READY);
+    assert!(db.global_index_status().unwrap().collection_complete);
+    db.conn()
+        .unwrap()
+        .execute(
+            "UPDATE global_entries SET scope_decision='undetermined'",
+            [],
+        )
+        .unwrap();
+    let status = db.global_index_status().unwrap();
+    assert_eq!(status.status, "partial");
+    assert_eq!((status.pending_volumes, status.ready_volumes), (0, 0));
+    assert!(!status.collection_complete);
+    set_status(&db, "gv_test", INDEX_STATUS_SYNCING);
+    assert_eq!(db.global_index_status().unwrap().pending_volumes, 1);
+    drop(db);
+    let _ = std::fs::remove_file(path);
+}

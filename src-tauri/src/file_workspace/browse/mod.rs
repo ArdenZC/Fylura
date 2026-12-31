@@ -729,7 +729,7 @@ fn private_directory_event_is_authorized(
         return false;
     };
     match known_identity.as_ref() {
-        Some(expected) => same_directory_object(expected, &current_identity),
+        Some(expected) => same_browse_object(expected, &current_identity),
         None if authorized_by_current_operation => {
             *known_identity = Some(current_identity);
             true
@@ -992,7 +992,7 @@ impl BrowseService {
         };
         validate_directory_path(&path)?;
         let current = capture_browse_identity(&path).map_err(map_browse_identity_error)?;
-        if !same_directory_object(&expected, &current) {
+        if !same_browse_object(&expected, &current) {
             return Err(BrowseError::DirectoryUnavailable);
         }
         Ok(())
@@ -1328,7 +1328,7 @@ impl BrowseService {
         validate_directory_path(&path)?;
         let directory_identity =
             capture_browse_identity(&path).map_err(map_browse_identity_error)?;
-        if !same_directory_object(&expected_directory_identity, &directory_identity) {
+        if !same_browse_object(&expected_directory_identity, &directory_identity) {
             return Err(BrowseError::SelectionSnapshotStale);
         }
         let entries = read_selection_directory(&path, &query, include_hidden)?;
@@ -1661,7 +1661,7 @@ impl BrowseService {
         let directory_state_matches = if required_removals.is_empty() {
             same_directory_state(&snapshot.directory_identity, &current_directory_identity)
         } else {
-            same_directory_object(&snapshot.directory_identity, &current_directory_identity)
+            same_browse_object(&snapshot.directory_identity, &current_directory_identity)
         };
         if !directory_state_matches {
             self.invalidate_selection_snapshot(session_id, snapshot_id)?;
@@ -2029,7 +2029,7 @@ impl BrowseService {
                 Some(register_path(
                     session,
                     pending.path.clone(),
-                    pending.directory_identity,
+                    pending.identity.clone(),
                     self.limits.max_path_refs,
                 )?)
             } else {
@@ -2047,7 +2047,7 @@ impl BrowseService {
                 pending.kind,
                 Arc::clone(&enumeration.entry_generation),
                 path_ref.as_ref().map(|value| value.id.clone()),
-                None,
+                pending.identity,
             );
             entries.push(EphemeralBrowseEntry {
                 entry_ref,
@@ -2385,7 +2385,7 @@ struct PendingEntry {
     created_at: Option<i64>,
     is_hidden: bool,
     materialization: MaterializationState,
-    directory_identity: Option<PhysicalFileIdentity>,
+    identity: Option<PhysicalFileIdentity>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -2452,10 +2452,14 @@ fn read_entries(
         for entry in source.buffered.drain(..count) {
             ensure_not_cancelled(enumeration)?;
             #[cfg(windows)]
-            if entry.from_directory_record && !sort_metadata::still_current(&entry)? {
-                enumeration.skipped_entries.fetch_add(1, Ordering::AcqRel);
-                continue;
-            }
+            let entry = {
+                let mut entry = entry;
+                if entry.from_directory_record && !sort_metadata::still_current(&mut entry)? {
+                    enumeration.skipped_entries.fetch_add(1, Ordering::AcqRel);
+                    continue;
+                }
+                entry
+            };
             entries.push(entry);
         }
         return Ok((entries, source.buffered.is_empty()));
@@ -2545,14 +2549,19 @@ fn read_selection_directory(
     Ok(entries)
 }
 
-fn same_directory_object(left: &PhysicalFileIdentity, right: &PhysicalFileIdentity) -> bool {
+/// A listing pins the object, not its content. A normal in-place edit on
+/// that object can be opened, but its bytes still require a new read lease.
+pub(super) fn same_browse_object(
+    left: &PhysicalFileIdentity,
+    right: &PhysicalFileIdentity,
+) -> bool {
     left.physical_key.is_some()
         && left.physical_key == right.physical_key
         && left.created_ns == right.created_ns
 }
 
 fn same_directory_state(left: &PhysicalFileIdentity, right: &PhysicalFileIdentity) -> bool {
-    same_directory_object(left, right)
+    same_browse_object(left, right)
         && left.modified_ns.is_some()
         && left.modified_ns == right.modified_ns
         && left.size == right.size
@@ -2611,14 +2620,33 @@ fn next_dir_entry(source: &mut EnumerationSource) -> Result<Option<DirEntry>, Br
 
 fn read_entry(entry: DirEntry) -> Result<PendingEntry, BrowseError> {
     let path = entry.path();
-    let metadata = fs::symlink_metadata(&path).map_err(map_entry_error)?;
-    project_entry(entry, path, metadata)
+    let (metadata, identity) = observe_entry_path(&path)?;
+    project_entry(entry, path, metadata, identity)
+}
+
+/// Derive identity from the same attributes used to publish the row. Do
+/// this outside the session mutex, and only for the page being published
+/// when using the Windows directory-record sort fast path.
+pub(super) fn observe_entry_path(
+    path: &Path,
+) -> Result<(fs::Metadata, Option<PhysicalFileIdentity>), BrowseError> {
+    match crate::fs_safety::physical::capture_managed_observation(path) {
+        Ok((metadata, identity)) => Ok((metadata, Some(identity))),
+        Err(PhysicalIdentityError::Missing) => Err(BrowseError::EntryNotFound),
+        Err(_) => {
+            // The managed scanner rejects all reparse points. Browse also
+            // lists known cloud placeholders without materializing content.
+            let metadata = fs::symlink_metadata(path).map_err(map_entry_error)?;
+            Ok((metadata, capture_browse_identity(path).ok()))
+        }
+    }
 }
 
 fn project_entry(
     entry: DirEntry,
     path: PathBuf,
     metadata: fs::Metadata,
+    identity: Option<PhysicalFileIdentity>,
 ) -> Result<PendingEntry, BrowseError> {
     if matches!(
         classify_link_like(&path, &metadata),
@@ -2636,11 +2664,6 @@ fn project_entry(
     };
 
     let name = entry.file_name().to_string_lossy().into_owned();
-    let directory_identity = if kind == BrowseEntryKind::Directory {
-        capture_browse_identity(&path).ok()
-    } else {
-        None
-    };
     Ok(PendingEntry {
         #[cfg(windows)]
         from_directory_record: false,
@@ -2657,7 +2680,7 @@ fn project_entry(
         created_at: filesystem_time_seconds(&metadata, true),
         path,
         kind,
-        directory_identity,
+        identity,
     })
 }
 

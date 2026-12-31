@@ -114,6 +114,7 @@ describe("single-scope storage breakdown", () => {
     const markup = renderToStaticMarkup(<StorageUsageContent
       language="en" disabled={false} onChoose={() => undefined}
       usage={{
+        inspectOnly: [{ path: String.raw`\\?\D:\cloud\project\target`, bytes: 512, allocatedBytes: 0 }],
         logicalBytes: 1024, fileCount: 25, directoryCount: 2, directBytes: 256, skipped: 3, permissionDenied: 1,
         directories: [{ path: "/scope/projects", parent: "/scope", name: "projects", bytes: 512 }],
         files: [], types: { documents: 1024 }
@@ -121,6 +122,10 @@ describe("single-scope storage breakdown", () => {
     />);
     expect(markup).toContain("Logical size");
     expect(markup).toContain("25 files");
+    expect(markup).toContain("Review only");
+    expect(markup).toContain("On disk");
+    expect(markup).not.toContain("\\\\?");
+    expect(markup).toContain("target");
     expect(markup).toContain("Skipped entries 3");
     expect(markup).toContain("Access denied 1");
     expect(markup).toContain("Unscanned size is unknown.");

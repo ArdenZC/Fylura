@@ -440,7 +440,7 @@ export function OperationProgressPanel({
         />
       </div>
       <div className="flex min-w-0 items-center justify-between gap-3">
-        <small className="min-w-0 truncate text-xs text-[var(--zc-text-secondary)]" title={progress.currentPath ?? undefined}>{line}</small>
+        <small className="min-w-0 truncate text-xs text-[var(--zc-text-secondary)]" title={progress.currentPath ? formatDisplayPath(progress.currentPath) : undefined}>{line}</small>
         <button className={buttonWarning} onClick={onCancel} disabled={isCanceling}>
           <X size={15} />
           <span>{isCanceling ? t("operationCanceling") : t("cancel")}</span>

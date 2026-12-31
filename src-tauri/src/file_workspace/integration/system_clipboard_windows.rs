@@ -1,12 +1,13 @@
 //! Standard CF_HDROP / Preferred DropEffect, with OS-owned memory lifetime.
-use super::ClipboardFiles;
+use super::{ClipboardFiles, ClipboardSnapshot, NonZeroU64};
 use std::{mem::size_of, ptr};
 use windows_sys::Win32::{
     Foundation::{GlobalFree, HGLOBAL, HWND, POINT},
     System::{
         DataExchange::{
-            CloseClipboard, EmptyClipboard, GetClipboardData, IsClipboardFormatAvailable,
-            OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
+            CloseClipboard, EmptyClipboard, GetClipboardData, GetClipboardOwner,
+            GetClipboardSequenceNumber, IsClipboardFormatAvailable, OpenClipboard,
+            RegisterClipboardFormatW, SetClipboardData,
         },
         Memory::{GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE},
     },
@@ -44,10 +45,21 @@ fn effect_format() -> Result<u32, String> {
     }
 }
 
-pub(super) fn read(owner: Option<usize>) -> Result<ClipboardFiles, String> {
+// Sample while OpenClipboard still excludes other writers. The HWND used to
+// open a clipboard for reading is not necessarily its publishing owner.
+fn owned_revision(owner: Option<usize>) -> Result<Option<NonZeroU64>, String> {
+    if Some(unsafe { GetClipboardOwner() } as usize) != owner {
+        return Ok(None);
+    }
+    NonZeroU64::new(u64::from(unsafe { GetClipboardSequenceNumber() }))
+        .map(Some)
+        .ok_or_else(|| "workspace_clipboard_unavailable".into())
+}
+
+pub(super) fn read(owner: Option<usize>) -> Result<ClipboardSnapshot, String> {
     let _clipboard = open(owner)?;
     if unsafe { IsClipboardFormatAvailable(CF_HDROP) } == 0 {
-        return Ok(ClipboardFiles::default());
+        return Ok((ClipboardFiles::default(), None));
     }
     // Explorer may advertise a delayed format and fail to render it. This
     // needs a retryable failure, not the message for a text-only clipboard.
@@ -86,7 +98,7 @@ pub(super) fn read(owner: Option<usize>) -> Result<ClipboardFiles, String> {
             }
         }
     }
-    Ok(ClipboardFiles { paths, move_files })
+    Ok((ClipboardFiles { paths, move_files }, owned_revision(owner)?))
 }
 
 struct Memory(HGLOBAL);
@@ -124,7 +136,7 @@ impl Memory {
     }
 }
 
-pub(super) fn write(files: &ClipboardFiles, owner: Option<usize>) -> Result<(), String> {
+pub(super) fn write(files: &ClipboardFiles, owner: Option<usize>) -> Result<NonZeroU64, String> {
     let mut names = Vec::<u16>::new();
     for path in &files.paths {
         names.extend(path.replace('/', "\\").encode_utf16());
@@ -162,7 +174,7 @@ pub(super) fn write(files: &ClipboardFiles, owner: Option<usize>) -> Result<(), 
     {
         return Err("workspace_clipboard_unavailable".into());
     }
-    Ok(())
+    owned_revision(owner)?.ok_or_else(|| "workspace_clipboard_changed".into())
 }
 
 #[cfg(test)]
@@ -213,8 +225,11 @@ mod tests {
                 paths: files.paths.clone(),
                 move_files,
             };
-            write(&requested, Some(owner as usize)).expect("publish native file-drop formats");
-            let actual = read(Some(owner as usize)).expect("read native file-drop formats");
+            let published =
+                write(&requested, Some(owner as usize)).expect("publish native file-drop formats");
+            let (actual, revision) =
+                read(Some(owner as usize)).expect("read native file-drop formats");
+            assert_eq!(revision, Some(published));
             assert_eq!(actual.paths, requested.paths);
             assert_eq!(actual.move_files, move_files);
         }
@@ -229,6 +244,7 @@ mod tests {
         }
         assert!(read(Some(owner as usize))
             .expect("read empty clipboard")
+            .0
             .paths
             .is_empty());
         unsafe {

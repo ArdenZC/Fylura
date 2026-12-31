@@ -47,6 +47,7 @@ Var ZC_PREVIEW_THREADING_PRESENT
 Var ZC_PREVIEW_HANDLER_PRESENT
 Var ZC_PREVIEW_INPROC_PATH_PRESENT
 Var ZC_MAIN_BINARY_FILENAME
+!include "${__FILEDIR__}\service-path-authority.nsh"
 Var ZC_UNINSTALLER_REGISTRY_KEY
 Var ZC_MANUFACTURER_PRODUCT_KEY
 Var ZC_INDEX_SERVICE_CREATED
@@ -433,6 +434,38 @@ FunctionEnd
   ${EndIf}
 !macroend
 
+!include "${__FILEDIR__}\installed-payload-size.nsh"
+
+; Accept a stable upgrade only when the on-disk application version and
+; the typed product registration agree. A missing executable can still be
+; repaired at the current version. Never take an older version from ARP alone.
+Function ZCResolveInstalledDisplayVersion
+  IfFileExists "$INSTDIR\$ZC_MAIN_BINARY_FILENAME" 0 zc_version_done
+  System::Call 'kernel32::GetFileAttributesW(w "$INSTDIR\$ZC_MAIN_BINARY_FILENAME") i.r1'
+  IntOp $1 $1 & 0x410
+  StrCmp $1 0 0 zc_version_invalid
+  ClearErrors
+  GetDLLVersion "$INSTDIR\$ZC_MAIN_BINARY_FILENAME" $0 $1
+  IfErrors zc_version_invalid
+  IntOp $2 $0 >> 16
+  IntOp $2 $2 & 0xffff
+  IntOp $3 $0 & 0xffff
+  IntOp $4 $1 >> 16
+  IntOp $4 $4 & 0xffff
+  IntOp $5 $1 & 0xffff
+  StrCmp $5 0 0 zc_version_invalid
+  StrCmp "$2.$3.$4" "$ZC_EXPECTED_DISPLAY_VERSION" zc_version_done
+  nsis_tauri_utils::SemverCompare "$ZC_EXPECTED_DISPLAY_VERSION" "$2.$3.$4"
+  Pop $0
+  StrCmp $0 1 0 zc_version_invalid
+  StrCpy $ZC_EXPECTED_DISPLAY_VERSION "$2.$3.$4"
+  Goto zc_version_done
+zc_version_invalid:
+  StrCpy $ZC_PREEXISTING_PRODUCT_VALID 0
+zc_version_done:
+  ClearErrors
+FunctionEnd
+
 Function DetectZenCanvasPreexistingProduct
   SetRegView 64
   StrCpy $ZC_PREEXISTING_PRODUCT 0
@@ -489,12 +522,22 @@ detect_product_uninstaller_absent:
   !insertmacro ZC_REQUIRE_PRODUCT_STRING "$ZC_UNINSTALLER_REGISTRY_KEY" "DisplayName" "$ZC_PRODUCT_NAME"
   !insertmacro ZC_REQUIRE_PRODUCT_STRING "$ZC_UNINSTALLER_REGISTRY_KEY" "MainBinaryName" "$ZC_MAIN_BINARY_FILENAME"
   !insertmacro ZC_REQUIRE_PRODUCT_STRING "$ZC_UNINSTALLER_REGISTRY_KEY" "DisplayIcon" "$ZC_EXPECTED_DISPLAY_ICON"
+  ${If} $ZC_PREEXISTING_PRODUCT_VALID == 1
+  ${AndIf} $ZC_PREEXISTING_UNINSTALLER_PRESENT == 1
+    Call ZCResolveInstalledDisplayVersion
+  ${EndIf}
   !insertmacro ZC_REQUIRE_PRODUCT_STRING "$ZC_UNINSTALLER_REGISTRY_KEY" "DisplayVersion" "$ZC_EXPECTED_DISPLAY_VERSION"
+  ; All post-install and compensating checks use the incoming payload.
+  StrCpy $ZC_EXPECTED_DISPLAY_VERSION "${VERSION}"
   !insertmacro ZC_REQUIRE_PRODUCT_STRING "$ZC_UNINSTALLER_REGISTRY_KEY" "Publisher" "$ZC_EXPECTED_PUBLISHER"
   !insertmacro ZC_REQUIRE_PRODUCT_STRING "$ZC_UNINSTALLER_REGISTRY_KEY" "InstallLocation" "$ZC_EXPECTED_INSTALL_LOCATION"
   !insertmacro ZC_REQUIRE_PRODUCT_UNINSTALL_STRING "$ZC_UNINSTALLER_REGISTRY_KEY"
   !insertmacro ZC_REQUIRE_PRODUCT_DWORD "$ZC_UNINSTALLER_REGISTRY_KEY" "NoModify" 1
   !insertmacro ZC_REQUIRE_PRODUCT_DWORD "$ZC_UNINSTALLER_REGISTRY_KEY" "NoRepair" 1
+  ${If} $ZC_PREEXISTING_PRODUCT_VALID == 1
+  ${AndIf} $ZC_PREEXISTING_UNINSTALLER_PRESENT == 1
+    Call ZCResolveInstalledPayloadSize
+  ${EndIf}
   !insertmacro ZC_REQUIRE_PRODUCT_DWORD "$ZC_UNINSTALLER_REGISTRY_KEY" "EstimatedSize" $ZC_EXPECTED_ESTIMATED_SIZE
   !insertmacro ZC_REQUIRE_OPTIONAL_PRODUCT_STRING "$ZC_UNINSTALLER_REGISTRY_KEY" "URLInfoAbout" "$ZC_EXPECTED_HOMEPAGE"
   !insertmacro ZC_REQUIRE_OPTIONAL_PRODUCT_STRING "$ZC_UNINSTALLER_REGISTRY_KEY" "URLUpdateInfo" "$ZC_EXPECTED_HOMEPAGE"
@@ -656,6 +699,11 @@ Function RestoreZenCanvasPreexistingService
         Return
       ${EndIf}
       DetailPrint "Restoring the preexisting Fylura Global Index service after the failed repair..."
+      !insertmacro ZC_CHECK_SERVICE_PATH "" "$INSTDIR" "service"
+      ${If} $ZC_PATH_OK != 1
+        StrCpy $ZC_POSTINSTALL_SERVICE_CLEAN 0
+        Return
+      ${EndIf}
       nsExec::ExecToStack '"$SYSDIR\sc.exe" start "${ZC_INDEX_SERVICE_NAME}"'
       Pop $0
       Pop $1
@@ -1630,6 +1678,11 @@ Function un.RestoreZenCanvasOriginalService
         StrCpy $ZC_UNINSTALL_SERVICE_CLEAN 0
         Return
       ${EndIf}
+      !insertmacro ZC_CHECK_SERVICE_PATH "un." "$INSTDIR" "service"
+      ${If} $ZC_PATH_OK != 1
+        StrCpy $ZC_UNINSTALL_SERVICE_CLEAN 0
+        Return
+      ${EndIf}
       nsExec::ExecToStack '"$SYSDIR\sc.exe" start "${ZC_INDEX_SERVICE_NAME}"'
       Pop $0
       Pop $1
@@ -2228,6 +2281,10 @@ Function EnsureZenCanvasIndexServiceRunning
   ${If} $ZC_INDEX_SERVICE_OWNERSHIP != 1
     Return
   ${EndIf}
+  !insertmacro ZC_CHECK_SERVICE_PATH "" "$INSTDIR" "service"
+  ${If} $ZC_PATH_OK != 1
+    Return
+  ${EndIf}
   nsExec::ExecToStack '"$SYSDIR\sc.exe" start "${ZC_INDEX_SERVICE_NAME}"'
   Pop $0
   Pop $1
@@ -2260,6 +2317,11 @@ Function InstallZenCanvasIndexService
   ${EndIf}
 
   ${If} $ZC_INDEX_SERVICE_OWNERSHIP == 0
+    !insertmacro ZC_CHECK_SERVICE_PATH "" "$INSTDIR" "service"
+    ${If} $ZC_PATH_OK != 1
+      StrCpy $ZC_POSTINSTALL_FAILURE_REASON "$(ZCServicePathDenied)"
+      Call FailZenCanvasPostInstall
+    ${EndIf}
     nsExec::ExecToStack '"$SYSDIR\sc.exe" create "${ZC_INDEX_SERVICE_NAME}" binPath= "\"$INSTDIR\$ZC_MAIN_BINARY_FILENAME\" --index-service" start= auto obj= LocalSystem DisplayName= "Fylura Global Index"'
     Pop $0
     Pop $1
@@ -2309,6 +2371,7 @@ index_service_main_binary_missing:
 FunctionEnd
 
 !macro NSIS_HOOK_PREINSTALL
+  !insertmacro ZC_REQUIRE_SERVICE_PATH "" "$INSTDIR" "prepare"
   StrCpy $ZC_MAIN_BINARY_FILENAME "${MAINBINARYNAME}.exe"
   StrCpy $ZC_UNINSTALLER_REGISTRY_KEY "${UNINSTKEY}"
   StrCpy $ZC_MANUFACTURER_PRODUCT_KEY "${MANUPRODUCTKEY}"

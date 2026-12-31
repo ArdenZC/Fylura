@@ -6,7 +6,10 @@ import type { BrowsePresentationEntry } from "../presentation/contracts";
 import { fileKindToken } from "../presentation/fileKind";
 import { formatBytes, formatDate } from "../../../utils/format";
 import type { BrowseInteractionProjection } from "../list/interactionContracts";
+import { entryClickIntent } from "../list/interactionAdapters";
+import { FileSelectionToggle } from "../list/FileSelectionToggle";
 import type { BrowseBreadcrumb, BrowseSourceOwner } from "./browseSourceOwner";
+import { displayPathWithoutNamespace } from "../../../utils/viewHelpers";
 import { cn } from "../../../utils/tw";
 import "./browseColumnView.css";
 import { useVisibleAliases } from "../context/useMarkTargets";
@@ -69,20 +72,21 @@ export function BrowseColumnView({
     const cached = isCurrent ? source.entries : cachedColumns.get(crumb.pathRef.id) ?? null;
     const entries = cached === null
       ? null
+      : isCurrent && source.visibleEntries ? source.visibleEntries
       : showHidden ? cached : cached.filter((entry) => !entry.isHidden);
     return { crumb, index, isCurrent, entries, rawCount: cached?.length ?? 0 };
   });
   const currentColumn = columns.at(-1);
-  const selectedFiles = currentColumn?.entries?.filter((entry) =>
-    entry.entryKind === "file" && source.selectedIds.has(entry.entryRef.entryId)) ?? [];
+  const selectedFiles = (source.selectedEntries ?? currentColumn?.entries ?? []).filter((entry) =>
+    entry.entryKind === "file" && (showHidden || !entry.isHidden) && source.selectedIds.has(entry.entryRef.entryId));
   // Finder only shows the preview column for a single selected file. A folder
   // selection or a multi-selection keeps the columns alone; the Inspector
   // still owns the full selection summary.
   const previewEntry = selectedFiles.length === 1 ? selectedFiles[0] : null;
   const previewVisible = previewEntry !== null;
   const locationLabel = source.breadcrumbs.length > 1
-    ? source.breadcrumbs.slice(1).map((crumb) => crumb.label).join(" / ")
-    : source.breadcrumbs.at(-1)?.label ?? "";
+    ? source.breadcrumbs.slice(1).map((crumb) => displayPathWithoutNamespace(crumb.label)).join(" / ")
+    : displayPathWithoutNamespace(source.breadcrumbs.at(-1)?.label ?? "");
   const lastCrumbKey = source.breadcrumbs.at(-1)?.pathRef.id ?? "";
 
   useEffect(() => {
@@ -99,6 +103,9 @@ export function BrowseColumnView({
     <div
       ref={scrollRef}
       className="browse-columns"
+      onClick={event => {
+        if (event.target === event.currentTarget && event.button === 0 && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey) source.clearSelection();
+      }}
       data-browse-columns="true"
       data-browse-column-count={columns.length}
       data-browse-column-preview={previewEntry ? "true" : "false"}
@@ -297,7 +304,14 @@ function BrowseColumn({
   return (
     <section
       className="browse-column"
-      aria-label={crumb.label}
+      onClick={isCurrent ? event => {
+        if (event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.defaultPrevented) return;
+        if (event.target instanceof Element && (event.target === event.currentTarget ||
+          event.target === listRef.current || event.target.classList.contains("browse-column-empty"))) {
+          interaction.actions.clearSelection();
+        }
+      } : undefined}
+      aria-label={displayPathWithoutNamespace(crumb.label)}
       data-browse-column-current={isCurrent ? "true" : undefined}
       data-browse-column-ancestor={isCurrent ? undefined : "true"}
     >
@@ -305,10 +319,10 @@ function BrowseColumn({
         <button
           type="button"
           className="browse-column-title"
-          title={crumb.label}
+          title={displayPathWithoutNamespace(crumb.label)}
           onClick={() => onNavigateCrumb(index)}
         >
-          {index === 0 && crumb.label === "Finder" ? "Macintosh HD" : crumb.label}
+          {index === 0 && crumb.label === "Finder" ? "Macintosh HD" : displayPathWithoutNamespace(crumb.label)}
         </button>
         {isCurrent ? (
           <span className="browse-column-count" title={countTitle} data-browse-column-count-label="true">
@@ -340,7 +354,7 @@ function BrowseColumn({
             ref={listRef}
             className="browse-column-list"
             role={isCurrent ? "listbox" : undefined}
-            aria-label={crumb.label}
+            aria-label={displayPathWithoutNamespace(crumb.label)}
             aria-multiselectable={isCurrent ? "true" : undefined}
             onKeyDown={isCurrent ? handleKeyDown : undefined}
           >
@@ -358,8 +372,7 @@ function BrowseColumn({
                 className: cn("browse-column-row", selected && "is-selected", focused && "is-focused", trail && "is-trail"),
                 title: entry.displayName,
                 "data-column-row-index": entryIndex,
-                "data-browse-entry-id": isCurrent && entry.source === "browse" ? entry.entryRef.entryId : undefined,
-                onDoubleClick: () => onActivate(entry, isCurrent ? null : crumb)
+                "data-browse-entry-id": isCurrent && entry.source === "browse" ? entry.entryRef.entryId : undefined
               };
 
               if (!isCurrent && !folder) {
@@ -372,7 +385,6 @@ function BrowseColumn({
                       {...shared}
                       className={cn(shared.className, "is-static")}
                       title={t("browseColumnAncestorFileHint")}
-                      onDoubleClick={undefined}
                     >
                       <span className="browse-column-icon" data-file-kind={fileKindToken(entry, false)} aria-hidden="true">
                         <FileText size={16} />
@@ -383,6 +395,18 @@ function BrowseColumn({
                 );
               }
 
+              const handleEntryClick = (event: MouseEvent<HTMLButtonElement>) => {
+                const intent = entryClickIntent(entry, event);
+                if (!intent) return;
+                // WebKit does not always focus buttons on pointer clicks.
+                event.currentTarget.focus({ preventScroll: true });
+                if (intent === "activate" || (!isCurrent && event.detail === 0)) {
+                  onActivate(entry, isCurrent ? null : crumb);
+                } else if (isCurrent) {
+                  interaction.actions.focus(entry, entryIndex);
+                  interaction.actions.select(entry, entryIndex, intent);
+                }
+              };
               return (
                 <li key={entry.renderKey}>
                   <button
@@ -392,25 +416,17 @@ function BrowseColumn({
                     aria-selected={isCurrent ? selected : undefined}
                     aria-current={trail ? "true" : undefined}
                     aria-label={`${label}, ${folder ? t("browseFolder") : t("browseFile")}`}
-                    onClick={(event) => {
-                      // WebKit does not always focus buttons on pointer clicks.
-                      if (isCurrent) event.currentTarget.focus({ preventScroll: true });
-                      if (folder) {
-                        onActivate(entry, isCurrent ? null : crumb);
-                        return;
-                      }
-                      if (!isCurrent) return;
-                      interaction.actions.focus(entry, entryIndex);
-                      interaction.actions.select(entry, entryIndex, "replace");
-                    }}
+                    onClick={handleEntryClick}
+                    onDoubleClick={handleEntryClick}
                     onContextMenu={(event) => {
                       if (isCurrent) onContextMenu(event, entry);
                     }}
                   >
+                    {isCurrent && <FileSelectionToggle selected={selected} />}
                     <span className="browse-column-icon" data-file-kind={fileKindToken(entry, folder)} aria-hidden="true">
                       {folder ? <Folder size={16} /> : <FileText size={16} />}
                     </span>
-                    <span className="browse-column-name" title={label}>{entry.displayName}
+                    <span className="browse-column-name" data-entry-name title={label}>{entry.displayName}
                       {alias && <bdi> · {t("inspectorAlias")} {alias}</bdi>}</span>
                     {folder ? <span className="browse-column-chevron" aria-hidden="true">›</span> : null}
                   </button>

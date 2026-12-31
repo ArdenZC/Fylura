@@ -34,6 +34,10 @@ pub struct FseventsHandle {
 }
 
 impl FseventsHandle {
+    pub(super) fn finished(&self) -> bool {
+        self.thread.as_ref().is_none_or(JoinHandle::is_finished)
+    }
+
     pub fn stop(&mut self) -> Result<(), String> {
         self.stop.store(true, Ordering::Release);
         self.stopped.store(true, Ordering::Release);

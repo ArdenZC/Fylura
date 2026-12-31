@@ -1,5 +1,6 @@
 export const storageCopy = {
   en: {
+    inspect: "Review only · excluded from reclaimable space", allocated: "On disk",
     candidateSize: "Candidate size", title: "Space breakdown", logical: "Logical size", count: "files", group: "Break down by",
     directories: "Top folders", files: "Largest files", types: "File types", images: "Images", video: "Video",
     audio: "Audio", documents: "Documents", apps: "Apps", archives: "Archives", other: "Other", remaining: "Remaining",
@@ -8,9 +9,10 @@ export const storageCopy = {
     reveal: "Show in folder", loading: "Preparing preview…", cancel: "Cancel", unavailable: "Preview unavailable. The file may have changed.",
     previous: "Previous page", next: "Next page", direct: "Files directly in this folder", ranked: "Ranked",
     measured: "Measured", up: "Up one level", snapshot: "Snapshot only. Rescan after changes.",
-    stale: "This breakdown is out of date. Rescan the folder.", explanation: "Logical size counts each path, including hard links. Shared blocks, sparse files and cloud items may use different amounts on disk. Physical allocation is unknown. Reclaimable space is unknown."
+    stale: "This breakdown is out of date. Rescan the folder.", explanation: "Logical size counts each path, including hard links. Shared blocks, sparse files and cloud items may use different amounts on disk. Total physical allocation is unknown. Reclaimable space is unknown."
   },
   zh: {
+    inspect: "仅供检查 · 不计入可释放空间", allocated: "磁盘分配",
     candidateSize: "候选项大小", title: "空间分布", logical: "逻辑大小", count: "个文件", group: "统计方式",
     directories: "目录排行", files: "大文件排行", types: "文件类型", images: "图片", video: "视频",
     audio: "音频", documents: "文档", apps: "应用", archives: "压缩包", other: "其他", remaining: "其余项目",

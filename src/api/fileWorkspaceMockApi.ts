@@ -72,6 +72,8 @@ const FILE_WORKSPACE_COMMANDS = new Set([
   "file_workspace_preview_cancel",
   "file_workspace_preview_dispose",
   "file_workspace_preview_switch_source",
+  "file_workspace_preview_preload",
+  "file_workspace_preview_open_external",
   "file_workspace_preview_asset_request"
 ]);
 
@@ -638,6 +640,10 @@ export async function mockFileWorkspaceInvoke<T>(
       return true as T;
     case "file_workspace_preview_switch_source":
       return switchPreviewSource(request) as T;
+    case "file_workspace_preview_preload":
+      return false as T;
+    case "file_workspace_preview_open_external":
+      throw new Error("browser_mock_launch_unavailable");
     case "file_workspace_preview_asset_request":
       return encodePreviewAssetIpcResponse(await previewAssetRequest(request as unknown as PreviewAssetRequest)) as T;
     default:
@@ -2322,6 +2328,10 @@ function w307Representation(source: PreviewSnapshot["source"]):
   if (definition === null) return null;
   const sample = definition.total === 0
     ? []
+    : definition.total === 100_000
+    ? Array.from({ length: 32 }, (_, i) => ({
+      name: "Project " + (i + 1), kind: "directory", extension: null, sizeBytes: null
+    }))
     : [
       { name: "README.md", kind: "file", extension: "md", sizeBytes: 1_024 },
       { name: "src", kind: "directory", extension: null, sizeBytes: null },
@@ -2764,7 +2774,7 @@ function metadataCapabilities() {
     canSelectText: false,
     canNavigateInternal: false,
     canNavigateSiblings: false,
-    canOpenExternal: true,
+    canOpenExternal: false,
     canReveal: true,
     canRequestMaterialization: false
   };

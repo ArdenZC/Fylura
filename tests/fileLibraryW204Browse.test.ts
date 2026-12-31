@@ -13,6 +13,8 @@ import { mockFileWorkspaceInvoke } from "../src/api/fileWorkspaceMockApi";
 import { mountedLocations } from "../src/views/fileLibrary/navigation/mountedLocations";
 import { projectKnownLocations, projectMountedNetworkStatuses } from "../src/views/fileLibrary/browse/useBrowsePlaces";
 import { FileLibraryExperienceProvider, useFileLibraryExperience } from "../src/views/fileLibrary/FileLibraryExperienceProvider";
+import { PaneContext, type PaneContextValue } from "../src/views/fileLibrary/workbench/PaneContext";
+import { usePaneLocation } from "../src/views/fileLibrary/workbench/PathBar";
 import {
   FileLibraryExperienceController,
   LEGACY_LIBRARY_MIGRATION_TARGET
@@ -28,6 +30,7 @@ import {
   locationAvailabilityLabel,
   locationRefSessionId,
   createBrowsePageMerger,
+  nextBrowsePageSize,
   useBrowseSourceOwner,
   type BrowseSourceOwner
 } from "../src/views/fileLibrary/browse/browseSourceOwner";
@@ -194,7 +197,7 @@ function deferred<T>() {
   return { promise, resolve, reject };
 }
 
-async function mountSourceOwner(api: FileWorkspaceApi, platform: NodeJS.Platform | "browser" = "win32", showHidden = true) {
+async function mountSourceOwner(api: FileWorkspaceApi, platform: NodeJS.Platform | "browser" = "win32", showHidden = true, pane: PaneContextValue | null = null) {
   const workspace = new FileWorkspaceController(
     api,
     new WorkspaceSession({ initialTarget: LEGACY_LIBRARY_MIGRATION_TARGET })
@@ -205,7 +208,8 @@ async function mountSourceOwner(api: FileWorkspaceApi, platform: NodeJS.Platform
     const { controller, state } = useFileLibraryExperience();
     const source = useBrowseSourceOwner({ controller, state, t, platform, showHidden });
     latestSource = source;
-    return createElement("output", { "data-w204-change-state": source.changeState });
+    const { error, routingHint } = usePaneLocation();
+    return createElement("output", { "data-w204-change-state": source.changeState, "data-navigation-hint": routingHint }, error);
   }
   mountedContainer = document.createElement("div");
   document.body.appendChild(mountedContainer);
@@ -213,7 +217,7 @@ async function mountSourceOwner(api: FileWorkspaceApi, platform: NodeJS.Platform
   await act(async () => {
     mountedRoot!.render(createElement(
       FileLibraryExperienceProvider,
-      { active: true, controller: experience, children: createElement(Probe) }
+      { active: true, controller: experience, children: createElement(PaneContext.Provider, { value: pane }, createElement(Probe)) }
     ));
   });
   await settleSourceOwner();
@@ -273,6 +277,88 @@ function location(availability: LocationDescriptor["availability"], canBrowse: b
 }
 
 describe("W2-04 Browse source owner contracts", () => {
+  it("presents a clean first column while keeping the same backend breadcrumb reference", () => {
+    const ref = { id: "opaque-path" };
+    const crumb = createBrowseBreadcrumb("session", ref, "\\\\?\\D:\\资料\\业务");
+    expect(crumb.label).toBe("D:\\资料\\业务");
+    expect(crumb.pathRef).toBe(ref);
+  });
+
+  it("keeps the admitted ancestor chain during history cleanup, then discards it on a new session", async () => {
+    const { api } = sourceOwnerApi({
+      canWatch: false,
+      responses: [browseResponse("session-1", false), browseResponse("session-2", false)],
+      initialEntries: [browseEntry()]
+    });
+    const { experience, source } = await mountSourceOwner(api);
+    await act(async () => { await source().openKnownLocation("C:/Root"); });
+    await settleSourceOwner();
+    await act(async () => { expect(source().navigateInto(source().entries[0]!)).toBe(true); });
+    await settleSourceOwner();
+    const chain = source().breadcrumbs;
+    expect(chain.map(crumb => crumb.pathRef.id)).toEqual(["root-session-1", "path-1"]);
+    const releasing = deferred<void>();
+    api.browseReleasePage = () => releasing.promise;
+    let back!: Promise<boolean>;
+    await act(async () => { back = experience.back(); });
+    expect(source().breadcrumbs).toEqual([]);
+    await act(async () => { releasing.resolve(); await back; });
+    await act(async () => { await experience.forward(); });
+    await settleSourceOwner();
+    expect(source().breadcrumbs).toEqual(chain);
+    await act(async () => { expect(source().navigateToBreadcrumb(chain[0]!)).toBe(true); });
+    await act(async () => { await source().openKnownLocation("C:/Other"); });
+    expect(source().breadcrumbs.map(crumb => crumb.sessionId)).toEqual(["session-2"]);
+    expect(source().navigateToBreadcrumb(chain[0]!)).toBe(false);
+  });
+
+  it("does not expose a disposed path to the toolbar or Places while Back and Forward restore a root", async () => {
+    const { api } = sourceOwnerApi({ responses: [browseResponse("A", true), browseResponse("B", true)] });
+    const disposed = new Set<string>();
+    api.browseDispose = async ({ sessionId }) => { disposed.add(sessionId); };
+    const places = vi.spyOn(fileManagementApi, "fileLibraryPlaces").mockImplementation(async (request) => {
+      if (request?.sessionId && disposed.has(request.sessionId)) throw Error("browse_session_not_found");
+      return [];
+    });
+    const pane = { id: "left", visible: true, focused: true, updateLocation: vi.fn() } as unknown as PaneContextValue;
+    const { experience, source } = await mountSourceOwner(api, "win32", true, pane);
+    for (const folder of ["A", "B"]) {
+      await act(async () => {
+        await experience.openBrowse({ platform: "windows", routingHint: "C:/" + folder });
+        await experience.workspace.releaseReadmittableHistorySessions();
+      });
+    }
+    for (const [direction, folder] of [["back", "A"], ["forward", "B"]] as const) {
+      const restore = deferred<BrowseOpenResponse>();
+      api.browseRestore = () => restore.promise;
+      places.mockClear();
+      let navigation!: Promise<boolean>;
+      await act(async () => { navigation = experience[direction](); });
+      expect(disposed.has(folder)).toBe(true);
+      expect(experience.getState().workspace.restoringBrowse).toBe(true);
+      expect(places).not.toHaveBeenCalled();
+      expect(mountedContainer?.querySelector("output")?.dataset.navigationHint).toBe("");
+      expect(source().sessionId).toBeNull();
+      expect(source().currentPathRef).toBeNull();
+      const live = browseResponse("new-" + folder, true);
+      await act(async () => {
+        restore.resolve(live);
+        expect(await navigation).toBe(true);
+        await experience.workspace.releaseReadmittableHistorySessions();
+      });
+      expect(source().sessionId).toBe(live.sessionId);
+      expect(mountedContainer?.querySelector("output")?.dataset.navigationHint).toBe("C:/" + folder);
+      expect(experience.getState().workspace.restoringBrowse).toBe(false);
+      expect(places).toHaveBeenCalledExactlyOnceWith({ sessionId: live.sessionId, pathRef: live.rootPathRef });
+      expect(mountedContainer?.textContent).toBe("");
+    }
+    api.browseRestore = async () => { throw Error("directory_offline"); };
+    await act(async () => { await expect(experience.back()).rejects.toThrow("directory_offline"); });
+    expect(experience.getState().workspace.restoringBrowse).toBe(false);
+    expect(source().sessionId).toBeNull();
+    expect(source().showLocationPicker).toBe(true);
+  });
+
   it("appends only new rows across pages and isolates opaque refs and enumerations", () => {
     const merge = createBrowsePageMerger();
     const first = browseEntry({ ref: { kind: "ephemeral", browseSessionId: "a:b", entryId: "c" } });
@@ -285,6 +371,18 @@ describe("W2-04 Browse source owner contracts", () => {
     expect(merge([]).entries).toBe(next.entries);
     expect(merge([first]).entries).toBe(next.entries);
     expect(createBrowsePageMerger()([first]).entries).toHaveLength(1);
+  });
+
+  it("bounds the cost of publishing immutable directory pages without inflating initial reads", () => {
+    expect(nextBrowsePageSize(0)).toBe(32);
+    let publishedRows = 0;
+    for (let loaded = 0; loaded < 100_000;) {
+      const size = nextBrowsePageSize(loaded);
+      expect(size).toBeLessThanOrEqual(256);
+      loaded += size;
+      publishedRows += loaded;
+    }
+    expect(publishedRows).toBeLessThan(20_000_000);
   });
 
   it("deduplicates within the live session and preserves opaque directory refs", () => {

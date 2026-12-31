@@ -180,6 +180,11 @@ describe("CI change routing", () => {
     expect(performanceWorkflow).toContain("if: inputs.buffer_only");
     expect(performanceWorkflow).toContain("if: ${{ !inputs.buffer_only }}");
     expect(performanceWorkflow).toContain("-CopyBufferProfile");
+    expect(smokeScript).toContain("--message-format=json-render-diagnostics");
+    expect(smokeScript).toContain('$message.reason -eq "compiler-artifact"');
+    expect(smokeScript).toContain('$message.features -contains "native-qa"');
+    expect(smokeScript).toContain("$smokeArtifacts.Count -ne 1");
+    expect(smokeScript).not.toContain("LastWriteTimeUtc");
     expect(smokeScript).toContain("CopyBufferProfile = [bool]$CopyBufferProfile");
     expect(smokeScript).toContain("Windows buffer-only entries=$count sample=$sample mode=$mode ");
     expect(interactiveWorkflow).not.toContain("-CopyBufferProfile");

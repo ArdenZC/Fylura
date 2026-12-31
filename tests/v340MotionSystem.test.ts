@@ -51,8 +51,17 @@ describe("v3.40 motion system", () => {
     expect(shell).toContain("grid-template-columns: 0 minmax(0, 1fr)");
     expect(shell).not.toContain('.zc-shell-body[data-sidebar-mode="rail"] .zc-nav-text,\n.zc-shell-body[data-sidebar-mode="rail"] .zc-nav-count');
     expect(appShell).toContain("<PressMotion />");
-    expect(appShell).toContain("playPageEnter(viewStageRef.current)");
     expect(appShell).toContain('inert={mode === "hidden" ? true : undefined}');
+  });
+
+  it("keeps page, file presentation and settings switches free of entrance fades", () => {
+    const shell = read("src/components/AppShell.tsx");
+    expect(shell).not.toMatch(/play(Page|Library)Enter\(/);
+    expect(shell).toContain("useDeferredValue(requestedView)");
+    expect(shell).toContain("inert={pending || undefined}");
+    expect(shell).not.toContain("useDeferredValue(true,");
+    expect(read("src/views/fileLibrary/FileLibraryWorkspace.tsx")).not.toContain("playViewSwap(");
+    expect(read("src/views/settings/settingsV340.css")).not.toContain("settings-section-in");
   });
 
   it("keeps file selection instant and only animates the check mark", () => {

@@ -19,7 +19,7 @@ const COMPLEX_QUERY_P95_LIMIT_MS: f64 = 150.0;
 const UPPER_COMMON_QUERY_P95_LIMIT_MS: f64 = 150.0;
 
 use support::performance_fixture::{
-    benchmark_insert_request, seed_library_for_benchmark, TAG_A, TAG_B,
+    benchmark_insert_request, seed_library_for_benchmark, ROOT_PATH, TAG_A, TAG_B,
 };
 
 fn drop_source_writer_schema_for_historical_fixture(conn: &Connection) {
@@ -115,7 +115,7 @@ fn run_query_matrix(row_count: usize, label: &str) {
             basic(LibrarySortKind::Confidence, LibrarySortDirection::Desc),
         ),
     ] {
-        let (elapsed, response) = measure_query(&db, name, spec.clone(), None);
+        let (elapsed, response) = measure_stable_query(&db, name, spec.clone(), None);
         assert_eq!(response.version, 2);
         assert_eq!(response.files.len(), PAGE_SIZE as usize);
         common_timings.push(elapsed);
@@ -575,13 +575,14 @@ fn measure_stable_query(
     // Warm the same SQLite plan/page set once, then gate on a timed execution.
     // This removes cold-cache noise from the p95 gate without changing the
     // product threshold or hiding a slow steady-state query.
-    let _ = db.query_file_library_v2(FileQueryRequestV2 {
+    db.query_file_library_v2(FileQueryRequestV2 {
         version: 2,
         request_id: format!("task05-benchmark-warmup-{label}"),
         query: query.clone(),
         page_size: PAGE_SIZE,
         cursor: cursor.clone(),
-    });
+    })
+    .unwrap_or_else(|error| panic!("Task 05 warmup query {label} failed: {error}"));
     measure_query(db, label, query, cursor)
 }
 
@@ -597,6 +598,58 @@ fn benchmark_path(label: &str) -> PathBuf {
 }
 
 fn assert_query_plans(conn: &Connection) {
+    let scope_path = ROOT_PATH.replace('\'', "''");
+    let slash_descendants = format!("{ROOT_PATH}/*").replace('\'', "''");
+    let backslash_descendants = format!("{ROOT_PATH}\\*").replace('\'', "''");
+    for (name, index, order) in [
+        (
+            "modified_desc",
+            "idx_library_files_modified",
+            "f.mtime DESC, f.id ASC",
+        ),
+        (
+            "modified_asc",
+            "idx_library_files_modified",
+            "f.mtime ASC, f.id ASC",
+        ),
+        (
+            "name_asc",
+            "idx_library_files_name",
+            "f.name COLLATE NOCASE ASC, f.id ASC",
+        ),
+        (
+            "name_desc",
+            "idx_library_files_name",
+            "f.name COLLATE NOCASE DESC, f.id ASC",
+        ),
+        (
+            "size_desc",
+            "idx_library_files_size",
+            "f.size DESC, f.id ASC",
+        ),
+        (
+            "confidence_desc",
+            "idx_library_files_confidence",
+            "f.confidence DESC, f.id ASC",
+        ),
+    ] {
+        let sql = format!(
+            "EXPLAIN QUERY PLAN SELECT f.id FROM files AS f INDEXED BY {index} WHERE f.is_stale = 0 AND (f.path = '{scope_path}' OR f.path GLOB '{slash_descendants}' OR f.path GLOB '{backslash_descendants}') ORDER BY {order} LIMIT 51"
+        );
+        let plan = explain_plan(conn, &sql);
+        assert!(
+            plan.iter().any(|detail| detail.contains(index)),
+            "scoped {name} query must use its bounded page-order index: {plan:?}"
+        );
+        assert!(
+            !plan
+                .iter()
+                .any(|detail| detail.contains("USE TEMP B-TREE FOR ORDER BY")),
+            "scoped {name} query must not sort all matching rows: {plan:?}"
+        );
+        println!("Task 05 scoped query plan {name}={plan:?}");
+    }
+
     let modified_plan = explain_plan(
         conn,
         "EXPLAIN QUERY PLAN SELECT id FROM files WHERE is_stale = 0 ORDER BY mtime DESC, id LIMIT 50",

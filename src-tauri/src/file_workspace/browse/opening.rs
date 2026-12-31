@@ -148,7 +148,7 @@ impl BrowseService {
         }
         let source = fs::read_dir(path).map_err(map_directory_error)?;
         let actual = capture_browse_identity(path).map_err(map_browse_identity_error)?;
-        if !same_directory_object(expected, &actual) {
+        if !same_browse_object(expected, &actual) {
             return Err(BrowseError::DirectoryUnavailable);
         }
         Ok(source)

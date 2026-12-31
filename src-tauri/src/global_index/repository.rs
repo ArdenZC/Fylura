@@ -9,8 +9,10 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod storage;
+
 static LOCAL_GLOBAL_INDEX_OPERATIONS: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
-const INITIAL_MFT_WAL_SIZE_LIMIT_BYTES: i64 = 64 * 1024 * 1024;
+const INITIAL_MFT_WAL_SIZE_LIMIT_BYTES: i64 = Database::SQLITE_JOURNAL_RETAIN_BYTES;
 const INITIAL_MFT_FTS_BUILD_BATCH_SIZE: i64 = 8_192;
 const INITIAL_MFT_WRITER_CACHE_KIB: i64 = 128 * 1024;
 const INITIAL_MFT_LARGE_SOURCE_THRESHOLD: usize = 16_384;
@@ -148,6 +150,16 @@ pub(crate) struct TransientMftCatalogWriteRequest<'a> {
     pub batch_size: usize,
     pub staged_policy_revision: u64,
     pub owner: &'a SourceOperationOwner,
+    pub cancellation: &'a super::coordinator::SourceCancellation,
+}
+
+pub(super) fn ensure_index_persistence_active(cancelled: bool) -> Result<(), DbError> {
+    if cancelled {
+        return Err(DbError::Validation(
+            "global_index_persistence_cancelled".into(),
+        ));
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -180,6 +192,8 @@ impl SourceOperationState {
 
 #[derive(Debug, Clone)]
 pub(crate) struct GlobalSearchSnapshot {
+    pub filename_first: bool,
+    pub cursor_scope: String,
     pub results: Vec<GlobalSearchResult>,
     pub source_health: Vec<GlobalSearchSourceHealth>,
     pub source_revision: String,
@@ -530,6 +544,7 @@ pub(crate) struct DiagnosticSourceHealth {
 }
 
 struct GlobalIndexStatusCounts {
+    settled_volumes: i64,
     total_entries: i64,
     indexed_volumes: i64,
     ready_volumes: i64,
@@ -585,7 +600,13 @@ impl Database {
         id: &str,
         replaced: bool,
     ) -> Result<(), DbError> {
-        let conn = self.conn()?;
+        let mut lease = self.conn()?;
+        let conn = lease.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let retire_mac = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM global_volumes WHERE id=?1 AND platform='macos'
+              AND (index_status <> 'unavailable' OR last_error IS NOT 'global_index_source_unavailable'))",
+            [id], |row| row.get::<_, bool>(0)
+        )?;
         conn.execute(
             "UPDATE global_volumes SET operation_revision = operation_revision + 1,
                 operation_owner_id = NULL, operation_owner_pid = NULL,
@@ -595,11 +616,36 @@ impl Database {
                 scope_authorization_state = CASE WHEN ?2 THEN 'not_authorized' ELSE scope_authorization_state END
              WHERE id = ?1 AND (operation_owner_id IS NOT NULL OR ?2)", params![id, replaced],
         )?;
+        if retire_mac {
+            Self::retire_relocated_source(&conn, id)?;
+            conn.execute(
+                "UPDATE global_volumes SET index_status='unavailable',
+                   last_error='global_index_source_unavailable' WHERE id=?1",
+                [id],
+            )?;
+        }
+        conn.commit()?;
         Ok(())
     }
 
     pub fn upsert_global_volume(&self, volume: &GlobalVolume) -> Result<(), DbError> {
-        let conn = self.conn()?;
+        let mut lease = self.conn()?;
+        let conn = lease.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let relocated: Option<(String, bool)> = conn
+            .query_row(
+                "SELECT id, platform='windows' AND (
+                    provider IS NOT ?3 OR filesystem_type IS NOT ?4 OR drive_kind IS NOT ?5)
+                 FROM global_volumes WHERE stable_volume_id=?1 AND mount_path IS NOT ?2",
+                params![
+                    volume.stable_volume_id,
+                    volume.mount_path,
+                    volume.provider,
+                    volume.filesystem_type,
+                    volume.drive_kind
+                ],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
         conn.execute(
             r#"
             INSERT INTO global_volumes (
@@ -718,6 +764,37 @@ impl Database {
                 volume.updated_at,
             ],
         )?;
+        if let Some((id, capability_changed)) = relocated {
+            // The mount and all absolute-path projections switch in one
+            // transaction. Never derive new paths from a stale USN baseline.
+            if capability_changed {
+                // Quarantine the prior generation across a capability change.
+                // Reconsent alone must not expose its old absolute paths.
+                conn.execute(
+                    "UPDATE global_volumes SET coverage_pending=1,
+                         index_status='rebuild_required',
+                         rebuild_intent_revision=CASE WHEN rebuild_intent_revision=rebuild_completed_revision
+                             THEN rebuild_intent_revision+1 ELSE rebuild_intent_revision END
+                     WHERE id=?1", [id])?;
+            } else {
+                Self::retire_relocated_source(&conn, &id)?;
+            }
+        }
+        conn.commit()?;
+        Ok(())
+    }
+
+    fn retire_relocated_source(tx: &Transaction<'_>, id: &str) -> Result<(), DbError> {
+        Self::retire_volume_entries_tx(tx, id, false)?;
+        tx.execute(
+            "UPDATE global_volumes SET journal_id=NULL, journal_cursor=NULL,
+                last_full_index_at=NULL, last_incremental_sync_at=NULL,
+                index_status=CASE WHEN enabled=1 THEN 'rebuild_required' ELSE index_status END,
+                rebuild_intent_revision=CASE WHEN rebuild_intent_revision=rebuild_completed_revision
+                    THEN rebuild_intent_revision+1 ELSE rebuild_intent_revision END
+             WHERE id=?1",
+            [id],
+        )?;
         Ok(())
     }
 
@@ -752,6 +829,13 @@ impl Database {
 
     pub fn get_global_volume(&self, id: &str) -> Result<Option<GlobalVolume>, DbError> {
         let conn = self.conn()?;
+        Self::get_global_volume_on(&conn, id)
+    }
+
+    pub(super) fn get_global_volume_on(
+        conn: &Connection,
+        id: &str,
+    ) -> Result<Option<GlobalVolume>, DbError> {
         conn.query_row(
             r#"
             SELECT id, platform, stable_volume_id, display_name, mount_path,
@@ -817,6 +901,23 @@ impl Database {
         Ok(changed == 1)
     }
 
+    /// Older automatic MFT rebuilds could retire an entire baseline, then
+    /// replace rebuild_required with paused without recording rebuild intent.
+    /// A genuinely empty drive or ordinary USN deletes ('deleted') aren't
+    /// sufficient evidence. Both probes use the volume/is_stale index.
+    pub(crate) fn has_retired_mft_baseline(&self, id: &str) -> Result<bool, DbError> {
+        Ok(self.conn()?.query_row(
+            "SELECT NOT EXISTS (
+                SELECT 1 FROM global_entries WHERE volume_id=?1 AND is_stale=0
+            ) AND EXISTS (
+                SELECT 1 FROM global_entries
+                WHERE volume_id=?1 AND is_stale=1 AND scope_decision='unseen'
+            )",
+            [id],
+            |row| row.get(0),
+        )?)
+    }
+
     /// Claim one source only after the caller has real operation admission.
     /// The revision fences every later provider write and terminal result.
     pub(crate) fn claim_global_index_operation(
@@ -832,6 +933,25 @@ impl Database {
             kind,
             route,
             process_instance_is_alive,
+            |_| false,
+        )
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn claim_global_index_direct_after_not_sent(
+        &self,
+        volume: &GlobalVolume,
+        operation_id: &str,
+        kind: SourceOperationKind,
+        service_stopped: impl FnOnce(i64) -> bool,
+    ) -> Result<Option<SourceOperationOwner>, DbError> {
+        self.claim_global_index_operation_with_process_check(
+            volume,
+            operation_id,
+            kind,
+            SourceOperationRoute::Direct,
+            process_instance_is_alive,
+            service_stopped,
         )
     }
 
@@ -853,6 +973,7 @@ impl Database {
             kind,
             route,
             process_is_alive,
+            |_| false,
         )
     }
 
@@ -863,6 +984,7 @@ impl Database {
         kind: SourceOperationKind,
         route: SourceOperationRoute,
         mut process_is_alive: F,
+        service_stopped: impl FnOnce(i64) -> bool,
     ) -> Result<Option<SourceOperationOwner>, DbError>
     where
         F: FnMut(i64, i64) -> Option<bool>,
@@ -894,6 +1016,9 @@ impl Database {
             )
         };
         if requested_id_locally_active
+            || (route == SourceOperationRoute::Direct
+                && precheck_snapshot.owner_route.as_deref() == Some("service")
+                && precheck_snapshot.owner_id.as_deref() == Some(operation_id))
             || !global_index_operation_snapshot_allows_claim(
                 &precheck_snapshot,
                 owner_pid,
@@ -901,6 +1026,7 @@ impl Database {
                 existing_owner_locally_active,
                 route,
                 &mut process_is_alive,
+                service_stopped,
             )
         {
             return Ok(None);
@@ -917,10 +1043,17 @@ impl Database {
         let next_revision = precheck_snapshot.revision.checked_add(1).ok_or_else(|| {
             DbError::Validation("global_index_operation_revision_exhausted".into())
         })?;
+        // The claim replaces rebuild_required with indexing. Preserve the
+        // obligation in this same fenced transaction even for automatic MFT
+        // recovery, so a pause, failed write or process exit can't erase it.
         let changed = transaction.execute(
             r#"
             UPDATE global_volumes
             SET coverage_included = CASE WHEN ?9 IN ('initial','rebuild') THEN 0 ELSE coverage_included END,
+                rebuild_intent_revision = CASE
+                    WHEN ?9 = 'rebuild' AND platform = 'windows' AND provider = 'windows_mft_usn'
+                     AND rebuild_intent_revision = rebuild_completed_revision
+                    THEN rebuild_intent_revision + 1 ELSE rebuild_intent_revision END,
                 coverage_excluded = CASE WHEN ?9 IN ('initial','rebuild') THEN 0 ELSE coverage_excluded END,
                 coverage_undetermined = CASE WHEN ?9 IN ('initial','rebuild') THEN 0 ELSE coverage_undetermined END,
                 operation_revision = ?4,
@@ -1020,7 +1153,7 @@ impl Database {
         incremental_sync_at: Option<i64>,
         complete_rebuild_intent: bool,
     ) -> Result<bool, DbError> {
-        let conn = self.conn()?;
+        let mut conn = self.conn()?;
         let changed = conn.execute(
             r#"
             UPDATE global_volumes
@@ -1055,6 +1188,11 @@ impl Database {
         )?;
         if changed == 1 {
             unregister_local_global_index_operation(&owner.operation_id);
+            if status == INDEX_STATUS_READY && error.is_none() {
+                // The source has committed. Maintenance can defer independently
+                // and must never turn a published operation into a failed one.
+                self.maintain_index_storage(&mut conn, owner);
+            }
         }
         Ok(changed == 1)
     }
@@ -1311,7 +1449,7 @@ impl Database {
         &self,
         entries: &[GlobalEntryInput],
     ) -> Result<usize, DbError> {
-        self.upsert_global_entries_batch_inner(entries, None)
+        self.upsert_global_entries_batch_inner(entries, None, false)
             .map(|(count, _)| count)
     }
 
@@ -1321,7 +1459,7 @@ impl Database {
         entries: &[GlobalEntryInput],
         owner: &SourceOperationOwner,
     ) -> Result<usize, DbError> {
-        self.upsert_global_entries_batch_inner(entries, Some(owner))
+        self.upsert_global_entries_batch_inner(entries, Some(owner), false)
             .map(|(count, _)| count)
     }
 
@@ -1330,7 +1468,15 @@ impl Database {
         entries: &[GlobalEntryInput],
         owner: &SourceOperationOwner,
     ) -> Result<(usize, GlobalIndexBatchTiming), DbError> {
-        self.upsert_global_entries_batch_inner(entries, Some(owner))
+        self.upsert_global_entries_batch_inner(entries, Some(owner), false)
+    }
+
+    pub(crate) fn upsert_mft_fallback_batch(
+        &self,
+        entries: &[GlobalEntryInput],
+        owner: &SourceOperationOwner,
+    ) -> Result<(usize, GlobalIndexBatchTiming), DbError> {
+        self.upsert_global_entries_batch_inner(entries, Some(owner), true)
     }
 
     pub(crate) fn begin_initial_global_source_fts_bulk_build_owned_timed(
@@ -1341,7 +1487,13 @@ impl Database {
         let connection_started = Instant::now();
         let mut conn = self.conn()?;
         timing.connection_acquisition = connection_started.elapsed();
-        let started = begin_initial_global_source_fts_bulk_build(&mut conn, owner, &mut timing)?;
+        let started = begin_initial_global_source_fts_bulk_build(
+            &mut conn,
+            owner,
+            &mut timing,
+            true,
+            &|| false,
+        )?;
         timing.sqlite_transaction =
             timing.transaction_acquisition + timing.commit + timing.fts_bulk_build;
         Ok((started, timing))
@@ -1394,7 +1546,10 @@ impl Database {
             batch_size,
             staged_policy_revision,
             owner,
+            cancellation,
         } = request;
+        let check_cancelled = || ensure_index_persistence_active(cancellation.is_cancelled());
+        check_cancelled()?;
         let mut timing = GlobalIndexBatchTiming::default();
         if entry_count == 0 {
             return Ok((0, timing));
@@ -1443,8 +1598,21 @@ impl Database {
         let connection_started = Instant::now();
         let mut conn = self.conn()?;
         timing.connection_acquisition = connection_started.elapsed();
-        let fts_bulk_build_active =
-            begin_initial_global_source_fts_bulk_build(&mut conn, owner, &mut timing)?;
+        let fts_bulk_build_active = begin_initial_global_source_fts_bulk_build(
+            &mut conn,
+            owner,
+            &mut timing,
+            entry_count >= INITIAL_MFT_FTS_BUILD_BATCH_SIZE as usize,
+            &|| cancellation.is_cancelled(),
+        )?;
+        // A rebuild may use the FTS cursor with old, now-stale rows.
+        // Only a genuinely empty source can use the insert-only fast path.
+        let insert_only = fts_bulk_build_active
+            && !conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM global_entries WHERE volume_id=?1)",
+                [volume_id],
+                |row| row.get::<_, bool>(0),
+            )?;
         let previous_journal_size_limit =
             conn.query_row("PRAGMA journal_size_limit", [], |row| row.get::<_, i64>(0))?;
         let previous_cache_size =
@@ -1517,13 +1685,13 @@ impl Database {
         #[cfg(test)]
         let upsert_sql = if canonical_writer {
             UPSERT_GLOBAL_ENTRY_SQL_CANONICAL
-        } else if fts_bulk_build_active {
+        } else if insert_only {
             INSERT_GLOBAL_ENTRY_SQL_INITIAL
         } else {
             UPSERT_GLOBAL_ENTRY_SQL
         };
         #[cfg(not(test))]
-        let upsert_sql = if fts_bulk_build_active {
+        let upsert_sql = if insert_only {
             INSERT_GLOBAL_ENTRY_SQL_INITIAL
         } else {
             UPSERT_GLOBAL_ENTRY_SQL
@@ -1534,6 +1702,7 @@ impl Database {
             let mut batches_committed = 0usize;
             let mut has_eligible_pending_work = false;
             while offset < entry_count {
+                check_cancelled()?;
                 let batch = self
                     .filename_search
                     .transient_catalog_batch(volume_id, operation_id, offset, batch_size)
@@ -1594,6 +1763,7 @@ impl Database {
                     .zip(&batch.normalized_names)
                     .zip(decisions)
                 {
+                    check_cancelled()?;
                     let visible = decision.visible();
                     if !visible && !input.is_directory {
                         continue;
@@ -1651,6 +1821,7 @@ impl Database {
                     canonical_writer,
                 )?;
                 timing.record_decisions += decisions_started.elapsed();
+                check_cancelled()?;
                 if fts_bulk_build_active {
                     // Write FTS postings with the same bounded row batch. This
                     // keeps the rowid cursor crash-safe and leaves no phase in
@@ -1668,6 +1839,7 @@ impl Database {
                 };
                 let transaction_execution = writer_lock_started.elapsed();
                 let commit_started = Instant::now();
+                check_cancelled()?;
                 transaction.commit()?;
                 let commit_elapsed = commit_started.elapsed();
                 let transaction_lock_hold = writer_lock_started.elapsed();
@@ -1735,7 +1907,8 @@ impl Database {
                 // the gap before the next indexing batch. This longer delay is
                 // confined to the initial Windows MFT writer; generic FTS
                 // batches use the shorter handoff below.
-                std::thread::sleep(INITIAL_MFT_WRITER_HANDOFF);
+                cancellation.wait_for_handoff(INITIAL_MFT_WRITER_HANDOFF);
+                check_cancelled()?;
 
                 if enlarged_writer_cache
                     && batches_committed.is_multiple_of(INITIAL_MFT_WAL_RESTART_BATCH_INTERVAL)
@@ -1846,7 +2019,14 @@ impl Database {
             }
             if fts_bulk_build_active {
                 let fts_started = Instant::now();
-                continue_fts_bulk_build(&mut conn, volume_id, Some(owner), &mut timing)?;
+                continue_fts_bulk_build_with_cancellation(
+                    &mut conn,
+                    volume_id,
+                    Some(owner),
+                    &mut timing,
+                    &|| cancellation.is_cancelled(),
+                )?;
+                check_cancelled()?;
                 timing.fts_bulk_build += fts_started.elapsed();
             }
             Ok((processed_entries, has_eligible_pending_work))
@@ -1858,33 +2038,39 @@ impl Database {
         };
         let mut checkpoint_mode = "passive";
         let checkpoint_started = Instant::now();
-        let checkpoint_result = if enlarged_writer_cache {
-            match restart_wal_checkpoint_without_waiting_for_readers(&conn) {
-                Ok((busy, log_frames, checkpointed_frames))
-                    if busy == 0 && log_frames == checkpointed_frames =>
-                {
-                    checkpoint_mode = "restart";
+        let checkpoint_result = if cancellation.is_cancelled() {
+            // Already committed WAL frames remain durable. Do not start more
+            // maintenance during shutdown. Restore the lease settings below.
+            None
+        } else if enlarged_writer_cache {
+            Some(
+                match restart_wal_checkpoint_without_waiting_for_readers(&conn) {
                     Ok((busy, log_frames, checkpointed_frames))
-                }
-                Ok(_) => {
-                    checkpoint_mode = "passive_after_restart_busy";
-                    passive_wal_checkpoint(&conn)
-                }
-                Err(error) => {
-                    crate::global_index::qa_trace::record_sqlite_error(
-                        "global_index.initial_mft.final_wal_restart_checkpoint",
-                        &error,
-                    );
-                    log::warn!(
-                        target: "global_index::repository",
-                        "final initial-index WAL restart checkpoint failed; trying a passive checkpoint: {error}"
-                    );
-                    checkpoint_mode = "passive_after_restart_error";
-                    passive_wal_checkpoint(&conn)
-                }
-            }
+                        if busy == 0 && log_frames == checkpointed_frames =>
+                    {
+                        checkpoint_mode = "restart";
+                        Ok((busy, log_frames, checkpointed_frames))
+                    }
+                    Ok(_) => {
+                        checkpoint_mode = "passive_after_restart_busy";
+                        passive_wal_checkpoint(&conn)
+                    }
+                    Err(error) => {
+                        crate::global_index::qa_trace::record_sqlite_error(
+                            "global_index.initial_mft.final_wal_restart_checkpoint",
+                            &error,
+                        );
+                        log::warn!(
+                            target: "global_index::repository",
+                            "final initial-index WAL restart checkpoint failed; trying a passive checkpoint: {error}"
+                        );
+                        checkpoint_mode = "passive_after_restart_error";
+                        passive_wal_checkpoint(&conn)
+                    }
+                },
+            )
         } else {
-            passive_wal_checkpoint(&conn)
+            Some(passive_wal_checkpoint(&conn))
         };
         let final_checkpoint_elapsed = checkpoint_started.elapsed();
         timing.wal_checkpoint += final_checkpoint_elapsed;
@@ -1900,7 +2086,8 @@ impl Database {
         let restore_wal_autocheckpoint =
             conn.pragma_update(None, "wal_autocheckpoint", previous_wal_autocheckpoint);
         match checkpoint_result {
-            Ok((busy, log_frames, checkpointed_frames)) => {
+            None => {}
+            Some(Ok((busy, log_frames, checkpointed_frames))) => {
                 if qa_trace_active {
                     crate::global_index::qa_trace::record(&format!(
                         "global_index_wal_checkpoint mode={checkpoint_mode} busy={busy} log_frames={log_frames} checkpointed_frames={checkpointed_frames} elapsed_us={} wal_before_bytes={} wal_after_bytes={} active_transactions_local={}",
@@ -1911,7 +2098,7 @@ impl Database {
                     ));
                 }
             }
-            Err(error) => {
+            Some(Err(error)) => {
                 crate::global_index::qa_trace::record_sqlite_error(
                     "global_index.initial_mft.final_wal_checkpoint",
                     &error,
@@ -2105,13 +2292,14 @@ impl Database {
         &self,
         entries: &[GlobalEntryInput],
     ) -> Result<(usize, GlobalIndexBatchTiming), DbError> {
-        self.upsert_global_entries_batch_inner(entries, None)
+        self.upsert_global_entries_batch_inner(entries, None, false)
     }
 
     fn upsert_global_entries_batch_inner(
         &self,
         entries: &[GlobalEntryInput],
         owner: Option<&SourceOperationOwner>,
+        mft_fallback: bool,
     ) -> Result<(usize, GlobalIndexBatchTiming), DbError> {
         let mut timing = GlobalIndexBatchTiming::default();
         if entries.is_empty() {
@@ -2165,6 +2353,9 @@ impl Database {
         let sqlite_started = Instant::now();
         let connection_started = Instant::now();
         let mut conn = self.conn()?;
+        if mft_fallback {
+            conn.use_index_batch_cache(INITIAL_MFT_WRITER_CACHE_KIB)?;
+        }
         timing.connection_acquisition += connection_started.elapsed();
         // Reserve the WAL writer before reading owner/scope policy state. A
         // DEFERRED read transaction can hold an obsolete snapshot and fail
@@ -2293,13 +2484,27 @@ impl Database {
         self.mark_global_entries_stale_for_volume_inner(volume_id, None)
     }
 
+    #[cfg(test)]
     pub(crate) fn mark_global_entries_stale_for_volume_owned(
         &self,
         owner: &SourceOperationOwner,
     ) -> Result<usize, DbError> {
-        if let Some(count) = self.retire_coverage_for_rebuild(owner)? {
+        self.mark_global_entries_stale_for_volume_cancellable(owner, &Default::default())
+    }
+
+    pub(crate) fn mark_global_entries_stale_for_volume_cancellable(
+        &self,
+        owner: &SourceOperationOwner,
+        token: &super::coordinator::SourceCancellation,
+    ) -> Result<usize, DbError> {
+        if let Some(count) = self.retire_coverage_for_rebuild(
+            owner,
+            || token.is_cancelled(),
+            || token.wait_for_handoff(Duration::from_millis(1)),
+        )? {
             return Ok(count);
         }
+        ensure_index_persistence_active(token.is_cancelled())?;
         self.mark_global_entries_stale_for_volume_inner(&owner.volume_id, Some(owner))
     }
 
@@ -2313,6 +2518,16 @@ impl Database {
         if let Some(owner) = owner {
             ensure_source_operation_owner_tx(&transaction, owner)?;
         }
+        let changed = Self::retire_volume_entries_tx(&transaction, volume_id, owner.is_some())?;
+        transaction.commit()?;
+        Ok(changed)
+    }
+
+    fn retire_volume_entries_tx(
+        transaction: &Transaction<'_>,
+        volume_id: &str,
+        owned: bool,
+    ) -> Result<usize, DbError> {
         let now = unix_now();
         let changed = transaction.execute(
             "UPDATE global_entries SET is_stale = 1, scope_decision = 'unseen' WHERE volume_id = ?1 AND (is_stale = 0 OR scope_decision = 'minimal_ancestor')",
@@ -2331,14 +2546,22 @@ impl Database {
             params![volume_id, now],
         )?;
         transaction.execute(
-            "UPDATE ai_analysis_state SET status = 'stale', last_error = 'global_entry_stale', updated_at = ?2 WHERE global_entry_id IN (SELECT id FROM global_entries WHERE volume_id = ?1)",
+            "UPDATE ai_analysis_state SET status = 'stale', last_error = 'global_entry_stale', updated_at = ?2 WHERE user_corrected=0 AND global_entry_id IN (SELECT id FROM global_entries WHERE volume_id = ?1)",
             params![volume_id, now],
         )?;
+        // USN may invalidate the whole volume before the service can report
+        // RebuildRequired. An interrupted stream must not leave the old cursor
+        // usable. Initial scans and unowned retirements aren't rebuild requests.
         transaction.execute(
-            "UPDATE global_volumes SET entry_count = 0, updated_at = ?2 WHERE id = ?1",
-            params![volume_id, now],
+            "UPDATE global_volumes SET entry_count = 0, updated_at = ?2,
+                rebuild_intent_revision = CASE
+                    WHEN ?3 AND operation_kind = 'incremental'
+                     AND platform = 'windows' AND provider = 'windows_mft_usn'
+                     AND rebuild_intent_revision = rebuild_completed_revision
+                    THEN rebuild_intent_revision + 1 ELSE rebuild_intent_revision END
+             WHERE id = ?1",
+            params![volume_id, now, owned],
         )?;
-        transaction.commit()?;
         Ok(changed)
     }
 
@@ -2361,44 +2584,53 @@ impl Database {
     ) -> Result<bool, DbError> {
         let mut conn = self.conn()?;
         let transaction = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let changed = Self::mark_global_entry_stale_tx(&transaction, entry_id, owner)?;
+        transaction.commit()?;
+        Ok(changed)
+    }
+
+    pub(super) fn mark_global_entry_stale_tx(
+        transaction: &Transaction<'_>,
+        entry_id: &str,
+        owner: Option<&SourceOperationOwner>,
+    ) -> Result<bool, DbError> {
         if let Some(owner) = owner {
-            ensure_source_operation_owner_tx(&transaction, owner)?;
+            ensure_source_operation_owner_tx(transaction, owner)?;
+            // This write transaction pins both the operation and entry. Check
+            // membership by primary key once, even for an already stale row
+            // whose dependent work might still need retiring.
+            let belongs = transaction.query_row(
+                "SELECT EXISTS(SELECT 1 FROM global_entries WHERE id = ?1 AND volume_id = ?2)",
+                params![entry_id, owner.volume_id],
+                |row| row.get::<_, bool>(0),
+            )?;
+            if !belongs {
+                return Ok(false);
+            }
         }
         let now = unix_now();
-        let changed = if let Some(owner) = owner {
-            transaction.execute(
-                "UPDATE global_entries SET is_stale = 1, scope_decision = 'deleted' WHERE id = ?1 AND volume_id = ?2 AND (is_stale = 0 OR scope_decision = 'minimal_ancestor')",
-                params![entry_id, owner.volume_id],
-            )?
-        } else {
-            transaction.execute(
-                "UPDATE global_entries SET is_stale = 1, scope_decision = 'deleted' WHERE id = ?1 AND (is_stale = 0 OR scope_decision = 'minimal_ancestor')",
-                params![entry_id],
-            )?
-        };
-        let volume_guard = owner.map(|owner| owner.volume_id.as_str());
-        transaction.execute(
-            "UPDATE managed_entries SET enabled = 0, updated_at = ?2 WHERE global_entry_id = ?1 AND (?3 IS NULL OR global_entry_id IN (SELECT id FROM global_entries WHERE volume_id = ?3))",
-            params![entry_id, now, volume_guard],
+        let changed = transaction.execute(
+            "UPDATE global_entries SET is_stale = 1, scope_decision = 'deleted'
+             WHERE id = ?1 AND (is_stale = 0 OR scope_decision = 'minimal_ancestor')",
+            params![entry_id],
         )?;
         transaction.execute(
-            "UPDATE ai_jobs SET status = 'stale', completed_at = ?2, last_error = 'global_entry_stale' WHERE global_entry_id = ?1 AND (?3 IS NULL OR global_entry_id IN (SELECT id FROM global_entries WHERE volume_id = ?3)) AND status IN ('pending', 'running')",
-            params![entry_id, now, volume_guard],
+            "UPDATE managed_entries SET enabled = 0, updated_at = ?2 WHERE global_entry_id = ?1",
+            params![entry_id, now],
         )?;
-        transaction.execute(
-            "UPDATE ai_job_items SET status = 'stale', updated_at = ?2, last_error = 'global_entry_stale' WHERE global_entry_id = ?1 AND (?3 IS NULL OR global_entry_id IN (SELECT id FROM global_entries WHERE volume_id = ?3)) AND status IN ('pending', 'running')",
-            params![entry_id, now, volume_guard],
-        )?;
-        transaction.execute(
-            "UPDATE ai_analysis_state SET status = 'stale', last_error = 'global_entry_stale', updated_at = ?2 WHERE global_entry_id = ?1 AND (?3 IS NULL OR global_entry_id IN (SELECT id FROM global_entries WHERE volume_id = ?3))",
-            params![entry_id, now, volume_guard],
-        )?;
-        transaction.commit()?;
+        retire_entry_ai_work(transaction, entry_id, now, EntryRetirement::Stale)?;
         Ok(changed > 0)
     }
 
     pub fn get_global_entry(&self, entry_id: &str) -> Result<Option<GlobalEntry>, DbError> {
         let conn = self.conn()?;
+        Self::get_global_entry_on(&conn, entry_id)
+    }
+
+    pub(super) fn get_global_entry_on(
+        conn: &Connection,
+        entry_id: &str,
+    ) -> Result<Option<GlobalEntry>, DbError> {
         conn.query_row(
             r#"
             SELECT id, volume_id, platform_file_id, parent_platform_file_id,
@@ -2415,11 +2647,21 @@ impl Database {
         .map_err(DbError::from)
     }
 
+    #[cfg(test)]
     pub(crate) fn get_global_entry_or_transient(
         &self,
         entry_id: &str,
     ) -> Result<Option<GlobalEntry>, DbError> {
-        if let Some(entry) = self.get_global_entry(entry_id)? {
+        let conn = self.conn()?;
+        self.get_global_entry_or_transient_on(&conn, entry_id)
+    }
+
+    pub(super) fn get_global_entry_or_transient_on(
+        &self,
+        conn: &Connection,
+        entry_id: &str,
+    ) -> Result<Option<GlobalEntry>, DbError> {
+        if let Some(entry) = Self::get_global_entry_on(conn, entry_id)? {
             if !entry.is_stale {
                 return Ok(Some(entry));
             }
@@ -2427,10 +2669,9 @@ impl Database {
         if !self.filename_search.has_transient_catalog() {
             return Ok(None);
         }
-        let conn = self.conn()?;
-        let policy_revision = super::coverage::load_policy(&conn)?.revision;
+        let policy_revision = super::coverage::load_policy(conn)?.revision;
         self.filename_search
-            .transient_global_entry(&conn, policy_revision, entry_id)
+            .transient_global_entry(conn, policy_revision, entry_id)
             .map_err(DbError::from)
     }
 
@@ -2499,12 +2740,14 @@ impl Database {
             if let Some(prepared) = prepared {
                 let (source_health, source_revision, enabled_rows) =
                     load_snapshot_source_health(&transaction)?;
+                let cursor_scope = super::pages::cursor_scope(&transaction, None)?;
                 let index_status = with_transient_catalog_progress(
                     global_index_status_with_total(&transaction, enabled_rows)?,
                     &transaction,
                     &self.filename_search,
                 )?;
                 transaction.commit()?;
+                drop(conn);
                 drop(transaction_trace);
                 let results = super::search::complete_transient_catalog_search(
                     self,
@@ -2512,6 +2755,8 @@ impl Database {
                     prepared,
                 )?;
                 return Ok(GlobalSearchSnapshot {
+                    filename_first: false,
+                    cursor_scope,
                     results,
                     source_health,
                     source_revision,
@@ -2561,6 +2806,8 @@ impl Database {
                             index_status_started,
                         );
                         Ok(Some(GlobalSearchSnapshot {
+                            filename_first: true,
+                            cursor_scope: super::pages::cursor_scope(transaction, None)?,
                             results,
                             source_health,
                             source_revision,
@@ -2581,6 +2828,7 @@ impl Database {
             super::search::search_global_entries_on_connection(&transaction, query, limit, offset)?;
         let (source_health, source_revision, enabled_rows) =
             load_snapshot_source_health(&transaction)?;
+        let cursor_scope = super::pages::cursor_scope(&transaction, None)?;
         let index_status = with_transient_catalog_progress(
             global_index_status_with_total(&transaction, enabled_rows)?,
             &transaction,
@@ -2588,6 +2836,8 @@ impl Database {
         )?;
         transaction.commit()?;
         Ok(GlobalSearchSnapshot {
+            filename_first: false,
+            cursor_scope,
             results,
             source_health,
             source_revision,
@@ -2762,6 +3012,7 @@ pub(super) fn global_index_status_with_total(
           WHERE entry.is_stale=0 AND volume.enabled=1)"
     };
     let GlobalIndexStatusCounts {
+        settled_volumes,
         total_entries,
         indexed_volumes,
         ready_volumes,
@@ -2798,7 +3049,10 @@ pub(super) fn global_index_status_with_total(
             (SELECT COUNT(*) FROM global_volumes WHERE enabled = 1 AND index_status IN ('error', 'database_busy', 'service_busy', 'watcher_unavailable')),
             (SELECT COUNT(*) FROM global_volumes WHERE enabled = 1 AND index_status = 'paused'),
             (SELECT MAX(last_incremental_sync_at) FROM global_volumes WHERE enabled = 1),
-            (SELECT last_error FROM global_volumes WHERE enabled = 1 AND last_error IS NOT NULL ORDER BY updated_at DESC LIMIT 1)
+            (SELECT last_error FROM global_volumes WHERE enabled = 1 AND last_error IS NOT NULL ORDER BY updated_at DESC LIMIT 1),
+            (SELECT COUNT(*) FROM global_volumes
+              WHERE enabled=1 AND index_status='ready' AND coverage_pending=0 AND fts_bulk_build=0
+                AND (platform!='windows' OR scope_authorization_state='authorized'))
         "#),
         [enabled_rows.unwrap_or(-1)],
         |row| {
@@ -2818,22 +3072,23 @@ pub(super) fn global_index_status_with_total(
                 paused_volumes: row.get(12)?,
                 last_sync_at: row.get(13)?,
                 last_error: row.get(14)?,
+                settled_volumes: row.get(15)?,
             })
         },
     )?;
     if total_entries < 0 {
         return Err(DbError::Validation("global_source_facts_missing".into()));
     }
-    // The pending query counts all stored Ready rows. Remove only sources
-    // whose coverage, publication and authorization actually qualify.
-    let pending_volumes = pending_volumes - ready_volumes;
+    // A published volume can have undetermined rows with no indexing
+    // work outstanding. Keep it incomplete without reporting a running job.
+    let pending_volumes = pending_volumes - settled_volumes;
     let status = if indexed_volumes == 0 {
         INDEX_STATUS_UNAVAILABLE
     } else if authorization_required_volumes > 0 {
         "authorization_required"
     } else if ready_volumes == indexed_volumes {
         INDEX_STATUS_READY
-    } else if ready_volumes > 0 {
+    } else if ready_volumes > 0 || settled_volumes == indexed_volumes {
         "partial"
     } else if unavailable_volumes > 0 {
         INDEX_STATUS_UNAVAILABLE
@@ -2890,6 +3145,8 @@ pub(crate) fn diagnostic_snapshot_with_prepared_facts(
     let (source_health, source_revision, rows) = load_prepared_source_health(conn)?;
     let index_status = global_index_status_with_total(conn, rows)?;
     Ok(GlobalSearchSnapshot {
+        filename_first: false,
+        cursor_scope: super::pages::cursor_scope(conn, None)?,
         results,
         source_health,
         source_revision,
@@ -3076,12 +3333,16 @@ pub(crate) fn diagnostic_compare_snapshot_queries_on_connection(
     let index_status = global_index_status_from_connection(conn)?;
     Ok((
         GlobalSearchSnapshot {
+            filename_first: false,
+            cursor_scope: super::pages::cursor_scope(conn, None)?,
             results: results.clone(),
             source_health: original_source_health.source_health,
             source_revision: original_source_health.source_revision,
             index_status: index_status.clone(),
         },
         GlobalSearchSnapshot {
+            filename_first: false,
+            cursor_scope: super::pages::cursor_scope(conn, None)?,
             results,
             source_health: candidate_source_health.source_health,
             source_revision: candidate_source_health.source_revision,
@@ -3099,7 +3360,7 @@ pub(crate) struct ManagedScopePolicy {
 }
 
 pub(crate) fn load_enabled_scope_policies(
-    transaction: &Transaction<'_>,
+    transaction: &Connection,
 ) -> Result<Vec<ManagedScopePolicy>, DbError> {
     let mut statement = transaction.prepare(
         r#"
@@ -3119,6 +3380,20 @@ pub(crate) fn load_enabled_scope_policies(
     })?;
     let policies = rows.collect::<Result<Vec<_>, _>>().map_err(DbError::from)?;
     Ok(policies)
+}
+
+/// Use the same longest matching scope and tie break as ingestion. A
+/// persisted membership alone cannot authorize a renamed or moved file.
+pub(super) fn managed_scope_still_matches(
+    conn: &Connection,
+    path: &str,
+    expected: &str,
+) -> Result<bool, DbError> {
+    let path = normalize_path(path);
+    Ok(load_enabled_scope_policies(conn)?
+        .into_iter()
+        .find(|scope| path_is_within(&path, &scope.path))
+        .is_some_and(|scope| scope.id == expected))
 }
 
 pub(crate) fn enqueue_ai_jobs_for_entry(
@@ -3182,10 +3457,53 @@ pub(crate) fn enqueue_managed_ai_for_library_files(
         let Some((entry_id, input)) = entry else {
             continue;
         };
-        has_eligible_pending_work |= enqueue_ai_jobs_for_entry(transaction, &entry_id, &input)?;
-        queued += 1;
+        if enqueue_ai_jobs_for_entry(transaction, &entry_id, &input)? {
+            has_eligible_pending_work = true;
+            queued += 1;
+        }
     }
     Ok((queued, has_eligible_pending_work))
+}
+
+enum EntryRetirement {
+    Stale,
+    Directory,
+}
+
+fn retire_entry_ai_work(
+    transaction: &Transaction<'_>,
+    entry_id: &str,
+    now: i64,
+    cause: EntryRetirement,
+) -> Result<(), DbError> {
+    let (reason, include_completed) = match cause {
+        EntryRetirement::Stale => ("global_entry_stale", false),
+        EntryRetirement::Directory => ("global_entry_is_directory", true),
+    };
+    transaction.execute(
+        "UPDATE ai_jobs SET status = 'stale', completed_at = ?2, last_error = ?3
+         WHERE global_entry_id = ?1
+           AND (status IN ('pending', 'running') OR (?4 AND status = 'completed'))",
+        params![entry_id, now, reason, include_completed],
+    )?;
+    // Start at the entry's jobs, then probe UNIQUE(job_id, global_entry_id).
+    // An outer status predicate makes SQLite walk every pending item instead.
+    transaction.execute(
+        "UPDATE ai_job_items SET status = 'stale', updated_at = ?2, last_error = ?3
+         WHERE rowid IN (
+             SELECT item.rowid FROM ai_jobs job CROSS JOIN ai_job_items item
+               ON item.job_id = job.id AND item.global_entry_id = job.global_entry_id
+             WHERE job.global_entry_id = ?1
+               AND (item.status IN ('pending', 'running') OR (?4 AND item.status = 'completed'))
+         )",
+        params![entry_id, now, reason, include_completed],
+    )?;
+    transaction.execute(
+        "UPDATE ai_analysis_state SET status = 'stale', last_error = ?3, updated_at = ?2
+         WHERE global_entry_id = ?1",
+        params![entry_id, now, reason],
+    )?;
+    Ok(())
 }
 
 /// Returns true only when this entry creates or reactivates scope-eligible pending work.
@@ -3200,6 +3518,7 @@ pub(crate) fn enqueue_ai_jobs_for_entry_with_scopes(
     }
     let fingerprint = metadata_fingerprint(entry);
     let path_normalized = normalize_path(&entry.path);
+    super::managed_scope::retire_moved_memberships(transaction, entry_id, &path_normalized)?;
     let Some(scope) = scopes
         .iter()
         .find(|scope| path_is_within(&path_normalized, &scope.path))
@@ -3223,19 +3542,12 @@ pub(crate) fn enqueue_ai_jobs_for_entry_with_scopes(
         )?;
 
     if entry.is_directory {
-        let now = unix_now();
-        transaction.execute(
-                "UPDATE ai_jobs SET status = 'stale', completed_at = ?2, last_error = 'global_entry_is_directory' WHERE global_entry_id = ?1 AND status IN ('pending', 'running', 'completed')",
-                params![entry_id, now],
-            )?;
-        transaction.execute(
-                "UPDATE ai_job_items SET status = 'stale', updated_at = ?2, last_error = 'global_entry_is_directory' WHERE global_entry_id = ?1 AND status IN ('pending', 'running', 'completed')",
-                params![entry_id, now],
-            )?;
-        transaction.execute(
-                "UPDATE ai_analysis_state SET status = 'stale', last_error = 'global_entry_is_directory', updated_at = ?2 WHERE global_entry_id = ?1",
-                params![entry_id, now],
-            )?;
+        retire_entry_ai_work(
+            transaction,
+            entry_id,
+            unix_now(),
+            EntryRetirement::Directory,
+        )?;
         return Ok(false);
     }
     let now = unix_now();
@@ -3244,7 +3556,10 @@ pub(crate) fn enqueue_ai_jobs_for_entry_with_scopes(
             params![entry_id, now, fingerprint],
         )?;
     transaction.execute(
-            "UPDATE ai_job_items SET status = 'stale', updated_at = ?2, last_error = 'input_fingerprint_changed' WHERE global_entry_id = ?1 AND job_id IN (SELECT id FROM ai_jobs WHERE input_fingerprint <> ?3)",
+            "UPDATE ai_job_items SET status = 'stale', updated_at = ?2, last_error = 'input_fingerprint_changed'
+             WHERE global_entry_id = ?1 AND job_id IN (
+                 SELECT id FROM ai_jobs WHERE global_entry_id = ?1 AND input_fingerprint <> ?3
+             ) AND (status <> 'stale' OR last_error IS NOT 'input_fingerprint_changed')",
             params![entry_id, now, fingerprint],
         )?;
     let existing: Option<(String, String)> = transaction
@@ -3355,10 +3670,15 @@ fn metadata_fingerprint(entry: &GlobalEntryInput) -> String {
     )
 }
 
-fn path_is_within(path: &str, scope: &str) -> bool {
-    let path = path.trim_end_matches('/');
-    let scope = scope.trim_end_matches('/');
-    path == scope || path.starts_with(&format!("{scope}/"))
+pub(super) fn path_is_within(path: &str, scope: &str) -> bool {
+    if scope == "/" {
+        return path.starts_with('/');
+    }
+    !scope.is_empty()
+        && (path == scope
+            || path
+                .strip_prefix(scope)
+                .is_some_and(|rest| rest.starts_with('/')))
 }
 
 pub(crate) fn global_entry_input_from_row(
@@ -3411,23 +3731,23 @@ fn begin_initial_global_source_fts_bulk_build(
     conn: &mut Connection,
     owner: &SourceOperationOwner,
     timing: &mut GlobalIndexBatchTiming,
+    allow_stale_rows: bool,
+    is_cancelled: &dyn Fn() -> bool,
 ) -> Result<bool, DbError> {
+    ensure_index_persistence_active(is_cancelled())?;
     let transaction_started = Instant::now();
     let transaction = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     timing.transaction_acquisition += transaction_started.elapsed();
     let writer_lock_started = Instant::now();
     ensure_source_operation_owner_tx(&transaction, owner)?;
-    let (already_building, has_entries, entry_count, active_rows): (bool, bool, i64, i64) =
-        transaction.query_row(
-            "SELECT fts_bulk_build,
-                EXISTS(SELECT 1 FROM global_entries WHERE volume_id=global_volumes.id),
-                entry_count,
+    let (already_building, entry_count, active_rows): (bool, i64, i64) = transaction.query_row(
+        "SELECT fts_bulk_build, entry_count,
                 COALESCE((SELECT active_rows FROM global_entry_source_facts
                           WHERE volume_id=global_volumes.id),-1)
          FROM global_volumes WHERE id=?1",
-            [&owner.volume_id],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
-        )?;
+        [&owner.volume_id],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+    )?;
     if already_building {
         let commit_started = Instant::now();
         transaction.commit()?;
@@ -3435,14 +3755,34 @@ fn begin_initial_global_source_fts_bulk_build(
         timing.writer_lock_max = timing.writer_lock_max.max(writer_lock_started.elapsed());
         timing.sqlite_transactions = timing.sqlite_transactions.saturating_add(1);
         let fts_started = Instant::now();
-        continue_fts_bulk_build(conn, &owner.volume_id, Some(owner), timing)?;
+        continue_fts_bulk_build_with_cancellation(
+            conn,
+            &owner.volume_id,
+            Some(owner),
+            timing,
+            is_cancelled,
+        )?;
+        ensure_index_persistence_active(is_cancelled())?;
         timing.fts_bulk_build += fts_started.elapsed();
         return Ok(false);
     }
-    let start_bulk_build = !has_entries && entry_count == 0 && active_rows == 0;
+    // Small rebuilds update existing postings via triggers. Avoid an extra
+    // completion transaction when the catalog is under one FTS batch.
+    let start_bulk_build = entry_count == 0
+        && active_rows == 0
+        && (allow_stale_rows
+            || !transaction.query_row(
+                "SELECT EXISTS(SELECT 1 FROM global_entries WHERE volume_id=?1)",
+                [&owner.volume_id],
+                |row| row.get::<_, bool>(0),
+            )?);
     if start_bulk_build {
+        // Stale rows still have FTS postings. The existing triggers maintain
+        // every row through this fence (including reactivated rows). Only new
+        // rowids above it are deferred. Capture the fence under the writer lock.
         transaction.execute(
-            "UPDATE global_volumes SET fts_bulk_build=1, fts_bulk_cursor=0
+            "UPDATE global_volumes SET fts_bulk_build=1,
+                 fts_bulk_cursor=COALESCE((SELECT MAX(rowid) FROM global_entries),0)
              WHERE id=?1 AND operation_revision=?2 AND operation_owner_id=?3
                AND operation_state='running'",
             params![owner.volume_id, owner.revision, owner.operation_id],
@@ -3708,6 +4048,7 @@ fn global_index_operation_snapshot_allows_claim(
     existing_owner_locally_active: bool,
     route: SourceOperationRoute,
     process_is_alive: &mut impl FnMut(i64, i64) -> Option<bool>,
+    service_stopped: impl FnOnce(i64) -> bool,
 ) -> bool {
     if snapshot.owner_id.is_none() {
         // An ownerless row should not retain fragments of a previous owner.
@@ -3747,13 +4088,6 @@ fn global_index_operation_snapshot_allows_claim(
     }
 
     let unresolved_service_owner = owner_route == "service";
-    // A Direct request cannot prove that a previously admitted Service
-    // operation stopped. Only a new validated Service admission may reconcile
-    // the durable Service owner.
-    if unresolved_service_owner && route != SourceOperationRoute::Service {
-        return false;
-    }
-
     let same_process = owner_pid == current_pid && owner_started_at == current_started_at;
     let owner_alive = if same_process {
         false
@@ -3765,6 +4099,17 @@ fn global_index_operation_snapshot_allows_claim(
         };
         owner_alive
     };
+
+    if unresolved_service_owner && route != SourceOperationRoute::Service {
+        // Never replay the uncertain request. A later, definitely unsent
+        // operation needs independent proof that both writers stopped. Probe
+        // outside the transaction, then CAS the exact snapshot as usual.
+        return route == SourceOperationRoute::Direct
+            && !owner_alive
+            && owner_pid > 0
+            && owner_started_at > 0
+            && service_stopped(owner_pid);
+    }
 
     let admitted_service_recovery =
         route == SourceOperationRoute::Service && unresolved_service_owner;

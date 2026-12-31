@@ -134,6 +134,39 @@ struct StagingFile<'a> {
     retained: bool,
 }
 
+/// Publish only an encoder-generated image. The journal, source validation and
+/// final target identity stay with the ordinary create-file operation.
+pub(crate) fn publish_image_copy(
+    parent: &VerifiedDirectory,
+    name: &std::ffi::OsStr,
+    png: &[u8],
+    cancel: Option<&AtomicBool>,
+    source_current: impl FnOnce() -> bool,
+) -> Result<(), AtomicMoveError> {
+    let mut stage = StagingFile::create(parent, name)?;
+    stage.verified_identity = Some(super::image_copy::write_verified_png(
+        &mut stage.handle,
+        &stage.path,
+        png,
+        cancel,
+    )?);
+    stage.verify_path_binding(cancel)?;
+    parent.ensure_unchanged().map_err(map_directory_error)?;
+    if !source_current() {
+        return Err(AtomicMoveError::SourceChanged);
+    }
+    if is_cancelled(cancel) {
+        return Err(AtomicMoveError::Cancelled);
+    }
+    stage.commit_noreplace(name)?;
+    parent
+        .sync()
+        .map_err(|_| AtomicMoveError::TargetCommittedDurabilityUnknown)?;
+    stage
+        .verify_committed(cancel)
+        .map_err(|_| AtomicMoveError::TargetCommittedDurabilityUnknown)
+}
+
 impl<'a> StagingFile<'a> {
     fn create(
         parent: &'a VerifiedDirectory,
@@ -568,8 +601,10 @@ pub(crate) fn copy_commit_claim(
         if claim.kind() == ClaimedEntryKind::Directory {
             return copy_directory_claim(claim, target_parent, target_name, cancel, observer);
         }
-        let _ = claim.rollback_to_original();
-        return Err(AtomicMoveError::CrossVolumeDirectoryMoveUnsupported);
+        return rollback_before_publish(
+            claim,
+            AtomicMoveError::CrossVolumeDirectoryMoveUnsupported,
+        );
     }
     if is_cancelled(cancel) {
         return rollback_before_publish(claim, AtomicMoveError::Cancelled);
@@ -2142,6 +2177,8 @@ fn windows_handle_entry_info(handle: &File) -> Result<WindowsHandleEntryInfo, At
     if unsafe { GetFileInformationByHandle(handle.as_raw_handle(), &mut info) } == 0 {
         return Err(AtomicMoveError::Io(io::Error::last_os_error()));
     }
+    cloud_metadata::ensure_tree_entry_available(handle, info.dwFileAttributes)
+        .map_err(AtomicMoveError::Io)?;
     Ok(WindowsHandleEntryInfo {
         is_directory: info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY != 0,
         unsupported_reparse: cloud_metadata::unsupported_reparse_handle(handle)
@@ -2263,6 +2300,9 @@ fn open_windows_child_for_tree(
         } else {
             FILE_READ_DATA
         };
+    // FILE_OPEN_NO_RECALL is not a valid directory option on NTFS.
+    // Inspect the reparse point itself and check availability on the handle
+    // before traversing a child or reading its data.
     let options = FILE_OPEN_REPARSE_POINT
         | FILE_SYNCHRONOUS_IO_NONALERT
         | if is_directory {
@@ -2719,7 +2759,7 @@ fn create_staging_handle(parent: &VerifiedDirectory, name: &std::ffi::OsStr) -> 
         .open(parent.path().join(name))
 }
 
-fn map_identity_error(error: identity::IdentityError) -> AtomicMoveError {
+pub(super) fn map_identity_error(error: identity::IdentityError) -> AtomicMoveError {
     match error {
         identity::IdentityError::SourceMissing => AtomicMoveError::SourceMissing,
         identity::IdentityError::Symlink => AtomicMoveError::ReparsePoint,
@@ -3195,7 +3235,10 @@ mod tests {
         let mut observer = |event: crate::fs_safety::FileOperationEvent| {
             match event {
                 crate::fs_safety::FileOperationEvent::CopySession(_) => {}
-                crate::fs_safety::FileOperationEvent::DurableRange(_) => unreachable!(),
+                crate::fs_safety::FileOperationEvent::DurableRange(_)
+                | crate::fs_safety::FileOperationEvent::ReplacementPrepared { .. } => {
+                    unreachable!()
+                }
                 crate::fs_safety::FileOperationEvent::Phase(phase) => phases.push(phase),
                 crate::fs_safety::FileOperationEvent::Progress(progress) => {
                     progress_events.push(progress)

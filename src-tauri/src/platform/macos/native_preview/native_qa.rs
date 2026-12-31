@@ -24,15 +24,26 @@ use crate::file_workspace::{
     },
 };
 use crate::scheduler::{PermissiveResourcePolicy, SchedulerConfig, WorkScheduler};
-use objc2::{MainThreadMarker, MainThreadOnly};
+use objc2::{rc::Retained, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{NSApplication, NSView};
 use objc2_foundation::{NSPoint, NSRect, NSSize};
 use std::{
+    cell::RefCell,
     fs,
     path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, Instant},
 };
+
+thread_local! {
+    static HARNESS_PARENT: RefCell<Option<Retained<NSView>>> = const { RefCell::new(None) };
+}
+
+pub(super) fn harness_parent(_: MainThreadMarker) -> Result<Retained<NSView>, String> {
+    HARNESS_PARENT
+        .with(|parent| parent.borrow().clone())
+        .ok_or_else(|| "native_qa_parent_unavailable".to_string())
+}
 
 pub(super) fn harness_dispatcher() -> view::MainThreadDispatcher {
     Arc::new(|task| {
@@ -144,6 +155,7 @@ struct HarnessHostGuard(MacQuickLookPreviewHost);
 impl Drop for HarnessHostGuard {
     fn drop(&mut self) {
         let _ = self.0.dispose();
+        HARNESS_PARENT.take();
     }
 }
 
@@ -263,7 +275,7 @@ pub(super) fn run_native_preview_lifecycle_harness() -> Result<(), String> {
         NSView::alloc(marker),
         NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(800.0, 600.0)),
     );
-    let parent_ptr = (&*parent as *const NSView) as usize;
+    HARNESS_PARENT.set(Some(parent.clone()));
     let host = MacQuickLookPreviewHost::new();
     let _host_guard = HarnessHostGuard(host.clone());
     view::reset_native_view_metrics();
@@ -281,44 +293,24 @@ pub(super) fn run_native_preview_lifecycle_harness() -> Result<(), String> {
         },
     );
     let staged_a = handle_a.staged_path.clone();
-    host.attach_for_harness(
-        parent_ptr,
-        Arc::clone(&access_a.registry),
-        &snapshot_a,
-        &presentation_a,
-    )?;
+    host.attach_for_harness(Arc::clone(&access_a.registry), &snapshot_a, &presentation_a)?;
     let view_a = host
         .current_view_id()
         .ok_or_else(|| "native_qa_view_a_missing".to_string())?;
-    if !view::native_view_is_attached(view_a) {
+    if !view::native_view_is_attached(view_a, &parent) {
         return Err("native_qa_view_a_not_attached".to_string());
     }
     let mut resized_a = presentation_a.clone();
     resized_a.bounds.width += 20;
     resized_a.bounds.height += 20;
-    host.attach_for_harness(
-        parent_ptr,
-        Arc::clone(&access_a.registry),
-        &snapshot_a,
-        &resized_a,
-    )?;
-    if host.current_view_id() != Some(view_a) || !view::native_view_is_attached(view_a) {
+    host.attach_for_harness(Arc::clone(&access_a.registry), &snapshot_a, &resized_a)?;
+    if host.current_view_id() != Some(view_a) || !view::native_view_is_attached(view_a, &parent) {
         return Err("native_qa_geometry_replaced_view".to_string());
     }
     resized_a.bounds.x += 10;
-    host.update_geometry_for_harness(
-        parent_ptr,
-        Arc::clone(&access_a.registry),
-        &snapshot_a,
-        &resized_a,
-    )?;
+    host.update_geometry_for_harness(Arc::clone(&access_a.registry), &snapshot_a, &resized_a)?;
     resized_a.bounds.y += 10;
-    host.update_geometry_for_harness(
-        parent_ptr,
-        Arc::clone(&access_a.registry),
-        &snapshot_a,
-        &resized_a,
-    )?;
+    host.update_geometry_for_harness(Arc::clone(&access_a.registry), &snapshot_a, &resized_a)?;
 
     let handle_b = access_b.stage("request-b")?;
     let snapshot_b = harness_snapshot(&access_b, "request-b", &handle_b.token);
@@ -333,13 +325,8 @@ pub(super) fn run_native_preview_lifecycle_harness() -> Result<(), String> {
         },
     );
     let staged_b = handle_b.staged_path.clone();
-    host.attach_for_harness(
-        parent_ptr,
-        Arc::clone(&access_b.registry),
-        &snapshot_b,
-        &presentation_b,
-    )?;
-    if view::native_view_is_attached(view_a) {
+    host.attach_for_harness(Arc::clone(&access_b.registry), &snapshot_b, &presentation_b)?;
+    if view::native_view_is_attached(view_a, &parent) {
         return Err("native_qa_switch_left_old_view_attached".to_string());
     }
     if staged_a.exists() {
@@ -348,27 +335,25 @@ pub(super) fn run_native_preview_lifecycle_harness() -> Result<(), String> {
     let view_b = host
         .current_view_id()
         .ok_or_else(|| "native_qa_view_b_missing".to_string())?;
-    if view_b == view_a || !view::native_view_is_attached(view_b) {
+    if view_b == view_a || !view::native_view_is_attached(view_b, &parent) {
         return Err("native_qa_view_b_not_attached".to_string());
     }
     let mut resized_b = presentation_b.clone();
     resized_b.bounds.width += 12;
-    host.update_geometry_for_harness(
-        parent_ptr,
-        Arc::clone(&access_b.registry),
-        &snapshot_b,
-        &resized_b,
-    )?;
+    host.update_geometry_for_harness(Arc::clone(&access_b.registry), &snapshot_b, &resized_b)?;
     resized_b.bounds.height += 12;
-    host.update_geometry_for_harness(
-        parent_ptr,
-        Arc::clone(&access_b.registry),
-        &snapshot_b,
-        &resized_b,
-    )?;
+    host.update_geometry_for_harness(Arc::clone(&access_b.registry), &snapshot_b, &resized_b)?;
     host.detach("native-qa-preview", Some(&snapshot_b))?;
+    let late_update = view::update_native_view(
+        &|_| Err("native_qa_removed_parent_resolved".to_string()),
+        view_b,
+        resized_b.bounds,
+    );
+    if !matches!(late_update, Err(error) if error == "macos_quick_look_native_view_missing") {
+        return Err("native_qa_removed_view_updated".to_string());
+    }
     if host.current_view_id().is_some()
-        || view::native_view_is_attached(view_b)
+        || view::native_view_is_attached(view_b, &parent)
         || staged_b.exists()
     {
         return Err("native_qa_detach_left_view_or_stage".to_string());
@@ -390,26 +375,16 @@ pub(super) fn run_native_preview_lifecycle_harness() -> Result<(), String> {
             },
         );
         let staged = handle.staged_path.clone();
-        host.attach_for_harness(
-            parent_ptr,
-            Arc::clone(&access_a.registry),
-            &snapshot,
-            &presentation,
-        )?;
+        host.attach_for_harness(Arc::clone(&access_a.registry), &snapshot, &presentation)?;
         let view = host
             .current_view_id()
             .ok_or_else(|| "native_qa_steady_view_missing".to_string())?;
-        host.update_geometry_for_harness(
-            parent_ptr,
-            Arc::clone(&access_a.registry),
-            &snapshot,
-            &presentation,
-        )?;
-        if !view::native_view_is_attached(view) {
+        host.update_geometry_for_harness(Arc::clone(&access_a.registry), &snapshot, &presentation)?;
+        if !view::native_view_is_attached(view, &parent) {
             return Err("native_qa_steady_view_not_attached".to_string());
         }
         host.detach("native-qa-preview", Some(&snapshot))?;
-        if view::native_view_is_attached(view) || staged.exists() {
+        if view::native_view_is_attached(view, &parent) || staged.exists() {
             return Err("native_qa_steady_cleanup_failed".to_string());
         }
     }
@@ -420,6 +395,7 @@ pub(super) fn run_native_preview_lifecycle_harness() -> Result<(), String> {
         || metrics.refreshes != 5
         || metrics.frame_updates < 8
         || metrics.detachments != 5
+        || metrics.closes != 5
     {
         return Err(format!("native_qa_metrics_invalid:{metrics:?}"));
     }

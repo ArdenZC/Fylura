@@ -87,13 +87,16 @@ fn install_copy_pause(registry: &NativePreviewAccessRegistry) -> Arc<CopyPause> 
 }
 
 fn wait_for_queued(scheduler: &crate::scheduler::WorkScheduler) {
-    for _ in 0..10_000 {
-        if scheduler.snapshot().queued_interactive >= 1 {
-            return;
-        }
-        thread::yield_now();
+    // Match the scheduler's own tests. On Windows a fixed number of yields
+    // can elapse before the second worker gets its first time slice.
+    let deadline = Instant::now() + Duration::from_secs(1);
+    while scheduler.snapshot().queued_interactive == 0 {
+        assert!(
+            Instant::now() < deadline,
+            "native preview request did not enter the shared scheduler queue"
+        );
+        thread::sleep(Duration::from_millis(1));
     }
-    panic!("native preview request did not enter the shared scheduler queue");
 }
 
 #[test]

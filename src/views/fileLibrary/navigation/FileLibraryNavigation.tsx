@@ -42,7 +42,7 @@ import type { Translator } from "../../../types/ui";
 import type { KnownLocation } from "../../../api/fileManagementApi";
 import type { LocationDescriptor, LocationKind } from "../../../types/fileWorkspace";
 
-import { detectBrowserPlatform } from "../../../utils/viewHelpers";
+import { detectBrowserPlatform, displayPathWithoutNamespace } from "../../../utils/viewHelpers";
 import type { FileLibraryExperienceController, FileLibraryExperienceState } from "../fileLibraryExperience";
 import { isActivatableLocation, locationAvailabilityLabel } from "../browse/browseSourceOwner";
 import { SideSheet } from "../../shared/ui";
@@ -244,8 +244,9 @@ export function FileLibraryNavigation({
   const recentPlaces = places.entries.filter((entry) => entry.kind === "recent");
   const comparisonPlatform = fileLibraryPathPlatform(platform);
   const isPlaceActive = (targetPath?: string) => {
-    if (state.detachedBrowse || !targetPath || !pane?.routingHint) return false;
-    return sameFileLibraryPath(targetPath, pane.routingHint, comparisonPlatform);
+    if (state.detachedBrowse || !targetPath || !treeCurrentPath) return false;
+    const display = (path: string) => comparisonPlatform === "windows" ? displayPathWithoutNamespace(path) : path;
+    return sameFileLibraryPath(display(targetPath), display(treeCurrentPath), comparisonPlatform);
   };
 
   const openVolume = useCallback((location: KnownLocation) => {
@@ -321,14 +322,14 @@ export function FileLibraryNavigation({
         {isSectionOpen("favorites") ? <div className="file-library-navigation-list">
           {macQuickFavorites.map(({ entry, Icon }) => (
             <button key={entry.key} type="button" className={cn("file-library-navigation-item", isPlaceActive(entry.path) && "is-active")} disabled={!entry.openable}
-              title={entry.path} onClick={() => void places.openPlace(entry)}>
-              <Icon size={15} aria-hidden="true" /><span>{entry.label}</span>
+              title={displayPathWithoutNamespace(entry.path)} onClick={() => void places.openPlace(entry)}>
+              <Icon size={15} aria-hidden="true" /><span>{displayPathWithoutNamespace(entry.label)}</span>
             </button>
           ))}
           {favoritePlaces.map((entry) => (
             <button key={entry.key} type="button" className={cn("file-library-navigation-item", isPlaceActive(entry.path) && "is-active")} disabled={!entry.openable}
-              title={entry.path} onClick={() => void places.openPlace(entry)}>
-              {platform === "darwin" ? <Folder size={15} aria-hidden="true" /> : <Star size={15} aria-hidden="true" />}<span>{entry.label}</span>
+              title={displayPathWithoutNamespace(entry.path)} onClick={() => void places.openPlace(entry)}>
+              {platform === "darwin" ? <Folder size={15} aria-hidden="true" /> : <Star size={15} aria-hidden="true" />}<span>{displayPathWithoutNamespace(entry.label)}</span>
             </button>
           ))}
         </div> : null}
@@ -342,8 +343,8 @@ export function FileLibraryNavigation({
         {isSectionOpen("recent") ? <div className="file-library-navigation-list">
           {recentPlaces.map((entry) => (
             <button key={entry.key} type="button" className={cn("file-library-navigation-item", isPlaceActive(entry.path) && "is-active")} disabled={!entry.openable}
-              title={entry.path} onClick={() => void places.openPlace(entry)}>
-              <Clock3 size={15} aria-hidden="true" /><span>{entry.label}</span>
+              title={displayPathWithoutNamespace(entry.path)} onClick={() => void places.openPlace(entry)}>
+              <Clock3 size={15} aria-hidden="true" /><span>{displayPathWithoutNamespace(entry.label)}</span>
             </button>
           ))}
         </div> : null}
@@ -357,8 +358,8 @@ export function FileLibraryNavigation({
         {isSectionOpen("quick") ? <div className="file-library-navigation-list">
           {windowsQuickAccess.map(({ entry, Icon }) => (
             <button key={entry.key} type="button" className={cn("file-library-navigation-item", isPlaceActive(entry.path) && "is-active")} disabled={!entry.openable}
-              title={entry.path} onClick={() => void places.openPlace(entry)}>
-              <Icon size={15} aria-hidden="true" /><span>{entry.label}</span>
+              title={displayPathWithoutNamespace(entry.path)} onClick={() => void places.openPlace(entry)}>
+              <Icon size={15} aria-hidden="true" /><span>{displayPathWithoutNamespace(entry.label)}</span>
             </button>
           ))}
         </div> : null}

@@ -123,7 +123,7 @@ fn resolve_current_assessment(
                     entry.modified_at_fs, entry.is_stale, volume.enabled
              FROM global_entries entry
              JOIN global_volumes volume ON volume.id = entry.volume_id
-             WHERE entry.path_normalized = ?1 ORDER BY entry.id LIMIT 2",
+             WHERE entry.path_normalized = ?1 AND entry.is_stale = 0 ORDER BY entry.id LIMIT 2",
         )?;
         let rows = statement.query_map(params![normalized_path], |db_row| {
             Ok(GlobalIdentity {

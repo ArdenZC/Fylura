@@ -7,8 +7,6 @@ use crate::{
 };
 #[cfg(all(test, windows))]
 use std::io::Read;
-#[cfg(not(target_os = "macos"))]
-use std::process::Command as ProcessCommand;
 #[cfg(feature = "native-qa")]
 use std::{cell::RefCell, collections::BTreeMap};
 use std::{
@@ -692,26 +690,12 @@ pub fn execute_moves_core_with_progress(
 }
 
 #[command]
-pub fn reveal_in_folder(path: String) -> Result<(), String> {
-    let trimmed = path.trim();
-    if trimmed.is_empty() {
-        return Err("Path cannot be empty.".to_string());
-    }
-
-    #[cfg(target_os = "macos")]
-    {
-        crate::platform::macos::finder::reveal_path(Path::new(trimmed))
-    }
-
-    #[cfg(not(target_os = "macos"))]
-    {
-        let command = build_reveal_command(Path::new(trimmed))?;
-        ProcessCommand::new(command.program)
-            .args(&command.args)
-            .spawn()
-            .map(|_| ())
-            .map_err(|error| format!("Failed to reveal path in file manager: {error}"))
-    }
+pub async fn reveal_in_folder<R: Runtime>(
+    window: WebviewWindow<R>,
+    path: String,
+) -> Result<(), String> {
+    require_main_window(&window)?;
+    reveal_local_path(path).await
 }
 
 #[command]
@@ -805,6 +789,25 @@ pub async fn restore_moves<R: Runtime>(
 
 const RECOVERY_ACTION_FILE_ID: &str = "__zen_canvas_recovery_action__";
 
+fn check_recovery_action_capability(action: &str) -> Result<(), String> {
+    // Source retirement uses the same quarantine as permanent deletion.
+    // Reject unavailable actions before probing the source or journaling.
+    if !crate::runtime_capabilities::PERMANENT_DELETE_AVAILABLE
+        && matches!(
+            action,
+            "delete"
+                | "delete_recovery_item"
+                | "delete-recovery-item"
+                | "retry_cleanup"
+                | "retry_source_retirement"
+                | "retry-source-retirement"
+        )
+    {
+        return Err("permanent_delete_unsupported".to_string());
+    }
+    Ok(())
+}
+
 #[command]
 pub async fn resolve_operation_recovery<R: Runtime>(
     window: WebviewWindow<R>,
@@ -814,6 +817,8 @@ pub async fn resolve_operation_recovery<R: Runtime>(
     request: RecoveryActionRequest,
 ) -> Result<RecoveryActionResult, String> {
     require_main_window(&window)?;
+    let action = request.action.trim().to_ascii_lowercase();
+    check_recovery_action_capability(&action)?;
     let db = db.inner().clone();
     let original = db
         .get_operation_log_by_id(&request.log_id)
@@ -827,7 +832,6 @@ pub async fn resolve_operation_recovery<R: Runtime>(
     {
         return Err("recovery_action_requires_manual_review".to_string());
     }
-    let action = request.action.trim().to_ascii_lowercase();
     let retry_source_cleanup = source_cleanup_recovery
         && matches!(
             action.as_str(),
@@ -842,6 +846,9 @@ pub async fn resolve_operation_recovery<R: Runtime>(
         && expected_claim_path
             .as_deref()
             .is_some_and(|path| fs::symlink_metadata(path).is_ok());
+    let recovering_backup = !source_cleanup_recovery
+        && (original.operation_type == "replace"
+            || (is_copy_replacement_log(&original) && original.operation_phase == "manual_review"));
     let recovery_source_path = if source_cleanup_recovery {
         if recovery_claim_exists {
             PathBuf::from(
@@ -857,7 +864,7 @@ pub async fn resolve_operation_recovery<R: Runtime>(
             // claim pathname as the object to delete.
             PathBuf::from(&original.path_before)
         }
-    } else if original.operation_type == "replace" {
+    } else if recovering_backup {
         replacement_backup_path_for_log(&original)
     } else {
         PathBuf::from(
@@ -866,6 +873,7 @@ pub async fn resolve_operation_recovery<R: Runtime>(
                 .ok_or_else(|| "recovery_claim_missing".to_string())?,
         )
     };
+    let mut backup_identity = None;
     let recovery_identity_matches = if source_cleanup_recovery {
         if recovery_claim_exists {
             source_cleanup_claim_identity_matches(&original, &recovery_source_path)
@@ -874,8 +882,13 @@ pub async fn resolve_operation_recovery<R: Runtime>(
             recovery::journal_identity_matches(&original, &recovery_source_path)
                 .map_err(|_| "recovery_source_identity_unreadable".to_string())?
         }
-    } else if original.operation_type == "replace" {
-        replacement_backup_identity_result(&original, &recovery_source_path).is_ok()
+    } else if recovering_backup {
+        let verified = verified_replacement_backup_identity(&original, &recovery_source_path)
+            .map_err(|_| "recovery_claim_identity_mismatch".to_string())?;
+        // A Recovery action may run later on a worker. Rebind the executor
+        // to the verified object, never a new occupant of the same path.
+        backup_identity = Some(verified);
+        true
     } else {
         restore_claim_identity_matches(&original, &recovery_source_path)
             .map_err(|_| "recovery_claim_identity_unreadable".to_string())?
@@ -960,7 +973,7 @@ pub async fn resolve_operation_recovery<R: Runtime>(
     tauri::async_runtime::spawn_blocking(move || {
         let _guard = guard;
         let emitter = TauriOperationProgressEmitter::new(app);
-        let action_result = execute_moves_with_persistence_with_progress_and_app_data(
+        let action_result = execute_moves_with_precondition(
             &db,
             ExecuteMovesRequest {
                 operations: vec![operation],
@@ -969,6 +982,7 @@ pub async fn resolve_operation_recovery<R: Runtime>(
             &emitter,
             app_data_dir,
             None,
+            backup_identity.map(OperationPrecondition::ExpectedIdentity),
         )?;
         let action_log = action_result
             .logs
@@ -1132,7 +1146,11 @@ fn default_recovery_target_path(
     log: &OperationLogDto,
     recovery_source_path: &Path,
 ) -> Result<PathBuf, String> {
-    let preferred = Path::new(&log.path_before);
+    let preferred = if is_replacement_log(log) && log.operation_phase == "manual_review" {
+        Path::new(&log.path_after)
+    } else {
+        Path::new(&log.path_before)
+    };
     let parent = preferred
         .parent()
         .filter(|path| path.is_dir())
@@ -1671,6 +1689,26 @@ mod tests {
         assert!(source.exists());
         assert_eq!(operation_log_count(&db), 0);
         cleanup_preview_fixture(db, db_path, root);
+    }
+
+    #[test]
+    fn recovery_delete_and_cleanup_aliases_require_quarantine() {
+        for action in [
+            "delete",
+            "delete_recovery_item",
+            "delete-recovery-item",
+            "retry_cleanup",
+            "retry_source_retirement",
+            "retry-source-retirement",
+        ] {
+            assert_eq!(
+                super::check_recovery_action_capability(action).unwrap_err(),
+                "permanent_delete_unsupported"
+            );
+        }
+        for action in ["move", "keep_both", "keep-both"] {
+            assert!(super::check_recovery_action_capability(action).is_ok());
+        }
     }
 
     #[test]
@@ -2591,9 +2629,16 @@ mod tests {
             return;
         }
 
-        let error = validate_target_path(&link.join("escape.txt"))
-            .expect_err("symlink parent must not escape into a protected root");
+        let result = validate_target_path(&link.join("escape.txt"));
+        // A watcher can follow the leftover fixture into the system directory.
+        // Unlink only the directory symlink, including when the assertion fails.
+        #[cfg(windows)]
+        fs::remove_dir(&link).expect("unlink protected-root fixture");
+        #[cfg(unix)]
+        fs::remove_file(&link).expect("unlink protected-root fixture");
+        fs::remove_dir(&root).expect("remove empty fixture");
 
+        let error = result.expect_err("symlink parent must not escape into a protected root");
         assert!(error.contains("protected system location"));
     }
 
@@ -3792,32 +3837,6 @@ mod tests {
         assert_eq!(page.files[0].path, normalize_path(&source));
         assert_eq!(page.files[0].name, "missing-record.txt");
         assert!(source.exists());
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn build_reveal_command_selects_file_with_windows_explorer() {
-        let command = build_reveal_command(Path::new("C:/Users/example/Documents/sample.txt"))
-            .expect("reveal command");
-
-        assert_eq!(command.program, "explorer");
-        assert_eq!(
-            command.args,
-            vec!["/select,C:\\Users\\example\\Documents\\sample.txt"]
-        );
-    }
-
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn build_reveal_command_selects_file_with_macos_open() {
-        let command = build_reveal_command(Path::new("/Users/example/Documents/sample.txt"))
-            .expect("reveal command");
-
-        assert_eq!(command.program, "/usr/bin/open");
-        assert_eq!(
-            command.args,
-            vec!["-R", "/Users/example/Documents/sample.txt"]
-        );
     }
 
     fn create_authoritative_move_fixture() -> (Database, PathBuf, PathBuf, PathBuf, PathBuf, String)

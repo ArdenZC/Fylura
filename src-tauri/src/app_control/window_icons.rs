@@ -77,6 +77,8 @@ fn release(handle: isize) {
 
 pub(super) fn install<R: Runtime>(window: &WebviewWindow<R>) {
     let Ok(handle) = window.hwnd() else { return };
+    // Tauri and the native UI helpers can use different windows-rs versions.
+    let handle = HWND(handle.0);
     let raw = handle.0 as isize;
     let icons = WindowIcons::default();
     // SAFETY: this is the newly built main window, before its first show.

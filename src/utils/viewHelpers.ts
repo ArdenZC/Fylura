@@ -58,11 +58,34 @@ export function compactPath(value: string | null | undefined, maxLength = 42) {
   return `${displayValue.slice(0, Math.max(8, Math.floor(maxLength * 0.42)))}...${displayValue.slice(-Math.max(10, Math.floor(maxLength * 0.42)))}`;
 }
 
+/** Presentation only. Preserve the backend's original routing hint and file identity. */
+export function displayPathWithoutNamespace(path: string) {
+  if (/^[\\/]{2}\?[\\/]UNC[\\/][^\\/]+[\\/][^\\/]+/i.test(path)) {
+    return "\\\\" + path.slice(8).replaceAll("/", "\\");
+  }
+  return path.replace(/^[\\/]{2}\?[\\/](?=[A-Za-z]:[\\/])/, "");
+}
+
 export function formatDisplayPath(path: string, platform?: "windows" | "unix") {
+  const display = platform === "unix" ? path : displayPathWithoutNamespace(path);
   const shouldUseWindowsSeparators = platform
     ? platform === "windows"
-    : /^[A-Za-z]:[\\/]/.test(path) || path.startsWith("\\\\");
-  return shouldUseWindowsSeparators ? path.replace(/[\\/]/g, "\\") : path.replace(/\\/g, "/");
+    : /^[A-Za-z]:[\\/]/.test(display) || display.startsWith("\\\\");
+  return shouldUseWindowsSeparators ? display.replace(/\//g, "\\") : display.replace(/\\/g, "/");
+}
+
+/** For the information panel only. Keep drive roots and UNC shares intact. */
+export function parentDisplayLocation(path: string) {
+  const display = formatDisplayPath(path);
+  const separator = display.includes("\\") ? "\\" : "/";
+  const trimmed = display.replace(/[\\/]+$/, "");
+  if (!trimmed || /^[A-Za-z]:$/.test(trimmed)) return display;
+  if (/^\\\\[^\\]+\\[^\\]+$/.test(trimmed)) return trimmed;
+  const cut = trimmed.lastIndexOf(separator);
+  if (cut < 0) return trimmed;
+  const parent = trimmed.slice(0, cut);
+  if (cut === 0 || /^[A-Za-z]:$/.test(parent)) return parent + separator;
+  return parent.startsWith("\\\\") ? parent.slice(2).split("\\").join(" / ") : parent;
 }
 
 export function libraryScopeLabel(scope: LibraryScope, allLabel: string, emptyLabel: string, maxLength = 64) {
@@ -349,6 +372,7 @@ export function committedLifecycleRecoveryFailure(error: unknown): string | null
 
 export function localizedStableError(error: unknown, t: Translator): string {
   const message = readableError(error);
+  if (message === "ai_credential_recovery_required") return t("aiCredentialRecoveryRequired");
   if (message === "ai_api_key_source_changed_replace_or_clear") return t("aiCredentialSourceChanged");
   if (message === "ai_profile_api_key_source_changed_select_profile") return t("aiProfileCredentialSourceChanged");
   if (message.startsWith("transfer_conflict_type_mismatch")) return t("fmConflictTypeMismatch");

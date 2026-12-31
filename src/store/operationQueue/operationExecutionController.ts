@@ -268,18 +268,34 @@ export async function executeSelected(
       lastExecutionLogs: result.logs,
       selectedOperationIds: new Set()
     }));
+    // The journal has committed. A failed projection must not invite a repeat
+    // execution or erase the authoritative result from the confirmation view.
+    let refreshFailed = false;
+    const refreshSafely = async (refresh: () => Promise<unknown>) => {
+      try {
+        await refresh();
+      } catch {
+        refreshFailed = true;
+      }
+    };
     for (const operation of operations.filter((item) => item.id.startsWith("op-manual-rename-") || item.id.startsWith("op-manual-move-"))) {
       const log = result.logs.find((item) => item.status === "success" && (item.operation_type === "rename" || item.operation_type === "move" || item.operation_type === "move_rename") && item.new_name === operation.new_name && sameJournalLibraryPath(item.source_path, operation.source_path));
-      if (log) await refreshRenamedSelection(operation.fileId, log.path_after);
+      if (log) await refreshSafely(() => refreshRenamedSelection(operation.fileId, log.path_after));
     }
-    await useFileLibraryStore.getState().refresh(useAppStore.getState().searchQuery);
+    await refreshSafely(() => useFileLibraryStore.getState().refresh(useAppStore.getState().searchQuery));
     const previewScope = get().previewScope;
-    if (previewScope) await get().refreshPreviewsForScope(previewScope);
+    if (previewScope) await refreshSafely(() => get().refreshPreviewsForScope(previewScope));
     const succeeded = result.logs.filter((log) => log.status === "success").length;
     const failed = result.logs.filter((log) => log.status === "failed").length;
     const skipped = result.logs.filter((log) => log.status === "skipped").length;
-    if (failed > 0) {
-      useAppStore.getState().showError(`${t("failed")}: ${failed.toLocaleString()}`);
+    const unresolved = result.logs.length === 0 || result.logs.length > failed + skipped + succeeded;
+    if (failed > 0 || unresolved || refreshFailed) {
+      const warnings = [
+        failed > 0 && `${t("failed")}: ${failed.toLocaleString()}`,
+        unresolved && t("fmTaskNeedsReview"),
+        refreshFailed && t("fmRefreshFailed")
+      ];
+      useAppStore.getState().showError(warnings.filter(Boolean).join(" · "));
     } else if (succeeded === 0 && skipped > 0) {
       useAppStore.getState().showSuccess(t("operationCanceled"));
     } else {

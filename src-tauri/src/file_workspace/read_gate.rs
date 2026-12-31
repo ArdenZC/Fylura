@@ -150,12 +150,16 @@ pub enum ReadGateError {
 #[derive(Debug, Clone)]
 pub(crate) struct ResolvedContentSource {
     path: PathBuf,
+    displayed: Option<PhysicalFileIdentity>,
 }
 
 impl ResolvedContentSource {
     #[allow(dead_code)]
     pub(crate) fn from_backend_path(path: PathBuf) -> Self {
-        Self { path }
+        Self {
+            path,
+            displayed: None,
+        }
     }
 }
 
@@ -217,7 +221,14 @@ impl ReadGateSourceResolver for WorkspaceContentSourceResolver {
                     .browse
                     .resolve_entry(&entry_ref)
                     .map_err(map_browse_resolution_error)?;
-                Ok(ResolvedContentSource::from_backend_path(resolved.path))
+                Ok(ResolvedContentSource {
+                    path: resolved.path,
+                    displayed: Some(
+                        resolved
+                            .identity
+                            .ok_or(SourceResolutionError::Unavailable)?,
+                    ),
+                })
             }
             // Host tokens are owned by a native host integration that is not
             // part of W1-07.  Never interpret them as paths.
@@ -512,6 +523,48 @@ impl MaterializationReadGate {
         Ok(self.resolve_eligible(source)?.source_version)
     }
 
+    /// Resolve a sibling without exposing paths or bypassing lease checks on
+    /// the actual read. Check the location before probing file availability.
+    pub(super) fn preview_neighbor(
+        &self,
+        current: &PreviewSourceRef,
+        version: &str,
+        neighbor: &PreviewSourceRef,
+        allowed: impl FnOnce(&Path) -> bool,
+    ) -> Option<(String, u64)> {
+        self.ensure_usable_source(current).ok()?;
+        self.ensure_usable_source(neighbor).ok()?;
+        let origin = self.resolver.resolve_source(current).ok()?.path;
+        let target = self.resolver.resolve_source(neighbor).ok()?.path;
+        if origin.parent()? != target.parent()? || origin == target || !allowed(&target) {
+            return None;
+        }
+        let active = self.resolve_eligible(current).ok()?;
+        if active.path != origin || active.source_version != version {
+            return None;
+        }
+        let candidate = self.resolve_eligible(neighbor).ok()?;
+        (candidate.path == target
+            && candidate.identity.size > 0
+            && candidate.identity.physical_key != active.identity.physical_key)
+            .then_some((candidate.source_version, candidate.identity.size))
+    }
+
+    /// Resolve only a live, readable file of the exact version the user saw.
+    pub(super) fn preview_external_path(
+        &self,
+        source: &PreviewSourceRef,
+        version: &str,
+    ) -> Option<PathBuf> {
+        self.ensure_usable_source(source).ok()?;
+        let current = self.resolve_eligible(source).ok()?;
+        if current.source_version != version {
+            return None;
+        }
+        open_authoritative_file(&current.path, &current.identity).ok()?;
+        Some(current.path)
+    }
+
     /// Reopen through the same platform authority. An already-open handle
     /// can remain readable after an ACL change during a long comparison.
     pub(crate) fn comparison_access_current(
@@ -675,6 +728,13 @@ impl MaterializationReadGate {
             return Err(map_eligibility_to_error(eligibility));
         }
         let identity = capture_physical_identity(&resolved.path).map_err(map_identity_error)?;
+        if resolved
+            .displayed
+            .as_ref()
+            .is_some_and(|expected| !super::browse::same_browse_object(expected, &identity))
+        {
+            return Err(ReadGateError::IdentityChanged);
+        }
         let source_version = source_version_for_identity(&identity)?;
         Ok(EvaluatedSource {
             path: resolved.path,
@@ -2015,6 +2075,7 @@ mod tests {
                 });
             let provider_result = read_result.clone().map(|read| PreviewProviderResult {
                 representation: PreviewRepresentation::Text {
+                    office: None,
                     text: String::from_utf8_lossy(&read.bytes).into_owned(),
                     language: None,
                 },
@@ -2401,6 +2462,7 @@ mod tests {
             PreviewRepresentation::Image {
                 asset_token,
                 media_type,
+                ..
             } => {
                 assert_eq!(media_type, "image/png");
                 asset_token
@@ -2681,6 +2743,7 @@ mod tests {
         assert_eq!(
             outcome.envelope.representation,
             PreviewRepresentation::Text {
+                office: None,
                 text: "hello provider\n世界".to_string(),
                 language: None,
             }

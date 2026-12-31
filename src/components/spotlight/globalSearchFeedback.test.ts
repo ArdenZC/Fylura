@@ -60,6 +60,16 @@ describe("globalSearchFeedback coverage honesty", () => {
     expect(feedback.title).toBe("commandNoResultsTitle");
   });
 
+  it.each(["ready", "partial"])("distinguishes visibility gaps from running jobs on %s sources", (status) => {
+    const feedback = globalSearchFeedback(response({
+      collectionComplete: false,
+      resultState: "partial",
+      indexStatus: { ...response({}).indexStatus, status, collectionComplete: status === "ready" },
+    }), t);
+    expect(feedback.title).toBe("globalIndexStatusPartial");
+    expect(feedback.description).toBe("globalSearchVisibilityPartialDesc");
+  });
+
   it("never claims an empty result when a source needs permission", () => {
     // Review #5678861648 defect 1: this used to render the normal
     // "no results" card because collection_complete ignored the status.

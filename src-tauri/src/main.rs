@@ -5,6 +5,7 @@
 
 mod startup_upgrade;
 
+use fylura_tauri::windows_file_manager::FolderInbox;
 use std::io;
 
 #[cfg(feature = "native-qa")]
@@ -131,12 +132,21 @@ fn main() {
         std::process::exit(1);
     }
 
+    // Handle Explorer-only folders in the invoking process, before a resident
+    // instance can consume the command line. Never put network paths in Browse.
+    #[cfg(all(windows, not(feature = "native-qa")))]
+    if fylura_tauri::windows_file_manager::route_shell_folder(&launch_args) {
+        return;
+    }
+
     let background_launch = fylura_tauri::app_control::is_background_launch_args(&launch_args);
 
     let startup_aborted = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let abort_on_setup = startup_aborted.clone();
     let application = tauri::Builder::default()
+        .register_asynchronous_uri_scheme_protocol("fylura-media", fylura_tauri::file_workspace::integration::media::respond)
         .manage(fylura_tauri::exit_intent::ExitIntentState::default())
+        .manage(FolderInbox::new(&launch_args))
         .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
             let classification =
                 fylura_tauri::app_control::classify_second_instance(&args);
@@ -151,12 +161,17 @@ fn main() {
             );
             match classification.action {
                 fylura_tauri::app_control::SecondInstanceAction::ActivateMain => {
-                    if app.try_state::<fylura_tauri::db::Database>().is_none() {
+                    let folder_requested = app.state::<FolderInbox>().receive(&args);
+                    if app.try_state::<fylura_tauri::db::Database>().is_none()
+                        || app.try_state::<fylura_tauri::app_control::MainWindowLifecycleState>().is_none() {
                         eprintln!("ui_runtime single_instance_main_activation deferred=database_startup");
                         return;
                     }
                     match fylura_tauri::app_control::show_main_window(app) {
                         Ok(()) => {
+                            if folder_requested {
+                                let _ = app.emit_to("main", "windows-folder-available", ());
+                            }
                             let generation = app
                                 .state::<
                                     fylura_tauri::app_control::MainWindowLifecycleState,
@@ -181,6 +196,11 @@ fn main() {
             }
         }))
         .plugin(tauri_plugin_dialog::init())
+        .plugin(
+            tauri_plugin_updater::Builder::new()
+                .pubkey(fylura_tauri::app_updates::public_key())
+                .build(),
+        )
         .plugin(
             tauri_plugin_autostart::Builder::new()
                 .app_name("Fylura")
@@ -263,8 +283,10 @@ fn main() {
             if let Err(error) = global_index_coordinator.start() {
                 eprintln!("Global index startup failed (non-fatal): {error}");
             }
-            let managed_ai_worker = ManagedAiWorker::start(db.clone());
-            app.manage(managed_ai_worker);
+            match ManagedAiWorker::start(db.clone()) {
+                Ok(worker) => { app.manage(worker); }
+                Err(error) => eprintln!("Managed AI worker unavailable: {error}"),
+            }
             app.manage(ScanJobManager::default());
             let dedupe_jobs = DedupeJobManager::default();
             app.manage(dedupe_jobs.clone());
@@ -276,7 +298,9 @@ fn main() {
             ) {
                 eprintln!("Dedupe dispatch recovery failed (non-fatal): {error}");
             }
-            app.manage(OperationCancellationToken::default());
+            app.manage(OperationCancellationToken::for_app(
+                &app.state::<fylura_tauri::exit_intent::ExitIntentState>(),
+            ));
             app.manage(AIClassificationCancellationToken::default());
             app.manage(FileWatcherManager::default());
             app.manage(fylura_tauri::storage_analyzer::CleanupRestoreState::default());
@@ -427,13 +451,14 @@ fn main() {
                                     .map_err(|error| error.to_string())?;
                                 Ok(())
                             }
-                            MacLifecycleEvent::DidWake
-                            | MacLifecycleEvent::DidMount
-                            | MacLifecycleEvent::DidUnmount
-                            | MacLifecycleEvent::VolumeChanged => {
-                                app_handle
-                                    .state::<fylura_tauri::db::AutomationTriggerCoordinator>()
-                                    .pause();
+                            MacLifecycleEvent::DidMount | MacLifecycleEvent::VolumeChanged => {
+                                // A topology hint is not a process restart. In particular,
+                                // do not mark live analysis/scan runs as interrupted.
+                                lifecycle_coordinator.notify_runtime_resume();
+                                Ok(())
+                            }
+                            MacLifecycleEvent::DidWake | MacLifecycleEvent::DidUnmount => {
+                                let recovery = (|| -> Result<(), String> {
                                 db.recover_dedupe_runs().map_err(|error| error.to_string())?;
                                 db.recover_analysis_runs().map_err(|error| error.to_string())?;
                                 db.recover_content_runs().map_err(|error| error.to_string())?;
@@ -459,13 +484,16 @@ fn main() {
                                     app_handle.state::<DedupeJobManager>().inner().clone(),
                                 )
                                 .map_err(|error| error.to_string())?;
-                                lifecycle_coordinator
-                                    .resume()
-                                    .map_err(|error| error.to_string())?;
+                                Ok(())
+                                })();
+                                // Resume admission even if a separate reconciliation
+                                // failed. The failed domain retains its recovery state.
+                                let index = lifecycle_coordinator.resume()
+                                    .map_err(|error| error.to_string());
                                 app_handle
                                     .state::<fylura_tauri::db::AutomationTriggerCoordinator>()
                                     .resume();
-                                Ok(())
+                                recovery.and(index)
                             }
                         }
                     },
@@ -473,13 +501,10 @@ fn main() {
                 .map_err(|error| error.to_string())?;
             #[cfg(target_os = "macos")]
             qualification_startup_checkpoint("mac_lifecycle_ready");
-            #[cfg(target_os = "macos")]
-            fylura_tauri::scheduler::WorkScheduler::global()
-                .set_native_policy_notifications_available(true);
             app.manage(lifecycle);
             #[cfg(all(target_os = "windows", feature = "native-qa"))]
             fylura_tauri::native_resident_lifecycle_qa::install(app.handle()).map_err(io::Error::other)?;
-            if !background_launch {
+            if !background_launch || app.state::<FolderInbox>().pending() {
                 fylura_tauri::app_control::show_main_window(app.handle())
                     .map_err(io::Error::other)?;
             }
@@ -496,7 +521,7 @@ fn main() {
             qualification_startup_checkpoint("setup_complete");
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![
+        .invoke_handler(fylura_tauri::window_auth::guarded_handler(tauri::generate_handler![
             fylura_tauri::db::init_db,
             fylura_tauri::db::insert_file,
             fylura_tauri::db::remove_files_by_paths,
@@ -634,6 +659,11 @@ fn main() {
             fylura_tauri::app_control::acknowledge_search_navigation,
             fylura_tauri::app_control::get_global_hotkey_status,
             fylura_tauri::app_control::register_global_search_hotkey,
+            fylura_tauri::app_updates::check_app_update,
+            fylura_tauri::app_updates::install_app_update,
+            fylura_tauri::windows_file_manager::get_windows_file_manager_status,
+            fylura_tauri::windows_file_manager::set_windows_file_manager,
+            fylura_tauri::windows_file_manager::take_windows_folder_request,
             fylura_tauri::scanner::start_managed_scan,
             fylura_tauri::scanner::cancel_scan_run,
             fylura_tauri::scanner::get_managed_scan_snapshot,
@@ -725,6 +755,8 @@ fn main() {
             fylura_tauri::file_workspace::integration::commands::file_workspace_preview_cancel,
             fylura_tauri::file_workspace::integration::commands::file_workspace_preview_dispose,
             fylura_tauri::file_workspace::integration::commands::file_workspace_preview_switch_source,
+            fylura_tauri::file_workspace::integration::commands::file_workspace_preview_preload,
+            fylura_tauri::file_workspace::integration::commands::file_workspace_preview_open_external,
             fylura_tauri::file_workspace::integration::commands::file_workspace_preview_asset_request,
             fylura_tauri::file_ops::execute_moves,
             fylura_tauri::file_ops::materialize_provider_preview,
@@ -743,7 +775,7 @@ fn main() {
             fylura_tauri::storage_analyzer::preview_restore_cleanup_trash,
             fylura_tauri::storage_analyzer::restore_cleanup_trash_items,
             fylura_tauri::storage_analyzer::cancel_cleanup_restore
-        ])
+        ]))
         .build(tauri::generate_context!());
     let application = match application {
         Ok(application) => application,
@@ -787,62 +819,31 @@ fn main() {
                 let shutdown_invoked = std::cell::Cell::new(false);
                 let action = exit_intent.dispatch_exit_requested(
                     code,
-                    || {
-                        api.prevent_exit();
-                        #[cfg(feature = "native-qa")]
-                        fylura_tauri::app_control::trace_resident_lifecycle(
-                            app,
-                            "exit_action",
-                            "action=StayResident prevent_exit=true shutdown=false",
-                        );
-                    },
+                    || api.prevent_exit(),
                     || {
                         #[cfg(feature = "native-qa")]
-                        {
-                            shutdown_invoked.set(true);
-                            fylura_tauri::app_control::trace_resident_lifecycle(
-                                app,
-                                "exit_action",
-                                "action=Exit prevent_exit=false shutdown=true",
-                            );
-                        }
-                        if let Some(automation) =
-                            app.try_state::<fylura_tauri::db::AutomationTriggerCoordinator>()
-                        {
-                            automation.shutdown();
-                            #[cfg(feature = "native-qa")]
-                            fylura_tauri::app_control::trace_resident_lifecycle(
-                                app,
-                                "automation_shutdown",
-                                "",
-                            );
-                        }
-                        if let Some(coordinator) = app.try_state::<GlobalIndexCoordinator>() {
-                            if let Err(error) = coordinator.shutdown() {
-                                eprintln!("Global index shutdown failed (non-fatal): {error}");
+                        shutdown_invoked.set(true);
+                        let app = app.clone();
+                        tauri::async_runtime::spawn_blocking(move || {
+                            let stopped =
+                                fylura_tauri::app_control::shutdown_resident_owners(&app).is_ok();
+                            app.state::<fylura_tauri::exit_intent::ExitIntentState>()
+                                .finish_shutdown(stopped);
+                            if stopped {
+                                app.exit(code.unwrap_or(0));
                             }
-                        }
-                        #[cfg(feature = "native-qa")]
-                        fylura_tauri::app_control::trace_resident_lifecycle(
-                            app,
-                            "global_index_shutdown",
-                            "",
-                        );
-                        if let Some(worker) = app.try_state::<ManagedAiWorker>() {
-                            worker.shutdown();
-                            #[cfg(feature = "native-qa")]
-                            fylura_tauri::app_control::trace_resident_lifecycle(
-                                app,
-                                "managed_ai_shutdown",
-                                "",
-                            );
-                        }
-                        if let Some(lifecycle) = app.try_state::<
-                                fylura_tauri::platform::macos::lifecycle::MacLifecycleController,
-                            >() {
-                                lifecycle.stop();
-                            }
+                        });
                     },
+                );
+                #[cfg(feature = "native-qa")]
+                fylura_tauri::app_control::trace_resident_lifecycle(
+                    app,
+                    "exit_action",
+                    &format!(
+                        "action={action:?} prevent_exit={} shutdown={}",
+                        action == fylura_tauri::exit_intent::ExitRequestedAction::StayResident,
+                        shutdown_invoked.get()
+                    ),
                 );
                 #[cfg(feature = "native-qa")]
                 fylura_tauri::app_control::trace_resident_lifecycle(

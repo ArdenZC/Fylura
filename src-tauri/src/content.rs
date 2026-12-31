@@ -11,8 +11,8 @@ use crate::{
         provider::AIProvider,
         schema::{AIChatMessage, AIChatRequest, AIProviderKind, AIProviderOptions},
         settings::{
-            get_ai_settings_for_db, normalize_ai_settings, provider_for_settings,
-            validate_ai_settings,
+            ai_settings_revision_on, get_ai_settings_for_db_with_revision, normalize_ai_settings,
+            provider_for_settings, validate_ai_settings,
         },
         trace::{AITraceContext, AITraceOperation},
     },
@@ -54,6 +54,11 @@ use zip::ZipArchive;
 mod commands;
 mod eligibility;
 mod extractors;
+mod office_layout;
+mod office_visual;
+pub(crate) use office_visual::portable;
+pub use office_visual::OfficeLayout;
+pub(crate) use office_visual::{OfficeAsset, OfficePage};
 mod policy;
 mod preview;
 mod repository;
@@ -79,13 +84,16 @@ use types::*;
 
 const CONTENT_VERSION: i32 = 1;
 const EXTRACTOR_VERSION: &str = "content-extractor-v1";
-const XLSX_VERSION: &str = "content-xlsx-referenced-cells-v2";
+const XLSX_VERSION: &str = "content-xlsx-visible-values-v3";
+const PPTX_VERSION: &str = "content-pptx-visible-slides-v2";
+const PDF_VERSION: &str = "content-pdf-xref-pages-v3";
 
 fn extractor_version(family: &str) -> &'static str {
-    if family == "xlsx" {
-        XLSX_VERSION
-    } else {
-        EXTRACTOR_VERSION
+    match family {
+        "xlsx" => XLSX_VERSION,
+        "pptx" => PPTX_VERSION,
+        "pdf_text" => PDF_VERSION,
+        _ => EXTRACTOR_VERSION,
     }
 }
 const DEFAULT_MAX_BYTES: i64 = 8 * 1024 * 1024;
@@ -704,27 +712,29 @@ impl Database {
         let mut db_conn = self.conn()?;
         let conn = db_conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let now = crate::db::current_unix_seconds();
-        // XLSX v1 could emit unreferenced strings. Purge both FTS and derived
-        // fields atomically before admitting requests. Preserve only the stale
-        // artifact identity for explicit policy-checked rebuild, never relabel it.
-        conn.execute(
-            "DELETE FROM content_artifact_fts WHERE artifact_id IN (
-               SELECT id FROM content_artifacts WHERE extractor_family='xlsx' AND extractor_version<>?1)",
-            [XLSX_VERSION],
-        )?;
-        conn.execute(
-            "UPDATE content_artifacts SET status='stale', revision=revision+1,
-               summary=NULL, keywords_json='[]', raw_text=NULL, text_retained=0,
-               language=NULL, provenance_json='{}', updated_at=?1
-             WHERE extractor_family='xlsx' AND extractor_version<>?2 AND
-               (status<>'stale' OR summary IS NOT NULL OR keywords_json<>'[]'
-                OR raw_text IS NOT NULL OR text_retained<>0 OR language IS NOT NULL OR provenance_json<>'{}')",
-            params![now, XLSX_VERSION],
-        )?;
+        // Older Office/PDF extractors could emit unreferenced text. Scrub
+        // derived fields and FTS together, preserving stale identity only.
+        for family in ["xlsx", "pptx", "pdf_text"] {
+            let version = extractor_version(family);
+            conn.execute(
+                "DELETE FROM content_artifact_fts WHERE artifact_id IN (
+                   SELECT id FROM content_artifacts WHERE extractor_family=?1 AND extractor_version<>?2)",
+                params![family,version],
+            )?;
+            conn.execute(
+                "UPDATE content_artifacts SET status='stale', revision=revision+1,
+                   summary=NULL, keywords_json='[]', raw_text=NULL, text_retained=0,
+                   language=NULL, provenance_json='{}', updated_at=?1
+                 WHERE extractor_family=?2 AND extractor_version<>?3 AND
+                   (status<>'stale' OR summary IS NOT NULL OR keywords_json<>'[]'
+                    OR raw_text IS NOT NULL OR text_retained<>0 OR language IS NOT NULL OR provenance_json<>'{}')",
+                params![now,family,version],
+            )?;
+        }
         conn.execute(
             "UPDATE content_artifacts SET status='stale', revision=revision+1,
                     updated_at=?1
-             WHERE status='current' AND extractor_family<>'xlsx' AND extractor_version <> ?2",
+             WHERE status='current' AND extractor_family NOT IN ('xlsx','pptx','pdf_text') AND extractor_version <> ?2",
             params![now, EXTRACTOR_VERSION],
         )?;
         let changed = conn.execute(
@@ -907,35 +917,38 @@ impl Database {
         manager: Option<&ContentRunManager>,
     ) -> Result<ContentRunDto, DbError> {
         validate_start_request(&request)?;
-        let mut conn = self.conn()?;
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let snapshot = build_content_snapshot(
-            &tx,
-            ContentPreviewRequest {
-                version: request.version,
-                request_id: request.request_id.clone(),
-                scope: request.scope.clone(),
-                selection_file_ids: request.selection_file_ids.clone(),
-                mode: request.mode.clone(),
-                expected_library_revision: request.expected_library_revision,
-                expected_policy_revisions: request.expected_policy_revisions.clone(),
-                provider_mode: request.provider_mode.clone(),
-            },
-        )?;
-        let selected_file_ids = snapshot
-            .candidates
-            .iter()
-            .map(|candidate| candidate.id.clone())
-            .collect::<Vec<_>>();
-        let preview = snapshot.preview;
-        if !request.confirmed || preview.preview_fingerprint != request.preview_fingerprint {
-            return Err(DbError::Validation(
-                "content_preview_confirmation_or_revision_required".into(),
-            ));
-        }
+        let confirmed_snapshot = |conn: &Connection| -> Result<ContentSnapshot, DbError> {
+            let snapshot = build_content_snapshot(
+                conn,
+                ContentPreviewRequest {
+                    version: request.version,
+                    request_id: request.request_id.clone(),
+                    scope: request.scope.clone(),
+                    selection_file_ids: request.selection_file_ids.clone(),
+                    mode: request.mode.clone(),
+                    expected_library_revision: request.expected_library_revision,
+                    expected_policy_revisions: request.expected_policy_revisions.clone(),
+                    provider_mode: request.provider_mode.clone(),
+                },
+            )?;
+            if !request.confirmed
+                || snapshot.preview.preview_fingerprint != request.preview_fingerprint
+            {
+                return Err(DbError::Validation(
+                    "content_preview_confirmation_or_revision_required".into(),
+                ));
+            }
+            Ok(snapshot)
+        };
         let provider_requested =
             matches!(request.mode.as_str(), "understand" | "local_and_understand");
-        if provider_requested {
+        // Check the confirmed selection before accessing credentials. Return the
+        // lease first: a credential migration or concurrent save may need a writer.
+        let provider_settings_revision = if provider_requested {
+            let preview = {
+                let conn = self.conn()?;
+                confirmed_snapshot(&conn)?.preview
+            };
             if request.provider_mode != "existing_interactive_provider" {
                 return Err(DbError::Validation(
                     "content_provider_not_configured_for_this_run".into(),
@@ -946,13 +959,33 @@ impl Database {
                     "content_understanding_item_limit_exceeded".into(),
                 ));
             }
-            let settings = normalize_ai_settings(get_ai_settings_for_db(self)?);
-            if !content_provider_is_configured(&settings) {
+            let (settings, revision) = get_ai_settings_for_db_with_revision(self)?;
+            if !content_provider_is_configured(&normalize_ai_settings(settings)) {
                 return Err(DbError::Validation(
                     "content_provider_not_configured_for_this_run".into(),
                 ));
             }
+            Some(revision)
+        } else {
+            None
+        };
+        let mut conn = self.conn()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        // The transaction must still see the same preview and provider.
+        let snapshot = confirmed_snapshot(&tx)?;
+        if let Some(revision) = &provider_settings_revision {
+            if ai_settings_revision_on(&tx)? != *revision {
+                return Err(DbError::Validation(
+                    "content_provider_configuration_changed".into(),
+                ));
+            }
         }
+        let selected_file_ids = snapshot
+            .candidates
+            .iter()
+            .map(|candidate| candidate.id.clone())
+            .collect::<Vec<_>>();
+        let preview = snapshot.preview;
         if preview.exact_count > MAX_ITEMS as i64
             || snapshot.candidates.len() != preview.exact_count as usize
         {
@@ -1041,7 +1074,6 @@ impl Database {
         )?;
         tx.commit()?;
 
-        let conn = self.conn()?;
         conn.execute(
             "UPDATE content_runs SET status='running', revision=revision+1, updated_at=?2
              WHERE id=?1 AND status='ready'",
@@ -1072,7 +1104,7 @@ impl Database {
                 }
             }
             if !artifact_ids.is_empty() {
-                self.understand_content_artifacts_with_cancellation(
+                self.understand_content_artifacts_with_controls(
                     UnderstandContentArtifactsRequest {
                         version: CONTENT_VERSION,
                         artifact_ids,
@@ -1084,7 +1116,10 @@ impl Database {
                             .map(|run| run.revision),
                         confirmed: request.confirmed,
                     },
-                    &run_cancellation,
+                    None,
+                    None,
+                    Some(&run_cancellation),
+                    provider_settings_revision.as_deref(),
                 )?;
             }
             return self.get_content_run(&run_id);
@@ -1695,6 +1730,7 @@ impl Database {
             },
         )?
         .preview;
+        drop(conn);
         let run_request = StartContentRunRequest {
             version: CONTENT_VERSION,
             request_id: format!("rebuild-{}", uuid::Uuid::new_v4()),
@@ -1948,7 +1984,13 @@ impl Database {
         request: UnderstandContentArtifactsRequest,
         cancellation: &CancellationToken,
     ) -> Result<ContentUnderstandingResultDto, DbError> {
-        self.understand_content_artifacts_with_controls(request, None, None, Some(cancellation))
+        self.understand_content_artifacts_with_controls(
+            request,
+            None,
+            None,
+            Some(cancellation),
+            None,
+        )
     }
 
     #[cfg(test)]
@@ -1963,6 +2005,7 @@ impl Database {
             provider_override,
             before_provider_send,
             None,
+            None,
         )
     }
 
@@ -1972,6 +2015,7 @@ impl Database {
         provider_override: Option<&dyn AIProvider>,
         before_provider_send: Option<&dyn Fn()>,
         cancellation: Option<&CancellationToken>,
+        expected_settings_revision: Option<&str>,
     ) -> Result<ContentUnderstandingResultDto, DbError> {
         let run_id = request
             .run_id
@@ -2013,10 +2057,14 @@ impl Database {
         // Resolve and validate every provider dependency before claiming the
         // durable run owner. A malformed/disabled provider must be retryable
         // without leaving a committed owner or advancing the run revision.
-        let settings =
-            normalize_ai_settings(get_ai_settings_for_db(self).map_err(|_| {
-                DbError::Validation("content_provider_configuration_invalid".into())
-            })?);
+        let (settings, settings_revision) = get_ai_settings_for_db_with_revision(self)
+            .map_err(|_| DbError::Validation("content_provider_configuration_invalid".into()))?;
+        if expected_settings_revision.is_some_and(|revision| revision != settings_revision) {
+            return Err(DbError::Validation(
+                "content_provider_configuration_changed".into(),
+            ));
+        }
+        let settings = normalize_ai_settings(settings);
         if !content_provider_is_configured(&settings) {
             return Err(DbError::Validation(
                 "content_provider_not_configured_for_this_run".into(),
@@ -2212,6 +2260,7 @@ impl Database {
                     &policy,
                     &run_claim,
                     &item_claim,
+                    &settings_revision,
                 ) {
                     blocked += 1;
                     first_reason.get_or_insert_with(|| content_error_code(&error));
@@ -2228,7 +2277,7 @@ impl Database {
                     "schemaVersion": "content_understanding_v1",
                     "text": payload,
                 });
-                let raw = match provider.chat_json(AIChatRequest {
+                let raw = match provider.chat_json_with_cancellation(AIChatRequest {
                 messages: vec![
                     AIChatMessage {
                         role: "system".into(),
@@ -2258,7 +2307,7 @@ impl Database {
                     }),
                     ..Default::default()
                 },
-            }) {
+            }, &|| cancellation.is_some_and(CancellationToken::is_cancelled)) {
                 Ok(raw) => raw,
                 Err(error) => {
                     blocked += 1;
@@ -2600,6 +2649,7 @@ impl Database {
         policy: &ContentScopePolicyDto,
         run_claim: &ProviderRunClaim,
         item_claim: &ProviderItemClaim,
+        settings_revision: &str,
     ) -> Result<(), DbError> {
         let root_id = artifact
             .root_id
@@ -2660,6 +2710,11 @@ impl Database {
         {
             return Err(DbError::Validation(
                 "content_artifact_revision_conflict".into(),
+            ));
+        }
+        if ai_settings_revision_on(&conn)? != settings_revision {
+            return Err(DbError::Validation(
+                "content_provider_configuration_changed".into(),
             ));
         }
         Ok(())
@@ -2763,6 +2818,7 @@ impl Database {
             policy.policy_revision,
             policy,
         )?;
+        drop(conn);
         let extraction = extract_candidate(&candidate, policy, &root_path)?;
         if extraction.status != "completed" {
             return Err(DbError::Validation(
@@ -3068,14 +3124,16 @@ impl Database {
                 match expected {
                     Ok(expected) => {
                         let conn = self.conn()?;
-                        match revalidate_content_boundary(
+                        let boundary = revalidate_content_boundary(
                             &conn,
                             candidate,
                             request.expected_library_revision,
                             expected.root_revision,
                             expected.policy_revision,
                             &policy,
-                        ) {
+                        );
+                        drop(conn);
+                        match boundary {
                             Ok(root_path) => extract_candidate_with_pdf_hook(
                                 candidate,
                                 &policy,
@@ -3568,11 +3626,10 @@ where
         "SELECT f.id, f.path, f.name, f.extension, f.size, f.mtime, f.is_dir,
                 f.content_hash,
                 (SELECT sr.id FROM scan_roots sr WHERE sr.source_kind='file_library'
-                 AND (f.path=sr.normalized_path
-                      OR f.path LIKE sr.normalized_path || '/%'
-                      OR f.path LIKE sr.normalized_path || '\\%')
+                 AND {contains_file}
                  ORDER BY length(sr.normalized_path) DESC LIMIT 1)
-         FROM files f WHERE {clause} ORDER BY f.id{limit_sql}"
+         FROM files f WHERE {clause} ORDER BY f.id{limit_sql}",
+        contains_file = crate::db::SCAN_ROOT_CONTAINS_FILE
     );
     let mut stmt = conn.prepare(&sql)?;
     let mut rows = stmt.query(params_from_iter(params.iter()))?;
@@ -3635,7 +3692,9 @@ fn artifact_is_readable(
     library: i64,
     cancel: Option<&CancellationToken>,
 ) -> bool {
-    if hit.extractor_family == "xlsx" && hit.extractor_version != XLSX_VERSION {
+    if matches!(hit.extractor_family.as_str(), "xlsx" | "pptx" | "pdf_text")
+        && hit.extractor_version != extractor_version(&hit.extractor_family)
+    {
         return false;
     }
     let Some(root) = hit.scan_root_id.as_deref() else {
@@ -4079,11 +4138,42 @@ fn extract_candidate_with_pdf_hook(
 
 /// Preview Core authorized this complete buffer via Read Gate. Extraction is
 /// ephemeral and performs no catalog reads, indexing, retention or network I/O.
-pub(crate) fn office_preview_text(
+#[cfg(test)]
+fn office_preview_text(
     family: &str,
     bytes: Vec<u8>,
     active: &dyn Fn() -> bool,
 ) -> Option<(String, bool)> {
+    office_preview(family, Cursor::new(bytes), active, &mut |_| None)
+        .map(|(text, partial, _)| (text, partial))
+}
+
+pub(crate) fn office_preview<'a>(
+    family: &str,
+    input: impl Read + std::io::Seek,
+    active: &dyn Fn() -> bool,
+    publish: &'a mut office_visual::ImagePublisher<'a>,
+) -> Option<(String, bool, Option<Box<OfficeLayout>>)> {
+    project_office(family, input, active, publish, None)
+}
+
+pub(crate) fn preview_office_page(
+    input: impl Read + std::io::Seek,
+    active: &dyn Fn() -> bool,
+    page: OfficePage,
+) -> Option<(String, bool, Option<Box<OfficeLayout>>)> {
+    // Both paged formats use live picture selectors exclusively.
+    let family = if page.word { "docx" } else { "pptx" };
+    project_office(family, input, active, &mut |_| None, Some(page))
+}
+
+fn project_office<'a>(
+    family: &str,
+    input: impl Read + std::io::Seek,
+    active: &dyn Fn() -> bool,
+    publish: &'a mut office_visual::ImagePublisher<'a>,
+    page: Option<OfficePage>,
+) -> Option<(String, bool, Option<Box<OfficeLayout>>)> {
     let parts: &[&str] = match family {
         "docx" => &["word/document.xml"],
         // Discover worksheets and slides. Shared strings are a lookup table
@@ -4093,9 +4183,25 @@ pub(crate) fn office_preview_text(
     };
     let mut limits = default_policy("", 0);
     limits.max_bytes = 4 * 1024 * 1024;
-    let extracted =
-        office_xml_bounded(family, bytes, &limits, parts, 2 * 1024 * 1024, active).ok()?;
-    (extracted.status == "completed").then_some((extracted.text, extracted.truncated))
+    let mut layout = office_visual::Projection {
+        data: None,
+        publish,
+    };
+    let extracted = read_office_xml(
+        family,
+        input,
+        &limits,
+        parts,
+        2 * 1024 * 1024,
+        active,
+        Some((&mut layout, page)),
+    )
+    .ok()?;
+    (extracted.status == "completed").then_some((
+        extracted.text,
+        extracted.truncated,
+        layout.data.map(Box::new),
+    ))
 }
 
 fn should_publish_failed_pdf_extraction(extraction: &Extraction) -> bool {
@@ -4388,6 +4494,7 @@ fn decode_cursor(value: &str) -> Result<(i64, String), DbError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ai::settings::get_ai_settings_for_db;
     use crate::scheduler::{PermissiveResourcePolicy, ResourceCapacities, SchedulerConfig};
     use std::io::Write;
     use std::sync::{
@@ -4757,7 +4864,7 @@ mod tests {
             "xlsx",
             office_fixture(
                 "xl/worksheets/sheet1.xml",
-                "<worksheet><row><c>Sheet value</c></row></worksheet>",
+                r#"<worksheet><row><c t="inlineStr"><is><t>Sheet value</t></is></c></row></worksheet>"#,
             ),
             &policy,
             &["xl/sharedStrings.xml", "xl/worksheets/sheet1.xml"],
@@ -6641,6 +6748,57 @@ mod tests {
     }
 
     #[test]
+    fn provider_settings_change_after_extraction_blocks_send() {
+        let (db, db_path, root, run_id, artifact_id, _, _) =
+            provider_settings_fixture("changed-before-send");
+        let mut disabled = get_ai_settings_for_db(&db).unwrap();
+        disabled.enabled = false;
+        let provider = CountingProvider {
+            invocations: Arc::new(AtomicUsize::new(0)),
+        };
+        let result = db
+            .understand_content_artifacts_with_seams(
+                provider_settings_request(&run_id, &artifact_id),
+                Some(&provider),
+                Some(&|| overwrite_ai_settings_for_test(&db, &disabled)),
+            )
+            .unwrap();
+        assert_eq!(provider.invocations.load(Ordering::SeqCst), 0);
+        assert_eq!(result.processed_count, 0);
+        assert_eq!(result.blocked_count, 1);
+        assert_eq!(
+            result.reason.as_deref(),
+            Some("content_provider_configuration_changed")
+        );
+        cleanup_provider_settings_fixture(db, db_path, root);
+    }
+
+    #[test]
+    fn provider_settings_change_during_local_run_rejects_new_provider_before_claim() {
+        let (db, db_path, root, run_id, artifact_id, _, _) =
+            provider_settings_fixture("changed-after-local-run");
+        let (mut settings, revision) = get_ai_settings_for_db_with_revision(&db).unwrap();
+        settings.model = "new-model".into();
+        overwrite_ai_settings_for_test(&db, &settings);
+        let provider = CountingProvider {
+            invocations: Arc::new(AtomicUsize::new(0)),
+        };
+        let error = db
+            .understand_content_artifacts_with_controls(
+                provider_settings_request(&run_id, &artifact_id),
+                Some(&provider),
+                None,
+                None,
+                Some(&revision),
+            )
+            .expect_err("a provider change requires a fresh confirmation");
+        assert_eq!(error.to_string(), "content_provider_configuration_changed");
+        assert_eq!(provider.invocations.load(Ordering::SeqCst), 0);
+        assert_eq!(db.get_content_run(&run_id).unwrap().revision, 1);
+        cleanup_provider_settings_fixture(db, db_path, root);
+    }
+
+    #[test]
     fn provider_settings_invalid_before_claim_leaves_no_owner() {
         let (db, db_path, root, run_id, artifact_id, item_id, _) =
             provider_settings_fixture("invalid-before-claim");
@@ -7205,12 +7363,50 @@ mod tests {
 
     #[test]
     fn legacy_xlsx_recovery_scrubs_fts_and_rebuilds_only_with_consent() {
+        check_unreferenced_recovery(
+            "xlsx",
+            "xlsx",
+            "content-xlsx-referenced-cells-v2",
+            XLSX_VERSION,
+            include_bytes!("../tests/fixtures/content-s07/sample.xlsx"),
+        );
+    }
+
+    #[test]
+    fn legacy_pptx_recovery_scrubs_fts_and_rebuilds_only_with_consent() {
+        check_unreferenced_recovery(
+            "pptx",
+            "pptx",
+            EXTRACTOR_VERSION,
+            PPTX_VERSION,
+            include_bytes!("../tests/fixtures/content-s07/sample.pptx"),
+        );
+    }
+
+    #[test]
+    fn legacy_pdf_recovery_scrubs_fts_and_rebuilds_only_with_consent() {
+        check_unreferenced_recovery(
+            "pdf",
+            "pdf_text",
+            EXTRACTOR_VERSION,
+            PDF_VERSION,
+            include_bytes!("../tests/fixtures/content-s07/sample.pdf"),
+        );
+    }
+
+    fn check_unreferenced_recovery(
+        ext: &str,
+        family: &str,
+        legacy: &str,
+        version: &str,
+        bytes: &[u8],
+    ) {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join(".tmp-tests")
-            .join(format!("xlsx-upgrade-{}", uuid::Uuid::new_v4()));
+            .join(format!("{ext}-upgrade-{}", uuid::Uuid::new_v4()));
+        let name = format!("book.{ext}");
         std::fs::create_dir_all(&dir).unwrap();
-        let file = dir.join("book.xlsx");
-        let bytes = include_bytes!("../tests/fixtures/content-s07/sample.xlsx");
+        let file = dir.join(&name);
         std::fs::write(&file, bytes).unwrap();
         let mtime = modified_unix_seconds(&file.metadata().unwrap());
         let db = Database::open(dir.join("test.sqlite")).unwrap();
@@ -7233,8 +7429,8 @@ mod tests {
         db.insert_file(crate::db::InsertFileRequest {
             id: "workbook".into(),
             path: file.to_string_lossy().replace('\\', "/"),
-            name: "book.xlsx".into(),
-            extension: "xlsx".into(),
+            name,
+            extension: ext.into(),
             size: bytes.len() as i64,
             mtime,
             ctime: 1,
@@ -7243,7 +7439,7 @@ mod tests {
         })
         .unwrap();
         conn.execute("INSERT INTO content_artifacts(id,file_id,scan_root_id,source_size,source_mtime,source_is_dir,source_hash,extractor_family,extractor_version,policy_revision,content_fingerprint,status,summary,keywords_json,revision,created_at,updated_at,text_retained,raw_text)
-                        VALUES ('content-artifact-workbook','workbook','book',?1,?2,0,?3,'xlsx','content-extractor-v1',1,'old','current','orphan','[\"orphan\"]',1,1,1,1,'orphan')",params![bytes.len() as i64,mtime,hash_bytes(bytes)]).unwrap();
+                        VALUES ('content-artifact-workbook','workbook','book',?1,?2,0,?3,?4,?5,1,'old','current','orphan','[\"orphan\"]',1,1,1,1,'orphan')",params![bytes.len() as i64,mtime,hash_bytes(bytes),family,legacy]).unwrap();
         conn.execute("INSERT INTO content_artifact_fts(artifact_id,summary,keywords,raw_text) VALUES ('content-artifact-workbook','orphan','orphan','orphan')",[]).unwrap();
         assert!(db
             .get_readable_content_artifact("workbook")
@@ -7262,7 +7458,7 @@ mod tests {
         };
         assert!(db.rebuild_content_artifact(request(false)).is_err());
         let fresh = db.rebuild_content_artifact(request(true)).unwrap();
-        assert_eq!(fresh.extractor_version, XLSX_VERSION);
+        assert_eq!(fresh.extractor_version, version);
         assert!(fresh.summary.unwrap().contains("FyluraSample"));
         db.recover_content_runs().unwrap();
         assert!(db
@@ -7849,6 +8045,15 @@ mod tests {
             })
             .unwrap();
         assert_eq!(preview.supported_count, 1);
+        // Concurrent commands can leave just one lease for the whole run,
+        // including the nested local run started by a rebuild.
+        let mut slots = 0;
+        db.for_each_test_connection(|_| {
+            slots += 1;
+            Ok(())
+        })
+        .unwrap();
+        let held = (1..slots).map(|_| db.conn().unwrap()).collect::<Vec<_>>();
         let run = db
             .start_content_run(StartContentRunRequest {
                 version: CONTENT_VERSION,
@@ -7920,6 +8125,7 @@ mod tests {
             .unwrap();
         assert_eq!(failed_rebuild.status, "stale");
         assert_eq!(failed_rebuild.summary, old_summary);
+        drop(held);
         drop(db);
         let _ = std::fs::remove_file(db_path);
         let _ = std::fs::remove_dir_all(root);

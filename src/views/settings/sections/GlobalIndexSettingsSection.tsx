@@ -4,7 +4,7 @@ import { Play } from "lucide-react";
 import type { GlobalIndexSource, GlobalIndexStatus } from "../../../types/domain";
 import type { Translator } from "../../../types/ui";
 import { buttonSecondary, cn } from "../../../utils/tw";
-import { compactPath } from "../../../utils/viewHelpers";
+import { displayPathWithoutNamespace, compactPath } from "../../../utils/viewHelpers";
 import { compactInteractiveRow, ConfirmDialog, quietText } from "../../shared/ui";
 import type { GlobalIndexLoadState } from "../controllers/useSettingsGlobalIndexController";
 import { SettingsEmptyState, SettingsInlineMessage, SettingsSection, SettingsSwitchControl } from "../components/SettingsPrimitives";
@@ -90,6 +90,16 @@ export function GlobalIndexSettingsSection({
       ? hasUnconfirmedWindowsSource ? "authorization_required" : "unavailable"
       : status?.status ?? "unknown";
   const attention = !hasEnabledSource || !status || statusNeedsAttention(status);
+  const busy = ["service_busy", "database_busy", "busy"].includes(sourceState);
+  const active = sources.some(source => source.volume.enabled && source.canPause)
+    || ["indexing", "syncing"].includes(sourceState);
+  const coverageLimited = status?.status === "partial" && status.pendingVolumes === 0
+    && hasEnabledSource && sources.every(({ volume }) => !volume.enabled || volume.indexStatus === "ready");
+  const progressLabel = status?.collectionComplete ? t("globalIndexCollectionComplete")
+    : coverageLimited ? t("globalIndexCoverageLimited")
+    : active || sourceState === "partially_searchable" ? t("globalIndexCollectionCollecting") : null;
+  const startText = t(busy ? "globalIndexRetry" : "globalIndexStart");
+  const detail = cn(quietText, "block break-words");
   const partial = Boolean(
     status?.status === "partial"
       || status?.status === "partially_searchable"
@@ -133,7 +143,7 @@ export function GlobalIndexSettingsSection({
       ) : showLoading ? (
         <SettingsEmptyState title={t("globalIndexLoading")} description={t("globalIndexLoadingDesc")} />
       ) : (
-        <>
+        <div className="grid min-w-0 gap-3">
           <ConfirmDialog
             open={authorizationSourceId !== null}
             tone="warning"
@@ -163,7 +173,7 @@ export function GlobalIndexSettingsSection({
               <span className={quietText}>{t("globalIndexNoSourcesDesc")}</span>
               {status ? (
                 <span className={quietText}>
-                  {t("globalIndexProcessed")}: {(status.processedEntries ?? status.totalEntries).toLocaleString()} · {status.collectionComplete ? t("globalIndexCollectionComplete") : t("globalIndexCollectionCollecting")}
+                  {t("globalIndexProcessed")}: {(status.processedEntries ?? status.totalEntries).toLocaleString()}{progressLabel && <> · {progressLabel}</>}
                 </span>
               ) : null}
               {status?.providerStatus ? <span className={quietText}>{t("globalIndexProvider")}: {providerStatusText(status.providerStatus)}</span> : null}
@@ -192,17 +202,17 @@ export function GlobalIndexSettingsSection({
                 <span>{status ? statusText(status.status) : t("globalIndexStatusUnknown")}</span>
               </div>
               {status ? (
-                <span className={quietText}>
-                  {t("globalIndexProcessed")}: {(status.processedEntries ?? status.totalEntries).toLocaleString()} · {status.collectionComplete ? t("globalIndexCollectionComplete") : t("globalIndexCollectionCollecting")} · {t("globalIndexSources")}: {status.indexedVolumes.toLocaleString()}
+                <span className={detail}>
+                  {t("globalIndexProcessed")}: {(status.processedEntries ?? status.totalEntries).toLocaleString()}{progressLabel && <> · {progressLabel}</>} · {t("globalIndexSources")}: {status.indexedVolumes.toLocaleString()}
                 </span>
               ) : null}
-              {status?.providerStatus ? <span className={quietText}>{t("globalIndexProvider")}: {providerStatusText(status.providerStatus)}</span> : null}
-              {status?.lastError ? <span className={quietText}>{errorText(status.lastError)}</span> : null}
+              {status?.providerStatus && providerStatusText(status.providerStatus) ? <span className={detail}>{t("globalIndexProvider")}: {providerStatusText(status.providerStatus)}</span> : null}
+              {status?.lastError ? <span className={detail}>{errorText(status.lastError)}</span> : null}
             </SettingsInlineMessage>
           ) : null}
           {hasSources && hasEnabledSource ? (
             <div className="flex flex-wrap gap-2">
-              {status?.status === "indexing" || status?.status === "partially_searchable" || status?.status === "syncing" ? (
+              {active && status?.status !== "paused" ? (
                 <button className={buttonSecondary} onClick={() => onAction(() => import("../../../api/tauriApi").then(({ tauriApi }) => tauriApi.pauseGlobalIndex()), t("globalIndexPause"))} disabled={isUpdating}>
                   {t("globalIndexPause")}
                 </button>
@@ -211,8 +221,8 @@ export function GlobalIndexSettingsSection({
                   {t("globalIndexResume")}
                 </button>
               ) : (
-                <button className={buttonSecondary} onClick={() => onAction(() => import("../../../api/tauriApi").then(({ tauriApi }) => tauriApi.startGlobalIndex()), t("globalIndexStart"))} disabled={isUpdating}>
-                  {t("globalIndexStart")}
+                <button className={buttonSecondary} onClick={() => onAction(() => import("../../../api/tauriApi").then(({ tauriApi }) => tauriApi.startGlobalIndex()), startText)} disabled={isUpdating}>
+                  {startText}
                 </button>
               )}
             </div>
@@ -226,7 +236,7 @@ export function GlobalIndexSettingsSection({
                 <div className="grid min-w-0 gap-3 min-[841px]:grid-cols-[minmax(0,1fr)_auto] min-[841px]:items-center">
                   <div className="min-w-0 text-left">
                     <strong className="block truncate text-sm font-medium text-[var(--zc-text-primary)]">{source.volume.displayName}</strong>
-                    <span className="block truncate text-xs leading-5 text-[var(--zc-text-tertiary)]" title={source.volume.mountPath}>
+                    <span className="block truncate text-xs leading-5 text-[var(--zc-text-tertiary)]" title={displayPathWithoutNamespace(source.volume.mountPath)}>
                       {compactPath(source.volume.mountPath, 72)} · {sourceStatusText(source)} · {source.volume.entryCount.toLocaleString()}
                     </span>
                     {isUnsupportedWindowsSource(source) ? (
@@ -255,7 +265,7 @@ export function GlobalIndexSettingsSection({
                           || (source.volume.platform === "windows" && !canRequestWindowsAuthorization(source) && !source.volume.enabled)}
                         onChange={(enabled) => setSourceEnabled(source, enabled)}
                       />
-                      <button className={cn(buttonSecondary, "min-h-8 px-3 py-1.5 text-xs")} onClick={() => onAction(() => import("../../../api/tauriApi").then(({ tauriApi }) => tauriApi.rebuildGlobalIndexSource(source.volume.id)), t("globalIndexRebuild"))} disabled={isUpdating || !source.canRebuild || !sourceAuthorized(source)}>
+                      <button className={cn(buttonSecondary, "min-h-8 px-3 py-1.5 text-xs")} onClick={() => onAction(() => import("../../../api/tauriApi").then(({ tauriApi }) => tauriApi.rebuildGlobalIndexSource(source.volume.id)), t("globalIndexRebuild"))} disabled={isUpdating || source.canPause || !source.canRebuild || !sourceAuthorized(source)}>
                         <Play size={14} />
                         <span>{t("globalIndexRebuild")}</span>
                       </button>
@@ -265,7 +275,7 @@ export function GlobalIndexSettingsSection({
               </div>
             ))}
           </div>
-        </>
+        </div>
       )}
     </SettingsSection>
   );

@@ -3,6 +3,8 @@ import { Eye, EyeOff } from "lucide-react";
 import { cn, focusVisibleState } from "../../../utils/tw";
 import { settingsField } from "./SettingsPrimitives";
 
+export const API_KEY_SEARCH_TERMS = "API Key apikey api_key API 密钥";
+
 export function SettingsSecretField({
   id,
   label,
@@ -32,8 +34,17 @@ export function SettingsSecretField({
   }, [resetKey]);
 
   return (
-    <div className="grid min-w-0 gap-1.5" data-settings-secret-field data-settings-search-label={label}>
-      <label htmlFor={id} className="text-sm font-medium text-[var(--zc-text-primary)]">{label}</label>
+    <div
+      className="settings-v340-field"
+      data-settings-secret-field
+      data-settings-item
+      data-settings-search-label={label}
+      data-settings-search-keywords={API_KEY_SEARCH_TERMS}
+      onBlur={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget)) setRevealed(false);
+      }}
+    >
+      <label htmlFor={id} className="settings-v340-field-label">{label}</label>
       <div className="relative min-w-0">
         <input
           id={id}
@@ -50,7 +61,7 @@ export function SettingsSecretField({
           type="button"
           data-settings-secret-toggle
           className={cn(
-            "absolute right-1 top-1 grid h-8 w-8 place-items-center rounded-[var(--zc-radius-control)] text-[var(--zc-text-secondary)]",
+            "absolute right-1 top-1/2 grid h-8 w-8 -translate-y-1/2 place-items-center rounded-[var(--zc-radius-control)] text-[var(--zc-text-secondary)]",
             "hover:bg-[var(--zc-surface-hover)] hover:text-[var(--zc-text-primary)]",
             focusVisibleState,
             "disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-transparent"

@@ -6,6 +6,9 @@
     },
     "windows": {
       "nsis": {
+        "headerImage": "../build/installerHeader.bmp",
+        "sidebarImage": "../build/installerSidebar.bmp",
+        "uninstallerHeaderImage": "../build/installerHeader.bmp",
         "installerHooks": "windows/installer-lifecycle-wrapper.nsh",
         "template": "windows/.generated/fylura-installer.nsi"
       }

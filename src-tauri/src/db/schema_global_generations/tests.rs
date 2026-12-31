@@ -176,6 +176,52 @@ fn schema42_mid_ddl_failure_rolls_back_without_changing41_or_user_data() {
 }
 
 #[test]
+fn schema42_reopens_both_checkout_line_endings_without_rewriting_schema() {
+    let lf = DDL.replace("\r\n", "\n");
+    for ddl in [&lf, &lf.replace('\n', "\r\n")] {
+        let (path, db) = fixture();
+        let stored_sql = |conn: &Connection| -> String {
+            conn.query_row(
+                "SELECT sql FROM sqlite_schema WHERE name='global_index_generation_entries_no_update'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap()
+        };
+        let before = {
+            let conn = db.conn().unwrap();
+            drop_for_test(&conn);
+            conn.execute_batch(ddl).unwrap();
+            stored_sql(&conn)
+        };
+        assert_eq!(before.contains("\r\n"), ddl.contains("\r\n"));
+        drop(db);
+        let reopened = Database::open(&path.0).unwrap();
+        assert_eq!(stored_sql(&reopened.conn().unwrap()), before);
+    }
+}
+
+#[test]
+fn schema42_still_rejects_changed_constraints_and_trigger_literals() {
+    let crlf = DDL.replace("\r\n", "\n").replace('\n', "\r\n");
+    for changed in [
+        crlf.replace("operation_revision > 0", "operation_revision >= 0"),
+        crlf.replace(
+            "generation_entries_append_only",
+            "generation_entries_changed",
+        ),
+    ] {
+        assert_ne!(changed, crlf);
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(&changed).unwrap();
+        assert!(validate(&conn)
+            .unwrap_err()
+            .to_string()
+            .contains("schema42_generation_signature_conflict"));
+    }
+}
+
+#[test]
 fn schema42_fresh_reopen_signature_drift_and_future_version_fail_closed() {
     let (path, db) = fixture();
     validate(&db.conn().unwrap()).unwrap();

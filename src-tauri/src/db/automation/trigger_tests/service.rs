@@ -85,9 +85,7 @@ fn automatic_current_and_stale_semantics_reuse_shared_admission_without_mutation
     }
 }
 
-#[test]
-fn automatic_fresh_analysis_uses_existing_queue_and_retry_cannot_enqueue_twice() {
-    let f = Fixture::new();
+fn prepare_local_analysis(f: &Fixture) {
     f.file();
     let db = f.db();
     crate::db::queries::organization::tests::seed_current_managed_semantics_for_file(db, "file");
@@ -117,7 +115,72 @@ fn automatic_fresh_analysis_uses_existing_queue_and_retry_cannot_enqueue_twice()
         "DELETE FROM ai_analysis_state; DELETE FROM ai_job_items; DELETE FROM ai_jobs;",
     )
     .unwrap();
-    drop(conn);
+}
+
+#[test]
+fn managed_change_keeps_partial_admission_and_blocker_on_replay() {
+    let f = Fixture::new();
+    f.set_watcher_roots(vec![watcher_root_setting("root", "/tmp")]);
+    prepare_local_analysis(&f);
+    let db = f.db();
+    let i = intent(
+        &f,
+        trigger(json!({"version":2,"kind":"managed_scope_change"})),
+    );
+    // The watcher has published the second file but Global Index has not.
+    db.insert_file(crate::db::InsertFileRequest {
+        id: "unindexed".into(),
+        path: "/tmp/unindexed.txt".into(),
+        name: "unindexed.txt".into(),
+        extension: "txt".into(),
+        size: 10,
+        mtime: 1,
+        ctime: 1,
+        is_dir: false,
+        state_code: 0,
+    })
+    .unwrap();
+    revise_root(db, "root", 10);
+    assert_eq!(db.select_automation_trigger(100).unwrap().1, Some(105));
+    let cause = db.select_automation_trigger(105).unwrap().0.unwrap();
+    let run = db.run_automation_intent_automatic(&cause).unwrap();
+    assert_eq!(run.trigger_kind, "managed_scope_change");
+    assert_eq!(run.status, "completed");
+    assert_eq!(run.queued_analysis_count, 1);
+    assert!(run.requires_plan_refresh);
+    assert_eq!(
+        run.analysis_blocker_code.as_deref(),
+        Some("managed_scope_missing")
+    );
+    let plan = db
+        .get_organization_plan(run.result_plan_id.as_deref().unwrap())
+        .unwrap();
+    assert_eq!(plan.materialized_count, 2);
+    assert_eq!(plan.summary.accepted, 0);
+    let replay = deliver(db, &cause, 105);
+    assert_eq!(replay.id, run.id);
+    assert_eq!(replay.status, run.status);
+    assert_eq!(replay.queued_analysis_count, run.queued_analysis_count);
+    assert_eq!(replay.analysis_blocker_code, run.analysis_blocker_code);
+    assert_eq!(db.list_automation_runs(Some(&i.id)).unwrap().len(), 1);
+    assert_eq!(
+        db.conn()
+            .unwrap()
+            .query_row(
+                "SELECT COUNT(*) FROM ai_jobs WHERE status='pending'",
+                [],
+                |row| row.get::<_, i64>(0)
+            )
+            .unwrap(),
+        1
+    );
+}
+
+#[test]
+fn automatic_fresh_analysis_uses_existing_queue_and_retry_cannot_enqueue_twice() {
+    let f = Fixture::new();
+    prepare_local_analysis(&f);
+    let db = f.db();
     let i = intent(&f, schedule("UTC", "09:00", &[1, 2, 3, 4, 5, 6, 7]));
     let now = timestamp("2026-10-01T10:00:00Z");
     force_due(db, &i.id, now - 7200);

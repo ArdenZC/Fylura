@@ -96,7 +96,7 @@ pub async fn file_workspace_browse_reveal<R: Runtime>(
     let runtime = runtime.acquire_for_window(&window)?;
     spawn_runtime(runtime.clone(), "workspace_browse_reveal", move |runtime| {
         let path = runtime.resolve_browse_reveal_path(request)?;
-        crate::file_ops::reveal_in_folder(
+        crate::file_ops::reveal_path(
             path.to_str()
                 .ok_or("workspace_reveal_path_unrepresentable")?
                 .to_string(),
@@ -653,6 +653,38 @@ pub async fn file_workspace_preview_switch_source<R: Runtime>(
 }
 
 #[tauri::command]
+pub async fn file_workspace_preview_preload<R: Runtime>(
+    window: WebviewWindow<R>,
+    runtime: State<'_, FileWorkspaceRuntimeOwner>,
+    request: super::types::PreviewPreloadRequest,
+) -> Result<bool, String> {
+    require_main_window(&window)?;
+    let runtime = runtime.acquire_for_window(&window)?;
+    spawn_runtime(
+        runtime.clone(),
+        "workspace_preview_preload",
+        move |runtime| runtime.preload_preview_neighbor(request),
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn file_workspace_preview_open_external<R: Runtime>(
+    window: WebviewWindow<R>,
+    runtime: State<'_, FileWorkspaceRuntimeOwner>,
+    request: super::types::PreviewOpenExternalRequest,
+) -> Result<(), String> {
+    require_main_window(&window)?;
+    let runtime = runtime.acquire_for_window(&window)?;
+    spawn_runtime(
+        runtime.clone(),
+        "workspace_preview_open_external",
+        move |runtime| runtime.launch_preview_external(request),
+    )
+    .await
+}
+
+#[tauri::command]
 pub async fn file_workspace_preview_asset_request<R: Runtime>(
     window: WebviewWindow<R>,
     runtime: State<'_, FileWorkspaceRuntimeOwner>,
@@ -864,14 +896,14 @@ pub async fn file_workspace_sync_plan<R: Runtime>(
 pub async fn file_workspace_transfer_preview<R: Runtime>(
     window: WebviewWindow<R>,
     runtime: State<'_, FileWorkspaceRuntimeOwner>,
-    request: crate::file_ops::manual_transfer::TransferPreviewRequest,
+    request: crate::file_ops::manual_transfer::TransferPreviewIntent,
 ) -> Result<crate::file_ops::manual_transfer::TransferPreview, String> {
     require_main_window(&window)?;
     let runtime = runtime.acquire_for_window(&window)?;
     spawn_runtime(
         runtime.clone(),
         "workspace_transfer_preview",
-        move |runtime| runtime.preview_transfer(request),
+        move |runtime| request.prepare(runtime),
     )
     .await
 }

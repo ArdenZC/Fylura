@@ -351,6 +351,65 @@ describe("settings component system", () => {
     expect([...container.querySelectorAll("button")].some((button) => button.textContent?.includes("Start indexing"))).toBe(false);
   });
 
+  it("refreshes a recovering worker independently and stops when recovery ends", async () => {
+    vi.useFakeTimers();
+    try {
+      globalIndexApiMocks.getGlobalIndexStatus.mockResolvedValue(globalIndexStatus());
+      globalIndexApiMocks.listGlobalIndexSources.mockResolvedValue([]);
+      globalIndexApiMocks.listManagedScopes.mockResolvedValue([]);
+      globalIndexApiMocks.getAiManagementStatus.mockResolvedValueOnce({ workerState: "recovering" })
+        .mockRejectedValueOnce(new Error("busy")).mockResolvedValue({ workerState: "running" });
+      const showStatus = vi.fn();
+      function Harness() {
+        const { aiManagementStatus } = useSettingsGlobalIndexController({ t: makeTranslator("en"), showStatus, watchProgress: false });
+        return <div>{aiManagementStatus?.workerState}</div>;
+      }
+      await act(async () => root.render(<Harness />));
+      expect(container.textContent).toBe("recovering");
+      await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
+      expect(container.textContent).toBe("recovering");
+      await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+      expect(container.textContent).toBe("running");
+      await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+      expect(globalIndexApiMocks.getAiManagementStatus).toHaveBeenCalledTimes(3);
+      expect(globalIndexApiMocks.getGlobalIndexStatus).toHaveBeenCalledTimes(1);
+      expect(showStatus).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("tracks indexing progress only in the visible group without reloading policies or starting an operation", async () => {
+    vi.useFakeTimers();
+    try {
+      const showStatus = vi.fn();
+      globalIndexApiMocks.getGlobalIndexStatus.mockResolvedValueOnce(globalIndexStatus({ status: "service_busy" }))
+        .mockResolvedValueOnce(globalIndexStatus({ status: "indexing" }))
+        .mockResolvedValue(globalIndexStatus());
+      globalIndexApiMocks.listGlobalIndexSources.mockResolvedValue([globalIndexSource()]);
+      globalIndexApiMocks.listManagedScopes.mockResolvedValue([]);
+      globalIndexApiMocks.getAiManagementStatus.mockResolvedValue(null);
+      function Harness({ watch }: { watch: boolean }) {
+        const { globalIndexStatus: status } = useSettingsGlobalIndexController({ t: makeTranslator("en"), showStatus, watchProgress: watch });
+        return <div>{status?.status}</div>;
+      }
+      await act(async () => root.render(<Harness watch />));
+      expect(container.textContent).toBe("service_busy");
+      await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
+      expect(container.textContent).toBe("indexing");
+      await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
+      expect(container.textContent).toBe("ready");
+      await act(async () => root.render(<Harness watch={false} />));
+      await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+      expect(globalIndexApiMocks.getGlobalIndexStatus).toHaveBeenCalledTimes(3);
+      expect(globalIndexApiMocks.listManagedScopes).toHaveBeenCalledTimes(1);
+      expect(globalIndexApiMocks.getAiManagementStatus).toHaveBeenCalledTimes(1);
+      expect(showStatus).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("only confirms zero-source after the initial Global Index refresh succeeds", async () => {
     const showStatus = vi.fn();
     const latest: { current: ReturnType<typeof useSettingsGlobalIndexController> | null } = { current: null };
@@ -661,6 +720,29 @@ describe("settings component system", () => {
     expect(globalIndexApiMocks.listGlobalIndexSources).toHaveBeenCalledTimes(2);
     expect(latest.current?.globalIndexSources[0]?.volume.scopeAuthorizationState).toBe("authorized");
     expect(container.querySelector<HTMLInputElement>('[role="switch"]')?.checked).toBe(true);
+  });
+
+  it("does not announce collection while only unresolved entries remain", async () => {
+    const onAction = vi.fn();
+    await act(async () => root.render(
+      <GlobalIndexSettingsSection
+        t={makeTranslator("en")}
+        status={globalIndexStatus({ status: "partial", collectionComplete: false, readyVolumes: 0 })}
+        sources={[globalIndexSource(true)]}
+        loadState="loaded"
+        loadError={null}
+        isLoading={false}
+        isUpdating={false}
+        statusText={(status) => status}
+        providerStatusText={() => null}
+        errorText={() => null}
+        onAction={onAction}
+      />
+    ));
+
+    expect(container.textContent).toContain("Coverage could not be verified for some items");
+    expect(container.textContent).not.toContain("Collecting");
+    expect(container.textContent).not.toContain("Initial collection complete");
   });
 
   it("uses the backend status and actions when an enabled source is known", async () => {

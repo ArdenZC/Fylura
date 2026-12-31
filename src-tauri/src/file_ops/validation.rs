@@ -126,6 +126,7 @@ pub(crate) fn rename_file_with_identity(
     ensure_not_safe_trash_operation(&target)?;
 
     if fs::symlink_metadata(&target).is_ok()
+        && !crate::fs_safety::case_alias(&source, &target)
         && !(cfg!(target_os = "macos") && same_macos_namespace_entry(&source, &target))
     {
         return Err(FileMutationError::Validation(
@@ -285,6 +286,23 @@ pub(crate) fn create_empty_file_with_safety(
     })
 }
 
+// Windows canonicalization opens the entry. Reject a recalled source
+// before that step, even if it was local at the original ticket capture.
+pub(super) fn operation_source_metadata(path: &Path) -> Result<fs::Metadata, String> {
+    let metadata = fs::symlink_metadata(path).map_err(|error| {
+        if error.kind() == io::ErrorKind::NotFound {
+            FileOpError::SourceMissing.to_string()
+        } else {
+            FileOpError::Io(error).to_string()
+        }
+    })?;
+    #[cfg(windows)]
+    if crate::platform::windows::cloud_metadata::path_needs_download(path, &metadata) {
+        return Err("cloud_file_requires_download".into());
+    }
+    Ok(metadata)
+}
+
 pub(crate) fn validate_source_path(path: &Path) -> Result<PathBuf, String> {
     if !path.is_absolute() {
         return Err(FileOpError::RelativePath.to_string());
@@ -296,13 +314,7 @@ pub(crate) fn validate_source_path(path: &Path) -> Result<PathBuf, String> {
     {
         return Err(FileOpError::UnsafePathTraversal.to_string());
     }
-    let metadata = fs::symlink_metadata(path).map_err(|error| {
-        if error.kind() == io::ErrorKind::NotFound {
-            FileOpError::SourceMissing.to_string()
-        } else {
-            FileOpError::Io(error).to_string()
-        }
-    })?;
+    let metadata = operation_source_metadata(path)?;
     if metadata.file_type().is_symlink() && !cfg!(target_os = "macos") {
         return Err(FileOpError::ProtectedPath(normalize_path(path)).to_string());
     }
@@ -332,6 +344,14 @@ pub(crate) fn validate_target_path_with_parent_policy(
     path: &Path,
     allow_create_parent: bool,
 ) -> Result<PathBuf, String> {
+    validate_operation_target(path, allow_create_parent, None)
+}
+
+pub(crate) fn validate_operation_target(
+    path: &Path,
+    allow_create_parent: bool,
+    rename_source: Option<&Path>,
+) -> Result<PathBuf, String> {
     if !path.is_absolute() {
         return Err(FileOpError::RelativePath.to_string());
     }
@@ -345,7 +365,9 @@ pub(crate) fn validate_target_path_with_parent_policy(
         return Err(FileOpError::UnsafePathTraversal.to_string());
     }
     ensure_not_safe_trash_operation(path)?;
-    if fs::symlink_metadata(path).is_ok() {
+    if fs::symlink_metadata(path).is_ok()
+        && !rename_source.is_some_and(|source| crate::fs_safety::case_alias(source, path))
+    {
         return Err(FileOpError::TargetExists.to_string());
     }
 
@@ -978,13 +1000,7 @@ pub(crate) fn validate_existing_target_path(path: &Path) -> Result<PathBuf, Stri
 pub(crate) fn validate_namespace_entry_path(path: &Path) -> Result<PathBuf, String> {
     validate_cleanup_path_syntax(path)?;
     ensure_general_file_operation_allowed(path)?;
-    let metadata = fs::symlink_metadata(path).map_err(|error| {
-        if error.kind() == io::ErrorKind::NotFound {
-            FileOpError::SourceMissing.to_string()
-        } else {
-            FileOpError::Io(error).to_string()
-        }
-    })?;
+    let metadata = operation_source_metadata(path)?;
     if metadata.file_type().is_symlink() {
         return Err(FileOpError::ProtectedPath(normalize_path(path)).to_string());
     }
@@ -1054,13 +1070,7 @@ pub(crate) fn validate_cleanup_trash_source(
     // deterministic and avoids touching real system trees such as System32.
     ensure_general_file_operation_allowed(path)?;
 
-    let metadata = fs::symlink_metadata(path).map_err(|error| {
-        if error.kind() == io::ErrorKind::NotFound {
-            FileOpError::SourceMissing.to_string()
-        } else {
-            FileOpError::Io(error).to_string()
-        }
-    })?;
+    let metadata = operation_source_metadata(path)?;
     if metadata.file_type().is_symlink() && !cfg!(target_os = "macos") {
         return Err(FileOpError::ProtectedPath(normalize_path(path)).to_string());
     }
@@ -1439,6 +1449,9 @@ pub(crate) fn general_file_operation_protected_roots_for_os(os: &str) -> Vec<Pat
 
     roots
 }
+
+#[cfg(all(test, windows))]
+mod windows_offline_tests;
 
 #[cfg(all(test, not(any(target_os = "windows", target_os = "macos"))))]
 mod unsupported_system_trash_tests {

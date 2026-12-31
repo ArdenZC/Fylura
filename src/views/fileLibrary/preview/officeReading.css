@@ -1,0 +1,174 @@
+.zc-office-reading {
+  align-self: stretch;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  width: min(100%, 58rem);
+  height: 100%;
+  gap: 10px;
+  container-type: inline-size;
+}
+
+.zc-office-reading .zc-preview-representation-meta {
+  align-items: baseline;
+  margin: 0;
+  font-weight: 400;
+  gap: 4px 12px;
+}
+
+.zc-office-reading .zc-preview-representation-meta > :first-child {
+  color: var(--zc-text-primary);
+  font-weight: 600;
+}
+
+.zc-office-pages {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  color: var(--zc-text-secondary);
+  font-size: .82rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.zc-office-pages :is(button, select) {
+  min-width: 0;
+  min-height: 30px;
+  max-width: 55%;
+  padding: 4px 9px;
+  color: var(--zc-text-primary);
+  border-radius: var(--zc-radius-control);
+  background: var(--zc-surface);
+  border: 1px solid var(--zc-divider);
+}
+.zc-office-pages button:disabled { opacity: .45; }
+.zc-office-pages button:enabled:hover { background: var(--zc-surface-hover); }
+
+.zc-office-page {
+  min-height: 0;
+  flex: 1;
+  overscroll-behavior: contain;
+  overflow: auto;
+  scroll-padding-block-start: 65px;
+}
+
+.zc-word-scroll {
+  overflow-anchor: none;
+  scroll-padding-block-start: 6px;
+}
+
+.zc-word-scroll [data-word-slot] {
+  display: flow-root;
+}
+
+.zc-word-scroll .zc-slide-state {
+  min-height: 12rem;
+  padding: 1rem;
+}
+
+.zc-word-wait {
+  position: sticky;
+  top: 1rem;
+  display: block;
+  padding: 1rem;
+  color: var(--zc-text-secondary);
+  text-align: center;
+}
+
+.zc-slide-state {
+  min-height: 100%;
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 12px;
+  color: var(--zc-text-secondary);
+  text-align: center;
+}
+
+.zc-slide-state button {
+  background: var(--zc-surface);
+  border: 1px solid var(--zc-divider);
+  border-radius: var(--zc-radius-control);
+  color: var(--zc-text-primary);
+  padding: 6px 12px;
+}
+
+.zc-slide-state button:hover { background: var(--zc-surface-hover); }
+
+.zc-office-document, .zc-office-slide {
+  width: min(100%, 49rem);
+  margin: 0 auto;
+  min-height: 26rem;
+  color: var(--zc-text-primary);
+  border-radius: 8px;
+  background: var(--zc-surface);
+  border: 1px solid var(--zc-divider);
+  box-shadow: var(--zc-shadow-subtle);
+  padding: clamp(20px, 7cqi, 68px) clamp(16px, 9cqi, 80px);
+  line-height: 1.85;
+  font-size: 1rem;
+  white-space: pre-wrap;
+}
+
+.zc-office-document :is(h2,h3,h4), .zc-office-slide h2 {
+  font-weight: 650;
+  line-height: 1.4;
+  margin: 1.3em 0 .65em;
+}
+.zc-office-document h2 { font-size: 1.65em; }
+.zc-office-document h3 { font-size: 1.28em; }
+.zc-office-document h4 { font-size: 1.1em; }
+.zc-office-document > :first-child, .zc-office-slide > h2 { margin-top: 0; }
+.zc-office-document p, .zc-office-slide p { margin: 0 0 .85em; }
+.zc-office-slide {
+  min-height: 0;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  font-size: clamp(1rem, 2.5cqi, 1.35rem);
+  line-height: 1.5;
+}
+.zc-office-slide h2 { font-size: 1.75em; }
+
+.zc-preview-sheet {
+  overflow: auto;
+  max-width: 100%;
+  max-height: 62vh;
+  margin-bottom: 1em;
+  border: 1px solid var(--zc-divider);
+  border-radius: 8px;
+  font-variant-numeric: tabular-nums;
+  scroll-padding: 44px;
+}
+.zc-preview-sheet table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  background: var(--zc-surface);
+  font-size: .9em;
+}
+.zc-preview-sheet :is(td, th) {
+  min-width: 6em;
+  max-width: 32em;
+  text-align: start;
+  padding: .45em .75em;
+  border-inline-end: 1px solid var(--zc-divider);
+  border-bottom: 1px solid var(--zc-divider);
+  vertical-align: top;
+}
+.zc-preview-sheet th {
+  position: sticky;
+  text-align: center;
+  color: var(--zc-text-secondary);
+  background: var(--zc-surface-raised);
+  font-weight: 600;
+}
+.zc-preview-sheet th:first-child { left: 0; min-width: 3.2em; }
+.zc-preview-sheet thead th { top: 0; z-index: 1; }
+.zc-preview-sheet thead th:first-child { z-index: 2; }
+.zc-preview-sheet tr:hover td { background: var(--zc-surface-subtle); }
+.zc-office-document td { min-width: 4em; }
+.zc-office-reading :focus-visible { outline: 2px solid var(--zc-text-secondary); outline-offset: -2px; }
+@container (width < 420px) {
+  .zc-office-reading .zc-preview-representation-meta { font-size: .72rem; }
+  .zc-office-page { scroll-padding-block-start: 100px; }
+}

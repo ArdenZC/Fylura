@@ -10,6 +10,14 @@ import type { BrowseSelectionSnapshotInfo } from "../../../types/fileWorkspace";
 
 export const TRANSFER_BATCH_SIZE = 1000;
 
+export interface InlineRenameRequest {
+  kind: "inline_rename";
+  paneId: string;
+  sourceContextKey: string;
+  originalName: string;
+  newName: string;
+}
+
 export interface ManagementSurface {
   browseSource?: BrowseSourceOwner;
   folderFilterRef?: { readonly current: HTMLInputElement | null };
@@ -134,7 +142,7 @@ interface ManagementState {
   queuedTickets: TransferTicket[];
   activeTransferTask: ActiveTransferTask | null;
   externalDropAction: TransferAction;
-  pendingAction: "copy" | "cut" | "paste" | "move" | "basket" | "rename" | "trash" | "system_trash" | "create_directory" | "create_file" | "copy_other" | "move_other" | "zip_create" | "zip_extract" | null;
+  pendingAction: "copy" | "cut" | "paste" | "move" | "basket" | "rename" | "trash" | "system_trash" | "create_directory" | "create_file" | "copy_other" | "move_other" | "zip_create" | "zip_extract" | InlineRenameRequest | null;
   requestAction: (action: ManagementState["pendingAction"]) => void;
 }
 /** Shared tickets, clipboard and outcomes; every source projection has an explicit pane owner. */

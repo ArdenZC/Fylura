@@ -1,3 +1,4 @@
+import { displayPathWithoutNamespace } from "../../utils/viewHelpers";
 import { useState, lazy, Suspense } from "react";
 import { Eye, FolderOpen, LayoutDashboard, MapPin } from "lucide-react";
 
@@ -60,6 +61,17 @@ export function StorageUsageContent({ usage, finishedAt, language, disabled, onC
       </div>
     </header>
     <p className={quietText}>{finishedAt ? new Date(finishedAt * 1000).toLocaleString(language) + " · " : ""}{t.snapshot}</p>
+    {!!usage.inspectOnly?.length && <details className="min-w-0 text-xs">
+      <summary className="cursor-pointer py-1">{t.inspect} · {usage.inspectOnly.length}</summary>
+      {usage.inspectOnly.map(entry => <div key={entry.path} className="flex min-w-0 flex-wrap items-center gap-2 py-1">
+        <span className="min-w-0 flex-1 basis-40 truncate" title={displayPathWithoutNamespace(entry.path)}>{displayPathWithoutNamespace(entry.path)}</span>
+        <span>{t.logical} {formatBytes(entry.bytes)}</span>
+        {entry.allocatedBytes != null && <span>{t.allocated} {formatBytes(entry.allocatedBytes)}</span>}
+        {onReveal && <Button variant="ghost" size="compact" disabled={disabled} onClick={() => onReveal(entry.path)}>
+          <MapPin size={14} aria-hidden="true" />{t.reveal}
+        </Button>}
+      </div>)}
+    </details>}
     {usage.skipped > 0 && <p className="text-xs text-[var(--zc-warning-text)]" role="status">
       {t.partial} {usage.skipped} · {t.denied} {usage.permissionDenied} · {t.unknown}
     </p>}
@@ -77,7 +89,7 @@ export function StorageUsageContent({ usage, finishedAt, language, disabled, onC
           }) : <span className={quietText}>{t.empty}</span>}
         </div>
         <div key={tab + offset} className="storage-usage-list" role="group" aria-label={t[tab]}>
-          {rows.map(({ label, bytes, item }, index) => <button key={item?.path ?? label} type="button" title={item?.path}
+          {rows.map(({ label, bytes, item }, index) => <button key={item?.path ?? label} type="button" title={item && displayPathWithoutNamespace(item.path)}
             aria-pressed={selected === index} onClick={() => choose(index)}>
             <span className="truncate">{offset + index + 1}. {label}</span><span>{formatBytes(bytes)}</span>
           </button>)}
@@ -93,7 +105,7 @@ export function StorageUsageContent({ usage, finishedAt, language, disabled, onC
         {unshown > 0 && <span>{t.remaining} · {share(unshown)}</span>}
       </div>}
       {row && <div className="flex min-w-0 flex-wrap items-center gap-2">
-        <span className="min-w-0 flex-1 truncate text-xs" title={item?.path} aria-live="polite">{item?.path ?? row.label} · {share(row.bytes)}</span>
+        <span className="min-w-0 flex-1 truncate text-xs" title={item && displayPathWithoutNamespace(item.path)} aria-live="polite">{item ? displayPathWithoutNamespace(item.path) : row.label} · {share(row.bytes)}</span>
         {item && tab === "directories" && <Button variant="secondary" size="compact" disabled={disabled} onClick={() => onChoose(item.path)}><FolderOpen size={14} aria-hidden="true" />{t.choose}</Button>}
         {item && tab === "files" && <Button variant="secondary" size="compact" disabled={disabled || !!preview} onClick={e => { setFailed(false); setPreview({ file: item, trigger: e.currentTarget }); }}><Eye size={14} aria-hidden="true" />{t.preview}</Button>}
         {item && onReveal && <Button variant="ghost" size="compact" onClick={() => onReveal(item.path)}><MapPin size={14} aria-hidden="true" />{t.reveal}</Button>}

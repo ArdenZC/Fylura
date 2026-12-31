@@ -80,12 +80,15 @@ pub fn archive_automation_intent<R: Runtime>(
 }
 
 #[tauri::command]
-pub fn run_automation_intent_manual<R: Runtime>(
+pub async fn run_automation_intent_manual<R: Runtime>(
     window: WebviewWindow<R>,
     db: State<'_, Database>,
     request: RunAutomationIntentV1,
 ) -> Result<AutomationRunV1, String> {
     require_main_window(&window)?;
-    db.run_automation_intent_manual(request)
+    let db = db.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || db.run_automation_intent_manual(request))
+        .await
+        .map_err(|_| "run_automation_intent_manual_task_failed".to_string())?
         .map_err(|error| error.to_string())
 }

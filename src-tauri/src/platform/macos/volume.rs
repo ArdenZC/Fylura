@@ -55,9 +55,26 @@ pub fn inspect(path: &Path) -> MacVolumeSemantics {
 /// mutation proof: mutation must use the operation's descriptor-backed
 /// identity and post-open revalidation, not NSURL volume metadata.
 pub fn same_volume_diagnostic(left: &Path, right: &Path) -> Option<bool> {
-    let left = inspect(left).stable_id?;
-    let right = inspect(right).stable_id?;
+    #[cfg(target_os = "macos")]
+    {
+        if let Some(same_volume) = same_volume_from_posix_metadata(left, right) {
+            return Some(same_volume);
+        }
+    }
+
+    let (Some(left), Some(right)) = (inspect(left).stable_id, inspect(right).stable_id) else {
+        return None;
+    };
     Some(left == right)
+}
+
+#[cfg(target_os = "macos")]
+fn same_volume_from_posix_metadata(left: &Path, right: &Path) -> Option<bool> {
+    use std::os::unix::fs::MetadataExt;
+
+    let left_device = std::fs::symlink_metadata(left).ok()?.dev();
+    let right_device = std::fs::symlink_metadata(right).ok()?.dev();
+    Some(left_device == right_device)
 }
 
 #[cfg(target_os = "macos")]
@@ -171,5 +188,15 @@ mod tests {
             same_volume_diagnostic(Path::new("/missing-a"), Path::new("/missing-b")),
             None
         );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn same_volume_diagnostic_can_compare_existing_paths_by_posix_device() {
+        let temporary = std::env::temp_dir();
+        let parent = temporary
+            .parent()
+            .expect("temporary directory has an existing parent");
+        assert_eq!(same_volume_diagnostic(&temporary, parent), Some(true));
     }
 }

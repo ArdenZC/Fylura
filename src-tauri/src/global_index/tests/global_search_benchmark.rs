@@ -1844,23 +1844,21 @@ fn global_search_unicode_case_and_canonical_form_evidence() {
     let mixed_case_results = db
         .search_global_entries(mixed_case_query, 20, 0)
         .expect("search with mixed-case accented query");
-    assert_eq!(mixed_case_results.len(), 1);
-    assert_eq!(mixed_case_results[0].id, nfc_id);
-
     let nfc_results = db
         .search_global_entries(nfc_name, 20, 0)
         .expect("search NFC filename form");
-    assert_eq!(nfc_results.len(), 1);
-    assert_eq!(nfc_results[0].id, nfc_id);
-
     let nfd_results = db
         .search_global_entries(nfd_name, 20, 0)
         .expect("search NFD filename form");
-    assert_eq!(nfd_results.len(), 1);
-    assert_eq!(nfd_results[0].id, nfd_id);
-
-    assert!(!nfc_results.iter().any(|result| result.id == nfd_id));
-    assert!(!nfd_results.iter().any(|result| result.id == nfc_id));
+    for results in [&mixed_case_results, &nfc_results, &nfd_results] {
+        assert_eq!(results.len(), 2);
+        assert!(results
+            .iter()
+            .any(|row| row.id == nfc_id && row.name == nfc_name));
+        assert!(results
+            .iter()
+            .any(|row| row.id == nfd_id && row.name == nfd_name));
+    }
     emit_record(&json!({
         "schema_version": 1,
         "record_type": "unicode_search_semantics",
@@ -1869,7 +1867,7 @@ fn global_search_unicode_case_and_canonical_form_evidence() {
         "mixed_case_query_result_ids": mixed_case_results.iter().map(|result| &result.id).collect::<Vec<_>>(),
         "nfc_query_result_ids": nfc_results.iter().map(|result| &result.id).collect::<Vec<_>>(),
         "nfd_query_result_ids": nfd_results.iter().map(|result| &result.id).collect::<Vec<_>>(),
-        "unicode_canonical_forms_cross_match": false,
+        "unicode_canonical_forms_cross_match": true,
         "correct": true
     }));
     drop(db);

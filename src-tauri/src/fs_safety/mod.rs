@@ -1,7 +1,10 @@
 pub mod atomic_move;
+mod spelling;
+pub(crate) use spelling::case_alias;
 #[cfg(windows)]
 pub mod copy_commit;
 pub mod identity;
+pub(crate) mod image_copy;
 pub mod path_guard;
 pub mod physical;
 pub mod platform_support;
@@ -44,6 +47,12 @@ pub use verified_directory::{DirectoryIdentity, VerifiedDirectory};
 
 #[derive(Debug, Clone)]
 pub(crate) enum FileOperationEvent {
+    /// Both identities are bound before the old target leaves its name.
+    /// A copy replacement claims a staged copy, not the original source.
+    ReplacementPrepared {
+        source: Box<ExpectedFileIdentity>,
+        backup: Box<ExpectedFileIdentity>,
+    },
     #[cfg(windows)]
     CopySession(std::sync::Arc<std::sync::OnceLock<Option<String>>>),
     #[cfg(windows)]

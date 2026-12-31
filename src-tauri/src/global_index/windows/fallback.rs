@@ -3,7 +3,7 @@ use crate::global_index::models::{
     GlobalEntryInput, GlobalSourceDescriptor, INDEX_STATUS_PERMISSION_REQUIRED,
     PROVIDER_WINDOWS_RECURSIVE_FALLBACK,
 };
-use crate::global_index::wake::{GlobalIndexWakeReason, GlobalIndexWakeSlot};
+use crate::global_index::wake::GlobalIndexWakeSlot;
 use notify::{recommended_watcher, Event, RecommendedWatcher, RecursiveMode, Watcher};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -29,6 +29,8 @@ impl FallbackScanSummary {
 /// hint. Event paths are discarded and USN remains the row-change authority.
 pub(crate) struct ChangeSignalWatcher {
     pub(crate) registration_id: String,
+    #[cfg(test)]
+    source_id: String,
     _watcher: Option<RecommendedWatcher>,
     failed: Arc<AtomicBool>,
     active: Arc<Mutex<bool>>,
@@ -36,12 +38,12 @@ pub(crate) struct ChangeSignalWatcher {
 
 // Serialize publication with revocation, including callbacks already queued by
 // notify. Drop never joins the native watcher while holding the callback lock.
-fn notify_if_active(active: &Mutex<bool>, wake: &GlobalIndexWakeSlot) {
+fn notify_if_active(active: &Mutex<bool>, wake: &GlobalIndexWakeSlot, source_id: &str) {
     let active = active
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     if *active {
-        wake.notify(GlobalIndexWakeReason::ProviderChange);
+        wake.notify_source(source_id);
     }
 }
 
@@ -68,28 +70,38 @@ impl ChangeSignalWatcher {
         wake: Arc<GlobalIndexWakeSlot>,
     ) -> impl Fn() + Send + 'static {
         let active = self.active.clone();
-        move || notify_if_active(&active, &wake)
+        let source_id = self.source_id.clone();
+        move || notify_if_active(&active, &wake, &source_id)
     }
 
     pub(crate) fn start(
+        source_id: &str,
         root: &Path,
         wake: Arc<GlobalIndexWakeSlot>,
         ignored_database_path: Option<PathBuf>,
     ) -> Result<Self, GlobalIndexError> {
-        Self::start_inner(root, wake, ignored_database_path, None)
+        Self::start_inner(source_id, root, wake, ignored_database_path, None)
     }
 
     #[cfg(test)]
     pub(crate) fn start_ignoring_test_root(
+        source_id: &str,
         root: &Path,
         wake: Arc<GlobalIndexWakeSlot>,
         ignored_database_path: Option<PathBuf>,
         ignored_event_root: PathBuf,
     ) -> Result<Self, GlobalIndexError> {
-        Self::start_inner(root, wake, ignored_database_path, Some(ignored_event_root))
+        Self::start_inner(
+            source_id,
+            root,
+            wake,
+            ignored_database_path,
+            Some(ignored_event_root),
+        )
     }
 
     fn start_inner(
+        source_id: &str,
         root: &Path,
         wake: Arc<GlobalIndexWakeSlot>,
         ignored_database_path: Option<PathBuf>,
@@ -99,6 +111,7 @@ impl ChangeSignalWatcher {
         let failed_for_callback = failed.clone();
         let active = Arc::new(Mutex::new(true));
         let active_for_callback = active.clone();
+        let source_for_callback = source_id.to_owned();
         let ignored_database_path = ignored_database_path.clone();
         let ignored_event_root = ignored_event_root.clone();
         let mut watcher = recommended_watcher(move |event: notify::Result<Event>| match event {
@@ -113,13 +126,13 @@ impl ChangeSignalWatcher {
                                 .is_some_and(|ignored_root| is_path_within(path, ignored_root))
                     });
                 if !is_ignored_only {
-                    notify_if_active(&active_for_callback, &wake);
+                    notify_if_active(&active_for_callback, &wake, &source_for_callback);
                 }
             }
             Err(error) => {
                 if !failed_for_callback.swap(true, Ordering::AcqRel) {
                     eprintln!("Windows Global Index change watcher failed: {error}");
-                    notify_if_active(&active_for_callback, &wake);
+                    notify_if_active(&active_for_callback, &wake, &source_for_callback);
                 }
             }
         })
@@ -137,6 +150,8 @@ impl ChangeSignalWatcher {
             })?;
         Ok(Self {
             registration_id: String::new(),
+            #[cfg(test)]
+            source_id: source_id.to_owned(),
             _watcher: Some(watcher),
             failed,
             active,
@@ -144,9 +159,10 @@ impl ChangeSignalWatcher {
     }
 
     #[cfg(test)]
-    pub(crate) fn new_for_test() -> Self {
+    pub(crate) fn new_for_test(source_id: &str) -> Self {
         Self {
             registration_id: String::new(),
+            source_id: source_id.to_owned(),
             _watcher: None,
             failed: Arc::new(AtomicBool::new(false)),
             active: Arc::new(Mutex::new(true)),
@@ -163,7 +179,20 @@ impl ChangeSignalWatcher {
     }
 }
 
-fn is_database_artifact(event_path: &Path, database_path: &Path) -> bool {
+pub(crate) fn is_database_artifact(event_path: &Path, database_path: &Path) -> bool {
+    // Most rows in an MFT page have unrelated names. Avoid normalizing
+    // two full paths per row when even the final component cannot match.
+    let Some((event, database)) = event_path.file_name().zip(database_path.file_name()) else {
+        return false;
+    };
+    let event = event.as_encoded_bytes();
+    let database = database.as_encoded_bytes();
+    if !event
+        .get(..database.len())
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(database))
+    {
+        return false;
+    }
     let event_path = normalized_windows_path(event_path);
     let database_path = normalized_windows_path(database_path);
     event_path == database_path
@@ -283,7 +312,7 @@ mod tests {
             .join(format!("round8-callback-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&root).unwrap();
         let wake = Arc::new(GlobalIndexWakeSlot::default());
-        let watcher = ChangeSignalWatcher::start(&root, wake.clone(), None).unwrap();
+        let watcher = ChangeSignalWatcher::start("fixture", &root, wake.clone(), None).unwrap();
         // This is the same publication gate captured by the real notify callback.
         // Retain it to deterministically deliver a queued callback after Drop.
         let queued_callback = watcher.active.clone();
@@ -293,11 +322,11 @@ mod tests {
                 &AtomicBool::new(false),
                 Some(std::time::Duration::from_secs(5))
             ),
-            crate::global_index::wake::GlobalIndexWaitResult::Notified(_)
+            crate::global_index::wake::GlobalIndexWaitResult::ChangedSources(ids) if ids.contains("fixture")
         ));
         drop(watcher);
         let notifications = wake.snapshot().notifications;
-        notify_if_active(&queued_callback, &wake);
+        notify_if_active(&queued_callback, &wake, "fixture");
         fs::write(root.join("after.txt"), b"revoked").unwrap();
         assert_eq!(wake.snapshot().notifications, notifications);
         fs::remove_dir_all(&root).unwrap();

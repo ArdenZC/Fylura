@@ -1,6 +1,20 @@
+// Mock AppHandle tests also link the desktop dialog backend. Without
+// Tauri's Common Controls v6 manifest, Windows cannot load TaskDialogIndirect
+// and exits before the first unit test. Production binaries already have it.
+#[cfg(all(
+    test,
+    windows,
+    target_env = "msvc",
+    feature = "desktop-runtime",
+    feature = "performance-test-tauri"
+))]
+#[link(name = "resource", kind = "static")]
+unsafe extern "C" {}
+
 pub mod ai;
 pub mod analysis;
 pub mod app_control;
+pub mod app_updates;
 pub mod content;
 pub mod db;
 pub mod dedupe;
@@ -38,6 +52,7 @@ pub mod storage_analyzer;
 pub mod uninstall;
 pub mod watcher;
 pub mod window_auth;
+pub mod windows_file_manager;
 
 use db::Database;
 use std::path::PathBuf;

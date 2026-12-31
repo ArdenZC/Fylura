@@ -1437,7 +1437,7 @@ export async function mockInvokeCommand<T>(command: string, args?: Record<string
     case "list_ai_provider_presets":
       return mockAIProviderPresets() as T;
     case "list_ai_models":
-      return mockAIModels() as T;
+      return mockAIModels((args?.settings as AISettings | null | undefined) ?? mockAISettings()) as T;
     case "test_ai_provider_connection":
       return mockAIConnectionTest(args?.settings as AISettings | undefined) as T;
     case "list_ai_request_traces":
@@ -1449,6 +1449,15 @@ export async function mockInvokeCommand<T>(command: string, args?: Record<string
       return JSON.stringify(mockAITraces(), null, 2) as T;
     case "debug_ai_classification_once":
       return mockAIDebugClassification(args) as T;
+    case "check_app_update":
+      return { latest: null, available: false, installable: false } as T;
+    case "install_app_update":
+      throw new Error("update_unavailable");
+    case "get_windows_file_manager_status":
+    case "set_windows_file_manager":
+      return "unavailable" as T;
+    case "take_windows_folder_request":
+      return null as T;
     case "get_global_hotkey_status":
     case "register_global_search_hotkey":
       return {
@@ -3722,6 +3731,7 @@ function updateMockManagedScope(request?: UpdateManagedScopePolicyRequest): Mana
 function mockAiManagementStatus(): AiManagementStatus {
   const enabledScopes = mockManagedScopeState.filter((scope) => scope.enabled);
   return {
+    workerState: "running",
     enabledScopeCount: enabledScopes.length,
     managedEntryCount: enabledScopes.length,
     pendingJobCount: 0,
@@ -4711,7 +4721,8 @@ function mockAISettings(settings?: AISettings): AISettings {
     apiKey: "",
     apiKeyAction: "preserve",
     apiKeyConfigured: mockApiKeyConfigured,
-    model: "deepseek-v4-flash",
+    autoRefreshModels: true,
+    model: "deepseek-flash",
     temperature: 0,
     maxTokens: 8192,
     batchSize: 10,
@@ -4734,40 +4745,47 @@ function mockAISettings(settings?: AISettings): AISettings {
 
 function mockAIProviderPresets(): AIProviderPreset[] {
   return [
-    ["deepseek", "DeepSeek — Recommended", "https://api.deepseek.com", "deepseek-v4-flash", true, true, true],
-    ["kimi", "Kimi / Moonshot", "https://api.moonshot.ai/v1", "kimi-k2.6", true, true, false],
-    ["qwen_dashscope", "Qwen / DashScope", "https://dashscope.aliyuncs.com/compatible-mode/v1", "qwen-plus", true, true, false],
-    ["zhipu_glm", "智谱 GLM", "https://open.bigmodel.cn/api/paas/v4", "glm-5.2", true, true, true],
+    ["deepseek", "DeepSeek — Recommended", "https://api.deepseek.com", "deepseek-flash", true, true, true],
+    ["openai", "OpenAI", "https://api.openai.com/v1", "gpt-6-luna", true, true, true],
+    ["anthropic", "Anthropic Claude (OpenAI compatible)", "https://api.anthropic.com/v1", "claude-haiku-5-5", false, false, false],
+    ["gemini", "Google Gemini", "https://generativelanguage.googleapis.com/v1beta/openai", "gemini-3.8-flash", false, false, false],
+    ["xai", "xAI Grok", "https://api.grok.com/v1", "grok-4.7", false, false, false],
+    ["mistral", "Mistral AI", "https://api.mistral.ai/v1", "mistral-small-latest", false, false, false],
+    ["groq", "Groq", "https://api.groq.com/openai/v1", "openai/gpt-oss-20b", false, false, false],
+    ["openrouter", "OpenRouter", "https://openrouter.ai/api/v1", "openai/gpt-oss-20b", false, false, false],
+    ["kimi", "Kimi / Moonshot", "https://api.moonshot.ai/v1", "kimi-k3.2-flash", true, true, true],
+    ["qwen_dashscope", "Qwen / DashScope", "https://dashscope.aliyuncs.com/compatible-mode/v1", "qwen3.8-flash", true, true, false],
+    ["zhipu_glm", "智谱 GLM", "https://open.bigmodel.cn/api/paas/v4", "glm-5.3-flash", true, true, true],
     ["doubao_ark", "豆包 / 火山方舟", "https://ark.cn-beijing.volces.com/api/v3", "", false, false, false],
-    ["minimax", "MiniMax", "https://api.minimaxi.com/v1", "MiniMax-M2.5", true, true, false],
-    ["hunyuan", "腾讯混元", "https://api.hunyuan.cloud.tencent.com/v1", "hunyuan-turbos", false, false, false],
-    ["baidu_qianfan", "百度千帆", "https://qianfan.baidubce.com/v2", "ernie-4.5-turbo-32k", false, false, false],
+    ["minimax", "MiniMax", "https://api.minimaxi.com/v1", "MiniMax-M3.1-Flash", true, true, true],
+    ["tencent_tokenhub", "腾讯混元 / TokenHub", "https://tokenhub.tencentmaas.com/v1", "hy4-flash", false, false, false],
+    ["hunyuan", "腾讯混元（旧平台）", "https://api.hunyuan.cloud.tencent.com/v1", "hunyuan-turbos", false, false, false],
+    ["baidu_qianfan", "百度千帆", "https://qianfan.baidubce.com/v2", "ernie-4.5-turbo-128k", false, false, false],
     ["siliconflow", "SiliconFlow / 硅基流动", "https://api.siliconflow.cn/v1", "", false, false, false],
     ["baichuan", "百川智能（兼容入口）", "", "", false, false, false],
-    ["stepfun", "阶跃星辰 / StepFun", "https://api.stepfun.com/v1", "step-3.5-flash", false, false, false],
+    ["stepfun", "阶跃星辰 / StepFun", "https://api.stepfun.com/v1", "step-3.7-flash", false, false, false],
     ["yi", "零一万物 / Yi（兼容平台）", "", "", false, false, false],
     ["custom_openai_compatible", "自定义 OpenAI-compatible", "", "", false, false, false],
-    ["ollama", "Ollama — Local model", "http://localhost:11434", "qwen3:8b", false, true, false]
+    ["ollama", "Ollama — Local model", "http://localhost:11434", "qwen3.5:4b", false, true, false]
   ].map(([id, label, defaultBaseUrl, defaultModel, supportsResponseFormat, supportsThinking, supportsReasoningEffort]) => ({
     id: id as AIProviderPreset["id"],
     label: String(label),
     providerKind: id === "ollama" ? "ollama" : "openai_compatible",
     defaultBaseUrl: String(defaultBaseUrl),
     defaultChatPath: id === "ollama" ? "/api/chat" : "/chat/completions",
-    modelsPath: id === "ollama" ? "/api/tags" : "/models",
+    modelsPath: id === "ollama" ? "/api/tags" : ["zhipu_glm", "baidu_qianfan", "baichuan", "yi"].includes(String(id)) ? null : "/models",
     defaultModel: String(defaultModel),
     suggestedModels: [String(defaultModel)].filter(Boolean),
     supportsResponseFormat: Boolean(supportsResponseFormat),
-    supportsJsonMode: true,
+    supportsJsonMode: id === "ollama" || Boolean(supportsResponseFormat),
     supportsThinking: Boolean(supportsThinking),
     supportsReasoningEffort: Boolean(supportsReasoningEffort)
   }));
 }
 
-function mockAIModels(): AIModelInfo[] {
-  return mockAIProviderPresets().flatMap((preset) =>
-    (preset.suggestedModels ?? []).map((id) => ({ id, ownedBy: preset.id, discovered: false }))
-  );
+function mockAIModels(settings: AISettings): AIModelInfo[] {
+  const preset = mockAIProviderPresets().find((item) => item.id === settings.preset);
+  return (preset?.suggestedModels ?? []).map((id) => ({ id, ownedBy: settings.preset, discovered: false }));
 }
 
 let mockAITraceState: AIRequestTrace[] = [];
@@ -4827,7 +4845,10 @@ function mockAIDebugClassification(args?: Record<string, unknown>): AIDebugClass
     enableThinking: settings.enableThinking,
     maxTokens: settings.maxTokens,
     batchSize: settings.batchSize,
-    requestUsedResponseFormat: settings.forceJsonOutput && settings.preset !== "ollama" && settings.preset !== "doubao_ark" && settings.preset !== "hunyuan" && settings.preset !== "siliconflow" && settings.preset !== "baidu_qianfan" && settings.preset !== "baichuan" && settings.preset !== "stepfun" && settings.preset !== "yi",
+    requestUsedResponseFormat: settings.forceJsonOutput
+      && Boolean(mockAIProviderPresets().find((preset) => preset.id === settings.preset)?.supportsResponseFormat)
+      && (settings.preset !== "minimax" || (settings.model === "MiniMax-M4" && !settings.baseUrl.startsWith("https://api-us.minimax.io")))
+      && (settings.preset !== "qwen_dashscope" || !settings.enableThinking || /^qwen(3\.[78]|4)-/.test(settings.model)),
     requestUsedThinkingField: "disabled",
     httpStatus: 200,
     providerResponseSummary: "has_choices=true; choice_count=1; finish_reason=stop; message_keys=[content,role]; content_type=string; content_length=180; has_reasoning_content=false; reasoning_content_length=0",

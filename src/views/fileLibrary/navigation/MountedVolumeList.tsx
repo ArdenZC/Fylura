@@ -1,3 +1,4 @@
+import { displayPathWithoutNamespace } from "../../../utils/viewHelpers";
 import { Cloud, Unplug, HardDrive, Network } from "lucide-react";
 import type { KnownLocation } from "../../../api/fileManagementApi";
 import type { Translator } from "../../../types/ui";
@@ -45,12 +46,13 @@ export function MountedVolumeList({ mounted, onOpen, t, startPage = false, busy 
           : available !== null
             ? `${t("filesSpaceAvailable")} ${compactVolumeSpace(available, total)}`
             : t("filesSpaceUnknown");
-      const drive = location.kind === "volume" && location.path.match(/^[a-z]:(?=[\\/]*$)/i)?.[0];
-      const name = location.displayName || location.path;
+      const displayPath = displayPathWithoutNamespace(location.path);
+      const drive = location.kind === "volume" && displayPath.match(/^[a-z]:(?=[\\/]*$)/i)?.[0];
+      const name = displayPathWithoutNamespace(location.displayName || displayPath);
       return <div key={location.id} className="file-library-device-row" data-device-row data-device-id={location.id} data-device-offline={offline ? "true" : undefined}>
         <Icon size={16} aria-hidden="true" className="file-library-device-icon" />
         <button type="button" className="file-library-device-open"
-          disabled={busy || (!location.available && !networkLocation) || mounted.ejectingId === location.id} title={location.path} onClick={() => onOpen(location)}>
+          disabled={busy || (!location.available && !networkLocation) || mounted.ejectingId === location.id} title={displayPath} onClick={() => onOpen(location)}>
           <span className="file-library-device-name">
             <b>{drive && !name.toLowerCase().includes(drive.toLowerCase()) ? `${name} (${drive})` : name}</b>
             {chip && !(startPage && chip.variant === "is-cloud") ? <span className={`file-library-device-chip ${chip.variant}`}>{t(chip.key)}</span> : null}
@@ -59,7 +61,7 @@ export function MountedVolumeList({ mounted, onOpen, t, startPage = false, busy 
           {usedPercent !== null ? <span className="file-library-device-bar" aria-hidden="true"><i style={{ width: `${usedPercent}%` }} /></span> : null}
         </button>
         {!startPage && location.volume?.canEject && location.available ? <button type="button" className="file-library-device-eject"
-          disabled={transferring || mounted.ejectingId !== null} aria-label={`${t("filesEjectVolume")} ${location.displayName}`} title={t("filesEjectVolume")}
+          disabled={transferring || mounted.ejectingId !== null} aria-label={`${t("filesEjectVolume")} ${name}`} title={t("filesEjectVolume")}
           onClick={() => void mounted.eject(location)}><Unplug size={14} aria-hidden="true" /></button> : null}
       </div>;
     })}

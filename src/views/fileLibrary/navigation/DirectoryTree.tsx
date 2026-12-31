@@ -1,4 +1,5 @@
 import { fileWorkspaceApi } from "../../../api/fileWorkspaceApi";
+import { displayPathWithoutNamespace } from "../../../utils/viewHelpers";
 import type {
   BrowsePage,
   BrowsePathRef,
@@ -649,6 +650,7 @@ export function DirectoryTree({
   }, [locateNonce, nodes, sessionLoading]);
 
   const renderNode = (node: TreeNode): ReactNode => {
+    const label = node.depth === 0 ? displayPathWithoutNamespace(node.name) : node.name;
     const active = currentPathKey !== null && normalizePath(node.displayPath, platform) === currentPathKey;
     const canExpand = node.depth < MAX_DEPTH;
     const nodeLimitReached = nodes.size - 1 >= MAX_TREE_NODES && node.hasMore;
@@ -687,11 +689,11 @@ export function DirectoryTree({
             aria-current={active ? "location" : undefined}
             tabIndex={-1}
             ref={active ? activeRowRef : undefined}
-            title={node.displayPath}
+            title={displayPathWithoutNamespace(node.displayPath)}
             onClick={() => navigateTo(node)}
           >
             {node.expanded ? <FolderOpen size={15} aria-hidden="true" /> : <Folder size={15} aria-hidden="true" />}
-            <span className="min-w-0 truncate">{node.name}</span>
+            <span className="min-w-0 truncate">{node.depth === 0 ? pathBasename(label) || label : label}</span>
           </button>
         </div>
         {node.error !== null ? <p className="file-library-navigation-muted flex items-center gap-1" role="status" style={{ paddingInlineStart: `${(node.depth + 1) * 12 + 6}px` }}><CircleAlert size={13} aria-hidden="true" />{describeDirectoryTreeError(node.error, t)}</p> : null}

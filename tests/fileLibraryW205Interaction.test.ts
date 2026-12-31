@@ -16,6 +16,7 @@ import type { LibrarySourceOwner } from "../src/views/fileLibrary/library/librar
 import {
   createBrowseInteractionProjection,
   createLibraryInteractionProjection,
+  entryClickIntent,
   selectionIntentFromModifiers
 } from "../src/views/fileLibrary/list/interactionAdapters";
 import { decideListLoadMore, nextNavigationIndex, SharedFileList } from "../src/views/fileLibrary/list/SharedFileList";
@@ -151,6 +152,22 @@ async function mountSharedList(interaction: ReturnType<typeof createBrowseIntera
 }
 
 describe("W2-05 interaction convergence", () => {
+  it("selects a Browse folder immediately and opens only on double-click", () => {
+    const folder = adaptBrowseEntry(browseEntry("docs", "directory"));
+    const click = new MouseEvent("click", { detail: 1 });
+    const double = new MouseEvent("dblclick", { detail: 2 });
+    expect(entryClickIntent(folder, click)).toBe("replace");
+    expect(entryClickIntent(folder, new MouseEvent("click", { detail: 2 }))).toBeNull();
+    expect(entryClickIntent(folder, double)).toBe("activate");
+    expect(entryClickIntent(folder, new MouseEvent("click", { ctrlKey: true }))).toBe("toggle");
+    expect(entryClickIntent(folder, new MouseEvent("click", { metaKey: true }))).toBe("toggle");
+    expect(entryClickIntent(folder, new MouseEvent("click", { shiftKey: true }))).toBe("range");
+    for (const item of [adaptBrowseEntry(browseEntry("doc")), adaptLibrarySummary(librarySummary("managed", { isDirectory: true }))]) {
+      expect(entryClickIntent(item, click)).toBe("replace");
+      expect(entryClickIntent(item, double)).toBe("activate");
+    }
+  });
+
   it("keeps Library and Browse projections discriminated and source-bound", () => {
     const library = createLibraryInteractionProjection(librarySource([librarySummary("library-1")]));
     const browse = createBrowseInteractionProjection(browseSource([adaptBrowseEntry(browseEntry("browse-1"))]));

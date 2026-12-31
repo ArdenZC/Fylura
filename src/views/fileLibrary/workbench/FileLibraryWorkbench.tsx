@@ -1,4 +1,5 @@
 import { useAppearance } from "../../../appearance/preferences";
+import { displayPathWithoutNamespace } from "../../../utils/viewHelpers";
 import { LinkedNavigation } from "./LinkedNavigation";
 import { WorkbenchLayout } from "./WorkbenchLayout";
 import { isTauri } from "@tauri-apps/api/core";
@@ -26,10 +27,11 @@ import {
 import { isFileLibraryShortcutExcludedTarget } from "../fileLibraryInteraction";
 import { FILE_SHORTCUTS, matchesAcceleratorEvent, matchesFileShortcut } from "../../../utils/hotkeys";
 import { useSettingsContext, useChromeContext, useI18nContext } from "../../../contexts/AppContexts";
-import { playOverlayEnter, playOverlayExit, playPaneEnter, prefersReducedMotion } from "../../../utils/motion";
+import { playOverlayEnter, playOverlayExit, prefersReducedMotion } from "../../../utils/motion";
 import { defaultFileLibraryProjection } from "../../../store/useFileLibraryV2Store";
 import { useFileLibraryStore } from "../../../store/useFileLibraryStore";
 import { useAppStore } from "../../../store/useAppStore";
+import { useWindowsFolderTarget } from "../../../hooks/useWindowsFolderHandoff";
 import { useOperationQueueStore } from "../../../store/useOperationQueueStore";
 import { useFileManagementStore } from "../management/fileManagementStore";
 import type { LibraryScope } from "../../../types/domain";
@@ -374,20 +376,33 @@ function WorkbenchSession({
     const onVisibilityChange = () => {
       if (document.visibilityState === "hidden") flush();
     };
-    const unsubscribe = state.tabs.map((tab) =>
-      tab.panes.map((pane) => pane.controller.subscribe(persist)),
-    ).flat(2);
+    // A path update also publishes a tabs snapshot. Keep one debounce timer
+    // across those updates instead of flushing localStorage on each snapshot.
+    const listeners = new Map<WorkbenchPane["controller"], () => void>();
+    const syncPanes = () => {
+      const active = new Set(model.getSnapshot().tabs.flatMap(tab => tab.panes.map(pane => pane.controller)));
+      for (const [controller, stop] of listeners) {
+        if (active.has(controller)) continue;
+        stop();
+        listeners.delete(controller);
+      }
+      for (const controller of active) {
+        if (!listeners.has(controller)) listeners.set(controller, controller.subscribe(persist));
+      }
+      persist();
+    };
+    const unsubscribe = model.subscribe(syncPanes);
     window.addEventListener("pagehide", flush);
     document.addEventListener("visibilitychange", onVisibilityChange);
-    persist();
+    syncPanes();
     return () => {
-      if (timer) clearTimeout(timer);
       flush();
       window.removeEventListener("pagehide", flush);
       document.removeEventListener("visibilitychange", onVisibilityChange);
-      unsubscribe.forEach((stop) => stop());
+      unsubscribe();
+      listeners.forEach((stop) => stop());
     };
-  }, [model, capture, state.activeTabId, state.tabs, workspaceReady]);
+  }, [model, capture, workspaceReady]);
   useLayoutEffect(() => {
     if (useFileManagementStore.getState().activePaneId !== active.activePaneId)
       useFileManagementStore.getState().activatePane(active.activePaneId);
@@ -397,6 +412,7 @@ function WorkbenchSession({
   const transferLocked = locked || transferActive;
   // Basket reads and background pane refreshes do not affect the layout.
   const presetLocked = useFileManagementStore(s => s.transferRunning || !!s.pendingAction || !!s.pendingTransfer);
+  useWindowsFolderTarget(titleOwner, workspaceActive && workspaceReady && !transferLocked && !presetLocked, t("wbNavigationFailed"));
   const transferSource = useFileManagementStore(s => destinationPane?.path ? s.surfaces : null);
   const focus = useCallback(
     (tabId: string, paneId: string) => {
@@ -673,23 +689,6 @@ function WorkbenchSession({
     return () => cancelAnimationFrame(frame);
   }, [active.id, active.paneCount, paneReveal]);
   const revealCount = paneReveal.tabId === active.id ? Math.min(paneReveal.count, active.paneCount) : active.paneCount;
-  const paneMotionRef = useRef<{ count: number; ids: string[] } | null>(null);
-  useLayoutEffect(() => {
-    // PaneHost already marks inactive tabs and unrevealed panes as hidden.
-    // Reading offsetParent here would force layout on every workbench commit.
-    const panes = [...(root.current?.querySelectorAll<HTMLElement>(".wb-pane:not([hidden])") ?? [])];
-    const ids = panes.map((pane) => pane.getAttribute("data-pane-id") ?? "");
-    const previous = paneMotionRef.current;
-    paneMotionRef.current = { count: revealCount, ids };
-    if (!previous || previous.count === revealCount) return;
-    // Only the panes that did not exist before land in; re-running the entrance
-    // on every existing pane made a layout change look like a full refresh.
-    const previousIds = new Set(previous.ids);
-    panes.forEach((pane, index) => {
-      const newlyRevealed = index >= previous.count || !previousIds.has(ids[index]);
-      if (newlyRevealed) playPaneEnter(pane);
-    });
-  }, [revealCount, active.layout, active.id, active.activePaneId, workspaceReady, workspaceActive, wide]);
 
   const [paneMenuOpen, setPaneMenuOpen] = useState(false);
   const [paneMenuClosing, setPaneMenuClosing] = useState(false);
@@ -841,8 +840,7 @@ function WorkbenchSession({
                 tabIndex={tab.id === state.activeTabId ? 0 : -1}
                 disabled={locked}
                 title={
-                  tab.panes.find((pane) => pane.id === tab.activePaneId)
-                    ?.path || t("fileLibraryModeLibrary")
+                  displayPathWithoutNamespace(tab.panes.find((pane) => pane.id === tab.activePaneId)?.path ?? "") || t("fileLibraryModeLibrary")
                 }
                 onClick={() => focus(tab.id, tab.activePaneId)}
                 onKeyDown={(event) => {
@@ -1019,7 +1017,7 @@ function WorkbenchSession({
                       onChange={(event) => setTargets((current) => ({ ...current, [active.id]: event.target.value }))}
                     >
                       {visiblePanes.filter((pane) => pane.id !== active.activePaneId).map((pane) =>
-                        <option key={pane.id} value={pane.id}>{t("wbPane")} {visiblePanes.indexOf(pane) + 1}: {pane.path || t("wbNewFolderTab")}</option>)}
+                        <option key={pane.id} value={pane.id}>{t("wbPane")} {visiblePanes.indexOf(pane) + 1}: {displayPathWithoutNamespace(pane.path) || t("wbNewFolderTab")}</option>)}
                     </select>
                   </div>
                   <div className="wb-pane-menu-actions">
@@ -1103,7 +1101,7 @@ function WorkbenchSession({
                     focus(active.id, visiblePanes[next].id);
                   }}
                   disabled={locked}
-                  title={`${letter}: ${pane.path || shortName} (F6)`}
+                  title={`${letter}: ${displayPathWithoutNamespace(pane.path) || shortName} (F6)`}
                   onClick={() => focus(active.id, pane.id)}
                 >
                   <span className="wb-mt-k">{letter}</span>

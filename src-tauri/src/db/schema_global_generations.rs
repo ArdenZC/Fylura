@@ -24,7 +24,13 @@ pub(super) fn validate(conn: &Connection) -> Result<(), DbError> {
              WHERE name GLOB 'global_index_generation*'
                 OR tbl_name GLOB 'global_index_generation*' ORDER BY type, name",
         )?;
-        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        // SQLite preserves the line endings of the include_str! DDL from the
+        // installing checkout. Compare both sides with LF, without rewriting
+        // stored definitions or relaxing any other part of the signature.
+        let rows = stmt.query_map([], |r| {
+            let sql: String = r.get(2)?;
+            Ok((r.get(0)?, r.get(1)?, sql.replace("\r\n", "\n")))
+        })?;
         rows.collect::<Result<Vec<_>, _>>().map_err(DbError::from)
     }
     let expected = Connection::open_in_memory()?;

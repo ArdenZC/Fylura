@@ -25,7 +25,6 @@ import type {
   AIConnectionTestResult,
   AICustomProviderProfile,
   AIDebugClassificationResult,
-  AIModelInfo,
   AIRequestTrace,
   AIProviderPreset,
   AIProviderPresetId,
@@ -70,7 +69,8 @@ import {
   SettingsTextField,
   settingsField
 } from "./components/SettingsPrimitives";
-import { SettingsSecretField } from "./components/SettingsSecretField";
+import { API_KEY_SEARCH_TERMS, SettingsSecretField } from "./components/SettingsSecretField";
+import { AIModelCatalog } from "./components/AIModelCatalog";
 import { AboutSettingsSection } from "./sections/AboutSettingsSection";
 import { AISettingsSection } from "./sections/AISettingsSection";
 import { AI_SETTINGS_MODE_REQUEST_KEY } from "./settingsNavigation";
@@ -105,11 +105,10 @@ function aiUserMode(settings: Pick<AISettings, "enabled" | "provider">): AIUserM
   return settings.provider === "ollama" ? "local" : "cloud";
 }
 
-function userProviderValue(settings: AISettings): AIProviderPresetId | "openai_compatible" | "custom" {
+function userProviderValue(settings: AISettings): AIProviderPresetId | "custom" {
   if (settings.provider === "ollama") return "ollama";
-  if (settings.preset === "deepseek") return "deepseek";
   if (settings.preset === "custom_openai_compatible") return "custom";
-  return "openai_compatible";
+  return settings.preset;
 }
 
 function normalizedAIOrigin(baseUrl: string): string | null {
@@ -384,8 +383,6 @@ export function SettingsView() {
   const publishAIProcessingMode = useAIProcessingModeStore((state) => state.publish);
   const [aiPresets, setAiPresets] = useState<AIProviderPreset[]>([]);
   const [runtimeCapabilities, setRuntimeCapabilities] = useState<RuntimeCapabilities | null>(null);
-  const [aiModels, setAiModels] = useState<AIModelInfo[]>([]);
-  const [isDiscoveringAIModels, setIsDiscoveringAIModels] = useState(false);
   const [aiTraces, setAiTraces] = useState<AIRequestTrace[]>([]);
   const [isLoadingAITraces, setIsLoadingAITraces] = useState(false);
   const [isLoadingAISettings, setIsLoadingAISettings] = useState(false);
@@ -427,13 +424,15 @@ export function SettingsView() {
     addManagedScopeFromSettings,
     updateManagedScope,
     removeManagedScope
-  } = useSettingsGlobalIndexController({ t, showStatus });
+  } = useSettingsGlobalIndexController({ t, showStatus, watchProgress: activeSettingsSection === "settings-files" });
 
   const aiSettingsDirty = Boolean(aiSettings && persistedAISettings && !aiSettingsEqual(aiSettings, persistedAISettings));
   const activeAIClassificationPreset = aiSettings ? resolveAIClassificationPreset(aiSettings) : "custom";
   const aiCredentialConfigured = Boolean(aiSettings && aiCredentialConfiguredForDraft(aiSettings, persistedAISettings));
   const aiCredentialSourceMismatch = Boolean(aiSettings && hasCredentialSourceMismatch(aiSettings, persistedAISettings));
-  const hasCredentialToClear = Boolean(aiSettings && hasSavedCredentialToClear(aiSettings, persistedAISettings));
+  const credentialSlot = aiSettings?.preset === "custom_openai_compatible" ? aiSettings.activeCustomProfileId ?? null : null;
+  const credentialRecovery = Boolean(persistedAISettings?.credentialRecovery?.includes(credentialSlot));
+  const hasCredentialToClear = credentialRecovery || Boolean(aiSettings && hasSavedCredentialToClear(aiSettings, persistedAISettings));
   const aiDependentControlsDisabled = !aiSettings?.enabled;
   const runtimeAIUserMode = runtimeAISettings ? aiUserMode(runtimeAISettings) : persistedAISettings ? aiUserMode(persistedAISettings) : "off";
   const draftAIUserMode = aiSettings ? aiUserMode(aiSettings) : "off";
@@ -888,15 +887,9 @@ export function SettingsView() {
     });
   }
 
-  function selectUserProvider(value: AIProviderPresetId | "openai_compatible" | "custom") {
-    if (value !== "openai_compatible") {
-      selectAIPreset(value === "custom" ? "custom_openai_compatible" : value);
-      return;
-    }
-    const currentCloudPreset = aiSettings && aiSettings.provider !== "ollama" && aiSettings.preset !== "deepseek" && aiSettings.preset !== "custom_openai_compatible"
-      ? aiSettings.preset
-      : "custom_openai_compatible";
-    selectAIPreset(currentCloudPreset as AIProviderPresetId);
+  function selectUserProvider(value: AIProviderPresetId | "custom") {
+    const id = value === "custom" ? "custom_openai_compatible" : value;
+    if (aiSettings?.preset !== id) selectAIPreset(id);
   }
 
   async function saveAISettings() {
@@ -960,24 +953,6 @@ export function SettingsView() {
       });
     } finally {
       setIsTestingAIConnection(false);
-    }
-  }
-
-  async function refreshAIModels() {
-    if (!aiSettings || isDiscoveringAIModels) return;
-    setIsDiscoveringAIModels(true);
-    try {
-      const models = await tauriApi.listAIModels(normalizeAISettingsForSave(aiSettings));
-      setAiModels(models);
-      setAiConnectionStatus({ tone: "success", role: "status", message: t("aiModelsLoaded").replace("{count}", String(models.length)) });
-    } catch (error) {
-      setAiConnectionStatus({
-        tone: "warning",
-        role: "alert",
-        message: sanitizeAIStatusMessage(`${t("aiModelDiscoveryFailed")}：${localizedStableError(error, t)}`, aiSettings.apiKey)
-      });
-    } finally {
-      setIsDiscoveringAIModels(false);
     }
   }
 
@@ -1060,6 +1035,26 @@ export function SettingsView() {
         sectionLabel={t("settingsSectionsLabel")}
         onSectionChange={(sectionId, options) => focusSettingsSection(sectionId, options)}
         scrollRef={settingsScrollRef}
+        sectionActions={activeSettingsSection === "settings-ai" && aiSettings && !isLoadingAISettings ? (
+          <div
+            data-ai-save-bar
+            className="settings-ai-save-bar"
+          >
+            <div className="grid min-w-0 gap-1">
+              <strong className="text-sm text-[var(--zc-text-primary)]">
+                {t("aiCurrentActiveMode").replace("{mode}", t(runtimeAIUserMode === "off" ? "modeAIDisabled" : runtimeAIUserMode === "local" ? "modeAILocal" : "modeAICloud"))}
+              </strong>
+              {aiSettingsDirty ? (
+                <span className="text-xs leading-5 text-[var(--zc-warning-text)]" data-ai-unsaved-draft>
+                  {t("aiUnsavedDraftMode").replace("{mode}", t(draftAIUserMode === "off" ? "modeAIDisabled" : draftAIUserMode === "local" ? "modeAILocal" : "modeAICloud"))}
+                </span>
+              ) : null}
+            </div>
+            <button type="button" className={buttonSecondary} onClick={() => void saveAISettings()} disabled={!aiSettingsDirty || isSavingAISettings || isTestingAIConnection}>
+              {isSavingAISettings ? t("aiSavingSettings") : t("aiSaveSettings")}
+            </button>
+          </div>
+        ) : null}
         search={{
           label: t("settingsSearchLabel"),
           placeholder: t("settingsSearchPlaceholder"),
@@ -1089,6 +1084,7 @@ export function SettingsView() {
         ) : null}
 
         <GeneralSettingsSection
+          windows={platform === "win32"}
           t={t}
           language={language}
           onLanguage={setLanguage}
@@ -1194,8 +1190,6 @@ export function SettingsView() {
           onRemove={(scope) => void removeManagedScope(scope)}
         />
 
-        <AutomationSettingsSection t={t} onOpenAutomation={() => setView("automation")} />
-
         <AISettingsSection t={t}>
           {isLoadingAISettings || !aiSettings ? (
             <SettingsEmptyState title={t("aiSettingsLoading")} description={t("aiSettingsLoadingDesc")} />
@@ -1211,24 +1205,6 @@ export function SettingsView() {
               data-ai-dirty={aiSettingsDirty}
               data-ai-saving={isSavingAISettings}
             >
-              <div
-                data-ai-save-bar
-                className="sticky top-0 z-10 grid min-w-0 gap-2 border-y border-[var(--zc-divider)] bg-[var(--zc-surface)] py-3 min-[841px]:grid-cols-[minmax(0,1fr)_auto] min-[841px]:items-center"
-              >
-                <div className="grid min-w-0 gap-1">
-                  <strong className="text-sm text-[var(--zc-text-primary)]">
-                    {t("aiCurrentActiveMode").replace("{mode}", t(runtimeAIUserMode === "off" ? "modeAIDisabled" : runtimeAIUserMode === "local" ? "modeAILocal" : "modeAICloud"))}
-                  </strong>
-                  {aiSettingsDirty ? (
-                    <span className="text-xs leading-5 text-[var(--zc-warning-text)]" data-ai-unsaved-draft>
-                      {t("aiUnsavedDraftMode").replace("{mode}", t(draftAIUserMode === "off" ? "modeAIDisabled" : draftAIUserMode === "local" ? "modeAILocal" : "modeAICloud"))}
-                    </span>
-                  ) : null}
-                </div>
-                <button type="button" className={buttonSecondary} onClick={() => void saveAISettings()} disabled={!aiSettingsDirty || isSavingAISettings || isTestingAIConnection}>
-                  {isSavingAISettings ? t("aiSavingSettings") : t("aiSaveSettings")}
-                </button>
-              </div>
               {aiConnectionStatus ? (
                 <div data-ai-status-region className="min-w-0 py-3">
                   <SettingsInlineMessage tone={aiConnectionStatus.tone} role={aiConnectionStatus.role}>
@@ -1244,6 +1220,7 @@ export function SettingsView() {
               <SettingsSegmentedRow
                 id="settings-ai-mode"
                 label={t("aiModeLabel")}
+                searchKeywords={aiSettings.provider === "ollama" ? API_KEY_SEARCH_TERMS : undefined}
                 description={t(aiUserMode(aiSettings) === "off" ? "modeAIDisabledDesc" : aiUserMode(aiSettings) === "local" ? "modeAILocalDesc" : "modeAICloudDesc")}
                 controlWidth="wide"
                 value={aiUserMode(aiSettings)}
@@ -1254,30 +1231,6 @@ export function SettingsView() {
                 ]}
                 onChange={updateAIUserMode}
               />
-              <SettingsSwitch
-                id="settings-ai-cleanup"
-                label={t("aiCleanupEnabledLabel")}
-                description={t("aiCleanupEnabledDesc")}
-                checked={aiSettings.cleanupAiEnabled}
-                disabled={aiDependentControlsDisabled}
-                onChange={(next) => updateAISettings({ cleanupAiEnabled: next })}
-              />
-              <SettingsSwitch
-                id="settings-ai-cleanup-local-consent"
-                label={t("aiCleanupLocalConsentLabel")}
-                description={t("aiCleanupLocalConsentDesc")}
-                checked={aiSettings.cleanupLocalAiAllowed}
-                disabled={aiDependentControlsDisabled || !aiSettings.cleanupAiEnabled}
-                onChange={(next) => updateAISettings({ cleanupLocalAiAllowed: next })}
-              />
-              <SettingsSwitch
-                id="settings-ai-cleanup-cloud-consent"
-                label={t("aiCleanupCloudConsentLabel")}
-                description={t("aiCleanupCloudConsentDesc")}
-                checked={aiSettings.cleanupCloudAiAllowed}
-                disabled={aiDependentControlsDisabled || !aiSettings.cleanupAiEnabled}
-                onChange={(next) => updateAISettings({ cleanupCloudAiAllowed: next })}
-              />
               <SettingsSelect
                 id="settings-ai-provider"
                 label={t("aiProviderPreset")}
@@ -1286,26 +1239,64 @@ export function SettingsView() {
                 disabled={aiDependentControlsDisabled}
                 options={[
                   { value: "deepseek" as const, label: t("aiProviderDeepSeek") },
-                  { value: "openai_compatible" as const, label: t("aiProviderOpenaiCompatible") },
                   ...aiPresets
                     .filter((preset) => !["deepseek", "ollama", "custom_openai_compatible"].includes(preset.id))
                     .map((preset) => ({ value: preset.id, label: preset.label })),
                   { value: "ollama" as const, label: t("aiProviderOllama") },
-                  { value: "custom" as const, label: t("aiProviderCustom") }
+                  { value: "custom" as const, label: `${t("aiProviderCustom")} · ${t("aiProviderOpenaiCompatible")}` }
                 ]}
                 onChange={selectUserProvider}
               />
-              <SettingsSelect
-                id="settings-ai-classification-preset"
-                label={t("aiClassificationPresets")}
-                description={t("aiClassificationPresetsDesc")}
-                value={activeAIClassificationPreset}
-                options={AI_CLASSIFICATION_PRESET_IDS.map((presetId) => ({ value: presetId, label: t(AI_CLASSIFICATION_LABEL_KEYS[presetId]) }))}
-                disabled={aiDependentControlsDisabled}
-                onChange={(presetId) => { if (presetId !== "custom") applyClassificationPreset(presetId); }}
+              <div data-ai-credentials className="settings-ai-credentials">
+                {aiSettings.provider === "ollama" ? (
+                  <div className="grid min-w-0 gap-2">
+                    <span className={quietText}>{t("aiLocalApiKeyHint")}</span>
+                    {hasCredentialToClear ? (
+                      <button className={buttonSecondary} type="button" disabled={aiDependentControlsDisabled && !credentialRecovery} onClick={() => updateAISettings({ apiKey: "", apiKeyAction: "clear" })}>
+                        {t("aiClearApiKey")}
+                      </button>
+                    ) : null}
+                  </div>
+                ) : (
+                  <div className="grid min-w-0 gap-2">
+                    <SettingsSecretField
+                      id="settings-ai-api-key"
+                      label={t("aiApiKeyLabel")}
+                      value={aiSettings.apiKey}
+                      disabled={aiDependentControlsDisabled && !credentialRecovery}
+                      showLabel={t("showApiKey")}
+                      hideLabel={t("hideApiKey")}
+                      onChange={(value) => updateAISettings({ apiKey: value, apiKeyAction: value ? "replace" : "preserve" })}
+                      placeholder={aiCredentialConfigured && !aiSettings.apiKey.trim() ? t("aiStoredApiKeyPlaceholder") : t("aiEmptyApiKeyPlaceholder")}
+                      resetKey={`${activeSettingsSection}:${draftAIUserMode}:${developerMode}:${aiAdvancedOpen}:${aiSettings.provider}:${aiSettings.preset}:${normalizedAIOrigin(aiSettings.baseUrl) ?? aiSettings.baseUrl}:${secretRevealResetVersion}`}
+                    />
+                    {hasCredentialToClear ? (
+                      <button className={buttonSecondary} type="button" disabled={aiDependentControlsDisabled && !credentialRecovery} onClick={() => updateAISettings({ apiKey: "", apiKeyAction: "clear" })}>
+                        {t("aiClearApiKey")}
+                      </button>
+                    ) : null}
+                  </div>
+                )}
+                <SettingsTextField id="settings-ai-model" label={t("aiModelLabel")} description={t("aiModelManual")} value={aiSettings.model} maxLength={200} list="settings-ai-model-suggestions" disabled={aiDependentControlsDisabled} onChange={(value) => updateAISettings({ model: value })} />
+              </div>
+              <AIModelCatalog
+                active={activeSettingsSection === "settings-ai"}
+                draft={aiSettings}
+                saved={persistedAISettings}
+                preset={aiPresets.find((preset) => preset.id === aiSettings.preset)}
+                normalize={normalizeAISettingsForSave}
+                onChange={updateAISettings}
+                t={t}
               />
-              <SettingsInlineMessage tone={aiCredentialSourceMismatch || (aiSettings.enabled && aiSettings.provider !== "ollama" && !aiCredentialConfigured) ? "warning" : "info"}>
-                {aiCredentialSourceMismatch
+              <div className="flex flex-wrap justify-end gap-2 pb-3">
+                <button type="button" className={buttonSecondary} onClick={() => void testAIConnection()} disabled={aiDependentControlsDisabled || isTestingAIConnection || isSavingAISettings}>
+                  {isTestingAIConnection ? t("aiTestingConnection") : t("aiTestConnection")}
+                </button>
+              </div>
+              <SettingsInlineMessage tone={credentialRecovery || aiCredentialSourceMismatch || (aiSettings.enabled && aiSettings.provider !== "ollama" && !aiCredentialConfigured) ? "warning" : "info"}>
+                {credentialRecovery
+                  ? t("aiCredentialRecoveryRequired")
+                  : aiCredentialSourceMismatch
                   ? t(aiSettings.preset === "custom_openai_compatible" && aiSettings.activeCustomProfileId
                     ? "aiProfileCredentialSourceChanged"
                     : "aiCredentialSourceChanged")
@@ -1321,40 +1312,10 @@ export function SettingsView() {
                 open={aiAdvancedOpen}
                 onOpenChange={setAiAdvancedOpen}
               >
-                  <SettingsControlGroup title={t("aiAdvancedConnection")} description={t("aiAdvancedConnectionDesc")}>
+                  <SettingsControlGroup title={t("aiAdvancedConnection")}>
                     <div data-ai-advanced-connection-grid className="grid min-w-0 gap-4 min-[841px]:grid-cols-2">
                       <SettingsTextField id="settings-ai-base-url" label={t("aiBaseUrlLabel")} value={aiSettings.baseUrl} maxLength={2048} disabled={aiDependentControlsDisabled} onChange={(value) => updateAISettings({ baseUrl: value })} />
                       <SettingsTextField id="settings-ai-chat-path" label={t("aiChatPathLabel")} value={aiSettings.chatPath} maxLength={512} disabled={aiDependentControlsDisabled} onChange={(value) => updateAISettings({ chatPath: value })} />
-                      {aiSettings.provider === "ollama" ? (
-                        <div className="grid min-w-0 gap-2">
-                          <span className={quietText}>{t("aiLocalApiKeyHint")}</span>
-                          {hasCredentialToClear ? (
-                            <button className={buttonSecondary} type="button" disabled={aiDependentControlsDisabled} onClick={() => updateAISettings({ apiKey: "", apiKeyAction: "clear" })}>
-                              {t("aiClearApiKey")}
-                            </button>
-                          ) : null}
-                        </div>
-                      ) : (
-                        <div className="grid min-w-0 gap-2">
-                          <SettingsSecretField
-                            id="settings-ai-api-key"
-                            label={t("aiApiKeyLabel")}
-                            value={aiSettings.apiKey}
-                            disabled={aiDependentControlsDisabled}
-                            showLabel={t("showApiKey")}
-                            hideLabel={t("hideApiKey")}
-                            onChange={(value) => updateAISettings({ apiKey: value, apiKeyAction: value ? "replace" : "preserve" })}
-                            placeholder={aiCredentialConfigured && !aiSettings.apiKey.trim() ? t("aiStoredApiKeyPlaceholder") : t("aiEmptyApiKeyPlaceholder")}
-                            resetKey={`${activeSettingsSection}:${draftAIUserMode}:${developerMode}:${aiAdvancedOpen}:${aiSettings.provider}:${aiSettings.preset}:${normalizedAIOrigin(aiSettings.baseUrl) ?? aiSettings.baseUrl}:${secretRevealResetVersion}`}
-                          />
-                          {hasCredentialToClear ? (
-                            <button className={buttonSecondary} type="button" disabled={aiDependentControlsDisabled} onClick={() => updateAISettings({ apiKey: "", apiKeyAction: "clear" })}>
-                              {t("aiClearApiKey")}
-                            </button>
-                          ) : null}
-                        </div>
-                      )}
-                      <SettingsTextField id="settings-ai-model" label={t("aiModelLabel")} value={aiSettings.model} maxLength={200} list="settings-ai-model-options" disabled={aiDependentControlsDisabled} onChange={(value) => updateAISettings({ model: value })} />
                       {aiSettings.preset === "custom_openai_compatible" ? (
                         <div className="grid min-w-0 gap-2 min-[841px]:col-span-2">
                           <SettingsSelect
@@ -1384,18 +1345,7 @@ export function SettingsView() {
                           ) : null}
                         </div>
                       ) : null}
-                      <datalist id="settings-ai-model-options">
-                        {[
-                          ...(aiPresets.find((preset) => preset.id === aiSettings.preset)?.suggestedModels ?? []),
-                          ...aiModels.map((model) => model.id)
-                        ].filter((model, index, models) => model && models.indexOf(model) === index).map((model) => <option key={model} value={model} />)}
-                      </datalist>
                       <SettingsTextField id="settings-ai-models-path" label={t("aiModelsPathLabel")} description={t("aiModelsPathDesc")} value={aiSettings.modelsPath ?? ""} maxLength={512} disabled={aiDependentControlsDisabled} onChange={(value) => updateAISettings({ modelsPath: value || null })} />
-                      <div className="flex items-end">
-                        <button className={buttonSecondary} type="button" onClick={() => void refreshAIModels()} disabled={aiDependentControlsDisabled || isDiscoveringAIModels}>
-                          {isDiscoveringAIModels ? t("aiDiscoveringModels") : t("aiRefreshModels")}
-                        </button>
-                      </div>
                     </div>
                   </SettingsControlGroup>
                   {developerMode ? (<>
@@ -1446,17 +1396,47 @@ export function SettingsView() {
                     onUseSelectedFile={() => setAiDebugTarget(selectedLibraryFile?.id ?? "")}
                     onDebug={() => void debugAIClassificationOnce()}
                   />
-                  {aiSettings.preset === "deepseek" && ["deepseek-chat", "deepseek-reasoner"].includes(aiSettings.model.trim()) ? <SettingsInlineMessage tone="warning">{t("aiOldModelWarning")}</SettingsInlineMessage> : null}
+                  {aiSettings.preset === "deepseek" && ["deepseek-chat", "deepseek-reasoner", "deepseek-v4-flash", "deepseek-v4-flash-vision-exp"].includes(aiSettings.model.trim()) ? <SettingsInlineMessage tone="warning">{t("aiOldModelWarning")}</SettingsInlineMessage> : null}
                   {(aiSettings.provider === "ollama" || aiSettings.model.toLowerCase().includes("qwen3")) ? <SettingsInlineMessage tone="warning">{t("aiQwenWarning")}</SettingsInlineMessage> : null}
-                  <div className="flex flex-wrap justify-end gap-2">
-                    <button className={buttonSecondary} onClick={() => void testAIConnection()} disabled={aiDependentControlsDisabled || isTestingAIConnection || isSavingAISettings}>
-                      {isTestingAIConnection ? t("aiTestingConnection") : t("aiTestConnection")}
-                    </button>
-                  </div>
               </SettingsDisclosure>
+              <SettingsSelect
+                id="settings-ai-classification-preset"
+                label={t("aiClassificationPresets")}
+                description={t("aiClassificationPresetsDesc")}
+                value={activeAIClassificationPreset}
+                options={AI_CLASSIFICATION_PRESET_IDS.map((presetId) => ({ value: presetId, label: t(AI_CLASSIFICATION_LABEL_KEYS[presetId]) }))}
+                disabled={aiDependentControlsDisabled}
+                onChange={(presetId) => { if (presetId !== "custom") applyClassificationPreset(presetId); }}
+              />
+              <SettingsSwitch
+                id="settings-ai-cleanup"
+                label={t("aiCleanupEnabledLabel")}
+                description={t("aiCleanupEnabledDesc")}
+                checked={aiSettings.cleanupAiEnabled}
+                disabled={aiDependentControlsDisabled}
+                onChange={(next) => updateAISettings({ cleanupAiEnabled: next })}
+              />
+              <SettingsSwitch
+                id="settings-ai-cleanup-local-consent"
+                label={t("aiCleanupLocalConsentLabel")}
+                description={t("aiCleanupLocalConsentDesc")}
+                checked={aiSettings.cleanupLocalAiAllowed}
+                disabled={aiDependentControlsDisabled || !aiSettings.cleanupAiEnabled}
+                onChange={(next) => updateAISettings({ cleanupLocalAiAllowed: next })}
+              />
+              <SettingsSwitch
+                id="settings-ai-cleanup-cloud-consent"
+                label={t("aiCleanupCloudConsentLabel")}
+                description={t("aiCleanupCloudConsentDesc")}
+                checked={aiSettings.cleanupCloudAiAllowed}
+                disabled={aiDependentControlsDisabled || !aiSettings.cleanupAiEnabled}
+                onChange={(next) => updateAISettings({ cleanupCloudAiAllowed: next })}
+              />
             </fieldset>
           )}
         </AISettingsSection>
+
+        <AutomationSettingsSection t={t} onOpenAutomation={() => setView("automation")} />
 
         <PrivacyContentSettingsSection
           t={t}
@@ -1500,6 +1480,7 @@ function defaultAISettingsFromPreset(preset?: AIProviderPreset): AISettings | nu
     baseUrl: preset.defaultBaseUrl,
     chatPath: preset.defaultChatPath || "/chat/completions",
     modelsPath: preset.modelsPath ?? null,
+    autoRefreshModels: true,
     apiKey: "",
     apiKeyAction: "preserve",
     model: preset.defaultModel,

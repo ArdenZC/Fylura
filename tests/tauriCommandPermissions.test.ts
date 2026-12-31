@@ -66,6 +66,10 @@ function groupedContracts(
 // A command omitted here is a contract failure; it is never treated as read-only
 // by default.
 const explicitContracts: CommandContract[] = [
+  ...groupedContracts("READ_ONLY", "require_main_window", "src-tauri/src/app_updates.rs", ["check_app_update"]),
+  ...groupedContracts("MAIN_WINDOW_MUTATION", "require_main_window", "src-tauri/src/app_updates.rs", ["install_app_update"]),
+  ...groupedContracts("READ_ONLY", "require_main_window", "src-tauri/src/windows_file_manager.rs", ["get_windows_file_manager_status"]),
+  ...groupedContracts("MAIN_WINDOW_MUTATION", "require_main_window", "src-tauri/src/windows_file_manager.rs", ["set_windows_file_manager", "take_windows_folder_request"]),
   ...groupedContracts("READ_ONLY", "require_main_window", "src-tauri/src/file_workspace/integration/commands.rs", ["file_workspace_browse_mark_keys"]),
   ...groupedContracts("MAIN_WINDOW_MUTATION", "require_main_window", "src-tauri/src/global_index/index_scope/command.rs", ["global_index_coverage"]),
   ...groupedContracts("MAIN_WINDOW_MUTATION", "require_main_window", "src-tauri/src/db/automation/commands.rs", ["create_automation_intent", "update_automation_intent", "set_automation_intent_enabled", "archive_automation_intent", "run_automation_intent_manual"]),
@@ -242,6 +246,8 @@ const explicitContracts: CommandContract[] = [
       "file_workspace_preview_cancel",
       "file_workspace_preview_dispose",
       "file_workspace_preview_switch_source",
+      "file_workspace_preview_preload",
+      "file_workspace_preview_open_external",
       "file_workspace_preview_asset_request",
     ],
   ),
@@ -367,10 +373,8 @@ const explicitContracts: CommandContract[] = [
     "list_analysis_finding_evidence",
     "get_dedupe_authority",
   ]),
-  ...groupedContracts("READ_ONLY", "none", "src-tauri/src/file_ops.rs", [
-    "reveal_in_folder",
-  ]),
   ...groupedContracts("READ_ONLY", "require_main_window", "src-tauri/src/file_ops.rs", [
+    "reveal_in_folder",
     "request_macos_thumbnail",
     "cancel_macos_thumbnail",
   ]),
@@ -389,10 +393,12 @@ const explicitContracts: CommandContract[] = [
       "file_workspace_preview_snapshot",
     ],
   ),
+  ...groupedContracts("READ_ONLY", "require_main_window", "src-tauri/src/storage_analyzer.rs", [
+    "reveal_storage_candidate",
+  ]),
   ...groupedContracts("READ_ONLY", "none", "src-tauri/src/storage_analyzer.rs", [
     "get_storage_cleanup_scan_status",
     "get_storage_cleanup_candidate_page",
-    "reveal_storage_candidate",
     "preview_cleanup_candidates",
     "preview_cleanup_operations",
     "list_cleanup_trash_batches",
@@ -558,6 +564,7 @@ const contractByCommand = new Map(contracts.map((contract) => [contract.command,
 
 describe("Tauri command permission contract", () => {
   it("keeps AppManifest and invoke_handler command sets identical", () => {
+    expect(mainSource).toMatch(/\.invoke_handler\(\s*fylura_tauri::window_auth::guarded_handler\(\s*tauri::generate_handler!\[/);
     expect(manifest).toEqual(handler);
     expect(new Set(manifest).size).toBe(manifest.length);
   });
@@ -654,6 +661,61 @@ describe("Tauri command permission contract", () => {
     expect(functionBody(sourceText, "sibling_command")?.body).toContain("require_main_window");
   });
 
+  it("dispatches content, plan, reveal and credential work off the UI thread", () => {
+    const operations = {
+      get_content_scope_policy: ["get_content_scope_policy"],
+      get_content_catalog_revision: ["get_content_catalog_revision"],
+      get_content_run: ["get_content_run"],
+      list_content_runs: ["list_content_runs"],
+      get_active_content_run_for_file: ["get_active_content_run_for_file"],
+      cancel_content_run: ["cancel_content_run"],
+      query_content_run_items: ["query_content_run_items"],
+      get_content_artifact: ["get_readable_content_artifact"],
+      set_content_scope_policy: ["set_content_scope_policy"],
+      delete_content_artifact: ["delete_content_artifact"],
+      purge_content_scope: ["purge_content_scope"],
+      get_organization_plan_dry_run: ["get_organization_plan_dry_run"],
+      get_operation_previews_for_scope: ["get_operation_previews_for_scope"],
+      get_operation_previews_for_selection: ["get_operation_previews_for_selection"],
+      get_operation_previews_by_file_ids: ["get_operation_previews_by_file_ids"],
+      run_automation_intent_manual: ["run_automation_intent_manual"],
+      preview_rule_proposal: ["preview_rule_proposal"],
+      resolve_rule_proposal_exact_impact: ["resolve_rule_proposal_exact_impact"],
+      apply_rule_proposal: ["apply_rule_proposal"],
+      get_windows_file_manager_status: ["integration"],
+      set_windows_file_manager: ["integration"],
+      get_settings: ["get_versioned_app_settings"],
+      save_settings: ["save_settings_with_watcher_reload"],
+      preview_content: ["preview_content"],
+      start_content_run: ["start_content_run_with_manager"],
+      rebuild_content_artifact: ["rebuild_content_artifact"],
+      understand_content_artifacts: ["understand_content_artifacts_with_manager"],
+      create_organization_plan: ["create_organization_plan", "create_one_off_organization_plan"],
+      reveal_file_library_entry: ["resolve_file_library_path", "reveal_path"],
+      get_ai_settings: ["get_ai_settings_for_db"],
+      save_ai_settings: ["save_ai_settings_for_db"],
+    };
+    for (const [command, calls] of Object.entries(operations)) {
+      const contract = contractByCommand.get(command)!;
+      const sourceText = readSource(contract.source);
+      const { body } = functionBody(sourceText, command)!;
+      expect(sourceText).toContain("pub async fn " + command);
+      for (const call of calls) {
+        const work = body.indexOf(call + "(");
+        const dispatch = body.lastIndexOf("spawn_blocking(", work);
+        expect(work, call).toBeGreaterThan(-1);
+        expect(dispatch, command).toBeGreaterThan(-1);
+        if (contract.guard === "require_main_window") {
+          if (command === "save_settings") {
+            expect(body.slice(0, dispatch)).toMatch(/require_main_window\(&window\)\s*\.map_err\([\s\S]*?\)\?;/);
+          } else {
+            expect(body.slice(0, dispatch), command).toContain("require_main_window(&window)?");
+          }
+        }
+      }
+    }
+  });
+
   it("grants exactly one main capability permission to every registered command", () => {
     const defaultCommands = mainCapability.permissions
       .filter((permission) => permission.startsWith("allow-"))
@@ -743,6 +805,8 @@ describe("Tauri command permission contract", () => {
       "file_workspace_preview_cancel",
       "file_workspace_preview_dispose",
       "file_workspace_preview_switch_source",
+      "file_workspace_preview_preload",
+      "file_workspace_preview_open_external",
       "file_workspace_preview_asset_request",
     ] as const;
     // Pure read-only projections own no runtime state and must not be routed
@@ -759,7 +823,7 @@ describe("Tauri command permission contract", () => {
       "file_workspace_preview_dispose",
     ]);
 
-    expect(commands).toHaveLength(53);
+    expect(commands).toHaveLength(55);
     for (const command of commands) {
       const parsed = functionBody(fileWorkspaceCommandsSource, command);
       expect(parsed, `${command} function body`).not.toBeNull();

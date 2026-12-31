@@ -280,7 +280,9 @@ export function useWorkbenchDrag({
       registry.current.current
     ) return;
     const target = event.target;
-    if (!(target instanceof Element) || target.closest("button,input,select,textarea,a,[role=button],[role=menuitem]")) return;
+    // Capturing the pointer on the row would retarget a checkbox click to
+    // the folder itself, turning a selection into navigation.
+    if (!(target instanceof Element) || target.closest("[data-row-select-toggle],button,input,select,textarea,a,[role=button],[role=menuitem]")) return;
     const row = target.closest<HTMLElement>("[data-file-entry-kind]");
     if (!row) return;
     const snapshot = model.getSnapshot();

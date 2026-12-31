@@ -425,12 +425,17 @@ pub fn list_analysis_findings(
 }
 
 #[tauri::command]
-pub fn get_analysis_finding(
+pub async fn get_analysis_finding(
     db: State<'_, Database>,
     finding_id: String,
 ) -> Result<Option<AnalysisFindingDto>, String> {
-    db.get_analysis_finding(finding_id.trim())
-        .map_err(|error| error.to_string())
+    let db = db.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        db.get_analysis_finding(finding_id.trim())
+            .map_err(|error| error.to_string())
+    })
+    .await
+    .map_err(|error| format!("analysis_finding_task_failed: {error}"))?
 }
 
 #[tauri::command]

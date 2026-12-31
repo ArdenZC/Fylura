@@ -1,3 +1,4 @@
+import { parseOfficeLayout } from "./previewOfficeWire";
 import type {
   ContentReadEligibility,
   MaterializationState,
@@ -94,13 +95,14 @@ function parseRepresentation(value: unknown, hostKind: PreviewHostKind): Preview
       exactKeys(record, ["family", "metadata"]);
       return { family, metadata: parseMetadata(record.metadata) };
     }
-    case "text":
-      exactKeys(record, ["family", "text", "language"]);
-      return {
-        family,
-        text: boundedText(record.text, "preview_text_invalid"),
-        language: record.language === null ? null : boundedText(record.language, "preview_language_invalid")
-      };
+    case "text": {
+      exactKeys(record, ["family", "text", "language"], ["office"]);
+      const language = record.language === null ? null : boundedText(record.language, "preview_language_invalid");
+      const text = boundedText(record.text, "preview_text_invalid");
+      if (record.office === undefined) return { family, text, language };
+      if (language !== "docx" && language !== "xlsx" && language !== "pptx") throw new Error("preview_office_language_invalid");
+      return { family, text, language, office: parseOfficeLayout(record.office, language) };
+    }
     case "safe_html":
       exactKeys(record, ["family", "html"]);
       return { family, html: boundedText(record.html, "preview_html_invalid") };
@@ -110,14 +112,46 @@ function parseRepresentation(value: unknown, hostKind: PreviewHostKind): Preview
     case "table":
       exactKeys(record, ["family", "encodedTable"]);
       return { family, encodedTable: boundedText(record.encodedTable, "preview_table_invalid") };
-    case "image":
-    case "media":
-      exactKeys(record, ["family", "assetToken", "mediaType"]);
-      return {
-        family,
-        assetToken: opaqueToken(record.assetToken, "preview_asset_token_invalid"),
-        mediaType: boundedText(record.mediaType, "preview_media_type_invalid")
+    case "image": {
+      exactKeys(record, ["family", "assetToken", "mediaType"], ["originalSize"]);
+      const assetToken = opaqueToken(record.assetToken, "preview_asset_token_invalid");
+      const mediaType = boundedText(record.mediaType, "preview_media_type_invalid");
+      const size = record.originalSize;
+      if (size === undefined) return { family, assetToken, mediaType };
+      if ((mediaType !== "image/jpeg" && mediaType !== "image/png")
+          || !Array.isArray(size) || size.length !== 2
+          || !isImageDimension(size[0]) || !isImageDimension(size[1]) || size[0] * size[1] > 24_000_000) {
+        throw new Error("preview_original_size_invalid");
+      }
+      return { family, assetToken, mediaType, originalSize: [size[0], size[1]] };
+    }
+    case "media": {
+      exactKeys(record, ["family", "assetToken", "mediaType", "lengthBytes"], ["tags"]);
+      const mediaType = parseEnum(record.mediaType, [
+        "video/mp4", "video/quicktime", "video/webm", "video/x-matroska", "video/x-msvideo",
+        "audio/mpeg", "audio/mp4", "audio/wav", "audio/flac", "audio/ogg", "audio/aac", "audio/webm"
+      ], "preview_media_type_invalid");
+      const lengthBytes = record.lengthBytes;
+      const error = "preview_media_invalid";
+      if (typeof lengthBytes !== "number" || !Number.isSafeInteger(lengthBytes)
+        || lengthBytes < 8 || lengthBytes > 128 * 1024 ** 3) throw new Error(error);
+      const assetToken = opaqueToken(record.assetToken, "preview_asset_token_invalid");
+      if (record.tags === undefined) return { family, mediaType, lengthBytes, assetToken };
+      if (!mediaType.startsWith("audio/")) throw new Error(error);
+      const tags = asRecord(record.tags, error);
+      exactKeys(tags, ["title", "artist", "album", "artwork", "artworkMime"]);
+      const field = (value: unknown) => {
+        const name = nullableText(value, error);
+        if (name && name.length > 512) throw new Error(error);
+        return name;
       };
+      const artwork = tags.artwork === null ? null : opaqueToken(tags.artwork, error);
+      const artworkMime = tags.artworkMime === null ? null : parseEnum(tags.artworkMime, ["image/png","image/jpeg"], error);
+      if ((artwork === null) !== (artworkMime === null)) throw new Error(error);
+      return { family, assetToken, mediaType, lengthBytes, tags: {
+        title: field(tags.title), artist: field(tags.artist), album: field(tags.album), artwork, artworkMime
+      } };
+    }
     case "pdf":
       exactKeys(record, ["family", "assetToken", "mediaType", "lengthBytes"]);
       const mediaType = boundedText(record.mediaType, "preview_media_type_invalid");
@@ -149,6 +183,10 @@ function parseRepresentation(value: unknown, hostKind: PreviewHostKind): Preview
     default:
       throw new Error("preview_representation_family_unknown");
   }
+}
+
+function isImageDimension(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 1 && value <= 8192;
 }
 
 function parseWarnings(value: unknown): PreviewWarning[] {

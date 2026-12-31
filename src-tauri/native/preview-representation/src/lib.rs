@@ -132,7 +132,7 @@ pub fn source_code_language(hint: &RepresentationHint) -> Option<&'static str> {
             "cc" | "cpp" | "cxx" | "hpp" => "cpp",
             "css" => "css",
             "h" => "c",
-            "htm" | "html" => "html",
+            "htm" | "html" | "xhtml" => "html",
             "java" => "java",
             "js" | "jsx" => "javascript",
             "json" => "json",
@@ -269,6 +269,7 @@ fn is_known_text_extension(value: &str) -> bool {
             | "hpp"
             | "htm"
             | "html"
+            | "xhtml"
             | "ini"
             | "java"
             | "js"
@@ -433,6 +434,14 @@ mod tests {
             media_type: None,
         };
         assert_eq!(source_code_language(&hint), Some("rust"));
+        for extension in [".HTML", "htm", "xhtml"] {
+            let html = RepresentationHint {
+                extension: Some(extension.into()),
+                media_type: None,
+            };
+            assert_eq!(source_code_language(&html), Some("html"));
+            assert!(is_plain_text_hint(&html));
+        }
         assert!(!is_markdown_hint(&hint));
         assert!(is_plain_text_hint(&hint));
     }

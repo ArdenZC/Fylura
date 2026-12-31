@@ -205,7 +205,20 @@ impl SourceClaim {
         }
         #[cfg(not(target_os = "macos"))]
         {
-            self.current_identity(None).map(|_| ())
+            self.current_parent_unchanged()?;
+            self.verify_current_identity(None)?;
+            let leaf = identity::capture_namespace_identity_only(self.current_path(), None)
+                .map_err(map_identity_error)?;
+            if self.actual_identity.platform_volume_id.is_none()
+                || self.actual_identity.platform_file_id.is_none()
+                || self.actual_identity.platform_volume_id != leaf.platform_volume_id
+                || self.actual_identity.platform_file_id != leaf.platform_file_id
+            {
+                return Err(SourceClaimError::RecoveryRequired(
+                    "claim no longer points to the retained object".into(),
+                ));
+            }
+            Ok(())
         }
     }
 
@@ -372,17 +385,6 @@ impl SourceClaim {
         {
             self.delete_claim_tree_with_callback(|_, _| {}, |_, _| Ok(()))
         }
-    }
-
-    #[cfg(target_os = "macos")]
-    pub(crate) fn delete_claim_tree_with_progress<F>(
-        &mut self,
-        on_deleted: F,
-    ) -> Result<(), SourceClaimError>
-    where
-        F: FnMut(&Path, u64) -> Result<(), SourceClaimError>,
-    {
-        self.delete_claim_tree_with_callback(|_, _| {}, on_deleted)
     }
 
     #[cfg(all(target_os = "macos", any(test, feature = "native-qa")))]
@@ -888,91 +890,97 @@ pub fn claim_source_at(
         ));
     }
 
+    let claim_name = claim_path
+        .file_name()
+        .ok_or_else(|| SourceClaimError::ClaimFailed("missing claim name".into()))?;
     rename_claim_handle(
         handle.as_ref(),
         &original_parent,
         &original_name,
         &current_parent,
-        claim_path.file_name().unwrap(),
+        claim_name,
         #[cfg(target_os = "macos")]
         Some(physical_before),
     )?;
+    // The namespace has changed. Keep the original handle and both parents
+    // available for rollback even if the very first identity read is cancelled.
+    let mut claim = SourceClaim {
+        original_path: source.to_path_buf(),
+        current_path: claim_path.to_path_buf(),
+        claim_path: claim_path.to_path_buf(),
+        original_name,
+        current_name: claim_name.to_os_string(),
+        original_parent,
+        current_parent,
+        expected_identity: expected.clone(),
+        actual_identity: captured_before,
+        kind,
+        handle,
+        #[cfg(target_os = "macos")]
+        physical_identity: physical_before,
+        deleted: false,
+    };
     #[cfg(any(test, feature = "native-qa"))]
     run_claim_test_hook(
         ClaimTestPoint::AfterClaimBeforeIdentityCheck,
         source,
         claim_path,
     );
-    let actual = match handle.as_ref() {
-        Some(handle) => capture_claim_identity(handle, claim_path, expected, cancel),
-        None => capture_claim_path_identity(claim_path, expected, cancel),
+    match verify_new_claim(&claim, cancel) {
+        Ok(actual) => {
+            claim.actual_identity = actual;
+            Ok(claim)
+        }
+        Err(
+            error @ (SourceClaimError::RecoveryRequired(_)
+            | SourceClaimError::MacClaimNamespaceRebound),
+        ) => Err(error),
+        Err(error) => match claim.rollback_to_original() {
+            Ok(()) => Err(error),
+            Err(rollback) => Err(SourceClaimError::ClaimRollbackFailed(format!(
+                "{error}; {rollback}"
+            ))),
+        },
     }
-    .map_err(map_identity_error)?;
+}
+
+fn verify_new_claim(
+    claim: &SourceClaim,
+    cancel: Option<&AtomicBool>,
+) -> Result<ExpectedFileIdentity, SourceClaimError> {
+    let actual = claim.current_identity(cancel)?;
+    let expected = &claim.expected_identity;
     let claim_path_identity = if expected.full_hash.is_some() || expected.sample_hash.is_some() {
-        identity::capture_namespace_identity(claim_path, cancel)
+        identity::capture_namespace_identity(&claim.claim_path, cancel)
     } else {
-        identity::capture_namespace_identity_only(claim_path, cancel)
+        identity::capture_namespace_identity_only(&claim.claim_path, cancel)
     }
     .map_err(map_identity_error)?;
     #[cfg(target_os = "macos")]
     let claim_physical_identity = crate::platform::macos::identity::MacPhysicalIdentity::from_at(
-        current_parent.raw_fd(),
-        claim_path.file_name().unwrap(),
+        claim.current_parent.raw_fd(),
+        &claim.current_name,
     )
     .map_err(SourceClaimError::Io)?;
-    if fs::symlink_metadata(source).is_ok() {
+    if !matches!(fs::symlink_metadata(&claim.original_path), Err(error) if error.kind() == io::ErrorKind::NotFound)
+    {
         #[cfg(target_os = "macos")]
         return Err(SourceClaimError::MacClaimNamespaceRebound);
         #[cfg(not(target_os = "macos"))]
         return Err(SourceClaimError::RecoveryRequired(
-            "source path was replaced after the source claim".to_string(),
+            "source path was replaced or unreadable after the source claim".to_string(),
         ));
     }
     let claim_mismatch = !identity::identity_matches(expected, &actual)
-        || !identity::identity_matches(&captured_before, &actual)
-        || !identity::identity_matches(&captured_before, &claim_path_identity);
+        || !identity::identity_matches(&claim.actual_identity, &actual)
+        || !identity::identity_matches(&claim.actual_identity, &claim_path_identity);
     #[cfg(target_os = "macos")]
-    let claim_mismatch = claim_mismatch || !physical_before.matches(claim_physical_identity);
+    let claim_mismatch =
+        claim_mismatch || !claim.physical_identity.matches(claim_physical_identity);
     if claim_mismatch {
-        let mut partial = SourceClaim {
-            original_path: source.to_path_buf(),
-            current_path: claim_path.to_path_buf(),
-            claim_path: claim_path.to_path_buf(),
-            original_name: original_name.clone(),
-            current_name: claim_path.file_name().unwrap().to_os_string(),
-            original_parent,
-            current_parent,
-            expected_identity: expected.clone(),
-            actual_identity: actual,
-            kind,
-            handle,
-            #[cfg(target_os = "macos")]
-            physical_identity: physical_before,
-            deleted: false,
-        };
-        return match partial.rollback_to_original() {
-            Ok(()) => Err(SourceClaimError::ClaimMismatch),
-            Err(error) => Err(SourceClaimError::ClaimRollbackFailed(error.to_string())),
-        };
+        return Err(SourceClaimError::ClaimMismatch);
     }
-
-    let claim_name = claim_path.file_name().unwrap().to_os_string();
-    Ok(SourceClaim {
-        original_path: source.to_path_buf(),
-        current_path: claim_path.to_path_buf(),
-        claim_path: claim_path.to_path_buf(),
-        original_name,
-        current_name: claim_name,
-        original_parent,
-        current_parent,
-        expected_identity: expected.clone(),
-        actual_identity: actual,
-        kind,
-        handle,
-        #[cfg(target_os = "macos")]
-        physical_identity: physical_before,
-        deleted: false,
-    })
+    Ok(actual)
 }
 
 fn capture_claim_identity(
@@ -1874,7 +1882,7 @@ impl SourceClaim {
     /// silently turn one move into "move the old object and leave a new
     /// object behind". Treat that namespace replacement as a manual-review
     /// race and never overwrite or delete the replacement.
-    fn ensure_original_namespace_is_unoccupied(&self) -> Result<(), SourceClaimError> {
+    pub(crate) fn ensure_original_namespace_is_unoccupied(&self) -> Result<(), SourceClaimError> {
         match fs::symlink_metadata(&self.original_path) {
             Ok(_) => Err(SourceClaimError::MacClaimNamespaceRebound),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),

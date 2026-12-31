@@ -68,10 +68,12 @@
   },
   "dependencies": {
     "@tanstack/react-virtual": "^3.14.3",
-    "@tauri-apps/api": "^2.11.1",
+    "@tauri-apps/api": "~2.12.5",
     "@tauri-apps/plugin-autostart": "^2.5.1",
     "@tauri-apps/plugin-dialog": "^2.7.1",
+    "htmlparser2": "12.0.0",
     "lucide-react": "^0.468.0",
+    "mediabunny": "1.66.8",
     "motion": "^12.40.0",
     "pdfjs-dist": "4.10.38",
     "react": "^19.0.0",

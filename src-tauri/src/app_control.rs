@@ -7,6 +7,7 @@ use std::{
     time::{Duration, Instant},
 };
 use tauri::{AppHandle, Manager, Runtime, State, WebviewWindow};
+use tauri_plugin_dialog::DialogExt;
 
 use crate::{
     exit_intent::ExitIntentState, settings::DEFAULT_SEARCH_HOTKEY, window_auth::require_main_window,
@@ -178,12 +179,15 @@ pub struct SecondInstanceClassification {
 }
 
 /// The official single-instance plugin forwards the second process argv, including argv[0].
-/// Only the ordinary no-argument launch activates Main; the explicit autostart flag stays
-/// resident, and unrecognized command-line payloads never gain a new routing capability.
+/// Activate Main for an ordinary launch or a validated Windows Browse request.
+/// Autostart stays resident and arbitrary arguments never gain a routing capability.
 pub fn second_instance_action(args: &[String]) -> SecondInstanceAction {
     match args.get(1..).unwrap_or_default() {
         [] => SecondInstanceAction::ActivateMain,
         [argument] if argument == "--background" => SecondInstanceAction::IgnoreBackground,
+        _ if crate::windows_file_manager::parse_launch(args).is_some() => {
+            SecondInstanceAction::ActivateMain
+        }
         _ => SecondInstanceAction::IgnoreUnsupportedArguments,
     }
 }
@@ -677,6 +681,7 @@ impl SearchWindowLifecycleState {
         state.revision = state.revision.saturating_add(1);
         state.phase = next;
         if next == SearchWindowPhase::Hidden {
+            crate::global_index::commands::cancel_standalone_search();
             if let Ok(mut last) = self.continuation.lock() {
                 *last = None;
             }
@@ -758,8 +763,8 @@ impl SearchWindowLifecycleState {
         }
         emit(&hiding);
         if let Err(error) = native() {
-            self.restore_snapshot_locked(&previous)?;
-            emit(&previous);
+            let restored = self.restore_snapshot_locked(&previous)?;
+            emit(&restored);
             return Err(error);
         }
         let hidden = self.transition_locked(
@@ -772,13 +777,22 @@ impl SearchWindowLifecycleState {
         Ok(hidden)
     }
 
-    fn restore_snapshot_locked(&self, previous: &SearchWindowSnapshot) -> Result<(), String> {
+    fn restore_snapshot_locked(
+        &self,
+        previous: &SearchWindowSnapshot,
+    ) -> Result<SearchWindowSnapshot, String> {
         let mut state = self
             .snapshot
             .lock()
             .map_err(|_| "search_window_state_unavailable".to_string())?;
-        *state = previous.clone();
-        Ok(())
+        // A renderer can already have observed the in-flight revision.
+        // Restore only the phase, never reuse a revision or a failed session.
+        state.phase = previous.phase;
+        state.revision = state.revision.saturating_add(1);
+        if state.phase == SearchWindowPhase::Hidden {
+            crate::global_index::commands::cancel_standalone_search();
+        }
+        Ok(state.clone())
     }
 }
 
@@ -1205,18 +1219,85 @@ pub fn trace_resident_lifecycle<R: Runtime>(app: &AppHandle<R>, stage: &str, det
     );
 }
 
-pub fn exit_app<R: Runtime>(app: &AppHandle<R>) {
-    app.state::<ExitIntentState>().record_explicit_exit();
+/// Used by normal ExitRequested and by the updater, which can bypass it.
+/// No mutation worker can enter once shutdown has been reserved.
+pub fn shutdown_resident_owners<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
+    if let Some(lifecycle) =
+        app.try_state::<crate::platform::macos::lifecycle::MacLifecycleController>()
+    {
+        lifecycle.stop();
+    }
+    if let Some(automation) = app.try_state::<crate::db::AutomationTriggerCoordinator>() {
+        automation.shutdown();
+        #[cfg(feature = "native-qa")]
+        trace_resident_lifecycle(app, "automation_shutdown", "");
+    }
+    let watcher = if let Some(watcher) = app.try_state::<crate::watcher::FileWatcherManager>() {
+        crate::watcher::suspend_file_watcher_for_lifecycle(
+            app.clone(),
+            watcher.inner(),
+            app.state::<crate::db::Database>().inner(),
+            app.state::<crate::ScanJobManager>().inner(),
+            app.state::<crate::dedupe::DedupeJobManager>().inner(),
+        )
+        .map(|_| ())
+    } else {
+        Ok(())
+    };
+    if let Some(jobs) = app.try_state::<crate::ScanJobManager>() {
+        jobs.cancel_all();
+    }
+    if let Some(jobs) = app.try_state::<crate::dedupe::DedupeJobManager>() {
+        jobs.cancel_all();
+    }
+    if let Some(jobs) = app.try_state::<crate::analysis::AnalysisRunManager>() {
+        jobs.cancel_all();
+    }
+    if let Some(classification) = app.try_state::<crate::AIClassificationCancellationToken>() {
+        classification.cancel_for_lifecycle();
+    }
+    if let Some(worker) = app.try_state::<crate::global_index::ManagedAiWorker>() {
+        worker.shutdown();
+        #[cfg(feature = "native-qa")]
+        trace_resident_lifecycle(app, "managed_ai_shutdown", "");
+    }
+    let index =
+        if let Some(coordinator) = app.try_state::<crate::global_index::GlobalIndexCoordinator>() {
+            coordinator.shutdown().map_err(|error| error.to_string())
+        } else {
+            Ok(())
+        };
+    #[cfg(feature = "native-qa")]
+    if index.is_ok() {
+        trace_resident_lifecycle(app, "global_index_shutdown", "");
+    }
+    watcher.and(index).map_err(|error| {
+        eprintln!("Background shutdown not confirmed: {error}");
+        app.dialog().message("后台任务尚未停止，已暂停文件操作。请稍后再次退出。\nBackground tasks are still stopping. File operations are paused. Try quitting again shortly.").title("Fylura").show(|_| {});
+        "shutdown_not_confirmed".to_string()
+    })
+}
+
+fn request_quit<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
+    app.state::<ExitIntentState>().reserve_shutdown(false)?;
     #[cfg(feature = "native-qa")]
     trace_resident_lifecycle(app, "explicit_quit", "");
     app.exit(0);
+    Ok(())
+}
+
+pub fn exit_app<R: Runtime>(app: &AppHandle<R>) {
+    if let Err(error) = request_quit(app) {
+        if error == "file_operations_active" {
+            app.dialog().message("请先完成或取消正在进行的文件任务，再退出。\nFinish or cancel file tasks before quitting.").title("Fylura").show(|_| {});
+        }
+    }
 }
 
 #[tauri::command]
 pub fn quit_app<R: Runtime>(window: WebviewWindow<R>, app: AppHandle<R>) -> Result<(), String> {
     require_main_window(&window)?;
-    exit_app(&app);
-    Ok(())
+    request_quit(&app)
 }
 
 #[cfg(feature = "desktop-runtime")]
@@ -2089,7 +2170,7 @@ fn main_window_is_foreground<R: Runtime>(app: &AppHandle<R>) -> bool {
             return false;
         };
         // SAFETY: GetForegroundWindow has no arguments. Only compare the borrowed handle.
-        unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() == handle }
+        unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow().0 == handle.0 }
     }
     #[cfg(not(target_os = "windows"))]
     {
@@ -2148,17 +2229,40 @@ fn show_search_window<R: Runtime>(
     lifecycle
         .show_with_native(
             || {
-                let window = match app.get_webview_window(SEARCH_WINDOW_LABEL) {
-                    Some(window) => window,
+                let (window, created) = match app.get_webview_window(SEARCH_WINDOW_LABEL) {
+                    Some(window) => (window, false),
                     None => {
                         let snapshot = lifecycle.get();
                         lifecycle.record_creation_start(snapshot.session_id);
-                        create_search_window(app)?
+                        (create_search_window(app)?, true)
                     }
                 };
-                resize_search_window_for_state(app, false).map_err(|error| error.to_string())?;
-                window.show().map_err(|error| error.to_string())?;
-                window.set_focus().map_err(|error| error.to_string())?;
+                let shown = resize_search_window_for_state(app, false)
+                    .map_err(|error| error.to_string())
+                    .and_then(|_| window.show().map_err(|error| error.to_string()))
+                    .and_then(|_| window.set_focus().map_err(|error| error.to_string()));
+                if let Err(error) = shown {
+                    if created {
+                        let exit_intent = app.state::<ExitIntentState>();
+                        let teardown =
+                            exit_intent.begin_internal_window_teardown(app.webview_windows().len());
+                        match window.destroy() {
+                            Ok(()) => teardown.complete(),
+                            Err(cleanup) => {
+                                drop(teardown);
+                                let _ = window.hide();
+                                return Err(format!(
+                                    "{error} (search window cleanup failed: {cleanup})"
+                                ));
+                            }
+                        }
+                    } else {
+                        window.hide().map_err(|cleanup| {
+                            format!("{error} (search window hide failed: {cleanup})")
+                        })?;
+                    }
+                    return Err(error);
+                }
                 Ok(())
             },
             |snapshot| emit_search_window_state(app, snapshot),
@@ -2710,7 +2814,34 @@ mod tests {
                 .expect_err("hide failure"),
             "native_hide_failed"
         );
-        assert_eq!(lifecycle.get(), visible);
+        let restored = lifecycle.get();
+        assert_eq!(restored.phase, visible.phase);
+        assert_eq!(restored.session_id, visible.session_id);
+        assert_eq!(restored.revision, visible.revision + 2);
+        assert!(lifecycle
+            .hide_with_native(
+                Some(&SearchWindowMutationRequest {
+                    session_id: visible.session_id,
+                    expected_revision: visible.revision,
+                }),
+                || panic!("a stale dismiss must not run"),
+                |_| {}
+            )
+            .is_err());
+        assert_eq!(
+            lifecycle
+                .hide_with_native(
+                    Some(&SearchWindowMutationRequest {
+                        session_id: restored.session_id,
+                        expected_revision: restored.revision,
+                    }),
+                    || Ok(()),
+                    |_| {}
+                )
+                .unwrap()
+                .phase,
+            SearchWindowPhase::Hidden
+        );
         assert_eq!(
             events.lock().unwrap().as_slice(),
             &[

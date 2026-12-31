@@ -1,6 +1,6 @@
 /* Keep the icon capsule centered between the brand and workspace controls. */
 :root[data-appearance="liquid"] .zc-app-frame #zc-main-sidebar[data-sidebar-mode="rail"] {
-  --rail-fill: rgb(var(--glass-rgb) / clamp(max(.46, var(--glass-floor, 0)), calc(.58 + var(--glass-bias)), .98));
+  --rail-fill: rgb(var(--glass-rgb) / calc(var(--glass-strength, 1) * clamp(max(.46, var(--glass-floor, 0)), calc(.58 + var(--glass-bias)), .98)));
   --rail-size: 48px;
   --rail-item-height: clamp(36px, calc(12.5vh - 29px), 52px);
   position: relative;
@@ -49,12 +49,6 @@
   & .zc-sidebar-avatar { background: transparent; color: inherit; box-shadow: none; }
   & .zc-sidebar-avatar svg { width: 22px; height: 22px; }
   & .zc-ws-popover {
-    left: calc(100% + 6px);
-    bottom: 0;
-    right: auto;
-    width: max-content;
-    max-height: calc(100vh - 170px);
-    overflow-y: auto;
     & .zc-ws-menu-item { display: flex; align-items: center; gap: 9px; }
     & [aria-current] { color: var(--zc-primary-text); background: var(--zc-surface-selected); }
   }
@@ -168,7 +162,7 @@
 }
 
 :root.dark[data-appearance="liquid"]:not([data-solid-glass]) .zc-app-frame #zc-main-sidebar[data-sidebar-mode="rail"] {
-  --rail-fill: rgb(54 55 60 / clamp(max(.66, var(--glass-floor, 0)), calc(.78 + var(--glass-bias)), .98));
+  --rail-fill: rgb(54 55 60 / calc(var(--glass-strength, 1) * clamp(max(.66, var(--glass-floor, 0)), calc(.78 + var(--glass-bias)), .98)));
   --glass-rim: rgb(255 255 255 / .13);
   --rail-selection: rgb(7 11 19 / .46);
 }

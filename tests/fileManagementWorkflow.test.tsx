@@ -96,6 +96,41 @@ beforeEach(() => {
 });
 afterEach(async () => { vi.useRealTimers(); await act(async () => root.unmount()); vi.restoreAllMocks(); document.body.innerHTML=""; });
 describe("File Library manual management workflow", () => {
+  it("uses the admitted pane's Places projection without recording a second visit", async () => {
+    const entries = [{ id: "here", name: "Active pane", routingHint: "C:/Target", favorite: true, current: true, visitedAt: 1, unavailable: false }];
+    await act(async () => root.render(<FileManagementToolbar panePlaces={null} />));
+    await settle();
+    await act(async () => root.render(<FileManagementToolbar panePlaces={{ sessionId: "session", pathRefId: "root", entries }} />));
+    await settle();
+    expect(api.fileLibraryPlaces).not.toHaveBeenCalled();
+  });
+
+  it("refreshes the focused Windows folder on toolbar F5 without reloading the WebView", async () => {
+    await act(async () => root.render(<FileManagementToolbar />));
+    const back = document.createElement("button");
+    document.body.appendChild(back);
+    back.focus();
+    const press = async (target: HTMLElement, handled = false) => {
+      const event = new KeyboardEvent("keydown", { key: "F5", bubbles: true, cancelable: true });
+      if (handled) event.preventDefault();
+      await act(async () => { target.dispatchEvent(event); });
+      return event.defaultPrevented;
+    };
+    expect(await press(back)).toBe(true);
+    expect(refresh).toHaveBeenCalledOnce();
+    expect(document.activeElement).toBe(back);
+    expect(mocks.setView).not.toHaveBeenCalled();
+    await press(back, true); // A list or grid already refreshed the folder.
+    const editor = document.createElement("input");
+    document.body.appendChild(editor);
+    expect(await press(editor)).toBe(true);
+    const dialog = document.createElement("div");
+    dialog.setAttribute("aria-modal", "true");
+    document.body.appendChild(dialog);
+    expect(await press(back)).toBe(true);
+    expect(refresh).toHaveBeenCalledOnce();
+  });
+
   it("exposes docked clipboard actions without offering single rename for a multi-selection", async () => {
     const slot = document.createElement("div");
     slot.dataset.wbTabCta = "";
@@ -673,6 +708,17 @@ describe("File Library manual management workflow", () => {
     expect(rows[1]!.querySelector(".fm-item-status")?.textContent).toBe(t("fmTaskNeedsReview"));
     expect(button(t("fmHistory"))).toBeTruthy();
     expect([...document.querySelectorAll("button")].some((item) => item.textContent?.trim() === t("fmRetrySafe"))).toBe(false);
+  });
+  it("keeps a folder partially moved with skipped children out of the failed state", async () => {
+    const logs = result(["success", "skipped"]).map((item) => ({
+      ...item, source_path: `${folderTicket.path}/${item.old_name}`, path_before: `${folderTicket.path}/${item.old_name}`
+    }));
+    useFileManagementStore.setState({ clipboard: { action: "move", tickets: [folderTicket] } });
+    vi.mocked(api.previewTransfer).mockResolvedValueOnce(folderPlan("move"));
+    vi.mocked(api.executeTransfer).mockResolvedValueOnce({ batch_id: "batch", logs });
+    await render(); await click(t("fmPaste"));
+    expect(useFileManagementStore.getState().statuses[folderTicket.id]).toBe(t("fmTaskPartial"));
+    expect(useFileManagementStore.getState().clipboard?.tickets).toEqual([folderTicket]);
   });
   it.each([
     ["failed", "fmTaskPartial"],

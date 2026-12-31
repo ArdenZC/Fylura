@@ -694,6 +694,133 @@ Function un.ZCFinishUninstallLifecycle
   StrCpy $ZC_LIFECYCLE_UNINSTALL_RECOVERY_DONE 1
 FunctionEnd
 
+; Match the installed executable and raw REG_SZ before changing HKCU.
+; Only normal uninstall calls this path. Upgrades keep the user's choice.
+!define ZC_REG_ROOT_HKU -2147483645
+!define ZC_WIN_E_ID "{52205fd8-5dfb-447d-801a-d0b52f2e83e1}"
+!define ZC_WIN_E_CLASS "Software\Classes\CLSID\${ZC_WIN_E_ID}"
+!define ZC_WIN_E_COMMAND "${ZC_WIN_E_CLASS}\shell\opennewwindow\command"
+
+!macro ZC_FOLDER_QUERY KEY NAME EXPECTED
+  !insertmacro ZC_REG_QUERY_STRING_STATE ${ZC_REG_ROOT_HKCU} "${KEY}" "${NAME}" "${EXPECTED}" ${ZC_REG_STRING_SZ_ONLY}
+  ${If} $ZC_REG_VALUE_STATE == ${ZC_REG_VALUE_UNKNOWN}
+    Goto folder_cleanup_done
+  ${EndIf}
+  ${If} $ZC_REG_VALUE_STATE == ${ZC_REG_VALUE_EXACT}
+    ; The raw helper checked REG_SZ, size and case-insensitive equality.
+    ; Allow case variation only in the quoted executable, never its switches.
+    StrCpy $R5 "${EXPECTED}"
+    StrCpy $R6 $R5 1
+    ${If} $R6 == '"'
+      StrLen $R6 '"$INSTDIR\${MAINBINARYNAME}.exe"'
+      StrCpy $R5 $R5 "" $R6
+      StrCpy $ZC_REG_VALUE_DATA $ZC_REG_VALUE_DATA "" $R6
+    ${EndIf}
+    StrCmpS "$ZC_REG_VALUE_DATA" "$R5" +2
+    StrCpy $ZC_REG_VALUE_STATE ${ZC_REG_VALUE_FOREIGN}
+  ${EndIf}
+!macroend
+
+!macro ZC_REMOVE_OWNED_FOLDER_VALUE KEY NAME EXPECTED
+  !insertmacro ZC_FOLDER_QUERY "${KEY}" "${NAME}" "${EXPECTED}"
+  ${If} $ZC_REG_VALUE_STATE == ${ZC_REG_VALUE_EXACT}
+    ClearErrors
+    DeleteRegValue HKCU "${KEY}" "${NAME}"
+    IfErrors folder_cleanup_done
+    !insertmacro ZC_FOLDER_QUERY "${KEY}" "${NAME}" "${EXPECTED}"
+    ${If} $ZC_REG_VALUE_STATE != ${ZC_REG_VALUE_ABSENT}
+      Goto folder_cleanup_done
+    ${EndIf}
+    StrCpy $R3 1
+  ${EndIf}
+!macroend
+
+!macro ZC_RESTORE_FOLDER_VERB CLASS
+  !insertmacro ZC_FOLDER_QUERY "Software\Classes\${CLASS}\shell\Fylura.open\command" "" "$R2"
+  StrCpy $R1 $ZC_REG_VALUE_STATE
+  ${If} $R1 != ${ZC_REG_VALUE_FOREIGN}
+    !insertmacro ZC_REMOVE_OWNED_FOLDER_VALUE "Software\Classes\${CLASS}\shell" "" "Fylura.open"
+  ${EndIf}
+  ${If} $R1 == ${ZC_REG_VALUE_EXACT}
+    !insertmacro ZC_REMOVE_OWNED_FOLDER_VALUE "Software\Classes\${CLASS}\shell\Fylura.open\command" "" "$R2"
+    DeleteRegKey /ifempty HKCU "Software\Classes\${CLASS}\shell\Fylura.open\command"
+    DeleteRegKey /ifempty HKCU "Software\Classes\${CLASS}\shell\Fylura.open"
+  ${EndIf}
+!macroend
+
+!macro ZC_CHECK_LOADED_FOLDER_COMMAND KEY
+  !insertmacro ZC_REG_QUERY_STRING_STATE ${ZC_REG_ROOT_HKU} "$R4\${KEY}" "" "$R2" ${ZC_REG_STRING_SZ_ONLY}
+  ${If} $ZC_REG_VALUE_STATE == ${ZC_REG_VALUE_UNKNOWN}
+    Goto folder_cleanup_done
+  ${ElseIf} $ZC_REG_VALUE_STATE == ${ZC_REG_VALUE_EXACT}
+    MessageBox MB_ICONSTOP|MB_OK "Another account uses Fylura as its file manager. Restore File Explorer in that account's Fylura settings before uninstalling." /SD IDOK
+    Goto folder_cleanup_done
+  ${EndIf}
+!macroend
+
+Function un.ZCRestoreFyluraFolders
+  Push $R1
+  Push $R2
+  Push $R3
+  Push $R4
+  Push $R5
+  Push $R6
+  StrCpy $R3 0
+  SetRegView 64
+  StrCpy $R2 '"$INSTDIR\${MAINBINARYNAME}.exe" --fylura-open-folder "%1."'
+  !insertmacro ZC_RESTORE_FOLDER_VERB "Directory"
+  !insertmacro ZC_RESTORE_FOLDER_VERB "Drive"
+  StrCpy $R2 '"$INSTDIR\${MAINBINARYNAME}.exe" --fylura-open-files'
+  !insertmacro ZC_FOLDER_QUERY "${ZC_WIN_E_COMMAND}" "" "$R2"
+  ${If} $ZC_REG_VALUE_STATE == ${ZC_REG_VALUE_EXACT}
+    ; An empty delegate alone is never ownership evidence.
+    !insertmacro ZC_REMOVE_OWNED_FOLDER_VALUE "${ZC_WIN_E_COMMAND}" "DelegateExecute" ""
+    !insertmacro ZC_REMOVE_OWNED_FOLDER_VALUE "${ZC_WIN_E_COMMAND}" "" "$R2"
+    DeleteRegKey /ifempty HKCU "${ZC_WIN_E_COMMAND}"
+    DeleteRegKey /ifempty HKCU "${ZC_WIN_E_CLASS}\shell\opennewwindow"
+    DeleteRegKey /ifempty HKCU "${ZC_WIN_E_CLASS}\shell"
+    DeleteRegKey /ifempty HKCU "${ZC_WIN_E_CLASS}"
+  ${EndIf}
+  ; A per-machine uninstall can run as a different account from the desktop.
+  ; After restoring HKCU, check all loaded user class hives read-only. Do not
+  ; mount offline profiles or change another account's defaults (ADR-0019).
+  StrCpy $R1 0
+folder_check_loaded:
+  !insertmacro ZC_REG_ENUM_KEY_STATE ${ZC_REG_ROOT_HKU} "" $R1
+  ${If} $ZC_REG_ENUM_STATE == ${ZC_REG_ENUM_UNKNOWN}
+    Goto folder_cleanup_done
+  ${ElseIf} $ZC_REG_ENUM_STATE == ${ZC_REG_ENUM_END}
+    StrCpy $ZC_UNINSTALL_STARTUP_CLEAN 1
+    Goto folder_cleanup_done
+  ${EndIf}
+  IntOp $R1 $R1 + 1
+  StrCpy $R4 $ZC_REG_ENUM_NAME 4
+  StrCmp $R4 "S-1-" 0 folder_check_loaded
+  StrCpy $R4 $ZC_REG_ENUM_NAME "" -8
+  ${If} $R4 == "_Classes"
+    StrCpy $R4 $ZC_REG_ENUM_NAME
+  ${Else}
+    StrCpy $R4 "$ZC_REG_ENUM_NAME\Software\Classes"
+  ${EndIf}
+  StrCpy $R2 '"$INSTDIR\${MAINBINARYNAME}.exe" --fylura-open-folder "%1."'
+  !insertmacro ZC_CHECK_LOADED_FOLDER_COMMAND "Directory\shell\Fylura.open\command"
+  !insertmacro ZC_CHECK_LOADED_FOLDER_COMMAND "Drive\shell\Fylura.open\command"
+  StrCpy $R2 '"$INSTDIR\${MAINBINARYNAME}.exe" --fylura-open-files'
+  !insertmacro ZC_CHECK_LOADED_FOLDER_COMMAND "CLSID\${ZC_WIN_E_ID}\shell\opennewwindow\command"
+  Goto folder_check_loaded
+folder_cleanup_done:
+  ${If} $R3 == 1
+    System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
+  ${EndIf}
+  Pop $R6
+  Pop $R5
+  Pop $R4
+  Pop $R3
+  Pop $R2
+  Pop $R1
+  ClearErrors
+FunctionEnd
+
 Function un.ZCRemoveFyluraStartup
   StrCpy $ZC_UNINSTALL_STARTUP_CLEAN 0
   SetRegView 64
@@ -723,6 +850,6 @@ Function un.ZCRemoveFyluraStartup
   ${If} $ZC_REG_VALUE_STATE != ${ZC_REG_VALUE_ABSENT}
     Goto fylura_startup_cleanup_done
   ${EndIf}
-  StrCpy $ZC_UNINSTALL_STARTUP_CLEAN 1
+  Call un.ZCRestoreFyluraFolders
 fylura_startup_cleanup_done:
 FunctionEnd

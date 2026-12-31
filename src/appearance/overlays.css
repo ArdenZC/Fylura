@@ -70,7 +70,7 @@
     & [data-spotlight-idle-action], & [data-result-kind] { border-radius: 13px; }
     & [data-result-kind][aria-selected="true"] {
       background: color-mix(in srgb,var(--zc-primary) 14%,var(--glass-control-fill));
-      box-shadow: inset 0 0 0 1px var(--zc-primary-border);
+      box-shadow: none;
     }
   }
   & .wb-workbench .fm-panel[data-panel-kind="tasks"] {

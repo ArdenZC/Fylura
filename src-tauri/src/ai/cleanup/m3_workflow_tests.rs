@@ -101,7 +101,7 @@ fn m3_all_cleanup_candidates(db: &Database, run_id: &str) -> Vec<StorageCandidat
 }
 
 #[test]
-fn m3_workflow_fixture_includes_real_dependency_directory_findings() {
+fn m3_workflow_fixture_includes_real_cache_directory_findings() {
     let fixture = new_cleanup_ai_fixture();
     let cache = m3_project_cache(&fixture);
     let run = complete_cleanup_analysis_run(fixture.db(), &fixture.source_root);
@@ -117,14 +117,14 @@ fn m3_workflow_fixture_includes_real_dependency_directory_findings() {
 
 fn m3_project_cache(fixture: &CleanupAiFixture) -> PathBuf {
     let project = fixture.source_root.join("project");
-    fs::create_dir_all(project.join("node_modules/package")).unwrap();
+    fs::create_dir_all(project.join(".cargo/registry/cache/package")).unwrap();
     fs::write(project.join("package.json"), br#"{"name":"fixture"}"#).unwrap();
     fs::write(
-        project.join("node_modules/package/index.js"),
+        project.join(".cargo/registry/cache/package/index.js"),
         b"restorable dependency bytes",
     )
     .unwrap();
-    project.join("node_modules")
+    project.join(".cargo/registry/cache")
 }
 
 #[cfg(any(windows, target_os = "macos"))]

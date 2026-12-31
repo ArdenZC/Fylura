@@ -225,7 +225,25 @@ impl GlobalIndexProvider for MacosVolumeProvider {
             .get(id)
             .cloned();
         match p {
-            Some(p) => p.update_source_lifecycle(id, update),
+            Some(p) => {
+                let mut invalidated = false;
+                p.update_source_lifecycle(id, &mut || {
+                    invalidated = update()?;
+                    Ok(invalidated)
+                })?;
+                if invalidated {
+                    let mut providers = self.providers.lock().map_err(|_| {
+                        GlobalIndexError::Provider("macos_volume_provider_poisoned".into())
+                    })?;
+                    if providers
+                        .get(id)
+                        .is_some_and(|current| Arc::ptr_eq(current, &p))
+                    {
+                        providers.remove(id);
+                    }
+                }
+                Ok(())
+            }
             None => update().map(|_| ()),
         }
     }

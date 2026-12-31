@@ -1,3 +1,4 @@
+import { waitForBrowseFolder } from "./browseBreadcrumbs.mjs";
 import { mkdir, rm } from "node:fs/promises";
 import { execFileSync } from "node:child_process";
 import path from "node:path";
@@ -60,8 +61,8 @@ async function runScene(viewport) {
   page.on("pageerror", (error) => pageErrors.push(String(error)));
 
   try {
-    await page.goto(`${baseUrl}?browser-mock=1&w2-05-browser-fixture=interaction&w2-05-browser-stale=true&w2-04-browser-fixture=source-owner&w2-06-browser-fixture=grid`, { waitUntil: "commit" });
-    await page.getByRole("button", { name: "File Library", exact: true }).click();
+    await page.goto(`${baseUrl}?browser-mock=1&managed-library-test=1&w2-05-browser-fixture=interaction&w2-05-browser-stale=true&w2-04-browser-fixture=source-owner&w2-06-browser-fixture=grid`, { waitUntil: "commit" });
+    await page.getByRole("button", { name: "Files", exact: true }).click();
     await page.waitForSelector('.file-library-workspace[data-mode="library"]');
 
     const allIndexedFiles = page.getByRole("button", { name: "View all indexed files", exact: true });
@@ -153,7 +154,7 @@ async function runScene(viewport) {
     await page.getByRole("button", { name: "Grid", exact: true }).click();
     await libraryGrid.waitFor({ state: "visible" });
 
-    await page.getByRole("tab", { name: "Browse", exact: true }).click();
+    await page.getByRole("tab", { name: "Browse Folder", exact: true }).click();
     await page.waitForSelector('.file-library-workspace[data-mode="browse"][data-detached-browse="true"]');
     await page.locator('[data-browse-location-action="open"]').first().click();
     await page.waitForSelector('[data-browse-state="current-folder"]');
@@ -165,8 +166,20 @@ async function runScene(viewport) {
     await page.waitForSelector('[data-browse-grid-entry="true"]');
     if (await browseGrid.locator('[data-grid-cell-status="directory"]').count() !== 1) throw new Error("Browse directory placeholder was not rendered");
     await page.waitForFunction(() => document.querySelectorAll('[data-shared-file-grid-source="browse"] [data-grid-cell-status="ready"]').length > 0);
-    await page.getByRole("gridcell", { name: /mock-folder/ }).dblclick();
-    await page.waitForFunction(() => document.querySelectorAll('[data-browse-breadcrumbs="true"] button').length >= 2);
+    // The first click must not resize the grid under the second one.
+    const directory = page.getByRole("gridcell", { name: /mock-folder/ });
+    await directory.evaluate((cell) => {
+      const grid = cell.closest('[role="grid"]');
+      grid.addEventListener("click", () => {
+        window.__zcW206GridWidth = grid.clientWidth;
+      }, { capture: true, once: true });
+      grid.addEventListener("dblclick", () => {
+        window.__zcW206GridStable = window.__zcW206GridWidth === grid.clientWidth;
+      }, { capture: true, once: true });
+    });
+    await directory.dblclick();
+    if (!await page.evaluate(() => window.__zcW206GridStable)) throw new Error("Grid resized during folder activation");
+    await waitForBrowseFolder(page, "mock-folder");
     // The child folder is a new target-specific history entry; explicitly
     // choose Grid there before checking source/target restoration.
     await page.getByRole("button", { name: "Grid", exact: true }).click();
@@ -174,7 +187,7 @@ async function runScene(viewport) {
 
     await page.getByRole("tab", { name: "Library", exact: true }).click();
     await page.waitForSelector('[data-shared-file-grid-source="library"]');
-    await page.getByRole("tab", { name: "Browse", exact: true }).click();
+    await page.getByRole("tab", { name: "Browse Folder", exact: true }).click();
     await page.waitForSelector('[data-shared-file-grid-source="browse"]');
 
     const overflow = await page.evaluate(() => ({

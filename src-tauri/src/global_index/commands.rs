@@ -3,13 +3,12 @@ use super::models::*;
 use crate::db::{Database, DbError};
 use crate::window_auth::require_main_window;
 use std::fs;
-#[cfg(not(target_os = "macos"))]
-use std::process::Command;
+
 use tauri::{Runtime, State, WebviewWindow};
 
 use super::{
     conditions::Matcher,
-    pages::{Plan, Position},
+    pages::{cursor_scope, Plan, Position},
     repository,
 };
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -38,6 +37,10 @@ impl Lane {
 static MAIN: Lane = Lane::new();
 static SEARCH: Lane = Lane::new();
 
+pub(crate) fn cancel_standalone_search() {
+    SEARCH.generation.fetch_add(1, Ordering::AcqRel);
+}
+
 #[tauri::command]
 pub async fn search_global_entries<R: Runtime>(
     window: WebviewWindow<R>,
@@ -48,12 +51,25 @@ pub async fn search_global_entries<R: Runtime>(
 ) -> Result<GlobalSearchResponse, String> {
     let (request_id, normalized_query, offset) = validate_global_search_request(&request)?;
     let standalone = window.label() == crate::window_auth::SEARCH_WINDOW_LABEL;
-    let session = standalone.then(|| lifecycle.begin_query());
     let lane = if standalone { &SEARCH } else { &MAIN };
     let ticket = lane
         .generation
         .fetch_add(1, Ordering::AcqRel)
         .wrapping_add(1);
+    // Publish the ticket before checking visibility. A concurrent dismissal
+    // either supersedes this ticket or is already visible to the check.
+    let session = if standalone {
+        use crate::app_control::SearchWindowPhase;
+        if matches!(
+            lifecycle.get().phase,
+            SearchWindowPhase::Hidden | SearchWindowPhase::Hiding
+        ) {
+            return Err("global_search_superseded".into());
+        }
+        Some(lifecycle.begin_query())
+    } else {
+        None
+    };
     let superseded = move || lane.generation.load(Ordering::Acquire) != ticket;
     let permit = lane
         .permit
@@ -73,7 +89,7 @@ pub async fn search_global_entries<R: Runtime>(
         }
         search_page(
             &db,
-            &coordinator,
+            || (coordinator.status(), coordinator.provider_status().ok()),
             request_id,
             normalized_query,
             &request,
@@ -83,6 +99,9 @@ pub async fn search_global_entries<R: Runtime>(
     })
     .await
     .map_err(|_| "global_search_worker_failed".to_string())??;
+    if superseded() {
+        return Err("global_search_superseded".into());
+    }
     if let (Some(session), Some(filters)) = (session, filters) {
         page.continuation_id =
             lifecycle.remember_query(session, page.normalized_query.clone(), filters, superseded);
@@ -102,7 +121,7 @@ fn readable(row: &mut GlobalSearchResult) -> bool {
 
 fn search_page(
     db: &Database,
-    coordinator: &GlobalIndexCoordinator,
+    status: impl FnOnce() -> (Result<GlobalIndexStatus, GlobalIndexError>, Option<String>),
     request_id: String,
     normalized_query: String,
     request: &GlobalSearchRequest,
@@ -113,7 +132,8 @@ fn search_page(
     let filters = &request.filters;
     let matcher = Matcher::compile(&normalized_query, filters)?;
     let token = request.cursor.as_deref().filter(|s| s.starts_with("s3-"));
-    let generation = db.filename_search.search_revision();
+    let entry_revision = db.filename_search.search_revision();
+    let transient_revision = db.filename_search.transient_revision();
     let transient = db.global_index_has_transient_catalog();
     let advanced = filters != &SearchFilters::default()
         && !(filters.mode.as_deref() == Some("literal")
@@ -122,10 +142,11 @@ fn search_page(
                     mode: Some("literal".into()),
                     ..Default::default()
                 });
-    let (snapshot, next_cursor, next_offset, visible, page_filtered) = if advanced
-        || token.is_some()
-        || transient
-    {
+    // A short literal can exhaust a scan window without a single visible
+    // filename. Start with a seek cursor so that is pending, never empty.
+    let short_first_page = offset == 0 && super::search::short_literal(&normalized_query);
+    let use_seek = advanced || short_first_page || token.is_some() || transient;
+    let (snapshot, next_cursor, next_offset, visible, page_filtered) = if use_seek {
         let mut conn = db.conn().map_err(global_index_database_error)?;
         // Never leave a progress handler installed on a pooled connection.
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
@@ -148,16 +169,19 @@ fn search_page(
             &db.filename_search,
         )
         .map_err(global_index_database_error)?;
+        let scope =
+            cursor_scope(&tx, filters.source_id.as_deref()).map_err(global_index_database_error)?;
         let mut pos = Position::resume(
             token,
             &normalized_query,
             filters,
-            &source_revision,
-            generation,
+            &scope,
+            transient_revision,
         )?;
         if pos.offset != offset {
             return Err("global_search_cursor_stale".into());
         }
+        pos.bind_snapshot(entry_revision, &source_revision, offset);
         let plan = Plan {
             query: &normalized_query,
             filters,
@@ -179,7 +203,8 @@ fn search_page(
                 readable(row)
                     && (!transient
                         || !db.global_entry_is_transient(&row.id)
-                        || revalidated_global_entry(db, &row.id).is_ok())
+                        || revalidated_global_entry_on(db, &tx, &row.id)
+                            .is_ok_and(|entry| entry.path == row.path))
             },
             cancelled,
             active.as_ref().map(|a| a as &dyn super::pages::Overlay),
@@ -194,6 +219,22 @@ fn search_page(
                 .map_err(global_index_database_error)?;
         }
         tx.commit().map_err(|_| "global_search_page_failed")?;
+        if let Some(previous) = active {
+            // Recheck transient access after releasing the read snapshot, on
+            // the same lease. Ordinary progress on a busy volume is allowed.
+            let policy =
+                super::coverage::load_policy(guard.0).map_err(global_index_database_error)?;
+            let current = db
+                .filename_search
+                .active_transient_catalogs(guard.0, policy.revision)
+                .map_err(|_| "global_search_page_failed")?;
+            if !current
+                .as_ref()
+                .is_some_and(|active| previous.still_authorized_by(active))
+            {
+                return Err("global_search_cursor_stale".into());
+            }
+        }
         pos.visible = pos.visible.saturating_add(results.len() as u32);
         pos.offset = offset.saturating_add(limit);
         let visible = pos.visible;
@@ -201,6 +242,8 @@ fn search_page(
         let next = more.then_some(pos.offset);
         let cursor = more.then(|| pos.save()).transpose()?;
         let snapshot = repository::GlobalSearchSnapshot {
+            filename_first: false,
+            cursor_scope: scope,
             results,
             source_health,
             source_revision,
@@ -225,16 +268,12 @@ fn search_page(
             None,
             &normalized_query,
             filters,
-            &snapshot.source_revision,
-            generation,
+            &snapshot.cursor_scope,
+            transient_revision,
         )?;
-        if let Some(row) = snapshot.results.last() {
-            pos.following_fast_page(
-                row,
-                &normalized_query,
-                db.filename_search.is_enabled()
-                    && super::search::filename_relevance_query_supported(&normalized_query),
-            );
+        pos.bind_snapshot(entry_revision, &snapshot.source_revision, offset);
+        for row in &snapshot.results {
+            pos.following_fast_page(row, &normalized_query, snapshot.filename_first);
         }
         snapshot.results = filter_live_transient_search_results(db, snapshot.results);
         snapshot.results.retain_mut(readable);
@@ -249,10 +288,21 @@ fn search_page(
     if cancelled() {
         return Err("global_search_superseded".into());
     }
-    if generation != db.filename_search.search_revision() && (token.is_some() || transient) {
+    // Check authorization after releasing the page's read snapshot. A write
+    // to an unrelated entry can wait for the next page's prefix check.
+    let current_scope = {
+        let mut conn = db.conn().map_err(global_index_database_error)?;
+        let tx = conn
+            .transaction()
+            .map_err(|_| "global_search_page_failed")?;
+        cursor_scope(&tx, filters.source_id.as_deref()).map_err(global_index_database_error)?
+    };
+    if current_scope != snapshot.cursor_scope
+        || transient_revision != db.filename_search.transient_revision()
+    {
         return Err("global_search_cursor_stale".into());
     }
-    let coordinator_status_result = coordinator.status();
+    let (coordinator_status_result, provider_status) = status();
     let coordinator_database_busy = coordinator_status_result
         .as_ref()
         .err()
@@ -277,17 +327,26 @@ fn search_page(
         index_status.last_error = Some("global_index_database_busy".to_string());
         index_status.collection_complete = false;
     }
-    index_status.provider_status = coordinator.provider_status().ok();
+    index_status.provider_status = provider_status;
     let has_enabled_sources = snapshot.source_health.iter().any(|source| source.enabled);
-    if transient || page_filtered {
+    if transient {
         index_status.collection_complete = false;
         if index_status.status == INDEX_STATUS_READY {
             index_status.status = INDEX_STATUS_PARTIALLY_SEARCHABLE.to_string();
         }
     }
-    let collection_complete = index_status.collection_complete && !coordinator_conflict;
+    // A live visibility check can omit an individual hit without changing
+    // the source lifecycle. Never advertise an exact total for such pages.
+    let collection_complete =
+        index_status.collection_complete && !coordinator_conflict && !page_filtered;
     let result_state = if snapshot.results.is_empty() && next_offset.is_some() {
         "pending"
+    } else if has_enabled_sources
+        && !coordinator_conflict
+        && page_filtered
+        && index_status.status == INDEX_STATUS_READY
+    {
+        "partial"
     } else {
         global_search_result_state(
             snapshot.results.is_empty(),
@@ -392,6 +451,8 @@ fn global_search_result_state(
     if results_empty {
         if collection_complete {
             "empty"
+        } else if index_status.status == "partial" && index_status.pending_volumes == 0 {
+            "partial"
         } else if matches!(
             index_status.status.as_str(),
             INDEX_STATUS_ERROR
@@ -416,10 +477,13 @@ fn global_search_result_state(
 }
 
 #[tauri::command]
-pub fn get_global_index_status(
+pub async fn get_global_index_status(
     coordinator: State<'_, GlobalIndexCoordinator>,
 ) -> Result<GlobalIndexStatus, String> {
-    load_global_index_status(coordinator.inner())
+    let coordinator = coordinator.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || load_global_index_status(&coordinator))
+        .await
+        .map_err(|_| "global_index_worker_failed".to_string())?
 }
 
 /// Collapse only inert unsupported duplicates (e.g. reconnected cloud mounts).
@@ -450,12 +514,10 @@ pub(crate) fn newest_row_per_mount_path(mut volumes: Vec<GlobalVolume>) -> Vec<G
 }
 
 #[tauri::command]
-pub fn list_global_index_sources(
+pub async fn list_global_index_sources(
     db: State<'_, Database>,
 ) -> Result<Vec<GlobalIndexSource>, String> {
-    let volumes = db
-        .list_global_volumes()
-        .map_err(global_index_database_error)?;
+    let volumes = managed_db_task(db.inner().clone(), |db| db.list_global_volumes()).await?;
     Ok(newest_row_per_mount_path(volumes)
         .into_iter()
         .map(|volume| GlobalIndexSource {
@@ -473,129 +535,235 @@ pub fn list_global_index_sources(
         .collect())
 }
 
+// Preserve control ordering without running joins, provider IPC or SQLite writes on
+// the webview thread. Keep the permit in the worker if the caller goes away.
+static INDEX_CONTROL: Semaphore = Semaphore::const_new(1);
+
+async fn run_index_control(
+    index: GlobalIndexCoordinator,
+    command: impl FnOnce(GlobalIndexCoordinator) -> Result<(), GlobalIndexError> + Send + 'static,
+) -> Result<(), String> {
+    let permit = INDEX_CONTROL
+        .acquire()
+        .await
+        .map_err(|_| "global_index_worker_failed")?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let _permit = permit;
+        command(index).map_err(global_index_error_message)
+    })
+    .await
+    .map_err(|_| "global_index_worker_failed".to_string())?
+}
+
 #[tauri::command]
-pub fn start_global_index<R: Runtime>(
+pub async fn start_global_index<R: Runtime>(
     window: WebviewWindow<R>,
     coordinator: State<'_, GlobalIndexCoordinator>,
 ) -> Result<(), String> {
     require_main_window(&window)?;
-    coordinator.start().map_err(global_index_error_message)
+    run_index_control(coordinator.inner().clone(), move |index| index.start()).await
 }
 
 #[tauri::command]
-pub fn pause_global_index<R: Runtime>(
+pub async fn pause_global_index<R: Runtime>(
     window: WebviewWindow<R>,
     coordinator: State<'_, GlobalIndexCoordinator>,
 ) -> Result<(), String> {
     require_main_window(&window)?;
-    coordinator.pause().map_err(global_index_error_message)
+    run_index_control(coordinator.inner().clone(), move |index| index.pause()).await
 }
 
 #[tauri::command]
-pub fn resume_global_index<R: Runtime>(
+pub async fn resume_global_index<R: Runtime>(
     window: WebviewWindow<R>,
     coordinator: State<'_, GlobalIndexCoordinator>,
 ) -> Result<(), String> {
     require_main_window(&window)?;
-    coordinator.resume().map_err(global_index_error_message)
+    run_index_control(coordinator.inner().clone(), move |index| index.resume()).await
 }
 
 #[tauri::command]
-pub fn rebuild_global_index_source<R: Runtime>(
+pub async fn rebuild_global_index_source<R: Runtime>(
     window: WebviewWindow<R>,
     coordinator: State<'_, GlobalIndexCoordinator>,
     source_id: Option<String>,
 ) -> Result<(), String> {
     require_main_window(&window)?;
-    coordinator
-        .rebuild(source_id)
-        .map_err(global_index_error_message)
+    run_index_control(coordinator.inner().clone(), move |index| {
+        index.rebuild(source_id)
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn set_global_index_source_enabled<R: Runtime>(
+pub async fn set_global_index_source_enabled<R: Runtime>(
     window: WebviewWindow<R>,
     coordinator: State<'_, GlobalIndexCoordinator>,
     source_id: String,
     enabled: bool,
 ) -> Result<(), String> {
     require_main_window(&window)?;
-    coordinator
-        .set_source_enabled(&source_id, enabled)
-        .map_err(global_index_error_message)
+    run_index_control(coordinator.inner().clone(), move |index| {
+        index.set_source_enabled(&source_id, enabled)
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn authorize_global_index_source<R: Runtime>(
+pub async fn authorize_global_index_source<R: Runtime>(
     window: WebviewWindow<R>,
     coordinator: State<'_, GlobalIndexCoordinator>,
     source_id: String,
     confirmed: bool,
 ) -> Result<(), String> {
     require_main_window(&window)?;
-    coordinator
-        .authorize_source(&source_id, confirmed)
-        .map_err(global_index_error_message)
+    run_index_control(coordinator.inner().clone(), move |index| {
+        index.authorize_source(&source_id, confirmed)
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn open_global_search_result(db: State<'_, Database>, entry_id: String) -> Result<(), String> {
-    let entry = revalidated_global_entry(db.inner(), &entry_id)?;
-    open_path(&entry.path)
-}
-
-#[tauri::command]
-pub fn reveal_global_search_result(
+pub async fn open_global_search_result<R: Runtime>(
+    window: WebviewWindow<R>,
     db: State<'_, Database>,
     entry_id: String,
 ) -> Result<(), String> {
-    let entry = revalidated_global_entry(db.inner(), &entry_id)?;
-    crate::file_ops::reveal_in_folder(entry.path)
+    activate_result(window.label(), db.inner().clone(), entry_id, true).await
 }
 
 #[tauri::command]
-pub fn list_managed_scopes(db: State<'_, Database>) -> Result<Vec<ManagedScope>, String> {
-    db.list_managed_scopes()
-        .map_err(global_index_database_error)
+pub async fn reveal_global_search_result<R: Runtime>(
+    window: WebviewWindow<R>,
+    db: State<'_, Database>,
+    entry_id: String,
+) -> Result<(), String> {
+    activate_result(window.label(), db.inner().clone(), entry_id, false).await
+}
+
+fn check_search_window(label: &str) -> Result<(), String> {
+    match label {
+        crate::window_auth::MAIN_WINDOW_LABEL | crate::window_auth::SEARCH_WINDOW_LABEL => Ok(()),
+        _ => Err("global_search_window_required".into()),
+    }
+}
+
+async fn activate_result(
+    label: &str,
+    db: Database,
+    entry_id: String,
+    open: bool,
+) -> Result<(), String> {
+    check_search_window(label)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let entry = revalidated_global_entry(&db, &entry_id)?;
+        let path = std::path::Path::new(&entry.path);
+        if !path.is_absolute() {
+            return Err("global_search_path_outside_source".into());
+        }
+        #[cfg(windows)]
+        crate::file_ops::validate_local_reveal_path(&entry.path)?;
+        if !open || !can_open_result(path, entry.is_directory) {
+            return crate::file_ops::reveal_path(entry.path);
+        }
+        #[cfg(windows)]
+        {
+            crate::file_workspace::integration::open_search_path(path, || {
+                let current = revalidated_global_entry(&db, &entry_id)?;
+                if current.path != entry.path
+                    || current.is_directory != entry.is_directory
+                    || current.platform_file_id != entry.platform_file_id
+                {
+                    return Err("global_search_result_identity_changed".into());
+                }
+                Ok(())
+            })
+        }
+        #[cfg(target_os = "macos")]
+        {
+            crate::platform::macos::finder::open_path(path)
+        }
+        #[cfg(not(any(windows, target_os = "macos")))]
+        {
+            Err("global_search_open_unsupported".into())
+        }
+    })
+    .await
+    .map_err(|_| "global_search_activation_failed".to_string())?
+}
+
+fn can_open_result(path: &std::path::Path, directory: bool) -> bool {
+    if directory {
+        // Finder may launch a package when asked to open its directory.
+        return !cfg!(target_os = "macos") || path.extension().is_none();
+    }
+    crate::file_workspace::integration::supports_preview_open(path)
+        && !["docm", "xlsm", "pptm"].iter().any(|ext| {
+            path.extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case(ext))
+        })
+}
+
+async fn managed_db_task<T: Send + 'static>(
+    db: Database,
+    task: impl FnOnce(Database) -> Result<T, DbError> + Send + 'static,
+) -> Result<T, String> {
+    tauri::async_runtime::spawn_blocking(move || task(db).map_err(global_index_database_error))
+        .await
+        .map_err(|_| "global_index_worker_failed".to_string())?
 }
 
 #[tauri::command]
-pub fn add_managed_scope<R: Runtime>(
+pub async fn list_managed_scopes(db: State<'_, Database>) -> Result<Vec<ManagedScope>, String> {
+    managed_db_task(db.inner().clone(), move |db| db.list_managed_scopes()).await
+}
+
+#[tauri::command]
+pub async fn add_managed_scope<R: Runtime>(
     window: WebviewWindow<R>,
     db: State<'_, Database>,
     request: AddManagedScopeRequest,
 ) -> Result<ManagedScope, String> {
     require_main_window(&window)?;
-    db.add_managed_scope(request)
-        .map_err(global_index_database_error)
+    managed_db_task(db.inner().clone(), move |db| db.add_managed_scope(request)).await
 }
 
 #[tauri::command]
-pub fn remove_managed_scope<R: Runtime>(
+pub async fn remove_managed_scope<R: Runtime>(
     window: WebviewWindow<R>,
     db: State<'_, Database>,
     id: String,
 ) -> Result<bool, String> {
     require_main_window(&window)?;
-    db.remove_managed_scope(&id)
-        .map_err(global_index_database_error)
+    managed_db_task(db.inner().clone(), move |db| db.remove_managed_scope(&id)).await
 }
 
 #[tauri::command]
-pub fn update_managed_scope_policy<R: Runtime>(
+pub async fn update_managed_scope_policy<R: Runtime>(
     window: WebviewWindow<R>,
     db: State<'_, Database>,
     request: UpdateManagedScopePolicyRequest,
 ) -> Result<ManagedScope, String> {
     require_main_window(&window)?;
-    db.update_managed_scope_policy(request)
-        .map_err(global_index_database_error)
+    managed_db_task(db.inner().clone(), move |db| {
+        db.update_managed_scope_policy(request)
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn get_ai_management_status(db: State<'_, Database>) -> Result<AiManagementStatus, String> {
-    db.ai_management_status()
-        .map_err(global_index_database_error)
+pub async fn get_ai_management_status<R: Runtime>(
+    app: tauri::AppHandle<R>,
+    db: State<'_, Database>,
+) -> Result<AiManagementStatus, String> {
+    use tauri::Manager;
+    let mut status =
+        managed_db_task(db.inner().clone(), move |db| db.ai_management_status()).await?;
+    status.worker_state = Some(
+        app.try_state::<super::ManagedAiWorker>()
+            .map_or(ManagedWorkerState::Unavailable, |worker| worker.state()),
+    );
+    Ok(status)
 }
 
 fn global_index_database_error(error: DbError) -> String {
@@ -643,15 +811,23 @@ pub(crate) fn revalidated_global_entry(
     db: &Database,
     entry_id: &str,
 ) -> Result<GlobalEntry, String> {
+    let conn = db.conn().map_err(global_index_database_error)?;
+    revalidated_global_entry_on(db, &conn, entry_id)
+}
+
+fn revalidated_global_entry_on(
+    db: &Database,
+    conn: &rusqlite::Connection,
+    entry_id: &str,
+) -> Result<GlobalEntry, String> {
     if entry_id.trim().is_empty() || entry_id.len() > 256 {
         return Err("global_search_entry_id_invalid".to_string());
     }
     let entry = db
-        .get_global_entry_or_transient(entry_id)
+        .get_global_entry_or_transient_on(conn, entry_id)
         .map_err(global_index_database_error)?
         .ok_or_else(|| "global_search_result_not_found".to_string())?;
-    let volume = db
-        .get_global_volume(&entry.volume_id)
+    let volume = Database::get_global_volume_on(conn, &entry.volume_id)
         .map_err(global_index_database_error)?
         .ok_or_else(|| "global_search_source_not_found".to_string())?;
     if !volume.enabled {
@@ -664,8 +840,7 @@ pub(crate) fn revalidated_global_entry(
         // absent so stale renderer state cannot reveal that entry or activate it.
         return Err("global_search_result_not_found".to_string());
     }
-    if let Some(reason) = db
-        .entry_coverage_rejection(entry_id)
+    if let Some(reason) = Database::entry_coverage_rejection_on(conn, entry_id)
         .map_err(global_index_database_error)?
     {
         return Err(reason.into());
@@ -710,9 +885,11 @@ fn trusted_global_provider(provider: &str) -> bool {
 }
 
 fn path_is_same_or_child(path: &str, root: &str) -> bool {
-    let path = normalize_path(path).trim_end_matches('/').to_string();
-    let root = normalize_path(root).trim_end_matches('/').to_string();
-    !root.is_empty() && (path == root || path.starts_with(&format!("{root}/")))
+    let path = normalize_path(path);
+    let root = normalize_path(root);
+    !root.is_empty()
+        && !path.split('/').any(|part| matches!(part, "." | ".."))
+        && repository::path_is_within(&path, &root)
 }
 
 fn live_entry_identity_matches(entry: &GlobalEntry, metadata: &fs::Metadata) -> bool {
@@ -727,7 +904,12 @@ fn live_entry_identity_matches(entry: &GlobalEntry, metadata: &fs::Metadata) -> 
         .is_some();
     }
     if let Some(path_identity) = entry.platform_file_id.strip_prefix("path:") {
-        return path_identity == normalize_path(&entry.path);
+        // A Spotlight metadata event can outlive its object. A path-only
+        // fallback cannot prove that the replacement is the indexed item.
+        return !matches!(
+            entry.source_provider.as_str(),
+            PROVIDER_MACOS_SPOTLIGHT | PROVIDER_MACOS_FSEVENTS_RECONCILE
+        ) && path_identity == normalize_path(&entry.path);
     }
     live_native_file_id(&entry.path, metadata)
         .is_some_and(|identity| identity == entry.platform_file_id)
@@ -748,16 +930,22 @@ fn live_native_file_id(path: &str, _metadata: &fs::Metadata) -> Option<String> {
     use std::fs::OpenOptions;
     use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
     use windows_sys::Win32::Storage::FileSystem::{
-        GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, FILE_FLAG_BACKUP_SEMANTICS,
-        FILE_FLAG_OPEN_REPARSE_POINT,
+        GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_REPARSE_POINT,
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_NO_RECALL, FILE_FLAG_OPEN_REPARSE_POINT,
+        FILE_READ_ATTRIBUTES, FILE_READ_DATA,
     };
     let file = OpenOptions::new()
-        .read(true)
-        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        // Retain the caller's read-access check without reading file data.
+        .access_mode(FILE_READ_DATA | FILE_READ_ATTRIBUTES)
+        .custom_flags(
+            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_OPEN_NO_RECALL,
+        )
         .open(path)
         .ok()?;
     let mut info = unsafe { std::mem::zeroed::<BY_HANDLE_FILE_INFORMATION>() };
-    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0
+        || info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
+    {
         return None;
     }
     let file_id = (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow);
@@ -769,42 +957,43 @@ fn live_native_file_id(_path: &str, _metadata: &fs::Metadata) -> Option<String> 
     None
 }
 
-fn open_path(path: &str) -> Result<(), String> {
-    if path.trim().is_empty() {
-        return Err("global_search_path_empty".to_string());
-    }
-    #[cfg(target_os = "windows")]
-    {
-        Command::new("explorer.exe")
-            .arg(path)
-            .spawn()
-            .map(|_| ())
-            .map_err(|error| format!("global_search_open_failed: {error}"))
-    }
-    #[cfg(target_os = "macos")]
-    {
-        crate::platform::macos::finder::open_path(std::path::Path::new(path))
-    }
-    #[cfg(all(unix, not(target_os = "macos")))]
-    {
-        Command::new("xdg-open")
-            .arg(path)
-            .spawn()
-            .map(|_| ())
-            .map_err(|error| format!("global_search_open_failed: {error}"))
-    }
-    #[cfg(not(any(windows, unix)))]
-    {
-        Err("global_search_open_unsupported".to_string())
-    }
-}
-
 #[cfg(all(test, any(windows, target_os = "macos")))]
 mod search_focus_tests;
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn activation_is_window_bound_and_reveals_unknown_or_executable_types() {
+        for label in ["main", "search"] {
+            check_search_window(label).unwrap();
+        }
+        for label in ["", "preview", "search-1"] {
+            assert!(check_search_window(label).is_err());
+        }
+        for name in [
+            "a.exe",
+            "a.bat",
+            "a.lnk",
+            "a.PS1",
+            "a.CMD",
+            "a.pdf.exe",
+            "a.url",
+            "a.XLSM",
+            "a",
+            "a.command",
+            "a.scpt",
+            "a.desktop",
+        ] {
+            assert!(
+                !can_open_result(std::path::Path::new(name), false),
+                "{name}"
+            );
+        }
+        assert!(can_open_result(std::path::Path::new("资料, 1.PDF"), false));
+        assert!(can_open_result(std::path::Path::new("a,b"), true));
+    }
 
     fn volume(id: &str, mount_path: &str, updated_at: i64) -> GlobalVolume {
         let mut volume = crate::global_index::tests::test_volume();
@@ -971,6 +1160,120 @@ mod tests {
     }
 
     #[test]
+    fn n18_paging_survives_unrelated_writes_and_expires_on_scope_or_prefix_changes() {
+        let root = std::env::temp_dir().join(format!("n18-paging-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&root).unwrap();
+        let db = Database::open(root.join("isolated.sqlite3")).unwrap();
+        let mut volume = crate::global_index::tests::test_volume();
+        volume.provider = PROVIDER_RECURSIVE_FALLBACK.into();
+        volume.index_status = INDEX_STATUS_READY.into();
+        db.upsert_global_volume(&volume).unwrap();
+        db.conn()
+            .unwrap()
+            .execute_batch(
+                "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<257)
+             INSERT INTO global_entries(id,volume_id,platform_file_id,name,name_normalized,
+                path,path_normalized,extension,size,modified_at_fs,source_provider,last_seen_at)
+             SELECT printf('%04d',i),'gv_test',printf('native:%04d',i),
+                'report.pdf','report.pdf','/report.pdf','/report.pdf','pdf',i,
+                CASE WHEN i<=100 THEN 2 END,'recursive_fallback',1 FROM n;",
+            )
+            .unwrap();
+        let fetch = |req: &GlobalSearchRequest| {
+            let (id, query, offset) = validate_global_search_request(req)?;
+            search_page(
+                &db,
+                || {
+                    (
+                        db.global_index_status().map_err(GlobalIndexError::Database),
+                        None,
+                    )
+                },
+                id,
+                query,
+                req,
+                offset,
+                || false,
+            )
+        };
+        let mut req = request("paging", "report");
+        req.limit = 11;
+        let mut hits = Vec::new();
+        let mut first_cursor = None;
+        let mut previous_health = None;
+        for n in 0..30 {
+            let page = fetch(&req).unwrap();
+            assert_ne!(previous_health.as_ref(), Some(&page.source_revision));
+            previous_health = Some(page.source_revision);
+            hits.extend(page.results.into_iter().map(|r| r.size));
+            let Some(cursor) = page.next_cursor else {
+                break;
+            };
+            req.cursor = Some(cursor);
+            req.offset = page.next_offset.unwrap();
+            first_cursor.get_or_insert_with(|| req.clone());
+            let conn = db.conn().unwrap();
+            conn.execute(
+                "UPDATE global_volumes SET updated_at=updated_at+1 WHERE id='gv_test'",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO global_entries(id,volume_id,platform_file_id,name,name_normalized,
+                    path,path_normalized,extension,modified_at_fs,source_provider,last_seen_at)
+                 VALUES (printf('noise%04d',?1),'gv_test',printf('noise:%04d',?1),
+                    'noise.txt','noise.txt','/noise.txt','/noise.txt','txt',99,'recursive_fallback',?1+5)",
+                [n],
+            ).unwrap();
+        }
+        assert_eq!(hits, (1..=257).collect::<Vec<_>>());
+        let first_cursor = first_cursor.unwrap();
+        let stale = |request: &GlobalSearchRequest| {
+            assert_eq!(fetch(request).unwrap_err(), "global_search_cursor_stale");
+        };
+        let mut wrong = first_cursor.clone();
+        wrong.filters.extension = Some("pdf".into());
+        stale(&wrong);
+        wrong = first_cursor.clone();
+        wrong.offset += 1;
+        stale(&wrong);
+        assert_eq!(fetch(&first_cursor).unwrap().results[0].size, 12);
+        db.conn()
+            .unwrap()
+            .execute(
+                "UPDATE global_entries SET modified_at_fs=100 WHERE id='0257'",
+                [],
+            )
+            .unwrap();
+        stale(&first_cursor);
+        db.conn()
+            .unwrap()
+            .execute(
+                "UPDATE global_entries SET modified_at_fs=NULL WHERE id='0257'",
+                [],
+            )
+            .unwrap();
+        assert!(fetch(&first_cursor).is_ok());
+        for field in [
+            "coverage_pending=1",
+            "fts_bulk_build=1",
+            "scope_authorization_state='not_authorized'",
+            "enabled=0",
+        ] {
+            let conn = db.conn().unwrap();
+            conn.execute(&format!("UPDATE global_volumes SET {field}"), [])
+                .unwrap();
+            drop(conn);
+            stale(&first_cursor);
+            db.conn().unwrap().execute(
+                "UPDATE global_volumes SET coverage_pending=0,fts_bulk_build=0,scope_authorization_state='authorized',enabled=1", []
+            ).unwrap();
+        }
+        drop(db);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn v2_request_validation_echoes_identity_and_normalizes_query() {
         let (request_id, query, offset) =
             validate_global_search_request(&request("request-7", "  报告  "))
@@ -1005,6 +1308,19 @@ mod tests {
         };
         assert_eq!(
             global_search_result_state(true, false, true, &ready, false),
+            "pending"
+        );
+        let mut settled = ready.clone();
+        settled.status = "partial".to_string();
+        settled.ready_volumes = 0;
+        settled.collection_complete = false;
+        assert_eq!(
+            global_search_result_state(true, false, true, &settled, false),
+            "partial"
+        );
+        settled.pending_volumes = 1;
+        assert_eq!(
+            global_search_result_state(true, false, true, &settled, false),
             "pending"
         );
         for busy_status in [INDEX_STATUS_DATABASE_BUSY, INDEX_STATUS_SERVICE_BUSY] {
@@ -1083,6 +1399,11 @@ mod tests {
         assert!(!trusted_global_provider("renderer-cache"));
         assert!(path_is_same_or_child("/volume/reports/a.txt", "/volume"));
         assert!(!path_is_same_or_child("/volume-escape/a.txt", "/volume"));
+        assert!(path_is_same_or_child("/Users/test/file", "/"));
+        assert!(path_is_same_or_child("/", "/"));
+        assert!(!path_is_same_or_child("relative", "/"));
+        assert!(!path_is_same_or_child("/foo/../bar", "/foo"));
+        assert!(!path_is_same_or_child("/Users/test", ""));
     }
     #[cfg(any(windows, target_os = "macos"))]
     #[test]

@@ -6,17 +6,21 @@ use crate::{
     fs_safety::capture_browse_identity,
     platform::windows::shell_context_menu,
 };
-use std::os::windows::process::CommandExt;
 use std::{
     collections::HashSet,
     io::Write,
+    os::windows::{io::AsRawHandle, process::CommandExt},
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::{Child, Command, Stdio},
     sync::atomic::{AtomicBool, Ordering},
+    time::{Duration, Instant},
 };
 
 const MAX_SHELL_MENU_ITEMS: usize = 256;
 const HELPER_EXE: &str = "fylura-shell-menu-helper.exe";
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
+const MENU_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+const MAX_REPLY_BYTES: usize = 1024;
 static SHELL_MENU_ACTIVE: AtomicBool = AtomicBool::new(false);
 
 struct ShellMenuGuard;
@@ -51,37 +55,20 @@ impl FileWorkspaceRuntime {
         let payload =
             serde_json::to_vec(&ipc).map_err(|_| "shell_menu_request_invalid".to_string())?;
 
+        if payload.len() as u64 > shell_context_menu::MAX_IPC_BYTES {
+            return Err("shell_menu_request_too_large".into());
+        }
         let mut child = Command::new(helper)
             .arg("--fylura-shell-menu-v1")
             .creation_flags(0x0800_0000) // CREATE_NO_WINDOW; same user token, no elevation.
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
+            .stderr(Stdio::null())
             .spawn()
             .map_err(|_| "shell_menu_helper_start_failed".to_string())?;
-        let write_result = child
-            .stdin
-            .take()
-            .ok_or_else(|| "shell_menu_helper_write_failed".to_string())?
-            .write_all(&payload);
-        let output = child
-            .wait_with_output()
-            .map_err(|_| "shell_menu_helper_wait_failed".to_string())?;
-        if write_result.is_err() {
-            return Err("shell_menu_helper_write_failed".into());
-        }
-        let (selected, error) = match shell_context_menu::helper_response(&output.stdout) {
-            Ok(response) => response,
-            Err(_) if !output.status.success() => {
-                return Err("shell_menu_helper_abnormal_exit".into());
-            }
-            Err(error) => return Err(error),
-        };
+        let (selected, error) = exchange(&mut child, payload, REQUEST_TIMEOUT, MENU_TIMEOUT)?;
         if let Some(error) = error {
             return Err(error);
-        }
-        if !output.status.success() {
-            return Err("shell_menu_helper_abnormal_exit".into());
         }
 
         // The selected Shell verb is outside Fylura's Transfer/Journal/Restore
@@ -90,7 +77,7 @@ impl FileWorkspaceRuntime {
         Ok(super::types::BrowseShellMenuResponse { selected })
     }
 
-    fn resolve_shell_menu_entries(
+    pub(super) fn resolve_shell_menu_entries(
         &self,
         entry_refs: Vec<BrowseEntryRef>,
     ) -> Result<Vec<shell_context_menu::HelperMenuEntry>, String> {
@@ -168,6 +155,100 @@ impl FileWorkspaceRuntime {
     }
 }
 
+// A reply acknowledges dispatch, not completion. A modeless property sheet
+// can keep the helper alive long after the next menu has been opened.
+fn exchange(
+    child: &mut Child,
+    payload: Vec<u8>,
+    write_timeout: Duration,
+    menu_timeout: Duration,
+) -> Result<(bool, Option<String>), String> {
+    let mut invoking = false;
+    let result = (|| {
+        // A stalled launch must not block a large synchronous stdin write.
+        // Only this writer owns the pipe. Closing it signals end of request.
+        let mut stdin = child.stdin.take().ok_or("shell_menu_helper_write_failed")?;
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::Builder::new()
+            .name("shell-menu-request".into())
+            .spawn(move || {
+                let written = stdin.write_all(&payload);
+                drop(stdin);
+                let _ = tx.send(written);
+            })
+            .map_err(|_| "shell_menu_helper_write_failed")?;
+        rx.recv_timeout(write_timeout)
+            .map_err(|_| "shell_menu_helper_write_failed")?
+            .map_err(|_| "shell_menu_helper_write_failed")?;
+
+        let stdout = child.stdout.take().ok_or("shell_menu_helper_wait_failed")?;
+        let deadline = Instant::now() + menu_timeout;
+        loop {
+            // Sample exit first so a final reply written just before exit
+            // cannot be lost. Never read until EOF, even for a crashed helper.
+            let status = child
+                .try_wait()
+                .map_err(|_| "shell_menu_helper_wait_failed")?;
+            if let Some(reply) = peek_reply(&stdout, &mut invoking)? {
+                if reply.1.is_none() && status.is_some_and(|s| !s.success()) {
+                    return Err("shell_menu_helper_abnormal_exit".into());
+                }
+                return Ok(reply);
+            }
+            if status.is_some() {
+                return Err("shell_menu_helper_abnormal_exit".into());
+            }
+            if Instant::now() >= deadline {
+                return Err("shell_menu_helper_wait_failed".into());
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+    })();
+    if result.is_err() && !invoking {
+        // Terminate a stalled launch or menu, never a Shell operation
+        // already handed off or a descendant application.
+        let _ = child.kill();
+    }
+    result
+}
+
+fn peek_reply(
+    stdout: &impl AsRawHandle,
+    invoking: &mut bool,
+) -> Result<Option<(bool, Option<String>)>, String> {
+    use windows_sys::Win32::System::Pipes::PeekNamedPipe;
+    let mut bytes = [0; MAX_REPLY_BYTES];
+    let mut count = 0;
+    // The one JSON line fits in the pipe. Peeking leaves partial frames in
+    // place and cannot block on a missing newline from a Shell extension.
+    let ok = unsafe {
+        PeekNamedPipe(
+            stdout.as_raw_handle(),
+            bytes.as_mut_ptr().cast(),
+            bytes.len() as u32,
+            &mut count,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    };
+    if ok == 0 {
+        return Err("shell_menu_helper_abnormal_exit".into());
+    }
+    let frame = &bytes[..count as usize];
+    *invoking |= frame.first() == Some(&shell_context_menu::INVOKING);
+    parse_reply(frame)
+}
+
+fn parse_reply(bytes: &[u8]) -> Result<Option<(bool, Option<String>)>, String> {
+    if let Some(end) = bytes.iter().position(|b| *b == b'\n') {
+        return shell_context_menu::helper_response(&bytes[..end]).map(Some);
+    }
+    if bytes.len() >= MAX_REPLY_BYTES {
+        return Err("shell_menu_helper_response_invalid".into());
+    }
+    Ok(None)
+}
+
 fn browse_session_id(entry_ref: &BrowseEntryRef) -> Result<&str, String> {
     browse_entry_id(entry_ref).map(|(session_id, _)| session_id)
 }
@@ -239,6 +320,54 @@ fn resolve_helper_path(resource_dir: Option<&Path>) -> Result<PathBuf, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reply_does_not_wait_for_an_inherited_writer_or_parse_a_partial_frame() {
+        let (read, mut write) = std::io::pipe().unwrap();
+        let _other_writer = write.try_clone().unwrap();
+        let mut invoking = false;
+        write.write_all(&[shell_context_menu::INVOKING]).unwrap();
+        assert_eq!(peek_reply(&read, &mut invoking).unwrap(), None);
+        assert!(invoking);
+        write
+            .write_all(br#"{"selected":true,"error":null}"#)
+            .unwrap();
+        assert_eq!(peek_reply(&read, &mut invoking).unwrap(), None);
+        write.write_all(b"\n").unwrap();
+        drop(write);
+        assert_eq!(
+            peek_reply(&read, &mut invoking).unwrap(),
+            Some((true, None))
+        );
+        assert!(parse_reply(&[b'x'; MAX_REPLY_BYTES]).is_err());
+        assert!(parse_reply(b"not json\n").is_err());
+    }
+
+    #[test]
+    fn stalled_helper_is_terminated_when_the_request_cannot_be_written() {
+        const CHILD: &str = "FYLURA_SHELL_MENU_STALLED_TEST_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            std::thread::sleep(Duration::from_secs(20));
+            return;
+        }
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .arg("--exact")
+            .arg("file_workspace::integration::shell_menu::tests::stalled_helper_is_terminated_when_the_request_cannot_be_written")
+            .env(CHILD, "1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let result = exchange(
+            &mut child,
+            vec![b'x'; 1024 * 1024],
+            Duration::from_millis(200),
+            Duration::ZERO,
+        );
+        assert!(!child.wait().unwrap().success());
+        assert_eq!(result.unwrap_err(), "shell_menu_helper_write_failed");
+    }
 
     #[test]
     fn same_folder_comparison_ignores_windows_case_and_trailing_separator() {

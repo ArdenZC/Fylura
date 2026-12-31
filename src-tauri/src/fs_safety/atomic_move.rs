@@ -560,7 +560,13 @@ fn atomic_move_noreplace_with_claim_path_and_observer_uncoordinated(
         }
     }
     let target_exists = std::fs::symlink_metadata(target).is_ok();
-    if target_exists && !(cfg!(target_os = "macos") && same_macos_namespace_entry(source, target)) {
+    if target_exists
+        && !(cfg!(target_os = "macos") && same_macos_namespace_entry(source, target))
+        && !(matches!(
+            operation,
+            AtomicMoveOperation::Rename | AtomicMoveOperation::Restore
+        ) && super::case_alias(source, target))
+    {
         return Err(AtomicMoveError::TargetExists);
     }
     // Windows reparse points must not enter a mutation path. On macOS the
@@ -1272,6 +1278,10 @@ fn atomic_replace_uncoordinated(
     {
         return Err(AtomicMoveError::TargetIdentityChanged);
     }
+    // A second spelling or hard link can denote the source itself. Check
+    // the live namespace before preparing or claiming any backup, including
+    // when the caller supplied a previously captured source identity.
+    ensure_distinct_replacement(source, &target_identity, cancel)?;
     // The backup name must be derivable from the durable operation paths after
     // a restart.  The preview operation id is not persisted independently of
     // the batch log, so including it here would make replacement recovery
@@ -1279,6 +1289,30 @@ fn atomic_replace_uncoordinated(
     let backup_path = replacement_backup_path(source, target);
     if std::fs::symlink_metadata(&backup_path).is_ok() {
         return Err(AtomicMoveError::TargetExists);
+    }
+    let expected_source = match expected_source_identity {
+        Some(expected)
+            if expected.full_hash.is_some()
+                || (cfg!(target_os = "macos")
+                    && expected.platform_volume_id.is_some()
+                    && expected.platform_file_id.is_some()) =>
+        {
+            expected.clone()
+        }
+        Some(_) => {
+            return Err(AtomicMoveError::SourceClaimFailed(
+                "source identity is incomplete".to_string(),
+            ));
+        }
+        None => identity::capture_namespace_identity(source, cancel).map_err(map_identity_error)?,
+    };
+    // Persist the exact proof passed to claim_source_at, before even the
+    // backup rename. Re-reading the backup after a crash cannot prove ownership.
+    if let Some(observer) = observer.as_deref_mut() {
+        observer(crate::fs_safety::FileOperationEvent::ReplacementPrepared {
+            source: Box::new(expected_source.clone()),
+            backup: Box::new(target_identity.clone()),
+        })?;
     }
     let mut backup_claim = source_claim::claim_source_at(
         target,
@@ -1295,29 +1329,18 @@ fn atomic_replace_uncoordinated(
         &backup_path,
     );
     if let Err(error) = backup_claim.verify_current_namespace_binding() {
-        return Err(map_claim_error(error));
+        // Neither publication nor rollback may rely on an unverified backup
+        // name. Keep both identities and let History expose the discrepancy.
+        let mapped = map_claim_error(error);
+        return Err(if mapped.is_mac_claim_safety_error() {
+            mapped
+        } else {
+            AtomicMoveError::SourceClaimRecoveryRequired(format!(
+                "replacement backup binding could not be verified: {mapped}"
+            ))
+        });
     }
 
-    let expected_source = match expected_source_identity {
-        Some(expected)
-            if expected.full_hash.is_some()
-                || (cfg!(target_os = "macos")
-                    && expected.platform_volume_id.is_some()
-                    && expected.platform_file_id.is_some()) =>
-        {
-            expected.clone()
-        }
-        Some(_) => {
-            let _ = backup_claim.rollback_to_original();
-            return Err(AtomicMoveError::SourceClaimFailed(
-                "source identity is incomplete".to_string(),
-            ));
-        }
-        None => identity::capture_namespace_identity(source, cancel).map_err(|error| {
-            let _ = backup_claim.rollback_to_original();
-            map_identity_error(error)
-        })?,
-    };
     let mut source_claim = match source_claim::claim_source_at(
         source,
         &expected_source,
@@ -1327,14 +1350,19 @@ fn atomic_replace_uncoordinated(
     ) {
         Ok(claim) => claim,
         Err(error) => {
-            let _ = backup_claim.rollback_to_original();
-            return Err(map_claim_error(error));
+            return Err(rollback_replacement(
+                None,
+                &mut backup_claim,
+                map_claim_error(error),
+            ));
         }
     };
     if let Err(error) = notify_phase(&mut observer, "source_claimed") {
-        let _ = source_claim.rollback_to_original();
-        let _ = backup_claim.rollback_to_original();
-        return Err(error);
+        return Err(rollback_replacement(
+            Some(&mut source_claim),
+            &mut backup_claim,
+            error,
+        ));
     }
 
     #[cfg(target_os = "macos")]
@@ -1368,26 +1396,65 @@ fn atomic_replace_uncoordinated(
 
     match commit_result {
         Ok(()) => {
-            notify_phase(&mut observer, "target_committed")?;
-            notify_phase(&mut observer, "source_cleanup_pending")?;
-            notify_phase(&mut observer, "completed")?;
+            for phase in ["target_committed", "source_cleanup_pending", "completed"] {
+                notify_phase(&mut observer, phase)
+                    .map_err(|_| AtomicMoveError::TargetCommittedDurabilityUnknown)?;
+            }
             Ok(AtomicMoveOutcome {
                 method: AtomicMoveMethod::CrossVolumeCopyCommit,
                 commit_state: AtomicMoveCommitState::Completed,
             })
         }
-        Err(error) => {
-            if !error.is_post_commit() {
-                let _ = source_claim.rollback_to_original();
-                if backup_claim.rollback_to_original().is_err() {
-                    return Err(AtomicMoveError::SourceClaimRollbackFailed(
-                        "replacement backup rollback requires manual recovery".to_string(),
-                    ));
-                }
-            }
-            Err(error)
-        }
+        Err(error) if error.is_post_commit() => Err(error),
+        Err(error) => Err(rollback_replacement(
+            Some(&mut source_claim),
+            &mut backup_claim,
+            error,
+        )),
     }
+}
+
+pub(crate) fn ensure_distinct_replacement(
+    source: &Path,
+    target: &identity::ExpectedFileIdentity,
+    cancel: Option<&AtomicBool>,
+) -> Result<(), AtomicMoveError> {
+    let current =
+        identity::capture_namespace_identity_only(source, cancel).map_err(map_identity_error)?;
+    let (Some(source_volume), Some(source_file), Some(target_volume), Some(target_file)) = (
+        current.platform_volume_id.as_ref(),
+        current.platform_file_id.as_ref(),
+        target.platform_volume_id.as_ref(),
+        target.platform_file_id.as_ref(),
+    ) else {
+        return Err(AtomicMoveError::AtomicSourceBindingUnsupported);
+    };
+    if source_volume == target_volume && source_file == target_file {
+        return Err(AtomicMoveError::TargetExists);
+    }
+    Ok(())
+}
+
+fn rollback_replacement(
+    source: Option<&mut source_claim::SourceClaim>,
+    backup: &mut source_claim::SourceClaim,
+    error: AtomicMoveError,
+) -> AtomicMoveError {
+    // The copy adapter can already have reversed its own claim. Never retry a
+    // failed rollback. Independently try to return the old target exclusively.
+    let source_failure = source
+        .filter(|claim| {
+            claim.current_path() != claim.original_path()
+                && !matches!(error, AtomicMoveError::SourceClaimRollbackFailed(_))
+        })
+        .and_then(|claim| claim.rollback_to_original().err());
+    let backup_failure = backup.rollback_to_original().err();
+    if source_failure.is_some() || backup_failure.is_some() {
+        return AtomicMoveError::SourceClaimRollbackFailed(format!(
+            "replacement requires manual recovery: {error}; source: {source_failure:?}; backup: {backup_failure:?}"
+        ));
+    }
+    error
 }
 
 pub(crate) fn replacement_backup_path(source: &Path, target: &Path) -> std::path::PathBuf {
@@ -1689,7 +1756,7 @@ pub(crate) fn map_claim_error(error: SourceClaimError) -> AtomicMoveError {
     }
 }
 
-fn map_identity_error(error: identity::IdentityError) -> AtomicMoveError {
+pub(super) fn map_identity_error(error: identity::IdentityError) -> AtomicMoveError {
     match error {
         identity::IdentityError::SourceMissing => AtomicMoveError::SourceMissing,
         identity::IdentityError::Symlink => AtomicMoveError::Symlink,
@@ -1809,6 +1876,39 @@ mod tests {
         assert!(
             enforce_target_volume_policy("source-volume", "source-volume", true, false).is_ok()
         );
+    }
+
+    #[test]
+    fn replacement_rejects_same_object_before_preparing_backup() {
+        let root = fixture("replacement-alias");
+        let source = root.join("report.pdf");
+        let link = root.join("other.pdf");
+        fs::write(&source, b"original").unwrap();
+        fs::hard_link(&source, &link).unwrap();
+        let expected = identity::capture_identity(&source, None).unwrap();
+        for target in [&source, &link, &root.join("Report.pdf")] {
+            let mut events = Vec::new();
+            let error = atomic_replace_with_claim_path_and_observer(
+                &source,
+                target,
+                Some(&expected),
+                None,
+                None,
+                "replacement-alias",
+                Some(&mut |event| {
+                    events.push(event);
+                    Ok(())
+                }),
+            )
+            .expect_err("source cannot be its own backup");
+            assert!(matches!(error, AtomicMoveError::TargetExists), "{error}");
+            assert!(events.is_empty(), "a backup was prepared: {events:?}");
+            assert!(!replacement_backup_path(&source, target).exists());
+            assert_eq!(fs::read(&source).unwrap(), b"original");
+            assert_eq!(fs::read(&link).unwrap(), b"original");
+            assert_eq!(fs::read_dir(&root).unwrap().count(), 2);
+        }
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

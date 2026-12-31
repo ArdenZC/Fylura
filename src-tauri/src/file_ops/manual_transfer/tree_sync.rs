@@ -1,6 +1,8 @@
 //! A session plan owns observations only. Every step must obtain and consume a
 //! fresh Transfer preview. A process restart drops all unconsumed authority.
 mod restart;
+mod scan;
+use scan::{PageBudget, Scan, CANCELLED, PAGE_FULL, TIME_LIMIT};
 #[cfg(all(test, windows))]
 mod restart_tests;
 use super::*;
@@ -23,6 +25,10 @@ pub enum Request {
     Scan {
         id: String,
         roots: [Root; 2],
+    },
+    Resume {
+        id: String,
+        cursor: String,
     },
     Preview {
         id: String,
@@ -53,6 +59,17 @@ fn object(path: &Path) -> Result<PhysicalFileIdentity, String> {
 }
 
 fn stamp(path: &Path, cancel: &AtomicBool) -> Result<Option<Stamp>, String> {
+    read_stamp(path, cancel, None)
+}
+
+fn read_stamp(
+    path: &Path,
+    cancel: &AtomicBool,
+    page: Option<&mut PageBudget>,
+) -> Result<Option<Stamp>, String> {
+    if cancel.load(Ordering::Acquire) {
+        return Err(CANCELLED.into());
+    }
     let meta = match fs::symlink_metadata(path) {
         Ok(v) => v,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -66,6 +83,7 @@ fn stamp(path: &Path, cancel: &AtomicBool) -> Result<Option<Stamp>, String> {
     #[cfg(windows)]
     ensure_transfer_source_content_ready(path)?;
     let directory = meta.is_dir();
+    let scanning = page.is_some();
     let hash = if directory {
         VerifiedDirectory::open_existing(path).map_err(|_| STALE)?;
         None
@@ -76,8 +94,26 @@ fn stamp(path: &Path, cancel: &AtomicBool) -> Result<Option<Stamp>, String> {
         if before.link_count != Some(1) {
             return Err("sync_link".into());
         }
-        let proof = crate::fs_safety::capture_identity(path, Some(cancel)).map_err(|_| STALE)?;
-        Some(proof.full_hash.ok_or(STALE)?)
+        if let Some(budget) = page.as_deref() {
+            budget.check(cancel)?;
+            if before.size > budget.remaining {
+                return Err(PAGE_FULL.into());
+            }
+        }
+        let stopped =
+            || cancel.load(Ordering::Acquire) || page.as_ref().is_some_and(|p| p.expired());
+        let hash = crate::fs_safety::identity::bounded_file_hash(path, before.size, stopped)
+            .map_err(|e| match e {
+                crate::fs_safety::IdentityError::Cancelled if cancel.load(Ordering::Acquire) => {
+                    CANCELLED
+                }
+                crate::fs_safety::IdentityError::Cancelled => TIME_LIMIT,
+                _ => STALE,
+            })?;
+        if let Some(budget) = page {
+            budget.remaining -= before.size;
+        }
+        Some(hash)
     };
     if before != object(path)? {
         return Err(STALE.into());
@@ -85,7 +121,11 @@ fn stamp(path: &Path, cancel: &AtomicBool) -> Result<Option<Stamp>, String> {
     Ok(Some(Stamp {
         object: object_key(&before)?,
         directory,
-        modified: if directory { None } else { before.modified_ns },
+        modified: if directory && !scanning {
+            None
+        } else {
+            before.modified_ns
+        },
         bytes: if directory { 0 } else { before.size },
         hash,
     }))
@@ -96,64 +136,6 @@ fn object_key(identity: &PhysicalFileIdentity) -> Result<String, String> {
         identity.physical_key.as_deref().ok_or(STALE)?,
         identity.created_ns
     ))
-}
-
-fn read_tree(
-    root: &Path,
-    cancel: &AtomicBool,
-    hidden: &mut usize,
-) -> Result<BTreeMap<String, Stamp>, String> {
-    let mut entries = BTreeMap::new();
-    let mut pending = vec![(PathBuf::new(), 0usize)];
-    let volume = object(root)?.platform_volume_id.ok_or(STALE)?;
-    while let Some((parent, level)) = pending.pop() {
-        if level > 128 {
-            return Err("sync_depth".into());
-        }
-        let folder = root.join(&parent);
-        VerifiedDirectory::open_existing(&folder).map_err(|_| STALE)?;
-        let before = object(&folder)?;
-        if before.platform_volume_id.as_ref() != Some(&volume) {
-            return Err(STALE.into());
-        }
-        for entry in fs::read_dir(&folder).map_err(|_| STALE)? {
-            if cancel.load(Ordering::Acquire) {
-                return Err("sync_cancelled".into());
-            }
-            if entries.len() + *hidden >= LIMIT_ROWS {
-                return Err("sync_capacity".into());
-            }
-            let child = entry.map_err(|_| STALE)?.path();
-            let name = utf8_file_name(&child)?;
-            // Hidden entries (including retained replacement backups) are never
-            // planned. A hidden counterpart still blocks a step at revalidation.
-            let meta = fs::symlink_metadata(&child).map_err(|_| STALE)?;
-            if crate::file_workspace::browse::is_hidden_entry(&name, &meta) {
-                *hidden += 1;
-                continue;
-            }
-            if name.trim() != name || name.contains(['/', '\\']) {
-                return Err(STALE.into());
-            }
-            validate_safe_file_name(&name)?;
-            let relative = parent.join(name);
-            let item = stamp(&child, cancel)?.ok_or(STALE)?;
-            if item.directory {
-                pending.push((relative.clone(), level + 1))
-            }
-            if entries
-                .insert(utf8_relative_path(&relative)?, item)
-                .is_some()
-                || entries.len() > LIMIT_ROWS
-            {
-                return Err("sync_capacity".into());
-            }
-        }
-        if before != object(&folder)? {
-            return Err(STALE.into());
-        }
-    }
-    Ok(entries)
 }
 
 #[derive(Serialize)]
@@ -170,6 +152,13 @@ struct Item {
 }
 
 fn classify(now: &Pair, last: Option<&Pair>) -> &'static str {
+    if now
+        .iter()
+        .flatten()
+        .any(|s| !s.directory && s.hash.is_none())
+    {
+        return "unknown";
+    }
     match (&now[0], &now[1]) {
         (Some(l), Some(r)) if l.directory != r.directory => return "conflict",
         (Some(l), Some(r)) if l.directory || l.hash == r.hash => return "equal",
@@ -212,6 +201,7 @@ pub(crate) struct Step {
 #[derive(Default)]
 pub(super) struct Registry {
     current: Option<(String, Arc<AtomicBool>)>,
+    pending: Option<(String, Box<Scan>)>,
     plan: Option<Arc<Plan>>,
 }
 
@@ -235,23 +225,38 @@ fn pair_key(paths: &[PathBuf; 2]) -> Result<String, String> {
     }
     serde_json::to_string(&keys).map_err(|_| STALE.into())
 }
+#[cfg(all(test, any(windows, target_os = "macos")))]
 fn scan(
     runtime: &FileWorkspaceRuntime,
     roots: [Root; 2],
     cancel: Arc<AtomicBool>,
 ) -> Result<Plan, String> {
-    let paths = [resolve(runtime, &roots[0])?, resolve(runtime, &roots[1])?];
-    let key = pair_key(&paths)?;
-    let mut hidden = [0, 0];
-    let trees = [
-        read_tree(&paths[0], &cancel, &mut hidden[0])?,
-        read_tree(&paths[1], &cancel, &mut hidden[1])?,
-    ];
+    let mut page = PageBudget::new();
+    let mut scan = Scan::new(runtime, roots, cancel)?;
+    scan.advance(runtime, &mut page)?;
+    build_plan(runtime, scan, &page)
+}
+
+fn build_plan(
+    runtime: &FileWorkspaceRuntime,
+    scan: Scan,
+    page: &PageBudget,
+) -> Result<Plan, String> {
+    let Scan {
+        roots,
+        paths,
+        key,
+        cancel,
+        trees,
+        hidden,
+        ..
+    } = scan;
     let mut names = std::collections::BTreeSet::new();
     let mut spellings = HashSet::new();
     let mut parents = HashMap::new();
     for (i, tree) in trees.iter().enumerate() {
         for (name, item) in tree {
+            page.check(&cancel)?;
             if item.directory {
                 parents.insert((i, name.clone()), item.object.clone());
             }
@@ -265,7 +270,8 @@ fn scan(
     if pair_key(&paths)? != key {
         return Err(STALE.into());
     }
-    let unresolved = restart::reconcile(&runtime.inner.database, &key, &paths, &trees, &cancel)?;
+    let unresolved =
+        restart::reconcile(&runtime.inner.database, &key, &paths, &trees, &cancel, page)?;
     names.extend(unresolved.iter().cloned());
     if names.len() > LIMIT_ROWS {
         return Err("sync_capacity".into());
@@ -274,9 +280,7 @@ fn scan(
     let mut stmt=db.prepare("SELECT left_state,right_state,batch_id,synced_at FROM file_workspace_sync_baselines WHERE root_pair=?1 AND relative_path=?2").map_err(|_|STALE)?;
     let mut items = Vec::new();
     for path in names {
-        if cancel.load(Ordering::Acquire) {
-            return Err("sync_cancelled".into());
-        }
+        page.check(&cancel)?;
         let observed = [trees[0].get(&path).cloned(), trees[1].get(&path).cloned()];
         let last: Option<(String, String, String, i64)> = stmt
             .query_row(params![key, path], |r| {
@@ -315,6 +319,7 @@ fn scan(
     if pair_key(&paths)? != key {
         return Err(STALE.into());
     }
+    page.check(&cancel)?;
     Ok(Plan {
         roots,
         paths,
@@ -520,6 +525,50 @@ impl Step {
     }
 }
 
+fn run_page(
+    runtime: &FileWorkspaceRuntime,
+    cancel: Arc<AtomicBool>,
+    scan: Result<Scan, String>,
+    mut page: PageBudget,
+) -> Result<serde_json::Value, String> {
+    let result = scan.and_then(|mut scan| {
+        let start = scan.count();
+        match scan.advance(runtime, &mut page) {
+            Ok(()) => {
+                let plan = Arc::new(build_plan(runtime, scan, &page)?);
+                let response = serde_json::json!({"items":plan.items,"visible":plan.visible,"hidden":plan.hidden,"mirrorAllowed":plan.mirror_allowed});
+                Ok((response, Some(plan), None))
+            }
+            Err(e) if matches!(e.as_str(), PAGE_FULL | TIME_LIMIT) && scan.count() > start && scan.has_more() => {
+                let cursor = uuid::Uuid::new_v4().to_string();
+                let response = serde_json::json!({"cursor":cursor,"verified":scan.count(),"verifiedBytes":scan.verified_bytes});
+                Ok((response, None, Some((cursor, Box::new(scan)))))
+            }
+            Err(e) => Err(e),
+        }
+    });
+    let mut state = runtime.inner.transfers.lock().map_err(|_| STALE)?;
+    let tree = &mut state.tree;
+    if !tree
+        .current
+        .as_ref()
+        .is_some_and(|(_, c)| Arc::ptr_eq(c, &cancel))
+    {
+        return Err(CANCELLED.into());
+    }
+    match result {
+        Ok((response, plan, pending)) if !cancel.load(Ordering::Acquire) => {
+            tree.plan = plan;
+            tree.pending = pending;
+            Ok(response)
+        }
+        result => {
+            *tree = Registry::default();
+            Err(result.err().unwrap_or_else(|| CANCELLED.into()))
+        }
+    }
+}
+
 pub(crate) fn handle(
     runtime: &FileWorkspaceRuntime,
     request: Request,
@@ -545,32 +594,25 @@ pub(crate) fn handle(
                 }
                 state.tree.current = Some((id, cancel.clone()));
             }
-            let result = scan(runtime, roots, cancel.clone());
-            let plan = match result {
-                Ok(p) => Arc::new(p),
-                Err(e) => {
-                    let mut state = lock()?;
-                    if state
-                        .tree
-                        .current
-                        .as_ref()
-                        .is_some_and(|(_, c)| Arc::ptr_eq(c, &cancel))
-                    {
-                        state.tree.current = None;
-                    }
-                    return Err(e);
+            let page = PageBudget::new();
+            let scan = Scan::new(runtime, roots, cancel.clone());
+            run_page(runtime, cancel, scan, page)
+        }
+        Request::Resume { id, cursor } => {
+            let (cancel, scan) = {
+                let mut state = lock()?;
+                let tree = &mut state.tree;
+                let (_, cancel) = tree
+                    .current
+                    .as_ref()
+                    .filter(|(key, _)| *key == id)
+                    .ok_or(STALE)?;
+                if !tree.pending.as_ref().is_some_and(|(key, _)| *key == cursor) {
+                    return Err(STALE.into());
                 }
+                (cancel.clone(), tree.pending.take().ok_or(STALE)?.1)
             };
-            if cancel.load(Ordering::Acquire) {
-                return Err(STALE.into());
-            }
-            let response = serde_json::json!({"items":plan.items,"visible":plan.visible,"hidden":plan.hidden,"mirrorAllowed":plan.mirror_allowed});
-            let mut state = lock()?;
-            if cancel.load(Ordering::Acquire) {
-                return Err(STALE.into());
-            }
-            state.tree.plan = Some(plan);
-            Ok(response)
+            run_page(runtime, cancel, Ok(*scan), PageBudget::new())
         }
         Request::Preview {
             id,
@@ -622,6 +664,24 @@ mod tests {
             hash: Some(hash.into()),
         })
     }
+    #[test]
+    fn tree_sync_missing_digests_and_expired_budget_fail_closed() {
+        let mut entry = proof("a").unwrap();
+        entry.hash = None;
+        assert_eq!(
+            classify(&[Some(entry.clone()), Some(entry.clone())], None),
+            "unknown"
+        );
+        assert_eq!(classify(&[Some(entry), None], None), "unknown");
+
+        let cancel = AtomicBool::new(false);
+        let mut budget = PageBudget::new();
+        budget.deadline = std::time::Instant::now();
+        assert_eq!(budget.check(&cancel).unwrap_err(), TIME_LIMIT);
+        cancel.store(true, Ordering::Release);
+        assert_eq!(budget.check(&cancel).unwrap_err(), CANCELLED);
+    }
+
     #[test]
     fn tree_sync_never_infers_deletion_on_first_contact_or_divergence() {
         let last = [proof("a"), proof("a")];

@@ -183,6 +183,36 @@ pub(crate) struct FingerprintRow {
     pub revision: i64,
 }
 
+impl FingerprintRow {
+    fn matches_completed_observation(
+        &self,
+        candidate: &DedupeCandidate,
+        identity: &PhysicalFileIdentity,
+    ) -> bool {
+        identity.physical_key.is_some()
+            && identity.modified_ns.is_some()
+            && self.identity_status == "verified"
+            && self.fingerprint_status == "complete"
+            && self.full_hash.is_some()
+            && self.error_code.is_none()
+            && self.error_message.is_none()
+            && self.path_snapshot == candidate.path
+            && self.size == candidate.size
+            && u64::try_from(self.size).ok() == Some(identity.size)
+            && self.modified_ns == identity.modified_ns
+            && self.physical_key == identity.physical_key
+            && self.platform_kind == identity.platform_kind.as_str()
+            && self.platform_volume_id == identity.platform_volume_id
+            && self.platform_file_id == identity.platform_file_id
+            && self.link_count == identity.link_count.and_then(|v| i64::try_from(v).ok())
+            && self.prehash_algorithm == "blake3-head-tail"
+            && self.prehash_version == 1
+            && self.prehash_sample_bytes == 4096
+            && self.full_hash_algorithm == "blake3"
+            && self.full_hash_version == 1
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub(crate) struct DedupeCheckpoint {
     pub phase: String,
@@ -710,6 +740,15 @@ impl Database {
         identity: &PhysicalFileIdentity,
     ) -> Result<FingerprintRow, DbError> {
         let mut conn = self.conn()?;
+        // Completed fingerprints have no pending hash write to fence. Preserve
+        // their capture timestamp and library cursors when the fresh physical
+        // observation matches in every field. A miss must re-read under the
+        // writer lock, never update from the optimistic snapshot.
+        if let Some(row) = query_fingerprint(&conn, &candidate.file_id)?
+            .filter(|row| row.matches_completed_observation(candidate, identity))
+        {
+            return Ok(row);
+        }
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let old = query_fingerprint(&tx, &candidate.file_id)?;
         let same_identity = old.as_ref().is_some_and(|row| {
@@ -1137,6 +1176,19 @@ impl Database {
             return Err(DbError::Validation(
                 "Authoritative dedupe runs must use the all-managed scope.".to_string(),
             ));
+        }
+        // A warning about configuration alone need not invalidate results,
+        // but failed reads mean the proposed groups cannot replace authority.
+        if checkpoint.error_count > 0 {
+            bump_dedupe_authority_tx(&tx, "rebuild_required")?;
+            mark_dedupe_terminal_tx(
+                &tx, run_id, run.revision, "completed_with_warnings", "completed",
+                Some("dedupe_incomplete_reads"),
+                Some("Some candidates could not be verified. The previous groups were retained pending a complete scan."),
+                checkpoint,
+            )?;
+            tx.commit()?;
+            return Ok(PublishOutcome::CompletedWithWarnings);
         }
         let total_roots: i64 = tx.query_row(
             "SELECT COUNT(*) FROM scan_roots WHERE enabled = 1 AND source_kind = 'file_library'",
@@ -1623,16 +1675,14 @@ fn scope_file_filter(
     let mut values = Vec::new();
     for path in paths {
         let path = trim_trailing_path_separators(&path).to_string();
-        let escaped = path
-            .replace('~', "~~")
-            .replace('%', "~%")
-            .replace('_', "~_");
-        clauses.push(
-            "(f.path = ? OR f.path LIKE ? ESCAPE '~' OR f.path LIKE ? ESCAPE '~')".to_string(),
-        );
-        values.push(rusqlite::types::Value::Text(path));
-        values.push(rusqlite::types::Value::Text(format!("{escaped}/%")));
-        values.push(rusqlite::types::Value::Text(format!("{escaped}\\%")));
+        clauses.push("(f.path = ? OR f.path GLOB ? OR f.path GLOB ?)".to_string());
+        values.push(rusqlite::types::Value::Text(path.clone()));
+        values.push(rusqlite::types::Value::Text(super::descendant_glob(
+            &path, '/',
+        )));
+        values.push(rusqlite::types::Value::Text(super::descendant_glob(
+            &path, '\\',
+        )));
     }
     Ok((clauses.join(" OR "), values))
 }
@@ -1803,17 +1853,17 @@ pub(crate) fn invalidate_stale_files_in_transaction(tx: &Transaction<'_>) -> Res
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::db::connection::TestDatabaseDirectory;
     use crate::db::InsertFileRequest;
-    use std::{fs, time::Instant};
+    use std::time::Instant;
+
+    // Declare the directory before the pool. Test connections, cursors and
+    // the pool must drop before removing SQLite and its WAL/shm files.
 
     #[test]
     fn scope_rejects_arbitrary_paths() {
-        let db_path = std::env::temp_dir().join(format!(
-            "zen-canvas-dedupe-scope-{}-{}.sqlite3",
-            std::process::id(),
-            uuid::Uuid::new_v4()
-        ));
-        let db = Database::open(&db_path).expect("database");
+        let directory = TestDatabaseDirectory::new();
+        let db = Database::open(directory.database_path()).expect("database");
         let error = db
             .start_dedupe_run(&StartDedupeRunRequest {
                 scope: DedupeScopeRequest {
@@ -1825,17 +1875,12 @@ mod tests {
             })
             .expect_err("arbitrary scope rejected");
         assert!(error.to_string().contains("managed File Library"));
-        let _ = fs::remove_file(db_path);
     }
 
     #[test]
     fn path_only_fallback_and_cross_volume_cache_rules_are_fail_closed() {
-        let db_path = std::env::temp_dir().join(format!(
-            "zen-canvas-dedupe-identity-rules-{}-{}.sqlite3",
-            std::process::id(),
-            uuid::Uuid::new_v4()
-        ));
-        let db = Database::open(&db_path).expect("database");
+        let directory = TestDatabaseDirectory::new();
+        let db = Database::open(directory.database_path()).expect("database");
         db.insert_file(InsertFileRequest {
             id: "/tmp/path-only.txt".into(),
             path: "/tmp/path-only.txt".into(),
@@ -1927,17 +1972,17 @@ mod tests {
             .find_cached_fingerprint_by_physical(&same_physical, "/tmp/renamed.txt")
             .expect("stale rename lookup")
             .is_some());
-        let _ = fs::remove_file(db_path);
     }
 
-    #[test]
-    fn fingerprint_write_cas_rejects_stale_revision_for_prehash_and_full_hash() {
-        let db_path = std::env::temp_dir().join(format!(
-            "zen-canvas-dedupe-fingerprint-cas-{}-{}.sqlite3",
-            std::process::id(),
-            uuid::Uuid::new_v4()
-        ));
-        let db = Database::open(&db_path).expect("database");
+    fn fingerprint_cas_fixture() -> (
+        TestDatabaseDirectory,
+        Database,
+        DedupeCandidate,
+        PhysicalFileIdentity,
+        FingerprintCas,
+    ) {
+        let directory = TestDatabaseDirectory::new();
+        let db = Database::open(directory.database_path()).expect("database");
         db.insert_file(InsertFileRequest {
             id: "/tmp/cas.txt".into(),
             path: "/tmp/cas.txt".into(),
@@ -1978,6 +2023,45 @@ mod tests {
             physical_key: identity.physical_key.clone(),
             expected_revision: fingerprint.revision,
         };
+        (directory, db, candidate, identity, cas)
+    }
+
+    #[test]
+    fn completed_fingerprint_preserves_library_cursor_until_link_count_changes() {
+        let (_directory, db, candidate, identity, cas) = fingerprint_cas_fixture();
+        assert_eq!(db.save_full_hash(&[(cas, "full-hash".into())]).unwrap(), 1);
+        let revision = || -> i64 {
+            db.conn()
+                .unwrap()
+                .query_row(
+                    "SELECT revision FROM library_query_state WHERE singleton_id=1",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap()
+        };
+        let before = revision();
+        let verified = db.get_fingerprint(&candidate.file_id).unwrap().unwrap();
+        let unchanged = db.upsert_physical_identity(&candidate, &identity).unwrap();
+        assert_eq!(unchanged.revision, verified.revision);
+        assert_eq!(revision(), before);
+        let changed = db
+            .upsert_physical_identity(
+                &candidate,
+                &PhysicalFileIdentity {
+                    link_count: Some(2),
+                    ..identity
+                },
+            )
+            .unwrap();
+        assert_eq!(changed.link_count, Some(2));
+        assert!(changed.revision > verified.revision);
+        assert!(revision() > before);
+    }
+
+    #[test]
+    fn fingerprint_write_cas_rejects_stale_revision_for_prehash_and_full_hash() {
+        let (_directory, db, _candidate, _identity, cas) = fingerprint_cas_fixture();
         let conn = db.conn().expect("connection");
         conn.execute(
             "UPDATE file_fingerprints SET revision = revision + 1 WHERE file_id = '/tmp/cas.txt'",
@@ -1996,17 +2080,12 @@ mod tests {
             .get_fingerprint("/tmp/cas.txt")
             .expect("stored fingerprint");
         assert!(stored.and_then(|row| row.full_hash).is_none());
-        let _ = fs::remove_file(db_path);
     }
 
     #[test]
     fn per_run_error_details_are_capped_and_truncation_is_durable() {
-        let db_path = std::env::temp_dir().join(format!(
-            "zen-canvas-dedupe-error-cap-{}-{}.sqlite3",
-            std::process::id(),
-            uuid::Uuid::new_v4()
-        ));
-        let db = Database::open(&db_path).expect("database");
+        let directory = TestDatabaseDirectory::new();
+        let db = Database::open(directory.database_path()).expect("database");
         let conn = db.conn().expect("connection");
         conn.execute(
             "INSERT INTO scan_roots (id, normalized_path, display_name, source_kind, enabled, health_status, needs_reconciliation, created_at, updated_at) VALUES ('error-cap-root', '/tmp/error-cap-root', 'error-cap-root', 'file_library', 1, 'healthy', 0, 1, 1)",
@@ -2048,17 +2127,12 @@ mod tests {
         assert_eq!(run.error_count, DEDUPE_ERROR_DETAIL_LIMIT + 1);
         assert_eq!(run.warning_count, 1);
         assert_eq!(run.error_code.as_deref(), Some("errors_truncated"));
-        let _ = fs::remove_file(db_path);
     }
 
     #[test]
     fn invalidation_stales_group_and_clears_only_compatibility_in_caller_transaction() {
-        let db_path = std::env::temp_dir().join(format!(
-            "zen-canvas-dedupe-invalidation-{}-{}.sqlite3",
-            std::process::id(),
-            uuid::Uuid::new_v4()
-        ));
-        let db = Database::open(&db_path).expect("database");
+        let directory = TestDatabaseDirectory::new();
+        let db = Database::open(directory.database_path()).expect("database");
         db.insert_file(InsertFileRequest {
             id: "/tmp/fingerprint.txt".into(),
             path: "/tmp/fingerprint.txt".into(),
@@ -2119,17 +2193,12 @@ mod tests {
             )
             .expect("missing status");
         assert_eq!(missing_status, "missing");
-        let _ = fs::remove_file(db_path);
     }
 
     #[test]
     fn fingerprint_errors_are_durable_and_clear_unverified_compatibility_state() {
-        let db_path = std::env::temp_dir().join(format!(
-            "zen-canvas-dedupe-fingerprint-error-{}-{}.sqlite3",
-            std::process::id(),
-            uuid::Uuid::new_v4()
-        ));
-        let db = Database::open(&db_path).expect("database");
+        let directory = TestDatabaseDirectory::new();
+        let db = Database::open(directory.database_path()).expect("database");
         db.insert_file(InsertFileRequest {
             id: "/tmp/unsupported-link.txt".into(),
             path: "/tmp/unsupported-link.txt".into(),
@@ -2175,17 +2244,12 @@ mod tests {
         assert_eq!(identity_status, "unsupported");
         assert_eq!(fingerprint_status, "unsupported");
         assert!(content_hash.is_empty());
-        let _ = fs::remove_file(db_path);
     }
 
     #[test]
     fn request_key_replay_is_idempotent_but_terminal_runs_can_retry_after_restart() {
-        let db_path = std::env::temp_dir().join(format!(
-            "zen-canvas-dedupe-admission-{}-{}.sqlite3",
-            std::process::id(),
-            uuid::Uuid::new_v4()
-        ));
-        let db = Database::open(&db_path).expect("database");
+        let directory = TestDatabaseDirectory::new();
+        let db = Database::open(directory.database_path()).expect("database");
         let conn = db.conn().expect("connection");
         conn.execute(
             "INSERT INTO scan_roots (id, normalized_path, display_name, source_kind, enabled, health_status, needs_reconciliation, created_at, updated_at) VALUES ('admission-root', '/tmp/admission-root', 'admission-root', 'file_library', 1, 'healthy', 0, 1, 1)",
@@ -2272,18 +2336,12 @@ mod tests {
         assert!(retry_after_restart.created);
         assert_eq!(retry_after_restart.run.request_attempt, 3);
         assert_eq!(retry_after_restart.run.request_key, "manual-admission");
-
-        let _ = fs::remove_file(db_path);
     }
 
     #[test]
     fn cancellation_preserves_completed_fingerprint_and_skips_partial_publication() {
-        let db_path = std::env::temp_dir().join(format!(
-            "zen-canvas-dedupe-cancel-{}-{}.sqlite3",
-            std::process::id(),
-            uuid::Uuid::new_v4()
-        ));
-        let db = Database::open(&db_path).expect("database");
+        let directory = TestDatabaseDirectory::new();
+        let db = Database::open(directory.database_path()).expect("database");
         let conn = db.conn().expect("connection");
         conn.execute(
             "INSERT INTO scan_roots (id, normalized_path, display_name, source_kind, enabled, health_status, needs_reconciliation, created_at, updated_at) VALUES ('cancel-root', '/tmp/cancel-root', 'cancel-root', 'file_library', 1, 'healthy', 0, 1, 1)",
@@ -2367,17 +2425,12 @@ mod tests {
             .expect("partial groups"),
             0
         );
-        let _ = fs::remove_file(db_path);
     }
 
     #[test]
     fn duplicate_group_cursor_is_keyset_strict_and_rejects_invalid_input() {
-        let db_path = std::env::temp_dir().join(format!(
-            "zen-canvas-dedupe-cursor-{}-{}.sqlite3",
-            std::process::id(),
-            uuid::Uuid::new_v4()
-        ));
-        let db = Database::open(&db_path).expect("database");
+        let directory = TestDatabaseDirectory::new();
+        let db = Database::open(directory.database_path()).expect("database");
         let conn = db.conn().expect("connection");
         conn.execute(
             r#"
@@ -2502,18 +2555,65 @@ mod tests {
         assert!(db
             .list_duplicate_groups_for_root(None, 1, Some("cursor-root"))
             .is_err());
+    }
 
-        let _ = fs::remove_file(db_path);
+    #[test]
+    fn unreadable_candidates_cannot_publish_healthy_groups() {
+        let directory = TestDatabaseDirectory::new();
+        let db = Database::open(directory.database_path()).unwrap();
+        let conn = db.conn().unwrap();
+        conn.execute("INSERT INTO scan_roots (id, normalized_path, display_name, source_kind, enabled, health_status, needs_reconciliation, created_at, updated_at)
+            VALUES ('r','/tmp/r','r','file_library',1,'healthy',0,1,1)",[]).unwrap();
+        let admission = db
+            .start_dedupe_run(&StartDedupeRunRequest {
+                scope: DedupeScopeRequest {
+                    kind: "allManagedFileLibrary".into(),
+                    root_ids: vec![],
+                },
+                request_key: None,
+                parent_scan_session_id: None,
+            })
+            .unwrap();
+        let run = db.claim_dedupe_run(&admission.run.id).unwrap().unwrap();
+        let outcome = db
+            .publish_dedupe_groups(
+                &run.id,
+                &[],
+                &DedupeCheckpoint {
+                    phase: "finalizing".into(),
+                    error_count: 1,
+                    warning_count: 1,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(outcome, PublishOutcome::CompletedWithWarnings);
+        assert_eq!(
+            conn.query_row(
+                "SELECT status FROM dedupe_authority_state WHERE id=1",
+                [],
+                |r| r.get::<_, String>(0)
+            )
+            .unwrap(),
+            "rebuild_required"
+        );
+        assert_eq!(
+            conn.query_row(
+                "SELECT error_code FROM dedupe_runs WHERE id=?1",
+                [run.id],
+                |r| r.get::<_, String>(0)
+            )
+            .unwrap(),
+            "dedupe_incomplete_reads"
+        );
+        drop(conn);
+        drop(db);
     }
 
     #[test]
     fn scan_scope_change_marks_warning_and_reopens_dispatch_without_replacing_groups() {
-        let db_path = std::env::temp_dir().join(format!(
-            "zen-canvas-dedupe-snapshot-{}-{}.sqlite3",
-            std::process::id(),
-            uuid::Uuid::new_v4()
-        ));
-        let db = Database::open(&db_path).expect("database");
+        let directory = TestDatabaseDirectory::new();
+        let db = Database::open(directory.database_path()).expect("database");
         let conn = db.conn().expect("connection");
         conn.execute(
             "INSERT INTO scan_roots (id, normalized_path, display_name, source_kind, enabled, health_status, needs_reconciliation, created_at, updated_at) VALUES ('snapshot-root', '/tmp/snapshot-root', 'snapshot-root', 'file_library', 1, 'healthy', 0, 1, 1)",
@@ -2662,18 +2762,12 @@ mod tests {
             .expect("suppressed scan replay");
         assert!(!suppressed_replay.created);
         assert_eq!(suppressed_replay.run.id, third_final.id);
-
-        let _ = fs::remove_file(db_path);
     }
 
     #[test]
     fn retention_prune_is_bounded_and_skips_while_a_run_is_active() {
-        let db_path = std::env::temp_dir().join(format!(
-            "zen-canvas-dedupe-prune-{}-{}.sqlite3",
-            std::process::id(),
-            uuid::Uuid::new_v4()
-        ));
-        let db = Database::open(&db_path).expect("database");
+        let directory = TestDatabaseDirectory::new();
+        let db = Database::open(directory.database_path()).expect("database");
         let old = current_unix_seconds().saturating_sub(91 * 24 * 60 * 60);
         let conn = db.conn().expect("connection");
         conn.execute(
@@ -2756,19 +2850,13 @@ mod tests {
             )
             .expect("group retention check");
         assert_eq!(remaining, 0);
-
-        let _ = fs::remove_file(db_path);
     }
 
     #[test]
     #[ignore = "bounded Task 02 repository benchmark; invoked by npm run test:performance"]
     fn performance_task02_repository_100k_and_group_pages() {
-        let db_path = std::env::temp_dir().join(format!(
-            "zen-canvas-dedupe-performance-{}-{}.sqlite3",
-            std::process::id(),
-            uuid::Uuid::new_v4()
-        ));
-        let db = Database::open(&db_path).expect("database");
+        let directory = TestDatabaseDirectory::new();
+        let db = Database::open(directory.database_path()).expect("database");
         let root_path = "/tmp/task02-performance-root";
         let root_id = "task02-performance-root";
         let now = current_unix_seconds();
@@ -2927,7 +3015,5 @@ mod tests {
             page_elapsed.as_secs_f64() * 1000.0,
             prune_elapsed.as_secs_f64() * 1000.0,
         );
-
-        let _ = fs::remove_file(db_path);
     }
 }

@@ -94,7 +94,7 @@ fn deepseek_preset_uses_openai_compatible_json_mode_defaults() {
     assert_eq!(preset.provider_kind, AIProviderKind::OpenAICompatible);
     assert_eq!(preset.default_base_url, "https://api.deepseek.com");
     assert_eq!(preset.default_chat_path, "/chat/completions");
-    assert_eq!(preset.default_model, "deepseek-v4-flash");
+    assert_eq!(preset.default_model, "deepseek-flash");
     assert!(preset.supports_thinking);
     assert!(preset.supports_reasoning_effort);
     assert!(preset.supports_response_format);
@@ -113,7 +113,8 @@ fn ai_settings_default_starts_disabled_on_deepseek() {
     assert_eq!(settings.preset, AIProviderPresetId::DeepSeek);
     assert_eq!(settings.base_url, "https://api.deepseek.com");
     assert_eq!(settings.chat_path, "/chat/completions");
-    assert_eq!(settings.model, "deepseek-v4-flash");
+    assert_eq!(settings.model, "deepseek-flash");
+    assert!(settings.auto_refresh_models);
     assert_eq!(settings.batch_size, 10);
     assert_eq!(settings.classification_concurrency, 2);
     assert_eq!(settings.timeout_seconds, 120);
@@ -182,7 +183,7 @@ fn missing_ai_settings_loads_deepseek_defaults_and_presets_list_has_all_ids() {
     assert_eq!(settings.preset, AIProviderPresetId::DeepSeek);
     assert_eq!(settings.provider, AIProviderKind::OpenAICompatible);
     assert_eq!(settings.base_url, "https://api.deepseek.com");
-    assert_eq!(ids.len(), 14);
+    assert_eq!(ids.len(), 22);
     assert!(ids.contains(&AIProviderPresetId::DeepSeek));
     assert!(ids.contains(&AIProviderPresetId::Ollama));
     assert!(ids.contains(&AIProviderPresetId::CustomOpenAICompatible));
@@ -360,6 +361,11 @@ fn credential_replace_requires_matching_readback_and_rolls_back() {
 
     assert!(error.to_string().contains("read-back verification failed"));
     assert_eq!(credentials.stored().as_deref(), Some("existing-secret"));
+    // The backend still returns the wrong value after rollback. Do not
+    // re-authorize the key until the user explicitly resolves the mismatch.
+    let paused = get_ai_settings_with_store(&db, &credentials).unwrap();
+    assert!(!paused.enabled && !paused.api_key_configured && paused.api_key.is_empty());
+    assert!(paused.credential_recovery.contains(&None));
 }
 
 #[test]
@@ -436,7 +442,7 @@ fn test_ai_provider_connection_for_settings_uses_short_json_probe_and_reports_el
     assert!(result.ok);
     assert_eq!(result.provider, Some(AIProviderKind::OpenAICompatible));
     assert_eq!(result.preset, Some(AIProviderPresetId::DeepSeek));
-    assert_eq!(result.model.as_deref(), Some("deepseek-v4-flash"));
+    assert_eq!(result.model.as_deref(), Some("deepseek-flash"));
     assert!(result.elapsed_ms <= 10_000);
     let serialized = serde_json::to_value(&result).expect("serialize connection result");
     assert!(serialized.get("elapsedMs").is_some());
@@ -475,6 +481,119 @@ fn model_discovery_reads_openai_data_and_merges_registry_suggestions() {
         .iter()
         .any(|model| model.id == "deepseek-v4-pro" && !model.discovered));
     assert_eq!(server.request().path, "/models");
+}
+
+#[test]
+fn compatible_catalogues_do_not_send_file_details_or_forward_echoed_credentials() {
+    for preset in [
+        AIProviderPresetId::OpenAI,
+        AIProviderPresetId::Gemini,
+        AIProviderPresetId::Anthropic,
+        AIProviderPresetId::Mistral,
+        AIProviderPresetId::Groq,
+        AIProviderPresetId::Xai,
+        AIProviderPresetId::OpenRouter,
+        AIProviderPresetId::TencentTokenHub,
+    ] {
+        let server = TestServer::start(
+            200,
+            r#"{"data":[{"id":"current-model"},{"id":"current-model"},{"id":"fake-api-key"},{"id":"bad","owned_by":"fake-api-key"},{"id":"bad\nmodel"}]}"#,
+        );
+        let settings = settings_for_server(&server.base_url, preset, "fake-api-key");
+        let models = list_ai_models_for_settings(settings).expect("model discovery");
+        let discovered: Vec<_> = models
+            .iter()
+            .filter(|m| m.discovered)
+            .map(|m| m.id.as_str())
+            .collect();
+        assert_eq!(discovered, ["current-model"]);
+        let request = server.request();
+        assert_eq!(request.path, "/models");
+        assert!(request.body.is_empty());
+        assert_eq!(request.headers["authorization"], "Bearer fake-api-key");
+        assert_eq!(
+            request.headers.contains_key("anthropic-version"),
+            preset == AIProviderPresetId::Anthropic
+        );
+    }
+}
+
+#[test]
+fn current_provider_defaults_use_compatible_chat_parameters() {
+    for preset in [
+        AIProviderPresetId::OpenAI,
+        AIProviderPresetId::Anthropic,
+        AIProviderPresetId::Gemini,
+        AIProviderPresetId::Xai,
+        AIProviderPresetId::Groq,
+        AIProviderPresetId::Mistral,
+        AIProviderPresetId::OpenRouter,
+        AIProviderPresetId::TencentTokenHub,
+        AIProviderPresetId::StepFun,
+        AIProviderPresetId::BaiduQianfan,
+        AIProviderPresetId::QwenDashScope,
+        AIProviderPresetId::Kimi,
+        AIProviderPresetId::ZhipuGlm,
+        AIProviderPresetId::Minimax,
+    ] {
+        let server = TestServer::start(200, r#"{"choices":[{"message":{"content":"{}"}}]}"#);
+        let settings = settings_for_server(&server.base_url, preset, "fake-api-key");
+        let request = chat_request(&settings.model, true);
+        OpenAICompatibleProvider::new(settings)
+            .chat_json(request)
+            .expect("mock chat");
+        let request = server.request();
+        assert_eq!(request.path, "/chat/completions");
+        assert_eq!(request.headers["authorization"], "Bearer fake-api-key");
+        let body: Value = serde_json::from_str(&request.body).unwrap();
+        assert_eq!(
+            body["model"],
+            provider_preset(preset).unwrap().default_model
+        );
+        assert_ne!(body["model"], "");
+        if matches!(
+            preset,
+            AIProviderPresetId::Anthropic
+                | AIProviderPresetId::OpenAI
+                | AIProviderPresetId::Gemini
+                | AIProviderPresetId::Xai
+                | AIProviderPresetId::Kimi
+                | AIProviderPresetId::ZhipuGlm
+                | AIProviderPresetId::Minimax
+        ) {
+            assert!(body.get("temperature").is_none());
+        }
+        assert!(body.get("thinking").is_none());
+        match preset {
+            AIProviderPresetId::OpenAI => {
+                assert_eq!(body["max_completion_tokens"], 128);
+                assert_eq!(body["reasoning_effort"], "none");
+                assert!(body.get("max_tokens").is_none());
+            }
+            AIProviderPresetId::Groq | AIProviderPresetId::Xai => {
+                assert_eq!(body["max_completion_tokens"], 128);
+                assert!(body.get("max_tokens").is_none());
+                assert!(body.get("response_format").is_none());
+            }
+            AIProviderPresetId::Kimi | AIProviderPresetId::ZhipuGlm => {
+                assert_eq!(body["reasoning_effort"], "low");
+            }
+            AIProviderPresetId::Minimax => {
+                assert_eq!(body["max_completion_tokens"], 128);
+                assert_eq!(body["reasoning_effort"], "low");
+                assert!(body.get("reasoning_split").is_none());
+                assert!(body.get("response_format").is_none());
+            }
+            AIProviderPresetId::QwenDashScope => {
+                assert_eq!(body["enable_thinking"], false);
+                assert_eq!(body["response_format"]["type"], "json_object");
+            }
+            _ => {
+                assert_eq!(body["max_tokens"], 128);
+                assert!(body.get("response_format").is_none());
+            }
+        }
+    }
 }
 
 #[test]
@@ -881,7 +1000,8 @@ struct TestServer {
 }
 
 impl TestServer {
-    fn start(status: u16, response_body: &'static str) -> Self {
+    fn start(status: u16, response_body: impl Into<String>) -> Self {
+        let response_body = response_body.into();
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind test server");
         let port = listener.local_addr().expect("server addr").port();
         let handle = thread::spawn(move || {
@@ -968,6 +1088,132 @@ fn read_http_request(stream: &mut TcpStream) -> CapturedRequest {
 
 fn find_header_end(buffer: &[u8]) -> Option<usize> {
     buffer.windows(4).position(|window| window == b"\r\n\r\n")
+}
+
+#[test]
+fn bounded_raw_json_is_parsed_independently_of_diagnostic_redaction_and_truncation() {
+    use fylura_tauri::ai::trace::{AITraceMode, MAX_RAW_PROVIDER_RESPONSE_CHARS};
+    let content = serde_json::json!({
+        "note": "教学".repeat(MAX_RAW_PROVIDER_RESPONSE_CHARS / 2),
+        "path": "/home/example/中文 材料.txt", "password": "synthetic-value", "end": "valid"
+    })
+    .to_string();
+    let response = serde_json::json!({"choices":[{"message":{"content":content}}]}).to_string();
+    for mode in [AITraceMode::Off, AITraceMode::All] {
+        let server = TestServer::start(200, response.clone());
+        let mut settings =
+            settings_for_server(&server.base_url, AIProviderPresetId::DeepSeek, "test-key");
+        settings.diagnostics_mode = mode;
+        let provider = OpenAICompatibleProvider::new(settings);
+        let parsed = provider
+            .chat_json(chat_request("deepseek-flash", true))
+            .unwrap();
+        assert!(
+            parsed == content,
+            "JSON must reach business parsing unchanged"
+        );
+        assert_eq!(server.request().path, "/chat/completions");
+    }
+}
+
+#[test]
+fn both_chat_providers_reject_invalid_content_types_and_excess_declared_lengths() {
+    for preset in [AIProviderPresetId::DeepSeek, AIProviderPresetId::Ollama] {
+        for (mime, length, reason) in [
+            ("text/html", 19, "content type"),
+            ("application/json", 3 * 1024 * 1024, "byte limit"),
+        ] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let url = format!("http://{}", listener.local_addr().unwrap());
+            let server = thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                read_http_request(&mut stream);
+                let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: {mime}\r\nContent-Length: {length}\r\nConnection: close\r\n\r\nprivate-body-marker");
+            });
+            let settings = settings_for_server(&url, preset, "test-key");
+            let request = chat_request(&settings.model, true);
+            let provider: Box<dyn AIProvider> = if preset == AIProviderPresetId::Ollama {
+                Box::new(OllamaProvider::new(settings))
+            } else {
+                Box::new(OpenAICompatibleProvider::new(settings))
+            };
+            let error = provider.chat_json(request).unwrap_err().to_string();
+            assert!(error.contains(reason), "{error}");
+            assert!(!error.contains("private-body-marker"));
+            server.join().unwrap();
+        }
+    }
+}
+
+#[test]
+fn chat_rejects_an_echoed_key_and_metadata_only_errors_hide_document_text() {
+    use fylura_tauri::ai::trace::{AITraceContext, AITraceOperation};
+    for content in [r#"{"note":"secret-test-credential"}"#, "private-doc-marker"] {
+        let server = TestServer::start(
+            200,
+            serde_json::json!({"choices":[{"message":{"content":content}}]}).to_string(),
+        );
+        let settings = settings_for_server(
+            &server.base_url,
+            AIProviderPresetId::OpenAI,
+            "secret-test-credential",
+        );
+        let mut request = chat_request(&settings.model, true);
+        if content == "private-doc-marker" {
+            request.provider_options.trace_context = Some(AITraceContext {
+                operation: AITraceOperation::ContentUnderstanding,
+                ..Default::default()
+            });
+        }
+        let error = OpenAICompatibleProvider::new(settings)
+            .chat_json(request)
+            .unwrap_err()
+            .to_string();
+        assert!(!error.contains("private-doc-marker"));
+        assert!(!error.contains("secret-test-credential"));
+        assert_eq!(server.request().path, "/chat/completions");
+    }
+}
+
+#[test]
+fn catalogues_reject_too_many_entries_before_deduplication() {
+    for preset in [AIProviderPresetId::DeepSeek, AIProviderPresetId::Ollama] {
+        let entries = vec![serde_json::json!({"id":"x","name":"x"}); 4097];
+        let server = TestServer::start(200, serde_json::json!({"models": entries}).to_string());
+        let settings = settings_for_server(&server.base_url, preset, "test-key");
+        let error = list_ai_models_for_settings(settings).unwrap_err();
+        assert!(error.contains("too many models"), "{error}");
+        assert!(server.request().body.is_empty());
+    }
+}
+
+#[test]
+fn slow_response_cannot_restart_the_total_timeout_on_every_chunk() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let server = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        read_http_request(&mut stream);
+        let _ = write!(
+            stream,
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n"
+        );
+        for _ in 0..12 {
+            if stream.write_all(b" ").is_err() {
+                return;
+            }
+            thread::sleep(Duration::from_millis(125));
+        }
+        let _ = stream.write_all(br#"{"choices":[{"message":{"content":"private-body-marker"}}]}"#);
+    });
+    let mut settings = settings_for_server(&url, AIProviderPresetId::DeepSeek, "test-key");
+    settings.timeout_seconds = 1;
+    let request = chat_request(&settings.model, true);
+    let error = OpenAICompatibleProvider::new(settings)
+        .chat_json(request)
+        .unwrap_err();
+    assert!(!error.to_string().contains("private-body-marker"));
+    server.join().unwrap();
 }
 
 fn test_db_path() -> PathBuf {

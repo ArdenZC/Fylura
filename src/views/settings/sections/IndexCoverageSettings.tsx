@@ -3,7 +3,7 @@ import { tauriApi } from "../../../api/tauriApi";
 import type { GlobalIndexSource } from "../../../types/domain";
 import type { IndexCoverageMode, IndexCoveragePreview, IndexCoverageRule, IndexCoverageSnapshot } from "../../../types/indexCoverage";
 import type { Translator } from "../../../types/ui";
-import { committedLifecycleRecoveryFailure } from "../../../utils/viewHelpers";
+import { committedLifecycleRecoveryFailure, displayPathWithoutNamespace } from "../../../utils/viewHelpers";
 import { focusVisibleState, buttonSecondary } from "../../../utils/tw";
 import { quietText } from "../../shared/ui";
 import { SettingsSegmentedControl } from "../components/SettingsPrimitives";
@@ -118,11 +118,11 @@ export function IndexCoverageSettings({ t, sources, disabled, statusText, loadin
     {mode === "custom" ? <div className="grid min-w-0 gap-2">
       <label className="grid gap-1 text-sm">{t("indexCoverageSource")}<select aria-label={t("indexCoverageSource")} value={sourceId || authorized[0]?.volume.id || ""} onChange={(e) => { setSourceId(e.target.value); clearPreview(); }} className="zc-focus-visible focus-visible:outline-none min-h-9 min-w-0 rounded border border-[var(--zc-control-border)] bg-[var(--zc-surface)] p-2">
         {!authorized.length ? <option value="">{t("indexCoverageNoSource")}</option> : null}
-        {authorized.map((s) => <option key={s.volume.id} value={s.volume.id}>{s.volume.displayName} · {s.volume.mountPath}</option>)}
+        {authorized.map((s) => <option key={s.volume.id} value={s.volume.id}>{s.volume.displayName} · {displayPathWithoutNamespace(s.volume.mountPath)}</option>)}
       </select></label>
       <label className="grid gap-1 text-sm">{t("indexCoverageFolder")}<input value={path} onChange={(e) => { setPath(e.target.value); clearPreview(); }} className="zc-focus-visible focus-visible:outline-none min-h-9 min-w-0 rounded border border-[var(--zc-control-border)] bg-transparent p-2" /></label>
       <div className="flex flex-wrap gap-2"><button type="button" className={buttonSecondary} disabled={!editable || !path.trim() || !authorized.length || rules.length >= 128} onClick={() => addRule(true)}>{t("indexCoverageInclude")}</button><button type="button" className={buttonSecondary} disabled={!editable || !path.trim() || !authorized.length || rules.length >= 128} onClick={() => addRule(false)}>{t("indexCoverageExclude")}</button></div>
-      <ul className="grid max-h-56 gap-2 overflow-auto text-sm">{rules.map((rule, i) => <li key={`${rule.sourceId}:${rule.path}`} className="flex min-w-0 items-center gap-2"><span className="min-w-0 flex-1 break-all">{rule.include ? t("indexCoverageInclude") : t("indexCoverageExclude")} · {rule.path}</span><button type="button" className={buttonSecondary} aria-label={`${t("indexCoverageRemove")} ${rule.path}`} onClick={() => { setRules((r) => r.filter((_, index) => index !== i)); clearPreview(); }}>{t("indexCoverageRemove")}</button></li>)}</ul>
+      <ul className="grid max-h-56 gap-2 overflow-auto text-sm">{rules.map((rule, i) => <li key={`${rule.sourceId}:${rule.path}`} className="flex min-w-0 items-center gap-2"><span className="min-w-0 flex-1 break-all">{rule.include ? t("indexCoverageInclude") : t("indexCoverageExclude")} · {displayPathWithoutNamespace(rule.path)}</span><button type="button" className={buttonSecondary} aria-label={`${t("indexCoverageRemove")} ${displayPathWithoutNamespace(rule.path)}`} onClick={() => { setRules((r) => r.filter((_, index) => index !== i)); clearPreview(); }}>{t("indexCoverageRemove")}</button></li>)}</ul>
     </div> : null}
     <p role="status" className={quietText}>{!snapshot ? t("loading") : pending ? snapshot.sources.some((s) => s.enabled && ["indexing", "syncing", "rebuild_required"].includes(s.status)) ? t("indexCoverageReconfiguring") : t("indexCoverageWaiting") : snapshot.sources.some((s) => s.enabled && s.hasUndetermined) ? t("indexCoveragePartial") : t("indexCoverageCurrent")}</p>
     <ul className="grid max-h-56 gap-1 overflow-auto text-sm">{snapshot?.sources.filter((s) => s.enabled).map((s) => <li key={s.sourceId}>{sources.find((source) => source.volume.id === s.sourceId)?.volume.displayName ?? s.sourceId} · {t("indexCoverageSourceHealth")}: {statusText?.(s.status) ?? s.status}</li>)}</ul>

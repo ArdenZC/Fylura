@@ -1,16 +1,15 @@
 import { useAppearance } from "../../../appearance/preferences";
+import { displayPathWithoutNamespace } from "../../../utils/viewHelpers";
 import { useScrollActivity } from "../useScrollActivity";
-import { usePreviewShortcut } from "../preview/usePreviewShortcut";
 import { createPortal } from "react-dom";
 import { usePaneQuerySelector, usePane } from "../workbench/PaneContext";
-import { ArrowUp, ChevronRight, Download, FileText, House, Monitor, Folder, FolderOpen, LoaderCircle, MapPin, RefreshCw } from "lucide-react";
+import { ArrowUp, Download, FileText, House, Monitor, Folder, FolderOpen, LoaderCircle, MapPin, RefreshCw } from "lucide-react";
 import { memo, useCallback, useEffect, useMemo, useRef, useLayoutEffect, useState, type ReactNode } from "react";
 import { NoticeBanner, SearchField, StateBlock } from "../../shared/ui";
 import { useCommandContext, useI18nContext } from "../../../contexts/AppContexts";
 import type { BrowseSortSpec, LocationDescriptor } from "../../../types/fileWorkspace";
 import type { BrowsePresentationEntry } from "../presentation/contracts";
 import { launchBrowseEntry, openBrowseWindowsShellMenu, revealBrowseEntry } from "../../../api/fileWorkspaceApi";
-import { cn } from "../../../utils/tw";
 import { formatBytes } from "../../../utils/format";
 import { currentAvailableVolumeBytes, useMountedLocations } from "../navigation/mountedLocations";
 import { useFileLibraryExperience } from "../FileLibraryExperienceProvider";
@@ -24,13 +23,16 @@ import { projectKnownLocations, browsePlaceStatusLabel, useBrowsePlaces, type Br
 import { createBrowseInteractionProjection } from "../list/interactionAdapters";
 import { SharedFileGrid } from "../list/SharedFileGrid";
 import { SharedFileList } from "../list/SharedFileList";
+import { PlainSelectionContext } from "../list/FileSelectionToggle";
+import { useBrowseInlineRename } from "./useBrowseInlineRename";
 import { FileLibraryStatusBar } from "../status/FileLibraryStatusBar";
+import { BrowseCrumbStrip } from "./BrowseCrumbStrip";
 import { BrowseColumnView } from "./BrowseColumnView";
 import { ContextPanel } from "../context/ContextPanel";
 import { createBrowseContextProjection } from "../context/contextPanelProjection";
 import { useRegisterFileLibraryCommandBarSurface } from "../fileLibraryCommandBarSurface";
 import { usePreviewExperience } from "../preview/PreviewExperienceProvider";
-import { SELECTED_PREVIEW_LIMIT, useSelectedPreview } from "../preview/useSelectedPreview";
+import { selectedWindow, useWorkspacePreview } from "../preview/useSelectedPreview";
 import { previewSourceFromEntry } from "../preview/previewSource";
 import { createPreviewSiblingNavigation } from "../preview/previewSiblingNavigation";
 import {
@@ -38,10 +40,10 @@ import {
   fileLibraryMenuAriaKeyShortcuts,
   fileLibraryMenuShortcut
 } from "../library/LibraryContextMenu";
-import { fileLibraryPathCrumbs, fileLibraryPathPlatform, mostSpecificFileLibraryRoot } from "../pathSemantics";
+import { browsePathCrumbs, fileLibraryPathPlatform, mostSpecificFileLibraryRoot } from "../pathSemantics";
 import { folderDirectFileSize } from "./folderSizeSemantics";
 import { currentWorkbenchBrowsePath } from "../workbench/workbenchModel";
-import { isFileLibraryFocusTarget } from "../fileLibraryInteraction";
+import { isFileLibraryFocusTarget, isFileLibraryShortcutExcludedTarget } from "../fileLibraryInteraction";
 import { useBrowseContextMenu } from "./useBrowseContextMenu";
 import { TRANSFER_BATCH_SIZE, useFileManagementStore } from "../management/fileManagementStore";
 import { useBrowseManagementSurface } from "../management/useManagementSurfaces";
@@ -51,7 +53,7 @@ import "./browseStart.css";
 /* v4：组件样式之后再压一层，避免被 browseMode.css 覆盖 */
 import "../../../styles/v4-files-ui.css";
 
-export function BrowseMode({ locationRow, contextOpen }: { locationRow?: ReactNode; contextOpen: boolean }) {
+export function BrowseMode({ locationRow, contextOpen, navigationHint }: { locationRow?: ReactNode; contextOpen: boolean; navigationHint: string }) {
   const query = usePaneQuerySelector();
   const pane = usePane();
   const routingHint = pane?.routingHint ?? "";
@@ -75,21 +77,10 @@ export function BrowseMode({ locationRow, contextOpen }: { locationRow?: ReactNo
     : currentWorkbenchBrowsePath(routingHint, pane?.pathTargetKey, state.workspace.session.currentTarget) ?? "",
   [pane?.pathTargetKey, routingHint, state.detachedBrowse, state.workspace.session.currentTarget]);
   const pathSegments = useMemo(
-    () => currentPath ? fileLibraryPathCrumbs(currentPath, currentPath.startsWith("/") && !currentPath.startsWith("//") ? "posix" : pathPlatform) : [],
-    [currentPath, pathPlatform]
+    () => navigationHint ? browsePathCrumbs(navigationHint, navigationHint.startsWith("/") && !navigationHint.startsWith("//") ? "posix" : pathPlatform) : [],
+    [navigationHint, pathPlatform]
   );
   const syntheticCrumbs = pathSegments.length && pathSegments.length >= source.breadcrumbs.length ? pathSegments : null;
-  const crumbStrip = useRef<HTMLElement>(null);
-  useLayoutEffect(() => {
-    const strip = crumbStrip.current;
-    if (!strip) return;
-    const reveal = () => { strip.scrollTop = strip.scrollHeight; strip.scrollLeft = strip.scrollWidth; };
-    reveal();
-    if (typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(reveal);
-    observer.observe(strip);
-    return () => observer.disconnect();
-  }, [currentPath, breadcrumbHost, source.breadcrumbs.length]);
   const showingLocationPicker = state.detachedBrowse || source.showLocationPicker || source.target === null || source.browse === null;
   // The picker already observes volumes. Only the folder status bar needs
   // capacity updates here, not the whole browse surface while picking.
@@ -100,6 +91,28 @@ export function BrowseMode({ locationRow, contextOpen }: { locationRow?: ReactNo
   const hasFolder = !showingLocationPicker && !locationUnavailable;
   const paneId = pane?.id;
   const focused = pane?.focused;
+  const parent = source.breadcrumbs.at(-2);
+  const parentHint = syntheticCrumbs?.at(-2);
+  const navigateUp = useCallback(() => {
+    if (source.admissionLoading) return;
+    if (parent) source.navigateToBreadcrumb(parent);
+    else if (parentHint) void source.openKnownLocation(parentHint.path, parentHint.label);
+    else if (platform !== "win32") source.openLocationPicker();
+  }, [parent, parentHint, platform, source.admissionLoading, source.navigateToBreadcrumb, source.openKnownLocation, source.openLocationPicker]);
+  // Enter in the path editor can leave focus on the document or a toolbar
+  // control. List and grid handlers already preventDefault on their own keys.
+  useEffect(() => {
+    if (platform !== "win32" || !hasFolder || !focused || !pane?.visible || isCommandOpen) return;
+    const shortcut = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.key !== "ArrowUp" || !event.altKey || event.ctrlKey || event.metaKey ||
+          event.shiftKey || event.repeat || event.isComposing || event.keyCode === 229 ||
+          isFileLibraryShortcutExcludedTarget(event.target) || document.querySelector('[aria-modal="true"]')) return;
+      event.preventDefault();
+      navigateUp();
+    };
+    window.addEventListener("keydown", shortcut);
+    return () => window.removeEventListener("keydown", shortcut);
+  }, [platform, hasFolder, focused, pane?.visible, isCommandOpen, navigateUp]);
   useLayoutEffect(() => {
     if (!hasFolder || !paneId) {
       setBreadcrumbHost(null);
@@ -135,22 +148,30 @@ export function BrowseMode({ locationRow, contextOpen }: { locationRow?: ReactNo
     source.setFocusedId(entry.entryRef.entryId);
     previewController.open(previewSourceFromEntry(entry, source.collection), trigger);
   });
-  const visibleEntries = useMemo(() => showHidden ? source.entries : source.entries.filter((entry) => !entry.isHidden), [showHidden, source.entries]);
+  const { visibleEntries, visibleFocusedIndex } = source;
+  const visibleSelection = useMemo(() => showHidden
+    ? source.selectedEntries : source.selectedEntries.filter(entry => !entry.isHidden),
+  [showHidden, source.selectedEntries]);
   // Size is only summed when every selected entry is loaded and reports a
   // size; a partial sum would misstate how much is selected.
   // Retains the entries of folders the pane has already visited so an ancestor
   // column can show what was actually seen. This is a presentation cache over
   // the pane's own session, not a second enumeration or selection authority.
   const columnCache = useRef(new Map<string, readonly BrowsePresentationEntry[]>());
-  const previousColumn = useRef<{ id: string | null; entries: readonly BrowsePresentationEntry[] }>({ id: null, entries: [] });
+  const previousColumn = useRef<{ session: string | null; id: string | null; entries: readonly BrowsePresentationEntry[] }>({
+    session: null, id: null, entries: []
+  });
   const currentPathRefId = source.currentPathRef?.id ?? null;
   useEffect(() => {
+    if (source.sessionId === null && state.workspace.restoringBrowse) return;
     const previous = previousColumn.current;
-    if (previous.id !== null && previous.id !== currentPathRefId && previous.entries.length > 0) {
+    if (previous.session !== source.sessionId) {
+      columnCache.current.clear();
+    } else if (previous.id !== null && previous.id !== currentPathRefId && previous.entries.length > 0) {
       columnCache.current.set(previous.id, previous.entries);
     }
-    previousColumn.current = { id: currentPathRefId, entries: source.entries };
-  }, [currentPathRefId, source.entries]);
+    previousColumn.current = { session: source.sessionId, id: currentPathRefId, entries: source.entries };
+  }, [currentPathRefId, source.sessionId, source.entries, state.workspace.restoringBrowse]);
 
   useLayoutEffect(() => {
     if (!hasFolder || !pane?.wideMultiPane || !focused) {
@@ -180,11 +201,10 @@ export function BrowseMode({ locationRow, contextOpen }: { locationRow?: ReactNo
 
   const selectedSize = useMemo(() => {
     if (source.selectedCount === 0) return null;
-    const selected = visibleEntries.filter((entry) => source.selectedIds.has(entry.entryRef.entryId));
-    if (selected.length !== source.selectedCount) return null;
-    if (selected.some((entry) => entry.size === undefined)) return null;
-    return selected.reduce((total, entry) => total + (entry.size ?? 0), 0);
-  }, [source.selectedCount, source.selectedIds, visibleEntries]);
+    if (visibleSelection.length !== source.selectedCount) return null;
+    if (visibleSelection.some((entry) => entry.size === undefined)) return null;
+    return visibleSelection.reduce((total, entry) => total + (entry.size ?? 0), 0);
+  }, [source.selectedCount, visibleSelection]);
 
   const folderTotalSize = useMemo(() => {
     return folderDirectFileSize({
@@ -211,12 +231,13 @@ export function BrowseMode({ locationRow, contextOpen }: { locationRow?: ReactNo
   const interactionSource = useMemo(() => ({
     ...source,
     entries: visibleEntries,
+    focusedIndex: visibleFocusedIndex,
     collection: visibleCollection,
     selectCurrentPage: source.selectCurrentPage,
     invertSelection: () => source.selectIds(visibleEntries
       .filter((entry) => !source.selectedIds.has(entry.entryRef.entryId))
       .map((entry) => entry.entryRef.entryId)),
-  }), [source, visibleEntries, visibleCollection]);
+  }), [source, visibleEntries, visibleFocusedIndex, visibleCollection]);
   const interaction = useMemo(() => createBrowseInteractionProjection(interactionSource), [interactionSource]);
 
   const changeHiddenVisibility = useCallback((next: boolean) => {
@@ -227,26 +248,28 @@ export function BrowseMode({ locationRow, contextOpen }: { locationRow?: ReactNo
     }
     setShowHidden(next);
   }, [source.clearSelection, source.entries, source.focusedId, source.setFocusedId]);
-  const focusedPreviewSource = useMemo(() => {
-    const entry = source.entries.find((item) => item.entryRef.entryId === source.focusedId);
-    if (!showHidden && entry?.isHidden) return null;
-    return previewSourceFromEntry(entry, source.collection);
-  }, [showHidden, source.collection, source.entries, source.focusedId]);
+  const focusedPreviewSource = useMemo(() =>
+    previewSourceFromEntry(visibleEntries[visibleFocusedIndex], source.collection),
+  [visibleEntries, visibleFocusedIndex, source.collection]);
 
   const siblingNavigation = useMemo(() => {
     if (focusedPreviewSource === null) return null;
-    const currentIndex = source.entries.findIndex((entry) => entry.entryRef.entryId === source.focusedId);
+    const currentIndex = visibleFocusedIndex;
     if (currentIndex < 0) return null;
     return createPreviewSiblingNavigation({
       source: "browse",
       generation: focusedPreviewSource.generation,
       currentKey: focusedPreviewSource.key,
       currentIndex,
-      loadedCount: source.entries.length,
+      loadedCount: visibleEntries.length,
       hasMore: source.hasMore,
+      neighbor: (direction) => {
+        const entry = visibleEntries[currentIndex + (direction === "next" ? 1 : -1)];
+        return entry?.isHidden ? null : previewSourceFromEntry(entry, visibleCollection);
+      },
       move: source.moveFocus
     });
-  }, [focusedPreviewSource, source.entries, source.focusedId, source.hasMore, source.moveFocus]);
+  }, [focusedPreviewSource, visibleEntries, visibleCollection, visibleFocusedIndex, source.hasMore, source.moveFocus]);
 
   useEffect(() => {
     previewController.observeSource(focusedPreviewSource);
@@ -273,6 +296,7 @@ export function BrowseMode({ locationRow, contextOpen }: { locationRow?: ReactNo
     handleRowContextMenu
   } = useBrowseContextMenu({ source, restoreFocus: restoreBrowseFocus });
   const viewMode = state.workspace.session.presentation.viewMode ?? (platform === "darwin" ? "columns" : "list");
+  const inlineRename = useBrowseInlineRename(source, viewMode, t("fmNewName"));
   const lastSearchFocus = useRef<string | null>(null);
   useEffect(() => {
     if (isCommandOpen || source.searchFocus !== "found" || !source.focusedId || focused === false
@@ -295,10 +319,8 @@ export function BrowseMode({ locationRow, contextOpen }: { locationRow?: ReactNo
     return () => cancelAnimationFrame(frame);
   }, [focused, isCommandOpen, pane?.rootRef, query, source.focusedId, source.searchFocus, viewMode]);
   const paneLetter = ["A", "B", "C", "D"][pane?.paneIndex ?? 0] ?? "A";
-  const currentShortFolder = source.breadcrumbs.at(-1)?.label
-    || currentPath.replaceAll("\\", "/").split("/").filter(Boolean).at(-1)
-    || source.browse?.location.displayName
-    || t("browseCurrentFolder");
+  const currentShortFolder = pathSegments.at(-1)?.label
+    || displayPathWithoutNamespace(source.breadcrumbs.at(-1)?.label || source.browse?.location.displayName || t("browseCurrentFolder"));
   const dynamicPlaceholder = pane?.wideMultiPane
     ? (language === "en" ? `Search Pane ${paneLetter} (${currentShortFolder})…` : `搜索格 ${paneLetter} (${currentShortFolder}) …`)
     : t("browseSearchPlaceholder");
@@ -377,15 +399,17 @@ export function BrowseMode({ locationRow, contextOpen }: { locationRow?: ReactNo
   const hideFolderTools = liquid && showingLocationPicker && pane && !pane.wideMultiPane;
   useRegisterFileLibraryCommandBarSurface(hideFolderTools ? null : "browse", browseSearch, browseSearchInputRef, true, browseActions, source.loadedCount, browseFilterBadges);
 
-  const selectedPreviewEntries = visibleEntries.filter((entry) => source.selectedIds.has(entry.entryRef.entryId)).slice(0, SELECTED_PREVIEW_LIMIT);
-  const previewSelected = useSelectedPreview(previewController, selectedPreviewEntries.flatMap((entry) => {
+  const selectedPreviewEntries = useMemo(() => selectedWindow(
+    visibleSelection,
+    entry => entry.entryRef.entryId === source.focusedId
+  ), [visibleSelection, source.focusedId]);
+  const { previewSelected, handleSpace } = useWorkspacePreview(previewController, focusedPreviewSource, siblingNavigation, selectedPreviewEntries.flatMap((entry) => {
     const projected = previewSourceFromEntry(entry, source.collection);
     return projected ? [projected] : [];
-  }));
-  usePreviewShortcut(previewSelected);
+  }), source.selectedIds.size > selectedPreviewEntries.length);
 
   const contextProjection = createBrowseContextProjection({
-    entries: visibleEntries,
+    entries: visibleSelection,
     selectedIds: source.selectedIds,
     directorySelectionCount: source.directorySelection ? source.selectedCount : null,
     locationLabel: source.browse?.location.displayName ?? t("fileLibraryModeBrowse"),
@@ -403,6 +427,24 @@ export function BrowseMode({ locationRow, contextOpen }: { locationRow?: ReactNo
   }
 
   const restoreContextFocus = () => query("[data-file-library-context-toggle]");
+
+  const folderLoading = (
+    <div className="zc-delayed-loading grid min-h-0 flex-1 place-items-center text-sm text-[var(--zc-text-secondary)]" role="status">
+      <span className="inline-flex items-center gap-2">
+        <LoaderCircle className="animate-spin motion-reduce:animate-none" size={16} aria-hidden="true" />
+        {t("browseEnumerationLoading")}
+        <span className="sr-only">{t("fileLibraryBrowseTargetDesc")}</span>
+      </span>
+    </div>
+  );
+  if (!state.detachedBrowse && state.workspace.restoringBrowse) {
+    return (
+      <div className="browse-mode" data-browse-state="restoring" aria-busy="true">
+        {locationRow}
+        {folderLoading}
+      </div>
+    );
+  }
 
   if (showingLocationPicker) {
     return (
@@ -692,77 +734,24 @@ export function BrowseMode({ locationRow, contextOpen }: { locationRow?: ReactNo
     ...(currentPath ? [{ label: t("fmCopyPath"), dividerBefore: true, action: () => { const path = currentPath; setBackgroundMenu(null); void copyTextToClipboard(path, "fmPathCopied"); } }] : []),
     { label: t("browseRefresh"), shortcut: fileLibraryMenuShortcut("refresh", platform), ariaKeyShortcuts: fileLibraryMenuAriaKeyShortcuts("refresh", platform), action: () => { setBackgroundMenu(null); void source.refreshEnumeration(); } }
   ];
-  const navigateUp = () => {
-    const parent = source.breadcrumbs.at(-2);
-    if (parent) { source.navigateToBreadcrumb(parent); return; }
-    const displayParent = syntheticCrumbs?.at(-2);
-    if (displayParent) {
-      void source.openKnownLocation(displayParent.path, displayParent.label);
-      return;
-    }
-    source.openLocationPicker();
-  };
   const typeToSelect = (text: string) => {
   const match = visibleEntries.find((entry) => entry.displayName.toLocaleLowerCase(language).startsWith(text.toLocaleLowerCase(language)));
     if (match) source.selectEntry(match.entryRef.entryId, "replace");
   };
 
-  const breadcrumbNavigation = (<nav ref={crumbStrip} title={currentPath || undefined} className="browse-breadcrumbs" data-browse-breadcrumbs="true" aria-label={t("browseBreadcrumbLabel")}>
+  const breadcrumbNavigation = (<nav title={displayPathWithoutNamespace(navigationHint) || undefined} className="browse-breadcrumbs" data-browse-breadcrumbs="true" aria-label={t("browseBreadcrumbLabel")}>
           {platform === "win32" && (
             <button className="wb-icon" type="button" aria-label={t("browseNavigateUp")} title={t("browseNavigateUp")}
-              disabled={source.breadcrumbs.length < 2 && (syntheticCrumbs?.length ?? 0) < 2} onClick={navigateUp}>
+              disabled={source.admissionLoading || (!parent && !parentHint)} onClick={navigateUp}>
               <ArrowUp size={15} aria-hidden="true" />
             </button>
           )}
-          {syntheticCrumbs
-            ? syntheticCrumbs.map((crumb, index) => {
-              const current = index === syntheticCrumbs.length - 1;
-              const label = crumb.label;
-              // Reuse session references for the admitted suffix. Ancestors above
-              // the session root go through normal folder admission.
-              const admitted = source.breadcrumbs.at(index - syntheticCrumbs.length);
-              return (
-                <span className="inline-flex min-w-0 items-center gap-1" key={`syn:${crumb.path}`}>
-                  {index > 0 ? <ChevronRight className="browse-breadcrumb-separator" size={14} aria-hidden="true" /> : null}
-                  <button
-                    className="browse-breadcrumb"
-                    type="button"
-                    disabled={current && !breadcrumbHost}
-                    aria-current={current ? "page" : undefined}
-                    title={crumb.path}
-                    onClick={current ? undefined : () => admitted ? source.navigateToBreadcrumb(admitted) : void source.openKnownLocation(crumb.path, crumb.label)}
-                  >
-                    {label}
-                  </button>
-                </span>
-              );
-            })
-            : source.breadcrumbs.length === 0
-            ? <span className="browse-breadcrumb" aria-current="page">{t("browseCurrentFolder")}</span>
-            : source.breadcrumbs.map((breadcrumb, index) => {
-              const current = index === source.breadcrumbs.length - 1;
-              const displayCrumbLabel = index === 0 && breadcrumb.label === "Finder"
-                ? (platform === "darwin" ? "Macintosh HD" : (language === "en" ? "This PC" : "本机"))
-                : breadcrumb.label;
-              return (
-                <span className="inline-flex min-w-0 items-center gap-1" key={`${breadcrumb.sessionId}:${breadcrumb.pathRef.id}`}>
-                  {index > 0 ? <ChevronRight className="browse-breadcrumb-separator" size={14} aria-hidden="true" /> : null}
-                  <button
-                    className="browse-breadcrumb"
-                    type="button"
-                    disabled={current && !breadcrumbHost}
-                    aria-current={current ? "page" : undefined}
-                    onClick={current ? undefined : () => source.navigateToBreadcrumb(breadcrumb)}
-                  >
-                    {displayCrumbLabel}
-                  </button>
-                </span>
-              );
-            })}
+          <BrowseCrumbStrip source={source} segments={syntheticCrumbs} editable={Boolean(breadcrumbHost)} />
         </nav>);
 
   const folderContent = (
     <>
+          {source.admissionError && <NoticeBanner tone="error" title={t("browsePlaceOpenFailedTitle")}>{t("browseChooseFolderErrorDesc")}</NoticeBanner>}
           {source.skippedEntries > 0 ? <NoticeBanner tone="warning" title={t("u3Incomplete")}>{t("u3Skipped").replace("{count}", String(source.skippedEntries))}</NoticeBanner> : null}
           {source.enumerationError ? (
             <div className="browse-empty">
@@ -784,12 +773,7 @@ export function BrowseMode({ locationRow, contextOpen }: { locationRow?: ReactNo
               />
             </div>
           ) : source.enumerationState === "loading" && visibleEntries.length === 0 ? (
-            <StateBlock
-              tone="info"
-              title={t("browseEnumerationLoading")}
-              description={t("fileLibraryBrowseTargetDesc")}
-              primaryAction={<LoaderCircle className="animate-spin motion-reduce:animate-none" size={18} aria-hidden="true" />}
-            />
+            folderLoading
           ) : viewMode !== "columns" && source.enumerationState === "complete" && visibleEntries.length === 0 ? (
             <div className="browse-empty" data-browse-empty="true"
               onContextMenu={(event) => {
@@ -809,6 +793,7 @@ export function BrowseMode({ locationRow, contextOpen }: { locationRow?: ReactNo
             </div>
           ) : (
             <section className="browse-results-panel" aria-label={t("browseCurrentFolder")}
+              onClick={inlineRename.onClick}
               onKeyDownCapture={platform === "darwin" ? (event) => {
                 if (!event.metaKey || event.altKey || event.ctrlKey || event.shiftKey || event.defaultPrevented ||
                     event.nativeEvent.isComposing || event.keyCode === 229 ||
@@ -832,6 +817,7 @@ export function BrowseMode({ locationRow, contextOpen }: { locationRow?: ReactNo
               ) : null}
               {revealError ? <NoticeBanner tone="warning" title={revealError} /> : null}
               {shellMenuPending && shellMenuSlow ? <NoticeBanner tone="info" title={t("browseShellMenuStillWorking")} /> : null}
+              <PlainSelectionContext.Provider value={source.checkSelectedRow}>
               {viewMode === "columns" ? <BrowseColumnView
                 currentEmpty={source.enumerationState === "complete" ? <>{emptyLabel}{emptyAction}</> : t("browseEnumerationSearching")}
                 source={source}
@@ -851,7 +837,7 @@ export function BrowseMode({ locationRow, contextOpen }: { locationRow?: ReactNo
                   const crumb = source.breadcrumbs[index];
                   if (crumb) source.navigateToBreadcrumb(crumb);
                 }}
-                onPreview={(entry, trigger, event) => previewController.handleSpace(
+                onPreview={(entry, trigger, event) => handleSpace(
                   previewSourceFromEntry(entry, source.collection),
                   trigger,
                   event
@@ -876,7 +862,7 @@ export function BrowseMode({ locationRow, contextOpen }: { locationRow?: ReactNo
                   if (entry.source === "browse") activateEntry(entry);
                 }}
                 onPreview={(entry, trigger, event) => entry.source === "browse"
-                  ? previewController.handleSpace(
+                  ? handleSpace(
                     previewSourceFromEntry(entry, source.collection),
                     trigger,
                     event
@@ -908,7 +894,7 @@ export function BrowseMode({ locationRow, contextOpen }: { locationRow?: ReactNo
                   if (entry.source === "browse") activateEntry(entry);
                 }}
                 onPreview={(entry, trigger, event) => entry.source === "browse"
-                  ? previewController.handleSpace(
+                  ? handleSpace(
                     previewSourceFromEntry(entry, source.collection),
                     trigger,
                     event
@@ -927,8 +913,10 @@ export function BrowseMode({ locationRow, contextOpen }: { locationRow?: ReactNo
                 onRefresh={() => void source.refreshEnumeration()}
                 onTypeToSelect={typeToSelect}
               />}
+              </PlainSelectionContext.Provider>
             </section>
           )}
+          {inlineRename.editor}
     </>
   );
   return (
@@ -955,10 +943,11 @@ export function BrowseMode({ locationRow, contextOpen }: { locationRow?: ReactNo
         {breadcrumbNavigation}
         <span className="browse-selection-summary">{selectionText}</span>
       </div>}
-      <div className={cn("browse-mode-body", contextOpen && contextProjection.kind !== "none" && "has-context")}>
+      <div className="browse-mode-body">
         <div className="file-library-browse-context-layout">
           {hasLocalLocationRow ? <div className="browse-folder-with-location-row">{locationRow}{folderContent}</div> : folderContent}
           <ContextPanel
+            idleGridFolder={viewMode === "grid" ? currentShortFolder : undefined}
             projection={contextProjection}
             open={contextOpen && (pane?.visible ?? true)}
             onClose={closeContextPanel}
@@ -978,7 +967,7 @@ export function BrowseMode({ locationRow, contextOpen }: { locationRow?: ReactNo
           {backgroundMenu ? <FileLibraryContextMenu
             x={backgroundMenu.x}
             y={backgroundMenu.y}
-            title={source.browse.location.displayName}
+            title={displayPathWithoutNamespace(source.browse.location.displayName)}
             ariaLabel={t("browseContextMenu")}
             items={backgroundContextItems}
             onClose={(reason) => {
@@ -995,14 +984,15 @@ export function BrowseMode({ locationRow, contextOpen }: { locationRow?: ReactNo
       )}
       {(() => {
         const capacityRoots = mounted.locations.filter((location) => location.kind === "volume" || location.kind === "cloud_provider");
-        const currentVolume = currentPath ? mostSpecificFileLibraryRoot(currentPath, capacityRoots, pathPlatform) : null;
+        const volumeHint = pathPlatform === "windows" ? displayPathWithoutNamespace(currentPath) : currentPath;
+        const currentVolume = volumeHint ? mostSpecificFileLibraryRoot(volumeHint, capacityRoots, pathPlatform) : null;
         const freeBytes = currentAvailableVolumeBytes(currentVolume);
         const freeSuffix = freeBytes !== null
           ? ` | ${t("statusAvailableDisk").replace("{size}", formatBytes(freeBytes))}`
           : "";
         const locName = source.browse.location.displayName === "Finder"
           ? (platform === "darwin" ? "Macintosh HD" : (language === "en" ? "This PC" : "本机"))
-          : source.browse.location.displayName;
+          : displayPathWithoutNamespace(navigationHint || source.browse.location.displayName);
         const statusBarNode = (
           <FileLibraryStatusBar
             loadedCount={source.loadedCount}

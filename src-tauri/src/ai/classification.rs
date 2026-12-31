@@ -3349,7 +3349,7 @@ mod tests {
         assert_eq!(row.0, "Document");
         assert_eq!(row.1, "Move");
         assert_eq!(row.2, "classified");
-        assert!(row.3.contains("ai:deepseek:deepseek-v4-flash"));
+        assert!(row.3.contains("ai:deepseek:deepseek-flash"));
     }
 
     #[test]

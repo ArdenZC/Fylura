@@ -1,4 +1,5 @@
 import { useRef, useState } from "react";
+import { displayPathWithoutNamespace } from "../../../utils/viewHelpers";
 import { Copy, Pencil, RefreshCw, Trash2 } from "lucide-react";
 import { ModalPortal } from "../../../components/modal/ModalPortal";
 import { useI18nContext } from "../../../contexts/AppContexts";
@@ -70,7 +71,7 @@ export function NamedWorkspaces({ capture, open, close, restoreFocus, locked }: 
           <p className="text-[var(--zc-text-secondary)]">{t("wbWorkspaceIntro")}</p>
           {entries?.map(item => {
             const tab = item.snapshot.tabs[item.snapshot.activeTabIndex];
-            const path = tab.panes[tab.activePaneIndex].path;
+            const path = displayPathWithoutNamespace(tab.panes[tab.activePaneIndex].path);
             return <div key={item.name} className="flex min-w-0 flex-wrap items-center gap-1 border-t border-[var(--zc-divider)] pt-2">
               <button className="grid min-w-0 flex-[1_1_12rem] gap-1 rounded-lg p-2 text-left hover:bg-[var(--zc-surface-hover)]"
                 aria-label={t("wbWorkspaceOpen") + " " + item.name} disabled={locked} onClick={() => open(item.snapshot)}>

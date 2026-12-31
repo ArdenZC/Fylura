@@ -243,7 +243,17 @@ pub struct ManagedEntry {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
+pub enum ManagedWorkerState {
+    Recovering,
+    Running,
+    Unavailable,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub struct AiManagementStatus {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worker_state: Option<ManagedWorkerState>,
     pub enabled_scope_count: i64,
     pub managed_entry_count: i64,
     pub pending_job_count: i64,
@@ -433,7 +443,12 @@ pub fn stable_entry_id(
 }
 
 pub fn normalize_path(path: &str) -> String {
-    let mut normalized = path.replace('\\', "/");
+    // Backslashes are ordinary filename characters in absolute Unix paths.
+    let mut normalized = if !cfg!(windows) && path.starts_with('/') {
+        path.to_owned()
+    } else {
+        path.replace('\\', "/")
+    };
     while normalized.len() > 1 && normalized.ends_with('/') {
         normalized.pop();
     }

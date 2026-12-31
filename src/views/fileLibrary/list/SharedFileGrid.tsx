@@ -1,7 +1,8 @@
 import { usePane } from "../workbench/PaneContext";
 import { AlertTriangle, FileText, Folder, FolderOpen, LoaderCircle } from "lucide-react";
-import { memo, useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent } from "react";
+import { memo, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
+import { observeFileViewport } from "./observeFileViewport";
 import { useVisibleAliases } from "../context/useMarkTargets";
 import type { Language } from "../../../i18n";
 import type { FileWorkspaceController } from "../../../fileWorkspace";
@@ -16,9 +17,11 @@ import type {
 } from "../presentation/contracts";
 import { fileKindToken } from "../presentation/fileKind";
 import type { PresentationInteractionProjection, PresentationSelectionIntent } from "./interactionContracts";
-import { selectionIntentFromModifiers } from "./interactionAdapters";
+import { entryClickIntent } from "./interactionAdapters";
+import { FileSelectionToggle } from "./FileSelectionToggle";
 import { resolvePresentationContextMenuTarget } from "./contextMenuTarget";
-import { releaseThumbnailBlobUrl } from "./thumbnailBlobUrl";
+import { createThumbnailBlobUrl, releaseThumbnailBlobUrl } from "./thumbnailBlobUrl";
+import { enqueueThumbnailLoad, type ThumbnailPriority } from "./thumbnailLoadQueue";
 import { useBrowseMarqueeSelection } from "./useBrowseMarqueeSelection";
 import "./sharedFileGrid.css";
 
@@ -141,10 +144,12 @@ export function SharedFileGrid({
   const rowVirtualizer = useVirtualizer({
     count: rowCount,
     getScrollElement: () => gridRef.current,
+    observeElementRect: observeFileViewport,
     estimateSize: () => GRID_ROW_HEIGHT,
     overscan: GRID_OVERSCAN
   });
   const virtualRows = rowVirtualizer.getVirtualItems();
+  const viewport = rowVirtualizer.range;
   const aliases = useVisibleAliases(virtualRows.flatMap(({ index }) =>
     Array.from({ length: gridCellsInRow(index, columns, interaction.rowCount) }, (_, column) =>
       interaction.entryAt(index * columns + column)).filter((entry): entry is BrowsePresentationEntry => entry?.source === "browse")));
@@ -158,10 +163,13 @@ export function SharedFileGrid({
     if (interaction.source === "browse" && focusedRow >= 0) rowVirtualizer.scrollToIndex(focusedRow, { align: "auto" });
   }, [interaction.source, focusedRow, rowVirtualizer]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const element = gridRef.current;
     if (!element) return;
-    const updateWidth = () => setWidth(element.clientWidth);
+    const updateWidth = () => {
+      const width = element.clientWidth;
+      if (width > 0) setWidth(width);
+    };
     updateWidth();
     if (typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(updateWidth);
@@ -303,6 +311,7 @@ export function SharedFileGrid({
         data-file-library-grid-has-more={interaction.hasMore ? "true" : "false"}
         data-browse-grid={interaction.source === "browse" ? "true" : undefined}
         onKeyDown={handleKeyDown}
+        onClick={marquee.onBackgroundClick}
         onPointerDown={marquee.onPointerDown}
         onPointerMove={marquee.onPointerMove}
         onPointerUp={marquee.onPointerUp}
@@ -341,23 +350,20 @@ export function SharedFileGrid({
                       index={index}
                       selected={isGridEntrySelected(interaction, entry)}
                       focused={isGridEntryFocused(interaction, entry)}
+                      overscan={!!viewport && (virtualRow.index < viewport.startIndex || virtualRow.index > viewport.endIndex)}
                       cellWidth={cellWidth}
                       language={language}
                       t={t}
                       controller={controller}
                       columnIndex={columnIndex}
-                      onClick={(event) => {
-                        gridRef.current?.focus();
-                        selectGridEntry(interaction, entry, index, selectionIntentFromModifiers(event));
-                      }}
-                      onDoubleClick={(event) => {
-                        event.preventDefault();
-                        if (onActivate) void onActivate(entry, event.currentTarget);
+                      onEntryClick={(event) => {
+                        const intent = entryClickIntent(entry, event);
+                        if (!intent) return;
+                        gridRef.current?.focus({ preventScroll: true });
+                        if (intent === "activate") void onActivate?.(entry, event.currentTarget);
+                        else selectGridEntry(interaction, entry, index, intent);
                       }}
                       onContextMenu={(event) => onContextMenu?.(event, entry, index)}
-                      onActivate={() => {
-                        if (onActivate) void onActivate(entry, gridRef.current ?? document.body);
-                      }}
                     />
                   );
                 })}
@@ -388,35 +394,35 @@ const SharedFileGridCell = memo(function SharedFileGridCell({
   index,
   selected,
   focused,
+  overscan,
   cellWidth,
   language,
   t,
   controller,
   columnIndex,
-  onClick,
-  onDoubleClick,
-  onContextMenu,
-  onActivate
+  onEntryClick,
+  onContextMenu
 }: {
   entry: PresentationEntry;
   alias?: string;
   index: number;
   selected: boolean;
   focused: boolean;
+  overscan: boolean;
   cellWidth: number;
   language: Language;
   t: Translator;
   controller: FileWorkspaceController;
   columnIndex: number;
-  onClick: (event: MouseEvent<HTMLDivElement>) => void;
-  onDoubleClick: (event: MouseEvent<HTMLDivElement>) => void;
+  onEntryClick: (event: MouseEvent<HTMLDivElement>) => void;
   onContextMenu: (event: MouseEvent<HTMLDivElement>) => void;
-  onActivate: () => void;
 }) {
   const pane = usePane();
   const devicePixelRatio = typeof window === "undefined" ? 1 : window.devicePixelRatio || 1;
   const variant = thumbnailVariantForCell(cellWidth, devicePixelRatio);
-  const { thumbnail, setThumbnail, settledImageUrlRef } = useEntryThumbnail(controller, entry, variant);
+  const { thumbnail, setThumbnail, settledImageUrlRef } = useEntryThumbnail(
+    controller, entry, variant, overscan ? "overscan" : "visible"
+  );
 
   const isDirectory = entry.entryKind === "directory";
   const kindLabel = isDirectory ? t("browseFolder") : t("browseFile");
@@ -454,10 +460,11 @@ const SharedFileGridCell = memo(function SharedFileGridCell({
       data-browse-session-id={entry.source === "browse" ? entry.entryRef.browseSessionId : undefined}
       data-browse-grid-entry-id={entry.source === "browse" ? entry.entryRef.entryId : undefined}
       data-browse-grid-entry-kind={entry.source === "browse" ? entry.entryKind : undefined}
-      onClick={onClick}
-      onDoubleClick={onDoubleClick}
+      onClick={onEntryClick}
+      onDoubleClick={onEntryClick}
       onContextMenu={onContextMenu}
     >
+      {entry.source === "browse" && <FileSelectionToggle selected={selected} />}
       <div className="shared-file-grid-thumbnail" data-file-kind={fileKindToken(entry, isDirectory)} aria-hidden="true">
         {thumbnail.kind === "ready" ? (
           <img
@@ -475,7 +482,7 @@ const SharedFileGridCell = memo(function SharedFileGridCell({
         {missingLabel ? <AlertTriangle className="shared-file-grid-warning-icon" size={14} /> : null}
         {isDirectory && entry.source === "browse" ? <FolderOpen className="shared-file-grid-folder-hint" size={14} /> : null}
       </div>
-      <div className="shared-file-grid-name" title={entry.displayName}>{entry.displayName}</div>
+      <div className="shared-file-grid-name" data-entry-name title={entry.displayName}>{entry.displayName}</div>
       {details || alias ? <div className={cn("shared-file-grid-details", missingLabel && "shared-file-grid-warning")}
         title={[alias, details].filter(Boolean).join(" · ")}>{alias && <bdi>{t("inspectorAlias")} {alias}{details ? " · " : ""}</bdi>}{details}</div> : null}
     </div>
@@ -483,16 +490,36 @@ const SharedFileGridCell = memo(function SharedFileGridCell({
 });
 
 /** Use the same admission, cancellation and blob lifetime for grid and inspector. */
-export function useEntryThumbnail(controller: FileWorkspaceController, entry: PresentationEntry, variant: ThumbnailVariant) {
+export function useEntryThumbnail(
+  controller: FileWorkspaceController,
+  entry: PresentationEntry,
+  variant: ThumbnailVariant,
+  priority: ThumbnailPriority = "inspector"
+) {
   const pane = usePane();
+  const paneId = pane?.id;
   const [thumbnail, setThumbnail] = useState<ThumbnailState>({ kind: "idle" });
   const settledImageUrlRef = useRef<string | null>(null);
+  const objectUrlRef = useRef<string | undefined>(undefined);
+  const priorityRef = useRef(priority);
   const sourceKey = presentationSourceKey(entry);
   const canRequest = (pane?.visible ?? true) && canRequestThumbnail(entry);
 
+  // Reorder pending work on scroll without resetting a mounted image.
+  useLayoutEffect(() => { priorityRef.current = priority; }, [priority]);
+
+  useEffect(() => {
+    // Decode errors remove the img but can leave its cell mounted indefinitely.
+    const url = objectUrlRef.current;
+    if (thumbnail.kind === "unavailable" && url && settledImageUrlRef.current === url) {
+      objectUrlRef.current = undefined;
+      releaseThumbnailBlobUrl(url, true);
+    }
+  }, [thumbnail.kind]);
+
   useEffect(() => {
     let alive = true;
-    let objectUrl: string | undefined;
+    let inFlight = false;
     const requestId = `grid-thumbnail-${++nextThumbnailRequest}`;
 
     setThumbnail({ kind: canRequest ? "loading" : "unavailable" });
@@ -510,36 +537,54 @@ export function useEntryThumbnail(controller: FileWorkspaceController, entry: Pr
       workClass: "interactive",
       ...(entry.source === "browse" ? { sessionId: entry.entryRef.browseSessionId } : {})
     };
-    void controller.requestThumbnail(request).then((artifact) => {
-      if (!alive) return;
-      if (artifact === null || typeof URL === "undefined" || typeof URL.createObjectURL !== "function") {
-        setThumbnail({ kind: "unavailable" });
-        return;
+    const epoch = controller.session?.requestEpoch;
+    const dequeue = enqueueThumbnailLoad({
+      paneId,
+      priority: () => priorityRef.current,
+      async run() {
+        // Never begin old demand under a new workspace epoch.
+        if (controller.session?.requestEpoch !== epoch) {
+          setThumbnail({ kind: "unavailable" });
+          return;
+        }
+        inFlight = true;
+        try {
+          const artifact = await controller.requestThumbnail(request);
+          if (!alive) return;
+          if (artifact === null || controller.session?.requestEpoch !== epoch
+            || typeof URL === "undefined" || typeof URL.createObjectURL !== "function") {
+            setThumbnail({ kind: "unavailable" });
+            return;
+          }
+          const nextUrl = createThumbnailBlobUrl(artifact.bytes);
+          if (!alive) {
+            releaseThumbnailBlobUrl(nextUrl, true);
+            return;
+          }
+          objectUrlRef.current = nextUrl;
+          setThumbnail({ kind: "ready", url: nextUrl });
+        } catch {
+          if (alive) setThumbnail({ kind: "unavailable" });
+        } finally {
+          inFlight = false;
+        }
       }
-      const bytes = new ArrayBuffer(artifact.bytes.byteLength);
-      new Uint8Array(bytes).set(artifact.bytes);
-      const nextUrl = URL.createObjectURL(new Blob([bytes], { type: "image/png" }));
-      if (!alive) {
-        URL.revokeObjectURL(nextUrl);
-        return;
-      }
-      objectUrl = nextUrl;
-      setThumbnail({ kind: "ready", url: nextUrl });
-    }).catch(() => {
-      if (alive) setThumbnail({ kind: "unavailable" });
     });
 
     return () => {
       alive = false;
+      dequeue();
+      const objectUrl = objectUrlRef.current;
       if (objectUrl !== undefined) {
+        objectUrlRef.current = undefined;
         // A fast Grid/List or pagination switch can unmount <img> during its
         // blob fetch. Retain the URL until a detached image settles instead of
         // revoking the resource while Chromium may still be reading it.
         releaseThumbnailBlobUrl(objectUrl, settledImageUrlRef.current === objectUrl);
       }
-      void controller.cancelThumbnail(requestId).catch(() => undefined);
+      if (inFlight) void controller.cancelThumbnail(requestId).catch(() => undefined);
     };
-  }, [canRequest, controller, entry.entryKind, entry.materialization, entry.source, entry.source === "library" ? entry.availability : entry.entryRef.browseSessionId, sourceKey, variant]);
+  }, [canRequest, controller, entry.entryKind, entry.materialization, entry.source, entry.source === "library" ? entry.availability : entry.entryRef.browseSessionId, paneId, sourceKey, variant]);
 
   return { thumbnail, setThumbnail, settledImageUrlRef };
 }

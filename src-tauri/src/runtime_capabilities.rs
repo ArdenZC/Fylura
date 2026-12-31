@@ -102,7 +102,7 @@ fn capabilities(ai_debug_available: bool) -> RuntimeCapabilities {
         replace_available: cfg!(any(windows, target_os = "macos")),
         safe_trash_available: cfg!(any(windows, target_os = "macos")),
         restore_available: cfg!(any(windows, target_os = "macos")),
-        permanent_delete_available: cfg!(target_os = "macos"),
+        permanent_delete_available: PERMANENT_DELETE_AVAILABLE,
         // The quarantine/delete transaction is available on macOS, but Zen
         // Canvas does not claim physical SSD-sector erasure.
         secure_removal_available: false,
@@ -184,6 +184,8 @@ fn capabilities(ai_debug_available: bool) -> RuntimeCapabilities {
 pub fn get_runtime_capabilities() -> RuntimeCapabilities {
     capabilities(cfg!(any(debug_assertions, feature = "ai-debug")))
 }
+
+pub(crate) const PERMANENT_DELETE_AVAILABLE: bool = cfg!(target_os = "macos");
 
 #[cfg(test)]
 mod tests {

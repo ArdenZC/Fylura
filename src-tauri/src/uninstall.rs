@@ -28,6 +28,17 @@ fn safe_trash_name(name: &std::ffi::OsStr) -> bool {
         .any(|candidate| name.eq_ignore_ascii_case(candidate))
 }
 
+fn redirected(metadata: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+        metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+    }
+    #[cfg(not(windows))]
+    metadata.file_type().is_symlink()
+}
+
 fn clean_owned_root(root: &Path) -> Result<CleanupResult, String> {
     let metadata = match fs::symlink_metadata(root) {
         Ok(metadata) => metadata,
@@ -38,7 +49,7 @@ fn clean_owned_root(root: &Path) -> Result<CleanupResult, String> {
         }
         Err(_) => return Err("could not inspect a Fylura data directory".to_string()),
     };
-    if !metadata.is_dir() || metadata.file_type().is_symlink() {
+    if !metadata.is_dir() || redirected(&metadata) {
         return Err(
             "a Fylura data directory is not a real directory; it was preserved".to_string(),
         );
@@ -57,13 +68,57 @@ fn clean_owned_root(root: &Path) -> Result<CleanupResult, String> {
 
 fn validate_owned_root(root: &Path) -> Result<(), String> {
     match fs::symlink_metadata(root) {
-        Ok(metadata) if metadata.is_dir() && !metadata.file_type().is_symlink() => Ok(()),
+        Ok(metadata) if metadata.is_dir() && !redirected(&metadata) => Ok(()),
         Ok(_) => {
             Err("a Fylura data directory is not a real directory; it was preserved".to_string())
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(_) => Err("could not inspect a Fylura data directory".to_string()),
     }
+}
+
+// Never start keyring removal if a known SQLite file is locked, read-only,
+// redirected, or inaccessible. Probe without modifying the files or reading
+// their contents, including when the legacy database is corrupt.
+fn reserve_database_cleanup(data_root: &Path) -> Result<Vec<fs::File>, String> {
+    #[cfg(windows)]
+    let mut held = Vec::new();
+    #[cfg(not(windows))]
+    let held = Vec::new();
+    for suffix in ["", "-wal", "-shm", "-journal"] {
+        let path = data_root.join(format!("{DATABASE_NAME}{suffix}"));
+        let metadata = match fs::symlink_metadata(&path) {
+            Ok(m) => m,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => return Err("could not inspect the Fylura database".into()),
+        };
+        if !metadata.is_file() || redirected(&metadata) || metadata.permissions().readonly() {
+            return Err(
+                "Fylura database is not a writable regular file; cleanup was stopped".into(),
+            );
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            use windows_sys::Win32::Storage::FileSystem::{
+                DELETE, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
+            };
+            let file = fs::OpenOptions::new()
+                .access_mode(DELETE | FILE_READ_ATTRIBUTES)
+                .share_mode(0)
+                .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+                .open(&path)
+                .map_err(|_| "Fylura database is in use or cannot be removed")?;
+            let current = file
+                .metadata()
+                .map_err(|_| "could not verify the Fylura database")?;
+            if !current.is_file() || redirected(&current) || current.permissions().readonly() {
+                return Err("Fylura database changed; cleanup was stopped".into());
+            }
+            held.push(file);
+        }
+    }
+    Ok(held)
 }
 
 fn clean_application_data_roots(
@@ -73,14 +128,9 @@ fn clean_application_data_roots(
 ) -> Result<(CleanupResult, CleanupResult), String> {
     validate_owned_root(data_root)?;
     validate_owned_root(cache_root)?;
-    let database_path = data_root.join(DATABASE_NAME);
-    if let Ok(metadata) = fs::symlink_metadata(&database_path) {
-        if !metadata.is_file() || metadata.file_type().is_symlink() {
-            return Err("Fylura database is not a regular file; cleanup was stopped".to_string());
-        }
-    }
-
+    let reserved = reserve_database_cleanup(data_root)?;
     crate::ai::settings::clear_current_ai_credentials(credentials)?;
+    drop(reserved);
     let data_result = clean_owned_root(data_root)?;
     let cache_result = clean_owned_root(cache_root)?;
     Ok((data_result, cache_result))
@@ -99,7 +149,7 @@ fn clean_directory_contents(directory: &Path, preserved: &mut usize) -> Result<(
         }
         let metadata = fs::symlink_metadata(&path)
             .map_err(|_| "could not inspect a Fylura data item".to_string())?;
-        if metadata.is_dir() && !metadata.file_type().is_symlink() {
+        if metadata.is_dir() && !redirected(&metadata) {
             clean_directory_contents(&path, preserved)?;
             match fs::remove_dir(&path) {
                 Ok(()) => {}
@@ -120,7 +170,7 @@ fn verify_only_safe_trash_remains(root: &Path) -> Result<(), String> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(_) => return Err("could not verify Fylura data cleanup".to_string()),
     };
-    if !metadata.is_dir() || metadata.file_type().is_symlink() {
+    if !metadata.is_dir() || redirected(&metadata) {
         return Err("could not verify Fylura data cleanup".to_string());
     }
     let entries =
@@ -134,7 +184,7 @@ fn verify_only_safe_trash_remains(root: &Path) -> Result<(), String> {
         }
         let metadata = fs::symlink_metadata(&path)
             .map_err(|_| "could not verify Fylura data cleanup".to_string())?;
-        if metadata.is_dir() && !metadata.file_type().is_symlink() {
+        if metadata.is_dir() && !redirected(&metadata) {
             verify_only_safe_trash_remains(&path)?;
         } else {
             return Err("Fylura data cleanup left an unexpected item".to_string());
@@ -607,6 +657,48 @@ mod tests {
             Some("orphan-key")
         );
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn locked_database_or_sidecar_preserves_credentials_and_other_data() {
+        use crate::ai::settings::CredentialStore;
+        use std::os::windows::fs::OpenOptionsExt;
+        for suffix in ["", "-wal", "-shm", "-journal"] {
+            let root = test_root(&format!("locked-database{suffix}"));
+            let data_root = root.join("data").join(APP_IDENTIFIER);
+            let cache_root = root.join("cache").join(APP_IDENTIFIER);
+            fs::create_dir_all(&data_root).unwrap();
+            fs::create_dir_all(&cache_root).unwrap();
+            let database = data_root.join(DATABASE_NAME);
+            let locked = data_root.join(format!("{DATABASE_NAME}{suffix}"));
+            fs::write(&database, b"db").unwrap();
+            fs::write(&locked, b"held").unwrap();
+            fs::write(cache_root.join("snapshot"), b"preserve").unwrap();
+            let handle = fs::OpenOptions::new()
+                .read(true)
+                .share_mode(0)
+                .open(&locked)
+                .unwrap();
+            let credentials = TestCredentials::default();
+            credentials.set("main-key").unwrap();
+            credentials.set_profile("orphan", "orphan-key").unwrap();
+            let error = clean_application_data_roots(&data_root, &cache_root, &credentials)
+                .expect_err("locked database must prevent credential cleanup");
+            assert!(error.contains("database"));
+            assert!(database.exists());
+            assert!(cache_root.join("snapshot").exists());
+            assert_eq!(credentials.get().unwrap().as_deref(), Some("main-key"));
+            assert_eq!(
+                credentials.get_profile("orphan").unwrap().as_deref(),
+                Some("orphan-key")
+            );
+            drop(handle);
+            clean_application_data_roots(&data_root, &cache_root, &credentials).unwrap();
+            assert!(credentials.get().unwrap().is_none());
+            assert!(credentials.get_profile("orphan").unwrap().is_none());
+            fs::remove_dir_all(root).unwrap();
+        }
     }
 
     #[test]

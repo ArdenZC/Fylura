@@ -112,6 +112,7 @@ impl ThumbnailReservationGate {
 pub(crate) struct RuntimeInner {
     pub(crate) database: Database,
     pub(crate) transfers: Mutex<crate::file_ops::manual_transfer::TransferState>,
+    pub(super) clipboard_write: Mutex<Option<super::system_clipboard::ClipboardWrite>>,
     pub(crate) browse: Arc<BrowseService>,
     pub(crate) read_gate: Arc<MaterializationReadGate>,
     // Retain the exact global scheduler reference as part of the integration
@@ -160,6 +161,29 @@ impl FileWorkspaceRuntime {
             legacy_thumbnail_service,
             thumbnail_cache_dir,
             native_preview_root,
+        )
+    }
+
+    /// Build a test runtime with a task-owned scheduler. Shared production
+    /// scheduler capacity can be occupied by unrelated parallel tests, which
+    /// would otherwise make provider fallback nondeterministic here.
+    #[cfg(test)]
+    pub(crate) fn new_with_test_scheduler(
+        database: Database,
+        legacy_thumbnail_service: MacThumbnailService,
+        thumbnail_cache_dir: PathBuf,
+        scheduler: Arc<WorkScheduler>,
+    ) -> Result<Self, String> {
+        let native_preview_root = thumbnail_cache_dir.with_file_name("native-preview");
+        let renderer: Arc<dyn ThumbnailRenderer> =
+            Arc::new(MacQuickLookThumbnailRenderer::new(legacy_thumbnail_service));
+        Self::new_with_renderer_using_scheduler(
+            database,
+            renderer,
+            thumbnail_cache_dir,
+            native_preview_root,
+            scheduler,
+            BrowseLimits::default(),
         )
     }
 
@@ -267,6 +291,7 @@ impl FileWorkspaceRuntime {
         Ok(Self {
             inner: Arc::new(RuntimeInner {
                 transfers: Mutex::new(Default::default()),
+                clipboard_write: Mutex::new(None),
                 database,
                 browse,
                 read_gate,

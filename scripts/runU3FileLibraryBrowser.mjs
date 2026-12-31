@@ -91,7 +91,8 @@ try {
   await navigatePath(page, left, "F:/AuditRoot", "Level one");
   assert.equal(await copyBackgroundPath(page, left), "F:/AuditRoot");
   assert.match(await readStatusText(page, "GB free"), /128(?:\.0)? GB free/);
-  await left.locator('[data-file-entry-name="Level one"]').dblclick();
+  // A double-click should advance exactly one level, even for aligned rows.
+  await left.locator('[data-file-entry-name="Level one"]').dblclick({ delay: 65 });
   await left.locator('[data-file-entry-name="Level two"]').waitFor();
   assert.equal(await copyBackgroundPath(page, left), "F:/AuditRoot/Level one");
   await left.locator('[data-file-entry-name="Level two"]').dblclick();
@@ -326,9 +327,11 @@ try {
   // Pane/tab visibility now retains the earlier Subfolder selection. Make
   // this deliberate one-folder Move exclusive instead of relying on hiding
   // a pane to clear the user's selection.
-  await left.locator('[data-file-entry-name="MoveFolder"]').click();
+  await actions.first().getByRole("button", { name: "Clear selection", exact: true }).click();
+  await left.locator('[data-file-entry-name="MoveFolder"] [data-row-select-toggle]').click();
   await openComparison();
-  await compare.getByRole("checkbox", { name: "Left pane: MoveFolder", exact: true }).check();
+  await compare.getByRole("checkbox", { name: "Left pane: MoveFolder", exact: true, checked: true }).waitFor();
+  assert.equal(await actions.first().locator("strong").innerText(), "Left pane · 1");
   await actions.first().getByRole("button", { name: "Move to other pane", exact: true }).click();
   await singleSuccess.waitFor();
   await toolbar.locator("button.fm-result-trigger").filter({ hasText: "Tasks" }).click();

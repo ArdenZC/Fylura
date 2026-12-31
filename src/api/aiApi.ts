@@ -46,8 +46,8 @@ export const aiApi = {
   listAIProviderPresets(): Promise<AIProviderPreset[]> {
     return invokeCommand<AIProviderPreset[]>("list_ai_provider_presets");
   },
-  listAIModels(settings?: AISettings): Promise<AIModelInfo[]> {
-    return invokeCommand<AIModelInfo[]>("list_ai_models", { settings: settings ?? null });
+  listAIModels(settings?: AISettings, automatic = false): Promise<AIModelInfo[]> {
+    return invokeCommand<AIModelInfo[]>("list_ai_models", { settings: settings ?? null, automatic });
   },
   testAIProviderConnection(settings?: AISettings): Promise<AIConnectionTestResult> {
     return invokeCommand<AIConnectionTestResult>("test_ai_provider_connection", { settings: settings ?? null });

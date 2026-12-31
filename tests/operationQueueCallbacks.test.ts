@@ -140,7 +140,14 @@ describe("operation queue store callbacks", () => {
   it("keeps onRenamePreview stable across store updates", () => {
     const first = useOperationQueueStore.getState().onRenamePreview;
 
-    useOperationQueueStore.getState().syncPreviews([]);
+    const item = preview("backend-id", true);
+    useOperationQueueStore.getState().setPreviewResult(
+      { previews: [item], total: 3, limit: 1, offset: 0, truncated: true, hasMore: true },
+      { kind: "current_scan", roots: [] }
+    );
+
+    expect(useOperationQueueStore.getState().selectedOperationIds).toEqual(new Set([item.id]));
+    expect(useOperationQueueStore.getState().previewTotal).toBe(3);
 
     expect(useOperationQueueStore.getState().onRenamePreview).toBe(first);
   });

@@ -145,7 +145,10 @@ describe("app render architecture", () => {
     );
 
     expect(bootstrapper).not.toContain("libraryPage.files");
-    expect(bootstrapper).not.toContain("syncPreviews(files)");
+    const queue = read("src/store/useOperationQueueStore.ts");
+    expect(queue).not.toContain("syncPreviews");
+    expect(read("src/utils/viewHelpers.ts")).not.toContain("createOperationPreviews");
+    expect(queue).toContain("tauriApi.getOperationPreviewsForSelection");
   });
 
   it("uses the durable plan and existing managed-AI adapter instead of the legacy preview walk", () => {

@@ -246,7 +246,7 @@ Current known bridges include:
 
 Detailed exit conditions remain recorded in `docs/remediation/LEGACY_RETIREMENT_PLAN.md` and `TECH_DEBT.md` until migrated into accepted debt-retirement changes.
 
-`useOperationQueueStore.syncPreviews(files)` has no known production caller at the G0 audit baseline and remains a retirement candidate; Operation Preview is unrelated to W3 Quick Preview despite the shared word “preview.”
+The queue projects backend Operation Preview results with `setPreviewResult`. It preserves backend IDs, totals, selection and confirmation constraints. Paged file rows cannot create executable previews. W3 Quick Preview is a separate content viewer.
 
 For TD-015, W3 may retire a preview-specific compatibility caller only after the owning W3 replacement is active and behavioral/real-browser equivalence is proven. Broader Vault/File Library compatibility retirement remains independently gated.
 

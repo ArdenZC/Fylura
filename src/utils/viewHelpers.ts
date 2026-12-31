@@ -1,7 +1,6 @@
 import type { AppSnapshot, FileQuery, FileRecord, LibraryScope, OperationPreview } from "../types/domain";
 import type { Translator } from "../types/ui";
 export { preferredLanguage, preferredTheme } from "./uiPreferences";
-import { normalizeProposedFileNameExtension } from "./fileNaming";
 import { DEFAULT_SEARCH_HOTKEY, formatHotkeyLabel } from "./hotkeys";
 
 export function filterFiles(files: FileRecord[], query: FileQuery): FileRecord[] {
@@ -218,46 +217,6 @@ export function prettyFolderName(value: string): string {
 
 export function defaultPlatformAccelerator(platform: NodeJS.Platform | "browser"): string {
   return formatHotkeyLabel(DEFAULT_SEARCH_HOTKEY, platform);
-}
-
-export function createOperationPreviews(files: FileRecord[]): OperationPreview[] {
-  return files
-    .filter((file) => ["Move", "Rename", "MoveAndRename", "Archive"].includes(file.suggested_action))
-    .filter((file) => file.risk_level !== "Sensitive")
-    .map((file) => {
-      const proposedName = file.suggested_name || file.name;
-      const normalizedName = normalizeProposedFileNameExtension(file.name, proposedName);
-      const newName = normalizedName.name;
-      const targetDirectory =
-        file.suggested_target_path || (file.suggested_action === "Rename" ? file.directory : "");
-      const targetPath = targetDirectory ? joinPathLike(targetDirectory, newName) : file.path;
-      const isMove = Boolean(targetDirectory) && normalizePathLike(targetDirectory) !== normalizePathLike(file.directory);
-      const isRename = newName !== file.name;
-      const operationType: OperationPreview["operation_type"] =
-        isMove && isRename ? "move_rename" : isMove ? "move" : "rename";
-      const requiresConfirmation = file.requires_confirmation || file.confidence < 0.7 || normalizedName.error !== null;
-      return {
-        id: localId("op"),
-        fileId: file.id,
-        operation_type: operationType,
-        source_path: file.path,
-        target_path: targetPath,
-        old_name: file.name,
-        new_name: newName,
-        status: "pending" as const,
-        risk_level: file.risk_level,
-        confidence: file.confidence,
-        requires_confirmation: requiresConfirmation,
-        suggested_action: file.suggested_action,
-        is_duplicate: file.is_duplicate,
-        reason: file.classification_reason,
-        selected_by_default: !requiresConfirmation,
-        is_executable: normalizedName.error === null,
-        blocking_reason: normalizedName.error ? "Changing a file extension is not allowed during organization." : undefined,
-        editable_new_name: normalizedName.error === null
-      };
-    })
-    .filter((preview) => normalizePathLike(preview.source_path) !== normalizePathLike(preview.target_path));
 }
 
 export function applyPreviewNameOverride(preview: OperationPreview, name?: string): OperationPreview {

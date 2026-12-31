@@ -1,3 +1,5 @@
+import { restorePane } from "../src/views/fileLibrary/workbench/useWorkbenchSession";
+import { serializeWorkspaceRestoreMetadata } from "../src/fileWorkspace/workspaceSession";
 import { describe, expect, it, vi } from "vitest";
 import { currentWorkbenchBrowsePath, FileWorkbenchModel, workbenchTargetKey } from "../src/views/fileLibrary/workbench/workbenchModel";
 import { FileLibraryExperienceController } from "../src/views/fileLibrary/fileLibraryExperience";
@@ -35,6 +37,25 @@ const defer = <T>() => {
 };
 
 describe("U2 independent workspace instances", () => {
+  it("never restores or suspends over a newer handoff while waiting for a hidden pane to resume", async () => {
+    const controller = new FileLibraryExperienceController();
+    const pending = defer<boolean>();
+    vi.spyOn(controller, "resume").mockReturnValueOnce(pending.promise);
+    const restore = vi.spyOn(controller, "restoreBrowse");
+    const suspend = vi.spyOn(controller, "suspend");
+    const saved = { id: "p", path: "C:/prior", restore: serializeWorkspaceRestoreMetadata({
+      kind: "browse", platform: "windows", routingHint: "C:/prior", displayHint: "prior",
+    }) };
+    expect(saved.restore).not.toBeNull();
+    const restoring = restorePane(controller, saved, false, () => false);
+    controller.workspace.session.invalidateRequests();
+    pending.resolve(true);
+    expect(await restoring).toBeNull();
+    expect(restore).not.toHaveBeenCalled();
+    expect(suspend).not.toHaveBeenCalled();
+    await controller.dispose();
+  });
+
   it("does not republish unchanged pane geometry during restoration", async () => {
     const root = new FileLibraryExperienceController();
     const model = new FileWorkbenchModel(root);

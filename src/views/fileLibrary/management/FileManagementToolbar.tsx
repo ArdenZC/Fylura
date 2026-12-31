@@ -2,13 +2,13 @@ import type { PanePlaces } from "../workbench/PathBar";
 import { useEffect, useLayoutEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { BATCH_RENAME_REQUEST_EVENT } from "../../../components/spotlight/commandRegistry";
-import { Brush, Clock3, Copy, Grid2X2, Scissors, ClipboardPaste, FolderInput, PackagePlus, Sparkles, Star, X, FolderOpen, MoreHorizontal, Package, File, FilePlus2, Check, AlertTriangle, ChevronRight, FolderPlus, Pencil, Trash2, ListOrdered } from "lucide-react";
+import { Brush, Clock3, Copy, Grid2X2, Scissors, ClipboardPaste, FolderInput, PackagePlus, Sparkles, Star, X, FolderOpen, MoreHorizontal, Package, FilePlus2, Check, AlertTriangle, ChevronRight, FolderPlus, Pencil, Trash2, ListOrdered } from "lucide-react";
 import { fileManagementApi as api, type TransferAction } from "../../../api/fileManagementApi";
 import { useOperationQueueStore } from "../../../store/useOperationQueueStore";
 import { useOrganizationPlanStore } from "../../../store/useOrganizationPlanStore";
 import { requestCleanupScopeHandoff, requestOrganizeScopeHandoff } from "../../../utils/workspaceHandoff";
 import { buttonGhost, buttonSecondary, cn } from "../../../utils/tw";
-import { BasketComparison, BasketMetadata } from "./BasketComparison";
+import { BasketList } from "./BasketComparison";
 import { displayPathWithoutNamespace, localizedStableError } from "../../../utils/viewHelpers";
 import { isBrowserMockEnabled } from "../../../utils/runtimeMode";
 import { CountBadge } from "../../../components/motion/CountBadge";
@@ -290,9 +290,12 @@ export function FileManagementToolbar({ docked = false, panePlaces }: {
       {state.basketOpen && <>
         <div className="fm-toolbar"><button className={buttonSecondary} disabled={busy || state.transferActive || !state.basketTotal} onClick={() => beginBasketTransfer("copy")}>{t("fmCopyBasket")}</button><button className={buttonSecondary} disabled={busy || state.transferActive || !state.basketTotal} onClick={() => beginBasketTransfer("move")}>{t("fmMoveBasket")}</button><button className={buttonGhost} disabled={busy || state.transferActive || !state.basketTotal} onClick={() => void run(async () => { await api.basketClear(); setBasketPage(0); await refreshBasket(0); })}>{t("fmClearBasket")}</button><button className={buttonGhost} disabled={busy || state.transferActive || !state.basket.some((entry) => entry.status !== "available")} onClick={() => void run(async () => { const invalid = state.basket.filter((entry) => entry.status !== "available"); await api.basketRemove({ entryIds: invalid.map((entry) => entry.id) }); await refreshBasket(basketPage); })}>{t("fmRemoveUnavailable")}</button></div>
         <p className="fm-muted">{t("fmBasketPersistent")}</p>
-        {state.basketTotal === 2 && <BasketComparison entries={state.basket} disabled={busy || state.transferActive} t={t} />}
-        {!state.basketTotal && <p className="fm-empty">{t("fmEmptyBasket")}</p>}
-        <ul className="fm-basket">{state.basket.map((entry) => <li key={entry.id}><File size={16}/><div className="min-w-0"><strong>{entry.name}</strong><p className="fm-path" title={displayPathWithoutNamespace(entry.path)}>{displayPathWithoutNamespace(entry.path)}</p><BasketMetadata entry={entry}/><p className="fm-item-status">{entry.status === "available" ? t("fmBasketStatusAvailable") : entry.status === "changed" ? t("fmBasketStatusChanged") : entry.status === "offline" ? t("fmBasketStatusOffline") : t("fmBasketStatusUnavailable")}</p></div><button className={buttonGhost} disabled={busy || state.transferActive} aria-label={`${t("fmRemove")} ${entry.name}`} onClick={() => void run(async () => { await api.basketRemove({ entryIds: [entry.id] }); await refreshBasket(basketPage); })}><X size={14}/></button></li>)}</ul>
+        <BasketList key={state.basketTotal} total={state.basketTotal} entries={state.basket}
+          disabled={busy || state.transferActive} t={t}
+          remove={id => void run(async () => {
+            await api.basketRemove({ entryIds: [id] });
+            await refreshBasket(basketPage);
+          })} />
         {pageControls(state.basketTotal, basketPage, setBasketPage)}
       </>}
       {panel === "results" && <>

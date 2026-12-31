@@ -2,6 +2,29 @@ use super::*;
 
 mod pdf_pages;
 
+pub(super) trait PdfCancellation {
+    fn cancelled(&self) -> bool;
+}
+
+impl PdfCancellation for CancellationToken {
+    fn cancelled(&self) -> bool {
+        self.is_cancelled()
+    }
+}
+
+impl PdfCancellation for AtomicBool {
+    fn cancelled(&self) -> bool {
+        self.load(Ordering::Acquire)
+    }
+}
+
+#[cfg(test)]
+impl PdfCancellation for Arc<AtomicBool> {
+    fn cancelled(&self) -> bool {
+        self.as_ref().cancelled()
+    }
+}
+
 pub(super) fn text_extraction(
     family: &str,
     bytes: Vec<u8>,
@@ -183,7 +206,7 @@ pub(super) fn pdf_text_extraction_with_limits(
     bytes: &[u8],
     policy: &ContentScopePolicyDto,
     deadline: Instant,
-    cancel: Option<&AtomicBool>,
+    cancel: Option<&dyn PdfCancellation>,
 ) -> Result<Extraction, DbError> {
     pdf_text_extraction_with_limits_and_hook(bytes, policy, deadline, cancel, None)
 }
@@ -192,7 +215,7 @@ pub(super) fn pdf_text_extraction_with_limits_and_hook(
     bytes: &[u8],
     policy: &ContentScopePolicyDto,
     deadline: Instant,
-    cancel: Option<&AtomicBool>,
+    cancel: Option<&dyn PdfCancellation>,
     work_hook: Option<&dyn Fn()>,
 ) -> Result<Extraction, DbError> {
     let blocked = |reason: &str| {
@@ -337,7 +360,7 @@ pub(super) fn pdf_text_extraction_with_limits_and_hook(
 pub(super) fn oversized_uncompressed_pdf_cmap_stream(
     object: &[u8],
     deadline: Instant,
-    cancel: Option<&AtomicBool>,
+    cancel: Option<&dyn PdfCancellation>,
 ) -> Result<bool, PdfStop> {
     let Some(stream_start) = find_pdf_keyword_bounded(object, b"stream", 0, deadline, cancel)?
     else {
@@ -406,9 +429,9 @@ pub(super) fn pdf_budget_check(
     offset: usize,
     length: usize,
     deadline: Instant,
-    cancel: Option<&AtomicBool>,
+    cancel: Option<&dyn PdfCancellation>,
 ) -> Result<(), PdfStop> {
-    if cancel.is_some_and(|value| value.load(Ordering::Relaxed)) {
+    if cancel.is_some_and(PdfCancellation::cancelled) {
         return Err(PdfStop::Cancelled);
     }
     if Instant::now() > deadline {
@@ -422,7 +445,7 @@ pub(super) fn find_pdf_object_start_bounded(
     bytes: &[u8],
     from: usize,
     deadline: Instant,
-    cancel: Option<&AtomicBool>,
+    cancel: Option<&dyn PdfCancellation>,
 ) -> Result<Option<usize>, PdfStop> {
     let mut index = from;
     while index + 3 < bytes.len() {
@@ -491,7 +514,7 @@ pub(super) fn find_pdf_token_bounded(
     token: &[u8],
     from: usize,
     deadline: Instant,
-    cancel: Option<&AtomicBool>,
+    cancel: Option<&dyn PdfCancellation>,
 ) -> Result<Option<usize>, PdfStop> {
     if token.is_empty() {
         return Ok(Some(from.min(bytes.len())));
@@ -519,7 +542,7 @@ pub(super) fn find_pdf_keyword_bounded(
     token: &[u8],
     from: usize,
     deadline: Instant,
-    cancel: Option<&AtomicBool>,
+    cancel: Option<&dyn PdfCancellation>,
 ) -> Result<Option<usize>, PdfStop> {
     if token.is_empty() {
         return Ok(Some(from.min(bytes.len())));
@@ -573,7 +596,7 @@ pub(super) fn contains_pdf_token_bounded(
     bytes: &[u8],
     token: &[u8],
     deadline: Instant,
-    cancel: Option<&AtomicBool>,
+    cancel: Option<&dyn PdfCancellation>,
 ) -> Result<bool, PdfStop> {
     Ok(find_pdf_token_bounded(bytes, token, 0, deadline, cancel)?.is_some())
 }
@@ -582,7 +605,7 @@ pub(super) fn pdf_stream_data_start_bounded(
     bytes: &[u8],
     mut index: usize,
     deadline: Instant,
-    cancel: Option<&AtomicBool>,
+    cancel: Option<&dyn PdfCancellation>,
 ) -> Result<usize, PdfStop> {
     while index < bytes.len() && (bytes[index] == b' ' || bytes[index] == b'\t') {
         pdf_budget_check(index, bytes.len(), deadline, cancel)?;
@@ -607,7 +630,7 @@ fn parse_pdf_text_stream(
     maps: &pdf_pages::Maps,
     state: &mut pdf_pages::TextState,
     deadline: Instant,
-    cancel: Option<&AtomicBool>,
+    cancel: Option<&dyn PdfCancellation>,
 ) -> Result<(), PdfStop> {
     let empty = HashMap::new();
     let mut index = 0_usize;
@@ -737,7 +760,7 @@ pub(super) fn parse_pdf_cmap(
     cmap: &mut HashMap<Vec<u8>, String>,
     decoded_bytes: &mut usize,
     deadline: Instant,
-    cancel: Option<&AtomicBool>,
+    cancel: Option<&dyn PdfCancellation>,
 ) -> Result<(), PdfStop> {
     if stream.len() > PDF_MAX_CMAP_DECODED_BYTES {
         return Err(PdfStop::Limit(

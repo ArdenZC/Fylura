@@ -211,7 +211,7 @@ impl<'a> Graph<'a> {
         bytes: &'a [u8],
         streams: &'a [Vec<u8>],
         deadline: Instant,
-        cancel: Option<&AtomicBool>,
+        cancel: Option<&dyn PdfCancellation>,
     ) -> Result<Ref, PdfStop> {
         let Some(end) = bytes.trim_ascii_end().strip_suffix(b"%%EOF") else {
             return self.unindexed(bytes);
@@ -362,7 +362,7 @@ impl<'a> Graph<'a> {
         active: Entries,
         streams: &'a [Vec<u8>],
         deadline: Instant,
-        cancel: Option<&AtomicBool>,
+        cancel: Option<&dyn PdfCancellation>,
     ) -> Result<(), PdfStop> {
         let mut packed = HashSet::new();
         for (&id, &entry) in &active {

@@ -1,10 +1,11 @@
 //! Select text streams from a single, unambiguous page tree. This is only
 //! for Content Understanding, never the PDF viewer. Unsupported revisions
 //! must not fall back to scraping every stream in physical file order.
-use super::{pdf_budget_check, PdfStop, PDF_MAX_OBJECTS, PDF_MAX_TEMP_BUFFER_BYTES};
+use super::{
+    pdf_budget_check, PdfCancellation, PdfStop, PDF_MAX_OBJECTS, PDF_MAX_TEMP_BUFFER_BYTES,
+};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
-    sync::atomic::AtomicBool,
     time::Instant,
 };
 
@@ -198,7 +199,7 @@ impl<'a> Graph<'a> {
         streams: &'a [Vec<u8>],
         max_pages: i64,
         deadline: Instant,
-        cancel: Option<&AtomicBool>,
+        cancel: Option<&dyn PdfCancellation>,
     ) -> Result<Vec<Page<'a>>, PdfStop> {
         let root = self.select_revision(bytes, streams, deadline, cancel)?;
         let mut count = 0;

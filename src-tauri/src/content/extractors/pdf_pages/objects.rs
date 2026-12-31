@@ -22,7 +22,7 @@ fn stream_end(
     start: usize,
     length: &Value<'_>,
     deadline: Instant,
-    cancel: Option<&AtomicBool>,
+    cancel: Option<&dyn PdfCancellation>,
 ) -> Result<(usize, usize), PdfStop> {
     let end = match length {
         Value::Atom(n) => {
@@ -65,7 +65,7 @@ impl<'a> Graph<'a> {
         offset: usize,
         index: usize,
         deadline: Instant,
-        cancel: Option<&AtomicBool>,
+        cancel: Option<&dyn PdfCancellation>,
     ) -> Result<Frame<'a>, PdfStop> {
         let mut header = &bytes[offset..bytes.len().min(offset + PDF_MAX_TEMP_BUFFER_BYTES + 16)];
         let header_end = offset + header.len();
@@ -126,13 +126,13 @@ pub(in crate::content::extractors) struct StreamBudget<'a> {
     available: usize,
     max_input: usize,
     deadline: Instant,
-    cancel: Option<&'a AtomicBool>,
+    cancel: Option<&'a dyn PdfCancellation>,
 }
 impl<'a> StreamBudget<'a> {
     pub fn new(
         policy: &ContentScopePolicyDto,
         deadline: Instant,
-        cancel: Option<&'a AtomicBool>,
+        cancel: Option<&'a dyn PdfCancellation>,
     ) -> Self {
         Self {
             available: pdf_decompressed_limit(policy),

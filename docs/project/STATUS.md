@@ -1,5 +1,11 @@
 # Fylura Project Status
 
+2026-12-31 · Phase 4 review candidate `codex/phase4-core-backend` at `cc7bf85a` builds on phase 3 `06635c89` and [phase 2 Draft #663](https://github.com/ArdenZC/Fylura/pull/663) at `d2c918bc`. The verified master is `b8702b58`. Keep Schema 53 on the stacked candidates. Reconcile each actual merge before targeting the next phase at master. No production data migration, merge or release approval. RELEASE=NO_GO.
+
+[Phase 4 implementation and measurements](../remediation/LEGACY_RETIREMENT_PLAN.md#pre-release-phase-4) cover R16–R22. Remaining blockers include five Windows symlink fixture failures (OS 1314), installed multi-session and cloud behavior, crash recovery and Apple Silicon acceptance in [#487](https://github.com/ArdenZC/Fylura/issues/487). Preserve [#637](https://github.com/ArdenZC/Fylura/pull/637) for SIGBUS diagnosis. Owner and ChatGPT source review pending.
+
+## Earlier candidate snapshots
+
 2026-12-31 · Phase 2 integration on `codex/phase2-integrated-classification` uses [#662](https://github.com/ArdenZC/Fylura/pull/662) as merged in `b8702b58`. The old branch remains a historical candidate. Q-1 and Q-2 separate queue receipts from live assessment, protect user corrections and isolate unreviewed learning. [Integration evidence](../remediation/LEGACY_RETIREMENT_PLAN.md#phase-2-integration-after-662) records remaining checks. Schema 52. RELEASE=NO_GO.
 
 2026-12-31 · Pre-release phase 3 is a Windows candidate on `codex/phase3-integrated-database`. R11–R15 introduce [Schema 53](DECISIONS/0021-schema-53-baseline.md) with a direct installation path, preserved upgrades through 52, selective Library reads and bounded index reclamation. It integrates the phase 2 candidate at `d2c918bc` on #662 as merged at `b8702b58`. Recheck the actual phase 2 merge before creating the phase 3 Draft. No Owner database was migrated. [Phase 3 evidence and gaps](../remediation/LEGACY_RETIREMENT_PLAN.md#pre-release-phase-3) include two Windows symlink fixture failures. RELEASE=NO_GO.

@@ -85,6 +85,14 @@ owns keyboard intent; mutation refresh is routed to affected pane projections.
 
 Managed AI admission returns queued and skipped counts with the first blocker. A job needs the current volume, source, membership, provider, fingerprint, matching completed job and item before its assessment can populate Query V2 detail or an Organization Plan. The worker bumps the existing library revision in the completion transaction. List filters and sorts remain deterministic file metadata. Current corrections are review-only inputs. Preview, decision CAS and journal authority remain in force. Historical learned rows have no review evidence and stay outside rule loading and prompts. Rule Repository V2 remains the user rule writer.
 
+### Phase 4 backend responsibilities
+
+- Global Index still owns source authorization, coverage and committed prefixes. MFT resolution and Spotlight caches may request recovery but cannot publish coverage. The single recursive walker feeds the existing sink. A legacy path-only hint can at most navigate to an unverified parent. Opening or revealing a target requires native identity. The Windows pipe watchdog owns only registered transport calls.
+- File Library and Watcher use `fs_safety::physical` for observations. A local observation does not grant content or mutation rights. The scheduler owns resource leases. Exit keeps pending joins and signals workers before waiting. A timeout never authorizes an update or marks a live writer stopped.
+- Operation Preview owns manual rename decisions. The main window may request batched previews. Only an explicit manual draft can change an extension. Organization dry-run and Windows previews use `db::queries::destination` for the verified ancestor and remaining name components. A reservation detects collisions and does not authorize mutation. The journal and Safe Trash revalidate publication separately from recovery.
+- Analysis owns allocation evidence and finding revisions. Managed AI advisory publication keeps the run, detectors, policy, scope and coverage checks and tests each finding in the write transaction. Content reads hash during bounded reads. The Content Run transaction rejects cancellation or revoked scope before publishing text and FTS. Provider send still requires independent revalidation.
+- Preview Asset Registry and MaterializationReadGate retain byte ownership. The PDF page graph selects current streams, EPUB resolves decoded archive members, and media responses reuse the gated range path. No additional preview registry, persisted task queue or schema revision.
+
 ## W1-to-W2 consumer boundary
 
 W1 runtime contracts are not consumer-ready merely because a type or backend command exists. Before W2 shared presentation work, each public producer and consumer proved that it could carry the owning authority and lifetime:

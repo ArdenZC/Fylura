@@ -2,7 +2,6 @@ import { useCallback } from "react";
 import { useCommandContext, useI18nContext, useNavigationContext } from "../contexts/AppContexts";
 import { tauriApi } from "../api/tauriApi";
 import { useFileLibraryInspectorStore, useFileLibrarySelectionStore } from "../store/useFileLibraryV2Store";
-import type { FileRecord } from "../types/domain";
 import { projectAcceptedFileLibraryActivation } from "../utils/fileLibraryActivation";
 import { recentFileParent } from "../utils/recentFileLocation";
 import { useOptionalFileLibraryExperience } from "../views/fileLibrary/FileLibraryExperienceProvider";
@@ -13,7 +12,7 @@ export function useOpenRecentFile() {
   const { setView, onError } = useNavigationContext();
   const { t } = useI18nContext();
 
-  return useCallback(async (file: Pick<FileRecord, "id" | "path">) => {
+  return useCallback(async (file: { id: string }) => {
     if (!controller) { onError(t("wbNavigationFailed")); return; }
     setView("library");
     const { session } = controller.workspace;
@@ -38,6 +37,8 @@ export function useOpenRecentFile() {
       if (session.isEpochCurrent(epoch)) onError(t("wbNavigationFailed"));
       return;
     }
+    // The routing lookup predates Browse admission. Let the Inspector load
+    // the current detail under its own request epoch after navigation.
     projectAcceptedFileLibraryActivation(file.id, {
       setExplicitSelection: useFileLibrarySelectionStore.getState().setExplicit,
       loadDetail: useFileLibraryInspectorStore.getState().loadDetail

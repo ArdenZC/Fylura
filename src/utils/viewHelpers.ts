@@ -1,29 +1,7 @@
-import type { AppSnapshot, FileQuery, FileRecord, LibraryScope, OperationPreview } from "../types/domain";
+import type { LibraryScope, OperationPreview } from "../types/domain";
 import type { Translator } from "../types/ui";
 export { preferredLanguage, preferredTheme } from "./uiPreferences";
 import { DEFAULT_SEARCH_HOTKEY, formatHotkeyLabel } from "./hotkeys";
-
-export function filterFiles(files: FileRecord[], query: FileQuery): FileRecord[] {
-  const search = query.search?.toLowerCase().trim();
-  const filtered = files.filter((file) => {
-    if (search && !`${file.name} ${file.path} ${file.context}`.toLowerCase().includes(search)) return false;
-    if (query.fileType && query.fileType !== "All" && file.file_type !== query.fileType) return false;
-    if (query.purpose && query.purpose !== "All" && file.purpose !== query.purpose) return false;
-    if (query.lifecycle && query.lifecycle !== "All" && file.lifecycle !== query.lifecycle) return false;
-    if (query.riskLevel && query.riskLevel !== "All" && file.risk_level !== query.riskLevel) return false;
-    if (query.onlyNeedsConfirmation && !file.requires_confirmation) return false;
-    return true;
-  });
-
-  const sortBy = query.sortBy ?? "modified_at";
-  const direction = query.sortDirection === "asc" ? 1 : -1;
-  return [...filtered].sort((a, b) => {
-    const left = a[sortBy];
-    const right = b[sortBy];
-    if (typeof left === "number" && typeof right === "number") return (left - right) * direction;
-    return String(left).localeCompare(String(right)) * direction;
-  });
-}
 
 export function splitDisplaySize(label: string) {
   const [value, ...unitParts] = label.split(" ");
@@ -268,31 +246,8 @@ function isWindowsPathLike(value: string): boolean {
   return /^[a-z]:\//i.test(value) || value.startsWith("//");
 }
 
-export function fileBelongsToRoots(file: FileRecord, roots: string[]): boolean {
-  const filePath = normalizePathLike(file.path);
-  return roots.some((root) => {
-    const normalizedRoot = normalizePathLike(root);
-    return filePath === normalizedRoot || filePath.startsWith(`${normalizedRoot}/`);
-  });
-}
-
 export function samePathLike(left: string, right: string): boolean {
   return normalizePathLike(left) === normalizePathLike(right);
-}
-
-export function sumUniqueDiskTotal(roots: AppSnapshot["scanRoots"]): number {
-  const seen = new Set<string>();
-  let total = 0;
-  for (const root of roots) {
-    const value = Number(root.disk_total_size ?? 0);
-    if (!value) continue;
-    const normalized = normalizePathLike(root.path);
-    const volume = normalized.match(/^[a-z]:/)?.[0] ?? normalized.split("/")[0] ?? normalized;
-    if (seen.has(volume)) continue;
-    seen.add(volume);
-    total += value;
-  }
-  return total;
 }
 
 export function prefersDarkScheme(): boolean {

@@ -128,7 +128,8 @@ pub(super) fn check_file(file: &File) -> Result<(), String> {
 #[cfg(test)]
 pub(super) fn own_fixture(data: &Path, cache: &Path) {
     use windows_sys::Win32::{
-        Security::Authorization::SetSecurityInfo, Storage::FileSystem::WRITE_OWNER,
+        Security::Authorization::SetSecurityInfo,
+        Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE, WRITE_OWNER},
     };
     let mut sid = user(unsafe { GetCurrentProcess() }).unwrap();
     let mut work = vec![data.to_owned(), cache.to_owned()];
@@ -145,17 +146,25 @@ pub(super) fn own_fixture(data: &Path, cache: &Path) {
                     .map(|entry| entry.unwrap().path()),
             );
         }
-        let file = OpenOptions::new()
-            .access_mode(READ_CONTROL | WRITE_OWNER)
-            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
-            .open(path)
-            .unwrap();
-        assert!(!crate::app_data::redirected(&file.metadata().unwrap()));
+        let open = |access| {
+            let file = OpenOptions::new()
+                .access_mode(access)
+                .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+                .open(&path)
+                .unwrap();
+            assert!(!crate::app_data::redirected(&file.metadata().unwrap()));
+            file
+        };
+        // Ordinary users can already own the fixture without WRITE_OWNER.
+        // Keep the checked handle open while fixing elevated fixtures.
+        let file = open(READ_CONTROL);
         if check_file(&file).is_err() {
+            let writable = open(READ_CONTROL | WRITE_OWNER);
             assert_eq!(
                 unsafe {
                     SetSecurityInfo(
-                        file.as_raw_handle(),
+                        writable.as_raw_handle(),
                         SE_FILE_OBJECT,
                         OWNER_SECURITY_INFORMATION,
                         sid.as_mut_ptr().cast(),

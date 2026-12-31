@@ -643,6 +643,22 @@ describe("W4-04 package NSIS lifecycle", () => {
     expect(verifier).toContain("if ($script:taskRootCreated -and (Test-Path -LiteralPath $taskRoot))");
   });
 
+  it("models user ownership for every disposable cleanup target before uninstall", () => {
+    const verifier = fs.readFileSync(nsisLifecycleRuntimeScriptPath, "utf8");
+    const start = verifier.indexOf("$fixtureOwner =");
+    const end = verifier.indexOf("$deleteOnly = Invoke-Uninstaller");
+    expect(start).toBeGreaterThan(verifier.indexOf("$seedOutput ="));
+    expect(end).toBeGreaterThan(start);
+    const ownership = verifier.slice(start, end);
+    expect(ownership).toContain("foreach ($fixture in @($data, $files.database, $cache, $logDirectory, $files.log))");
+    expect(ownership).toContain("Unexpected cleanup fixture owner.");
+    expect(ownership.indexOf("[IO.FileAttributes]::ReparsePoint")).toBeGreaterThan(0);
+    expect(ownership.indexOf("Set-Acl -LiteralPath $fixture")).toBeGreaterThan(
+      ownership.indexOf("[IO.FileAttributes]::ReparsePoint"),
+    );
+    expect(ownership).not.toContain("-Recurse");
+  });
+
   it("runs focused destructive uninstall coverage directly in the disposable hosted VM", () => {
     const verifier = fs.readFileSync(nsisLifecycleRuntimeScriptPath, "utf8");
     const workflow = fs.readFileSync(path.join(repositoryRoot, ".github", "workflows", "ci.yml"), "utf8");

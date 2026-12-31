@@ -213,6 +213,74 @@ fn literal_subtree_repair_keeps_child_identity_and_rejects_siblings_or_another_v
 }
 
 #[test]
+fn folded_nested_sibling_cannot_be_remapped_by_normalized_prefix() {
+    let (db, old, new) = fixture(SECOND, NEW);
+    let mut plan = RenamePlan::start(&db, "v", &old, &new).unwrap().unwrap();
+    let path = r"Z:\ONE\Archive[1]%_\nested\private.txt";
+    let id = insert(&db, "0001000000000041", "0001000000000039", path, false);
+    assert!(next(&mut plan, &db).is_none());
+    assert_eq!(
+        Database::get_global_entry_on(&db, &id)
+            .unwrap()
+            .unwrap()
+            .path,
+        path
+    );
+}
+
+#[test]
+#[ignore = "explicit 100k SQLite subtree profile without native volume access"]
+fn profile_100k_incremental_subtree() {
+    let (db, old, new) = fixture(SECOND, NEW);
+    db.execute_batch("BEGIN").unwrap();
+    for i in 0..100_000 {
+        insert(
+            &db,
+            &format!("{:016x}", 100 + i),
+            ROOT,
+            &format!(r"{OLD}\f{i}.txt"),
+            false,
+        );
+    }
+    db.execute_batch("COMMIT").unwrap();
+    let start = std::time::Instant::now();
+    let mut plan = RenamePlan::start(&db, "v", &old, &new).unwrap().unwrap();
+    let (mut changed, mut pages, mut longest) = (0, 0, 0);
+    loop {
+        let at = std::time::Instant::now();
+        let batch = next(&mut plan, &db).unwrap();
+        assert!(plan.admits(
+            &batch,
+            &vec![Decision::Include; batch.observations.len()],
+            1
+        ));
+        db.execute_batch("BEGIN").unwrap();
+        publish(&batch, &db);
+        db.execute_batch("COMMIT").unwrap();
+        changed += batch.updates().len();
+        pages += 1;
+        longest = longest.max(at.elapsed().as_micros());
+        assert!(pages < 300);
+        if batch.complete {
+            break;
+        }
+    }
+    println!(
+        "subtree changed={changed} pages={pages} max_page_us={longest} elapsed_ms={}",
+        start.elapsed().as_millis()
+    );
+    assert_eq!(changed, 100_000);
+    let count: i64 = db
+        .query_row(
+            "SELECT count(*) FROM global_entries WHERE instr(path,?1)=1",
+            [format!(r"{NEW}\")],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(count, 100_000);
+}
+
+#[test]
 fn ambiguous_parents_scope_changes_or_reparse_points_require_recovery() {
     for (parent, path) in [
         (FIRST, NEW),

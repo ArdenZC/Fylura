@@ -744,8 +744,8 @@ impl Plan<'_> {
                     true
                 } else if pos.tier >= 4 && !pos.bm25 && !infix {
                     fuzzy_tier(
-                        &row.name.to_lowercase(),
-                        &row.extension.to_lowercase(),
+                        &canonical::key(&row.name),
+                        &canonical::key(&row.extension),
                         &normalized,
                     ) == pos.tier
                 } else {

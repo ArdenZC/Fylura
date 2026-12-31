@@ -3,6 +3,7 @@ use crate::global_index::coordinator::{GlobalIndexError, GlobalIndexSink};
 use crate::global_index::models::{
     GlobalEntryInput, GlobalSourceDescriptor, PROVIDER_WINDOWS_MFT_USN,
 };
+#[cfg(test)]
 use std::collections::HashMap;
 mod paths;
 use paths::MftPathResolver;
@@ -314,6 +315,7 @@ fn stream_mft_records(
     let defer_metadata = sink.defer_initial_mft_metadata(&source.volume.id);
     let batch_size = mft_emit_batch_size();
     let mut batch = Vec::with_capacity(batch_size);
+    let mut output = vec![0u8; ENUM_BUFFER_SIZE];
     loop {
         if cancel.load(Ordering::Acquire) {
             return Err(GlobalIndexError::Paused);
@@ -329,7 +331,6 @@ fn stream_mft_records(
                 std::mem::size_of::<MFT_ENUM_DATA_V0>(),
             )
         };
-        let mut output = vec![0u8; ENUM_BUFFER_SIZE];
         let page_started = Instant::now();
         let page_result: Result<Option<(u64, Vec<MftRecord>)>, GlobalIndexError> = (|| {
             let bytes = match unsafe {

@@ -60,8 +60,11 @@ impl MftPathResolver {
         cancel: &AtomicBool,
         mut emit: impl FnMut(MftRecord, String) -> Result<(), GlobalIndexError>,
     ) -> Result<(), GlobalIndexError> {
-        let mut queue = VecDeque::from([record]);
-        while let Some(record) = queue.pop_front() {
+        // Most rows have a known parent. Allocate a work queue only if
+        // this row actually releases deferred descendants.
+        let mut first = Some(record);
+        let mut queue = VecDeque::new();
+        while let Some(record) = first.take().or_else(|| queue.pop_front()) {
             if cancel.load(Ordering::Acquire) {
                 return Err(GlobalIndexError::Paused);
             }
@@ -98,8 +101,18 @@ impl MftPathResolver {
                 continue;
             };
 
+            if !is_directory {
+                emit(record, path)?;
+                continue;
+            }
             let file_reference = record.file_reference.clone();
-            if is_directory && !self.directory_paths.contains_key(&file_reference) {
+            if let Some(known) = self.directory_paths.get(&file_reference) {
+                if *known != path {
+                    return Err(mft_integrity_error(
+                        "MFT conflicting directory parent or spelling",
+                    ));
+                }
+            } else {
                 let cost = 128 + file_reference.len() + path.len();
                 if self.directory_paths.len() >= DIRECTORY_LIMIT
                     || self.directory_bytes.saturating_add(cost) > DIRECTORY_BYTES
@@ -111,16 +124,14 @@ impl MftPathResolver {
                     .insert(file_reference.clone(), path.clone());
             }
             emit(record, path)?;
-            if is_directory {
-                if let Some(children) = self.pending_by_parent.remove(&file_reference) {
-                    self.pending_records = self.pending_records.saturating_sub(children.len());
-                    for child in children {
-                        if cancel.load(Ordering::Acquire) {
-                            return Err(GlobalIndexError::Paused);
-                        }
-                        self.pending_bytes -= pending_cost(&child);
-                        queue.push_back(child);
+            if let Some(children) = self.pending_by_parent.remove(&file_reference) {
+                self.pending_records = self.pending_records.saturating_sub(children.len());
+                for child in children {
+                    if cancel.load(Ordering::Acquire) {
+                        return Err(GlobalIndexError::Paused);
                     }
+                    self.pending_bytes -= pending_cost(&child);
+                    queue.push_back(child);
                 }
             }
         }
@@ -140,6 +151,18 @@ mod tests {
             reason: 0,
             attributes: FILE_ATTRIBUTE_DIRECTORY,
         }
+    }
+    #[test]
+    fn conflicting_directory_spellings_cannot_redirect_subsequent_children() {
+        let mut paths = MftPathResolver::new("C:\\");
+        let mut folder = entry("0000000000000005", "10");
+        folder.name = "Data".into();
+        assert_eq!(paths.push(folder.clone()).len(), 1);
+        folder.name = "DATA".into();
+        assert!(matches!(
+            paths.resolve(folder, &AtomicBool::new(false), |_, _| panic!()),
+            Err(GlobalIndexError::RebuildRequired(_))
+        ));
     }
     #[test]
     fn rejects_over_budget_before_emission_or_checkpoint() {
@@ -165,6 +188,33 @@ mod tests {
             ));
         }
     }
+    #[test]
+    #[ignore = "explicit synthetic 100k cancellation checkpoint measurement"]
+    fn profile_100k_mft_release_cancel() {
+        let mut paths = MftPathResolver::new("C:\\");
+        let cancel = AtomicBool::new(false);
+        for i in 0..100_000 {
+            let mut child = entry("10", &format!("file{i}"));
+            child.attributes = 0;
+            paths.resolve(child, &cancel, |_, _| panic!()).unwrap();
+        }
+        let budget = paths.pending_bytes;
+        let mut signalled = None;
+        let mut count = 0;
+        let result = paths.resolve(entry("0000000000000005", "10"), &cancel, |_, _| {
+            count += 1;
+            if count == 128 {
+                signalled = Some(std::time::Instant::now());
+                cancel.store(true, Ordering::Release);
+            }
+            Ok(())
+        });
+        let delay = signalled.unwrap().elapsed().as_nanos();
+        assert!(matches!(result, Err(GlobalIndexError::Paused)));
+        assert_eq!(count, 128);
+        println!("mft pending_estimate_bytes={budget} emitted={count} cancel_return_ns={delay}");
+    }
+
     #[test]
     fn releasing_children_refunds_budget_and_observes_cancel_during_fanout() {
         for cancel_now in [true, false] {

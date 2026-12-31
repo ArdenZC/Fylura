@@ -208,16 +208,11 @@ pub(super) fn pdf_text_extraction_with_limits_and_hook(
     if bytes.len() < 5 || !bytes.starts_with(b"%PDF-") {
         return blocked("content_pdf_invalid");
     }
-    // Standard encrypted PDFs may declare /Encrypt only in the trailer.
-    match contains_pdf_token_bounded(bytes, b"/Encrypt", deadline, cancel) {
-        Ok(true) => return blocked("content_encrypted_document"),
-        Ok(false) => {}
-        Err(stop) => return Ok(pdf_stop_extraction(stop)),
-    }
     let mut accumulator = PdfTextAccumulator::new(policy.max_chars.max(0) as usize);
     let mut objects = 0_usize;
-    let mut decompressed = 0_usize;
-    let mut streams = Vec::<Vec<u8>>::new();
+    let mut budget = pdf_pages::objects::StreamBudget::new(policy, deadline, cancel);
+    let mut control = Vec::new();
+    let mut pending = Vec::new();
     let mut graph = pdf_pages::Graph::new();
     let mut offset = 5_usize;
     let mut work_started = false;
@@ -236,110 +231,31 @@ pub(super) fn pdf_text_extraction_with_limits_and_hook(
         if let Err(stop) = pdf_budget_check(obj_start, bytes.len(), deadline, cancel) {
             return Ok(pdf_stop_extraction(stop));
         }
-        let endobj = match find_pdf_token_bounded(bytes, b"endobj", obj_start + 3, deadline, cancel)
-        {
-            Ok(Some(value)) => value,
-            Ok(None) => break,
-            Err(stop) => return Ok(pdf_stop_extraction(stop)),
-        };
-        objects = objects.saturating_add(1);
+        objects += 1;
         if objects > PDF_MAX_OBJECTS {
             return blocked("content_pdf_object_limit_exceeded");
         }
-        let object = &bytes[obj_start..endobj];
-        match oversized_uncompressed_pdf_cmap_stream(object, deadline, cancel) {
-            Ok(true) => return blocked("content_pdf_cmap_decoded_byte_limit_exceeded"),
-            Ok(false) => {}
+        let frame = match graph.read_object(bytes, obj_start, pending.len(), deadline, cancel) {
+            Ok(frame) => frame,
             Err(stop) => return Ok(pdf_stop_extraction(stop)),
-        }
-
-        let mut local = 0_usize;
-        let mut header = object;
-        let mut stream_index = None;
-        let mut raw = None;
-        while let Some(stream_rel) =
-            match find_pdf_keyword_bounded(object, b"stream", local, deadline, cancel) {
-                Ok(value) => value,
-                Err(stop) => return Ok(pdf_stop_extraction(stop)),
-            }
-        {
-            if let Err(stop) =
-                pdf_budget_check(obj_start + stream_rel, bytes.len(), deadline, cancel)
-            {
-                return Ok(pdf_stop_extraction(stop));
-            }
-            let data_start = pdf_stream_data_start(object, stream_rel + b"stream".len());
-            let endstream =
-                match find_pdf_token_bounded(object, b"endstream", data_start, deadline, cancel) {
-                    Ok(Some(value)) => value,
-                    Ok(None) => return blocked("content_pdf_invalid"),
+        };
+        offset = frame.end;
+        if let Some(data) = frame.data {
+            if data.control {
+                match budget.decode(&data) {
+                    Ok(decoded) => control.push(decoded),
                     Err(stop) => return Ok(pdf_stop_extraction(stop)),
-                };
-            let stream = &object[data_start..endstream];
-            raw = Some(stream);
-            if stream.len() > policy.max_bytes.max(0) as usize {
-                return blocked("content_decompressed_byte_limit_exceeded");
-            }
-            if stream_index.replace(streams.len()).is_some() {
-                return blocked("content_pdf_ambiguous_revision");
-            }
-            let dictionary = &object[..stream_rel];
-            header = dictionary;
-            let flate =
-                match contains_pdf_token_bounded(dictionary, b"/FlateDecode", deadline, cancel) {
-                    Ok(value) => value,
-                    Err(stop) => return Ok(pdf_stop_extraction(stop)),
-                };
-            if flate {
-                let mut decoder = ZlibDecoder::new(stream);
-                let mut decoded = Vec::new();
-                let mut chunk = [0_u8; 8192];
-                loop {
-                    if let Err(stop) =
-                        pdf_budget_check(obj_start + data_start, bytes.len(), deadline, cancel)
-                    {
-                        return Ok(pdf_stop_extraction(stop));
-                    }
-                    let read = decoder
-                        .read(&mut chunk)
-                        .map_err(|_| DbError::Validation("content_pdf_invalid".into()))?;
-                    if read == 0 {
-                        break;
-                    }
-                    decompressed = decompressed.saturating_add(read);
-                    if decompressed > pdf_decompressed_limit(policy) {
-                        return blocked("content_pdf_decompressed_byte_limit_exceeded");
-                    }
-                    decoded.extend_from_slice(&chunk[..read]);
-                    if decoded.len() > pdf_decompressed_limit(policy) {
-                        return blocked("content_pdf_decompressed_byte_limit_exceeded");
-                    }
                 }
-                streams.push(decoded);
             } else {
-                decompressed = decompressed.saturating_add(stream.len());
-                if decompressed > pdf_decompressed_limit(policy) {
-                    return blocked("content_pdf_decompressed_byte_limit_exceeded");
-                }
-                streams.push(stream.to_vec());
+                control.push(Vec::new());
             }
-            local = endstream.saturating_add(b"endstream".len());
+            pending.push(data);
         }
-        if let Err(stop) = graph.insert(
-            obj_start,
-            endobj + b"endobj".len(),
-            header,
-            stream_index,
-            raw,
-        ) {
-            return Ok(pdf_stop_extraction(stop));
-        }
-        offset = endobj.saturating_add(b"endobj".len());
     }
     if objects == 0 {
         return blocked("content_pdf_invalid");
     }
-    let selected = match graph.pages(bytes, &streams, policy.max_pages, deadline, cancel) {
+    let selected = match graph.pages(bytes, &control, policy.max_pages, deadline, cancel) {
         Ok(value) => value,
         Err(stop) => return Ok(pdf_stop_extraction(stop)),
     };
@@ -347,16 +263,21 @@ pub(super) fn pdf_text_extraction_with_limits_and_hook(
     let mut cmap_decoded_bytes = 0_usize;
     let mut entries = 0;
     // Do not interpret stale revision streams as Unicode maps.
-    let mut used = vec![false; streams.len()];
+    let mut used = vec![false; pending.len()];
     for page in &selected {
         for &index in page.streams.iter().chain(page.fonts.values()) {
             used[index] = true;
         }
     }
-    for (index, stream) in streams.iter().enumerate() {
+    let mut streams = vec![Vec::new(); pending.len()];
+    for (index, stream) in streams.iter_mut().enumerate() {
         if !used[index] {
             continue;
         }
+        *stream = match budget.decode(&pending[index]) {
+            Ok(decoded) => decoded,
+            Err(stop) => return Ok(pdf_stop_extraction(stop)),
+        };
         let has_bfchar = match find_pdf_token_bounded(stream, b"beginbfchar", 0, deadline, cancel) {
             Ok(value) => value.is_some(),
             Err(stop) => return Ok(pdf_stop_extraction(stop)),
@@ -409,6 +330,7 @@ pub(super) fn pdf_text_extraction_with_limits_and_hook(
     })
 }
 
+#[cfg(test)]
 pub(super) fn oversized_uncompressed_pdf_cmap_stream(
     object: &[u8],
     deadline: Instant,
@@ -651,21 +573,6 @@ pub(super) fn contains_pdf_token_bounded(
     cancel: Option<&AtomicBool>,
 ) -> Result<bool, PdfStop> {
     Ok(find_pdf_token_bounded(bytes, token, 0, deadline, cancel)?.is_some())
-}
-
-pub(super) fn pdf_stream_data_start(bytes: &[u8], mut index: usize) -> usize {
-    while index < bytes.len() && (bytes[index] == b' ' || bytes[index] == b'\t') {
-        index += 1;
-    }
-    if bytes.get(index) == Some(&b'\r') {
-        index += 1;
-        if bytes.get(index) == Some(&b'\n') {
-            index += 1;
-        }
-    } else if bytes.get(index) == Some(&b'\n') {
-        index += 1;
-    }
-    index
 }
 
 pub(super) fn pdf_stream_data_start_bounded(

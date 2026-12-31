@@ -269,6 +269,9 @@ impl<'a> Graph<'a> {
                 } else {
                     self.stream_section(offset, streams, &mut budget)?
                 };
+            if trailer.field(b"/Encrypt").is_some() {
+                return Err(PdfStop::Limit("content_encrypted_document"));
+            }
             let size = trailer.int_field(b"/Size")?;
             let previous = trailer.field(b"/Prev").map(Value::integer).transpose()?;
             if size > *latest_size.get_or_insert(size) {
@@ -290,6 +293,9 @@ impl<'a> Graph<'a> {
                     return Err(AMBIGUOUS);
                 }
                 let (supplement, dict, _) = self.stream_section(pos, streams, &mut budget)?;
+                if dict.field(b"/Encrypt").is_some() {
+                    return Err(PdfStop::Limit("content_encrypted_document"));
+                }
                 if dict.int_field(b"/Size")? != size
                     || (dict.field(b"/Prev").is_some()
                         && dict.field(b"/Prev").map(Value::integer).transpose()? != previous)

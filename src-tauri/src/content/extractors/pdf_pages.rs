@@ -8,6 +8,7 @@ use std::{
     time::Instant,
 };
 
+pub(super) mod objects;
 mod xref;
 
 const AMBIGUOUS: PdfStop = PdfStop::Limit("content_pdf_ambiguous_revision");
@@ -161,49 +162,6 @@ impl<'a> Graph<'a> {
         }
     }
 
-    pub(super) fn insert(
-        &mut self,
-        offset: usize,
-        end: usize,
-        mut header: &'a [u8],
-        stream: Option<usize>,
-        raw: Option<&'a [u8]>,
-    ) -> Result<(), PdfStop> {
-        if header.len() > PDF_MAX_TEMP_BUFFER_BYTES {
-            return Err(PdfStop::Limit("content_pdf_object_limit_exceeded"));
-        }
-        let id = token(&mut header)
-            .and_then(number)
-            .ok_or(PdfStop::Invalid)?;
-        let generation = token(&mut header)
-            .and_then(number)
-            .ok_or(PdfStop::Invalid)?;
-        if token(&mut header) != Some(b"obj") {
-            return Err(PdfStop::Invalid);
-        }
-        let value = parse(&mut header, &mut self.remaining, 0)?;
-        if !header.trim_ascii().is_empty() {
-            return Err(AMBIGUOUS);
-        }
-        if let Some(data) = raw {
-            if let Some(Value::Atom(length)) = value.field(b"/Length") {
-                let extra = data
-                    .get(number(length).ok_or(AMBIGUOUS)?..)
-                    .ok_or(AMBIGUOUS)?;
-                if !matches!(extra, b"" | b"\n" | b"\r" | b"\r\n") {
-                    return Err(AMBIGUOUS);
-                }
-            } else if matches!(value.kind(), b"/XRef" | b"/ObjStm") {
-                return Err(AMBIGUOUS);
-            }
-        }
-        self.physical.insert(
-            offset,
-            ((id, generation), end, Object { value, stream, raw }),
-        );
-        Ok(())
-    }
-
     fn text_stream(&self, id: Ref) -> Result<usize, PdfStop> {
         let obj = self.get(id)?;
         if matches!(obj.value.kind(), b"/ObjStm" | b"/XRef")
@@ -244,7 +202,10 @@ impl<'a> Graph<'a> {
         let root = self.select_revision(bytes, streams, deadline, cancel)?;
         let mut count = 0;
         let catalog = &self.get(root)?.value;
-        if catalog.kind() != b"/Catalog" {
+        if catalog.kind() != b"/Catalog"
+            || catalog.field(b"/OCProperties").is_some()
+            || catalog.field(b"/AcroForm").is_some()
+        {
             return Err(AMBIGUOUS);
         }
         let tree = catalog.field(b"/Pages").ok_or(AMBIGUOUS)?.reference()?;
@@ -271,6 +232,9 @@ impl<'a> Graph<'a> {
                     }
                 }
                 b"/Page" => {
+                    if node.field(b"/Annots").is_some() || node.field(b"/Group").is_some() {
+                        return Err(AMBIGUOUS);
+                    }
                     count += 1;
                     if count > max_pages {
                         return Err(PdfStop::Limit("content_pdf_page_limit_exceeded"));
@@ -400,6 +364,42 @@ mod tests {
         format!("<< /Length {} >>\nstream\n{data}\nendstream", data.len())
     }
 
+    #[test]
+    fn stream_boundaries_ignore_literals_and_unreachable_deflate_is_never_inflated() {
+        let text = "BT (/Encrypt endobj endstream current) Tj ET";
+        let result = extract(&[
+            "<< /Type/Catalog /Pages 2 0 R /Label (endobj) >>",
+            "<< /Type/Pages /Kids [3 0 R] /Count 1 >>",
+            "<< /Type/Page /Contents 4 0 R >>",
+            &stream(text),
+            "<< /Length 4 /Filter /FlateDecode >>\nstream\njunk\nendstream",
+        ]);
+        assert_eq!(result.text, "/Encrypt endobj endstream current");
+        let indirect = extract(&[
+            "<< /Type/Catalog /Pages 2 0 R >>",
+            "<< /Type/Pages /Kids [3 0 R] >>",
+            "<< /Type/Page /Contents 4 0 R >>",
+            &format!("<< /Length 5 0 R >>\nstream\n{text}\nendstream"),
+            &text.len().to_string(),
+        ]);
+        assert_eq!(indirect.text, result.text);
+    }
+    #[test]
+    fn uncertain_layers_forms_and_annotations_do_not_publish_text() {
+        for (catalog, page) in [
+            ("/OCProperties << >>", ""),
+            ("/AcroForm << >>", ""),
+            ("", "/Annots []"),
+        ] {
+            let out = extract(&[
+                &format!("<< /Type/Catalog /Pages 2 0 R {catalog} >>"),
+                "<< /Type/Pages /Kids [3 0 R] >>",
+                &format!("<< /Type/Page /Contents 4 0 R {page} >>"),
+                &stream("BT (hidden) Tj ET"),
+            ]);
+            assert!(out.text.is_empty());
+        }
+    }
     #[test]
     fn walks_only_reachable_pages_in_kids_and_contents_order() {
         let result = extract(&[

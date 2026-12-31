@@ -229,7 +229,11 @@ try {
   await screenshot("02-recursive.png");
   await recursive.uncheck();
   await compare.getByRole("button", { name: "Compare contents", exact: true }).click();
-  await compare.getByRole("button", { name: "Unverified 135", exact: true }).waitFor();
+  // The size mismatch proves one difference without reading content. The mock
+  // cannot prove equality of any same-size pair, including the changed mtime.
+  for (const name of ["Unverified 134", "Content differs 1", "Name or type conflict 2"]) {
+    await compare.getByRole("button", { name, exact: true }).waitFor();
+  }
   await compare.getByRole("button", { name: "Quick compare", exact: true }).click();
   checks.push("S06 copy plan, recursive child and unsupported mock hashes stay distinct");
   await compare.getByRole("button", { name: "Metadata differs 2", exact: true }).click();

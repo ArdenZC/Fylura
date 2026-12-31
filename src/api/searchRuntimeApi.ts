@@ -58,5 +58,3 @@ export const searchRuntimeApi = {
     return listenTo("search-window-state", handler);
   }
 };
-
-export type SearchRuntimeApi = typeof searchRuntimeApi;

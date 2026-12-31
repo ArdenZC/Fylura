@@ -82,5 +82,3 @@ export const analysisApi = {
     return listenTo("analysis-findings-published", handler);
   }
 };
-
-export type AnalysisApi = typeof analysisApi;

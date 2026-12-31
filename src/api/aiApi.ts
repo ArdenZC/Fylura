@@ -67,5 +67,3 @@ export const aiApi = {
     return listenTo("ai-classification-progress", handler);
   }
 };
-
-export type AiApi = typeof aiApi;

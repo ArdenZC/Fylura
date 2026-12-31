@@ -64,5 +64,3 @@ export const globalSearchApi = {
     return invokeCommand<AiManagementStatus>("get_ai_management_status");
   }
 };
-
-export type GlobalSearchApi = typeof globalSearchApi;

@@ -14,6 +14,18 @@ export interface PersistentBasketEntry {
   size?: number | null; modifiedMs?: number | null;
 }
 export interface PersistentBasketPage { entries: PersistentBasketEntry[]; total: number }
+export interface TransferPreviewRequest {
+  ticketIds: string[];
+  action: TransferAction;
+  destinationDirectory: string;
+  destinationEntry?: BrowseEntryRef;
+  destinationBrowse?: TransferBrowseDestination;
+  newName?: string;
+  newNames?: Record<string, string>;
+  keepBoth?: string[];
+  overwrite?: string[];
+  skip?: string[];
+}
 export interface TransferPreviewRow { ticketId: string; preview: OperationPreview | null; error: string | null; skipped: boolean }
 export interface TransferPreview { expandsHardLinks?: boolean; id: string; destinationDirectory: string; rows: TransferPreviewRow[] }
 export interface SavedPlace { id: string; name: string; routingHint: string; favorite: boolean; visitedAt: number; unavailable: boolean; current?: boolean }
@@ -102,7 +114,7 @@ export const fileManagementApi = {
   previewImageCopy(imageCopy:ImageCopyInput):Promise<TransferPreview>{
     return invokeCommand("file_workspace_transfer_preview", {request:{imageCopy}});
   },
-  previewTransfer(request: { ticketIds: string[]; action: TransferAction; destinationDirectory: string; destinationEntry?: BrowseEntryRef; destinationBrowse?: TransferBrowseDestination; newName?: string; newNames?: Record<string, string>; keepBoth?: string[]; overwrite?: string[]; skip?: string[] }): Promise<TransferPreview> {
+  previewTransfer(request: TransferPreviewRequest): Promise<TransferPreview> {
     return invokeCommand("file_workspace_transfer_preview", { request });
   },
   executeTransfer(request: { previewId: string; confirmed: boolean }, duplicateReview?: {

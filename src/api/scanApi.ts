@@ -83,5 +83,3 @@ export const scanApi = {
     return listenTo("dedupe-complete", handler);
   }
 };
-
-export type ScanApi = typeof scanApi;

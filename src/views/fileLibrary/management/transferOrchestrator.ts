@@ -1,22 +1,9 @@
-import type {
-  TransferAction,
-  TransferBrowseDestination,
-  TransferPreview,
-  TransferTicket,
-} from "../../../api/fileManagementApi";
-import type { BrowseEntryRef } from "../../../types/fileWorkspace";
+import type { TransferPreview, TransferPreviewRequest, TransferTicket } from "../../../api/fileManagementApi";
 
-export interface TransferOrchestrationRequest {
+// A batch entering review always has all three resolution lists, including empty ones.
+type ReviewedPreview = TransferPreviewRequest & Required<Pick<TransferPreviewRequest, "skip" | "keepBoth" | "overwrite">>;
+export interface TransferOrchestrationRequest extends Omit<ReviewedPreview, "ticketIds"> {
   tickets: TransferTicket[];
-  action: TransferAction;
-  destinationDirectory: string;
-  destinationEntry?: BrowseEntryRef;
-  destinationBrowse?: TransferBrowseDestination;
-  newName?: string;
-  newNames?: Record<string, string>;
-  skip: string[];
-  keepBoth: string[];
-  overwrite: string[];
 }
 
 export type TransferOrchestrationOutcome<TResult> =
@@ -27,18 +14,7 @@ export type TransferOrchestrationOutcome<TResult> =
   | { kind: "executed"; preview: TransferPreview; result: TResult };
 
 export interface TransferOrchestrationPorts<TResult> {
-  preview: (request: {
-    ticketIds: string[];
-    action: TransferAction;
-    destinationDirectory: string;
-    destinationEntry?: BrowseEntryRef;
-    destinationBrowse?: TransferBrowseDestination;
-    newName?: string;
-    newNames?: Record<string, string>;
-    skip: string[];
-    keepBoth: string[];
-    overwrite: string[];
-  }) => Promise<TransferPreview>;
+  preview: (request: ReviewedPreview) => Promise<TransferPreview>;
   isCurrent: () => boolean;
   beforeExecute: () => Promise<void>;
   execute: (preview: TransferPreview) => Promise<TResult>;

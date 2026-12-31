@@ -70,84 +70,42 @@ function command<T>(name: string, request?: unknown): Promise<T> {
   return invokeCommand<T>(name, request === undefined ? undefined : { request });
 }
 
-const THUMBNAIL_IPC_MAGIC = [0x5a, 0x43, 0x54, 0x48] as const;
-const THUMBNAIL_IPC_VERSION = 1;
-const THUMBNAIL_IPC_HEADER_BYTES = 13;
-const THUMBNAIL_IPC_MAX_BYTES = 16 * 1024 * 1024;
-const PREVIEW_ASSET_IPC_MAGIC = [0x5a, 0x43, 0x41, 0x53] as const;
-const PREVIEW_ASSET_IPC_VERSION = 1;
-const PREVIEW_ASSET_IPC_HEADER_BYTES = 13;
-const PREVIEW_ASSET_IPC_MAX_BYTES = 16 * 1024 * 1024;
+// The two v1 binary responses share framing, not a content type or grant.
+// Validate the exact view before copying the payload to an owned, transferable buffer.
+const frameMagic = { thumbnail: [0x5a, 0x43, 0x54, 0x48], preview_asset: [0x5a, 0x43, 0x41, 0x53] };
+const headerBytes = 13;
+const maxArtifactBytes = 16 * 1024 * 1024;
+
+function decodeFrame(payload: ArrayBuffer | Uint8Array, kind: keyof typeof frameMagic) {
+  const bytes = payload instanceof Uint8Array ? payload : new Uint8Array(payload);
+  const invalid = kind + "_ipc_payload_invalid";
+  if (bytes.byteLength < headerBytes || bytes[4] !== 1
+    || frameMagic[kind].some((value, index) => bytes[index] !== value)) throw new Error(invalid);
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const length = view.getUint32(5, true);
+  const size = view.getUint32(9, true);
+  if (!length || length > 4096 || size > maxArtifactBytes || headerBytes + length + size !== bytes.byteLength)
+    throw new Error(invalid);
+  const start = headerBytes + length;
+  const badMetadata = kind === "thumbnail" ? "thumbnail_ipc_metadata_invalid" : "preview_asset_media_type_invalid";
+  let metadata: string;
+  try {
+    metadata = new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(headerBytes, start));
+  } catch {
+    throw new Error(badMetadata);
+  }
+  if (!metadata || (kind === "preview_asset" && /[\u0000-\u001f\u007f]/.test(metadata))) throw new Error(badMetadata);
+  return { metadata, bytes: bytes.slice(start) };
+}
 
 function decodeThumbnailIpcResponse(payload: ArrayBuffer | Uint8Array): ThumbnailArtifact {
-  const bytes = payload instanceof Uint8Array ? payload : new Uint8Array(payload);
-  if (bytes.byteLength < THUMBNAIL_IPC_HEADER_BYTES
-    || THUMBNAIL_IPC_MAGIC.some((value, index) => bytes[index] !== value)
-    || bytes[4] !== THUMBNAIL_IPC_VERSION) {
-    throw new Error("thumbnail_ipc_payload_invalid");
-  }
-
-  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  const cacheKeyBytes = view.getUint32(5, true);
-  const artifactBytes = view.getUint32(9, true);
-  const payloadBytes = THUMBNAIL_IPC_HEADER_BYTES + cacheKeyBytes + artifactBytes;
-  if (cacheKeyBytes === 0
-    || cacheKeyBytes > 4096
-    || artifactBytes > THUMBNAIL_IPC_MAX_BYTES
-    || payloadBytes !== bytes.byteLength) {
-    throw new Error("thumbnail_ipc_payload_invalid");
-  }
-
-  let cacheKey: string;
-  try {
-    cacheKey = new TextDecoder("utf-8", { fatal: true }).decode(
-      bytes.subarray(THUMBNAIL_IPC_HEADER_BYTES, THUMBNAIL_IPC_HEADER_BYTES + cacheKeyBytes)
-    );
-  } catch {
-    throw new Error("thumbnail_ipc_metadata_invalid");
-  }
-  if (cacheKey.length === 0) throw new Error("thumbnail_ipc_metadata_invalid");
-  return {
-    cacheKey,
-    bytes: bytes.slice(THUMBNAIL_IPC_HEADER_BYTES + cacheKeyBytes)
-  };
+  const { metadata: cacheKey, bytes } = decodeFrame(payload, "thumbnail");
+  return { cacheKey, bytes };
 }
 
 function decodePreviewAssetIpcResponse(payload: ArrayBuffer | Uint8Array): PreviewAssetArtifact {
-  const bytes = payload instanceof Uint8Array ? payload : new Uint8Array(payload);
-  if (bytes.byteLength < PREVIEW_ASSET_IPC_HEADER_BYTES
-    || PREVIEW_ASSET_IPC_MAGIC.some((value, index) => bytes[index] !== value)
-    || bytes[4] !== PREVIEW_ASSET_IPC_VERSION) {
-    throw new Error("preview_asset_ipc_payload_invalid");
-  }
-  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  const mediaTypeBytes = view.getUint32(5, true);
-  const assetBytes = view.getUint32(9, true);
-  const payloadBytes = PREVIEW_ASSET_IPC_HEADER_BYTES + mediaTypeBytes + assetBytes;
-  if (mediaTypeBytes === 0 || mediaTypeBytes > 4096
-    || assetBytes > PREVIEW_ASSET_IPC_MAX_BYTES
-    || payloadBytes !== bytes.byteLength) {
-    throw new Error("preview_asset_ipc_payload_invalid");
-  }
-  let mediaType: string;
-  try {
-    mediaType = new TextDecoder("utf-8", { fatal: true }).decode(
-      bytes.subarray(PREVIEW_ASSET_IPC_HEADER_BYTES, PREVIEW_ASSET_IPC_HEADER_BYTES + mediaTypeBytes)
-    );
-  } catch {
-    throw new Error("preview_asset_media_type_invalid");
-  }
-  if (mediaType.length === 0 || mediaType.includes("\0")
-    || Array.from(mediaType).some((character) => {
-      const code = character.charCodeAt(0);
-      return code <= 0x1f || code === 0x7f;
-    })) {
-    throw new Error("preview_asset_media_type_invalid");
-  }
-  return {
-    mediaType,
-    bytes: bytes.slice(PREVIEW_ASSET_IPC_HEADER_BYTES + mediaTypeBytes)
-  };
+  const { metadata: mediaType, bytes } = decodeFrame(payload, "preview_asset");
+  return { mediaType, bytes };
 }
 
 type ComparisonResult = "same" | "different" | "unknown";
@@ -157,7 +115,10 @@ async function compareFiles(pair: { left: BrowseEntryRef; right: BrowseEntryRef 
   const cancel = () => { void command("file_workspace_cancel_compare", { requestId }).catch(() => undefined); };
   signal?.addEventListener("abort", cancel, { once: true });
   try {
-    return await command<ComparisonResult>("file_workspace_compare_content", { ...pair, requestId });
+    const result = await command<unknown>("file_workspace_compare_content", { ...pair, requestId });
+    signal?.throwIfAborted();
+    if (result !== "same" && result !== "different" && result !== "unknown") throw new Error("comparison_result_invalid");
+    return result;
   } finally {
     signal?.removeEventListener("abort", cancel);
   }

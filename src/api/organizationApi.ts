@@ -67,5 +67,3 @@ export const organizationApi = {
     return invokeCommand<ExecuteOrganizationPlanResult>("execute_organization_plan", { request });
   }
 };
-
-export type OrganizationApi = typeof organizationApi;

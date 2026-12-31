@@ -9,5 +9,3 @@ export const settingsApi = {
     return invokeCommand<VersionedAppSettings>("save_settings", { request });
   }
 };
-
-export type SettingsApi = typeof settingsApi;

@@ -6,7 +6,7 @@ import { useI18nContext, useNavigationContext, useRuntimeCapabilitiesContext } f
 import type { DedupeGroup, DedupeGroupMember, FileLibraryDetail } from "../../../types/domain";
 import { buttonGhost, buttonPrimary, buttonSubtle, cn, warningSurface } from "../../../utils/tw";
 import { formatBytes, formatDate } from "../../../utils/format";
-import { FileLibraryPreviewDialog } from "./FileLibraryInspector";
+import { FileLibraryPreviewDialog } from "../../fileLibrary/context/FileLibraryInspector";
 
 type Plan = { previewId: string; ticketId: string; keeper: DedupeGroupMember; copy: DedupeGroupMember };
 

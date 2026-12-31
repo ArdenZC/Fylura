@@ -42,7 +42,7 @@ describe("W2-03 Library source-owner migration contracts", () => {
     expect(workspace).not.toContain('import("../vault/VaultView")');
     expect(workspace).not.toContain('presentation="embedded"');
     expect(mode).toContain("useLibrarySourceOwner");
-    expect(mode).toContain("useLibraryContentCompatibility");
+    expect(mode).toContain("useLibraryContent");
     expect(mode).toContain('data-library-source-owner="query-v2"');
     expect(mode).toContain('data-library-selection-authority="library-selection-v1"');
     expect(mode).toContain("h-full min-h-0 max-[1100px]:min-h-[340px]");
@@ -74,36 +74,36 @@ describe("W2-03 Library source-owner migration contracts", () => {
 
   it("adapts only the mounted result window and keeps all_matching compact", () => {
     const owner = read("src/views/fileLibrary/library/librarySourceOwner.ts");
-    const list = read("src/views/vault/components/FileLibraryList.tsx");
+    const list = read("src/views/fileLibrary/list/SharedFileList.tsx");
     const adapters = read("src/views/fileLibrary/presentation/adapters.ts");
 
     expect(owner).toContain("const summary = files[index]");
     expect(owner).toContain("never touches LibrarySelectionV1's all_matching IDs");
-    expect(list).toContain("getPresentationEntry?.(virtualRow.index)");
-    expect(list).toContain("presentationEntry={presentationEntry}");
+    expect(list).toContain("interaction.entryAt(virtualRow.index)");
+    expect(list).toContain("entry={entry}");
     expect(adapters).toContain("export function adaptLibrarySummary");
     expect(adapters).toContain("export function adaptLibraryCollection");
     expect(adapters).not.toMatch(/all_matching.*fileIds|fileIds.*all_matching/i);
   });
 
-  it("keeps Browse and the standalone legacy compatibility surface outside this migration", () => {
+  it("keeps Browse and the retired page outside this migration", () => {
     const owner = read("src/views/fileLibrary/library/librarySourceOwner.ts");
     const mode = read("src/views/fileLibrary/library/LibraryMode.tsx");
-    const vault = read("src/views/vault/VaultView.tsx");
+    const exports = read("src/views/index.ts");
 
     expect(owner).not.toContain("Browse");
     expect(mode).not.toContain("Browse");
-    expect(vault).toContain('presentation = "standalone"');
-    expect(vault).toContain("FileLibraryPreviewDialog");
-    expect(vault).toContain("revealFileLibraryEntry");
+    expect(exports).not.toContain("VaultView");
+    expect(mode).toContain("usePreviewExperience");
+    expect(mode).toContain("revealFileLibraryEntry");
   });
 
-  it("preserves Library selection across mode remounts while keeping standalone Vault defaults", () => {
+  it("preserves Library selection across mode remounts", () => {
     const owner = read("src/views/fileLibrary/library/librarySourceOwner.ts");
-    const controller = read("src/views/vault/controllers/useVaultQueryController.ts");
+    const controller = read("src/views/fileLibrary/library/useLibraryQueryController.ts");
 
-    expect(owner).toContain("clearSelectionOnMount: false");
-    expect(controller).toContain("clearSelectionOnMount = true");
+    expect(owner).not.toContain("clearSelectionOnMount");
+    expect(controller).not.toContain("clearSelectionOnMount");
     expect(controller).toContain("selectionBoundaryChanged");
   });
 

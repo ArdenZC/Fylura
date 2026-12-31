@@ -1,3 +1,4 @@
+import { defaultFileLibraryQuerySpec } from "../src/store/useFileLibraryV2Store";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { tauriApi } from "../src/api/tauriApi";
 import { mockInvokeCommand } from "../src/api/browserMockApi";
@@ -136,20 +137,6 @@ describe("tauriApi", () => {
     expect(capabilities.permanentDeleteAvailable).toBe(false);
     await expect(mockInvokeCommand("get_permanent_delete_operation_preview", { fileId: "file-id" }))
       .rejects.toThrow("permanent_delete_unsupported");
-  });
-
-  it("sends paged library filters alongside query and scope", async () => {
-    const scope: LibraryScope = { kind: "roots", roots: ["F:/Downloads"] };
-
-    await tauriApi.getPagedFiles(50, 25, "pdf", scope, { libraryFilter: "review" });
-
-    expect(apiMocks.invoke).toHaveBeenCalledWith("get_paged_files", {
-      limit: 50,
-      offset: 25,
-      query: "pdf",
-      scope,
-      filter: { libraryFilter: "review" }
-    });
   });
 
   it("requests operation previews for a full library scope", async () => {
@@ -319,7 +306,7 @@ describe("tauriApi", () => {
     vi.stubGlobal("location", { search: "?browser-mock=1" });
     apiMocks.invoke.mockRejectedValueOnce(new Error("Cannot read properties of undefined (reading 'invoke')"));
 
-    const result = await tauriApi.getPagedFiles(50, 0, "report", { kind: "all" });
+    const result = await tauriApi.queryFileLibraryV2({version:2,requestId:"recent",pageSize:50,query:{...defaultFileLibraryQuerySpec,text:"report"}});
 
     expect(result.files.length).toBeGreaterThan(0);
     expect(result.files[0].name).toContain("report");
@@ -330,7 +317,7 @@ describe("tauriApi", () => {
     (globalThis as typeof globalThis & { __TAURI_INTERNALS__?: { transformCallback?: unknown } }).__TAURI_INTERNALS__ = {};
     apiMocks.invoke.mockRejectedValueOnce(new Error("Cannot read properties of undefined (reading 'transformCallback')"));
 
-    const result = await tauriApi.getPagedFiles(50, 0, "report", { kind: "all" });
+    const result = await tauriApi.queryFileLibraryV2({version:2,requestId:"recent",pageSize:50,query:{...defaultFileLibraryQuerySpec,text:"report"}});
 
     expect(result.files.length).toBeGreaterThan(0);
     expect(result.files[0].name).toContain("report");

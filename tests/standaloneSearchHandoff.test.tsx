@@ -8,7 +8,6 @@ import { useSearchNavigationHandoff } from "../src/hooks/useSearchNavigationHand
 import { CommandModal, activateCommandNavigation } from "../src/components/CommandModal";
 import { searchRuntimeApi } from "../src/api/searchRuntimeApi";
 import { useAppStore } from "../src/store/useAppStore";
-import { useFileLibraryStore } from "../src/store/useFileLibraryStore";
 import { useFileLibrarySelectionStore, useFileLibraryInspectorStore } from "../src/store/useFileLibraryV2Store";
 import { projectAcceptedFileLibraryActivation } from "../src/utils/fileLibraryActivation";
 import { AutomationWorkspace } from "../src/views/automation/AutomationWorkspace";
@@ -69,7 +68,7 @@ describe("standalone Search to mounted Main commit handoff", () => {
   const snapshot = { sessionId: 4, revision: 9, phase: "visible_collapsed" as const };
   const choose = (view: View, fileId: string | null = null, settingsTarget?: "appearance") => activateCommandNavigation({
     standalone: true, windowSnapshot: snapshot, view, fileId, settingsTarget,
-    setView: vi.fn(), setSelectedFileId: vi.fn(), onClose: vi.fn(),
+    setView: vi.fn(), onClose: vi.fn(),
     activateSearchResult: searchRuntimeApi.activateSearchResult
   });
   beforeEach(async () => {
@@ -82,7 +81,6 @@ describe("standalone Search to mounted Main commit handoff", () => {
     afterReady = () => undefined;
     reportError.mockReset(); openGlobalEntry.mockClear(); transport.listeners.clear(); transport.invoke.mockReset();
     useAppStore.setState({ view: "scanner", automationSurface: "advanced-policies" });
-    useFileLibraryStore.setState({ selectedFileId: "old" });
     useFileLibrarySelectionStore.getState().setExplicit(["old"], "old");
     vi.spyOn(useFileLibraryInspectorStore.getState(), "loadDetail").mockResolvedValue({ status: "superseded", requestEpoch: 1 });
     transport.invoke.mockImplementation(async (command, args) => {
@@ -169,7 +167,6 @@ describe("standalone Search to mounted Main commit handoff", () => {
     await act(async () => { resolve(true); await Promise.resolve(); });
     expect(observedAck?.applied).toBe(true);
     expect(useAppStore.getState().view).toBe("library");
-    expect(useFileLibraryStore.getState().selectedFileId).toBe("old");
     releaseCommit.resolve(); await activation;
     expect(searchVisible).toBe(false);
   });
@@ -191,7 +188,6 @@ describe("standalone Search to mounted Main commit handoff", () => {
 
   it("commits Overview to Automation Intents despite unrelated selection churn, then closes Search", async () => {
     afterReady = () => {
-      useFileLibraryStore.setState({ selectedFileId: "unrelated" });
       useFileLibrarySelectionStore.getState().setExplicit(["unrelated"], "unrelated");
     };
     let activation!: Promise<void>;
@@ -220,9 +216,8 @@ describe("standalone Search to mounted Main commit handoff", () => {
     window.removeEventListener("fylura:settings-section", listener);
   });
 
-  it.each(["selected", "focused", "selection", "view"])("rejects stale file-result %s continuity and leaves Search visible", async (field) => {
+  it.each(["focused", "selection", "view"])("rejects stale file-result %s continuity and leaves Search visible", async (field) => {
     afterReady = () => {
-      if (field === "selected") useFileLibraryStore.setState({ selectedFileId: "other" });
       if (field === "focused") useFileLibrarySelectionStore.setState({ focusedId: "other" });
       if (field === "selection") useFileLibrarySelectionStore.getState().setExplicit(["old"], "old");
       if (field === "view") useAppStore.getState().setView("settings");
@@ -253,7 +248,6 @@ describe("standalone Search to mounted Main commit handoff", () => {
     let activation!: Promise<void>;
     await act(async () => { activation = choose("library", "file-id"); await Promise.resolve(); });
     expect(observedAck?.applied).toBe(true);
-    expect(useFileLibraryStore.getState().selectedFileId).toBe("file-id");
     expect(useFileLibrarySelectionStore.getState().selection).toEqual({ kind: "explicit", fileIds: ["file-id"] });
     expect(useFileLibrarySelectionStore.getState().focusedId).toBe("file-id");
     expect(useFileLibraryInspectorStore.getState().loadDetail).toHaveBeenCalledWith("file-id");
@@ -269,7 +263,7 @@ describe("standalone Search to mounted Main commit handoff", () => {
     vi.spyOn(document, "hasFocus").mockReturnValue(false);
     try {
       await act(async () => { searchRoot.render(<CommandModal inputRef={inputRef}
-        setView={() => undefined} setSelectedFileId={() => undefined} onClose={() => undefined}
+        setView={() => undefined} onClose={() => undefined}
         platform="win32" t={makeTranslator("en")} standalone />); });
       // A timer started just before selection must also be invalidated.
       window.dispatchEvent(new Event("blur"));

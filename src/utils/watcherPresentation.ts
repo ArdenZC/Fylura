@@ -37,6 +37,7 @@ export interface WatcherPresentation {
     | "watcherStatusHealthy"
     | "watcherStatusUnknown";
   messageKey:
+    | "watcherVerifyFolder"
     | "libraryPermissionDesc"
     | "watcherRetryExhausted"
     | "fsWatcherPartialIndexWarning"
@@ -129,6 +130,9 @@ export function deriveWatcherPresentation(input: WatcherPresentationInput | null
   const hasPendingRevision = typeof input?.watcherRevision === "number"
     && typeof input.watcherAppliedRevision === "number"
     && input.watcherRevision > input.watcherAppliedRevision;
+  if (hasErrorCode(input ?? {}, "managed_root_reverification_required")) {
+    return { ...PRESENTATIONS.permission_required, messageKey: "watcherVerifyFolder" };
+  }
   if (status === "permission_required" || hasErrorCode(input ?? {}, "permission")) return PRESENTATIONS.permission_required;
   if (status === "retry_exhausted" || hasErrorCode(input ?? {}, "retry_exhausted")) return PRESENTATIONS.retry_exhausted;
   if (input?.partialCoverage || status === "partial" || status === "degraded") return PRESENTATIONS.partial;

@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useOperationQueueStore } from "../src/store/useOperationQueueStore";
-import { useFileLibraryStore } from "../src/store/useFileLibraryStore";
+import { useManagedScope } from "../src/store/managedScope";
 import { useDedupeStore } from "../src/store/useDedupeStore";
 import { useScanManagerStore } from "../src/store/useScanManagerStore";
 import { registerListenerGroup } from "../src/utils/registerListenerGroup";
@@ -120,7 +120,7 @@ describe("listener registration guards", () => {
         error: null
       }
     });
-    useFileLibraryStore.setState({ scope: { kind: "all" } });
+    useManagedScope.setState({ scope: { kind: "all" } });
     useDedupeStore.setState({ listenersRegistered: false });
   });
 

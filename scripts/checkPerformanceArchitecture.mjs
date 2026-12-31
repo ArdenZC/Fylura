@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
-import { findVaultPaginationArchitectureViolations } from "./performanceArchitectureGuard.mjs";
+import { findLibraryPaginationArchitectureViolations } from "./performanceArchitectureGuard.mjs";
 import { getPerformanceBenchmarks, PERFORMANCE_SUITES } from "./performanceManifest.mjs";
 
 const root = process.cwd();
@@ -24,21 +24,27 @@ const viewFiles = [
   "src/views/scanner/ScannerView.tsx",
   "src/views/settings/SettingsView.tsx",
   "src/views/timeline/TimelineView.tsx",
-  "src/views/vault/AssetCard.tsx",
-  "src/views/vault/VaultView.tsx",
+  "src/views/fileLibrary/library/LibraryMode.tsx",
+  "src/views/fileLibrary/list/SharedFileGrid.tsx",
+  "src/views/fileLibrary/list/SharedFileList.tsx",
 ];
 const appViews = viewFiles.map(read).join("\n");
 const app = read("src/App.tsx");
 const appShell = read("src/components/AppShell.tsx");
 const fileLibraryV2Store = read("src/store/useFileLibraryV2Store.ts");
 const operationQueueStore = read("src/store/useOperationQueueStore.ts");
-const fileLibraryView = read("src/views/vault/VaultView.tsx");
-const fileLibraryList = read("src/views/vault/components/FileLibraryList.tsx");
-const fileLibraryModel = read("src/views/vault/fileLibraryModel.ts");
+const librarySources = {
+  mode: read("src/views/fileLibrary/library/LibraryMode.tsx"),
+  owner: read("src/views/fileLibrary/library/librarySourceOwner.ts"),
+  controller: read("src/views/fileLibrary/library/useLibraryQueryController.ts"),
+  interaction: read("src/views/fileLibrary/list/interactionAdapters.ts"),
+  list: read("src/views/fileLibrary/list/SharedFileList.tsx"),
+  grid: read("src/views/fileLibrary/list/SharedFileGrid.tsx"),
+  storeSource: fileLibraryV2Store,
+};
 const virtualization = read("src/utils/virtualization.ts");
 const runtimeUi = [app, appShell, appViews].join("\n");
 const api = read("src/api/tauriApi.ts") + read("src/api/libraryApi.ts");
-const vaultQueryController = read("src/views/vault/controllers/useVaultQueryController.ts");
 const dbFiles = [
   "src-tauri/src/db/commands.rs",
   "src-tauri/src/db/connection.rs",
@@ -248,52 +254,20 @@ assert(
   "Preview shell/provider browser preparation must measure actual DOM visibility with the shared metric definition.",
 );
 
-assert(api.includes("getPagedFiles"), "Tauri API must expose getPagedFiles.");
+assert(api.includes("queryFileLibraryV2") && !api.includes("getPagedFiles") && !read("src-tauri/src/db/commands.rs").includes("get_paged_files"),
+  "The Library must expose Query V2 without the retired OFFSET command.");
 assert(api.includes("getStatsSummary"), "Tauri API must expose getStatsSummary.");
 assert(!api.includes("fetchDatabase"), "Tauri API must not expose giant fetchDatabase.");
 assert(!db.includes("fetch_database"), "Rust backend must not register fetch_database.");
 assert(fileLibraryV2Store.includes("FILE_LIBRARY_V2_PAGE_SIZE = 50"), "File Library V2 page size should remain bounded at 50.");
-assert(
-  fileLibraryList.includes('import { FILE_LIBRARY_V2_PAGE_SIZE } from "../../../store/useFileLibraryV2Store";')
-    && fileLibraryList.includes("remainingDisplayCount = Math.min(FILE_LIBRARY_V2_PAGE_SIZE, remainingCount)")
-    && !fileLibraryList.includes('from "../../../store/useFileLibraryStore"'),
-  "File Library list load-more copy must use the Query V2 page-size owner without a legacy store dependency.",
-);
-assert(
-  !operationQueueStore.includes("useFileLibraryStore"),
-  "Operation queue must not retain a dead useFileLibraryStore dependency.",
-);
-assert(
-  fileLibraryList.includes("useVirtualizer")
-    && fileLibraryList.includes("shouldTriggerLoadMore")
-    && fileLibraryList.includes("onLoadMore"),
-  "File library must combine virtualization with incremental load-more triggering.",
-);
-assert(
-  fileLibraryV2Store.includes("queryFileLibraryV2") && fileLibraryV2Store.includes("nextCursor"),
-  "File Library V2 store must use backend query snapshots and keyset cursors.",
-);
-for (const violation of findVaultPaginationArchitectureViolations({
-  viewSource: fileLibraryView,
-  storeSource: fileLibraryV2Store,
-  componentSources: { "./controllers/useVaultQueryController": vaultQueryController },
-})) {
+assert(!operationQueueStore.includes("useFileLibraryStore"), "Operation queue must not retain the retired store.");
+for (const violation of findLibraryPaginationArchitectureViolations(librarySources)) {
   assert(false, violation);
 }
-assert(
-  !fileLibraryView.includes("collectLibraryPages") && !fileLibraryView.includes("getPagedFiles"),
-  "Vault must not retain the renderer full-collection or OFFSET path.",
-);
 assert(
   virtualization.includes("!hasMore || isLoading || rowCount <= 0")
     && virtualization.includes("lastVisibleRowIndex >= rowCount - 1 - threshold"),
   "File library load-more trigger must stop when complete or already loading.",
-);
-assert(
-  fileLibraryModel.includes("LIBRARY_COLLECTION_MAX_PAGES")
-    && fileLibraryModel.includes("LIBRARY_COLLECTION_MAX_FILES")
-    && fileLibraryModel.includes("if (!newFiles.length)"),
-  "Advanced library collection must retain page, entry, and no-progress bounds.",
 );
 assert(!runtimeUi.includes("demoData"), "Runtime UI must not depend on demo data.");
 assert(!runtimeUi.includes("window.fileManager"), "Runtime UI must not depend on Electron preload APIs.");
@@ -329,6 +303,7 @@ const vitest = spawnSync(
     path.join(root, "node_modules/vitest/vitest.mjs"),
     "run",
     "tests/fileLibraryPagination.test.ts",
+    "tests/fileLibraryResultOwnership.test.ts",
     "tests/virtualization.test.ts",
     "tests/searchSpotlight.test.ts",
   ],

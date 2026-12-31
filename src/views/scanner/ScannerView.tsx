@@ -1,3 +1,4 @@
+import { loadRecentFiles, type RecentFile } from "../../store/recentFiles";
 import { HardDrive, ListChecks, FolderOpen, RotateCw } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useAppearance } from "../../appearance/preferences";
@@ -6,7 +7,7 @@ import { requestSettingsSection } from "../../components/spotlight/commandRegist
 import { useI18nContext, useNavigationContext } from "../../contexts/AppContexts";
 import { useOpenRecentFile } from "../../hooks/useOpenRecentFile";
 import { useBackgroundIndexerStore } from "../../store/useBackgroundIndexerStore";
-import { useFileLibraryStore } from "../../store/useFileLibraryStore";
+import { useManagedScope, useDashboardStats } from "../../store/managedScope";
 import { organizationPlanReviewCount, selectReviewableOrganizationPlan, useOrganizationPlanStore } from "../../store/useOrganizationPlanStore";
 import { useOperationQueueStore } from "../../store/useOperationQueueStore";
 import { useScanManagerStore } from "../../store/useScanManagerStore";
@@ -14,7 +15,7 @@ import { formatBytes } from "../../utils/format";
 import { resolveReclaimableBytes } from "../../utils/reclaimableBytes";
 import { buttonSecondary, cn } from "../../utils/tw";
 import { summarizeWatcherHealth, watcherHealthAttentionCount } from "../../utils/watcherPresentation";
-import type { AnalysisRun, FileRecord } from "../../types/domain";
+import type { AnalysisRun } from "../../types/domain";
 import { pageSurface } from "../shared/ui";
 import { OverviewPriorityTask } from "../overview/OverviewPriorityTask";
 import { requestOnboardingReopen } from "../../components/onboardingReopen";
@@ -54,17 +55,17 @@ const terminalAnalysisStatuses = new Set([
 ]);
 const OVERVIEW_HEALTH_SAFETY_REFRESH_MS = 60_000;
 
-export function ScannerView() {
+export function ScannerView({ stats: shellStats }: { stats?: ReturnType<typeof useDashboardStats> } = {}) {
   const liquid = useAppearance(state => state.value.style === "liquid");
   const { t, language } = useI18nContext();
   const { setView } = useNavigationContext();
   const openRecentFile = useOpenRecentFile();
   const [isCancelDialogOpen, setIsCancelDialogOpen] = useState(false);
-  const [recentFiles, setRecentFiles] = useState<FileRecord[]>([]);
-  const scope = useFileLibraryStore((state) => state.scope);
-  const stats = useFileLibraryStore((state) => state.stats);
-  const isClassifyingWithAI = useFileLibraryStore((state) => state.isClassifyingWithAI);
-  const aiClassificationProgress = useFileLibraryStore((state) => state.aiClassificationProgress);
+  const [recentFiles, setRecentFiles] = useState<RecentFile[]>([]);
+  const scope = useManagedScope((state) => state.scope);
+  const localStats = useDashboardStats(shellStats ? null : scope);
+  const stats = shellStats ?? localStats;
+  const [isClassifyingWithAI, setClassifying] = useState(false);
   const selectedFolders = useScanManagerStore((state) => state.selectedFolders);
   const isScanning = useScanManagerStore((state) => state.isScanning);
   const isCancelingScan = useScanManagerStore((state) => state.isCancelingScan);
@@ -102,14 +103,15 @@ export function ScannerView() {
     const lastWatcherState = new Map<string, string>();
     const refreshHealth = async () => {
       const refreshEpoch = ++healthRefreshEpoch;
-      const [indexResult, rootsResult, managedScopesResult, analysisResult, analysisRunsResult, contentResult, pagedFilesResult] = await Promise.allSettled([
+      const [indexResult, rootsResult, managedScopesResult, analysisResult, analysisRunsResult, contentResult, pagedFilesResult, aiResult] = await Promise.allSettled([
         tauriApi.getGlobalIndexStatus(),
         tauriApi.listScanRoots(),
         tauriApi.listManagedScopes(),
         tauriApi.getActiveAnalysisRun(),
         tauriApi.listAnalysisRuns(20),
         tauriApi.listContentRuns(10),
-        typeof tauriApi.getPagedFiles === "function" ? tauriApi.getPagedFiles(10, 0) : Promise.resolve(null)
+        loadRecentFiles(),
+        tauriApi.getAiManagementStatus?.()
       ]);
       const isCurrentRefresh = () => !disposed && refreshEpoch === healthRefreshEpoch;
       if (!isCurrentRefresh()) return;
@@ -119,13 +121,8 @@ export function ScannerView() {
       if (analysisResult.status === "fulfilled") setActiveAnalysisRun(analysisResult.value);
       if (analysisRunsResult.status === "fulfilled") setAnalysisRuns(analysisRunsResult.value);
       if (contentResult.status === "fulfilled") setContentRuns(contentResult.value);
-      if (pagedFilesResult.status === "fulfilled") {
-        const items = (pagedFilesResult.value?.files ?? [])
-          .filter((item) => !item.is_stale)
-          .sort((a, b) => Date.parse(b.modified_at || "") - Date.parse(a.modified_at || ""))
-          .slice(0, 5);
-        setRecentFiles(items);
-      }
+      if (pagedFilesResult.status === "fulfilled") setRecentFiles(pagedFilesResult.value);
+      if (aiResult.status === "fulfilled") setClassifying((aiResult.value?.runningJobCount ?? 0) > 0);
       if (rootsResult.status !== "fulfilled") {
         setContentCoverage({ known: false, enabled: 0, total: 0 });
         return;
@@ -236,11 +233,7 @@ export function ScannerView() {
     pendingRoots,
     failedRoots,
     operationProgress,
-    aiProgress: aiClassificationProgress ? {
-      processed: aiClassificationProgress.processed,
-      total: aiClassificationProgress.total,
-      currentPath: aiClassificationProgress.currentFilePreview
-    } : null,
+    aiProgress: null,
     isClassifyingWithAI
   });
   const scopeRoots = scope.kind === "all" ? [] : scope.roots;

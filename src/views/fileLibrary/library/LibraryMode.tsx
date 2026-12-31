@@ -1,26 +1,26 @@
-import { useLibrarySortMenu } from "../../vault/components/useLibrarySortMenu";
+import { useLibrarySortMenu } from "./useLibrarySortMenu";
 import { isFileLibraryFocusTarget } from "../fileLibraryInteraction";
 import { usePaneQuerySelector, usePane } from "../workbench/PaneContext";
 import { Bookmark, ChevronDown, FolderSearch, Layers, SlidersHorizontal, Tag } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { tauriApi } from "../../../api/tauriApi";
 import { useChromeContext, useI18nContext, useNavigationContext, useRuntimeCapabilitiesContext } from "../../../contexts/AppContexts";
-import { cloneFileQuerySpec, explicitSingleSelectionId } from "../../../store/useFileLibraryV2Store";
+import { cloneFileQuerySpec, explicitSingleSelectionId, FILE_LIBRARY_V2_PAGE_SIZE } from "../../../store/useFileLibraryV2Store";
 import type { FileLibrarySummary, FileLibraryDetail } from "../../../types/domain";
 import { libraryScopeLabel, readableError } from "../../../utils/viewHelpers";
 import { buttonGhost, buttonSecondary, buttonSubtle, cn, buttonPrimary, raisedSurface } from "../../../utils/tw";
 import { LibraryContentSearch } from "./LibraryContentSearch";
 import { NoticeBanner, StateBlock, pageFrame } from "../../shared/ui";
-import { FileLibraryFilterPopover } from "../../vault/components/FileLibraryFilterPopover";
-import { ContentUnderstandingSheet } from "../../vault/components/ContentUnderstandingSheet";
-import { LibraryMetadataManagerDialog } from "../../vault/components/LibraryMetadataManagerDialog";
+import { FileLibraryFilterPopover } from "./FileLibraryFilterPopover";
+import { ContentUnderstandingSheet } from "./ContentUnderstandingSheet";
+import { LibraryMetadataManagerDialog } from "../context/LibraryMetadataManagerDialog";
 import { ManualRenameDialog } from "./ManualRenameDialog";
 import { BatchRenameAction } from "./BatchRenameAction";
 import { useBatchRenameAction } from "./useBatchRenameAction";
 import { LibraryContextMenu, libraryTransferMenuItems } from "./LibraryContextMenu";
 import { useLibrarySourceOwner } from "./librarySourceOwner";
 import { useLibraryContextMenu } from "./useLibraryContextMenu";
-import { useLibraryContentCompatibility } from "./useLibraryContentCompatibility";
+import { useLibraryContent } from "./useLibraryContent";
 import { createLibraryInteractionProjection } from "../list/interactionAdapters";
 import { SharedFileList } from "../list/SharedFileList";
 import { LibraryStatusBar } from "../status/libraryStatus";
@@ -129,13 +129,12 @@ export function LibraryMode() {
   }, [query]);
   const {
     contextMenu,
-    openContextMenu,
     contextClosing,
     closeContextMenu,
     openFocusedContextMenu,
     handleRowContextMenu
   } = useLibraryContextMenu({ source, restoreFocus: restoreLibraryFocus });
-  const content = useLibraryContentCompatibility({ source, t, onError, restoreFocus: restoreLibraryFocus });
+  const content = useLibraryContent({ source, t, onError, restoreFocus: restoreLibraryFocus });
   const { isContentOpenPending } = content;
 
   useEffect(() => {
@@ -397,7 +396,7 @@ export function LibraryMode() {
           controller={controller.workspace}
           ariaLabel={t("fileLibrary")}
           emptyLabel={t("libraryNoSearchTitle")}
-          loadMoreLabel={t("loadMoreFiles").replace("{count}", String(Math.min(32, remainingCount)))}
+          loadMoreLabel={t("loadMoreFiles").replace("{count}", String(Math.min(FILE_LIBRARY_V2_PAGE_SIZE, remainingCount)))}
           loadingMoreLabel={t("libraryLoadingMore")}
           onPreview={handleLibraryPreviewKey}
           onActivate={(entry, trigger) => {
@@ -414,7 +413,7 @@ export function LibraryMode() {
           t={t}
           ariaLabel={t("fileLibrary")}
           emptyLabel={t("libraryNoSearchTitle")}
-          loadMoreLabel={t("loadMoreFiles").replace("{count}", String(Math.min(32, remainingCount)))}
+          loadMoreLabel={t("loadMoreFiles").replace("{count}", String(Math.min(FILE_LIBRARY_V2_PAGE_SIZE, remainingCount)))}
           loadingMoreLabel={t("libraryLoadingMore")}
           loadedAllLabel={t("libraryLoadedAll")}
           onPreview={handleLibraryPreviewKey}
@@ -473,7 +472,10 @@ export function LibraryMode() {
           onClearSelection={source.clearSelection}
         />
       ) : null}
-      {content.contentDetail && (pane?.visible ?? true) ? <ContentUnderstandingSheet open detail={content.contentDetail} t={t} restoreFocus={() => content.contentRestoreTargetRef.current ?? content.contentTriggerRef.current} onClose={content.closeContentUnderstanding} onRefreshAuthoritativeContentState={content.refreshOpenContentDetail} /> : null}
+      {content.contentDetail && (pane?.visible ?? true) ? <ContentUnderstandingSheet open detail={content.contentDetail} t={t} restoreFocus={() => {
+        const target = content.contentRestoreTargetRef.current ?? content.contentTriggerRef.current;
+        return target && isFileLibraryFocusTarget(target) ? target : query('[data-library-source-owner="query-v2"] [role="listbox"]');
+      }} onClose={content.closeContentUnderstanding} onRefreshAuthoritativeContentState={content.refreshOpenContentDetail} /> : null}
       <LibraryMetadataManagerDialog
         kind={pane && !pane.visible ? null : metadataManager}
         query={cloneFileQuerySpec({ ...source.querySpec, text: source.debouncedSearchQuery.trim() || null })}

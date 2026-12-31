@@ -5,7 +5,7 @@ import { tauriApi, type ManagedScanRequest, type ManagedScanStartDto, type ScanS
 import { normalizePathLike, readableError } from "../utils/viewHelpers";
 import { useAppStore } from "./useAppStore";
 import { reportBackgroundIndexerCancelFailure } from "./backgroundIndexerErrors";
-import { useFileLibraryStore } from "./useFileLibraryStore";
+import { refreshManagedViews } from "./managedScope";
 import { useScanManagerStore } from "./useScanManagerStore";
 
 export interface BackgroundIndexFailure {
@@ -174,7 +174,7 @@ async function processBackgroundQueue() {
             .slice(0, MAX_BACKGROUND_INDEX_HISTORY),
           failedRoots: state.failedRoots.filter((item) => normalizeRoot(item.path) !== normalizeRoot(root))
         }));
-        await useFileLibraryStore.getState().refresh(useAppStore.getState().searchQuery);
+        await refreshManagedViews();
       }
     } catch (error) {
       if (runGeneration === backgroundGeneration && activeBackgroundJobId === jobId) {

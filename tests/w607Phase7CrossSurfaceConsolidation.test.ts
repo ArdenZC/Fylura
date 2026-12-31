@@ -36,17 +36,17 @@ describe("W6-07 Phase 7 cross-surface consolidation", () => {
       "src/components/ShellChrome.tsx",
       "src/views/history/HistoryBatchList.tsx",
       "src/views/history/HistorySearchField.tsx",
-      "src/views/organize/OrganizeSuggestionList.tsx",
+      "src/views/fileLibrary/list/SharedFileList.tsx",
       "src/views/organize/OrganizeSuggestionsView.tsx",
       "src/views/rules/AutomationRuleList.tsx",
       "src/views/restore/RestoreView.tsx",
       "src/views/settings/components/SettingsPrimitives.tsx",
       "src/views/settings/sections/GlobalSearchSettingsSection.tsx",
       "src/views/overview/OverviewSections.tsx",
-      "src/views/vault/AssetCard.tsx",
-      "src/views/vault/components/FileLibraryInspector.tsx",
-      "src/views/vault/components/ContentUnderstandingSheet.tsx",
-      "src/views/organize/OrganizeTargetDialog.tsx"
+      "src/views/fileLibrary/context/FileLibraryInspector.tsx",
+      "src/views/fileLibrary/context/FileLibraryInspector.tsx",
+      "src/views/fileLibrary/library/ContentUnderstandingSheet.tsx",
+      "src/views/fileLibrary/context/LibraryMetadataManagerDialog.tsx"
     ];
 
     for (const path of sources) {

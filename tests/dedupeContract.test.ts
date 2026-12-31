@@ -94,12 +94,12 @@ describe("Task 02 durable dedupe contract", () => {
   });
 
   it("keeps Dedupe free of direct mutation and routes explicit review through the existing transfer authority", () => {
-    const panel = read("src/views/vault/components/DuplicateGroupsPanel.tsx");
+    const panel = read("src/views/cleanup/duplicates/DuplicateGroupsPanel.tsx");
     const matrix = read("docs/security/TAURI_COMMAND_PERMISSION_MATRIX.md");
 
     expect(panel).toContain("listDuplicateGroupMembers");
     expect(panel).toContain("revealFileLibraryEntry");
-    const review = read("src/views/vault/components/DuplicateCopyReview.tsx");
+    const review = read("src/views/cleanup/duplicates/DuplicateCopyReview.tsx");
     expect(review).toContain("previewTransfer");
     expect(review).toContain("executeTransfer");
     expect(review).not.toContain("executeMoves");

@@ -493,7 +493,6 @@ fn main() {
         .invoke_handler(fylura_tauri::window_auth::guarded_handler(tauri::generate_handler![
             fylura_tauri::db::init_db,
             fylura_tauri::db::insert_file,
-            fylura_tauri::db::search_files,
             fylura_tauri::global_index::commands::search_global_entries,
             fylura_tauri::global_index::commands::get_global_index_status,
             fylura_tauri::global_index::coverage::command::global_index_coverage,
@@ -511,7 +510,6 @@ fn main() {
             fylura_tauri::global_index::commands::remove_managed_scope,
             fylura_tauri::global_index::commands::update_managed_scope_policy,
             fylura_tauri::global_index::commands::get_ai_management_status,
-            fylura_tauri::db::get_paged_files,
             fylura_tauri::db::query_file_library_v2,
             fylura_tauri::db::resolve_file_library_exact_count_v2,
             fylura_tauri::db::get_file_library_detail,

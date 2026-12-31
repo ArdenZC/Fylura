@@ -1,5 +1,4 @@
 import { createContext, useContext, useCallback, type RefObject } from "react";
-import type { LibraryScope } from "../../../types/domain";
 import type { WorkspaceViewMode } from "../../../fileWorkspace";
 import { defaultFileLibraryProjection } from "../../../store/useFileLibraryV2Store";
 import type { PreviewExperienceController } from "../preview/previewExperienceController";
@@ -14,8 +13,6 @@ export interface PaneContextValue {
   syncViewModeToAllPanes?: (viewMode: WorkspaceViewMode) => void;
   rootRef: RefObject<HTMLDivElement | null>;
   projection: typeof defaultFileLibraryProjection;
-  scope: LibraryScope;
-  setScope: (scope: LibraryScope) => void;
   routingHint: string;
   restoreError?: string;
   pathTargetKey?: string | null;

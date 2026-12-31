@@ -6,13 +6,9 @@ import type {
   DeleteLibrarySavedViewRequest,
   DeleteUserTagRequest,
   FileLibraryDetail,
-  FileLibraryFilters,
   FileLibrarySelectionSummary,
   FileQueryRequestV2,
   FileQueryResponseV2,
-  FileQueryResult,
-  FileRecord,
-  FileLibraryScopeV2,
   LibrarySavedView,
   SmartFolder,
   LibraryScope,
@@ -29,16 +25,6 @@ import type {
 export const libraryApi = {
   personalMetadata(request: import("../types/domain").FilePersonalMetadataRequest): Promise<import("../types/domain").FilePersonalMetadataResponse> {
     return invokeCommand("file_library_personal_metadata", { request });
-  },
-  getPagedFiles(limit = 50, offset = 0, query?: string, scope?: LibraryScope, filters?: FileLibraryFilters): Promise<FileQueryResult> {
-    const normalizedQuery = query?.trim();
-    return invokeCommand<FileQueryResult>("get_paged_files", {
-      limit,
-      offset,
-      query: normalizedQuery ? normalizedQuery : null,
-      scope: scope ?? null,
-      filter: filters ?? null
-    });
   },
   queryFileLibraryV2(request: FileQueryRequestV2): Promise<FileQueryResponseV2> {
     return invokeCommand<FileQueryResponseV2>("query_file_library_v2", { request });
@@ -101,9 +87,6 @@ export const libraryApi = {
   },
   getStatsSummary(scope?: LibraryScope): Promise<DashboardStats> {
     return invokeCommand<DashboardStats>("get_stats_summary", { scope: scope ?? null });
-  },
-  searchFiles(query: string, limit = 12, scope?: LibraryScope): Promise<FileRecord[]> {
-    return invokeCommand<FileRecord[]>("search_files", { query, limit, scope: scope ?? null });
   },
   initDatabase(): Promise<void> {
     return invokeCommand<void>("init_db");

@@ -98,7 +98,7 @@ describe("mounted CommandModal IME behavior", () => {
     const requests = vi.spyOn(tauriApi, "searchGlobalEntries").mockImplementation(async req => scopeResponse(req, "ready"));
     await act(async () => {
       root = createRoot(container);
-      root.render(<CommandModal inputRef={{ current: null }} setView={vi.fn()} setSelectedFileId={vi.fn()}
+      root.render(<CommandModal inputRef={{ current: null }} setView={vi.fn()} activateFileLibraryFile={vi.fn()}
         continuation={{ id: "seed", query: "chongq", filters: { extension: "pdf" } }}
         onClose={vi.fn()} platform="browser" t={t} />);
     });
@@ -124,7 +124,7 @@ describe("mounted CommandModal IME behavior", () => {
     });
     await act(async () => {
       root = createRoot(container);
-      root.render(<CommandModal inputRef={{ current: null }} setView={vi.fn()} setSelectedFileId={vi.fn()}
+      root.render(<CommandModal inputRef={{ current: null }} setView={vi.fn()} activateFileLibraryFile={vi.fn()}
         continuation={{ id: "seed", query: "chongq", filters: { mode: "pinyin" } }}
         onClose={vi.fn()} platform="browser" t={t} />);
     });
@@ -152,7 +152,7 @@ describe("mounted CommandModal IME behavior", () => {
     const activation = vi.spyOn(tauriApi, "activateSearchResult").mockResolvedValue();
     await act(async () => {
       root = createRoot(container);
-      root.render(<CommandModal inputRef={{ current: null }} setView={vi.fn()} setSelectedFileId={vi.fn()}
+      root.render(<CommandModal inputRef={{ current: null }} setView={vi.fn()} activateFileLibraryFile={vi.fn()}
         onClose={vi.fn()} platform="win32" standalone t={t} />);
     });
     const input = container.querySelector<HTMLInputElement>('input[role="combobox"]')!;
@@ -174,7 +174,7 @@ describe("mounted CommandModal IME behavior", () => {
     const filter = vi.fn(() => document.createElement("input"));
     act(() => {
       root = createRoot(container);
-      root.render(<CommandModal inputRef={{ current: null }} setView={vi.fn()} setSelectedFileId={vi.fn()}
+      root.render(<CommandModal inputRef={{ current: null }} setView={vi.fn()} activateFileLibraryFile={vi.fn()}
         onFilterCurrentFolder={filter} onClose={close} platform="browser" t={t} />);
     });
     const action = () => [...document.querySelectorAll("button")].find(button => button.textContent === t("globalSearchFilterFolder"));
@@ -195,7 +195,7 @@ describe("mounted CommandModal IME behavior", () => {
     });
     await act(async () => {
       root = createRoot(container);
-      root.render(<CommandModal inputRef={{ current: null }} setView={vi.fn()} setSelectedFileId={vi.fn()}
+      root.render(<CommandModal inputRef={{ current: null }} setView={vi.fn()} activateFileLibraryFile={vi.fn()}
         onClose={vi.fn()} platform="browser" t={t} />);
     });
     const input = container.querySelector<HTMLInputElement>('input[role="combobox"]')!;
@@ -228,7 +228,7 @@ describe("mounted CommandModal IME behavior", () => {
     });
     await act(async () => {
       root = createRoot(container);
-      root.render(<CommandModal inputRef={{ current: null }} setView={vi.fn()} setSelectedFileId={vi.fn()}
+      root.render(<CommandModal inputRef={{ current: null }} setView={vi.fn()} activateFileLibraryFile={vi.fn()}
         onClose={vi.fn()} platform="browser" t={t} />);
     });
     const input = container.querySelector<HTMLInputElement>('input[role="combobox"]')!;
@@ -271,7 +271,7 @@ describe("mounted CommandModal IME behavior", () => {
     });
     await act(async () => {
       root = createRoot(container);
-      root.render(<CommandModal inputRef={{ current: null }} setView={vi.fn()} setSelectedFileId={vi.fn()}
+      root.render(<CommandModal inputRef={{ current: null }} setView={vi.fn()} activateFileLibraryFile={vi.fn()}
         continuation={{ id: "seed", query: "report", filters: { extension: "pdf" } }}
         onClose={vi.fn()} platform="browser" t={t} />);
     });
@@ -300,7 +300,7 @@ describe("mounted CommandModal IME behavior", () => {
     }));
     await act(async () => {
       root = createRoot(container);
-      root.render(<CommandModal inputRef={{ current: null }} setView={vi.fn()} setSelectedFileId={vi.fn()}
+      root.render(<CommandModal inputRef={{ current: null }} setView={vi.fn()} activateFileLibraryFile={vi.fn()}
         onClose={vi.fn()} platform="browser" t={t} />);
     });
     await act(async () => container.querySelector<HTMLButtonElement>('button[aria-label="Advanced filters"]')!.click());
@@ -320,7 +320,7 @@ describe("mounted CommandModal IME behavior", () => {
     });
     await act(async () => {
       root = createRoot(container);
-      root.render(<CommandModal inputRef={{ current: null }} setView={vi.fn()} setSelectedFileId={vi.fn()}
+      root.render(<CommandModal inputRef={{ current: null }} setView={vi.fn()} activateFileLibraryFile={vi.fn()}
         onClose={vi.fn()} platform="browser" t={t} />);
     });
     const advanced = container.querySelector<HTMLButtonElement>('button[aria-label="Advanced filters"]')!;
@@ -358,7 +358,7 @@ describe("mounted CommandModal IME behavior", () => {
     vi.spyOn(tauriApi, "searchGlobalEntries").mockRejectedValue("global_search_filter_invalid");
     await act(async () => {
       root = createRoot(container);
-      root.render(<CommandModal inputRef={{ current: null }} setView={vi.fn()} setSelectedFileId={vi.fn()}
+      root.render(<CommandModal inputRef={{ current: null }} setView={vi.fn()} activateFileLibraryFile={vi.fn()}
         onClose={vi.fn()} platform="browser" t={t} />);
     });
     act(() => setInputValue(container.querySelector<HTMLInputElement>('input[role="combobox"]')!, "(:bad"));
@@ -396,7 +396,7 @@ describe("mounted CommandModal IME behavior", () => {
     const revealGlobalSearchResult = vi.spyOn(tauriApi, "revealGlobalSearchResult").mockResolvedValue();
     const activateSearchResult = vi.spyOn(tauriApi, "activateSearchResult").mockResolvedValue();
     const setView = vi.fn();
-    const setSelectedFileId = vi.fn();
+    const activateFileLibraryFile = vi.fn();
     const onClose = vi.fn();
     const inputRef = { current: null } as RefObject<HTMLInputElement | null>;
 
@@ -406,7 +406,7 @@ describe("mounted CommandModal IME behavior", () => {
         <CommandModal
           inputRef={inputRef}
           setView={setView}
-          setSelectedFileId={setSelectedFileId}
+          activateFileLibraryFile={activateFileLibraryFile}
           onClose={onClose}
           platform="browser"
           t={t}
@@ -434,7 +434,7 @@ describe("mounted CommandModal IME behavior", () => {
     expect(revealGlobalSearchResult).not.toHaveBeenCalled();
     expect(activateSearchResult).not.toHaveBeenCalled();
     expect(setView).not.toHaveBeenCalled();
-    expect(setSelectedFileId).not.toHaveBeenCalled();
+    expect(activateFileLibraryFile).not.toHaveBeenCalled();
     expect(onClose).not.toHaveBeenCalled();
 
     await act(async () => {
@@ -474,7 +474,7 @@ describe("mounted CommandModal IME behavior", () => {
     const inputRef = { current: null } as RefObject<HTMLInputElement | null>;
     await act(async () => {
       root = createRoot(container);
-      root.render(<CommandModal inputRef={inputRef} setView={vi.fn()} setSelectedFileId={vi.fn()} onClose={vi.fn()} platform="win32" t={t} standalone />);
+      root.render(<CommandModal inputRef={inputRef} setView={vi.fn()} onClose={vi.fn()} platform="win32" t={t} standalone />);
     });
     const input = container.querySelector<HTMLInputElement>('input[role="combobox"]')!;
     await act(async () => { setInputValue(input, "m1-fixture"); });

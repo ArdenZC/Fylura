@@ -77,7 +77,7 @@ describe("phase 10 motion and accessibility contracts", () => {
   it("keeps icon-only and dangerous actions labelled", () => {
     const shellChrome = read("src/components/ShellChrome.tsx");
     const appShell = read("src/components/AppShell.tsx");
-    const assetCard = read("src/views/vault/AssetCard.tsx");
+    const inspectorCard = read("src/views/fileLibrary/context/FileLibraryInspector.tsx");
     const settingsSurface = [
       read("src/views/settings/SettingsView.tsx"),
       ...settingsSectionPaths.map(read)
@@ -87,8 +87,8 @@ describe("phase 10 motion and accessibility contracts", () => {
 
     expect(shellChrome).toContain("aria-label={themeLabel}");
     expect(appShell).toContain('aria-label={t("close")}');
-    expect(assetCard).toContain('aria-label={t("revealPhysical")}');
-    expect(assetCard).toContain('title={t("revealPhysical")}');
+    expect(inspectorCard).toContain('aria-label={t("libraryPreviewClose")}');
+    expect(inspectorCard).toContain('title={t("libraryPreviewClose")}');
     expect(commandModal).toContain('aria-label={t("commandClearSearch")}');
     expect(commandModal).toContain('title={t("commandClearSearch")}');
     expect(settingsSurface).toContain('title={t("deleteScanFolder")}');
@@ -100,13 +100,13 @@ describe("phase 10 motion and accessibility contracts", () => {
   });
 
   it("keeps the File Library list and Inspector readable at the minimum desktop width", () => {
-    const vaultView = read("src/views/vault/VaultView.tsx");
-    const list = read("src/views/vault/components/FileLibraryList.tsx");
-    const inspector = read("src/views/vault/components/FileLibraryInspector.tsx");
+    const libraryView = read("src/views/fileLibrary/library/LibraryMode.tsx");
+    const list = read("src/views/fileLibrary/list/SharedFileList.tsx");
+    const inspector = read("src/views/fileLibrary/context/FileLibraryInspector.tsx");
 
-    expect(vaultView).toContain("max-[1100px]:grid-cols-1");
-    expect(list).toContain("min-w-[560px]");
-    expect(list).toContain("max-[1100px]:min-w-0");
+    expect(libraryView).toContain("max-[1100px]:min-h-[340px]");
+    expect(list).toContain("useVirtualizer");
+    expect(list).toContain("aria-activedescendant");
     expect(list).toContain('role="listbox"');
     expect(inspector).toContain("max-w-xl");
   });
@@ -125,7 +125,7 @@ function readAllSource() {
     "src/views/shared/ui.ts",
     "src/views/timeline/TimelineView.tsx",
     "src/views/timeline/PreviewFileRow.tsx",
-    "src/views/vault/AssetCard.tsx",
-    "src/views/vault/VaultView.tsx"
+    "src/views/fileLibrary/context/FileLibraryInspector.tsx",
+    "src/views/fileLibrary/library/LibraryMode.tsx"
   ].map(read).join("\n");
 }

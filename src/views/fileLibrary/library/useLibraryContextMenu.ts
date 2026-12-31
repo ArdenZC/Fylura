@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type MouseEvent } from "react";
+import { usePaneQuerySelector } from "../workbench/PaneContext";
 import { prefersReducedMotion } from "../../../utils/motion";
 import type { FileLibrarySummary } from "../../../types/domain";
 import { resolveLibraryContextMenuTarget } from "../list/contextMenuTarget";
@@ -19,6 +20,7 @@ export function useLibraryContextMenu({
   source: LibraryContextSource;
   restoreFocus: (target: HTMLElement | null) => void;
 }) {
+  const query = usePaneQuerySelector();
   const [contextMenu, setContextMenu] = useState<LibraryContextMenuState | null>(null);
   const [contextClosing, setContextClosing] = useState(false);
   const closeTimerRef = useRef<number | null>(null);
@@ -46,7 +48,7 @@ export function useLibraryContextMenu({
     }
     const row = document.getElementById(`library-row-${file.id}`);
     const rect = row?.getBoundingClientRect();
-    const surface = document.querySelector<HTMLElement>(
+    const surface = query(
       '[data-library-source-owner="query-v2"] [data-shared-file-list-source="library"], [data-library-source-owner="query-v2"] [data-shared-file-grid-source="library"]'
     );
     const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -67,7 +69,7 @@ export function useLibraryContextMenu({
       x: Math.max(8, Math.min(anchorX ?? rect?.left ?? 8, window.innerWidth - width - 8)),
       y: Math.max(8, Math.min(anchorY ?? rect?.bottom ?? 8, window.innerHeight - height - 8))
     });
-  }, [cancelPendingClose, source.files, source.selectionContainsFileId, source.setExplicitSelection]);
+  }, [cancelPendingClose, query, source.files, source.selectionContainsFileId, source.setExplicitSelection]);
 
   const closeContextMenu = useCallback((
     reason: CloseReason = "action",
@@ -83,7 +85,7 @@ export function useLibraryContextMenu({
       requestAnimationFrame(() => {
         if (reason === "outside-pointer") {
           const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-          if (isValidFocusTarget(active)) return;
+          if (isValidFocusTarget(active) && !active?.closest("[data-context-menu]")) return;
           const pointerElement = focusablePointerTarget(pointerTarget);
           if (pointerElement) {
             pointerElement.focus();

@@ -25,7 +25,7 @@ describe("app render architecture", () => {
   it("keeps the browser mock out of the production Tauri API dependency edge", () => {
     const tauriApi = read("src/api/tauriApi.ts");
     const apiCore = read("src/api/core.ts");
-    const contentSheet = read("src/views/vault/components/ContentUnderstandingSheet.tsx");
+    const contentSheet = read("src/views/fileLibrary/library/ContentUnderstandingSheet.tsx");
     const ruleProposal = read("src/views/rules/RuleProposalWorkspace.tsx");
     expect(tauriApi).not.toContain('from "./browserMockApi"');
     expect(tauriApi).not.toContain("@tauri-apps/api/core");
@@ -70,30 +70,30 @@ describe("app render architecture", () => {
     const settings = read("src/views/settings/SettingsView.tsx");
     const settingsNavigation = read("src/views/settings/controllers/useSettingsNavigationController.ts");
     const settingsGlobalIndex = read("src/views/settings/controllers/useSettingsGlobalIndexController.ts");
-    const vault = read("src/views/vault/VaultView.tsx");
-    const vaultQuery = read("src/views/vault/controllers/useVaultQueryController.ts");
+    const libraryMode = read("src/views/fileLibrary/library/librarySourceOwner.ts");
+    const libraryQuery = read("src/views/fileLibrary/library/useLibraryQueryController.ts");
 
     expect(settings).toContain("useSettingsNavigationController");
     expect(settings).toContain("useSettingsGlobalIndexController");
     expect(settingsNavigation).toContain("SETTINGS_SECTION_EVENT");
     expect(settingsGlobalIndex).toContain("getGlobalIndexStatus");
     expect(settingsGlobalIndex).toContain("useEffect(() => {");
-    expect(vault).toContain("useVaultQueryController");
-    expect(vault).not.toContain("resolveLegacyLibraryScope(legacyScope)");
-    expect(vaultQuery).toContain("resolveLegacyLibraryScope");
-    expect(vaultQuery).toContain("loadFirstPage");
+    expect(libraryMode).toContain("useLibraryQueryController");
+    expect(libraryMode).not.toContain("resolveLegacyLibraryScope(legacyScope)");
+    expect(libraryQuery).toContain("resolveLegacyLibraryScope");
+    expect(libraryQuery).toContain("loadFirstPage");
   });
 
   it("uses Zustand stores instead of React context for file, scan, and operation queues", () => {
     const contexts = read("src/contexts/AppContexts.tsx");
-    const fileLibraryStore = read("src/store/useFileLibraryStore.ts");
+    const fileLibraryStore = read("src/store/useFileLibraryV2Store.ts");
     const scanStore = read("src/store/useScanManagerStore.ts");
     const operationStore = read("src/store/useOperationQueueStore.ts");
 
     expect(contexts).not.toContain("FileLibraryProvider");
     expect(contexts).not.toContain("ScanProvider");
     expect(contexts).not.toContain("OperationQueueProvider");
-    expect(fileLibraryStore).toContain("create<FileLibraryStore>");
+    expect(fileLibraryStore).toContain("create<ResultState>");
     expect(scanStore).toContain("create<ScanManagerStore>");
     expect(operationStore).toContain("create<OperationQueueStore>");
   });
@@ -107,27 +107,27 @@ describe("app render architecture", () => {
     expect(capability.permissions).not.toContain("dialog:allow-save");
   });
 
-  it("keeps scanner totals and vault filters tied to their real state", () => {
+  it("keeps scanner totals and libraryMode filters tied to their real state", () => {
     const scanner = read("src/views/scanner/ScannerView.tsx");
     const overviewModel = read("src/views/overview/overviewModel.ts");
-    const vault = read("src/views/vault/VaultView.tsx");
-    const vaultQuery = read("src/views/vault/controllers/useVaultQueryController.ts");
-    const fileLibraryStore = read("src/store/useFileLibraryStore.ts");
+    const libraryMode = read("src/views/fileLibrary/library/librarySourceOwner.ts");
+    const libraryQuery = read("src/views/fileLibrary/library/useLibraryQueryController.ts");
+    const fileLibraryStore = read("src/store/useFileLibraryV2Store.ts");
 
     expect(scanner).toContain("overviewRoots");
     expect(overviewModel).toContain("stats.totalSize");
     expect(overviewModel).toContain("stats.totalFiles");
     expect(scanner).not.toContain("files.reduce((sum, file) => sum + file.size");
-    expect(vault).not.toContain('useState<LibraryFilter>("all")');
-    expect(fileLibraryStore).toContain("libraryFilter: LibraryFilter");
-    expect(fileLibraryStore).toContain("setLibraryFilter");
-    expect(vault).toContain("useFileLibraryResultStore");
-    expect(vault).toContain("useVaultQueryController");
-    expect(vaultQuery).toContain("setQuerySpec(spec)");
-    expect(vaultQuery).toContain("void loadFirstPage()");
-    expect(vaultQuery).toContain("resolveLegacyLibraryScope");
+    expect(libraryMode).not.toContain('useState<LibraryFilter>("all")');
+    expect(fileLibraryStore).toContain("filters: emptyFileQueryFilters");
+    expect(fileLibraryStore).toContain("setSpec: (spec)");
+    expect(libraryMode).toContain("useFileLibraryResultStore");
+    expect(libraryMode).toContain("useLibraryQueryController");
+    expect(libraryQuery).toContain("setQuerySpec(spec)");
+    expect(libraryQuery).toContain("void loadFirstPage()");
+    expect(libraryQuery).toContain("resolveLegacyLibraryScope");
     expect(read("src/store/useFileLibraryV2Store.ts")).toContain("queryFileLibraryV2");
-    expect(vault).not.toContain("setSearchQuery(filter.key)");
+    expect(libraryMode).not.toContain("setSearchQuery(filter.key)");
   });
 
   it("keeps the document language aligned with the active UI language", () => {
@@ -229,9 +229,10 @@ describe("app render architecture", () => {
     expect(fsWatcher).toContain("enabled?: boolean");
     expect(runtimeProviders).toContain("useFsWatcher({");
     expect(runtimeProviders).toContain("enabled: !isSearchMode");
-    expect(runtimeProviders).toContain("<StoreRuntimeBootstrapper enabled={!isSearchMode} />");
+    expect(runtimeProviders).toContain("<StoreRuntimeBootstrapper enabled={!isSearchMode} scanEnabled={scanEnabled} />");
     expect(bootstrapper).toContain("enabled: boolean");
-    expect(bootstrapper).toContain("if (!enabled) return");
+    expect(bootstrapper).toContain("if (enabled && scanEnabled) void initializeScanListeners()");
+    expect(bootstrapper).toContain("if (enabled) void initializeOperationQueue()");
     expect(searchNavigateHandler).toContain("if (isSearchMode) return");
     expect(hotkeyFailureHandler).toContain("if (isSearchMode) return");
   });

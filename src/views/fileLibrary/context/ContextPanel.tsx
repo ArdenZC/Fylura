@@ -7,7 +7,7 @@ import { File, Folder, Info, X } from "lucide-react";
 import { SideSheet } from "../../shared/ui";
 import { libraryRevealLabel, materializationLabel } from "../presentation/fileLibraryPresentation";
 import { entryTypeLabel } from "../presentation/entryTypeLabel";
-import { FileLibraryInspector } from "../../vault/components/FileLibraryInspector";
+import { FileLibraryInspector } from "./FileLibraryInspector";
 import { formatBytes, formatBytesCompact, formatDateOnly, formatRelativeDate } from "../../../utils/format";
 import { cn } from "../../../utils/tw";
 import { useContextPanelPresentation } from "./contextPanelPresentation";

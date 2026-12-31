@@ -23,41 +23,6 @@ pub fn insert_file<R: Runtime>(
 }
 
 #[tauri::command]
-pub fn search_files(
-    db: State<'_, Database>,
-    query: String,
-    limit: Option<u32>,
-    scope: Option<LibraryScope>,
-) -> Result<Vec<FileRecordDto>, String> {
-    match scope.as_ref() {
-        Some(scope) => db
-            .search_files_in_scope(&query, limit, scope)
-            .map_err(command_error),
-        None => db.search_files(&query, limit).map_err(command_error),
-    }
-}
-
-#[tauri::command]
-pub fn get_paged_files(
-    db: State<'_, Database>,
-    limit: Option<u32>,
-    offset: Option<u32>,
-    query: Option<String>,
-    scope: Option<LibraryScope>,
-    filter: Option<FileLibraryFilter>,
-) -> Result<PagedFilesResult, String> {
-    let scope = scope.unwrap_or(LibraryScope::All);
-    db.get_paged_files_in_scope_with_filter(
-        limit,
-        offset,
-        query.as_deref(),
-        &scope,
-        filter.as_ref(),
-    )
-    .map_err(command_error)
-}
-
-#[tauri::command]
 pub fn query_file_library_v2<R: Runtime>(
     window: WebviewWindow<R>,
     db: State<'_, Database>,

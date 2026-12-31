@@ -3,7 +3,6 @@ import { flushSync } from "react-dom";
 import { tauriApi } from "../api/tauriApi";
 import type { SearchContinuation } from "../api/windowApi";
 import { useAppStore } from "../store/useAppStore";
-import { useFileLibraryStore } from "../store/useFileLibraryStore";
 import { useFileLibrarySelectionStore } from "../store/useFileLibraryV2Store";
 import { requestSettingsSection } from "../components/spotlight/commandRegistry";
 import { applySearchNavigation, matchesSearchNavigationBinding, shouldApplySearchNavigation, type PendingSearchNavigation } from "../utils/searchNavigation";
@@ -36,13 +35,11 @@ export function useSearchNavigationHandoff(
         void (async () => {
           if (disposed || !pending || !matchesSearchNavigationBinding(payload, pending)) return;
           const context = pending;
-          const currentLibrary = useFileLibraryStore.getState();
           const currentSelection = useFileLibrarySelectionStore.getState();
           let applied = false;
           try {
             if (shouldApplySearchNavigation(payload, context, {
               view: useAppStore.getState().view,
-              selectedFileId: currentLibrary.selectedFileId,
               librarySelection: currentSelection.selection,
               libraryFocusedId: currentSelection.focusedId
             })) {
@@ -55,7 +52,6 @@ export function useSearchNavigationHandoff(
                     && snapshot.revision === payload.revision && snapshot.phase.startsWith("visible_")))
                     && !disposed && pending === context && shouldApplySearchNavigation(payload, context, {
                       view: useAppStore.getState().view,
-                      selectedFileId: useFileLibraryStore.getState().selectedFileId,
                       librarySelection: useFileLibrarySelectionStore.getState().selection,
                       libraryFocusedId: useFileLibrarySelectionStore.getState().focusedId
                     });
@@ -72,9 +68,8 @@ export function useSearchNavigationHandoff(
                   }
                 }
               } else applied = flushSync(() => applySearchNavigation(payload, setView,
-                useFileLibraryStore.getState().setSelectedFileId,
-                requestSettingsSection,
-                activateFileLibraryFile));
+                activateFileLibraryFile,
+                requestSettingsSection));
             }
           } catch (error) { report(error); }
           if (pending === context) pending = null;
@@ -94,7 +89,6 @@ export function useSearchNavigationHandoff(
             seed: tauriApi.acknowledgeMainWindowReady(nonce).catch(error => { report(error); return null; }),
             generation, nonce, sessionId, revision,
             view: useAppStore.getState().view,
-            selectedFileId: useFileLibraryStore.getState().selectedFileId,
             librarySelection: useFileLibrarySelectionStore.getState().selection,
             libraryFocusedId: useFileLibrarySelectionStore.getState().focusedId
           };

@@ -1,15 +1,14 @@
-import { usePaneProjection, usePane } from "../../fileLibrary/workbench/PaneContext";
+import { usePaneProjection, usePane } from "../workbench/PaneContext";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useDebounce as useDebouncedValue } from "../../../hooks/useDebounce";
 import {
   cloneFileQuerySpec,
   emptyFileQueryFilters,
-  resolveLegacyLibraryScope,
-  useFileLibraryQueryStore
+  resolveLegacyLibraryScope
 } from "../../../store/useFileLibraryV2Store";
 import type { FileQueryFiltersV2, FileQuerySpecV2, LibrarySavedView, LibraryScope } from "../../../types/domain";
 
-interface VaultQueryControllerInput {
+interface LibraryQueryControllerInput {
   legacyScope: LibraryScope;
   querySpec: FileQuerySpecV2;
   setQuerySpec: (spec: FileQuerySpecV2) => void;
@@ -20,10 +19,9 @@ interface VaultQueryControllerInput {
   activeViewId: string | null;
   setActiveViewId: (id: string | null) => void;
   clearSelection: () => void;
-  clearSelectionOnMount?: boolean;
 }
 
-export function useVaultQueryController({
+export function useLibraryQueryController({
   legacyScope,
   querySpec,
   setQuerySpec,
@@ -34,8 +32,7 @@ export function useVaultQueryController({
   activeViewId,
   setActiveViewId,
   clearSelection,
-  clearSelectionOnMount = true
-}: VaultQueryControllerInput) {
+}: LibraryQueryControllerInput) {
   const { useFileLibraryQueryStore } = usePaneProjection();
   const visible = usePane()?.visible ?? true;
   const lastLoadedQuery = useRef("");
@@ -97,7 +94,7 @@ export function useVaultQueryController({
     const previous = previousSelectionBoundary.current;
     const selectionBoundaryChanged = previous !== null
       && (previous.querySpecSignature !== querySpecSignature || previous.activeViewId !== activeViewId);
-    if (clearSelectionOnMount || selectionBoundaryChanged) clearSelection();
+    if (selectionBoundaryChanged) clearSelection();
     previousSelectionBoundary.current = { querySpecSignature, activeViewId };
     if (!activeViewId) return;
     const activeView = savedViews.find((view) => view.id === activeViewId);
@@ -110,7 +107,7 @@ export function useVaultQueryController({
     if (!waitingForSavedViewSearch && querySpecSignatureForSavedView(activeView.query) !== querySpecSignature) {
       setActiveViewId(null);
     }
-  }, [activeViewId, clearSelection, clearSelectionOnMount, debouncedSearchQuery, querySpec.text, querySpecSignature, savedViews, setActiveViewId]);
+  }, [activeViewId, clearSelection, debouncedSearchQuery, querySpec.text, querySpecSignature, savedViews, setActiveViewId]);
 
   const updateFilters = useCallback((value: Partial<FileQueryFiltersV2>) => {
     const current = useFileLibraryQueryStore.getState().spec;

@@ -1,11 +1,7 @@
-import { usePaneProjection } from "../../fileLibrary/workbench/PaneContext";
+import { usePaneProjection } from "../workbench/PaneContext";
 import { ArrowDown, ArrowUp, Bookmark, Pencil, Plus, RefreshCw, Save, Tag, Trash2, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { ModalPortal } from "../../../components/modal/ModalPortal";
-import {
-  useFileLibrarySavedViewStore,
-  useFileLibraryTagStore
-} from "../../../store/useFileLibraryV2Store";
 import type {
   FileQuerySpecV2,
   LibrarySavedView,
@@ -14,7 +10,7 @@ import type {
 } from "../../../types/domain";
 import type { Translator } from "../../../types/ui";
 import { readableError } from "../../../utils/viewHelpers";
-import { buttonSecondary, buttonSubtle, cn, buttonPrimary, inputSurface, raisedSurface } from "../../../utils/tw";
+import { buttonSubtle, cn, buttonPrimary, inputSurface, raisedSurface } from "../../../utils/tw";
 import { ConfirmDialog } from "../../shared/ui";
 
 const TAG_COLORS = ["neutral", "blue", "green", "yellow", "red", "purple", "teal", "orange"] as const;

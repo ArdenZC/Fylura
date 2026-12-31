@@ -2,15 +2,15 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { makeTranslator } from "../src/i18n";
-import { contentStatusLabel } from "../src/views/vault/components/ContentUnderstandingSheet";
+import { contentStatusLabel } from "../src/views/fileLibrary/library/ContentUnderstandingSheet";
 
 const read = (path: string) => readFileSync(resolve(path), "utf8");
 
 describe("PR9 Content Understanding surface", () => {
   it("keeps the File Library Inspector concise and delegates the workflow", () => {
-    const inspector = read("src/views/vault/components/FileLibraryInspector.tsx");
-    const vault = read("src/views/vault/VaultView.tsx");
-    const sheet = read("src/views/vault/components/ContentUnderstandingSheet.tsx");
+    const inspector = read("src/views/fileLibrary/context/FileLibraryInspector.tsx");
+    const libraryMode = read("src/views/fileLibrary/library/LibraryMode.tsx");
+    const sheet = read("src/views/fileLibrary/library/ContentUnderstandingSheet.tsx");
 
     expect(inspector).toContain('t("contentStatus")');
     expect(inspector).toContain('t("contentOpen")');
@@ -19,9 +19,9 @@ describe("PR9 Content Understanding surface", () => {
     expect(inspector).not.toContain("tauriApi");
     expect(inspector).not.toContain("ContentScopePolicy");
     expect(inspector).not.toContain("previewContentRun");
-    expect(vault).toContain("ContentUnderstandingSheet");
-    expect(vault).toContain("openContentFromContext");
-    expect(vault).toContain("useMemo(() => selectedLoadedIds(files, selection)");
+    expect(libraryMode).toContain("ContentUnderstandingSheet");
+    expect(libraryMode).toContain("openContentFromContext");
+    expect(read("src/views/fileLibrary/library/librarySourceOwner.ts")).toContain("useMemo(() => selectedLoadedIds(files, selection)");
     expect(sheet).toContain("SideSheet");
     expect(sheet).toContain('expectedLibraryRevision: detail.revision');
     expect(sheet).toContain("expectedPolicyRevisions");
@@ -44,7 +44,7 @@ describe("PR9 Content Understanding surface", () => {
   });
 
   it("keeps local extraction, provider consent, and mock truthfulness distinct", () => {
-    const sheet = read("src/views/vault/components/ContentUnderstandingSheet.tsx");
+    const sheet = read("src/views/fileLibrary/library/ContentUnderstandingSheet.tsx");
     const zh = makeTranslator("zh");
     const en = makeTranslator("en");
     expect(sheet).toContain('t("contentAllowLocal")');

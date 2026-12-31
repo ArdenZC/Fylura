@@ -31,7 +31,7 @@ pub(crate) use one_off::{
 mod cursor;
 mod projection;
 mod queries;
-mod semantic;
+pub(super) mod semantic;
 mod validation;
 
 #[cfg(test)]
@@ -466,6 +466,7 @@ pub struct AnalyzeOrganizationPlanItemsRequest {
 pub struct AnalyzeOrganizationPlanItemsResult {
     pub plan_id: String,
     pub queued_count: i64,
+    pub blocker_code: Option<&'static str>,
     pub requires_refresh: bool,
 }
 
@@ -1209,6 +1210,14 @@ impl Database {
         &self,
         request: AnalyzeOrganizationPlanItemsRequest,
     ) -> Result<AnalyzeOrganizationPlanItemsResult, DbError> {
+        self.analyze_plan_items_checked(request, |_| Ok(()))
+    }
+
+    pub(crate) fn analyze_plan_items_checked(
+        &self,
+        request: AnalyzeOrganizationPlanItemsRequest,
+        validate: impl FnOnce(&rusqlite::Connection) -> Result<(), DbError>,
+    ) -> Result<AnalyzeOrganizationPlanItemsResult, DbError> {
         if request.item_ids.len() > 100 {
             return Err(DbError::Validation(
                 "organization_ai_batch_too_large".to_string(),
@@ -1222,6 +1231,7 @@ impl Database {
         let plan_id = validate_id(&request.plan_id, "organization_plan_id_invalid")?;
         let mut conn = self.conn()?;
         let tx = conn.transaction()?;
+        validate(&tx)?;
         require_plan_revision_and_status(
             &tx,
             &plan_id,
@@ -1266,16 +1276,24 @@ impl Database {
             .take(100)
             .map(|(_, file_id)| file_id)
             .collect::<Vec<_>>();
-        let (queued_count, has_eligible_pending_work) =
-            crate::global_index::enqueue_managed_ai_for_library_files(&tx, &file_ids)?;
+        let admission = crate::global_index::enqueue_managed_ai_for_library_files(
+            &tx,
+            file_ids.iter().map(String::as_str),
+            false,
+        )?;
         tx.commit()?;
-        if has_eligible_pending_work {
+        if admission.queued > 0 {
             self.notify_managed_ai_work();
         }
         Ok(AnalyzeOrganizationPlanItemsResult {
             plan_id,
-            queued_count: queued_count as i64,
-            requires_refresh: true,
+            queued_count: admission.queued as i64,
+            blocker_code: admission.blocker,
+            requires_refresh: admission.queued > 0
+                || matches!(
+                    admission.blocker,
+                    Some("managed_ai_already_queued" | "managed_ai_already_analyzed")
+                ),
         })
     }
 
@@ -1868,7 +1886,7 @@ fn require_safe_batch_item_projection(item: &OrganizationPlanItemDto) -> Result<
         && item.risk_level == "Normal"
         && item.confidence >= 0.8
         && !item.requires_confirmation
-        && !paths_cross_volume(&item.source_path_snapshot, &item.proposed_target_path)
+        && !destination_evidence(&item.source_path_snapshot, &item.proposed_target_path).0
         && target_parent_exists
         && !collision
         && item.blocking_code.is_none()
@@ -2814,7 +2832,8 @@ fn build_organization_dry_run(
                 .filter(|path| !path.exists())
                 .map(|path| path.to_string_lossy().to_string())
         };
-        let cross_volume = paths_cross_volume(&item.source_path_snapshot, &final_target);
+        let (cross_volume, parent_evidence) =
+            destination_evidence(&item.source_path_snapshot, &final_target);
         #[cfg(test)]
         let _fingerprint_profile =
             OrganizationExecutionProfileTimer::new("dry_run.fingerprint_and_result_build");
@@ -2834,6 +2853,7 @@ fn build_organization_dry_run(
                     requires_confirmation.to_string(),
                     collision.to_string(),
                     cross_volume.to_string(),
+                    parent_evidence,
                     preview_id.clone().unwrap_or_default(),
                     current
                         .as_ref()
@@ -2940,22 +2960,39 @@ fn selected_plan_items(
     Ok(items)
 }
 
-fn paths_cross_volume(left: &str, right: &str) -> bool {
-    #[cfg(target_os = "macos")]
-    if left.starts_with('/') && right.starts_with('/') {
-        // This is a dry-run risk hint. The execution engine still revalidates
-        // both endpoints independently. Target folders may not exist yet.
-        let source = std::path::Path::new(left);
-        let Some(parent) = std::path::Path::new(right)
-            .ancestors()
-            .skip(1)
-            .find(|path| path.is_dir())
-        else {
-            return true;
+// This is a risk projection, never execution authority. Bind the nearest
+// existing parent to the dry-run fingerprint so a same-path replacement or
+// creation of a previously missing ancestor requires another preview.
+fn destination_evidence(source: &str, target: &str) -> (bool, String) {
+    use std::path::Path;
+    let unknown = || (true, "parent-unverified".to_owned());
+    let Ok(source_id) =
+        crate::fs_safety::physical::capture_source_object_identity(Path::new(source))
+    else {
+        return unknown();
+    };
+    let Some(volume) = source_id.platform_volume_id else {
+        return unknown();
+    };
+    for (depth, parent) in Path::new(target).ancestors().skip(1).enumerate() {
+        match std::fs::symlink_metadata(parent) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Ok(meta) if meta.is_dir() && !meta.is_symlink() => {}
+            _ => return unknown(),
+        }
+        let Ok(bound) = crate::fs_safety::VerifiedDirectory::open_existing(parent) else {
+            return unknown();
         };
-        return crate::platform::macos::volume::same_volume_diagnostic(source, parent)
-            != Some(true);
+        let id = bound.identity();
+        let cross = volume != id.volume_id || namespace_cross_volume(source, target);
+        return (cross, format!("{depth}:{}:{}", id.volume_id, id.file_id));
     }
+    unknown()
+}
+
+// Different UNC shares remain a conservative boundary even when two
+// servers return the same serial. Equal drive letters alone prove nothing.
+fn namespace_cross_volume(left: &str, right: &str) -> bool {
     fn volume(path: &str) -> String {
         let normalized = path.replace('\\', "/").to_ascii_lowercase();
         let unc = normalized.strip_prefix("//?/unc/").or_else(|| {
@@ -2987,13 +3024,34 @@ fn paths_cross_volume(left: &str, right: &str) -> bool {
 pub(crate) mod tests {
     use super::*;
 
+    #[cfg(any(windows, target_os = "macos"))]
+    #[test]
+    fn dry_run_fingerprint_binds_existing_parent_for_missing_targets() {
+        let root = std::env::temp_dir().join(format!("fylura-parent-{}", uuid::Uuid::new_v4()));
+        let parent = root.join("target");
+        std::fs::create_dir_all(&parent).unwrap();
+        let source = root.join("source.txt");
+        std::fs::write(&source, b"test").unwrap();
+        let target = parent.join("missing").join("file.txt");
+        let inspect = || destination_evidence(&source.to_string_lossy(), &target.to_string_lossy());
+        let first = inspect();
+        assert!(!first.0);
+        std::fs::rename(&parent, root.join("original")).unwrap();
+        std::fs::create_dir(&parent).unwrap();
+        assert_ne!(first, inspect());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn dry_run_compares_volume_roots_including_verbatim_and_unc() {
-        assert!(paths_cross_volume(r"\\a\share\f", r"\\a\other\f"));
-        assert!(paths_cross_volume(r"\\a\share\f", r"\\b\share\f"));
-        assert!(!paths_cross_volume(r"\\?\UNC\a\Share\f", r"\\a\share\g"));
-        assert!(!paths_cross_volume(r"\\?\C:\a", r"c:\b"));
-        assert!(paths_cross_volume(r"C:\a", r"D:\b"));
+        assert!(namespace_cross_volume(r"\\a\share\f", r"\\a\other\f"));
+        assert!(namespace_cross_volume(r"\\a\share\f", r"\\b\share\f"));
+        assert!(!namespace_cross_volume(
+            r"\\?\UNC\a\Share\f",
+            r"\\a\share\g"
+        ));
+        assert!(!namespace_cross_volume(r"\\?\C:\a", r"c:\b"));
+        assert!(namespace_cross_volume(r"C:\a", r"D:\b"));
     }
 
     #[test]
@@ -3124,9 +3182,17 @@ pub(crate) mod tests {
                 id, path, global_entry_id, enabled,
                 allow_local_ai, allow_cloud_ai, created_at, updated_at
              ) VALUES (
-                'organization-test-semantic-scope', '/', NULL, 1, 0, 1, 1, 1
+                'organization-test-semantic-scope', ?1, NULL, 1, 0, 1, 1, 1
              )",
-            [],
+            [if row.path.starts_with('/') {
+                "/".to_string()
+            } else {
+                crate::global_index::models::normalize_path(&row.path)
+                    .split('/')
+                    .next()
+                    .unwrap()
+                    .to_string()
+            }],
         )
         .expect("seed semantic fixture managed scope");
         tx.execute(
@@ -3353,6 +3419,64 @@ pub(crate) mod tests {
             params![proposal.fingerprint],
         )
         .expect("bind seeded organization fingerprint");
+    }
+
+    #[test]
+    fn inspector_and_plan_require_the_same_live_assessment_and_protect_corrections() {
+        let (db, _path) = test_database();
+        seed_plan(&db, "ready");
+        seed_current_managed_semantics_for_file(&db, "file-test");
+        let detail = || db.get_file_library_detail("file-test").unwrap();
+        let conn = db.conn().unwrap();
+        let projection = || {
+            current_organization_projection(
+                &conn,
+                &load_indexed_file_by_id(&conn, "file-test")
+                    .unwrap()
+                    .unwrap(),
+            )
+            .unwrap()
+        };
+        assert_eq!(
+            detail().classification_reason,
+            "current semantic organization test fixture"
+        );
+        assert_eq!(
+            projection().semantic_explanation.unwrap().reason,
+            detail().classification_reason
+        );
+        conn.execute("UPDATE managed_entries SET enabled=0", [])
+            .unwrap();
+        assert_ne!(
+            detail().classification_reason,
+            "current semantic organization test fixture"
+        );
+        assert!(projection().semantic_explanation.is_none());
+        conn.execute("UPDATE managed_entries SET enabled=1", [])
+            .unwrap();
+        db.correct_classification_for_file(
+            "file-test",
+            crate::db::ClassificationCorrectionRequest {
+                file_type: "Document".into(),
+                purpose: "Teaching".into(),
+                lifecycle: "Active".into(),
+                context: "Lesson".into(),
+                risk_level: "Normal".into(),
+                suggested_action: "Rename".into(),
+                target_template: String::new(),
+                suggested_name: Some("corrected.txt".into()),
+                reason: Some("manual".into()),
+            },
+        )
+        .unwrap();
+        assert_eq!(detail().purpose, "Teaching");
+        let manual = projection();
+        assert!(manual.semantic_explanation.is_none());
+        assert_eq!(manual.proposal.name, "corrected.txt");
+        assert!(manual.proposal.requires_confirmation);
+        conn.execute("UPDATE files SET mtime=mtime+1", []).unwrap();
+        assert!(projection().preview.is_none());
+        assert!(detail().suggested_name.is_empty());
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -6245,7 +6369,7 @@ pub(crate) mod tests {
         let _ = std::fs::remove_file(path);
     }
 
-    fn seed_performance_current_managed_semantics(db: &Database, count: usize) {
+    fn seed_performance_current_managed_semantics(db: &Database, count: usize, root: &str) {
         let settings = crate::ai::settings::AISettings {
             enabled: true,
             ..Default::default()
@@ -6270,9 +6394,9 @@ pub(crate) mod tests {
              ) VALUES (
                 'organization-benchmark-volume', 'test',
                 'organization-benchmark-stable-volume', 'Organization benchmark',
-                '/missing', 'test', 'fixed', 1, 'test', 'ready', 0, 1, 1
+                ?1, 'test', 'fixed', 1, 'test', 'ready', 0, 1, 1
              )",
-            [],
+            [root],
         )
         .expect("seed benchmark global volume");
         tx.execute(
@@ -6280,9 +6404,9 @@ pub(crate) mod tests {
                 id, path, global_entry_id, enabled,
                 allow_local_ai, allow_cloud_ai, created_at, updated_at
              ) VALUES (
-                'organization-benchmark-scope', '/missing', NULL, 1, 0, 1, 1, 1
+                'organization-benchmark-scope', ?1, NULL, 1, 0, 1, 1, 1
              )",
-            [],
+            [root],
         )
         .expect("seed benchmark managed scope");
 
@@ -6295,7 +6419,7 @@ pub(crate) mod tests {
             let platform_file_id = format!("bench-platform-{ordinal:05}");
             let source_name = format!("source-{ordinal:05}.txt");
             let target_name = format!("renamed-{ordinal:05}.txt");
-            let source_path = format!("/missing/{source_name}");
+            let source_path = format!("{root}/{source_name}");
             let input_fingerprint = crate::global_index::managed_worker::metadata_fingerprint(
                 "organization-benchmark-volume",
                 &platform_file_id,
@@ -6348,7 +6472,7 @@ pub(crate) mod tests {
                     source_provider, last_seen_at
                  ) VALUES (
                     ?1, 'organization-benchmark-volume', ?2, '',
-                    ?3, ?4, ?5, ?5, 'txt',
+                    ?3, ?4, ?5, ?6, 'txt',
                     0, 1, 1, 1, 0, 0, 0, 0, 'test', 1
                  )",
                 params![
@@ -6356,7 +6480,8 @@ pub(crate) mod tests {
                     platform_file_id,
                     source_name,
                     source_name.to_ascii_lowercase(),
-                    source_path
+                    source_path,
+                    crate::global_index::models::normalize_path(&source_path)
                 ],
             )
             .expect("seed benchmark global entry");
@@ -6639,6 +6764,22 @@ pub(crate) mod tests {
 
         for count in [100_usize, 1_000, 10_000] {
             let (db, path) = test_database();
+            // Seed real files before timing the ledger. Admission, review and
+            // execution must all see the same authorized scope and namespace.
+            let execution_fixture = path.with_extension("task06-execution-files");
+            let root = if count <= 1_000 {
+                std::fs::create_dir(&execution_fixture).expect("create isolated benchmark root");
+                for ordinal in 0..count {
+                    std::fs::write(
+                        execution_fixture.join(format!("source-{ordinal:05}.txt")),
+                        b"x",
+                    )
+                    .expect("write execution benchmark source");
+                }
+                execution_fixture.to_string_lossy().replace('\\', "/")
+            } else {
+                "/missing".to_string()
+            };
             let create_start = Instant::now();
             {
                 let mut conn = db.conn().expect("benchmark seed connection");
@@ -6657,10 +6798,10 @@ pub(crate) mod tests {
                         id, normalized_path, display_name, source_kind, enabled,
                         health_status, current_generation, needs_reconciliation,
                         created_at, updated_at
-                     ) VALUES ('organization-benchmark-root', '/missing',
+                     ) VALUES ('organization-benchmark-root', ?1,
                                'Organization benchmark', 'file_library', 1,
                                'healthy', 1, 0, 1, 1)",
-                    [],
+                    [&root],
                 )
                 .expect("seed benchmark managed root");
                 {
@@ -6674,7 +6815,7 @@ pub(crate) mod tests {
                                 decision, validity, confidence, risk_level, requires_confirmation,
                                 authoritative_preview_id, revision, created_at, updated_at
                              ) VALUES (?1, 'plan-bench', ?2, ?3, ?4, ?5, 1, 1, 0, ?6,
-                                       'rename', '/missing', ?7, ?8, 'undecided', 'ready',
+                                       'rename', ?10, ?7, ?8, 'undecided', 'ready',
                                        0.95, 'Normal', 0, ?9, 1, 1, 1)",
                         )
                         .expect("prepare item insert");
@@ -6691,12 +6832,13 @@ pub(crate) mod tests {
                                 format!("bench-item-{ordinal:05}"),
                                 ordinal as i64,
                                 &file_id,
-                                format!("/missing/source-{ordinal:05}.txt"),
+                                format!("{root}/source-{ordinal:05}.txt"),
                                 format!("source-{ordinal:05}.txt"),
                                 format!("fingerprint-{ordinal:05}"),
                                 format!("renamed-{ordinal:05}.txt"),
-                                format!("/missing/renamed-{ordinal:05}.txt"),
+                                format!("{root}/renamed-{ordinal:05}.txt"),
                                 preview_id,
+                                &root,
                             ])
                             .expect("insert benchmark item");
                     }
@@ -6708,7 +6850,7 @@ pub(crate) mod tests {
                                 id, path, name, extension, size, mtime,
                                 suggested_action, suggested_target_path, suggested_name,
                                 confidence, classification_status, last_seen_at
-                             ) VALUES (?1, ?2, ?3, 'txt', 1, 1, 'Rename', '/missing', ?4,
+                             ) VALUES (?1, ?2, ?3, 'txt', 1, 1, 'Rename', ?5, ?4,
                                        0.95, 'classified', 1)",
                         )
                         .expect("prepare benchmark indexed file insert");
@@ -6716,9 +6858,10 @@ pub(crate) mod tests {
                         insert
                             .execute(params![
                                 format!("bench-file-{ordinal:05}"),
-                                format!("/missing/source-{ordinal:05}.txt"),
+                                format!("{root}/source-{ordinal:05}.txt"),
                                 format!("source-{ordinal:05}.txt"),
                                 format!("renamed-{ordinal:05}.txt"),
+                                &root,
                             ])
                             .expect("insert benchmark indexed file");
                     }
@@ -6737,7 +6880,7 @@ pub(crate) mod tests {
             }
 
             if count <= 1_000 {
-                seed_performance_current_managed_semantics(&db, count);
+                seed_performance_current_managed_semantics(&db, count, &root);
             }
 
             if count <= 1_000 {
@@ -6756,10 +6899,22 @@ pub(crate) mod tests {
                     let preview = projection
                         .preview
                         .expect("benchmark semantic proposal has authoritative preview");
+                    let proposal = projection.proposal;
                     tx.execute(
                         "UPDATE organization_plan_items SET proposal_fingerprint = ?1,
-                                authoritative_preview_id = ?2 WHERE id = ?3",
-                        params![projection.proposal.fingerprint, preview.id, item_id],
+                                authoritative_preview_id = ?2, proposal_kind = ?4, validity = ?5,
+                                confidence = ?6, risk_level = ?7, requires_confirmation = ?8
+                         WHERE id = ?3",
+                        params![
+                            proposal.fingerprint,
+                            preview.id,
+                            item_id,
+                            proposal.kind,
+                            proposal.validity,
+                            proposal.confidence,
+                            proposal.risk,
+                            i64::from(proposal.requires_confirmation)
+                        ],
                     )
                     .expect("bind benchmark proposal facts");
                 }
@@ -6896,111 +7051,6 @@ pub(crate) mod tests {
             let decision_ms = decision_start.elapsed().as_secs_f64() * 1000.0;
             if count == 10_000 {
                 assert!(decision_ms <= 500.0, "10k decision {decision_ms:.3}ms");
-            }
-
-            let execution_fixture = path.with_extension("task06-execution-files");
-            if count == 1_000 {
-                std::fs::create_dir_all(&execution_fixture)
-                    .expect("create execution benchmark fixture");
-                let mut conn = db.conn().expect("execution benchmark seed");
-                let tx = conn.transaction().expect("execution benchmark transaction");
-                tx.execute(
-                    "INSERT INTO scan_roots (
-                        id, normalized_path, display_name, source_kind, enabled,
-                        health_status, current_generation, needs_reconciliation,
-                        created_at, updated_at
-                    ) VALUES ('organization-benchmark-execution-root', ?1,
-                               'Organization benchmark', 'file_library', 1,
-                               'healthy', 1, 0, 1, 1)",
-                    params![execution_fixture.to_string_lossy().replace('\\', "/")],
-                )
-                .expect("seed authoritative execution root");
-                for ordinal in 0..count {
-                    let file_id = format!("bench-file-{ordinal:05}");
-                    let item_id = format!("bench-item-{ordinal:05}");
-                    let source_name = format!("source-{ordinal:05}.txt");
-                    let target_name = format!("renamed-{ordinal:05}.txt");
-                    let source_path = execution_fixture.join(&source_name);
-                    let target_path = execution_fixture.join(&target_name);
-                    std::fs::write(&source_path, b"x").expect("write execution benchmark source");
-                    tx.execute(
-                        "UPDATE files SET path = ?2, name = ?3, extension = 'txt',
-                                size = 1, mtime = 1, is_stale = 0
-                         WHERE id = ?1",
-                        params![
-                            file_id,
-                            source_path.to_string_lossy().replace('\\', "/"),
-                            source_name,
-                        ],
-                    )
-                    .expect("seed indexed execution source");
-                    tx.execute(
-                        "UPDATE files SET classification_status = 'classified',
-                                suggested_action = 'Rename', suggested_target_path = ?2,
-                                suggested_name = ?3, confidence = 0.95,
-                                risk_level = 'Normal', last_classified_mtime = 1,
-                                last_classified_size = 1
-                         WHERE id = ?1",
-                        params![
-                            file_id,
-                            execution_fixture.to_string_lossy().replace('\\', "/"),
-                            target_name,
-                        ],
-                    )
-                    .expect("seed authoritative execution proposal");
-                    let source_path_text = source_path.to_string_lossy().replace('\\', "/");
-                    let source_path_normalized =
-                        crate::global_index::models::normalize_path(&source_path_text);
-                    tx.execute(
-                        "UPDATE global_entries
-                         SET path = ?2, path_normalized = ?3, last_seen_at = 2
-                         WHERE id = ?1",
-                        params![
-                            format!("bench-global-{ordinal:05}"),
-                            source_path_text,
-                            source_path_normalized,
-                        ],
-                    )
-                    .expect("move benchmark global identity with execution fixture");
-                    let indexed = load_indexed_file_by_id(&tx, &file_id)
-                        .expect("load authoritative execution file")
-                        .expect("authoritative execution file exists");
-                    let projection = current_organization_projection(&tx, &indexed)
-                        .expect("resolve authoritative execution semantic proposal");
-                    let preview = projection
-                        .preview
-                        .clone()
-                        .expect("authoritative semantic execution preview");
-                    let proposal = projection.proposal;
-                    tx.execute(
-                        "UPDATE organization_plan_items SET
-                            source_path_snapshot = ?2, source_name_snapshot = ?3,
-                            proposed_target_directory = ?4, proposed_name = ?5,
-                            proposed_target_path = ?6, proposal_fingerprint = ?7,
-                            proposal_kind = ?8, validity = ?9,
-                            confidence = ?10, risk_level = ?11,
-                            requires_confirmation = ?12,
-                            authoritative_preview_id = ?13
-                         WHERE id = ?1",
-                        params![
-                            item_id,
-                            source_path.to_string_lossy().replace('\\', "/"),
-                            source_name,
-                            execution_fixture.to_string_lossy().replace('\\', "/"),
-                            target_name,
-                            target_path.to_string_lossy().replace('\\', "/"),
-                            proposal.fingerprint,
-                            proposal.kind,
-                            proposal.validity,
-                            proposal.confidence,
-                            proposal.risk,
-                            i64::from(proposal.requires_confirmation),
-                            preview.id,
-                        ],
-                    )
-                    .expect("bind execution benchmark item");
-                }
-                tx.commit().expect("publish execution benchmark fixture");
             }
 
             let mut dry_ms = None;
@@ -7166,7 +7216,9 @@ pub(crate) mod tests {
             drop(wal_reader);
             drop(db);
             let _ = std::fs::remove_file(path);
-            let _ = std::fs::remove_dir_all(execution_fixture);
+            if count <= 1_000 {
+                std::fs::remove_dir_all(execution_fixture).expect("remove benchmark fixtures");
+            }
         }
     }
 }

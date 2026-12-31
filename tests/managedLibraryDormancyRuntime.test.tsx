@@ -25,7 +25,6 @@ vi.mock("../src/hooks/useWindowBehavior", () => ({ useWindowBehavior: () => ({})
 vi.mock("../src/store/useBackgroundIndexerStore", () => ({
   useBackgroundIndexerStore: (selector: (state: unknown) => unknown) => selector(mocks)
 }));
-vi.mock("../src/store/useFileLibraryStore", () => ({ useFileLibraryStore: { getState: () => mocks } }));
 vi.mock("../src/store/useScanManagerStore", () => ({
   useScanManagerStore: Object.assign((selector: (state: unknown) => unknown) => selector(mocks), { getState: () => mocks })
 }));

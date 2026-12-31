@@ -4,7 +4,6 @@ pub mod coordinator;
 #[path = "index_scope/mod.rs"]
 pub mod coverage;
 pub(crate) mod filename_search;
-mod legacy_queue;
 pub mod managed_scope;
 #[path = "managed_worker_hardened.rs"]
 pub mod managed_worker;
@@ -32,7 +31,7 @@ pub use coordinator::{
 };
 pub use managed_worker::ManagedAiWorker;
 pub use models::*;
-pub(crate) use repository::enqueue_managed_ai_for_library_files;
+pub(crate) use repository::{enqueue_managed_ai_for_library_files, managed_scope_still_matches};
 pub use search::search_global_entries;
 
 pub(crate) fn validate_saved_search(text: &str, filters: &SearchFilters) -> Result<(), String> {

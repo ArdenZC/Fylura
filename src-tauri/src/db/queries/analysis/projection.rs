@@ -217,8 +217,11 @@ pub(super) fn managed_analysis_file_from_row(
     })
 }
 
-pub(super) fn query_dedupe_authority(conn: &Connection) -> Result<DedupeAuthorityDto, DbError> {
-    conn.query_row(
+pub(super) fn query_dedupe_authority(
+    db: &Database,
+    conn: &Connection,
+) -> Result<DedupeAuthorityDto, DbError> {
+    let mut authority = conn.query_row(
         "SELECT revision, status, last_authoritative_run_id, scope_hash, updated_at FROM dedupe_authority_state WHERE id = 1",
         [],
         |row| {
@@ -231,7 +234,11 @@ pub(super) fn query_dedupe_authority(conn: &Connection) -> Result<DedupeAuthorit
             })
         },
     )
-    .map_err(DbError::from)
+    .map_err(DbError::from)?;
+    if authority.status == "healthy" && !db.watcher_scope_covered(conn)? {
+        authority.status = "rebuild_required".into();
+    }
+    Ok(authority)
 }
 
 pub(super) fn deterministic_finding_id(run_id: &str, finding_key: &str) -> String {

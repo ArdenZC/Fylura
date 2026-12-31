@@ -22,7 +22,7 @@ import type { ScanRootSetting } from "../types/domain";
 import { registerListenerGroup } from "../utils/registerListenerGroup";
 import { readableError } from "../utils/viewHelpers";
 import { useAppStore } from "./useAppStore";
-import { useFileLibraryStore } from "./useFileLibraryStore";
+import { useManagedScope, refreshManagedViews } from "./managedScope";
 
 export type ScanStatus = "idle" | "scanning" | "completed" | "canceled" | "error";
 
@@ -282,7 +282,7 @@ async function hydrateManagedScanState() {
 }
 
 function persistedScanSessionId() {
-  const scope = useFileLibraryStore.getState().scope;
+  const scope = useManagedScope.getState().scope;
   return scope.kind === "current_scan" ? scope.scanSessionId ?? null : null;
 }
 
@@ -464,7 +464,7 @@ export const useScanManagerStore = create<ScanManagerStore>((set, get) => ({
             activeDedupeJobId = null;
             activeDedupeParentScanJobId = null;
             if (payload.status === "completed" || payload.status === "completed_with_warnings") {
-              void useFileLibraryStore.getState().refresh(useAppStore.getState().searchQuery);
+              void refreshManagedViews();
             }
           })
         ]);
@@ -579,8 +579,8 @@ export const useScanManagerStore = create<ScanManagerStore>((set, get) => ({
         scanSession: session
       }));
       if (completedScanRoots.length) {
-        useFileLibraryStore.getState().setCurrentScanScope(completedScanRoots, session.id);
-        await useFileLibraryStore.getState().refresh(useAppStore.getState().searchQuery);
+        useManagedScope.getState().setCurrentScanScope(completedScanRoots, session.id);
+        await refreshManagedViews();
       }
       if (finalStatus === "canceled") {
         useAppStore.getState().showSuccess(t("scanCanceled"));

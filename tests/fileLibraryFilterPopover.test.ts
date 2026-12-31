@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { computeFileLibraryFilterPopoverPlacement } from "../src/views/vault/components/FileLibraryFilterPopover";
+import { computeFileLibraryFilterPopoverPlacement } from "../src/views/fileLibrary/library/FileLibraryFilterPopover";
 
 describe("File Library filter popover placement", () => {
   it("keeps a right-aligned filter inside the File Library workspace at the observed 1282x862 native window size", () => {

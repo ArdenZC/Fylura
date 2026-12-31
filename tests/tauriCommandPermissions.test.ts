@@ -99,12 +99,6 @@ const explicitContracts: CommandContract[] = [
     "delete_user_rule_v2",
     "execute_rules_for_scope_v2",
   ]),
-  ...groupedContracts(
-    "MAIN_WINDOW_MUTATION",
-    "require_main_window",
-    "src-tauri/src/db/learning.rs",
-    ["confirm_classification", "correct_classification"],
-  ),
   ...groupedContracts("MAIN_WINDOW_MUTATION", "require_main_window", "src-tauri/src/global_index/commands.rs", [
     "start_global_index",
     "pause_global_index",
@@ -278,8 +272,6 @@ const explicitContracts: CommandContract[] = [
     "get_runtime_capabilities",
   ]),
   ...groupedContracts("READ_ONLY", "none", "src-tauri/src/db/commands.rs", [
-    "search_files",
-    "get_paged_files",
     "get_operation_previews_for_scope",
     "get_operation_previews_by_file_ids",
     "get_manual_move_operation_preview",

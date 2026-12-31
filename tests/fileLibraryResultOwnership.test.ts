@@ -1,3 +1,4 @@
+import { refreshManagedFileLibraryProjection } from "../src/store/useFileLibraryV2Store";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   cloneFileQuerySpec,
@@ -7,7 +8,6 @@ import {
   useFileLibraryQueryStore,
   useFileLibraryResultStore
 } from "../src/store/useFileLibraryV2Store";
-import { useFileLibraryStore, emptyStats } from "../src/store/useFileLibraryStore";
 import type { FileQueryRequestV2, FileQueryResponseV2, FileQuerySpecV2 } from "../src/types/domain";
 
 const api = vi.hoisted(() => ({
@@ -15,7 +15,7 @@ const api = vi.hoisted(() => ({
   exactCount: vi.fn(),
   detail: vi.fn(),
   stats: vi.fn(),
-  legacy: vi.fn()
+
 }));
 
 vi.mock("../src/api/tauriApi", () => ({
@@ -24,7 +24,7 @@ vi.mock("../src/api/tauriApi", () => ({
     resolveFileLibraryExactCountV2: api.exactCount,
     getFileLibraryDetail: api.detail,
     getStatsSummary: api.stats,
-    getPagedFiles: api.legacy
+
   }
 }));
 
@@ -87,8 +87,6 @@ function resetStores() {
   useFileLibrarySelectionStore.getState().clear();
   api.query.mockReset();
   api.detail.mockReset();
-  api.stats.mockResolvedValue(emptyStats);
-  api.legacy.mockResolvedValue({ files: [], total: 0, limit: 50, offset: 0 });
   api.exactCount.mockReset();
 }
 
@@ -116,7 +114,7 @@ describe("File Library result ownership", () => {
     expect(useFileLibraryInspectorStore.getState().detail?.size).toBe(10);
     published = true;
     // AppRuntimeProviders' useFsWatcher callback invokes this existing refresh.
-    await useFileLibraryStore.getState().refresh();
+    await refreshManagedFileLibraryProjection();
     expect(useFileLibraryResultStore.getState().files[0]).toMatchObject({ size: 57, modifiedAt: 200 });
     expect(useFileLibraryInspectorStore.getState().detail).toMatchObject({ size: 57, modifiedAt: 200 });
     expect(useFileLibraryQueryStore.getState().scopeHealth?.state).toBe("healthy");

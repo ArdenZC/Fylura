@@ -1004,6 +1004,7 @@ impl Database {
         let Some(mut detail) = row else {
             return Err(DbError::Validation("library_file_not_found".to_string()));
         };
+        super::organization::semantic::project_library_detail(&tx, &mut detail)?;
         detail.tags = load_file_tags(&tx, &file_id)?;
         detail.active_findings = load_active_finding_summaries(&tx, &file_id)?;
         // Resolve the root with a bounded Rust loop over the small root ledger.

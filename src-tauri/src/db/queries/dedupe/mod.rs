@@ -284,6 +284,30 @@ struct GroupCursor {
 }
 
 impl Database {
+    /// A runtime failure may prevent writing a gap. Never promote a previous
+    /// durable success merely because its revision is unchanged.
+    pub(crate) fn watcher_scope_covered(&self, conn: &Connection) -> Result<bool, DbError> {
+        let mut statement = conn.prepare(
+            "SELECT normalized_path, health_status = 'healthy' AND needs_reconciliation = 0
+                AND watcher_rule_recovery_required = 0 AND watcher_revision = watcher_applied_revision
+             FROM scan_roots WHERE enabled=1 AND source_kind='file_library'",
+        )?;
+        let desktop = self.watcher_coverage.required();
+        let mut roots = statement.query([])?;
+        let mut found = false;
+        while let Some(row) = roots.next()? {
+            found = true;
+            let path: String = row.get(0)?;
+            if (desktop && !row.get::<_, bool>(1)?)
+                || !self.watcher_coverage.covers(&path)
+                || !crate::settings::root_is_verified(conn, &path, false)?
+            {
+                return Ok(false);
+            }
+        }
+        Ok(found || !desktop)
+    }
+
     pub(crate) fn start_dedupe_run(
         &self,
         request: &StartDedupeRunRequest,
@@ -382,13 +406,19 @@ impl Database {
         let mut conn = self.conn()?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let (scope_spec, scope_hash) = canonical_scope(&tx, scope_request)?;
+        if !self.watcher_scope_covered(&tx)? {
+            return Err(DbError::Validation(
+                "Managed watcher coverage is unavailable. Retry after reconciliation.".into(),
+            ));
+        }
         let publication_mode = if scope_spec.kind == "all_managed_file_library" {
             "authoritative"
         } else {
             "diagnostic"
         };
         let scope_json = serde_json::to_string(&scope_spec)?;
-        let (root_snapshot_json, _root_snapshot_hash) = scope_snapshot(&tx, &scope_spec.root_ids)?;
+        let (root_snapshot_json, _root_snapshot_hash) =
+            scope_snapshot(self, &tx, &scope_spec.root_ids)?;
         let snapshot_json_value = json!({
             "scopeHash": scope_hash,
             "roots": serde_json::from_str::<Value>(&root_snapshot_json)?,
@@ -1136,7 +1166,8 @@ impl Database {
                 root_ids: Vec::new(),
             },
         )?;
-        let (root_snapshot_json, _root_snapshot_hash) = scope_snapshot(&tx, &scope_spec.root_ids)?;
+        let (root_snapshot_json, _root_snapshot_hash) =
+            scope_snapshot(self, &tx, &scope_spec.root_ids)?;
         let current_snapshot_json = serde_json::to_string(&json!({
             "scopeHash": current_scope_hash,
             "roots": serde_json::from_str::<Value>(&root_snapshot_json)?,
@@ -1200,7 +1231,7 @@ impl Database {
             [],
             |row| row.get(0),
         )?;
-        if total_roots == 0 || unhealthy_roots > 0 {
+        if total_roots == 0 || unhealthy_roots > 0 || !self.watcher_scope_covered(&tx)? {
             let mut warning_checkpoint = checkpoint.clone();
             warning_checkpoint.warning_count = warning_checkpoint.warning_count.saturating_add(1);
             bump_dedupe_authority_tx(&tx, "rebuild_required")?;
@@ -1305,6 +1336,13 @@ impl Database {
             checkpoint,
         )?;
         super::library::bump_library_query_revision_in_transaction(&tx)?;
+        // Losing the worker during a large group replacement rolls back the
+        // entire publication, including the previous groups and decisions.
+        if !self.watcher_scope_covered(&tx)? {
+            return Err(DbError::Validation(
+                "Watcher coverage lost during publication.".into(),
+            ));
+        }
         tx.commit()?;
         if checkpoint.warning_count > 0 {
             Ok(PublishOutcome::CompletedWithWarnings)
@@ -1443,6 +1481,13 @@ impl Database {
         let limit = i64::try_from(limit.clamp(1, 100)).unwrap_or(100);
         let cursor = cursor.map(parse_group_cursor).transpose()?;
         let conn = self.conn()?;
+        if !self.watcher_scope_covered(&conn)? {
+            return Ok(DedupeGroupPageDto {
+                groups: Vec::new(),
+                next_cursor: None,
+                limit,
+            });
+        }
         let mut params = Vec::<rusqlite::types::Value>::new();
         let cursor_clause = if let Some(cursor) = &cursor {
             params.extend([
@@ -1517,6 +1562,9 @@ impl Database {
         group_id: &str,
     ) -> Result<Option<DedupeGroupDto>, DbError> {
         let conn = self.conn()?;
+        if !self.watcher_scope_covered(&conn)? {
+            return Ok(None);
+        }
         let group = conn
             .query_row(
                 &format!("{GROUP_SELECT} WHERE id = ?1"),
@@ -1634,11 +1682,15 @@ fn scope_request_from_value(value: &Value) -> Result<DedupeScopeRequest, DbError
     })
 }
 
-fn scope_snapshot(conn: &Connection, root_ids: &[String]) -> Result<(String, String), DbError> {
+fn scope_snapshot(
+    db: &Database,
+    conn: &Connection,
+    root_ids: &[String],
+) -> Result<(String, String), DbError> {
     let mut values = Vec::with_capacity(root_ids.len());
     for root_id in root_ids {
         let value = conn.query_row(
-            "SELECT id, last_successful_generation, watcher_revision, watcher_applied_revision, needs_reconciliation FROM scan_roots WHERE id = ?1 AND enabled = 1 AND source_kind = 'file_library'",
+            "SELECT id, last_successful_generation, watcher_revision, watcher_applied_revision, needs_reconciliation, normalized_path FROM scan_roots WHERE id = ?1 AND enabled = 1 AND source_kind = 'file_library'",
             params![root_id],
             |row| {
                 Ok(json!({
@@ -1646,7 +1698,8 @@ fn scope_snapshot(conn: &Connection, root_ids: &[String]) -> Result<(String, Str
                     "lastSuccessfulGeneration": row.get::<_, Option<i64>>(1)?,
                     "watcherRevision": row.get::<_, i64>(2)?,
                     "watcherAppliedRevision": row.get::<_, i64>(3)?,
-                    "needsReconciliation": row.get::<_, i64>(4)? != 0,
+                    "needsReconciliation": row.get::<_, i64>(4)? != 0
+                        || !db.watcher_coverage.covers(&row.get::<_, String>(5)?) || crate::settings::check_managed_root(conn,&row.get::<_, String>(5)?).is_err(),
                 }))
             },
         )?;

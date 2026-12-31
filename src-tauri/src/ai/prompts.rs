@@ -25,12 +25,9 @@ pub fn ai_file_classification_system_prompt(enable_thinking: bool) -> String {
 
 pub fn build_ai_classification_prompt(
     files: &[AIClassificationInputFile],
-    learned_rules: &[String],
 ) -> Result<String, String> {
     serde_json::to_string_pretty(&serde_json::json!({
         "task": "classifyFiles",
-        "learnedRulesInstruction": "用户确认/纠正形成的习惯，仅作参考；不得违反安全规则。",
-        "learnedRules": learned_rules,
         "files": files,
     }))
     .map_err(|error| format!("failed to build AI classification prompt: {error}"))

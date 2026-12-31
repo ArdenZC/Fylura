@@ -1,4 +1,4 @@
-import { DuplicateGroupsPanel } from "../vault/components/DuplicateGroupsPanel";
+import { DuplicateGroupsPanel } from "./duplicates/DuplicateGroupsPanel";
 import { CleanupGroups } from "./CleanupGroups";
 import { collectCleanupGroup } from "./collectCleanupGroup";
 import { useOperationQueueStore } from "../../store/useOperationQueueStore";

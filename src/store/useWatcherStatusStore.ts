@@ -31,7 +31,14 @@ function statusFromRoot(root: ScanRootDto): WatcherRootStatus {
 }
 
 function shouldReplace(previous: WatcherRootStatus | undefined, next: WatcherRootStatus) {
-  return !previous || next.rootRevision > previous.rootRevision;
+  if (!previous || next.rootRevision > previous.rootRevision) return true;
+  // A dead worker cannot advance SQLite while the gap write is blocked.
+  // Recovery must publish a newer durable root revision before clearing it.
+  return next.rootRevision === previous.rootRevision
+    && next.watcherRevision >= previous.watcherRevision
+    && next.needsReconciliation
+    && (next.lastErrorCode === "managed_root_reverification_required" || (next.lastErrorCode === "watcher_registration_failed" && previous.lastErrorCode !== "managed_root_reverification_required"))
+    && previous.lastErrorCode !== next.lastErrorCode;
 }
 
 export const useWatcherStatusStore = create<WatcherStatusStore>((set) => ({

@@ -1,3 +1,4 @@
+mod managed_roots;
 use crate::{
     db::{Database, DbError},
     dedupe::DedupeJobManager,
@@ -8,6 +9,7 @@ use crate::{
     },
     window_auth::require_main_window,
 };
+pub(crate) use managed_roots::{check_managed_root, root_is_verified};
 use rusqlite::{params, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
@@ -237,6 +239,9 @@ fn default_delete_destination() -> String {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VersionedAppSettings {
+    // A failed side effect must restore the original proof, never rebind a path.
+    #[serde(skip)]
+    original: Option<String>,
     pub settings: AppSettings,
     pub revision: i64,
 }
@@ -269,10 +274,12 @@ pub fn get_versioned_app_settings(db: &Database) -> Result<VersionedAppSettings,
     match row {
         Some((value, revision)) => Ok(VersionedAppSettings {
             settings: serde_json::from_str(&value)?,
+            original: Some(value),
             revision,
         }),
         None => Ok(VersionedAppSettings {
             settings: AppSettings::default(),
+            original: None,
             revision: 0,
         }),
     }
@@ -283,15 +290,18 @@ pub fn save_app_settings(db: &Database, settings: &AppSettings) -> Result<(), Db
     let mut conn = db.conn()?;
     let tx = conn.transaction()?;
     let normalized = normalized_app_settings(settings);
-    let previous = tx
+    let previous_json = tx
         .query_row(
             "SELECT value FROM app_settings WHERE key = ?1",
             params![APP_SETTINGS_KEY],
             |row| row.get::<_, String>(0),
         )
-        .optional()?
-        .and_then(|value| serde_json::from_str::<AppSettings>(&value).ok());
-    let settings_json = serde_json::to_string(&normalized)?;
+        .optional()?;
+    let previous = previous_json
+        .as_deref()
+        .map(serde_json::from_str::<AppSettings>)
+        .transpose()?;
+    let settings_json = managed_roots::encode(&normalized, previous_json.as_deref())?;
     tx.execute(
         r#"
         INSERT INTO app_settings (key, value)
@@ -322,6 +332,7 @@ pub fn save_app_settings_cas(
         settings,
         expected_revision,
         TransactionBehavior::Immediate,
+        None,
     )
 }
 
@@ -330,6 +341,7 @@ fn save_app_settings_cas_with_behavior(
     settings: &AppSettings,
     expected_revision: i64,
     transaction_behavior: TransactionBehavior,
+    rollback: Option<&VersionedAppSettings>,
 ) -> Result<VersionedAppSettings, SettingsError> {
     let _catalog_guard = crate::db::catalog_execution_guard();
     let mut conn = db.conn().map_err(SettingsError::Db)?;
@@ -338,7 +350,6 @@ fn save_app_settings_cas_with_behavior(
         .map_err(DbError::from)
         .map_err(SettingsError::Db)?;
     let normalized = normalized_app_settings(settings);
-    let settings_json = serde_json::to_string(&normalized).map_err(DbError::from)?;
     let previous_json = tx
         .query_row(
             "SELECT value FROM app_settings WHERE key = ?1",
@@ -351,6 +362,14 @@ fn save_app_settings_cas_with_behavior(
     let previous = previous_json
         .as_deref()
         .and_then(|value| serde_json::from_str::<AppSettings>(value).ok());
+    let settings_json = match rollback {
+        Some(saved) => saved
+            .original
+            .clone()
+            .map_or_else(|| serde_json::to_string(&normalized), Ok)
+            .map_err(DbError::from)?,
+        None => managed_roots::encode(&normalized, previous_json.as_deref())?,
+    };
     let changed = tx.execute(
         "UPDATE app_settings SET value = ?1, revision = revision + 1 WHERE key = ?2 AND revision = ?3",
         params![settings_json, APP_SETTINGS_KEY, expected_revision],
@@ -370,6 +389,7 @@ fn save_app_settings_cas_with_behavior(
         .map_err(SettingsError::Db)?;
     Ok(VersionedAppSettings {
         settings: normalized,
+        original: Some(settings_json),
         revision: expected_revision + 1,
     })
 }
@@ -381,7 +401,7 @@ pub(crate) fn save_app_settings_cas_for_test(
     expected_revision: i64,
     transaction_behavior: TransactionBehavior,
 ) -> Result<VersionedAppSettings, SettingsError> {
-    save_app_settings_cas_with_behavior(db, settings, expected_revision, transaction_behavior)
+    save_app_settings_cas_with_behavior(db, settings, expected_revision, transaction_behavior, None)
 }
 
 fn settings_affects_rule_catalog(previous: &AppSettings, next: &AppSettings) -> bool {
@@ -390,7 +410,6 @@ fn settings_affects_rule_catalog(previous: &AppSettings, next: &AppSettings) -> 
         || previous.organize_root_path != next.organize_root_path
         || previous.use_legacy_builtin_classification_rules
             != next.use_legacy_builtin_classification_rules
-        || previous.use_learned_rules_as_auto_rules != next.use_learned_rules_as_auto_rules
 }
 
 fn deserialize_scan_roots<'de, D>(deserializer: D) -> Result<Vec<ScanRootSetting>, D::Error>
@@ -769,13 +788,14 @@ pub fn save_versioned_app_settings_with_launch_at_login(
     launch_at_login: &impl LaunchAtLoginController,
 ) -> Result<VersionedAppSettings, SettingsError> {
     let _save_guard = versioned_settings_save_guard();
-    save_versioned_app_settings_with_launch_at_login_locked(db, request, launch_at_login)
+    save_versioned_app_settings_with_launch_at_login_locked(db, request, launch_at_login, None)
 }
 
 fn save_versioned_app_settings_with_launch_at_login_locked(
     db: &Database,
     request: &SaveSettingsRequest,
     launch_at_login: &impl LaunchAtLoginController,
+    rollback: Option<&VersionedAppSettings>,
 ) -> Result<VersionedAppSettings, SettingsError> {
     let current = get_versioned_app_settings(db)?;
     let launch_changed = current.settings.launch_at_login != request.settings.launch_at_login;
@@ -788,7 +808,13 @@ fn save_versioned_app_settings_with_launch_at_login_locked(
                 .map_err(SettingsError::Autostart)?;
         }
     }
-    match save_app_settings_cas(db, &request.settings, request.expected_revision) {
+    match save_app_settings_cas_with_behavior(
+        db,
+        &request.settings,
+        request.expected_revision,
+        TransactionBehavior::Immediate,
+        rollback,
+    ) {
         Ok(saved) => Ok(saved),
         Err(error) => {
             if launch_changed {
@@ -835,6 +861,7 @@ fn reconcile_versioned_settings_side_effect_failure_locked(
             expected_revision: failed_save.revision,
         },
         launch_at_login,
+        Some(previous),
     )
     .inspect_err(|error| {
         native_qa_settings_trace("rollback_settings_save_failed", || {
@@ -975,7 +1002,7 @@ fn save_settings_with_watcher_reload(
         )
     });
     let saved =
-        save_versioned_app_settings_with_launch_at_login_locked(db, request, launch_at_login)
+        save_versioned_app_settings_with_launch_at_login_locked(db, request, launch_at_login, None)
             .map_err(|error| {
                 let failure = settings_save_failure_code(&error);
                 native_qa_settings_trace("settings_persist_failed", || {

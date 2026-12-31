@@ -9,7 +9,7 @@ import { useRulePersistence } from "../hooks/useRulePersistence";
 import { useWindowBehavior } from "../hooks/useWindowBehavior";
 import { makeTranslator } from "../i18n";
 import { useAppStore } from "../store/useAppStore";
-import { useFileLibraryStore } from "../store/useFileLibraryStore";
+import { useManagedScope, refreshManagedViews } from "../store/managedScope";
 import { useOperationQueueStore } from "../store/useOperationQueueStore";
 import { useRulesStore } from "../store/useRulesStore";
 import { useScanManagerStore } from "../store/useScanManagerStore";
@@ -72,10 +72,6 @@ export function AppRuntimeProviders({ children }: { children: ReactNode }) {
       document.documentElement.lang = language === "zh" ? "zh-CN" : "en";
     }
   }, [language]);
-  const refreshCurrentQuery = useCallback(
-    () => useFileLibraryStore.getState().refresh(useAppStore.getState().searchQuery),
-    []
-  );
   const formatSettingsLoadError = useCallback(
     (error: unknown) => `${t("settingsLoadFailed")}：${localizedStableError(error, t)}`,
     [t]
@@ -133,15 +129,13 @@ export function AppRuntimeProviders({ children }: { children: ReactNode }) {
     onError: showError,
     formatSyncError: formatRuleSyncError
   });
-  useFsWatcher({ onRefreshData: refreshCurrentQuery, onError: showError, enabled: !isSearchMode });
+  const scanEnabled = view === "scanner" || persistedSettings.defaultScanFolders.some((root) => root.enabled);
+  useFsWatcher({ onRefreshData: refreshManagedViews, onError: showError, enabled: !isSearchMode && scanEnabled });
 
   useEffect(() => {
     if (isSearchMode || isLoadingSettings) return;
     useScanManagerStore.getState().setDefaultScanRoots(persistedSettings.defaultScanFolders);
-    const library = useFileLibraryStore.getState();
-    if (library.adoptConfiguredRootsIfScopeEmpty(persistedSettings.defaultScanFolders)) {
-      void library.refresh(useAppStore.getState().searchQuery);
-    }
+    useManagedScope.getState().adoptConfiguredRootsIfScopeEmpty(persistedSettings.defaultScanFolders);
   }, [isLoadingSettings, isSearchMode, persistedSettings.defaultScanFolders]);
 
   // ADR-0016 / M0-B: retained roots and backgroundIndexOnStartup are
@@ -429,7 +423,7 @@ export function AppRuntimeProviders({ children }: { children: ReactNode }) {
   return (
     <ChromeProvider value={chromeContextValue}>
       <RuntimeCapabilitiesProvider value={runtimeCapabilitiesContextValue}>
-        <StoreRuntimeBootstrapper enabled={!isSearchMode} />
+        <StoreRuntimeBootstrapper enabled={!isSearchMode} scanEnabled={scanEnabled} />
         <SettingsProvider value={settingsContextValue}>
           <AppUpdates
             enabled={Boolean(persistedSettings.automaticUpdates)}
@@ -447,17 +441,17 @@ export function AppRuntimeProviders({ children }: { children: ReactNode }) {
   );
 }
 
-function StoreRuntimeBootstrapper({ enabled }: { enabled: boolean }) {
+function StoreRuntimeBootstrapper({ enabled, scanEnabled }: { enabled: boolean; scanEnabled: boolean }) {
   const initializeScanListeners = useScanManagerStore((state) => state.initializeScanListeners);
   const initializeOperationQueue = useOperationQueueStore((state) => state.initializeOperationQueue);
 
   useEffect(() => {
-    if (!enabled) return;
+    if (enabled && scanEnabled) void initializeScanListeners();
+  }, [enabled, scanEnabled, initializeScanListeners]);
 
-    void useFileLibraryStore.getState().refresh(useAppStore.getState().searchQuery);
-    void initializeScanListeners();
-    void initializeOperationQueue();
-  }, [enabled, initializeOperationQueue, initializeScanListeners]);
+  useEffect(() => {
+    if (enabled) void initializeOperationQueue();
+  }, [enabled, initializeOperationQueue]);
 
   return null;
 }

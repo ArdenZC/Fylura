@@ -15,6 +15,11 @@ describe("watcher presentation authority", () => {
     expect(deriveWatcherPresentation({ healthStatus: "unknown" }).state).toBe("unknown");
   });
 
+  it("explains how to reverify a replaced folder without exposing a native error", () => {
+    expect(deriveWatcherPresentation({ healthStatus: "permission_required", lastErrorCode: "managed_root_reverification_required" }))
+      .toMatchObject({ state: "permission_required", messageKey: "watcherVerifyFolder" });
+  });
+
   it("projects mutually exclusive durable counts for Overview", () => {
     expect(summarizeWatcherHealth([
       { healthStatus: "permission_required", needsReconciliation: true },

@@ -53,9 +53,8 @@ export function useFsWatcher({
     const applyStatus = (status: WatcherReconciliationStatus) => {
       const store = useWatcherStatusStore.getState();
       const previous = store.roots[status.scanRootId];
-      if (previous && status.rootRevision <= previous.rootRevision) return;
       store.upsert(status);
-      refreshProjection();
+      if (previous !== useWatcherStatusStore.getState().roots[status.scanRootId]) refreshProjection();
     };
 
     const hydrate = async () => {
@@ -81,7 +80,10 @@ export function useFsWatcher({
           }),
           () => tauriApi.onFsWatcherError(() => {
             // Native errors may include private paths. Use localized health copy.
-            if (!disposed) onError?.(watcherPartialIndexWarningMessage());
+            if (!disposed) {
+              onError?.(watcherPartialIndexWarningMessage());
+              void hydrate();
+            }
           })
         ]);
         if (disposed) return void cleanup();

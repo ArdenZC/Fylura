@@ -16,7 +16,6 @@ import {
   buttonPrimary,
   buttonWarning
 } from "../src/utils/tw";
-import { organizeSuggestionRowState } from "../src/views/organize/OrganizeSuggestionList";
 
 function read(relativePath: string) {
   return readFileSync(resolve(relativePath), "utf8");
@@ -46,18 +45,10 @@ describe("W6-07 Phase 7 role-aware focus grammar", () => {
     expect(selectedMarkup).toContain("zc-selected-focus-visible");
   });
 
-  it("keeps active-descendant presentation separate from batch selection", () => {
-    const idle = organizeSuggestionRowState(false, false);
-    const selected = organizeSuggestionRowState(false, true);
-    const active = organizeSuggestionRowState(true, false);
-    const activeAndSelected = organizeSuggestionRowState(true, true);
-
-    expect(idle).toBe("");
-    expect(selected).toContain("zc-selected-surface");
-    expect(selected).not.toContain("zc-focus-active-surface");
-    expect(active).toContain("zc-focus-active-surface");
-    expect(active).not.toContain("zc-selected-surface");
-    expect(activeAndSelected).toContain("zc-selected-focus-surface");
+  it("keeps the shared file list keyboard focus distinct from selection", () => {
+    const list = read("src/views/fileLibrary/list/SharedFileList.tsx");
+    expect(list).toContain("aria-activedescendant");
+    expect(list).toContain("aria-selected");
   });
 
   it("provides a canonical system focus fallback for every required role", () => {

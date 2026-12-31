@@ -36,56 +36,55 @@ describe("ui empty and command states", () => {
   });
 
   it("shows explicit empty current scan scope guidance in library and hub views", () => {
-    const vault = read("src/views/vault/VaultView.tsx");
+    const libraryMode = read("src/views/fileLibrary/library/LibraryMode.tsx");
     const organize = read("src/views/organize/OrganizeSuggestionsView.tsx");
     const t = makeTranslator("zh");
 
     expect(t("noCurrentScanTitle")).toBe("还没有当前扫描目录");
     expect(t("noOrganizeScopeTitle")).toBe("当前没有扫描范围");
-    expect(vault).toContain("isEmptyCurrentScanScope");
-    expect(vault).toContain('t("noCurrentScanTitle")');
-    expect(vault).toContain('t("libraryGoToOverview")');
-    expect(vault).toContain('setLegacyScope({ kind: "all" })');
+    expect(libraryMode).toContain("isEmptyCurrentScanScope");
+    expect(libraryMode).toContain('t("noCurrentScanTitle")');
+    expect(libraryMode).toContain('t("libraryGoToOverview")');
+    expect(libraryMode).toContain('source.setScope({ kind: "all" })');
     expect(organize).toContain('t("organizeNoPlanTitle")');
     expect(organize).toContain('setView("library")');
   });
 
   it("shows the current library filter next to the library result count", () => {
-    const vault = read("src/views/vault/VaultView.tsx");
+    const libraryMode = read("src/views/fileLibrary/library/LibraryMode.tsx");
     const t = makeTranslator("zh");
 
     expect(t("currentLibraryFilter")).toBe("当前筛选");
     expect(t("libraryFilterReview")).toBe("需要确认");
-    expect(vault).toContain("activeFilterCount");
-    expect(vault).toContain('t("libraryFilterButton")');
+    expect(libraryMode).toContain("activeFilterCount");
+    expect(libraryMode).toContain('t("libraryFilterButton")');
   });
 
   it("frames the file library as a scoped local asset browser", () => {
-    const vault = read("src/views/vault/VaultView.tsx");
-    const list = read("src/views/vault/components/FileLibraryList.tsx");
+    const libraryMode = read("src/views/fileLibrary/library/LibraryMode.tsx");
+    const list = read("src/views/fileLibrary/list/SharedFileList.tsx");
     const t = makeTranslator("zh");
 
     expect(t("libraryNoScanTitle")).toBe("还没有索引文件");
     expect(t("libraryNoScopeFilesTitle")).toBe("当前范围没有文件");
     expect(t("libraryNoSearchTitle")).toBe("没有找到匹配文件");
     expect(t("libraryNoFilterTitle")).toBe("当前筛选没有结果");
-    expect(vault).toContain("scope bar");
-    expect(vault).toContain("filter toolbar");
-    expect(vault).toContain("search bar");
-    expect(vault).toContain("resultCountLabel");
-    expect(vault).toContain("StateBlock");
-    expect(vault).toContain("totalCount === null ? 0 : Math.max(0, totalCount - files.length)");
-    expect(list).toContain("remainingDisplayCount = Math.min(FILE_LIBRARY_V2_PAGE_SIZE, remainingCount)");
-    expect(vault).toContain("FileLibraryFilterPopover");
-    expect(vault).toContain("aria-expanded={isFilterOpen}");
-    expect(vault).not.toContain("AssetCard");
-    expect(vault).toContain("NoticeBanner");
-    expect(vault).toContain('t("librarySnapshotExpiredTitle")');
-    expect(vault).not.toContain("ToneBadge");
-    expect(vault).not.toContain("emptyState");
-    expect(vault).not.toContain("h-[calc(");
-    expect(list).toContain("formatDisplayPath");
-    expect(list).toContain("compactPath(formatDisplayPath(file.displayDirectory)");
+    expect(libraryMode).toContain("LibraryStatusBar");
+    expect(libraryMode).toContain("useFileLibraryLibrarySearchSurface");
+    expect(libraryMode).toContain("activeFilterCount");
+    expect(libraryMode).toContain("StateBlock");
+    expect(libraryMode).toContain("source.totalCount === null ? 0 : Math.max(0, source.totalCount - source.files.length)");
+    expect(libraryMode).toContain("Math.min(FILE_LIBRARY_V2_PAGE_SIZE, remainingCount)");
+    expect(libraryMode).toContain("FileLibraryFilterPopover");
+    expect(libraryMode).toContain("aria-expanded={isFilterOpen}");
+    expect(libraryMode).not.toContain("AssetCard");
+    expect(libraryMode).toContain("NoticeBanner");
+    expect(libraryMode).toContain("library_snapshot_expired");
+    expect(libraryMode).not.toContain("ToneBadge");
+    expect(libraryMode).not.toContain("emptyState");
+    expect(libraryMode).not.toContain("h-[calc(");
+    expect(list).toContain("interaction.entryAt(virtualRow.index)");
+    expect(list).toContain("aria-activedescendant");
     expect(list).toContain('role="option"');
   });
 

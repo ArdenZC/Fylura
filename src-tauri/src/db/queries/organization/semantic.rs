@@ -19,6 +19,7 @@ use crate::{
 use rusqlite::OptionalExtension;
 
 enum AssessmentResolution {
+    User,
     NotManaged,
     Pending,
     Unavailable(&'static str),
@@ -46,6 +47,35 @@ pub(super) fn current_organization_projection(
         return super::one_off::projection(conn, row);
     }
     match resolve_current_assessment(conn, row)? {
+        AssessmentResolution::User => {
+            // This is a review proposal. Execution still resolves the operation,
+            // exact target, parent and source identity under the plan's CAS.
+            let mut source = row.clone();
+            source.requires_confirmation = true;
+            let preview = operation_preview_from_indexed(source);
+            let mut proposal = proposal_from_preview(
+                &row.path,
+                &row.name,
+                &row.classification_status,
+                &row.suggested_action,
+                preview.clone(),
+            );
+            proposal.requires_confirmation = true;
+            proposal.fingerprint = blake3::hash(
+                format!(
+                    "user-review\0{}\0{}\0{}",
+                    proposal.fingerprint, row.last_classified_at, row.matched_rules
+                )
+                .as_bytes(),
+            )
+            .to_hex()
+            .to_string();
+            Ok(OrganizationCurrentProjection {
+                proposal,
+                preview,
+                semantic_explanation: None,
+            })
+        }
         AssessmentResolution::NotManaged | AssessmentResolution::Pending => {
             Ok(OrganizationCurrentProjection {
                 proposal: pending_proposal(row),
@@ -66,23 +96,7 @@ pub(super) fn current_organization_projection(
                 model: None,
                 provider_settings_current: None,
             };
-            let mut semantic_row = row.clone();
-            semantic_row.file_type = assessment.file_type.clone();
-            semantic_row.purpose = assessment.purpose.as_str().to_string();
-            semantic_row.lifecycle = assessment.lifecycle.as_str().to_string();
-            semantic_row.context = assessment.context.clone();
-            semantic_row.risk_level = assessment.risk_level.as_str().to_string();
-            semantic_row.suggested_action = assessment.suggested_action.as_str().to_string();
-            semantic_row.suggested_name = assessment
-                .suggested_name
-                .clone()
-                .unwrap_or_else(|| row.name.clone());
-            semantic_row.confidence = assessment.confidence;
-            semantic_row.classification_reason = assessment.reason.clone();
-            semantic_row.classification_status = "classified".to_string();
-            semantic_row.requires_confirmation = assessment.requires_confirmation;
-            semantic_row.suggested_target_path =
-                semantic_target_directory(conn, &semantic_row, &assessment)?;
+            let semantic_row = project_assessment(conn, row, &assessment)?;
             let preview = operation_preview_from_indexed(semantic_row);
             let mut proposal = proposal_from_preview(
                 &row.path,
@@ -111,16 +125,107 @@ pub(super) fn current_organization_projection(
     }
 }
 
+fn project_assessment(
+    conn: &rusqlite::Connection,
+    row: &IndexedFileRow,
+    assessment: &SemanticAssessmentV1,
+) -> Result<IndexedFileRow, DbError> {
+    let mut semantic_row = row.clone();
+    semantic_row.file_type = assessment.file_type.clone();
+    semantic_row.purpose = assessment.purpose.as_str().to_string();
+    semantic_row.lifecycle = assessment.lifecycle.as_str().to_string();
+    semantic_row.context = assessment.context.clone();
+    semantic_row.risk_level = assessment.risk_level.as_str().to_string();
+    semantic_row.suggested_action = assessment.suggested_action.as_str().to_string();
+    semantic_row.suggested_name = assessment
+        .suggested_name
+        .clone()
+        .unwrap_or_else(|| row.name.clone());
+    semantic_row.confidence = assessment.confidence;
+    semantic_row.classification_reason = assessment.reason.clone();
+    semantic_row.classification_status = "classified".to_string();
+    semantic_row.requires_confirmation = assessment.requires_confirmation;
+    semantic_row.suggested_target_path =
+        semantic_target_directory(conn, &semantic_row, assessment)?;
+    Ok(semantic_row)
+}
+
+// Read the same live assessment for the Query V2 inspector and plan. Never
+// copy the result into files or feed it back into a future request.
+pub(in crate::db::queries) fn project_library_detail(
+    conn: &rusqlite::Connection,
+    detail: &mut crate::db::FileLibraryDetailDto,
+) -> Result<(), DbError> {
+    if detail.is_stale || detail.is_directory || super::one_off::is_source_id(&detail.id) {
+        return Ok(());
+    }
+    let Some(row) = super::load_indexed_file_by_id(conn, &detail.id)? else {
+        return Ok(());
+    };
+    match resolve_current_assessment(conn, &row)? {
+        AssessmentResolution::Current(assessment) => {
+            let effective = project_assessment(conn, &row, &assessment)?;
+            detail.file_type = effective.file_type;
+            detail.purpose = effective.purpose;
+            detail.lifecycle = effective.lifecycle;
+            detail.context = effective.context;
+            detail.risk = effective.risk_level;
+            detail.requires_review = effective.requires_confirmation;
+            detail.suggested_action = effective.suggested_action;
+            detail.suggested_target_path = effective.suggested_target_path;
+            detail.suggested_name = effective.suggested_name;
+            detail.classification_status = effective.classification_status;
+            detail.classification_reason = effective.classification_reason;
+            detail.confidence = effective.confidence;
+            detail.matched_rules.clear();
+        }
+        AssessmentResolution::User => {
+            detail.requires_review = true;
+        }
+        AssessmentResolution::Unavailable(_)
+            if has_legacy_ai_classification(&row)
+                || crate::db::has_user_classification(&row.matched_rules) =>
+        {
+            detail.classification_status = "unclassified".into();
+            detail.suggested_action = "Review".into();
+            detail.suggested_target_path.clear();
+            detail.suggested_name.clear();
+            detail.classification_reason.clear();
+            detail.requires_review = true;
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
 fn resolve_current_assessment(
     conn: &rusqlite::Connection,
     row: &IndexedFileRow,
 ) -> Result<AssessmentResolution, DbError> {
+    if crate::db::has_user_classification(&row.matched_rules) {
+        // An old marker alone cannot authorize a proposal on a replaced row.
+        let valid= !row.is_stale && !row.is_dir && row.classification_status=="classified"
+            && row.last_classified_mtime==row.mtime && row.last_classified_size==row.size
+            && conn.query_row("SELECT EXISTS(SELECT 1 FROM classification_history
+                WHERE file_id=?1 AND file_path=?2 AND file_name=?3 AND user_confirmed=1
+                AND file_type=?4 AND purpose=?5 AND lifecycle=?6 AND risk_level=?7
+                AND suggested_action=?8 AND suggested_target_path=?9 AND suggested_name=?10 AND context=?11)",
+                params![row.id,row.path,row.name,row.file_type,row.purpose,row.lifecycle,row.risk_level,
+                row.suggested_action,row.suggested_target_path,row.suggested_name,row.context],|r|r.get::<_,bool>(0))?;
+        return Ok(if valid {
+            AssessmentResolution::User
+        } else {
+            AssessmentResolution::Unavailable("managed_ai_user_correction_requires_review")
+        });
+    }
     let normalized_path = normalize_path(&row.path);
     let entries = {
         let mut statement = conn.prepare(
             "SELECT entry.id, entry.volume_id, entry.platform_file_id, entry.name,
                     entry.path, entry.extension, entry.is_directory, entry.size,
-                    entry.modified_at_fs, entry.is_stale, volume.enabled
+                    entry.modified_at_fs, entry.is_stale, (volume.enabled=1
+                    AND (volume.platform<>'windows' OR volume.scope_authorization_state='authorized')
+                    AND entry.scope_decision IN ('include','undetermined'))
              FROM global_entries entry
              JOIN global_volumes volume ON volume.id = entry.volume_id
              WHERE entry.path_normalized = ?1 AND entry.is_stale = 0 ORDER BY entry.id LIMIT 2",
@@ -240,6 +345,11 @@ fn resolve_current_assessment(
         ));
     };
 
+    if !crate::global_index::managed_scope_still_matches(conn, &row.path, &effective_scope_id)? {
+        return Ok(AssessmentResolution::Unavailable(
+            "managed_ai_scope_changed",
+        ));
+    }
     let fingerprint = metadata_fingerprint(
         &entry.volume_id,
         &entry.platform_file_id,
@@ -386,7 +496,7 @@ fn semantic_target_directory(
 }
 
 fn identity_matches(entry: &GlobalIdentity, row: &IndexedFileRow) -> bool {
-    normalize_path(&entry.path) == normalize_path(&row.path)
+    entry.path == row.path
         && entry.name == row.name
         && entry.extension.eq_ignore_ascii_case(&row.extension)
         && entry.size == row.size

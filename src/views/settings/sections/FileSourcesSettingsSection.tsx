@@ -70,6 +70,9 @@ export function FileSourcesSettingsSection({
                     <div className="mt-1 flex items-center gap-2 text-xs">
                       <span className="rounded-[var(--zc-radius-control)] border border-[var(--zc-border)] px-2 py-0.5 text-[var(--zc-text-secondary)]">{t(watcherPresentation.labelKey)}</span>
                     </div>
+                    {root.enabled && watcherPresentation.messageKey === "watcherVerifyFolder" ? (
+                      <p role="status" className="mt-1 text-xs leading-5 text-[var(--zc-text-secondary)]">{t(watcherPresentation.messageKey)}</p>
+                    ) : null}
                   </div>
                   <div className="flex flex-wrap items-center justify-start gap-2 min-[841px]:justify-end">
                     <SettingsSwitchControl id={`scan-root-${root.id}`} checked={root.enabled} label={root.enabled ? t("disableScanFolder") : t("enableScanFolder")} onChange={(next) => onSetScanRootEnabled(root, next)} />

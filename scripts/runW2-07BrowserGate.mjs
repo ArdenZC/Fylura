@@ -36,9 +36,9 @@ async function closeContext(page) {
   const workspace = page.locator(".file-library-workspace");
   const layout = await workspace.getAttribute("data-layout");
   if (layout === "large") {
-    await page.locator('[data-file-library-context-panel][data-file-library-context-layout="inline"] [aria-label="Close context"]').click();
+    await page.locator('[data-file-library-context-panel][data-file-library-context-layout="inline"] [aria-label="Close info"]').click();
   } else {
-    await page.locator('[data-side-sheet="true"] button[aria-label="Close context"]').click();
+    await page.locator('[data-side-sheet="true"] button[aria-label="Close info"]').click();
   }
   await page.waitForFunction(() => document.querySelector('.file-library-workspace')?.getAttribute("data-context-open") === "false");
 }
@@ -66,8 +66,8 @@ async function runScene(viewport) {
   page.on("pageerror", (error) => pageErrors.push(String(error)));
 
   try {
-    await page.goto(`${baseUrl}?browser-mock=1&w2-05-browser-fixture=interaction&w2-05-browser-stale=true&w2-04-browser-fixture=source-owner&w2-06-browser-fixture=grid`, { waitUntil: "commit" });
-    await page.getByRole("button", { name: "File Library", exact: true }).click();
+    await page.goto(`${baseUrl}?browser-mock=1&managed-library-test=1&w2-05-browser-fixture=interaction&w2-05-browser-stale=true&w2-04-browser-fixture=source-owner&w2-06-browser-fixture=grid`, { waitUntil: "commit" });
+    await page.getByRole("button", { name: "Files", exact: true }).click();
     await page.waitForSelector('.file-library-workspace[data-mode="library"]');
 
     const allIndexedFiles = page.getByRole("button", { name: "View all indexed files", exact: true });
@@ -132,7 +132,7 @@ async function runScene(viewport) {
     if (!allMatchingContextText?.includes("selected") || allMatchingContextText.includes("count pending")) throw new Error(`all_matching Context did not use the durable summary count: ${allMatchingContextText}`);
     await closeContext(page);
 
-    await page.getByRole("tab", { name: "Browse", exact: true }).click();
+    await page.getByRole("tab", { name: "Browse Folder", exact: true }).click();
     await page.waitForSelector('.file-library-workspace[data-mode="browse"][data-detached-browse="true"]');
     const locations = page.locator('[data-browse-location="true"]');
     await locations.first().waitFor();
@@ -144,9 +144,16 @@ async function runScene(viewport) {
     await browseRows.first().waitFor({ state: "visible" });
     if (await page.locator('[data-file-library-context-panel="true"]').count() !== 0) throw new Error("Library Context leaked into Browse");
 
-    await browseRows.first().click();
-    if (await page.locator('[data-file-library-context-panel="true"]').count() !== 0) throw new Error("Browse selection implicitly opened Context");
+    // Wide single-pane Browse starts with its own inline inspector preference.
+    // Explicitly collapse it before checking that selection respects the choice.
     const browseToggle = page.locator('[data-file-library-context-toggle="true"]');
+    const wideBrowse = await page.locator(".file-library-workspace").getAttribute("data-layout") === "large";
+    if (await browseToggle.getAttribute("aria-pressed") !== String(wideBrowse)) throw new Error("Unexpected initial Browse inspector preference");
+    if (wideBrowse) await browseToggle.click();
+    await page.waitForSelector('.file-library-workspace[data-context-open="false"]');
+    await browseRows.first().click();
+    await page.waitForSelector('[data-browse-selection-count="1"]');
+    if (await page.locator('[data-file-library-context-panel="true"]').count() !== 0) throw new Error("Browse selection implicitly opened Context");
     await browseToggle.click();
     await page.locator('[data-file-library-context-source="browse"] [data-file-library-context-content="inspector"]').waitFor();
     if (await page.locator('[data-file-library-context-panel="true"]').textContent().then((text) => text?.includes("displayPath"))) throw new Error("Browse Context exposed a raw path field");

@@ -40,7 +40,7 @@ describe("spotlight search navigation", () => {
   it("activates standalone search results through the backend command", async () => {
     const activateSearchResult = vi.fn(async () => {});
     const setView = vi.fn();
-    const setSelectedFileId = vi.fn();
+    const activateFileLibraryFile = vi.fn();
     const onClose = vi.fn();
 
     await activateCommandNavigation({
@@ -48,13 +48,13 @@ describe("spotlight search navigation", () => {
       view: "library",
       fileId: "file-1",
       setView,
-      setSelectedFileId,
+      activateFileLibraryFile,
       onClose,
       activateSearchResult
     });
 
     expect(activateSearchResult).toHaveBeenCalledWith("library", "file-1", undefined);
-    expect(setSelectedFileId).not.toHaveBeenCalled();
+    expect(activateFileLibraryFile).not.toHaveBeenCalled();
     expect(setView).not.toHaveBeenCalled();
     expect(onClose).not.toHaveBeenCalled();
   });
@@ -69,7 +69,7 @@ describe("spotlight search navigation", () => {
       settingsTarget: "global-index",
       windowSnapshot: { sessionId: 4, revision: 9, phase: "visible_collapsed" },
       setView: vi.fn(),
-      setSelectedFileId: vi.fn(),
+      activateFileLibraryFile: vi.fn(),
       onClose: vi.fn(),
       activateSearchResult
     });
@@ -141,7 +141,7 @@ describe("spotlight search navigation", () => {
   it("keeps in-window command navigation local", async () => {
     const activateSearchResult = vi.fn(async () => {});
     const setView = vi.fn();
-    const setSelectedFileId = vi.fn();
+    const activateFileLibraryFile = vi.fn();
     const onClose = vi.fn();
 
     await activateCommandNavigation({
@@ -149,19 +149,18 @@ describe("spotlight search navigation", () => {
       view: "library",
       fileId: "file-1",
       setView,
-      setSelectedFileId,
+      activateFileLibraryFile,
       onClose,
       activateSearchResult
     });
 
-    expect(setSelectedFileId).toHaveBeenCalledWith("file-1");
+    expect(activateFileLibraryFile).toHaveBeenCalledWith("file-1");
     expect(setView).toHaveBeenCalledWith("library");
     expect(onClose).toHaveBeenCalledOnce();
     expect(activateSearchResult).not.toHaveBeenCalled();
   });
 
   it("projects accepted command file activation into explicit V2 selection and Inspector", async () => {
-    const setSelectedFileId = vi.fn();
     const setExplicitSelection = vi.fn();
     const loadDetail = vi.fn(async () => ({ status: "superseded" as const, requestEpoch: 1 }));
     const onClose = vi.fn();
@@ -171,7 +170,6 @@ describe("spotlight search navigation", () => {
       view: "library",
       fileId: "file-not-on-loaded-page",
       setView: vi.fn(),
-      setSelectedFileId,
       activateFileLibraryFile: (fileId) => projectAcceptedFileLibraryActivation(fileId, {
         setExplicitSelection,
         loadDetail
@@ -179,7 +177,6 @@ describe("spotlight search navigation", () => {
       onClose
     });
 
-    expect(setSelectedFileId).toHaveBeenCalledWith("file-not-on-loaded-page");
     expect(setExplicitSelection).toHaveBeenCalledWith(["file-not-on-loaded-page"], "file-not-on-loaded-page", -1);
     expect(loadDetail).toHaveBeenCalledWith("file-not-on-loaded-page");
     expect(onClose).toHaveBeenCalledOnce();
@@ -193,7 +190,6 @@ describe("spotlight search navigation", () => {
       view: "settings",
       fileId: null,
       setView: vi.fn(),
-      setSelectedFileId: vi.fn(),
       activateFileLibraryFile,
       onClose: vi.fn()
     });
@@ -203,7 +199,6 @@ describe("spotlight search navigation", () => {
 
   it("applies search-navigate payloads to the main window state", () => {
     const setView = vi.fn();
-    const setSelectedFileId = vi.fn();
     const setExplicitSelection = vi.fn();
     const loadDetail = vi.fn(async () => ({ status: "superseded" as const, requestEpoch: 2 }));
     const activateFileLibraryFile = vi.fn((fileId: string) => projectAcceptedFileLibraryActivation(fileId, {
@@ -211,15 +206,15 @@ describe("spotlight search navigation", () => {
       loadDetail
     }));
 
-    applySearchNavigation({ view: "library", fileId: "file-1" }, setView, setSelectedFileId, undefined, activateFileLibraryFile);
-    applySearchNavigation({ view: "preview", fileId: null }, setView, setSelectedFileId, undefined, activateFileLibraryFile);
+    applySearchNavigation({ view: "library", fileId: "file-1" }, setView, activateFileLibraryFile);
+    applySearchNavigation({ view: "preview", fileId: null }, setView, activateFileLibraryFile);
 
     expect(setView).toHaveBeenNthCalledWith(1, "library");
-    expect(setSelectedFileId).toHaveBeenCalledWith("file-1");
+    expect(activateFileLibraryFile).toHaveBeenCalledWith("file-1");
     expect(setExplicitSelection).toHaveBeenCalledWith(["file-1"], "file-1", -1);
     expect(loadDetail).toHaveBeenCalledWith("file-1");
     expect(setView).toHaveBeenNthCalledWith(2, "preview");
-    expect(setSelectedFileId).toHaveBeenCalledTimes(1);
+    expect(activateFileLibraryFile).toHaveBeenCalledTimes(1);
     expect(setExplicitSelection).toHaveBeenCalledTimes(1);
     expect(loadDetail).toHaveBeenCalledTimes(1);
   });
@@ -328,7 +323,7 @@ describe("spotlight search navigation", () => {
     expect(appShell).toContain("activateFileLibraryFile={activateFileLibraryFile}");
     expect(commandModal).toContain("activateFileLibraryFile?.(fileId)");
     expect(appShell).toContain("projectAcceptedFileLibraryActivation");
-    expect(runtimeProviders).toMatch(/requestSettingsSection,\s+activateFileLibraryFile/);
+    expect(runtimeProviders).toMatch(/activateFileLibraryFile,\s+requestSettingsSection/);
   });
 
   it("acknowledges Rust-owned main-window navigation readiness", () => {
@@ -409,7 +404,7 @@ describe("spotlight search navigation", () => {
     )).toBe(false);
     const stalePayload = { generation: 2, nonce: 8, view: "library", fileId: "file-1", sessionId: 4, revision: 12 };
     if (shouldApplySearchNavigation(stalePayload, pending, unchanged)) {
-      applySearchNavigation(stalePayload, setView, setSelectedFileId, undefined, activateFileLibraryFile);
+      applySearchNavigation(stalePayload, setView, activateFileLibraryFile);
     }
     expect(setView).not.toHaveBeenCalled();
     expect(setSelectedFileId).not.toHaveBeenCalled();
@@ -445,8 +440,6 @@ describe("spotlight search navigation", () => {
     expect(applySearchNavigation(
       { view: "destructive-unknown-view", fileId: "file-1" },
       setView,
-      setSelectedFileId,
-      undefined,
       activateFileLibraryFile
     )).toBe(false);
 

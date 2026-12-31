@@ -1,15 +1,12 @@
-import { usePaneProjection, usePane } from "../workbench/PaneContext";
-import { useCallback, useMemo } from "react";
-import { useFileLibraryStore } from "../../../store/useFileLibraryStore";
+import { defaultFileLibraryProjection } from "../../../store/useFileLibraryV2Store";
+import { usePaneProjection } from "../workbench/PaneContext";
+import { useCallback, useMemo, useState } from "react";
+import { useManagedScope, useDashboardStats, useManagedRefresh } from "../../../store/managedScope";
 import { useScanManagerStore } from "../../../store/useScanManagerStore";
 import {
   selectedLoadedIds,
-  useFileLibraryInspectorStore,
-  useFileLibraryQueryStore,
-  useFileLibraryResultStore,
-  useFileLibrarySavedViewStore,
-  useFileLibrarySelectionStore,
-  useFileLibraryTagStore,
+  type useFileLibraryInspectorStore,
+  type useFileLibraryTagStore,
   type InspectorDetailLoadResult
 } from "../../../store/useFileLibraryV2Store";
 import { useOperationQueueStore } from "../../../store/useOperationQueueStore";
@@ -29,7 +26,7 @@ import type {
   LibraryPresentationEntry
 } from "../presentation/contracts";
 import { adaptLibraryCollection, adaptLibrarySummary } from "../presentation/adapters";
-import { useVaultQueryController } from "../../vault/controllers/useVaultQueryController";
+import { useLibraryQueryController } from "./useLibraryQueryController";
 
 /**
  * The File Library source owner composes existing managed authorities and
@@ -39,7 +36,7 @@ import { useVaultQueryController } from "../../vault/controllers/useVaultQueryCo
 export interface LibrarySourceOwner {
   readonly source: "library";
   readonly scope: LibraryScope;
-  readonly stats: ReturnType<typeof useFileLibraryStore.getState>["stats"];
+  readonly stats: ReturnType<typeof useDashboardStats>;
   readonly querySpec: FileQuerySpecV2;
   readonly queryFingerprint: string | null;
   readonly snapshotRevision: number | null;
@@ -91,15 +88,15 @@ export interface LibrarySourceOwner {
   readonly mutateTags: ReturnType<typeof useFileLibraryTagStore.getState>["mutate"];
   readonly loadSavedViews: () => Promise<void>;
   readonly setActiveViewId: (id: string | null) => void;
-  readonly applySavedView: ReturnType<typeof useVaultQueryController>["applySavedView"];
+  readonly applySavedView: ReturnType<typeof useLibraryQueryController>["applySavedView"];
   readonly librarySearch: string;
   readonly debouncedSearchQuery: string;
   readonly scopeReady: boolean;
   readonly querySpecSignature: string;
-  readonly updateFilters: ReturnType<typeof useVaultQueryController>["updateFilters"];
-  readonly clearFilters: ReturnType<typeof useVaultQueryController>["clearFilters"];
-  readonly setSort: ReturnType<typeof useVaultQueryController>["setSort"];
-  readonly handleLibrarySearchChange: ReturnType<typeof useVaultQueryController>["handleLibrarySearchChange"];
+  readonly updateFilters: ReturnType<typeof useLibraryQueryController>["updateFilters"];
+  readonly clearFilters: ReturnType<typeof useLibraryQueryController>["clearFilters"];
+  readonly setSort: ReturnType<typeof useLibraryQueryController>["setSort"];
+  readonly handleLibrarySearchChange: ReturnType<typeof useLibraryQueryController>["handleLibrarySearchChange"];
   readonly clearExecutionIntent: ReturnType<typeof useOperationQueueStore.getState>["clearExecutionIntent"];
   readonly refreshPreviewsForFiles: ReturnType<typeof useOperationQueueStore.getState>["refreshPreviewsForFiles"];
   readonly refreshPreviewsForSelection: ReturnType<typeof useOperationQueueStore.getState>["refreshPreviewsForSelection"];
@@ -107,13 +104,15 @@ export interface LibrarySourceOwner {
 }
 
 export function useLibrarySourceOwner({ onError }: { onError: (error: unknown) => void }): LibrarySourceOwner {
-  const { useFileLibraryQueryStore, useFileLibraryResultStore, useFileLibrarySelectionStore, useFileLibraryInspectorStore, useFileLibraryTagStore, useFileLibrarySavedViewStore } = usePaneProjection();
-  const pane = usePane();
-  const globalScope = useFileLibraryStore((state) => state.scope);
-  const scope = pane?.scope ?? globalScope;
-  const stats = useFileLibraryStore((state) => state.stats);
-  const globalSetScope = useFileLibraryStore((state) => state.setScope);
-  const setScope = pane?.setScope ?? globalSetScope;
+  const projection = usePaneProjection();
+  const { useFileLibraryQueryStore, useFileLibraryResultStore, useFileLibrarySelectionStore, useFileLibraryInspectorStore, useFileLibraryTagStore, useFileLibrarySavedViewStore } = projection;
+  useManagedRefresh(projection.refreshManagedFileLibraryProjection);
+  const globalScope = useManagedScope((state) => state.scope);
+  const [localScope, setLocalScope] = useState(globalScope);
+  const primary = projection === defaultFileLibraryProjection;
+  const scope = primary ? globalScope : localScope;
+  const stats = useDashboardStats(scope);
+  const setScope = primary ? useManagedScope.getState().setScope : setLocalScope;
   const chooseFolders = useScanManagerStore((state) => state.handleChooseFolders);
 
   const querySpec = useFileLibraryQueryStore((state) => state.spec);
@@ -179,7 +178,7 @@ export function useLibrarySourceOwner({ onError }: { onError: (error: unknown) =
     setQuerySpec({ ...current, scope: nextScope });
   }, [setQuerySpec]);
 
-  const queryController = useVaultQueryController({
+  const queryController = useLibraryQueryController({
     legacyScope: scope,
     querySpec,
     setQuerySpec,
@@ -190,7 +189,6 @@ export function useLibrarySourceOwner({ onError }: { onError: (error: unknown) =
     activeViewId,
     setActiveViewId,
     clearSelection,
-    clearSelectionOnMount: false
   });
 
   const selectedIds = useMemo(() => selectedLoadedIds(files, selection), [files, selection]);

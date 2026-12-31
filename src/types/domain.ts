@@ -54,7 +54,6 @@ export type SuggestedAction =
   | "Unknown";
 
 export type DispatchZone = "CoreAssets" | "QuietArchive" | "PrivacyVault" | "CleanupLane";
-export type SearchSourceType = "user_space" | "folder" | "cloud" | "external";
 export type RestoreStatus =
   | "not_restored"
   | "pending"
@@ -469,18 +468,6 @@ export interface RuleExecutionSummary {
   failedBatches?: number;
   failedFiles?: number;
   warning?: string;
-}
-
-export interface ClassificationCorrectionRequest {
-  fileType: FileType;
-  purpose: Purpose;
-  lifecycle: Lifecycle;
-  context: string;
-  riskLevel: RiskLevel;
-  suggestedAction: SuggestedAction;
-  targetTemplate: string;
-  suggestedName?: string;
-  reason?: string;
 }
 
 export interface ScanRootSetting {
@@ -1593,21 +1580,6 @@ export interface UpdateManagedScopePolicyRequest {
   allowCloudAi?: boolean;
 }
 
-export interface ScanRoot {
-  id: string;
-  path: string;
-  platform: NodeJS.Platform | string;
-  enabled: boolean;
-  last_scanned_at: string | null;
-  created_at: string;
-  disk_total_size?: number | null;
-  disk_free_size?: number | null;
-  scanned_size?: number;
-  indexed_file_count?: number;
-  skipped_count?: number;
-  summarized_count?: number;
-}
-
 export type RuleSource = "system" | "user" | "session" | "ai" | "learned" | "unknown";
 export type RuleOperator = "AND" | "OR" | "UNKNOWN";
 
@@ -2008,29 +1980,6 @@ export interface ContentArtifactPage {
   contentRevision: number;
 }
 
-export interface FileQuery {
-  search?: string;
-  fileType?: FileType | "All";
-  purpose?: Purpose | "All";
-  lifecycle?: Lifecycle | "All";
-  riskLevel?: RiskLevel | "All";
-  sourceDirectory?: string;
-  sortBy?: "name" | "size" | "modified_at" | "confidence";
-  sortDirection?: "asc" | "desc";
-  onlyActionable?: boolean;
-  onlyNeedsConfirmation?: boolean;
-  roots?: string[];
-  limit?: number;
-  offset?: number;
-}
-
-export interface FileQueryResult {
-  files: FileRecord[];
-  total: number;
-  limit: number;
-  offset: number;
-}
-
 export interface DashboardStats {
   totalFiles: number;
   totalSize: number;
@@ -2339,37 +2288,6 @@ export interface RecoveryActionResult {
   target_path: string | null;
 }
 
-export interface SearchSource {
-  id: string;
-  label: string;
-  path: string;
-  type: SearchSourceType;
-  enabled: boolean;
-  is_stale: boolean;
-  indexed_at: string | null;
-  created_at: string;
-  updated_at: string;
-}
-
-export interface SearchIndexState {
-  total_files: number;
-  indexed_files: number;
-  last_indexed_at: string | null;
-  stale_sources: number;
-}
-
-export interface SearchQuery {
-  query: string;
-  limit?: number;
-  sourceIds?: string[];
-}
-
-export interface SearchResult {
-  file: FileRecord;
-  score: number;
-  matched_text: string;
-}
-
 export interface RestoreBatch {
   batch_id: string;
   created_at: string;
@@ -2405,42 +2323,4 @@ export interface RestoreBatchResult {
   failed: number;
   skipped: number;
   items: RestorePreviewItem[];
-}
-
-export interface ScanResult {
-  roots: ScanRoot[];
-  files: FileRecord[];
-  skipped: Array<{ path: string; reason: string }>;
-  scannedAt: string;
-  canceled?: boolean;
-}
-
-export interface FolderScanResult extends ScanResult {
-  canceled: boolean;
-  selectedPaths: string[];
-}
-
-export type ScanPhase = "queued" | "scanning" | "indexing" | "done" | "canceled" | "error";
-
-export interface ScanProgress {
-  scanId: string;
-  phase: ScanPhase;
-  currentPath: string | null;
-  scannedFiles: number;
-  indexedFiles: number;
-  skipped: number;
-  summarized: number;
-  rootsTotal: number;
-  rootsDone: number;
-  message?: string;
-}
-
-export interface AppSnapshot {
-  stats: DashboardStats;
-  files: FileRecord[];
-  rules: Rule[];
-  operations: OperationLog[];
-  scanRoots: ScanRoot[];
-  searchSources: SearchSource[];
-  searchIndex: SearchIndexState;
 }

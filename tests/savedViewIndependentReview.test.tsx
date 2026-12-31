@@ -6,10 +6,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { tauriApi } from "../src/api/tauriApi";
 import { ChromeProvider, type ChromeContextValue } from "../src/contexts/AppContexts";
 import { makeTranslator } from "../src/i18n";
-import { useFileLibraryStore, emptyStats } from "../src/store/useFileLibraryStore";
+import { useManagedScope } from "../src/store/managedScope";
 import { defaultFileLibraryQuerySpec, useFileLibraryQueryStore, useFileLibraryResultStore, useFileLibrarySavedViewStore, useFileLibrarySelectionStore } from "../src/store/useFileLibraryV2Store";
 import type { FileLibrarySummary, FileQuerySpecV2, LibrarySavedView } from "../src/types/domain";
-import { VaultView } from "../src/views/vault/VaultView";
+import { ManagedLibraryFixture } from "./managedLibraryFixture";
 
 const t = makeTranslator("zh");
 const chrome = { t, setView: vi.fn(), language: "zh", view: "library" } as unknown as ChromeContextValue;
@@ -70,7 +70,7 @@ describe("Saved View independent review behavior", () => {
     root = createRoot(container);
     Object.defineProperty(HTMLElement.prototype, "offsetHeight", { configurable: true, value: 600 });
     Object.defineProperty(HTMLElement.prototype, "offsetWidth", { configurable: true, value: 800 });
-    useFileLibraryStore.setState({ scope: { kind: "all" }, stats: { ...emptyStats, totalFiles: 1, lastScannedAt: "2026-08-02T00:00:00.000Z" } });
+    useManagedScope.setState({ scope: { kind: "all" } });
     useFileLibraryQueryStore.setState({ spec: { ...defaultFileLibraryQuerySpec, scope: { kind: "all_enabled_roots" } }, fingerprint: null, snapshotRevision: null, scopeHealth: null });
     useFileLibraryResultStore.setState({ files: [], totalCount: 0, isLoading: false, resultState: "empty", error: null });
     useFileLibrarySelectionStore.setState({ selection: null, focusedId: "", anchorIndex: -1 });
@@ -105,7 +105,7 @@ describe("Saved View independent review behavior", () => {
   });
 
   it("keeps the active view through debounce and query loading, then clears it on user search", async () => {
-    await act(async () => root.render(createElement(ChromeProvider, { value: chrome, children: createElement(VaultView) })));
+    await act(async () => root.render(createElement(ChromeProvider, { value: chrome, children: createElement(ManagedLibraryFixture) })));
     await flush(10);
     const select = container.querySelector<HTMLSelectElement>('select[aria-label="已保存视图"]');
     expect(select).toBeTruthy();
@@ -149,7 +149,7 @@ describe("Saved View independent review behavior", () => {
   });
 
   it("clears the active id when the current saved view is deleted", async () => {
-    await act(async () => root.render(createElement(ChromeProvider, { value: chrome, children: createElement(VaultView) })));
+    await act(async () => root.render(createElement(ChromeProvider, { value: chrome, children: createElement(ManagedLibraryFixture) })));
     await flush(2);
     const select = container.querySelector<HTMLSelectElement>('select[aria-label="已保存视图"]');
     expect(select).toBeTruthy();

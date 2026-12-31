@@ -96,7 +96,7 @@ it("Browse Reveal resolves live refs in the mock and honestly refuses native GUI
 
 it("managed Inspector keeps unknown timestamp sentinels explicit", async () => {
   const { renderToStaticMarkup } = await import("react-dom/server");
-  const { FileLibraryInspector } = await import("../src/views/vault/components/FileLibraryInspector");
+  const { FileLibraryInspector } = await import("../src/views/fileLibrary/context/FileLibraryInspector");
   const detail = await mockInvokeCommand<import("../src/types/domain").FileLibraryDetail>("get_file_library_detail", { fileId: "mock-report" });
   const html = renderToStaticMarkup(createElement(FileLibraryInspector, { selectedIds: new Set([detail.id]), selectedFiles: [], selectionKind: "explicit", selectedCount: 1, detail: { ...detail, createdAt: 0, modifiedAt: 0, nativeSemantics: null }, selectionSummary: null, isLoading: false, error: null, language: "en", t: makeTranslator("en"), onPreview: vi.fn(), onReveal: vi.fn(), onViewSuggestions: vi.fn(), onViewOperations: vi.fn(), onOpenContentUnderstanding: vi.fn(), onClearSelection: vi.fn(), onRetryDetail: vi.fn() }));
   const container = document.createElement("div"); container.innerHTML = html;

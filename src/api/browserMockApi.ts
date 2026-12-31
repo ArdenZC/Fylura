@@ -15,7 +15,6 @@ import type {
   AddManagedScopeRequest,
   AiManagementStatus,
   AppSettings,
-  ClassificationCorrectionRequest,
   CleanupRestorePreview,
   CleanupRestoreResult,
   CleanupTrashBatch,
@@ -40,13 +39,11 @@ import type {
   StorageUsage,
   StartAnalysisRunRequest,
   ExecuteOperationResult,
-  FileLibraryFilters,
   FileLibraryDetail,
   FileLibrarySelectionSummary,
   FileLibrarySummary,
   FileQueryRequestV2,
   FileQueryResponseV2,
-  FileQueryResult,
   FileRecord,
   GlobalIndexSource,
   GlobalIndexStatus,
@@ -57,7 +54,6 @@ import type {
   LibrarySavedView,
   GlobalSavedQuery,
   LibrarySelectionV1,
-  LibraryScope,
   ManagedScope,
   OperationLog,
   OperationPreview,
@@ -76,7 +72,6 @@ import type {
   RuleProposal,
   RuleProposalImpact,
   RuleExecutionMode,
-  RuleExecutionSummary,
   ContentArtifact,
   ContentScopePolicy,
   MutateFileUserTagsRequest,
@@ -1058,8 +1053,6 @@ export async function mockInvokeCommand<T>(command: string, args?: Record<string
       return (mockManagedScanRoots()) as T;
     case "get_scan_root_health":
       return mockManagedRootsForRequest(mockManagedScanState?.request ?? { roots: [], dedupe: false })[0] as T;
-    case "get_paged_files":
-      return queryMockFiles(args) as T;
     case "query_file_library_v2": {
       const request = args?.request as FileQueryRequestV2 | undefined;
       if (isW211IntegratedFixtureEnabled()
@@ -1168,8 +1161,6 @@ export async function mockInvokeCommand<T>(command: string, args?: Record<string
       return executeMockOneOffOrganization(args?.request as { planId: string; expectedPlanRevision: number; dryRunFingerprint: string; confirmed: boolean; allAccepted?: boolean; itemIds?: string[] }) as T;
     case "get_stats_summary":
       return mockStats() as T;
-    case "search_files":
-      return searchMockFiles(String(args?.query ?? ""), Number(args?.limit ?? 12)) as T;
     case "search_global_entries":
       return searchMockGlobalEntries(args?.request as GlobalSearchRequest | undefined) as T;
     case "get_global_index_status":
@@ -1300,13 +1291,8 @@ export async function mockInvokeCommand<T>(command: string, args?: Record<string
     case "understand_content_artifacts":
       throw new Error("browser_mock_content_unavailable: native content extraction/provider/persistence is unavailable in the browser mock");
     case "classify_files_with_ai":
-      return mockAIClassifyFiles(args) as T;
     case "classify_selected_files_with_ai":
-      return mockAIClassifySelectedFiles(args) as T;
-    case "confirm_classification":
-      return undefined as T;
-    case "correct_classification":
-      return mockCorrectClassification(args) as T;
+      throw new Error("browser_mock_managed_ai_queue_unavailable");
     case "list_user_rules_v2":
       return mockRules as T;
     case "get_rule_catalog_state":
@@ -2267,26 +2253,6 @@ function isW211IntegratedFixtureEnabled() {
 function isW205StaleFixtureEnabled() {
   return typeof window !== "undefined"
     && new URLSearchParams(window.location.search).get("w2-05-browser-stale") === "true";
-}
-
-function queryMockFiles(args?: Record<string, unknown>): FileQueryResult {
-  const limit = Number(args?.limit ?? 50);
-  const offset = Number(args?.offset ?? 0);
-  const query = String(args?.query ?? "").trim().toLowerCase();
-  const filter = args?.filter as FileLibraryFilters | null | undefined;
-  const filtered = applyLibraryFilter(
-    query
-      ? mockFiles.filter((item) => `${item.name} ${item.path} ${item.purpose}`.toLowerCase().includes(query))
-      : mockFiles,
-    filter?.libraryFilter
-  );
-
-  return {
-    files: filtered.slice(offset, offset + limit),
-    total: filtered.length,
-    limit,
-    offset
-  };
 }
 
 function queryMockFileLibraryV2(args?: Record<string, unknown>): FileQueryResponseV2 {
@@ -3521,14 +3487,6 @@ function mockFileTimestamp(value: string) {
   return Math.floor(Date.parse(value) / 1000) || 0;
 }
 
-function searchMockFiles(query: string, limit: number): FileRecord[] {
-  const normalized = query.trim().toLowerCase();
-  if (!normalized) return [];
-  return mockFiles
-    .filter((item) => `${item.name} ${item.path} ${item.purpose}`.toLowerCase().includes(normalized))
-    .slice(0, limit);
-}
-
 function mockActivateSearchResult(request?: Record<string, unknown>) {
   if (request?.continuationId != null) throw Error("search_continuation_invalid");
   // Browser preview accepts the same wire DTO but deliberately does not
@@ -3730,16 +3688,6 @@ function mockAiManagementStatus(): AiManagementStatus {
       ? "managed_scope_only_cloud_enabled"
       : "managed_scope_only_cloud_disabled"
   };
-}
-
-function applyLibraryFilter(files: FileRecord[], filter?: FileLibraryFilters["libraryFilter"]): FileRecord[] {
-  if (!filter || filter === "all") return files;
-  if (filter === "active") return files.filter((item) => item.lifecycle === "Active");
-  if (filter === "archive") return files.filter((item) => item.lifecycle === "Archive");
-  if (filter === "review") return files.filter((item) => item.requires_confirmation);
-  if (filter === "duplicate") return files.filter((item) => item.is_duplicate);
-  if (filter === "sensitive") return files.filter((item) => item.risk_level === "Sensitive" || item.lifecycle === "Sensitive");
-  return files;
 }
 
 function mockStats(): DashboardStats {
@@ -4858,89 +4806,6 @@ function mockAIDebugClassification(args?: Record<string, unknown>): AIDebugClass
     missingOptionalFields: ["suggestedName", "keywords", "context", "requiresConfirmation"],
     fallbackApplied: true,
     itemParseWarnings: ["requiresConfirmation missing; safe fallback applied"]
-  };
-}
-
-function mockAIClassifyFiles(args?: Record<string, unknown>): RuleExecutionSummary {
-  const options = args?.options as {
-    pendingOnly?: boolean;
-    onlyUnclassified?: boolean;
-    onlyLowConfidence?: boolean;
-    limit?: number;
-    force?: boolean;
-    allowOverwriteUserCorrections?: boolean;
-  } | null | undefined;
-  const limit = Math.max(1, Number(options?.limit ?? mockFiles.length));
-  const candidates = mockFiles
-    .filter((file) => !options?.pendingOnly || (
-      file.classification_status !== "classified"
-      || file.confidence < 0.65
-      || file.requires_confirmation
-    ))
-    .filter((file) => !options?.onlyUnclassified || file.classification_status !== "classified")
-    .filter((file) => !options?.onlyLowConfidence || file.confidence < 0.65)
-    .filter((file) => {
-      const protectedByUser = file.matched_rules.some((rule) =>
-        rule === "user_correction"
-        || rule === "user_confirmed"
-        || rule === "manual"
-        || rule.startsWith("learned:")
-      );
-      if (protectedByUser && !options?.allowOverwriteUserCorrections) return false;
-      if (options?.force) return true;
-      return !(
-        file.classification_status === "classified"
-        && !file.requires_confirmation
-        && file.matched_rules.some((rule) => rule.startsWith("ai:"))
-      );
-    })
-    .slice(0, limit);
-  return applyMockAIClassification(candidates);
-}
-
-function mockAIClassifySelectedFiles(args?: Record<string, unknown>): RuleExecutionSummary {
-  const ids = new Set(Array.isArray(args?.fileIds) ? args.fileIds.map(String) : []);
-  return applyMockAIClassification(mockFiles.filter((file) => ids.has(file.id)));
-}
-
-function mockCorrectClassification(args?: Record<string, unknown>): void {
-  const fileId = String(args?.fileId ?? "");
-  const correction = args?.correction as ClassificationCorrectionRequest | undefined;
-  const file = mockFiles.find((item) => item.id === fileId);
-  if (!file || !correction) return;
-  file.file_type = correction.fileType;
-  file.purpose = correction.purpose;
-  file.lifecycle = correction.lifecycle;
-  file.context = correction.context;
-  file.risk_level = correction.riskLevel;
-  file.suggested_action = correction.suggestedAction;
-  file.suggested_target_path = correction.targetTemplate;
-  file.suggested_name = correction.suggestedName ?? "";
-  file.classification_reason = correction.reason || "User corrected classification.";
-  file.classification_status = "classified";
-  file.matched_rules = ["learned:browser-mock"];
-  file.confidence = 1;
-  file.requires_confirmation = correction.riskLevel === "Sensitive" || correction.suggestedAction === "Review";
-}
-
-function applyMockAIClassification(files: FileRecord[]): RuleExecutionSummary {
-  for (const file of files) {
-    file.classification_status = "classified";
-    file.classification_reason = "AI browser mock classified this file from metadata only.";
-    file.matched_rules = ["ai:browser-mock:model"];
-    file.confidence = Math.max(file.confidence, 0.82);
-    if (file.purpose === "Unknown") file.purpose = "Work";
-    if (file.suggested_action === "Keep") {
-      file.suggested_action = "Move";
-      file.suggested_target_path = `${file.directory}/Fylura/${file.file_type}`;
-    }
-    file.requires_confirmation = file.requires_confirmation || file.confidence < 0.65 || file.risk_level === "Sensitive";
-  }
-  return {
-    scanned: files.length,
-    updated: files.length,
-    skipped: 0,
-    needsConfirmation: files.filter((file) => file.requires_confirmation).length
   };
 }
 

@@ -4,8 +4,7 @@ import { tauriApi } from "../../api/tauriApi";
 import { isUsableFocusTarget } from "../../components/modal/ModalPortal";
 import { useI18nContext, useNavigationContext, useRulesContext } from "../../contexts/AppContexts";
 import { useMediaQuery } from "../../hooks/useMediaQuery";
-import { useAppStore } from "../../store/useAppStore";
-import { useFileLibraryStore } from "../../store/useFileLibraryStore";
+import { useManagedScope, refreshManagedViews, useDashboardStats } from "../../store/managedScope";
 import { resolveLegacyLibraryScope } from "../../store/useFileLibraryV2Store";
 import { useRulesStore } from "../../store/useRulesStore";
 import type { Rule, RuleDraftV2, RuleProposal } from "../../types/domain";
@@ -39,9 +38,9 @@ export function RulesView() {
   const { t } = useI18nContext();
   const { setView } = useNavigationContext();
   const { rules, saveRule, toggleRuleEnabled, deleteRule } = useRulesContext();
-  const scope = useFileLibraryStore((state) => state.scope);
+  const scope = useManagedScope((state) => state.scope);
   const catalogRevision = useRulesStore((state) => state.catalogRevision);
-  const needsReview = useFileLibraryStore((state) => state.stats.needsConfirmation);
+  const needsReview = useDashboardStats(scope).needsConfirmation;
   const userRules = useMemo(() => rules.filter((rule) => rule.source === "user"), [rules]);
   const enabledUserRules = useMemo(() => userRules.filter((rule) => rule.enabled), [userRules]);
   const overview = useMemo(() => automationOverview(userRules, needsReview), [needsReview, userRules]);
@@ -267,10 +266,7 @@ export function RulesView() {
         markStaleIfCurrent(context);
         return;
       }
-      await Promise.all([
-        useFileLibraryStore.getState().loadStats(scope),
-        useFileLibraryStore.getState().refresh(useAppStore.getState().searchQuery)
-      ]);
+      await refreshManagedViews();
       if (!runResultIsCurrent(context)) {
         markStaleIfCurrent(context);
         return;

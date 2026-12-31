@@ -234,6 +234,8 @@ fn main() {
                     return Ok(());
                 }
             };
+            // Before recovery or publication, even if watcher setup later fails.
+            fylura_tauri::watcher::require_desktop_coverage(&db);
             qualification_startup_checkpoint("database_ready");
             db.recover_dedupe_runs().map_err(io::Error::other)?;
             db.recover_analysis_runs().map_err(io::Error::other)?;
@@ -304,13 +306,6 @@ fn main() {
             let dedupe_jobs = DedupeJobManager::default();
             app.manage(dedupe_jobs.clone());
             app.manage(fylura_tauri::analysis::AnalysisRunManager::default());
-            if let Err(error) = fylura_tauri::scanner::resume_pending_dedupe_dispatches(
-                app.handle().clone(),
-                db.clone(),
-                dedupe_jobs,
-            ) {
-                eprintln!("Dedupe dispatch recovery failed (non-fatal): {error}");
-            }
             app.manage(OperationCancellationToken::for_app(
                 &app.state::<fylura_tauri::exit_intent::ExitIntentState>(),
             ));
@@ -364,6 +359,13 @@ fn main() {
                 &app_settings,
             );
             qualification_startup_checkpoint("watcher_setup_complete");
+            if let Err(error) = fylura_tauri::scanner::resume_pending_dedupe_dispatches(
+                app.handle().clone(),
+                db.clone(),
+                dedupe_jobs,
+            ) {
+                eprintln!("Dedupe dispatch recovery failed (non-fatal): {error}");
+            }
 
             let automation_app = app.handle().clone();
             let automation = fylura_tauri::db::AutomationTriggerCoordinator::start(
@@ -493,7 +495,6 @@ fn main() {
         .invoke_handler(fylura_tauri::window_auth::guarded_handler(tauri::generate_handler![
             fylura_tauri::db::init_db,
             fylura_tauri::db::insert_file,
-            fylura_tauri::db::search_files,
             fylura_tauri::global_index::commands::search_global_entries,
             fylura_tauri::global_index::commands::get_global_index_status,
             fylura_tauri::global_index::coverage::command::global_index_coverage,
@@ -511,7 +512,6 @@ fn main() {
             fylura_tauri::global_index::commands::remove_managed_scope,
             fylura_tauri::global_index::commands::update_managed_scope_policy,
             fylura_tauri::global_index::commands::get_ai_management_status,
-            fylura_tauri::db::get_paged_files,
             fylura_tauri::db::query_file_library_v2,
             fylura_tauri::db::resolve_file_library_exact_count_v2,
             fylura_tauri::db::get_file_library_detail,
@@ -566,8 +566,6 @@ fn main() {
             fylura_tauri::db::update_user_rule_v2,
             fylura_tauri::db::set_user_rule_enabled_v2,
             fylura_tauri::db::delete_user_rule_v2,
-            fylura_tauri::db::confirm_classification,
-            fylura_tauri::db::correct_classification,
             fylura_tauri::db::execute_rules_for_scope_v2,
             fylura_tauri::content::get_content_scope_policy,
             fylura_tauri::content::get_content_catalog_revision,

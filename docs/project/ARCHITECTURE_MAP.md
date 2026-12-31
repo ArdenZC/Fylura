@@ -81,6 +81,10 @@ U1 transfer tickets, clipboard/basket, Operation Preview, confirmation, journal 
 History/Restore remain shared through their existing APIs. Only the focused pane
 owns keyboard intent; mutation refresh is routed to affected pane projections.
 
+### Classification consumption
+
+Managed AI admission returns queued and skipped counts with the first blocker. A job needs the current volume, source, membership, provider, fingerprint, matching completed job and item before its assessment can populate Query V2 detail or an Organization Plan. The worker bumps the existing library revision in the completion transaction. List filters and sorts remain deterministic file metadata. Current corrections are review-only inputs. Preview, decision CAS and journal authority remain in force. Historical learned rows have no review evidence and stay outside rule loading and prompts. Rule Repository V2 remains the user rule writer.
+
 ## W1-to-W2 consumer boundary
 
 W1 runtime contracts are not consumer-ready merely because a type or backend command exists. Before W2 shared presentation work, each public producer and consumer proved that it could carry the owning authority and lifetime:
@@ -245,19 +249,17 @@ The #380 P3-A candidate writer, seal and recovery code had no production consume
 
 Compatibility code is allowed only when it translates into a single current authority and has a deletion condition.
 
-Current known bridges include:
-
-- `src/store/useFileLibraryStore.ts` — legacy scope/stats/scan/AI compatibility umbrella while Query V2 is the managed-library query authority.
-- `src/store/useOrganizeDecisionStore.ts` — edited-name continuity bridge in older operation-preview wiring; not Organization Plan authority.
-- `src-tauri/src/global_index/legacy_queue.rs` — compatibility adapter into the existing managed-AI durable queue.
-- legacy design-token aliases — migration layer for older production surfaces.
-- File Library Preview compatibility — current Library Mode still reaches `FileLibraryPreviewDialog` / Vault Inspector compatibility, and the Inspector may use the existing macOS Quick Look thumbnail path. These are migration inputs while W3 activates the shared Preview Core/Host path; they are not a second W3 Preview authority.
+- `managedScope.ts` persists the existing scope preference. `resolveLegacyLibraryScope` translates scan and settings scope for Query V2, rules, proposals and operation execution. Remove the translation when those inputs carry durable root and session IDs directly.
+- `librarySourceOwner.ts` binds a mounted pane to Query V2 and LibrarySelectionV1. Only mounted consumers subscribe to managed refreshes. Recent items resolve their IDs again before Browse admission.
+- Organization Plan items retain durable decisions. The operation queue owns temporary preview names. The Managed AI repository admits classification and plan requests to the existing worker and queue.
+- Duplicate Copy Review uses `fileLibrary/context/FileLibraryInspector.tsx` for its preview dialog. Library Mode uses the shared Quick Preview host. Keep the review dialog until the host supports equivalent copy review and focus recovery on both platforms.
+- Legacy design-token aliases still serve older production surfaces.
 
 Detailed exit conditions remain recorded in `docs/remediation/LEGACY_RETIREMENT_PLAN.md` and `TECH_DEBT.md` until migrated into accepted debt-retirement changes.
 
 The queue projects backend Operation Preview results with `setPreviewResult`. It preserves backend IDs, totals, selection and confirmation constraints. Paged file rows cannot create executable previews. W3 Quick Preview is a separate content viewer.
 
-For TD-015, W3 may retire a preview-specific compatibility caller only after the owning W3 replacement is active and behavioral/real-browser equivalence is proven. Broader Vault/File Library compatibility retirement remains independently gated.
+TD-015 requires an independent review of the phase 2 caller migration and real-browser equivalence before closure.
 
 ## Platform boundary
 

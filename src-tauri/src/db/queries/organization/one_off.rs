@@ -784,6 +784,7 @@ impl Database {
                 return Ok(AnalyzeOrganizationPlanItemsResult {
                     plan_id: request.plan_id,
                     queued_count: 0,
+                    blocker_code: Some("one_off_no_eligible_items"),
                     requires_refresh: true,
                 });
             };
@@ -874,6 +875,9 @@ impl Database {
         Ok(AnalyzeOrganizationPlanItemsResult {
             plan_id: request.plan_id,
             queued_count: i64::from(assessment.is_some()),
+            blocker_code: assessment
+                .is_none()
+                .then_some("one_off_assessment_unavailable"),
             requires_refresh: true,
         })
     }

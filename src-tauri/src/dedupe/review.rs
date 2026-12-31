@@ -91,9 +91,9 @@ pub(crate) fn verify(
         db.verify_indexed_file_identity(&member.file_id)
             .map_err(|_| STALE)?;
         let path = Path::new(&member.path_snapshot);
-        let identity = capture_physical_identity(path).map_err(|_| STALE)?;
+        let identity = capture_analysis_identity(path).map_err(|_| STALE)?;
         if index == 0
-            && capture_physical_identity(Path::new(&operations[0].source_path))
+            && capture_analysis_identity(Path::new(&operations[0].source_path))
                 .map_err(|_| STALE)?
                 != identity
         {
@@ -115,11 +115,13 @@ pub(crate) fn verify(
         checked.push((path, identity));
     }
     // The first file can change while the keeper's content is being read.
+    let current = db.get_dedupe_authority().map_err(|_| STALE)?;
     if cancel.load(Ordering::Acquire)
-        || db.get_dedupe_authority().map_err(|_| STALE)?.revision != authority.revision
+        || current.status != "healthy"
+        || current.revision != authority.revision
         || checked
             .iter()
-            .any(|(path, identity)| capture_physical_identity(path).as_ref().ok() != Some(identity))
+            .any(|(path, identity)| capture_analysis_identity(path).as_ref().ok() != Some(identity))
     {
         return Err(STALE.into());
     }

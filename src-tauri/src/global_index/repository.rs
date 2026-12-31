@@ -3384,7 +3384,7 @@ pub(crate) fn load_enabled_scope_policies(
 
 /// Use the same longest matching scope and tie break as ingestion. A
 /// persisted membership alone cannot authorize a renamed or moved file.
-pub(super) fn managed_scope_still_matches(
+pub(crate) fn managed_scope_still_matches(
     conn: &Connection,
     path: &str,
     expected: &str,
@@ -3396,6 +3396,7 @@ pub(super) fn managed_scope_still_matches(
         .is_some_and(|scope| scope.id == expected))
 }
 
+#[cfg(test)]
 pub(crate) fn enqueue_ai_jobs_for_entry(
     transaction: &Transaction<'_>,
     entry_id: &str,
@@ -3405,65 +3406,8 @@ pub(crate) fn enqueue_ai_jobs_for_entry(
     enqueue_ai_jobs_for_entry_with_scopes(transaction, entry_id, entry, &scopes)
 }
 
-pub(crate) fn enqueue_managed_ai_for_library_files(
-    transaction: &Transaction<'_>,
-    file_ids: &[String],
-) -> Result<(usize, bool), DbError> {
-    let mut queued = 0usize;
-    let mut has_eligible_pending_work = false;
-    for file_id in file_ids {
-        let path = transaction
-            .query_row(
-                "SELECT path FROM files WHERE id = ?1 AND is_stale = 0",
-                params![file_id],
-                |row| row.get::<_, String>(0),
-            )
-            .optional()?;
-        let Some(path) = path else {
-            continue;
-        };
-        let normalized = normalize_path(&path);
-        let entry = transaction
-            .query_row(
-                "SELECT id, volume_id, platform_file_id, parent_platform_file_id, name,
-                        path, extension, is_directory, size, created_at_fs, modified_at_fs,
-                        file_attributes, is_hidden, is_system, source_provider, last_seen_at
-                 FROM global_entries WHERE path_normalized = ?1 AND is_stale = 0
-                 ORDER BY last_seen_at DESC, id LIMIT 1",
-                params![normalized],
-                |row| {
-                    let id = row.get::<_, String>(0)?;
-                    let input = GlobalEntryInput {
-                        volume_id: row.get(1)?,
-                        platform_file_id: row.get(2)?,
-                        parent_platform_file_id: row.get(3)?,
-                        name: row.get(4)?,
-                        path: row.get(5)?,
-                        extension: row.get(6)?,
-                        is_directory: row.get::<_, i64>(7)? != 0,
-                        size: row.get(8)?,
-                        created_at_fs: row.get(9)?,
-                        modified_at_fs: row.get(10)?,
-                        file_attributes: row.get(11)?,
-                        is_hidden: row.get::<_, i64>(12)? != 0,
-                        is_system: row.get::<_, i64>(13)? != 0,
-                        source_provider: row.get(14)?,
-                        last_seen_at: row.get(15)?,
-                    };
-                    Ok((id, input))
-                },
-            )
-            .optional()?;
-        let Some((entry_id, input)) = entry else {
-            continue;
-        };
-        if enqueue_ai_jobs_for_entry(transaction, &entry_id, &input)? {
-            has_eligible_pending_work = true;
-            queued += 1;
-        }
-    }
-    Ok((queued, has_eligible_pending_work))
-}
+mod library_admission;
+pub(crate) use library_admission::enqueue_managed_ai_for_library_files;
 
 enum EntryRetirement {
     Stale,
@@ -3536,7 +3480,7 @@ pub(crate) fn enqueue_ai_jobs_for_entry_with_scopes(
             r#"
             INSERT INTO managed_entries (id, global_entry_id, managed_scope_id, enabled, created_at, updated_at)
             VALUES (?1, ?2, ?3, 1, ?4, ?4)
-            ON CONFLICT(global_entry_id, managed_scope_id) DO UPDATE SET enabled = 1, updated_at = excluded.updated_at
+            ON CONFLICT(global_entry_id, managed_scope_id) DO UPDATE SET enabled = 1, updated_at = excluded.updated_at WHERE managed_entries.enabled <> 1
             "#,
             params![managed_entry_id, entry_id, scope_id, unix_now()],
         )?;
@@ -3562,6 +3506,11 @@ pub(crate) fn enqueue_ai_jobs_for_entry_with_scopes(
              ) AND (status <> 'stale' OR last_error IS NOT 'input_fingerprint_changed')",
             params![entry_id, now, fingerprint],
         )?;
+    if transaction.query_row(
+        "SELECT EXISTS(SELECT 1 FROM ai_analysis_state WHERE global_entry_id=?1 AND user_corrected=1)",
+        [entry_id],|row|row.get::<_,bool>(0))? {
+        return Ok(false);
+    }
     let existing: Option<(String, String)> = transaction
             .query_row(
                 "SELECT id, status FROM ai_jobs WHERE global_entry_id = ?1 AND managed_scope_id = ?2 AND input_fingerprint = ?3 ORDER BY created_at DESC LIMIT 1",

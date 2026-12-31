@@ -14,7 +14,7 @@ import {
 } from "lucide-react";
 import { tauriApi } from "../../api/tauriApi";
 import { useI18nContext } from "../../contexts/AppContexts";
-import { useFileLibraryStore } from "../../store/useFileLibraryStore";
+import { useManagedScope } from "../../store/managedScope";
 import { resolveLegacyLibraryScope } from "../../store/useFileLibraryV2Store";
 import { useRuleProposalStore } from "../../store/useRuleProposalStore";
 import type { AISettings, Rule, RuleProposal } from "../../types/domain";
@@ -33,7 +33,7 @@ interface Props {
 
 export function RuleProposalWorkspace({ rules, onOpenManualBuilder, onEditCandidate, onApplied, embedded = false }: Props) {
   const { t } = useI18nContext();
-  const scope = useFileLibraryStore((state) => state.scope);
+  const scope = useManagedScope((state) => state.scope);
   const proposals = useRuleProposalStore((state) => state.proposals);
   const activeId = useRuleProposalStore((state) => state.activeId);
   const impact = useRuleProposalStore((state) => state.impact);

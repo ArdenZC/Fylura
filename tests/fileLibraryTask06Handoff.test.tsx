@@ -3,10 +3,10 @@
 import { StrictMode, act, createElement, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { resetModalInfrastructureForTests } from "../src/components/modal/ModalPortal";
+import { ModalPortal, resetModalInfrastructureForTests } from "../src/components/modal/ModalPortal";
 import { ChromeProvider, type ChromeContextValue } from "../src/contexts/AppContexts";
 import { makeTranslator } from "../src/i18n";
-import { emptyStats, useFileLibraryStore } from "../src/store/useFileLibraryStore";
+import { emptyStats, useManagedScope } from "../src/store/managedScope";
 import {
   cloneFileQuerySpec,
   defaultFileLibraryQuerySpec,
@@ -18,7 +18,7 @@ import {
   useFileLibraryTagStore
 } from "../src/store/useFileLibraryV2Store";
 import type { FileLibraryDetail, FileQueryRequestV2, FileQueryResponseV2, FileQuerySpecV2, LibrarySelectionV1 } from "../src/types/domain";
-import { VaultView } from "../src/views/vault/VaultView";
+import { ManagedLibraryFixture } from "./managedLibraryFixture";
 
 const api = vi.hoisted(() => ({
   query: vi.fn(),
@@ -32,6 +32,7 @@ const api = vi.hoisted(() => ({
 
 vi.mock("../src/api/tauriApi", () => ({
   tauriApi: {
+    getStatsSummary: vi.fn(async () => ({ ...emptyStats, lastScannedAt: "2026-07-29T00:00:00Z" })),
     queryFileLibraryV2: api.query,
     resolveFileLibraryExactCountV2: api.exactCount,
     listUserTags: api.listTags,
@@ -45,18 +46,18 @@ vi.mock("../src/api/tauriApi", () => ({
   }
 }));
 
-vi.mock("../src/views/vault/components/DuplicateGroupsPanel", () => ({
+vi.mock("../src/views/cleanup/duplicates/DuplicateGroupsPanel", () => ({
   DuplicateGroupsPanel: () => null
 }));
 
-vi.mock("../src/views/vault/components/ContentUnderstandingSheet", () => ({
-  ContentUnderstandingSheet: ({ open, detail, onClose, onRefreshAuthoritativeContentState }: { open: boolean; detail: FileLibraryDetail; onClose: () => void; onRefreshAuthoritativeContentState: () => Promise<unknown> }) => {
+vi.mock("../src/views/fileLibrary/library/ContentUnderstandingSheet", () => ({
+  ContentUnderstandingSheet: ({ open, detail, onClose, restoreFocus, onRefreshAuthoritativeContentState }: { restoreFocus: () => HTMLElement | null; open: boolean; detail: FileLibraryDetail; onClose: () => void; onRefreshAuthoritativeContentState: () => Promise<unknown> }) => {
     const [outcome, setOutcome] = useState<string | null>(null);
     if (!open) return null;
-    return createElement("div", { "data-content-sheet-id": detail.id },
+    return createElement(ModalPortal, { onEscape: onClose, restoreFocus, children: createElement("div", { "data-content-sheet-id": detail.id },
       createElement("button", { type: "button", onClick: () => void onRefreshAuthoritativeContentState().then((result) => setOutcome((result as { status?: string } | undefined)?.status ?? "unknown")).catch(() => setOutcome("rejected")) }, "Refresh content"),
       createElement("button", { type: "button", onClick: onClose }, "Close content"),
-      outcome ? createElement("output", { "data-content-refresh-outcome": outcome }, outcome) : null);
+      outcome ? createElement("output", { "data-content-refresh-outcome": outcome }, outcome) : null) });
   },
   contentStatusLabel: (status: string) => status,
   contentPolicyLabel: (policy: string) => policy
@@ -176,16 +177,16 @@ async function flushFocus() {
 }
 
 function inspectorPreviewButton() {
-  return [...container.querySelectorAll<HTMLButtonElement>("button")]
+  return [...document.querySelectorAll<HTMLButtonElement>("button")]
     .find((button) => button.textContent === chrome.t("libraryPreview")) ?? null;
 }
 
 function previewDialog() {
-  return document.querySelector<HTMLElement>('[role="dialog"][aria-labelledby="library-preview-title"]');
+  return document.querySelector<HTMLElement>('[data-preview-host="zen-floating"]');
 }
 
 function previewCloseButton() {
-  return previewDialog()?.querySelector<HTMLButtonElement>("button[aria-label]") ?? null;
+  return previewDialog()?.querySelector<HTMLButtonElement>('button[aria-label="'+ chrome.t("libraryPreviewClose") +'"]') ?? null;
 }
 
 beforeEach(() => {
@@ -205,11 +206,7 @@ beforeEach(() => {
   api.listRoots.mockReset().mockResolvedValue([{ id: "root-one", normalizedPath: "C:/Data" }]);
   api.getDetail.mockReset();
   api.getPolicy.mockReset().mockResolvedValue(null);
-  useFileLibraryStore.setState({
-    scope: { kind: "all" },
-    stats: { ...emptyStats, lastScannedAt: "2026-07-29T00:00:00Z" },
-    loadStats: vi.fn().mockResolvedValue(undefined)
-  });
+  useManagedScope.setState({ scope: { kind: "all" } });
   useFileLibraryQueryStore.setState({
     spec: cloneFileQuerySpec(defaultFileLibraryQuerySpec),
     fingerprint: null,
@@ -239,9 +236,9 @@ afterEach(() => {
 });
 
 describe("Task 06 File Library handoff interactions", () => {
-  it("mounts Vault in Strict Mode and issues one request for each committed query intent", async () => {
+  it("mounts Library Mode in Strict Mode and issues one request for each committed query intent", async () => {
     await act(async () => {
-      root.render(createElement(StrictMode, null, createElement(ChromeProvider, { value: chrome, children: createElement(VaultView) })));
+      root.render(createElement(StrictMode, null, createElement(ChromeProvider, { value: chrome, children: createElement(ManagedLibraryFixture) })));
     });
     await vi.waitFor(() => expect(api.query).toHaveBeenCalledTimes(1));
 
@@ -273,14 +270,14 @@ describe("Task 06 File Library handoff interactions", () => {
         }]
       });
     });
-    const select = container.querySelector<HTMLSelectElement>('select[aria-label="Saved Views"]')!;
+    const select = document.querySelector<HTMLSelectElement>('select[aria-label="Saved Views"]')!;
     await act(async () => {
       select.value = "view-one";
       select.dispatchEvent(new Event("change", { bubbles: true }));
     });
     await vi.waitFor(() => expect(api.query).toHaveBeenCalledTimes(4));
 
-    const searchInput = container.querySelector<HTMLInputElement>('input[aria-label="Search the File Library"]')!;
+    const searchInput = document.querySelector<HTMLInputElement>('input[aria-label="Search the File Library"]')!;
     await act(async () => {
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(searchInput, "report");
       searchInput.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: "report" }));
@@ -337,16 +334,16 @@ describe("Task 06 File Library handoff interactions", () => {
     });
     api.getDetail.mockImplementation((fileId: string) => Promise.resolve(fileId === fileB.id ? fileB : fileA));
 
-    await act(async () => root.render(createElement(ChromeProvider, { value: chrome, children: createElement(VaultView) })));
-    await vi.waitFor(() => expect(container.querySelector('[data-library-row="file-one"]')).not.toBeNull());
+    await act(async () => root.render(createElement(ChromeProvider, { value: chrome, children: createElement(ManagedLibraryFixture) })));
+    await vi.waitFor(() => expect(document.querySelector('[data-library-row="file-one"]')).not.toBeNull());
     await act(async () => useFileLibrarySelectionStore.setState({ selection: { kind: "explicit", fileIds: [fileA.id, fileB.id] } as LibrarySelectionV1, focusedId: fileA.id, anchorIndex: 0 }));
-    const rowA = container.querySelector<HTMLElement>('[data-library-row="file-one"]');
+    const rowA = document.querySelector<HTMLElement>('[data-library-row="file-one"]');
     await act(async () => rowA?.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 20, clientY: 20 })));
-    const contentMenuItem = [...container.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find((item) => item.textContent?.includes("Open Content Understanding"));
+    const contentMenuItem = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find((item) => item.textContent?.includes("Open Content Understanding"));
     expect(contentMenuItem).toBeDefined();
     await act(async () => contentMenuItem?.click());
 
-    await vi.waitFor(() => expect(container.querySelector('[data-content-sheet-id="file-one"]')).not.toBeNull());
+    await vi.waitFor(() => expect(document.querySelector('[data-content-sheet-id="file-one"]')).not.toBeNull());
     expect(useFileLibrarySelectionStore.getState().selection).toEqual({ kind: "explicit", fileIds: [fileA.id] });
     expect(api.getDetail).toHaveBeenCalledTimes(1);
   });
@@ -360,16 +357,16 @@ describe("Task 06 File Library handoff interactions", () => {
     });
     api.getDetail.mockImplementation((fileId: string) => Promise.resolve(fileId === fileB.id ? fileB : fileA));
 
-    await act(async () => root.render(createElement(ChromeProvider, { value: chrome, children: createElement(VaultView) })));
-    await vi.waitFor(() => expect(container.querySelector('[data-library-row="file-one"]')).not.toBeNull());
+    await act(async () => root.render(createElement(ChromeProvider, { value: chrome, children: createElement(ManagedLibraryFixture) })));
+    await vi.waitFor(() => expect(document.querySelector('[data-library-row="file-one"]')).not.toBeNull());
     useFileLibraryQueryStore.setState({ fingerprint: "fp", snapshotRevision: 7 });
     await act(async () => useFileLibrarySelectionStore.setState({ selection: { kind: "all_matching", query: useFileLibraryQueryStore.getState().spec, queryFingerprint: "fp", snapshotRevision: 7, excludedFileIds: [] } as LibrarySelectionV1, focusedId: fileA.id, anchorIndex: 0 }));
-    const rowA = container.querySelector<HTMLElement>('[data-library-row="file-one"]');
+    const rowA = document.querySelector<HTMLElement>('[data-library-row="file-one"]');
     await act(async () => rowA?.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 20, clientY: 20 })));
-    const contentMenuItem = [...container.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find((item) => item.textContent?.includes("Open Content Understanding"));
+    const contentMenuItem = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find((item) => item.textContent?.includes("Open Content Understanding"));
     await act(async () => contentMenuItem?.click());
 
-    await vi.waitFor(() => expect(container.querySelector('[data-content-sheet-id="file-one"]')).not.toBeNull());
+    await vi.waitFor(() => expect(document.querySelector('[data-content-sheet-id="file-one"]')).not.toBeNull());
     expect(useFileLibrarySelectionStore.getState().selection).toEqual({ kind: "explicit", fileIds: [fileA.id] });
     expect(api.getDetail).toHaveBeenCalledTimes(1);
   });
@@ -379,11 +376,11 @@ describe("Task 06 File Library handoff interactions", () => {
     const failedRequest = deferred<FileLibraryDetail>();
     api.getDetail.mockReturnValueOnce(failedRequest.promise);
 
-    await act(async () => root.render(createElement(ChromeProvider, { value: chrome, children: createElement(VaultView) })));
-    await vi.waitFor(() => expect(container.querySelector('[data-library-row="file-one"]')).not.toBeNull());
-    const rowA = container.querySelector<HTMLElement>('[data-library-row="file-one"]')!;
+    await act(async () => root.render(createElement(ChromeProvider, { value: chrome, children: createElement(ManagedLibraryFixture) })));
+    await vi.waitFor(() => expect(document.querySelector('[data-library-row="file-one"]')).not.toBeNull());
+    const rowA = document.querySelector<HTMLElement>('[data-library-row="file-one"]')!;
     await act(async () => rowA.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 20, clientY: 20 })));
-    const contentMenuItem = [...container.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find((item) => item.textContent?.includes("Open Content Understanding"));
+    const contentMenuItem = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find((item) => item.textContent?.includes("Open Content Understanding"));
     await act(async () => contentMenuItem?.click());
     const rawBackendError = "sqlite_error: C:\\Users\\name\\secret.db internal_code_42 tauri_command=get_file_library_detail";
     failedRequest.reject(new Error(rawBackendError));
@@ -391,25 +388,25 @@ describe("Task 06 File Library handoff interactions", () => {
     await vi.waitFor(() => expect(chrome.onError).toHaveBeenCalledWith(chrome.t("contentOpenFailed")));
     expect(chrome.onError).not.toHaveBeenCalledWith(rawBackendError);
     expect(useFileLibraryInspectorStore.getState().error).toContain(rawBackendError);
-    expect(container.querySelector('[data-content-sheet-id="file-one"]')).toBeNull();
+    expect(document.querySelector('[data-content-sheet-id="file-one"]')).toBeNull();
     expect(container.textContent).toContain("Unable to load file details");
     expect(container.textContent).toContain("File details could not be loaded");
     expect(container.textContent).not.toContain("secret.db");
     expect(container.textContent).not.toContain("internal_code_42");
     expect(container.textContent).not.toContain(rawBackendError);
     await flushFocus();
-    expect(document.activeElement).toBe(container.querySelector<HTMLElement>('[role="listbox"]'));
-    const retry = [...container.querySelectorAll<HTMLButtonElement>("button")].find((item) => item.textContent === "Retry details");
+    await vi.waitFor(() => expect(document.activeElement).toBe(document.querySelector<HTMLElement>('[role="listbox"]')));
+    const retry = [...document.querySelectorAll<HTMLButtonElement>("button")].find((item) => item.textContent === "Retry details");
     expect(retry).toBeDefined();
 
     api.getDetail.mockResolvedValueOnce(fileA);
     await act(async () => retry?.click());
     await vi.waitFor(() => expect(useFileLibraryInspectorStore.getState().detail?.id).toBe(fileA.id));
     expect(container.textContent).not.toContain("Unable to load file details");
-    expect(container.querySelector('[data-content-sheet-id="file-one"]')).toBeNull();
-    const reopenContent = [...container.querySelectorAll<HTMLButtonElement>("button")].find((item) => item.textContent?.includes("Open Content Understanding"));
+    expect(document.querySelector('[data-content-sheet-id="file-one"]')).toBeNull();
+    const reopenContent = [...document.querySelectorAll<HTMLButtonElement>("button")].find((item) => item.textContent?.includes("Open Content Understanding"));
     await act(async () => reopenContent?.click());
-    await vi.waitFor(() => expect(container.querySelector('[data-content-sheet-id="file-one"]')).not.toBeNull());
+    await vi.waitFor(() => expect(document.querySelector('[data-content-sheet-id="file-one"]')).not.toBeNull());
   });
 
   it("deduplicates a Content open against the current mounted Inspector request", async () => {
@@ -417,18 +414,18 @@ describe("Task 06 File Library handoff interactions", () => {
     const pending = deferred<FileLibraryDetail>();
     api.getDetail.mockReturnValue(pending.promise);
 
-    await act(async () => root.render(createElement(ChromeProvider, { value: chrome, children: createElement(VaultView) })));
-    await vi.waitFor(() => expect(container.querySelector('[data-library-row="file-one"]')).not.toBeNull());
-    const rowA = container.querySelector<HTMLElement>('[data-library-row="file-one"]')!;
+    await act(async () => root.render(createElement(ChromeProvider, { value: chrome, children: createElement(ManagedLibraryFixture) })));
+    await vi.waitFor(() => expect(document.querySelector('[data-library-row="file-one"]')).not.toBeNull());
+    const rowA = document.querySelector<HTMLElement>('[data-library-row="file-one"]')!;
     await act(async () => rowA.click());
     await vi.waitFor(() => expect(api.getDetail).toHaveBeenCalledOnce());
     await act(async () => rowA.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 20, clientY: 20 })));
-    const contentMenuItem = [...container.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find((item) => item.textContent?.includes("Open Content Understanding"));
+    const contentMenuItem = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find((item) => item.textContent?.includes("Open Content Understanding"));
     await act(async () => contentMenuItem?.click());
     expect(api.getDetail).toHaveBeenCalledOnce();
 
     pending.resolve(fileA);
-    await vi.waitFor(() => expect(container.querySelector('[data-content-sheet-id="file-one"]')).not.toBeNull());
+    await vi.waitFor(() => expect(document.querySelector('[data-content-sheet-id="file-one"]')).not.toBeNull());
     expect(chrome.onError).not.toHaveBeenCalled();
   });
 
@@ -449,10 +446,10 @@ describe("Task 06 File Library handoff interactions", () => {
       return aCalls === 1 ? pendingA1.promise : pendingA2.promise;
     });
 
-    await act(async () => root.render(createElement(ChromeProvider, { value: chrome, children: createElement(VaultView) })));
-    await vi.waitFor(() => expect(container.querySelector('[data-library-row="file-two"]')).not.toBeNull());
-    const rowA = container.querySelector<HTMLElement>('[data-library-row="file-one"]')!;
-    const rowB = container.querySelector<HTMLElement>('[data-library-row="file-two"]')!;
+    await act(async () => root.render(createElement(ChromeProvider, { value: chrome, children: createElement(ManagedLibraryFixture) })));
+    await vi.waitFor(() => expect(document.querySelector('[data-library-row="file-two"]')).not.toBeNull());
+    const rowA = document.querySelector<HTMLElement>('[data-library-row="file-one"]')!;
+    const rowB = document.querySelector<HTMLElement>('[data-library-row="file-two"]')!;
     await act(async () => rowA.click());
     await vi.waitFor(() => expect(api.getDetail).toHaveBeenCalledWith(fileA.id));
     await act(async () => rowB.click());
@@ -468,9 +465,9 @@ describe("Task 06 File Library handoff interactions", () => {
     await vi.waitFor(() => expect(useFileLibraryInspectorStore.getState().detail?.id).toBe(fileA.id));
     expect(useFileLibraryInspectorStore.getState().error).toBeNull();
     expect(chrome.onError).not.toHaveBeenCalledWith("stale A1 failure");
-    const contentButton = [...container.querySelectorAll<HTMLButtonElement>("button")].find((item) => item.textContent?.includes("Open Content Understanding"));
+    const contentButton = [...document.querySelectorAll<HTMLButtonElement>("button")].find((item) => item.textContent?.includes("Open Content Understanding"));
     await act(async () => contentButton?.click());
-    await vi.waitFor(() => expect(container.querySelector('[data-content-sheet-id="file-one"]')).not.toBeNull());
+    await vi.waitFor(() => expect(document.querySelector('[data-content-sheet-id="file-one"]')).not.toBeNull());
   });
 
   it("preserves an explicit multi-selection while opening a context menu and viewing suggestions", async () => {
@@ -481,13 +478,13 @@ describe("Task 06 File Library handoff interactions", () => {
       return { ...base, files: [base.files[0], { ...base.files[0], id: fileB.id, name: fileB.name }], totalCount: 2 };
     });
 
-    await act(async () => root.render(createElement(ChromeProvider, { value: chrome, children: createElement(VaultView) })));
-    await vi.waitFor(() => expect(container.querySelector('[data-library-row="file-one"]')).not.toBeNull());
+    await act(async () => root.render(createElement(ChromeProvider, { value: chrome, children: createElement(ManagedLibraryFixture) })));
+    await vi.waitFor(() => expect(document.querySelector('[data-library-row="file-one"]')).not.toBeNull());
     await act(async () => useFileLibrarySelectionStore.setState({ selection: { kind: "explicit", fileIds: [fileA.id, fileB.id] } as LibrarySelectionV1, focusedId: fileA.id, anchorIndex: 0 }));
-    await act(async () => container.querySelector<HTMLElement>('[data-library-row="file-one"]')?.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 20, clientY: 20 })));
+    await act(async () => document.querySelector<HTMLElement>('[data-library-row="file-one"]')?.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 20, clientY: 20 })));
 
     expect(useFileLibrarySelectionStore.getState().selection).toEqual({ kind: "explicit", fileIds: [fileA.id, fileB.id] });
-    const suggestions = [...container.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find((item) => item.textContent?.includes(chrome.t("libraryViewSuggestions")));
+    const suggestions = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find((item) => item.textContent?.includes(chrome.t("libraryViewSuggestions")));
     await act(async () => suggestions?.click());
 
     expect(useFileLibrarySelectionStore.getState().selection).toEqual({ kind: "explicit", fileIds: [fileA.id, fileB.id] });
@@ -498,15 +495,15 @@ describe("Task 06 File Library handoff interactions", () => {
     const fileA = detail("file-one", "one.txt");
     api.query.mockImplementation(async (request: FileQueryRequestV2) => response(request, { totalCount: 10 }));
 
-    await act(async () => root.render(createElement(ChromeProvider, { value: chrome, children: createElement(VaultView) })));
-    await vi.waitFor(() => expect(container.querySelector('[data-library-row="file-one"]')).not.toBeNull());
+    await act(async () => root.render(createElement(ChromeProvider, { value: chrome, children: createElement(ManagedLibraryFixture) })));
+    await vi.waitFor(() => expect(document.querySelector('[data-library-row="file-one"]')).not.toBeNull());
     useFileLibraryQueryStore.setState({ fingerprint: "fp", snapshotRevision: 7 });
     const allMatching: LibrarySelectionV1 = { kind: "all_matching", query: useFileLibraryQueryStore.getState().spec, queryFingerprint: "fp", snapshotRevision: 7, excludedFileIds: [] };
     await act(async () => useFileLibrarySelectionStore.setState({ selection: allMatching, focusedId: fileA.id, anchorIndex: 0 }));
-    await act(async () => container.querySelector<HTMLElement>('[data-library-row="file-one"]')?.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 20, clientY: 20 })));
+    await act(async () => document.querySelector<HTMLElement>('[data-library-row="file-one"]')?.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 20, clientY: 20 })));
 
     expect(useFileLibrarySelectionStore.getState().selection).toEqual(allMatching);
-    const suggestions = [...container.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find((item) => item.textContent?.includes(chrome.t("libraryViewSuggestions")));
+    const suggestions = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find((item) => item.textContent?.includes(chrome.t("libraryViewSuggestions")));
     await act(async () => suggestions?.click());
 
     expect(useFileLibrarySelectionStore.getState().selection).toEqual(allMatching);
@@ -521,10 +518,10 @@ describe("Task 06 File Library handoff interactions", () => {
       return { ...base, files: [base.files[0], { ...base.files[0], id: fileB.id, name: fileB.name }], totalCount: 2 };
     });
 
-    await act(async () => root.render(createElement(ChromeProvider, { value: chrome, children: createElement(VaultView) })));
-    await vi.waitFor(() => expect(container.querySelector('[data-library-row="file-one"]')).not.toBeNull());
+    await act(async () => root.render(createElement(ChromeProvider, { value: chrome, children: createElement(ManagedLibraryFixture) })));
+    await vi.waitFor(() => expect(document.querySelector('[data-library-row="file-one"]')).not.toBeNull());
     await act(async () => useFileLibrarySelectionStore.setState({ selection: { kind: "explicit", fileIds: [fileB.id] } as LibrarySelectionV1, focusedId: fileB.id, anchorIndex: 1 }));
-    await act(async () => container.querySelector<HTMLElement>('[data-library-row="file-one"]')?.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 20, clientY: 20 })));
+    await act(async () => document.querySelector<HTMLElement>('[data-library-row="file-one"]')?.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 20, clientY: 20 })));
 
     expect(useFileLibrarySelectionStore.getState().selection).toEqual({ kind: "explicit", fileIds: [fileA.id] });
   });
@@ -533,105 +530,111 @@ describe("Task 06 File Library handoff interactions", () => {
     const fileA = detail("file-one", "one.txt");
     api.getDetail.mockResolvedValue(fileA);
 
-    await act(async () => root.render(createElement(ChromeProvider, { value: chrome, children: createElement(VaultView) })));
-    await vi.waitFor(() => expect(container.querySelector('[data-library-row="file-one"]')).not.toBeNull());
-    const listbox = container.querySelector<HTMLElement>('[role="listbox"]')!;
+    await act(async () => root.render(createElement(ChromeProvider, { value: chrome, children: createElement(ManagedLibraryFixture) })));
+    await vi.waitFor(() => expect(document.querySelector('[data-library-row="file-one"]')).not.toBeNull());
+    const listbox = document.querySelector<HTMLElement>('[role="listbox"]')!;
     await act(async () => {
       useFileLibrarySelectionStore.setState({ selection: { kind: "explicit", fileIds: [fileA.id] } as LibrarySelectionV1, focusedId: fileA.id, anchorIndex: 0 });
+    });
+    await act(async () => {
       listbox.focus();
       listbox.dispatchEvent(new KeyboardEvent("keydown", { key: "ContextMenu", bubbles: true }));
     });
-    const menu = container.querySelector<HTMLElement>('[role="menu"]')!;
+    const menu = document.querySelector<HTMLElement>('[role="menu"]')!;
     expect(menu).not.toBeNull();
     await act(async () => menu.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
     await flushFocus();
 
-    expect(container.querySelector('[role="menu"]')).toBeNull();
-    expect(document.activeElement).toBe(listbox);
+    await vi.waitFor(() => expect(document.querySelector('[role="menu"]')).toBeNull());
+    await vi.waitFor(() => expect(document.activeElement).toBe(listbox));
   });
 
   it("restores listbox focus after closing Content Sheet opened from the context menu", async () => {
     const fileA = detail("file-one", "one.txt");
     api.getDetail.mockResolvedValue(fileA);
 
-    await act(async () => root.render(createElement(ChromeProvider, { value: chrome, children: createElement(VaultView) })));
-    await vi.waitFor(() => expect(container.querySelector('[data-library-row="file-one"]')).not.toBeNull());
-    const listbox = container.querySelector<HTMLElement>('[role="listbox"]')!;
+    await act(async () => root.render(createElement(ChromeProvider, { value: chrome, children: createElement(ManagedLibraryFixture) })));
+    await vi.waitFor(() => expect(document.querySelector('[data-library-row="file-one"]')).not.toBeNull());
+    const listbox = document.querySelector<HTMLElement>('[role="listbox"]')!;
     await act(async () => {
       useFileLibrarySelectionStore.setState({ selection: { kind: "explicit", fileIds: [fileA.id] } as LibrarySelectionV1, focusedId: fileA.id, anchorIndex: 0 });
+    });
+    await act(async () => {
       listbox.focus();
       listbox.dispatchEvent(new KeyboardEvent("keydown", { key: "ContextMenu", bubbles: true }));
     });
-    const contentMenuItem = [...container.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find((item) => item.textContent?.includes("Open Content Understanding"));
+    const contentMenuItem = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find((item) => item.textContent?.includes("Open Content Understanding"));
     await act(async () => contentMenuItem?.click());
-    await vi.waitFor(() => expect(container.querySelector('[data-content-sheet-id="file-one"]')).not.toBeNull());
-    const closeButton = [...container.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent === "Close content");
+    await vi.waitFor(() => expect(document.querySelector('[data-content-sheet-id="file-one"]')).not.toBeNull());
+    const closeButton = [...document.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent === "Close content");
     await act(async () => closeButton?.click());
     await flushFocus();
 
-    expect(container.querySelector('[data-content-sheet-id="file-one"]')).toBeNull();
-    expect(document.activeElement).toBe(listbox);
+    expect(document.querySelector('[data-content-sheet-id="file-one"]')).toBeNull();
+    await vi.waitFor(() => expect(document.activeElement).toBe(listbox));
   });
 
   it("falls back to the current listbox when a saved Content Sheet focus target is removed", async () => {
     const fileA = detail("file-one", "one.txt");
     api.getDetail.mockResolvedValue(fileA);
 
-    await act(async () => root.render(createElement(ChromeProvider, { value: chrome, children: createElement(VaultView) })));
-    await vi.waitFor(() => expect(container.querySelector('[data-library-row="file-one"]')).not.toBeNull());
-    const listbox = container.querySelector<HTMLElement>('[role="listbox"]')!;
+    await act(async () => root.render(createElement(ChromeProvider, { value: chrome, children: createElement(ManagedLibraryFixture) })));
+    await vi.waitFor(() => expect(document.querySelector('[data-library-row="file-one"]')).not.toBeNull());
+    const listbox = document.querySelector<HTMLElement>('[role="listbox"]')!;
     await act(async () => {
       useFileLibrarySelectionStore.setState({ selection: { kind: "explicit", fileIds: [fileA.id] } as LibrarySelectionV1, focusedId: fileA.id, anchorIndex: 0 });
+    });
+    await act(async () => {
       listbox.focus();
       listbox.dispatchEvent(new KeyboardEvent("keydown", { key: "ContextMenu", bubbles: true }));
     });
-    const contentMenuItem = [...container.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find((item) => item.textContent?.includes("Open Content Understanding"));
+    const contentMenuItem = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find((item) => item.textContent?.includes("Open Content Understanding"));
     await act(async () => contentMenuItem?.click());
-    await vi.waitFor(() => expect(container.querySelector('[data-content-sheet-id="file-one"]')).not.toBeNull());
+    await vi.waitFor(() => expect(document.querySelector('[data-content-sheet-id="file-one"]')).not.toBeNull());
     const replacement = document.createElement("div");
     replacement.setAttribute("role", "listbox");
     replacement.tabIndex = 0;
     listbox.replaceWith(replacement);
-    const closeButton = [...container.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent === "Close content");
+    const closeButton = [...document.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent === "Close content");
     await act(async () => closeButton?.click());
     await flushFocus();
 
-    expect(document.activeElement).toBe(replacement);
+    await vi.waitFor(() => expect(document.activeElement).toBe(replacement));
   });
 
   it("restores a stable library focus target when clicking outside the context menu", async () => {
-    await act(async () => root.render(createElement(ChromeProvider, { value: chrome, children: createElement(VaultView) })));
-    await vi.waitFor(() => expect(container.querySelector('[data-library-row="file-one"]')).not.toBeNull());
-    const listbox = container.querySelector<HTMLElement>('[role="listbox"]')!;
-    await act(async () => container.querySelector<HTMLElement>('[data-library-row="file-one"]')?.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 20, clientY: 20 })));
-    expect(container.querySelector('[role="menu"]')).not.toBeNull();
-    await act(async () => document.body.dispatchEvent(new Event("pointerdown", { bubbles: true })));
+    await act(async () => root.render(createElement(ChromeProvider, { value: chrome, children: createElement(ManagedLibraryFixture) })));
+    await vi.waitFor(() => expect(document.querySelector('[data-library-row="file-one"]')).not.toBeNull());
+    const listbox = document.querySelector<HTMLElement>('[role="listbox"]')!;
+    await act(async () => document.querySelector<HTMLElement>('[data-library-row="file-one"]')?.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 20, clientY: 20 })));
+    expect(document.querySelector('[role="menu"]')).not.toBeNull();
+    await act(async () => document.body.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, cancelable: true })));
     await flushFocus();
 
-    expect(container.querySelector('[role="menu"]')).toBeNull();
-    expect(document.activeElement).toBe(listbox);
+    await vi.waitFor(() => expect(document.querySelector('[role="menu"]')).toBeNull());
+    await vi.waitFor(() => expect(document.activeElement).toBe(listbox));
   });
 
   it("does not steal focus from Filter, Sort, or search when an outside pointer closes the menu", async () => {
-    await act(async () => root.render(createElement(ChromeProvider, { value: chrome, children: createElement(VaultView) })));
-    await vi.waitFor(() => expect(container.querySelector('[data-library-row="file-one"]')).not.toBeNull());
-    const row = container.querySelector<HTMLElement>('[data-library-row="file-one"]')!;
+    await act(async () => root.render(createElement(ChromeProvider, { value: chrome, children: createElement(ManagedLibraryFixture) })));
+    await vi.waitFor(() => expect(document.querySelector('[data-library-row="file-one"]')).not.toBeNull());
+    const row = document.querySelector<HTMLElement>('[data-library-row="file-one"]')!;
     const targets = [
-      container.querySelector<HTMLElement>('[data-section="filter toolbar"] button'),
-      container.querySelector<HTMLElement>('button[aria-haspopup="menu"]'),
-      container.querySelector<HTMLInputElement>('input[aria-label="Search the File Library"]')
+      document.querySelector<HTMLElement>('button[aria-controls="library-filter-popover"]'),
+      document.querySelector<HTMLElement>('button[aria-haspopup="menu"]'),
+      document.querySelector<HTMLInputElement>('input[aria-label="Search the File Library"]')
     ];
     for (const target of targets) {
       expect(target).not.toBeNull();
       await act(async () => row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 20, clientY: 20 })));
-      expect(container.querySelector('[role="menu"]')).not.toBeNull();
+      expect(document.querySelector('[role="menu"]')).not.toBeNull();
       await act(async () => {
         target?.focus();
-        target?.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+        target?.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, cancelable: true }));
       });
       await flushFocus();
-      expect(container.querySelector('[role="menu"]')).toBeNull();
-      expect(document.activeElement).toBe(target);
+      await vi.waitFor(() => expect(document.querySelector('[role="menu"]')).toBeNull());
+      await vi.waitFor(() => expect(document.activeElement).toBe(target));
     }
   });
 
@@ -639,21 +642,21 @@ describe("Task 06 File Library handoff interactions", () => {
     const fileA = detail("file-one", "one.txt");
     api.getDetail.mockResolvedValue(fileA);
 
-    await act(async () => root.render(createElement(ChromeProvider, { value: chrome, children: createElement(VaultView) })));
-    await vi.waitFor(() => expect(container.querySelector('[data-library-row="file-one"]')).not.toBeNull());
-    const rowA = container.querySelector<HTMLElement>('[data-library-row="file-one"]');
+    await act(async () => root.render(createElement(ChromeProvider, { value: chrome, children: createElement(ManagedLibraryFixture) })));
+    await vi.waitFor(() => expect(document.querySelector('[data-library-row="file-one"]')).not.toBeNull());
+    const rowA = document.querySelector<HTMLElement>('[data-library-row="file-one"]');
     await act(async () => rowA?.click());
     await vi.waitFor(() => expect(useFileLibraryInspectorStore.getState().selectedId).toBe(fileA.id));
-    const contentButton = [...container.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent?.includes("Open Content Understanding"));
+    const contentButton = [...document.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent?.includes("Open Content Understanding"));
     await act(async () => contentButton?.click());
-    await vi.waitFor(() => expect(container.querySelector('[data-content-sheet-id="file-one"]')).not.toBeNull());
+    await vi.waitFor(() => expect(document.querySelector('[data-content-sheet-id="file-one"]')).not.toBeNull());
 
     useFileLibraryInspectorStore.setState({ selectedId: null, detail: null, selectionSummary: null, requestEpoch: 9, isLoading: false, error: null });
     api.getDetail.mockRejectedValueOnce(new Error("detail_refresh_failed"));
-    const refreshButton = [...container.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent === "Refresh content");
+    const refreshButton = [...document.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent === "Refresh content");
     await act(async () => refreshButton?.click());
 
-    await vi.waitFor(() => expect(container.querySelector<HTMLElement>('[data-content-refresh-outcome]')?.textContent).toBe("failed"));
+    await vi.waitFor(() => expect(document.querySelector<HTMLElement>('[data-content-refresh-outcome]')?.textContent).toBe("failed"));
     expect(chrome.onError).toHaveBeenCalledWith(chrome.t("contentOpenFailed"));
     expect(chrome.onError).not.toHaveBeenCalledWith("detail_refresh_failed");
   });
@@ -676,25 +679,25 @@ describe("Task 06 File Library handoff interactions", () => {
       return { ...base, files: [...base.files, { ...base.files[0], id: fileB.id, name: fileB.name }], totalCount: 2 };
     });
 
-    await act(async () => root.render(createElement(ChromeProvider, { value: chrome, children: createElement(VaultView) })));
+    await act(async () => root.render(createElement(ChromeProvider, { value: chrome, children: createElement(ManagedLibraryFixture) })));
     await vi.waitFor(() => expect(api.query).toHaveBeenCalledOnce());
-    await vi.waitFor(() => expect(container.querySelector('[data-library-row="file-one"]')).not.toBeNull());
-    const rowA = container.querySelector<HTMLElement>('[data-library-row="file-one"]');
-    const rowB = container.querySelector<HTMLElement>('[data-library-row="file-two"]');
+    await vi.waitFor(() => expect(document.querySelector('[data-library-row="file-one"]')).not.toBeNull());
+    const rowA = document.querySelector<HTMLElement>('[data-library-row="file-one"]');
+    const rowB = document.querySelector<HTMLElement>('[data-library-row="file-two"]');
     expect(rowA).not.toBeNull();
     expect(rowB).not.toBeNull();
 
     await act(async () => rowA?.click());
     await vi.waitFor(() => expect(useFileLibraryInspectorStore.getState().selectedId).toBe(fileA.id));
-    const contentButton = [...container.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent?.includes("Open Content Understanding"));
+    const contentButton = [...document.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent?.includes("Open Content Understanding"));
     expect(contentButton).toBeDefined();
     await act(async () => contentButton?.click());
-    expect(container.querySelector('[data-content-sheet-id="file-one"]')).not.toBeNull();
+    expect(document.querySelector('[data-content-sheet-id="file-one"]')).not.toBeNull();
 
-    const refreshButton = [...container.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent === "Refresh content");
+    const refreshButton = [...document.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent === "Refresh content");
     expect(refreshButton).toBeDefined();
     await act(async () => refreshButton?.click());
-    const closeButton = [...container.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent === "Close content");
+    const closeButton = [...document.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent === "Close content");
     expect(closeButton).toBeDefined();
     await act(async () => closeButton?.click());
     await act(async () => rowB?.click());
@@ -705,7 +708,7 @@ describe("Task 06 File Library handoff interactions", () => {
     await expect(pendingA.promise).rejects.toThrow("stale A refresh failure");
     await vi.waitFor(() => expect(useFileLibraryInspectorStore.getState().detail?.id).toBe(fileB.id));
     expect(useFileLibraryInspectorStore.getState().detail?.name).toBe(fileB.name);
-    expect(container.querySelector('[data-content-sheet-id="file-one"]')).toBeNull();
+    expect(document.querySelector('[data-content-sheet-id="file-one"]')).toBeNull();
     expect(chrome.onError).not.toHaveBeenCalledWith("stale A refresh failure");
   });
 
@@ -724,16 +727,16 @@ describe("Task 06 File Library handoff interactions", () => {
     });
     api.query.mockImplementation(async (request: FileQueryRequestV2) => response(request));
 
-    await act(async () => root.render(createElement(ChromeProvider, { value: chrome, children: createElement(VaultView) })));
+    await act(async () => root.render(createElement(ChromeProvider, { value: chrome, children: createElement(ManagedLibraryFixture) })));
     await vi.waitFor(() => expect(api.query).toHaveBeenCalledOnce());
-    await vi.waitFor(() => expect(container.querySelector('[data-library-row="file-one"]')).not.toBeNull());
-    const rowA = container.querySelector<HTMLElement>('[data-library-row="file-one"]');
+    await vi.waitFor(() => expect(document.querySelector('[data-library-row="file-one"]')).not.toBeNull());
+    const rowA = document.querySelector<HTMLElement>('[data-library-row="file-one"]');
     await act(async () => rowA?.click());
     await vi.waitFor(() => expect(useFileLibraryInspectorStore.getState().selectedId).toBe(fileA.id));
-    const contentButton = [...container.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent?.includes("Open Content Understanding"));
+    const contentButton = [...document.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent?.includes("Open Content Understanding"));
     await act(async () => contentButton?.click());
     expect(api.getDetail).toHaveBeenCalledTimes(1);
-    const refreshButton = [...container.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent === "Refresh content");
+    const refreshButton = [...document.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent === "Refresh content");
     await act(async () => refreshButton?.click());
     await act(async () => refreshButton?.click());
 
@@ -749,9 +752,9 @@ describe("Task 06 File Library handoff interactions", () => {
     const fileA = detail("file-one", "one.txt");
     api.getDetail.mockResolvedValue(fileA);
 
-    await act(async () => root.render(createElement(ChromeProvider, { value: chrome, children: createElement(VaultView) })));
-    await vi.waitFor(() => expect(container.querySelector('[data-library-row="file-one"]')).not.toBeNull());
-    await act(async () => container.querySelector<HTMLElement>('[data-library-row="file-one"]')?.click());
+    await act(async () => root.render(createElement(ChromeProvider, { value: chrome, children: createElement(ManagedLibraryFixture) })));
+    await vi.waitFor(() => expect(document.querySelector('[data-library-row="file-one"]')).not.toBeNull());
+    await act(async () => document.querySelector<HTMLElement>('[data-library-row="file-one"]')?.click());
     await vi.waitFor(() => expect(useFileLibraryInspectorStore.getState().detail?.id).toBe(fileA.id));
 
     const trigger = inspectorPreviewButton();
@@ -763,16 +766,16 @@ describe("Task 06 File Library handoff interactions", () => {
     await act(async () => close?.click());
     await flushFocus();
 
-    expect(document.activeElement).toBe(trigger);
+    await vi.waitFor(() => expect(document.activeElement).toBe(trigger));
   });
 
   it("restores focus to the Inspector Preview button after Escape", async () => {
     const fileA = detail("file-one", "one.txt");
     api.getDetail.mockResolvedValue(fileA);
 
-    await act(async () => root.render(createElement(ChromeProvider, { value: chrome, children: createElement(VaultView) })));
-    await vi.waitFor(() => expect(container.querySelector('[data-library-row="file-one"]')).not.toBeNull());
-    await act(async () => container.querySelector<HTMLElement>('[data-library-row="file-one"]')?.click());
+    await act(async () => root.render(createElement(ChromeProvider, { value: chrome, children: createElement(ManagedLibraryFixture) })));
+    await vi.waitFor(() => expect(document.querySelector('[data-library-row="file-one"]')).not.toBeNull());
+    await act(async () => document.querySelector<HTMLElement>('[data-library-row="file-one"]')?.click());
     await vi.waitFor(() => expect(useFileLibraryInspectorStore.getState().detail?.id).toBe(fileA.id));
 
     const trigger = inspectorPreviewButton();
@@ -783,19 +786,19 @@ describe("Task 06 File Library handoff interactions", () => {
     await flushFocus();
 
     expect(previewDialog()).toBeNull();
-    expect(document.activeElement).toBe(trigger);
+    await vi.waitFor(() => expect(document.activeElement).toBe(trigger));
   });
 
   it("falls back to the current listbox when the Inspector Preview trigger is removed", async () => {
     const fileA = detail("file-one", "one.txt");
     api.getDetail.mockResolvedValue(fileA);
 
-    await act(async () => root.render(createElement(ChromeProvider, { value: chrome, children: createElement(VaultView) })));
-    await vi.waitFor(() => expect(container.querySelector('[data-library-row="file-one"]')).not.toBeNull());
-    await act(async () => container.querySelector<HTMLElement>('[data-library-row="file-one"]')?.click());
+    await act(async () => root.render(createElement(ChromeProvider, { value: chrome, children: createElement(ManagedLibraryFixture) })));
+    await vi.waitFor(() => expect(document.querySelector('[data-library-row="file-one"]')).not.toBeNull());
+    await act(async () => document.querySelector<HTMLElement>('[data-library-row="file-one"]')?.click());
     await vi.waitFor(() => expect(useFileLibraryInspectorStore.getState().detail?.id).toBe(fileA.id));
 
-    const listbox = container.querySelector<HTMLElement>('[role="listbox"]')!;
+    const listbox = document.querySelector<HTMLElement>('[role="listbox"]')!;
     const trigger = inspectorPreviewButton();
     expect(trigger).not.toBeNull();
     await act(async () => trigger?.click());
@@ -806,16 +809,16 @@ describe("Task 06 File Library handoff interactions", () => {
     await act(async () => previewCloseButton()?.click());
     await flushFocus();
 
-    expect(document.activeElement).toBe(listbox);
+    await vi.waitFor(() => expect(document.activeElement).toBe(listbox));
   });
 
   it("uses the latest trigger after a row Preview followed by Inspector Preview", async () => {
     const fileA = detail("file-one", "one.txt");
     api.getDetail.mockResolvedValue(fileA);
 
-    await act(async () => root.render(createElement(ChromeProvider, { value: chrome, children: createElement(VaultView) })));
-    await vi.waitFor(() => expect(container.querySelector('[data-library-row="file-one"]')).not.toBeNull());
-    const row = container.querySelector<HTMLElement>('[data-library-row="file-one"]')!;
+    await act(async () => root.render(createElement(ChromeProvider, { value: chrome, children: createElement(ManagedLibraryFixture) })));
+    await vi.waitFor(() => expect(document.querySelector('[data-library-row="file-one"]')).not.toBeNull());
+    const row = document.querySelector<HTMLElement>('[data-library-row="file-one"]')!;
     await act(async () => row.dispatchEvent(new MouseEvent("dblclick", { bubbles: true, cancelable: true })));
     await vi.waitFor(() => expect(previewDialog()).not.toBeNull());
     await act(async () => previewCloseButton()?.click());
@@ -830,19 +833,19 @@ describe("Task 06 File Library handoff interactions", () => {
     await act(async () => previewCloseButton()?.click());
     await flushFocus();
 
-    expect(document.activeElement).toBe(trigger);
+    await vi.waitFor(() => expect(document.activeElement).toBe(trigger));
   });
 
   it("keeps Context Menu Preview opening and restores to the current listbox", async () => {
     const fileA = detail("file-one", "one.txt");
     api.getDetail.mockResolvedValue(fileA);
 
-    await act(async () => root.render(createElement(ChromeProvider, { value: chrome, children: createElement(VaultView) })));
-    await vi.waitFor(() => expect(container.querySelector('[data-library-row="file-one"]')).not.toBeNull());
-    const listbox = container.querySelector<HTMLElement>('[role="listbox"]')!;
-    const row = container.querySelector<HTMLElement>('[data-library-row="file-one"]')!;
+    await act(async () => root.render(createElement(ChromeProvider, { value: chrome, children: createElement(ManagedLibraryFixture) })));
+    await vi.waitFor(() => expect(document.querySelector('[data-library-row="file-one"]')).not.toBeNull());
+    const listbox = document.querySelector<HTMLElement>('[role="listbox"]')!;
+    const row = document.querySelector<HTMLElement>('[data-library-row="file-one"]')!;
     await act(async () => row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 20, clientY: 20 })));
-    const previewItem = [...container.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')]
+    const previewItem = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')]
       .find((item) => item.textContent === chrome.t("libraryPreview"));
     expect(previewItem).not.toBeNull();
     await act(async () => previewItem?.click());
@@ -850,6 +853,6 @@ describe("Task 06 File Library handoff interactions", () => {
     await act(async () => previewCloseButton()?.click());
     await flushFocus();
 
-    expect(document.activeElement).toBe(listbox);
+    await vi.waitFor(() => expect(document.activeElement).toBe(listbox));
   });
 });

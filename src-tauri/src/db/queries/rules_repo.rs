@@ -307,7 +307,7 @@ impl Database {
             "SELECT id, name, source, enabled, priority, weight, root_operator,
                     groups_json, action_json, created_at, updated_at
              FROM rules
-             WHERE enabled = 1 AND source IN ('user','learned','system')
+             WHERE enabled = 1 AND source IN ('user','system')
              ORDER BY priority DESC, weight DESC, updated_at DESC, id",
         )?;
         let rows = stmt.query_map([], rule_from_row)?;

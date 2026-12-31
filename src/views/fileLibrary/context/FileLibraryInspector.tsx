@@ -12,7 +12,7 @@ import { compactPath, formatDisplayPath } from "../../../utils/viewHelpers";
 import { buttonSecondary, cn, overlaySurface, focusVisibleState, buttonPrimary, selectedFocusVisibleState, selectedSurface } from "../../../utils/tw";
 import { ModalPortal } from "../../../components/modal/ModalPortal";
 import { FileTypeIcon } from "../../../components/FileTypeIcon";
-import { contentPolicyLabel, contentStatusLabel } from "./ContentUnderstandingSheet";
+import { contentPolicyLabel, contentStatusLabel } from "../library/ContentUnderstandingSheet";
 import { libraryRevealLabel } from "../../fileLibrary/presentation/fileLibraryPresentation";
 
 export interface FileLibraryInspectorProps {

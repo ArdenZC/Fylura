@@ -53,14 +53,12 @@ export function SearchApp() {
 
   const platform: NodeJS.Platform = /Mac|iPhone|iPad/.test(navigator.platform) ? "darwin" : "win32";
   const setView = (_view: View) => undefined;
-  const setSelectedFileId = (_id: string) => undefined;
 
   return (
     <div className={searchRoot} data-appearance={style} data-density="default">
       <CommandModal
         inputRef={inputRef}
         setView={setView}
-        setSelectedFileId={setSelectedFileId}
         onClose={noop}
         platform={platform}
         t={t}

@@ -180,13 +180,16 @@ impl Database {
         if run.requires_plan_refresh {
             // No provider is constructed here. Fresh-work admission uses existing
             // readiness/consent truth and the existing bounded analysis API.
-            match self.admit_automation_analysis(&run) {
+            match self.admit_automation_analysis(&run, cause) {
                 Ok((queued, blocker)) => {
                     run.queued_analysis_count = queued;
                     run.analysis_blocker_code = blocker;
                     // The run records orchestration, not completion of analysis.
                     // Keep the blocker visible for candidates we could not queue.
-                    run.status = if queued == 0 && run.analysis_blocker_code.is_some() {
+                    run.status = if queued == 0
+                        && run.analysis_blocker_code.as_deref() != Some("automation_index_pending")
+                        && run.analysis_blocker_code.is_some()
+                    {
                         "blocked"
                     } else {
                         "completed"
@@ -206,6 +209,7 @@ impl Database {
     fn admit_automation_analysis(
         &self,
         run: &AutomationRunV1,
+        cause: Option<&super::trigger_state::TriggerCause>,
     ) -> Result<(i64, Option<String>), DbError> {
         let plan_id = run
             .result_plan_id
@@ -231,11 +235,6 @@ impl Database {
             let normalized = crate::global_index::models::normalize_path(&path);
             // Match the existing enqueue owner's most-specific enabled path,
             // including scopes that have not yet created a managed-entry link.
-            let indexed: bool = index_lookup.query_row([&normalized], |row| row.get(0))?;
-            if !indexed {
-                blocker.get_or_insert("managed_scope_missing".into());
-                continue;
-            }
             let scope_id = scopes
                 .iter()
                 .filter(|scope| {
@@ -258,15 +257,20 @@ impl Database {
                         .entry(id.clone())
                         .or_insert_with(|| managed_ai_readiness(self, &id));
                     if readiness.state == AIReadinessState::Ready {
-                        eligible.push(item);
+                        if index_lookup.query_row([&normalized], |row| row.get::<_, bool>(0))? {
+                            eligible.push(item);
+                        } else {
+                            // The Global Index publication transaction itself enqueues
+                            // newly indexed entries under the then-current policy.
+                            // Never retry the plan, create a second queue or poll.
+                            blocker.get_or_insert("automation_index_pending".into());
+                        }
                     } else if blocker.is_none() {
                         blocker = Some(readiness.reason.clone());
                     }
                 }
                 None => {
-                    if blocker.is_none() {
-                        blocker = Some("managed_scope_missing".into());
-                    }
+                    blocker = Some("managed_scope_missing".into());
                 }
             }
         }
@@ -274,19 +278,37 @@ impl Database {
         drop(conn);
         let mut queued = 0;
         for batch in eligible.chunks(100) {
-            let result =
-                match self.analyze_organization_plan_items(AnalyzeOrganizationPlanItemsRequest {
+            let result = match self.analyze_plan_items_checked(
+                AnalyzeOrganizationPlanItemsRequest {
                     one_off_consent: false,
                     plan_id: plan_id.into(),
                     expected_plan_revision: plan.revision,
                     item_ids: batch.to_vec(),
-                }) {
-                    Ok(result) => result,
-                    Err(_) => {
-                        return Ok((queued, Some("automation_analysis_admission_failed".into())))
+                },
+                |tx| {
+                    let current = load_intent(tx, &run.intent_id)?;
+                    require_revision(&current, run.intent_revision)?;
+                    if !current.enabled || current.archived_at.is_some() {
+                        return Err(invalid("automation_intent_paused"));
                     }
-                };
+                    if let Some(cause) = cause {
+                        Self::validate_automation_cause(tx, cause)?;
+                    }
+                    Ok(())
+                },
+            ) {
+                Ok(result) => result,
+                Err(_) => return Ok((queued, Some("automation_analysis_admission_failed".into()))),
+            };
             queued += result.queued_count;
+            if result.queued_count < batch.len() as i64 {
+                blocker.get_or_insert(
+                    result
+                        .blocker_code
+                        .unwrap_or("automation_analysis_not_queued")
+                        .into(),
+                );
+            }
         }
         Ok((queued, blocker))
     }

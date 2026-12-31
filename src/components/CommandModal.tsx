@@ -109,7 +109,6 @@ export async function activateCommandNavigation({
   fileId,
   settingsTarget,
   setView,
-  setSelectedFileId,
   activateFileLibraryFile,
   onClose,
   activateSearchResult = tauriApi.activateSearchResult,
@@ -121,7 +120,6 @@ export async function activateCommandNavigation({
   fileId: string | null;
   settingsTarget?: SearchSettingsTarget | null;
   setView: (view: View) => void;
-  setSelectedFileId: (id: string) => void;
   activateFileLibraryFile?: (id: string) => void;
   onClose: () => void;
   onStandaloneActivationStateChange?: (pending: boolean) => void;
@@ -147,7 +145,6 @@ export async function activateCommandNavigation({
   }
 
   if (fileId) {
-    setSelectedFileId(fileId);
     activateFileLibraryFile?.(fileId);
   }
   setView(view);
@@ -174,7 +171,6 @@ export type SpotlightRecentFileItem = {
 export function CommandModal({
   inputRef,
   setView,
-  setSelectedFileId,
   activateFileLibraryFile,
   openGlobalEntry,
   onClose,
@@ -194,7 +190,6 @@ export function CommandModal({
   onFilterCurrentFolder?: (text: string) => HTMLInputElement | null;
   inputRef: RefObject<HTMLInputElement | null>;
   setView: (view: View) => void;
-  setSelectedFileId: (id: string) => void;
   activateFileLibraryFile?: (id: string) => void;
   openGlobalEntry?: (id: string, accept: () => boolean | Promise<boolean>) => Promise<boolean>;
   onClose: () => void;
@@ -626,7 +621,6 @@ export function CommandModal({
         view: "preview",
         fileId: null,
         setView,
-        setSelectedFileId,
         activateFileLibraryFile,
         onClose,
         onStandaloneActivationStateChange: trackStandaloneActivation
@@ -677,7 +671,6 @@ export function CommandModal({
           fileId: null,
           settingsTarget: settingsTargetForSection(command.settingsSection),
           setView,
-          setSelectedFileId,
           activateFileLibraryFile,
           onClose,
           onStandaloneActivationStateChange: trackStandaloneActivation
@@ -706,7 +699,6 @@ export function CommandModal({
       view,
       fileId: null,
       setView,
-      setSelectedFileId,
       activateFileLibraryFile,
       onClose,
       onStandaloneActivationStateChange: trackStandaloneActivation

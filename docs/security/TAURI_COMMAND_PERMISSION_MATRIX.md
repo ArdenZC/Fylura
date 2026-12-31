@@ -30,7 +30,6 @@ existing Main-only capture/preview/confirm/execute permission boundary.
 | `run_automation_intent_manual` | `main_state_mutation` | main | Generate a manual plan on a worker for an enabled trigger under PM-02B Trigger V2 CAS. Reject reserved automatic keys and perform no filesystem execution. | default | no | PM-02A/PM-02B + command permission tests |
 | `init_db` | `main_state_mutation` | main | Initialize database | default | yes | command permission contract |
 | `insert_file` | `main_state_mutation` | main | Write indexed file | default | yes | command permission contract |
-| `search_files` | `read_only` | main | Read File Library index | default | no | capability allow-list |
 | `search_global_entries` | `read_only` | main/search | Read the independent global metadata index with typed filters and opaque cursors. Standalone Search can receive an in-memory continuation ID | default/search-window | no | global index isolation tests |
 | `get_global_index_status` | `read_only` | main | Read global index status | default | no | global index status tests |
 | `list_global_index_sources` | `read_only` | main | Read discovered index sources | default | no | global index source tests |
@@ -47,7 +46,6 @@ existing Main-only capture/preview/confirm/execute permission boundary.
 | `remove_managed_scope` | `main_state_mutation` | main | Remove an AI-managed scope | default | yes | managed scope isolation tests |
 | `update_managed_scope_policy` | `main_state_mutation` | main | Update AI processing policy for a scope | default | yes | managed scope isolation tests |
 | `get_ai_management_status` | `read_only` | main | Read AI-managed queue status and worker recovery / availability | default | no | managed scope isolation tests |
-| `get_paged_files` | `read_only` | main | Read file library | default | no | capability allow-list |
 | `query_file_library_v2` | `read_only` | main | Read the durable File Library query snapshot | default | no | File Library V2 query tests |
 | `resolve_file_library_exact_count_v2` | `read_only` | main | Resolve a deferred exact count bound to the canonical query snapshot | default | no | File Library V2 deferred-count tests |
 | `get_file_library_detail` | `read_only` | main | Read metadata-only detail by durable file ID | default | no | File Library V2 detail tests |
@@ -170,8 +168,6 @@ compatibility contract.
 | `update_user_rule_v2` | `main_state_mutation` | main | Update canonical AST under rule/catalog revision CAS | default | yes | Rule Repository V2 update/CAS tests |
 | `set_user_rule_enabled_v2` | `main_state_mutation` | main | Independently enable/disable a user rule under rule/catalog CAS | default | yes | toggle separation tests |
 | `delete_user_rule_v2` | `main_state_mutation` | main | Confirmed source=user delete under rule/catalog CAS | default | yes | Rule Repository V2 delete tests |
-| `confirm_classification` | `main_state_mutation` | main | Persist user confirmation | default | yes | command permission contract |
-| `correct_classification` | `main_state_mutation` | main | Persist user correction | default | yes | command permission contract |
 | `execute_rules_for_scope_v2` | `main_state_mutation` | main | Load enabled rules from SQLite and update classification/suggestion metadata in a durable-ID scope | default | yes | backend-authoritative execution tests |
 | `get_content_scope_policy` | `read_only` | main | Read the consent policy for one durable File Library root | default | yes | content policy/CAS tests |
 | `get_content_catalog_revision` | `read_only` | main | Read the schema34 content catalog revision used by keyset search cursors | default | yes | content catalog/search tests |
@@ -211,8 +207,8 @@ compatibility contract.
 | `list_ai_request_traces` | `read_only` | main | Read in-memory diagnostics | default | no | trace redaction tests |
 | `clear_ai_request_traces` | `main_state_mutation` | main | Clear in-memory diagnostics | default | yes | trace lifecycle tests |
 | `export_ai_request_traces` | `read_only` | main | Export in-memory diagnostics | default | no | trace redaction tests |
-| `classify_files_with_ai` | `main_state_mutation` | main | Write classifications | default | yes | command permission contract |
-| `classify_selected_files_with_ai` | `main_state_mutation` | main | Write classifications | default | yes | command permission contract |
+| `classify_files_with_ai` | `main_state_mutation` | main | Request Managed AI admission only | default | yes | command permission contract |
+| `classify_selected_files_with_ai` | `main_state_mutation` | main | Request Managed AI admission only | default | yes | command permission contract |
 | `cancel_ai_classification` | `main_state_mutation` | main | Cancel classification job | default | yes | command permission contract |
 | `debug_ai_classification_once` | `debug_only` | main/debug | Debug provider request | default (runtime-gated) | yes | release debug gate |
 | `get_runtime_capabilities` | `read_only` | main/search | Read feature flags | default/search-window | no | capability allow-list |

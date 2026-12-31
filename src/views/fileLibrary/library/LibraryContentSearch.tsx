@@ -3,7 +3,7 @@ import { FolderSearch } from "lucide-react";
 import { useI18nContext, useNavigationContext } from "../../../contexts/AppContexts";
 import { buttonSubtle, cn } from "../../../utils/tw";
 import { SideSheet } from "../../shared/ui";
-import { ContentSearchPanel } from "../../vault/components/ContentSearchPanel";
+import { ContentSearchPanel } from "./ContentSearchPanel";
 import { usePane } from "../workbench/PaneContext";
 import { usePreviewExperience } from "../preview/PreviewExperienceProvider";
 import { previewSourceFromEntry } from "../preview/previewSource";

@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { mockInvokeCommand } from "../src/api/browserMockApi";
 import { tauriApi } from "../src/api/tauriApi";
 import type { DedupeGroupMember, DedupeGroupPage } from "../src/types/domain";
-import { canReviewMember, prepareDuplicateCopy, sameReviewSource } from "../src/views/vault/components/DuplicateCopyReview";
+import { canReviewMember, prepareDuplicateCopy, sameReviewSource } from "../src/views/cleanup/duplicates/DuplicateCopyReview";
 
 async function fixture() {
   const { groups: [group] } = await mockInvokeCommand<DedupeGroupPage>("list_duplicate_groups");

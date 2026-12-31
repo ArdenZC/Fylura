@@ -3,7 +3,7 @@ import { libraryApi } from "../../../api/libraryApi";
 import { defaultFileLibraryQuerySpec } from "../../../store/useFileLibraryV2Store";
 import type { Translator } from "../../../types/ui";
 import { buttonSecondary, cn, inputSurface } from "../../../utils/tw";
-import { LibraryMetadataManagerDialog } from "../../vault/components/LibraryMetadataManagerDialog";
+import { LibraryMetadataManagerDialog } from "./LibraryMetadataManagerDialog";
 import { usePaneProjection } from "../workbench/PaneContext";
 import { FilePersonalMetadataEditor } from "./FilePersonalMetadata";
 

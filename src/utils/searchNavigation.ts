@@ -38,7 +38,6 @@ export interface PendingSearchNavigation {
   nonce: number;
   generation: number;
   view: View;
-  selectedFileId: string;
   librarySelection: LibrarySelectionV1 | null;
   libraryFocusedId: string;
   sessionId: number | null;
@@ -117,7 +116,7 @@ export function matchesSearchNavigationBinding(payload: SearchNavigatePayload, p
 export function shouldApplySearchNavigation(
   payload: SearchNavigatePayload,
   pending: PendingSearchNavigation | null,
-  current: Pick<PendingSearchNavigation, "view" | "selectedFileId" | "librarySelection" | "libraryFocusedId">
+  current: Pick<PendingSearchNavigation, "view" | "librarySelection" | "libraryFocusedId">
 ) {
   return Boolean(
     pending
@@ -125,8 +124,7 @@ export function shouldApplySearchNavigation(
     && isValidSearchNavigatePayload(payload)
     && current.view === pending.view
     && ((payload.fileId == null && payload.globalEntryId == null) || (
-      current.selectedFileId === pending.selectedFileId
-      && current.librarySelection === pending.librarySelection
+      current.librarySelection === pending.librarySelection
       && current.libraryFocusedId === pending.libraryFocusedId
     ))
   );
@@ -135,17 +133,15 @@ export function shouldApplySearchNavigation(
 export function applySearchNavigation(
   payload: SearchNavigatePayload,
   setView: (view: View) => void,
-  setSelectedFileId: (id: string) => void,
-  requestSettingsSection?: (sectionId: string) => void,
-  activateFileLibraryFile?: (id: string) => void
+  activateFileLibraryFile: (id: string) => void,
+  requestSettingsSection?: (sectionId: string) => void
 ) {
   if (!isValidSearchNavigatePayload(payload) || payload.globalEntryId != null || payload.continuationId != null) return false;
   const view = normalizeViewInput(payload.view);
   if (!view) return false;
   setView(view);
   if (typeof payload.fileId === "string" && payload.fileId) {
-    setSelectedFileId(payload.fileId);
-    activateFileLibraryFile?.(payload.fileId);
+    activateFileLibraryFile(payload.fileId);
   }
   const settingsSection = settingsSectionForTarget(payload.settingsTarget);
   if (settingsSection) requestSettingsSection?.(settingsSection);

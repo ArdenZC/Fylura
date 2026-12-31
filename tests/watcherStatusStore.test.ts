@@ -51,6 +51,25 @@ describe("watcher durable status projection", () => {
     expect(useWatcherStatusStore.getState().roots["db-root-1"].pendingBatch).toBe(1);
   });
 
+  it("accepts a live gap at the same revision and refuses stale healthy events or hydration", () => {
+    const store = useWatcherStatusStore.getState();
+    const current = () => useWatcherStatusStore.getState().roots["db-root-1"];
+    store.hydrate([root(9, 4, 4)]);
+    const healthy = current();
+    const gap = { ...healthy, needsReconciliation: true, pending: true,
+      healthStatus: "reconciliation_required", lastErrorCode: "watcher_registration_failed" };
+    store.upsert(gap);
+    store.upsert(healthy);
+    store.hydrate([root(9, 4, 4)]);
+    expect(current().lastErrorCode).toBe("watcher_registration_failed");
+    store.hydrate([root(10, 5, 5)]);
+    store.upsert(gap);
+    expect(current().healthStatus).toBe("healthy");
+    store.hydrate([{ ...root(10, 5, 5), needsReconciliation: true,
+      healthStatus: "reconciliation_required", watcherLastErrorCode: gap.lastErrorCode }]);
+    expect(current().needsReconciliation).toBe(true);
+  });
+
   it("accepts a newer durable snapshot and preserves its revision gap", () => {
     const store = useWatcherStatusStore.getState();
     store.hydrate([root(2, 1, 1)]);

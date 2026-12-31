@@ -81,10 +81,10 @@ describe("scan manager progress callbacks", () => {
       storeSource.indexOf("tauriApi.onScanError")
     );
 
-    expect(progressHandler).not.toContain("useFileLibraryStore.getState().refresh");
-    expect(progressHandler).not.toContain("useFileLibraryStore.getState().setCurrentScanScope");
-    expect(completeHandler).not.toContain("useFileLibraryStore.getState().refresh");
-    expect(completeHandler).not.toContain("useFileLibraryStore.getState().setCurrentScanScope");
+    expect(progressHandler).not.toContain("refreshManagedViews");
+    expect(progressHandler).not.toContain("useManagedScope.getState().setCurrentScanScope");
+    expect(completeHandler).not.toContain("refreshManagedViews");
+    expect(completeHandler).not.toContain("useManagedScope.getState().setCurrentScanScope");
   });
 
   it("hydrates session mappings from the durable snapshot and preserves finalizing phase in the renderer", () => {
@@ -112,11 +112,11 @@ describe("scan manager progress callbacks", () => {
       storeSource.indexOf("handleScan: async")
     );
 
-    expect(scanPaths).toContain("useFileLibraryStore.getState().setCurrentScanScope(completedScanRoots, session.id)");
-    expect(scanPaths).toContain("useFileLibraryStore.getState().refresh(useAppStore.getState().searchQuery)");
-    expect(scanPaths.indexOf("useFileLibraryStore.getState().setCurrentScanScope(completedScanRoots, session.id"))
+    expect(scanPaths).toContain("useManagedScope.getState().setCurrentScanScope(completedScanRoots, session.id)");
+    expect(scanPaths).toContain("refreshManagedViews()");
+    expect(scanPaths.indexOf("useManagedScope.getState().setCurrentScanScope(completedScanRoots, session.id"))
       .toBeGreaterThan(scanPaths.indexOf("waitForManagedSession"));
-    expect(scanPaths.indexOf("useFileLibraryStore.getState().refresh(useAppStore.getState().searchQuery)"))
+    expect(scanPaths.indexOf("refreshManagedViews()"))
       .toBeGreaterThan(scanPaths.indexOf("for (const path of scanRoots)"));
   });
 

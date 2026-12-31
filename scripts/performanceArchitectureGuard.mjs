@@ -5044,6 +5044,11 @@ export function findVaultPaginationArchitectureViolations({ viewSource, storeSou
     violations.push("Vault must not own a frontend pagination cursor.");
   }
 
+  return [...violations, ...storePaginationViolations(storeSource)];
+}
+
+function storePaginationViolations(storeSource) {
+  const violations = [];
   if (!hasExactPageSizeConstant(storeSource)) {
     violations.push("File Library V2 store must define FILE_LIBRARY_V2_PAGE_SIZE as exactly 50.");
   }
@@ -5082,6 +5087,82 @@ export function findVaultPaginationArchitectureViolations({ viewSource, storeSou
   }
   if (!hasCanonicalLibraryQueryCall(storeSource, "loadNextPage", "cursor")) {
     violations.push("The next File Library V2 request must use a bounded page size and backend cursor.");
+  }
+  return violations;
+}
+
+// Follow the mounted workbench and the pane-owned store. Keep the legacy
+// fixture analysis above for its adversarial examples, never as a runtime input.
+export function findLibraryPaginationArchitectureViolations({ mode, owner, controller, interaction, list, grid, storeSource }) {
+  const violations = storePaginationViolations(storeSource);
+  const entries = new Map();
+  for (const [name, source] of [
+    ["LibraryMode", mode], ["useLibrarySourceOwner", owner], ["useLibraryQueryController", controller],
+    ["createLibraryInteractionProjection", interaction], ["SharedFileList", list], ["SharedFileGrid", grid],
+  ]) {
+    const file = createSourceFile(source, name + ".tsx", ts.ScriptKind.TSX);
+    const fn = resolveFunctionBinding(file, name);
+    if (file.parseDiagnostics.length || !fn?.body) {
+      violations.push(name + " must have a resolvable pagination owner.");
+      continue;
+    }
+    entries.set(name, fn);
+    function check(node) {
+      if (ts.isCallExpression(node) && isFileLibraryBackendBypassCall(node, file)) {
+        violations.push(name + " must not invoke the Library backend directly.");
+      }
+      if ((ts.isIdentifier(node) || ts.isStringLiteralLike(node))
+        && /^(?:nextCursor|cursor|queryFileLibraryV2|query_file_library_v2|getPagedFiles|collectLibraryPages|useFileLibraryStore)$/i.test(node.text)) {
+        violations.push(name + " must not own a cursor, collect pages, or bypass Query V2.");
+      }
+      ts.forEachChild(node, check);
+    }
+    check(file);
+  }
+  if (entries.size !== 6) return violations;
+
+  const scope = entries.get("useLibrarySourceOwner");
+  const bindings = findReachableVariableDeclarationsInFunction(scope);
+  const selected = (name) => bindings.some((d) => d.name.getText() === name
+    && d.initializer?.getText().replace(/\s/g, "") === "useFileLibraryResultStore((state)=>state." + name + ")");
+  const wired = bindings.some((d) => d.name.getText() === "projection" && d.initializer?.getText() === "usePaneProjection()")
+    && bindings.some((d) => ts.isObjectBindingPattern(d.name)
+    && d.name.elements.some((e) => e.getText() === "useFileLibraryResultStore")
+    && d.initializer?.getText() === "projection");
+  const returned = findReachableReturnedExpressions(scope).map((expr) => expr.getText());
+  if (!wired || !["files", "loadNextPage", "loadFirstPage", "hasMore", "isLoading"].every(selected)
+    || !returned.some((expr) => /\bfiles,/.test(expr) && /\bloadNextPage,/.test(expr))) {
+    violations.push("The pane result store must supply the rows and both page actions.");
+  }
+  const linked = findReachableCallsInFunction(scope, (call) => call.expression.getText() === "useLibraryQueryController"
+    && /\bloadFirstPage,/.test(call.arguments[0]?.getText()));
+  const effects = findReachableCallsInFunction(entries.get("useLibraryQueryController"), isEffectCall);
+  if (!linked.length || !effects.some((effect) => {
+    const deps = unwrapExpression(effect.arguments[1]).elements;
+    return deps.some((dep) => dep.getText() === "loadFirstPage") && deps.every((dep) => ts.isIdentifier(dep))
+      && findReachableCallsInFunction(unwrapExpression(effect.arguments[0]), (call) => call.getText() === "loadFirstPage()").length;
+  })) violations.push("The mounted query controller must request the canonical first page.");
+
+  const mounted = entries.get("LibraryMode");
+  const vars = findReachableVariableDeclarationsInFunction(mounted);
+  const adapter = findReachableReturnedExpressions(entries.get("createLibraryInteractionProjection"));
+  const rendered = findReachableReturnedExpressions(mounted).map((expr) => expr.getText()).join("\n");
+  if (!vars.some((d) => d.name.getText() === "source" && d.initializer?.getText().startsWith("useLibrarySourceOwner("))
+    || !vars.some((d) => d.name.getText() === "interaction"
+      && d.initializer?.getText() === "useMemo(() => createLibraryInteractionProjection(source), [source])")
+    || !adapter.some((expr) => /loadMore:\s*source\.loadNextPage\b/.test(expr.getText()))
+    || !mode.includes('from "../../../store/useFileLibraryV2Store"')) {
+    violations.push("LibraryMode must bind the pane's next page through its interaction projection.");
+  }
+  for (const kind of ["List", "Grid"]) {
+    const view = entries.get("SharedFile" + kind).body.getText();
+    const tag = rendered.split("<SharedFile" + kind)[1]?.split("/>")[0] ?? "";
+    if (!tag.includes("interaction={interaction}") || !tag.includes("Math.min(FILE_LIBRARY_V2_PAGE_SIZE, remainingCount)")
+      || !view.includes("useVirtualizer(") || !view.includes("decide" + kind + "LoadMore({")
+      || !view.includes("if (loadMoreInFlightRef.current) return;") || !view.includes("interaction.actions.loadMore()")
+      || !(kind === "List" ? list : grid).includes("!hasMore || isLoadingMore || loadedRowCount === 0")) {
+      violations.push("SharedFile" + kind + " must virtualize, bound and serialize incremental loading.");
+    }
   }
   return violations;
 }

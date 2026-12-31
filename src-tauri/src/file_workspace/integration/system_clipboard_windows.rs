@@ -241,6 +241,24 @@ mod tests {
         }
     }
 
+    fn assert_shell_file(
+        value: &str,
+        canonical: &std::path::Path,
+        original: &crate::fs_safety::PhysicalFileIdentity,
+    ) {
+        // TEMP may use an 8.3 alias (RUNNER~1). The Shell receives the expanded
+        // ticket. Verify the namespace, canonical destination and original object.
+        let path = std::path::Path::new(value);
+        assert!(path.is_absolute() && !value.contains('/'));
+        assert!(!value.starts_with(r"\\?\") && !value.starts_with(r"\\.\"));
+        assert_eq!(path.canonicalize().unwrap(), canonical);
+        assert!(original.physical_key.is_some());
+        assert_eq!(
+            &crate::fs_safety::capture_physical_identity(path).unwrap(),
+            original
+        );
+    }
+
     #[test]
     fn shell_parser_resolves_the_exported_canonical_unicode_path() {
         use windows::{
@@ -257,8 +275,11 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("中文 空格 %25.txt");
         std::fs::write(&path, b"fixture").unwrap();
-        let ticket = crate::path_identity::normalize_path(&path.canonicalize().unwrap());
+        let original = crate::fs_safety::capture_physical_identity(&path).unwrap();
+        let canonical = path.canonicalize().unwrap();
+        let ticket = crate::path_identity::normalize_path(&canonical);
         let value = crate::path_identity::shell_clipboard_path(&ticket).unwrap();
+        assert_shell_file(&value, &canonical, &original);
         assert!(!value.starts_with(r"\\?\"));
         let wide = value.encode_utf16().chain(Some(0)).collect::<Vec<_>>();
         unsafe {
@@ -322,16 +343,13 @@ mod tests {
         std::fs::create_dir_all(&root).expect("create disposable clipboard fixture");
         let file = root.join("paste space %25 marker.txt");
         std::fs::write(&file, b"native CF_HDROP fixture").expect("write disposable clipboard file");
-        let files = ClipboardFiles {
-            paths: vec![file.to_string_lossy().into_owned()],
-            move_files: false,
-        };
+        let original = crate::fs_safety::capture_physical_identity(&file).unwrap();
+        let canonical = file.canonicalize().unwrap();
+        let mut last_publication = None;
 
         for move_files in [false, true] {
             let requested = ClipboardFiles {
-                paths: vec![crate::path_identity::normalize_path(
-                    &file.canonicalize().unwrap(),
-                )],
+                paths: vec![crate::path_identity::normalize_path(&canonical)],
                 move_files,
             };
             let published =
@@ -340,12 +358,19 @@ mod tests {
                 read(Some(owner as usize)).expect("read native file-drop formats");
             assert!(external.is_none());
             assert_eq!(revision, Some(published));
-            assert_eq!(actual.paths, files.paths);
+            assert_eq!(actual.paths.len(), 1);
+            assert_shell_file(&actual.paths[0], &canonical, &original);
             assert_eq!(actual.move_files, move_files);
+            last_publication = Some(published);
         }
 
         {
             let _clipboard = open(Some(owner as usize)).expect("open clipboard for test cleanup");
+            assert!(last_publication.is_some());
+            assert_eq!(
+                owned_revision(Some(owner as usize)).unwrap(),
+                last_publication
+            );
             assert_ne!(
                 unsafe { EmptyClipboard() },
                 0,

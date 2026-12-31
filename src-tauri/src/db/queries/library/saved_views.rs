@@ -79,8 +79,18 @@ impl Database {
         let mut stmt = conn.prepare(
             "SELECT id, display_name, query_spec_json, position, created_at, updated_at, revision FROM library_saved_views ORDER BY position, updated_at DESC, id",
         )?;
-        let rows = stmt.query_map([], |row| saved_view_from_row(&conn, row))?;
-        rows.collect::<Result<Vec<_>, _>>().map_err(DbError::from)
+        let mut rows = stmt.query([])?;
+        let mut views = Vec::new();
+        while let Some(row) = rows.next()? {
+            if let Some(view) = saved_view_from_row(&conn, row)? {
+                views.push(view);
+            } else {
+                // Never log paths, the query, or the user's title. Keep the row
+                // untouched for a compatible reader, with no fallback scope.
+                eprintln!("Saved view unavailable: unsupported query specification");
+            }
+        }
+        Ok(views)
     }
 
     pub fn create_library_saved_view(
@@ -179,37 +189,45 @@ impl Database {
     }
 }
 
-fn saved_view_from_row(conn: &Connection, row: &Row<'_>) -> rusqlite::Result<LibrarySavedViewDto> {
+fn saved_view_from_row(
+    conn: &Connection,
+    row: &Row<'_>,
+) -> Result<Option<LibrarySavedViewDto>, DbError> {
     let id: String = row.get(0)?;
     let display_name: String = row.get(1)?;
     let json: String = row.get(2)?;
     // Inspect the stored discriminator, not the row id. A downgraded writer
     // may have replaced the entire query with an ordinary Library V2 view.
-    let mut stored: serde_json::Value =
-        serde_json::from_str(&json).map_err(|_| rusqlite::Error::InvalidQuery)?;
+    let Ok(mut stored) = serde_json::from_str::<serde_json::Value>(&json) else {
+        return Ok(None);
+    };
     let (spec, fingerprint, invalid_references) = if stored.pointer("/scope/globalSearch").is_some()
     {
         let scope = &mut stored["scope"];
         if scope["kind"] != "current_scan" || scope["scanSessionId"] != GLOBAL_SCOPE {
-            return Err(rusqlite::Error::InvalidQuery);
+            return Ok(None);
         }
-        let global_search = serde_json::from_value(scope["globalSearch"].take())
-            .map_err(|_| rusqlite::Error::InvalidQuery)?;
+        let Ok(global_search) = serde_json::from_value(scope["globalSearch"].take()) else {
+            return Ok(None);
+        };
         (
             SavedQuery::Global { global_search },
             blake3::hash(json.as_bytes()).to_hex().to_string(),
             vec![],
         )
     } else {
-        let (spec, _, fingerprint) = canonicalize_file_query_spec(
-            serde_json::from_value(stored).map_err(|_| rusqlite::Error::InvalidQuery)?,
-        )
-        .map_err(|_| rusqlite::Error::InvalidQuery)?;
-        let invalid = saved_view_invalid_references(conn, &spec)
-            .map_err(|_| rusqlite::Error::InvalidQuery)?;
+        let Ok(query) = serde_json::from_value(stored) else {
+            return Ok(None);
+        };
+        let (spec, _, fingerprint) = match canonicalize_file_query_spec(query) {
+            Ok(value) => value,
+            Err(DbError::Validation(_) | DbError::Json(_)) => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        let invalid = saved_view_invalid_references(conn, &spec)?;
         (SavedQuery::Library(Box::new(spec)), fingerprint, invalid)
     };
-    Ok(LibrarySavedViewDto {
+    Ok(Some(LibrarySavedViewDto {
         id,
         display_name,
         query: spec,
@@ -219,7 +237,7 @@ fn saved_view_from_row(conn: &Connection, row: &Row<'_>) -> rusqlite::Result<Lib
         updated_at: row.get(5)?,
         revision: row.get(6)?,
         invalid_references,
-    })
+    }))
 }
 
 fn saved_view_invalid_references(
@@ -280,6 +298,42 @@ fn saved_view_invalid_references(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unsupported_saved_views_do_not_mask_valid_rows_or_mutate_the_original_data() {
+        let path = std::env::temp_dir().join(format!("view-mix-{}.sqlite3", uuid::Uuid::new_v4()));
+        let db = Database::open(&path).unwrap();
+        let query: SavedQuery = serde_json::from_value(serde_json::json!({
+            "globalSearch":{"text":"report*", "filters":{"mode":"wildcard"}}
+        }))
+        .unwrap();
+        let view = db
+            .create_library_saved_view(CreateLibrarySavedViewRequest {
+                display_name: "Reports".into(),
+                query,
+                position: Some(1),
+            })
+            .unwrap();
+        let bad = r#"{"scope":{"kind":"unsupported"}} "#;
+        db.conn().unwrap().execute(
+            "INSERT INTO library_saved_views(id,display_name,normalized_name,query_spec_version,query_spec_json,position,created_at,updated_at) VALUES ('future','Future','future',2,?1,0,1,1)",[bad]
+        ).unwrap();
+        let rows = db.list_library_saved_views().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].id, view.id);
+        let stored: String = db
+            .conn()
+            .unwrap()
+            .query_row(
+                "SELECT query_spec_json FROM library_saved_views WHERE id='future'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(stored, bad);
+        drop(db);
+        let _ = std::fs::remove_file(path);
+    }
 
     #[test]
     fn global_definition_round_trips_and_v2_rollback_sees_only_missing_session() {

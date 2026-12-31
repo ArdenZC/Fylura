@@ -361,3 +361,58 @@ fn event_settle_waits_five_complete_seconds_from_subsecond_observation() {
         .0
         .is_some());
 }
+
+#[test]
+fn failed_delivery_yields_to_other_due_intents_and_keeps_the_exact_claim() {
+    let f = Fixture::new();
+    let db = f.db();
+    let now = timestamp("2026-10-01T12:00:00Z");
+    let clock = jiff::Timestamp::from_second(now).unwrap();
+    for _ in 0..2 {
+        let i = intent(&f, schedule("UTC", "09:00", &[1, 2, 3, 4, 5, 6, 7]));
+        force_due(db, &i.id, now - 10800);
+    }
+    let mut retries = super::super::trigger_state::RetryDeadlines::default();
+    let failed = db
+        .select_ready_automation_trigger(clock, &mut retries)
+        .unwrap()
+        .0
+        .unwrap();
+    retries.defer(&failed, clock.as_millisecond());
+    let other = db
+        .select_ready_automation_trigger(clock, &mut retries)
+        .unwrap()
+        .0
+        .unwrap();
+    assert_ne!(failed.intent_id, other.intent_id);
+    deliver(db, &other, now);
+    let (idle, deadline) = db
+        .select_ready_automation_trigger(clock, &mut retries)
+        .unwrap();
+    assert!(idle.is_none());
+    assert_eq!(deadline, Some(clock.as_millisecond() + 500));
+    let later = jiff::Timestamp::from_millisecond(deadline.unwrap()).unwrap();
+    let retry = db
+        .select_ready_automation_trigger(later, &mut retries)
+        .unwrap()
+        .0
+        .unwrap();
+    assert_eq!(failed.request_key, retry.request_key);
+    assert_eq!(failed.context, retry.context);
+    db.conn()
+        .unwrap()
+        .execute(
+            "UPDATE automation_trigger_state SET claimed_cause_json='{}' WHERE intent_id=?1",
+            [&failed.intent_id],
+        )
+        .unwrap();
+    force_due(db, &other.intent_id, now - 10800);
+    let next = db
+        .select_ready_automation_trigger(later, &mut retries)
+        .unwrap()
+        .0
+        .unwrap();
+    assert_eq!(next.intent_id, other.intent_id);
+    let row:(String,String)=db.conn().unwrap().query_row("SELECT claimed_cause_json,last_error_code FROM automation_trigger_state WHERE intent_id=?1",[&failed.intent_id],|r|Ok((r.get(0)?,r.get(1)?))).unwrap();
+    assert_eq!(row, ("{}".into(), "automation_trigger_invalid".into()));
+}

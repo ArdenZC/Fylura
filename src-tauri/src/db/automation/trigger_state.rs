@@ -22,6 +22,20 @@ pub(super) struct TriggerCause {
     pub next_due_at: Option<i64>,
     pub root_revisions: Revisions,
 }
+// Process-local timers only. The existing claimed_cause_json and receipt
+// remain the sole recovery identity, including across a restart.
+#[derive(Default)]
+pub(super) struct RetryDeadlines(BTreeMap<String, (String, u32, i64)>);
+impl RetryDeadlines {
+    pub(super) fn defer(&mut self, cause: &TriggerCause, now_ms: i64) {
+        let entry = self.0.entry(cause.intent_id.clone()).or_default();
+        if entry.0 != cause.request_key {
+            *entry = (cause.request_key.clone(), 0, 0);
+        }
+        entry.2 = now_ms.saturating_add(super::runtime::retry_delay_ms(entry.1));
+        entry.1 = entry.1.saturating_add(1);
+    }
+}
 struct State {
     next: Option<i64>,
     due: Option<i64>,
@@ -204,9 +218,17 @@ impl Database {
         )?;
         Ok((cause, deadline.map(|ms| ms / 1000)))
     }
+    #[cfg(test)]
     pub(super) fn select_automation_trigger_at(
         &self,
         clock: jiff::Timestamp,
+    ) -> Result<(Option<TriggerCause>, Option<i64>), DbError> {
+        self.select_ready_automation_trigger(clock, &mut RetryDeadlines::default())
+    }
+    pub(super) fn select_ready_automation_trigger(
+        &self,
+        clock: jiff::Timestamp,
+        retries: &mut RetryDeadlines,
     ) -> Result<(Option<TriggerCause>, Option<i64>), DbError> {
         let now = clock.as_second();
         let now_ms = clock.as_millisecond();
@@ -225,9 +247,36 @@ impl Database {
         };
         let mut nearest: Option<i64> = None;
         let mut selected = None;
+        let mut ready_retry: Option<(i64, TriggerCause)> = None;
+        retries.0.retain(|id, _| ids.binary_search(id).is_ok());
         for id in ids {
-            let intent = load_intent(&tx, &id)?;
-            let mut s = state(&tx, &id)?;
+            let (intent, mut s) = match load_intent(&tx, &id)
+                .and_then(|intent| Ok((intent, state(&tx, &id)?)))
+            {
+                Ok((intent, s))
+                    if s.claim.as_ref().is_none_or(|claim| {
+                        claim.intent_id == id
+                            && claim.intent_revision == intent.revision
+                            && claim.kind == intent.trigger.kind
+                    }) =>
+                {
+                    (intent, s)
+                }
+                Ok(_) | Err(DbError::Json(_) | DbError::Validation(_)) => {
+                    // Isolate an unreadable intent or frozen cause without
+                    // clearing it or treating the occurrence as delivered.
+                    tx.execute("UPDATE automation_trigger_state SET last_error_code='automation_trigger_invalid' WHERE intent_id=?1 AND last_error_code IS NOT 'automation_trigger_invalid'",[&id])?;
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
+            if !retries
+                .0
+                .get(&id)
+                .is_some_and(|(key, _, _)| s.claim.as_ref().is_some_and(|c| c.request_key == *key))
+            {
+                retries.0.remove(&id);
+            }
             let mut error_code = None;
             if intent.trigger.kind == "managed_scope_change" {
                 let (observed, _, current_error) = roots(&tx, &intent)?;
@@ -265,7 +314,16 @@ impl Database {
                 continue;
             }
             if let Some(claim) = s.claim {
-                if selected.is_none() {
+                if let Some((_, _, deadline)) = retries.0.get(&id) {
+                    if *deadline > now_ms {
+                        nearest = Some(nearest.map_or(*deadline, |n| n.min(*deadline)));
+                    } else if ready_retry
+                        .as_ref()
+                        .is_none_or(|(prior, _)| *deadline < *prior)
+                    {
+                        ready_retry = Some((*deadline, claim));
+                    }
+                } else if selected.is_none() {
                     selected = Some(claim);
                 }
                 continue;
@@ -318,7 +376,10 @@ impl Database {
             }
         }
         tx.commit()?;
-        Ok((selected, nearest))
+        Ok((
+            selected.or_else(|| ready_retry.map(|(_, cause)| cause)),
+            nearest,
+        ))
     }
     pub(super) fn validate_automation_cause(
         conn: &Connection,

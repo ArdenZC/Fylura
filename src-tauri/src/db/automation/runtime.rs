@@ -108,6 +108,7 @@ impl AutomationTriggerCoordinator {
         )?;
         let wake = Arc::clone(&signal);
         let mut failures = 0;
+        let mut retries = super::trigger_state::RetryDeadlines::default();
         let worker = std::thread::Builder::new()
             .name("automation-trigger-coordinator".into())
             .spawn(move || loop {
@@ -125,15 +126,16 @@ impl AutomationTriggerCoordinator {
                     wake.wait(epoch, None);
                     continue;
                 }
-                let (cause, deadline) =
-                    match db.select_automation_trigger_at(jiff::Timestamp::now()) {
-                        Ok(value) => value,
-                        Err(error) => {
-                            eprintln!("Automation trigger recovery deferred: {error}");
-                            wake.wait_after_error(epoch, &mut failures);
-                            continue;
-                        }
-                    };
+                let (cause, deadline) = match db
+                    .select_ready_automation_trigger(jiff::Timestamp::now(), &mut retries)
+                {
+                    Ok(value) => value,
+                    Err(error) => {
+                        eprintln!("Automation trigger recovery deferred: {error}");
+                        wake.wait_after_error(epoch, &mut failures);
+                        continue;
+                    }
+                };
                 let Some(cause) = cause else {
                     failures = 0;
                     wake.wait(epoch, deadline);
@@ -202,10 +204,11 @@ impl AutomationTriggerCoordinator {
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .admission = None;
+                failures = 0;
                 if wait_for_hint {
-                    wake.wait_after_error(epoch, &mut failures);
-                } else {
-                    failures = 0;
+                    // Back off this claim only. Let the next iteration serve
+                    // other ready intents or sleep until the nearest deadline.
+                    retries.defer(&cause, jiff::Timestamp::now().as_millisecond());
                 }
             })
             .map_err(|e| e.to_string())?;
@@ -274,7 +277,7 @@ impl Database {
     }
 }
 
-fn retry_delay_ms(failures: u32) -> i64 {
+pub(super) fn retry_delay_ms(failures: u32) -> i64 {
     (500_i64 << failures.min(6)).min(30_000)
 }
 

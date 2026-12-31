@@ -1495,6 +1495,15 @@ fn run_scan_run<R: Runtime>(
     if finalization.dedupe_pending {
         dispatch_dedupe_if_pending(app, db, dedupe_jobs.clone(), &finalization, legacy);
     }
+    // Reconciliation scans do not themselves request Dedupe. Wake durable
+    // requests only after a successful scan, with the normal all-root gate.
+    if db.watcher_coverage.required() && finalization.session.status == "completed" {
+        if let Err(error) =
+            resume_pending_dedupe_dispatches(app.clone(), db.clone(), dedupe_jobs.clone())
+        {
+            eprintln!("Dedupe dispatch recovery after scan deferred: {error}");
+        }
+    }
     Ok(())
 }
 

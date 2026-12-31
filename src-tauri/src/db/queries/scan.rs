@@ -3789,6 +3789,9 @@ impl Database {
         limit: usize,
     ) -> Result<Vec<ScanSessionDto>, DbError> {
         let conn = self.conn()?;
+        if self.watcher_coverage.required() && !self.watcher_scope_covered(&conn)? {
+            return Ok(Vec::new());
+        }
         let mut statement = conn.prepare(
             r#"
             SELECT id
@@ -3818,6 +3821,7 @@ impl Database {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let session = load_session(&tx, session_id)?;
         if !session.dedupe_requested
+            || (self.watcher_coverage.required() && !self.watcher_scope_covered(&tx)?)
             || !matches!(
                 session.status.as_str(),
                 "completed" | "completed_with_warnings"
@@ -3861,6 +3865,9 @@ impl Database {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let state = if job_id.is_some() {
             "dispatched"
+        } else if self.watcher_coverage.required() && !self.watcher_scope_covered(&tx)? {
+            // A listener can disappear between the claim and run admission.
+            "pending"
         } else {
             "failed"
         };

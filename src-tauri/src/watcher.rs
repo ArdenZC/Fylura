@@ -399,7 +399,20 @@ type Registration = std::sync::Weak<HashSet<String>>;
 #[derive(Clone, Default)]
 pub(crate) struct WatcherCoverage(Arc<Mutex<Option<Registration>>>);
 
+/// A standalone database has no native lifecycle. Desktop recovery, however,
+/// must fail closed from the first use of this shared database, even before
+/// settings load. A poisoned lock already denies all coverage.
+pub fn require_desktop_coverage(db: &Database) {
+    if let Err(error) = db.watcher_coverage.bind(Registration::new()) {
+        eprintln!("Could not initialize watcher coverage: {error}");
+    }
+}
+
 impl WatcherCoverage {
+    pub(crate) fn required(&self) -> bool {
+        self.0.lock().map_or(true, |binding| binding.is_some())
+    }
+
     fn bind(&self, registration: Registration) -> Result<(), WatcherError> {
         *self.0.lock().map_err(|_| WatcherError::StateLock)? = Some(registration);
         Ok(())
@@ -3686,6 +3699,114 @@ mod tests {
     fn publish_global(db: &Database, id: &str) {
         db.publish_dedupe_groups(id, &[], &crate::db::DedupeCheckpoint::default())
             .unwrap();
+    }
+
+    #[cfg(feature = "performance-test-tauri")]
+    #[test]
+    fn desktop_restart_defers_pending_dedupe_until_live_reconciliation() {
+        let fixture = WatcherTestTree::new("startup-dispatch");
+        let root = fixture.0.join("managed");
+        fs::create_dir(&root).unwrap();
+        let path = fixture.0.join("state.sqlite3");
+        let settings = AppSettings {
+            default_scan_folders: vec![scan_root("root", &root.to_string_lossy(), true)],
+            ..AppSettings::default()
+        };
+        let app = tauri::test::mock_app();
+        let db = Database::open(&path).unwrap();
+        crate::settings::save_app_settings(&db, &settings).unwrap();
+        db.sync_file_library_watcher_roots(&settings.default_scan_folders)
+            .unwrap();
+        complete_snapshot(app.handle(), &db, &root);
+        let id = db.list_watcher_root_configs().unwrap()[0].id.clone();
+        let session: String = db.conn().unwrap().query_row(
+            "UPDATE scan_sessions SET dedupe_requested=1, dedupe_dispatch_state='pending' RETURNING id",
+            [], |r| r.get(0)).unwrap();
+        let baseline = start_global(&db).unwrap();
+        publish_global(&db, &baseline);
+        drop(db);
+
+        let db = Database::open(&path).unwrap();
+        require_desktop_coverage(&db);
+        db.recover_dedupe_runs().unwrap();
+        let manager = FileWatcherManager::default();
+        let jobs = ScanJobManager::default();
+        let dedupe = DedupeJobManager::default();
+        let check_deferred = || {
+            assert_eq!(
+                db.get_dedupe_authority().unwrap().status,
+                "rebuild_required"
+            );
+            assert_eq!(
+                crate::scanner::resume_pending_dedupe_dispatches(
+                    app.handle().clone(),
+                    db.clone(),
+                    dedupe.clone()
+                )
+                .unwrap(),
+                0
+            );
+            assert!(db.claim_dedupe_dispatch(&session).unwrap().is_none());
+            let pending = db.get_scan_session(&session).unwrap();
+            assert_eq!(pending.dedupe_dispatch_state, "pending");
+            assert_eq!(pending.dedupe_attempt_count, 0);
+        };
+        check_deferred();
+        db.conn().unwrap().execute_batch(
+            "CREATE TRIGGER no_gap BEFORE UPDATE OF watcher_revision ON scan_roots BEGIN SELECT RAISE(ABORT,'busy'); END;"
+        ).unwrap();
+        initialize_file_watcher(
+            app.handle().clone(),
+            &manager,
+            &db,
+            &jobs,
+            &dedupe,
+            &settings,
+        );
+        check_deferred();
+        db.conn()
+            .unwrap()
+            .execute_batch("DROP TRIGGER no_gap")
+            .unwrap();
+        initialize_file_watcher(
+            app.handle().clone(),
+            &manager,
+            &db,
+            &jobs,
+            &dedupe,
+            &settings,
+        );
+        assert!(!manager.active_roots().unwrap().is_empty());
+        check_deferred();
+        assert!(db
+            .get_scan_root_health(Some(&id), None)
+            .unwrap()
+            .active_run_id
+            .is_none());
+        crate::scanner::schedule_watcher_reconciliations(
+            app.handle().clone(),
+            db.clone(),
+            jobs,
+            dedupe,
+        )
+        .unwrap();
+        wait_for_watcher_root_reconciliation(&db, &id, 1);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let result = db.get_scan_session(&session).unwrap();
+            if result.dedupe_dispatch_state == "dispatched"
+                && db.get_active_dedupe_run().unwrap().is_none()
+            {
+                assert_eq!(result.dedupe_attempt_count, 1);
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "dispatch did not resume: {result:?}"
+            );
+            thread::sleep(Duration::from_millis(20));
+        }
+        stop_file_watcher_for_shutdown(&manager, &db).unwrap();
     }
 
     #[cfg(feature = "performance-test-tauri")]

@@ -288,18 +288,24 @@ impl Database {
     /// durable success merely because its revision is unchanged.
     pub(crate) fn watcher_scope_covered(&self, conn: &Connection) -> Result<bool, DbError> {
         let mut statement = conn.prepare(
-            "SELECT normalized_path FROM scan_roots WHERE enabled=1 AND source_kind='file_library'",
+            "SELECT normalized_path, health_status = 'healthy' AND needs_reconciliation = 0
+                AND watcher_rule_recovery_required = 0 AND watcher_revision = watcher_applied_revision
+             FROM scan_roots WHERE enabled=1 AND source_kind='file_library'",
         )?;
+        let desktop = self.watcher_coverage.required();
         let mut roots = statement.query([])?;
+        let mut found = false;
         while let Some(row) = roots.next()? {
+            found = true;
             let path: String = row.get(0)?;
-            if !self.watcher_coverage.covers(&path)
+            if (desktop && !row.get::<_, bool>(1)?)
+                || !self.watcher_coverage.covers(&path)
                 || !crate::settings::root_is_verified(conn, &path, false)?
             {
                 return Ok(false);
             }
         }
-        Ok(true)
+        Ok(found || !desktop)
     }
 
     pub(crate) fn start_dedupe_run(

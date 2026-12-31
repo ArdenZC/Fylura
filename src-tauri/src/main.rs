@@ -234,6 +234,8 @@ fn main() {
                     return Ok(());
                 }
             };
+            // Before recovery or publication, even if watcher setup later fails.
+            fylura_tauri::watcher::require_desktop_coverage(&db);
             qualification_startup_checkpoint("database_ready");
             db.recover_dedupe_runs().map_err(io::Error::other)?;
             db.recover_analysis_runs().map_err(io::Error::other)?;
@@ -304,13 +306,6 @@ fn main() {
             let dedupe_jobs = DedupeJobManager::default();
             app.manage(dedupe_jobs.clone());
             app.manage(fylura_tauri::analysis::AnalysisRunManager::default());
-            if let Err(error) = fylura_tauri::scanner::resume_pending_dedupe_dispatches(
-                app.handle().clone(),
-                db.clone(),
-                dedupe_jobs,
-            ) {
-                eprintln!("Dedupe dispatch recovery failed (non-fatal): {error}");
-            }
             app.manage(OperationCancellationToken::for_app(
                 &app.state::<fylura_tauri::exit_intent::ExitIntentState>(),
             ));
@@ -364,6 +359,13 @@ fn main() {
                 &app_settings,
             );
             qualification_startup_checkpoint("watcher_setup_complete");
+            if let Err(error) = fylura_tauri::scanner::resume_pending_dedupe_dispatches(
+                app.handle().clone(),
+                db.clone(),
+                dedupe_jobs,
+            ) {
+                eprintln!("Dedupe dispatch recovery failed (non-fatal): {error}");
+            }
 
             let automation_app = app.handle().clone();
             let automation = fylura_tauri::db::AutomationTriggerCoordinator::start(

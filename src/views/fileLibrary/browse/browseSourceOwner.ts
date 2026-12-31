@@ -1199,24 +1199,17 @@ export function useBrowseSourceOwner({
     filterSelectionRef.current = targetKey && rows.length ? { target: targetKey, rows, query: next } : null;
   }, [directorySelection, entries, selectedIds, showHidden, targetKey]);
 
-  const setQueryText = useCallback((text: string) => {
-    const nextQuery = { ...queryRef.current, text: text || null };
-    if (JSON.stringify(nextQuery) === JSON.stringify(queryRef.current)) return;
-    rememberFilterSelection(nextQuery);
+  const updateFilter = useCallback((patch: Partial<Pick<BrowseQuerySpecV1, "text" | "entryKind">>) => {
+    const next = { ...queryRef.current, ...patch };
+    if (next.text === queryRef.current.text && next.entryKind === queryRef.current.entryKind) return;
+    rememberFilterSelection(next);
     invalidateEnumerationRequests();
-    queryRef.current = nextQuery;
-    setQuery(nextQuery);
-    controller.setBrowseQuery(nextQuery);
+    queryRef.current = next;
+    setQuery(next);
+    controller.setBrowseQuery(next);
   }, [controller, invalidateEnumerationRequests, rememberFilterSelection]);
-  const setQueryEntryKind = useCallback((entryKind: BrowseQueryEntryKind) => {
-    const nextQuery = { ...queryRef.current, entryKind };
-    if (JSON.stringify(nextQuery) === JSON.stringify(queryRef.current)) return;
-    rememberFilterSelection(nextQuery);
-    invalidateEnumerationRequests();
-    queryRef.current = nextQuery;
-    setQuery(nextQuery);
-    controller.setBrowseQuery(nextQuery);
-  }, [controller, invalidateEnumerationRequests, rememberFilterSelection]);
+  const setQueryText = useCallback((text: string) => updateFilter({ text: text || null }), [updateFilter]);
+  const setQueryEntryKind = useCallback((entryKind: BrowseQueryEntryKind) => updateFilter({ entryKind }), [updateFilter]);
 
   const setSort = useCallback((sort: BrowseQuerySpecV1["sort"]) => {
     const next = { ...queryRef.current, sort };

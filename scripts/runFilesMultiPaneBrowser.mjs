@@ -241,6 +241,27 @@ try {
         const index = count - 1;
         await navigatePane(page, panes.nth(index), count === 2 || count === 4 ? 'C:/U3/Right' : 'C:/U3/Left');
         await assertPortalOwnership(page);
+        if (count === 2) {
+            const smart = page.locator('[data-nav-sec="smart"]:visible');
+            const header = smart.locator('.zc-nav-collapse-head');
+            await header.click();
+            await smart.getByRole('button', { name: 'Name contains .mp4' }).click();
+            await smart.getByRole('button', { name: 'Name contains .zip' }).click();
+            assert.equal(await filter.inputValue(), '.zip');
+            const document = '[data-file-entry-name="Document-000.md"]';
+            await panes.nth(1).locator(document).waitFor({ state: 'hidden' });
+            assert.ok(await panes.first().locator(document).isVisible());
+            await focusPane(page, 1);
+            assert.equal(await filter.inputValue(), '');
+            await focusPane(page, 2);
+            assert.equal(await filter.inputValue(), '.zip');
+            const clearFilter = smart.getByRole('button', { name: 'Clear', exact: true });
+            await clearFilter.click();
+            await panes.nth(1).locator(document).waitFor();
+            assert.equal(await filter.inputValue(), '');
+            assert.ok(await clearFilter.isDisabled());
+            await header.click();
+        }
         contextMenu = await openContextMenuForPane(page, panes.nth(index), 'Document-000.md');
         await contextMenu.press('Escape');
         await contextMenu.waitFor({ state: 'detached' });
@@ -445,7 +466,7 @@ try {
     assert.equal(await readPaneCount(page), '1');
     await setPaneCount(page, 2);
     await panes.nth(1).locator('[title="C:/U3/Right"]').first().waitFor();
-    console.log(JSON.stringify({ ok: true, output, checks: ['context menus in one/two/three/four panes', 'right-click pane activation', 'rename/copy/cut/paste target ownership', 'pane/tab switch dismissal', 'four independent navigation paths', 'pane-local sorting', 'explicit pane 3→4 copy', 'separator keyboard resize', 'per-tab count', 'active single-pane tab owns its status portal', 'focused pane More slot and single tab CTA portal ownership', 'compact selection retention', 'restart paths/sort/splits', 'legacy single with hidden second pane'], errors }));
+    console.log(JSON.stringify({ ok: true, output, checks: ['context menus in one/two/three/four panes', 'right-click pane activation', 'rename/copy/cut/paste target ownership', 'pane/tab switch dismissal', 'four independent navigation paths', 'pane-local sorting', 'smart filter switching, isolation and clearing', 'explicit pane 3→4 copy', 'separator keyboard resize', 'per-tab count', 'active single-pane tab owns its status portal', 'focused pane More slot and single tab CTA portal ownership', 'compact selection retention', 'restart paths/sort/splits', 'legacy single with hidden second pane'], errors }));
     assert.deepEqual(errors, []);
 }
 catch (e) {

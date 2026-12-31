@@ -1,3 +1,4 @@
+import { useFileManagementStore } from "../management/fileManagementStore";
 import { useScrollActivity } from "../useScrollActivity";
 import { MarkCollection } from "../context/MarkCollection";
 import { networkAvailabilityFromBrowseError } from "./mountedLocations";
@@ -125,15 +126,21 @@ export function FileLibraryNavigation({
   const tagCounts = countBrowseMarksByTag();
   const starredOrNotedCount = countStarredOrNotedBrowseMarks();
   const allBrowseTags = getAllBrowseTags();
-  const applySmartFilter = useCallback((queryText: string) => {
-    const prev = controller.getState().workspace.session.presentation.browseQuery;
-    const currentText = prev?.text ?? "";
-    controller.setBrowseQuery({
-      text: currentText === queryText ? "" : queryText,
-      entryKind: prev?.entryKind ?? "all",
-      sort: prev?.sort
-    });
-  }, [controller]);
+  const paneId = pane?.id;
+  const activeFilter = useFileManagementStore(store => {
+    if (state.mode !== "browse" || state.detachedBrowse) return undefined;
+    return (paneId ? store.surfaces[paneId]?.read() : store.surface?.())?.browseSource?.queryText;
+  });
+  function applySmartFilter(text: string) {
+    const store = useFileManagementStore.getState();
+    const owner = (paneId ? store.surfaces[paneId]?.read() : store.surface?.())?.browseSource;
+    const current = controller.getState();
+    const target = current.workspace.session.currentTarget;
+    if (!owner || current.mode !== "browse" || current.detachedBrowse || target?.kind !== "browse"
+      || owner.sessionId !== current.workspace.browse?.sessionId || owner.currentPathRef?.id !== target.pathRef.id
+      || workbenchTargetKey(target) !== currentTargetKey) return;
+    owner.setQueryText(text === owner.queryText ? "" : text);
+  }
   const [locationsLoading, setLocationsLoading] = useState(false);
   const [locationsFailed, setLocationsFailed] = useState(false);
   const [treeNavigationError, setTreeNavigationError] = useState<unknown | null>(null);
@@ -372,7 +379,8 @@ export function FileLibraryNavigation({
             {platform !== "darwin" ? (isSectionOpen("smart") ? <ChevronDown size={11} aria-hidden="true" /> : <ChevronRight size={11} aria-hidden="true" />) : null}
             <span className="file-library-navigation-section-title">{t("navSmartViews")}</span>
           </button>
-          <button type="button" className="zc-nav-inline-action" onClick={() => applySmartFilter("")}>{platform === "darwin" ? t("navManageTags") : "+ 保存"}</button>
+          <button type="button" className="zc-nav-inline-action" disabled={!activeFilter}
+            onClick={() => applySmartFilter("")}>{t("navSmartClear")}</button>
         </div>
         {isSectionOpen("smart") ? <div className="file-library-navigation-list">
           <button type="button" className="file-library-navigation-item zc-smart-nav-item" onClick={event => setCollection({ tag: "", trigger: event.currentTarget })}>
@@ -380,18 +388,13 @@ export function FileLibraryNavigation({
             <span>{t("navSmartStarredNotes")}</span>
             {starredOrNotedCount > 0 ? <small className="zc-nav-item-count">{starredOrNotedCount}</small> : null}
           </button>
-          <button type="button" className="file-library-navigation-item zc-smart-nav-item" onClick={() => applySmartFilter(".pdf")}>
-            <FileText size={14} aria-hidden="true" />
-            <span>{t("navSmartPendingDocs")}</span>
-          </button>
-          <button type="button" className="file-library-navigation-item zc-smart-nav-item" onClick={() => applySmartFilter(".mp4")}>
-            <Filter size={14} aria-hidden="true" />
-            <span>{t("navSmartLargeMedia")}</span>
-          </button>
-          <button type="button" className="file-library-navigation-item zc-smart-nav-item" onClick={() => applySmartFilter(".zip")}>
-            <Package size={14} aria-hidden="true" />
-            <span>{t("navSmartArchives")}</span>
-          </button>
+          {([[".pdf", FileText], [".mp4", Filter], [".zip", Package]] as const).map(([text, Icon]) => (
+            <button type="button" key={text} className="file-library-navigation-item zc-smart-nav-item"
+              disabled={activeFilter === undefined} aria-pressed={activeFilter === text} onClick={() => applySmartFilter(text)}>
+              <Icon size={14} aria-hidden="true" />
+              <span>{t("navSmartNameContains").replace("{text}", text)}</span>
+            </button>
+          ))}
         </div> : null}
       </section> : null}
 

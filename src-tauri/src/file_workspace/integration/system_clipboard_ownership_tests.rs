@@ -186,3 +186,44 @@ fn clipboard_failed_write_does_not_rebind_or_revive_expired_cut() {
     );
     assert!(!paste(&runtime, &ticket, 72, false).unwrap().owned);
 }
+
+#[cfg(windows)]
+#[test]
+fn external_cut_stays_bound_to_one_ticket_until_the_native_generation_changes() {
+    let f = Fixture::new();
+    let runtime = f.runtime();
+    let path = f.0.join("file.txt");
+    let read_cut = |generation| {
+        runtime.system_clipboard_with(
+            SystemClipboardRequest::Read { ticket_ids: vec![] },
+            || {
+                Ok((
+                    ClipboardFiles {
+                        paths: vec![path.to_string_lossy().into_owned()],
+                        move_files: true,
+                    },
+                    None,
+                    Some(ExternalCut {
+                        revision: NonZeroU64::new(generation).unwrap(),
+                        publisher: 42,
+                        reader: 43,
+                    }),
+                ))
+            },
+            |_| unreachable!(),
+        )
+    };
+    let first = read_cut(77).unwrap();
+    assert!(!first.owned);
+    assert_eq!(first.action, TransferAction::Move);
+    let again = read_cut(77).unwrap();
+    assert_eq!(first.tickets[0].id, again.tickets[0].id);
+    fs::rename(&path, f.0.join("previous")).unwrap();
+    fs::write(&path, b"replacement").unwrap();
+    assert_eq!(
+        read_cut(77).err().as_deref(),
+        Some("transfer_source_changed")
+    );
+    let fresh = read_cut(78).unwrap();
+    assert_ne!(first.tickets[0].id, fresh.tickets[0].id);
+}

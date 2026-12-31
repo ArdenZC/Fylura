@@ -2914,6 +2914,36 @@ pub(crate) mod tests {
         ORGANIZATION_FULL_PROJECTION_COUNT.with(Cell::get)
     }
 
+    // Reviewable previews require a readable, local source. Keep synthetic
+    // SQL-only paths for tests that deliberately model unavailable files.
+    fn bind_review_source(db: &Database, path: &std::path::Path) -> std::path::PathBuf {
+        let root = path.with_extension("review-source");
+        std::fs::create_dir(&root).unwrap();
+        let file = root.join("source.txt");
+        std::fs::write(&file, b"a").unwrap();
+        let source = file.to_string_lossy().replace('\\', "/");
+        let dir = root.to_string_lossy().replace('\\', "/");
+        let conn = db.conn().unwrap();
+        conn.execute(
+            "UPDATE scan_roots SET normalized_path=?1 WHERE id='organization-test-root'",
+            [&dir],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE files SET path=?1,suggested_target_path=?2 WHERE id='file-test'",
+            params![source, dir],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE organization_plan_items SET source_path_snapshot=?1,
+                    proposed_target_directory=?2, proposed_target_path=?2||'/renamed.txt'
+             WHERE id='item-test'",
+            params![source, dir],
+        )
+        .unwrap();
+        root
+    }
+
     fn seed_plan(db: &Database, status: &str) {
         let conn = db.conn().expect("seed connection");
         conn.execute(
@@ -3206,6 +3236,7 @@ pub(crate) mod tests {
         std::fs::create_dir_all(&second_target).expect("create second group target");
         {
             let conn = db.conn().expect("group fixture connection");
+            std::fs::write(first_target.join("source-item-test.txt"), b"a").unwrap();
             conn.execute(
                 "UPDATE organization_plan_items SET source_path_snapshot = ?1,
                     proposed_target_directory = ?2, proposed_target_path = ?3
@@ -3281,6 +3312,7 @@ pub(crate) mod tests {
                 ("3", &second_target, 0.9_f64),
             ] {
                 let source = target.join(format!("source-item-group-{id}.txt"));
+                std::fs::write(&source, b"0123456789").unwrap();
                 let target_text = target.to_string_lossy().replace('\\', "/");
                 conn.execute(
                     "INSERT INTO files (
@@ -4136,6 +4168,7 @@ pub(crate) mod tests {
         std::fs::create_dir_all(&fixture).expect("create group-action target");
         {
             let conn = db.conn().expect("group action fixture connection");
+            std::fs::write(fixture.join("source-item-test.txt"), b"a").unwrap();
             conn.execute(
                 "UPDATE organization_plan_items SET source_path_snapshot = ?1,
                     proposed_target_directory = ?2, proposed_target_path = ?3
@@ -4183,6 +4216,7 @@ pub(crate) mod tests {
         {
             let conn = db.conn().expect("group action member connection");
             let source = fixture.join("source-item-group-blocked.txt");
+            std::fs::write(&source, b"0123456789").unwrap();
             conn.execute(
                 "INSERT INTO files (id, path, name, extension, size, mtime,
                         suggested_action, suggested_target_path, suggested_name,
@@ -4342,6 +4376,7 @@ pub(crate) mod tests {
     fn group_mutation_rejects_edit_and_unknown_decisions_without_panic() {
         let (db, path) = test_database();
         seed_plan(&db, "ready");
+        let fixture = bind_review_source(&db, &path);
         sync_item_proposal_fingerprint(&db, "item-test", "file-test");
         let group = db
             .query_organization_plan_groups(QueryOrganizationPlanGroupsRequest {
@@ -4455,6 +4490,7 @@ pub(crate) mod tests {
         assert_eq!(kept.plan.summary.kept, 1);
 
         drop(db);
+        std::fs::remove_dir_all(fixture).unwrap();
         let _ = std::fs::remove_file(path);
     }
 
@@ -4762,6 +4798,7 @@ pub(crate) mod tests {
     fn decision_batch_uses_plan_and_item_revision_cas() {
         let (db, path) = test_database();
         seed_plan(&db, "ready");
+        let fixture = bind_review_source(&db, &path);
         sync_item_proposal_fingerprint(&db, "item-test", "file-test");
         let updated = db
             .update_organization_plan_decisions(UpdateOrganizationPlanDecisionsRequest {
@@ -4800,6 +4837,7 @@ pub(crate) mod tests {
             })
             .is_err());
         drop(db);
+        std::fs::remove_dir_all(fixture).unwrap();
         let _ = std::fs::remove_file(path);
     }
 
@@ -5088,6 +5126,7 @@ pub(crate) mod tests {
     fn effective_readiness_revalidates_live_facts_without_mutating_validity() {
         let (db, path) = test_database();
         seed_plan(&db, "ready");
+        let fixture = bind_review_source(&db, &path);
         sync_item_proposal_fingerprint(&db, "item-test", "file-test");
         let initial = db
             .query_organization_plan_items(QueryOrganizationPlanItemsRequest {
@@ -5162,7 +5201,7 @@ pub(crate) mod tests {
         {
             let conn = db.conn().expect("restore source connection");
             conn.execute(
-                "UPDATE files SET path = '/tmp/source.txt', mtime = 2 WHERE id = 'file-test'",
+                "UPDATE files SET path = (SELECT source_path_snapshot FROM organization_plan_items WHERE id='item-test'), mtime = 2 WHERE id = 'file-test'",
                 [],
             )
             .expect("change source mtime");
@@ -5347,6 +5386,7 @@ pub(crate) mod tests {
         assert_eq!(refreshed.status, "stale");
         assert!(refreshed.effective_summary.is_none());
         drop(db);
+        std::fs::remove_dir_all(fixture).unwrap();
         let _ = std::fs::remove_file(path);
     }
 
@@ -5442,6 +5482,7 @@ pub(crate) mod tests {
     fn needs_review_requires_explicit_accept_before_becoming_reviewed() {
         let (db, path) = test_database();
         seed_plan(&db, "stale");
+        let fixture = bind_review_source(&db, &path);
         sync_item_proposal_fingerprint(&db, "item-test", "file-test");
         {
             let conn = db.conn().expect("review fixture");
@@ -5505,6 +5546,7 @@ pub(crate) mod tests {
         assert_eq!(after_groups.groups.len(), 1);
         assert_eq!(after_groups.groups[0].readiness, "reviewed");
         drop(db);
+        std::fs::remove_dir_all(fixture).unwrap();
         let _ = std::fs::remove_file(path);
     }
 

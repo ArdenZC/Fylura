@@ -76,7 +76,11 @@ pub fn inspect_resources(conn: &Connection) -> Result<UpgradeResources, DbError>
     // integer serial types/header/rowid allowance. This read is cancellable and
     // occurs before any DROP/CREATE; it does not build a second fixture/index.
     let version: i32 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-    let grouped_sql = if version < 43 {
+    // The Global Index first exists in 25. Earlier conversions still need
+    // free space for the original tables and their journal before any DDL.
+    let grouped_sql = if version < 25 {
+        "SELECT 0,0"
+    } else if version < 43 {
         "SELECT COALESCE(SUM(n),0), COALESCE(SUM(length(CAST(volume_id AS BLOB))+64),0)
          FROM (SELECT volume_id,COUNT(*) AS n FROM global_entries INDEXED BY idx_global_entries_volume WHERE is_stale=0 GROUP BY volume_id)"
     } else {
@@ -86,7 +90,14 @@ pub fn inspect_resources(conn: &Connection) -> Result<UpgradeResources, DbError>
     let (active_rows, active_fact_bytes): (u64, u64) = conn.query_row(grouped_sql, [], |r| {
         Ok((r.get::<_, i64>(0)? as u64, r.get::<_, i64>(1)? as u64))
     })?;
-    let (name_bytes, source_bytes): (u64, u64) = if version < 43 {
+    let (name_bytes, source_bytes): (u64, u64) = if version < 25 {
+        (
+            page_size
+                .checked_mul(page_count)
+                .ok_or_else(|| DbError::Validation("Upgrade resource estimate overflow".into()))?,
+            0,
+        )
+    } else if version < 43 {
         conn.query_row(
             "SELECT COALESCE(SUM(length(CAST(name_normalized AS BLOB)) + COALESCE(length(CAST(id AS BLOB)),0) + length(CAST(volume_id AS BLOB)) + 64),0),
              COALESCE(SUM(length(CAST(volume_id AS BLOB)) + COALESCE(length(CAST(id AS BLOB)),0) + 64),0)
@@ -94,11 +105,15 @@ pub fn inspect_resources(conn: &Connection) -> Result<UpgradeResources, DbError>
     } else {
         (0, 0)
     };
-    let volume_bytes: u64 = conn.query_row(
-        "SELECT COALESCE(SUM(length(CAST(id AS BLOB))+64),0) FROM global_volumes",
-        [],
-        |r| r.get::<_, i64>(0).map(|v| v as u64),
-    )?;
+    let volume_bytes: u64 = if version < 25 {
+        0
+    } else {
+        conn.query_row(
+            "SELECT COALESCE(SUM(length(CAST(id AS BLOB))+64),0) FROM global_volumes",
+            [],
+            |r| r.get::<_, i64>(0).map(|v| v as u64),
+        )?
+    };
     let facts_payload = active_fact_bytes
         .checked_add(volume_bytes)
         .ok_or_else(|| DbError::Validation("Upgrade resource estimate overflow".into()))?;
@@ -111,6 +126,38 @@ pub fn inspect_resources(conn: &Connection) -> Result<UpgradeResources, DbError>
             .ok_or_else(|| DbError::Validation("Upgrade resource estimate overflow".into()))?;
         temporary_required_bytes = temporary_required_bytes
             .checked_add(index_temp)
+            .ok_or_else(|| DbError::Validation("Upgrade resource estimate overflow".into()))?;
+    }
+    // Schema 53 builds one B-tree per missing child key. Count UTF-8 bytes,
+    // NULLs, rowids and record overhead on the actual source. Older schemas
+    // may not have these ledgers yet. The upgrade progress hook covers reads.
+    if version < 53 {
+        let mut payload = 0u64;
+        for &(table, column) in super::schema::baseline::CHILD_KEYS {
+            let exists: bool = conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM main.sqlite_schema WHERE type='table' AND name=?1)",
+                [table],
+                |r| r.get(0),
+            )?;
+            if exists {
+                let extra = if table == "ai_jobs" {
+                    "+ length(CAST(global_entry_id AS BLOB)) + length(CAST(input_fingerprint AS BLOB)) + 8"
+                } else {
+                    ""
+                };
+                let sql = format!("SELECT COALESCE(SUM(COALESCE(length(CAST({column} AS BLOB)),0)+64{extra}),0) FROM {table}");
+                let bytes = conn.query_row(&sql, [], |r| r.get::<_, i64>(0).map(|n| n as u64))?;
+                payload = payload.checked_add(bytes).ok_or_else(|| {
+                    DbError::Validation("Upgrade resource estimate overflow".into())
+                })?;
+            }
+        }
+        let (db, temp) = budgets(payload, 0, page_size)?;
+        database_required_bytes = database_required_bytes
+            .checked_add(db - RESERVE)
+            .ok_or_else(|| DbError::Validation("Upgrade resource estimate overflow".into()))?;
+        temporary_required_bytes = temporary_required_bytes
+            .checked_add(temp - RESERVE)
             .ok_or_else(|| DbError::Validation("Upgrade resource estimate overflow".into()))?;
     }
     let database_path: String = conn.query_row(

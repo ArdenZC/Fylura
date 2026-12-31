@@ -1346,13 +1346,13 @@ impl GlobalIndexSink for DatabaseIndexSink<'_> {
                 .or_default()
                 .record_persisted(timing);
         }
-        let completed = self.db.finish_global_index_operation(
+        let completed = self.db.finish_global_index_operation_with_cancel(
             &owner,
             status,
             error,
-            full_index_at,
-            incremental_sync_at,
+            (full_index_at, incremental_sync_at),
             complete_rebuild_intent,
+            &|| self.cancellation.is_cancelled(),
         )?;
         let finalize_us = finalize_started.elapsed().as_micros();
         self.owners.remove(volume_id);

@@ -117,6 +117,102 @@ The initial Windows checkout converted hashbang and frozen research inputs to CR
 
 [Issue #487](https://github.com/ArdenZC/Fylura/issues/487) retains UNVERIFIED installed Windows and Apple Silicon coverage, including real cloud residency and no-download behavior, ACL revocation, native search launch, watcher outage and restart, removable volume identity, UNC and cross-volume execution, journal recovery and assistive technology. Keep [#637](https://github.com/ArdenZC/Fylura/pull/637) for macOS SIGBUS diagnostics. Phase 3 owns W-1 GC, X-5 indexes and structural migration work. Review the remaining TD-001 and TD-015 conditions in [TECH_DEBT](../project/TECH_DEBT.md).
 
+## Pre-release phase 3
+
+### Integration after #662
+
+The original evidence below belongs to the earlier candidates. The integrated branch uses phase 2 at d2c918bc. It replays only the database changes in 33f23a55..2a7afbfd and excludes the identical WAL reader test already in b8702b58. The resulting storage budget test file matches 2a7afbfd exactly. Requalify the database paths with the new semantic projection and rule admission. Defer the Draft against master until the actual phase 2 merge.
+
+### Original candidate and integration order
+
+The Windows candidate on `codex/phase3-database-governance` depends on phase 2 [33f23a55](https://github.com/ArdenZC/Fylura/commit/33f23a5550b466b1de9e580a5839a10c63aff1c7). The desktop now binds conservative coverage before Dedupe recovery and wakes pending work after effective reconciliation. The restart, failed-persistence, listener and retry set passed 75 tests with 2 ignored. This preserves F1–F5, N55, N56 and the N96 grant checks without waking Managed Scan.
+
+The reviewed base of phase 2 was `4d2f10b5`. [#662](https://github.com/ArdenZC/Fylura/pull/662) remains unmerged at `6dbf0caa`, master at `5a06d26a`. Keep the later NSIS ownership fixture (`cfe7869f`), Windows short-path clipboard test (`39666894`) and pooled WAL reader test (`6dbf0caa`) when reconciling the actual merge. R14 already includes the same reader test in its own edited file. Do not replay identical changes. Compare phase 2 to the real merge before its Draft, then do the same for phase 3 after phase 2 merges. TD-001 and TD-015 stay retiring. No release or merge authorization. RELEASE=NO_GO.
+
+### R11 and R12
+
+[ADR-0021](../project/DECISIONS/0021-schema-53-baseline.md) records the Owner-authorized boundary. Counts below come from SQLite catalogs and PRAGMAs on newly created isolated databases. Columns exclude hidden FTS columns and shadows. Index origins exclude shadows and internal SQLite tables.
+
+| Catalog | 52 | 53 |
+| --- | ---: | ---: |
+| Business tables / FTS5 virtual / shadows / views | 63 / 4 / 17 / 1 | 60 / 3 / 13 / 1 |
+| Visible columns / foreign keys | 914 / 46 | 880 / 41 |
+| Explicit ordinary indexes (partial subset) | 117 (11) | 122 (11) |
+| Explicit unique indexes (partial subset) | 4 (4) | 4 (4) |
+| PK / UNIQUE automatic indexes | 57 / 26 | 55 / 23 |
+| Triggers / initialized singleton or settings rows | 37 / 6 | 33 / 6 |
+
+Empty version 0 installs the current core and shared domain builders directly. Versions 1–51 retain the historical conversions through 52. Version 52 enters the common retirement and indexing transaction directly. The final version write follows validation. Current opens avoid unconditional trigger replacement, volume recounts and root backfill. Missing known Journal guards are restored. Future, negative, corrupt, unversioned nonempty and conflicting sources fail closed. Resource planning includes the new index payloads and temporary sort space. Cancellation and rollback remain under the SQLite upgrade guard.
+
+Only the unused #380 family retires. Check the full owned signature, outside dependencies, rows, synthetic heads, FTS document state and integrity before dropping four triggers, `global_index_generation_fts`, `global_index_generation_entries`, `global_index_generation_heads` and `global_index_generations`. The retired triggers are `global_index_generation_entries_ai` and the same prefix with `insert_guard`, `no_update` and `no_delete`. SQLite removes its own shadows and associated automatic indexes. Unknown contents or references require Owner recovery. No separate disposable #417 store was proven. Keep Library attribution and generation authority, unresolved legacy files, active volume revisions, AI queue and recovery, classification and rule history, Organization Plan, physical grants, personal metadata and sync baselines. Removed renderer stores and adapters provide no evidence to delete these rows.
+
+### R13 through R15
+
+| Original findings | Candidate behavior and remaining risk |
+| --- | --- |
+| X-5, P1-10 | The 52 audit found eight missing complete child prefixes. Two belong to retired heads. Add six indexes covering `ai_job_items(global_entry_id)`, `managed_scopes(global_entry_id)`, `ai_jobs(managed_scope_id,global_entry_id,input_fingerprint,created_at DESC)`, `scan_session_roots(effective_root_id)`, `duplicate_groups(last_built_run_id)` and `dedupe_authority_state(last_authoritative_run_id)`. Require complete nonpartial prefixes and indexed probes for every active FK. Remove `idx_files_path` only with the equivalent BINARY UNIQUE path key intact. |
+| R-3 | Read normalized roots with health in one query. Probe up to 513 matches for positive tags, duplicate membership or a single explicit root. Join by rowid only for a complete set of at most 512 in the same transaction. Recheck all filters, exact/deferred totals, scope and cursor. Keep the ordered index for non-FTS pages if the probe is incomplete or unavailable, including broad filters. Retain the original ascending ID tie break and any required reverse-order tie sort. |
+| W-1, P1-11 | Ready, enabled, authorized sources must match the completed revision and have no owner, pending coverage, errors, outstanding rebuild or bulk FTS work. Only stale non-directories last observed at least seven days ago qualify. Require explicit deletion or an unseen record older than a successful full baseline with an observed included successor. Keep directories, uncertain rows, all five business references including disabled memberships and terminal AI jobs. Unknown FK children stop collection. The scan hint is disposable. A pass examines at most 256 rows, deletes at most 64, budgets 64 KiB of indexed text and checks a 20 ms soft deadline. Cancellation or a lost write race rolls back without advancing the hint. Another publication can retry. |
+| N54, P1-8, P1-9 | `files_au` compares rowid and binary name/path. Observation-only and stale-only changes skip FTS writes. The Global Index already guarded volume/name/path/extension changes. Keep its bulk cursor, interruption recovery and stale filtering. Existing idle checkpoint limits remain. No startup VACUUM, optimize or forced truncation. Freed pages can be reused without shrinking the main file. |
+| T-5a, P0-4, N86 | Use a SQLite WAL-aware version probe and one bounded recovery-capable retry without CREATE. Recheck upgrade admission under BEGIN IMMEDIATE. Background opens refuse old stores. Scan completion, retry and Dedupe admission share one connection and one write snapshot. Keep eight pool slots, one minimum idle, five-second busy timeout, 64 MiB mmap and retained journal limits, large-build fallback and checkpoint suppression, NORMAL indexing and FULL critical Journal leases. Tests cover rollback and lease restoration. Hardware power loss remains unverified. |
+| N96 | Preserve the settings-bound physical evidence and SourceUID/RootEpoch unchanged. No second root authorization table. Real removable volume, cloud, ACL and remount testing remains due. |
+
+### Data and failure evidence
+
+Local Windows Rust production source [e36dea19](https://github.com/ArdenZC/Fylura/commit/e36dea1962b31f8d709059c5646438e87b0a32e1) has tree `67079d5d75a8d87715987503da6d5dbd9183be8e`. The subsequent test fixture commit `77cca8de` preserves the production FTS update/delete triggers and restores the exact insert trigger in the bulk seed transaction.
+
+- Compare normalized business DDL, constraints, seed keys and settings after direct installation and upgrade. Verify SQLite integrity, foreign keys, all active FTS indexes, searchable names, and unchanged rows in every surviving business table on a populated 52 fixture and its SQLite online backup/restore. Include physical root evidence, an attributed note and favorite, tags, saved view, pending Dedupe and AI work, synthetic provider reference, rule, plan, finding, pending Restore, Safe Trash and sync baseline. No credential-store access or actual developer database migration.
+- Exercise earlier ledger conversions, schema conflicts, experimental data, unknown readers and foreign keys, low space, busy writer, cancellation, invalid versions, corrupt input, WAL reopening and repeat open. The killed-child test spills an earlier migration before commit. That is process recovery evidence. The 52 rollback test injects a late index conflict after retirement. SQLite backup copies of real Rust-created 52 fixtures took 289.327 ms and 2,574.503 ms to open and upgrade at 100k and 1M respectively, excluding backup time. Compare row counts and endpoint IDs in four large tables, authorization, two FTS hits and FK checks.
+- Rust library filters covered database, indexing, automation, scan, watcher, Dedupe, settings, AI, organization, operations, cleanup, restore and sync. 1,300 passed and 42 ignored. Binary and integration targets passed 157, ignored 8 and failed 2. Both failures occurred while creating Windows symlink fixtures in `storage_analyzer` (OS 1314), before product assertions. No privileges were changed. After `77cca8de` the separate performance fixture target passed 3 with 6 ignored, and all 35 performance script checks passed.
+- Local format, desktop-runtime Clippy across all targets with warnings denied, TypeScript, 2,903 Vitest cases in 262 files, remediation, performance architecture and production frontend build passed. npm audit reported zero vulnerabilities after retrying a TLS failure. Both Rust lockfile audits exited zero with existing advisories including RUSTSEC-2024-0429. No dependency, workflow or threshold change.
+
+### Matched SQLite measurements
+
+Windows, synthetic data only. Each row group contains N global entries, N files, N AI jobs and N job items. One volume, one managed scope, 4,096 stale rows and five sparse tag matches. Compare Rust-created databases at 33f23a55 and the Schema 53 candidate with the final composite index. These were implementation measurements before the final pre-25 space estimate and unversioned-name check. Use Python SQLite 3.49.1, 5,000 records per transaction, WAL, foreign keys on, NORMAL, 64 MiB mmap and journal retain limit, cache_size −2000, one writer and a second reader during contention. Times in ms, one build per size and version, medians for repeated probes. The File Library matrix below exercises actual Rust requests separately.
+
+| Measure | 52 · 100k | 53 · 100k | 52 · 1M | 53 · 1M |
+| --- | ---: | ---: | ---: | ---: |
+| Main file bytes at first checkpoint | 185671680 | 187846656 | 1868632064 | 1891364864 |
+| WAL bytes then / free pages then → after updates and GC | 8462512 / 401→344 | 8240032 / 401→400 | 10114632 / 629→564 | 9892152 / 629→628 |
+| Fresh Rust open / median 3 process reopens | 147.11 / 18.67 | 42.72 / 9.73 | 145.70 / 17.58 | 41.81 / 9.08 |
+| Global insert ms / rows per second | 1583 / 63156 | 1314 / 76076 | 16370 / 61086 | 15958 / 62664 |
+| File insert / job insert / item insert | 1933 / 329 / 312 | 1863 / 331 / 339 | 22550 / 3092 / 3037 | 21650 / 3423 / 3174 |
+| Child miss / sparse tag ID page | 5.019 / 44.189 | 0.004 / 0.054 | 49.599 / 455.401 | 0.004 / 0.059 |
+| Exact global / path / job lookup | 0.005 / 0.005 / 0.007 | 0.005 / 0.006 / 0.006 | 0.005 / 0.005 / 0.007 | 0.005 / 0.005 / 0.005 |
+| Single file observation / 1,000 files / 1,000 global entries | 0.063 / 7.508 / 3.329 | 0.024 / 1.327 / 3.184 | 0.078 / 12.413 / 3.179 | 0.050 / 1.521 / 3.128 |
+| GC SQL window ms / deleted out of 256 | 2.947 / 0 | 10.202 / 64 | 2.599 / 0 | 11.455 / 64 |
+| Pinned read / concurrent write / no-wait conflict | 0.001 / 0.063 / 0.001 | 0.001 / 0.024 / 0.002 | 0.001 / 0.076 / 0.003 | 0.001 / 0.026 / 0.001 |
+| Passive checkpoint frames done / log while pinned | 344 / 823 | 564 / 970 | 725 / 1019 | 567 / 1024 |
+| Harness peak working set MiB / CPU seconds | 27.43 / 4.58 | 27.74 / 3.95 | 29.59 / 48.48 | 30.23 / 44.44 |
+| Process I/O read / written GiB | 0.68 / 0.46 | 0.53 / 0.45 | 8.64 / 5.30 | 7.17 / 5.34 |
+
+The checkpoint caught up in all four cases after release. The GC timing isolates scan/probe/delete SQL, excluding coordinator and checkpoint overhead. Rust separately verifies the 65,537-child case, protected rows, disabled and rebuilding states, cancellation, pinned snapshots and retry. The earlier size veto deleted zero. The new indexes added 22,732,800 bytes at 1M and job inserts took about 11% longer. Process I/O counters include cached traffic. These runs do not establish physical device I/O, GUI cold-start, OS cache eviction, or whole-volume latency.
+
+### Query plan evidence
+
+- `PRAGMA foreign_key_list`, `index_list`, `index_xinfo` and `EXPLAIN QUERY PLAN` show all 41 retained FKs have full prefixes. GC changed from SCAN on managed scopes and the item autoindex to SEARCH using the new child keys. SQLite’s own FK checks use those indexes too. Exact paths use the retained unique key. Exact Global Search keeps the active-name covering index.
+- For five sparse tags the former walk of `idx_library_files_modified` with correlated probes becomes a covering tag probe, a short JSON rowid list and INTEGER PRIMARY KEY searches. The small output still sorts. The AI lookup changed from the entry fingerprint index plus a temporary sort to the scope/entry/fingerprint/time index. An intermediate scope-only index caused 81,000 VM steps on single-entry invalidation. The composite fix restored the existing under-8,000 budget without changing the test.
+- Representative plans retained indexed lookups for scan sessions, reconciliation, active Dedupe scope, Analysis pages, AI status/creation order, due automation and operation batches. Directory GLOB uses the active path range index. Enabled rules still sort by priority and reverse modified order can sort within ties. No unmeasured speedup is claimed.
+
+### Query V2 validation and handoff
+
+The initial debug matrix at `77cca8de` passed 100k but failed at 1M. The tag-any page took 7,586.450 ms against the 150 ms complex first-page limit. With statistics and 800,000 matching records, SQLite could choose a full sort for an incomplete probe. [8df9ab39](https://github.com/ArdenZC/Fylura/commit/8df9ab39d6afde5620885a115d90ca0c17ec9083) (tree `71f22b16be78979ceb45482978eb3e34e085f138`) restores ordered paging in that case. The new regression checks both sides of the cutoff and the root boundary. Query, organization and content tests passed 64 with one ignored.
+
+On the same 1M fixture the first release run at `8df9ab39` brought the tag-any request to 23.695 ms. The matrix still failed. The filtered FTS page took 166.244 ms against 150 ms. The plan evaluated correlated tag and duplicate projections as new rows entered the sort. [5504c966](https://github.com/ArdenZC/Fylura/commit/5504c966b2ec5df82b2d18ae83036a3f9d1b6341) (tree `539e7bcc13b6a6bef7fcaad5597857561b4908f3`) limits the ranked rowids before projection, retaining every filter, scope and cursor condition inside the limit. The outer query preserves the tie order in the same transaction. A read-only SQLite comparison returned the same first 51 rows in all 12 combinations of sort key and direction on that fixture. The focused Rust rerun passed 64 with one ignored, including relevance cursors, an excluded root, tag ownership and date ordering.
+
+The final local run uses `cargo test --release --locked --offline --manifest-path src-tauri/Cargo.toml --test file_library_performance -- file_library_query_matrix --ignored --nocapture --test-threads=1`. The 100k fixture was generated fresh. The 1M input was a SQLite backup of the pristine seeded fixture with integrity and schema checks before use. Each run used its own working database. The table reports warmed request times in ms, using the repository limits unchanged. The timed delayed count is separate from the first page. Debug and Release times are not a matched speed comparison.
+
+| Rust matrix | Common P95 | Complex first-page P95 | Deferred exact count P95 | Tag-any | Filtered FTS |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 100k | 1.012 | 54.449 | Inline | 7.115 | 54.449 |
+| 1M | 0.894 | 103.645 | 1574.81 | 24.938 | 103.645 |
+
+### Scope and open validation
+
+Relative to phase 2 at `33f23a55`, `schema.rs` shrank from 4,572 to 3,827 lines. Across touched files the net change is +861 implementation lines including SQL, +270 test lines, +3 fixture tooling lines and +136 documentation lines including ADR-0021. The split assigns test paths and trailing Rust test modules to tests, leaving small inline test helpers with implementation. The project grew overall. Preserving the sole historical conversion path, adding direct installation, rejecting ambiguous retirement and maintaining bounded reads account for the extra implementation.
+
+Keep Windows symlink checks open until run with the required test capability. Issue #487, real power loss, installed Windows and Apple Silicon recovery, live external media and full-volume workloads remain unverified. Phase 4 owns further engine and volume work. No real user files or credentials were used. Keep release blocked pending the applicable checks, integration and Owner review.
+
 ## Review rule
 
 The V4.3 renderer and backend authorities remain singular while these paths exist. Compatibility code may translate into the authoritative store or ledger, but it must not introduce a second decision, query, queue, execution, or recovery authority.

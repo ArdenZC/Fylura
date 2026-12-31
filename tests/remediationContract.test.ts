@@ -12,7 +12,7 @@ const fileOps = [
   source("src-tauri/src/file_ops/recovery.rs"),
   source("src-tauri/src/file_ops/restore.rs")
 ].join("\n");
-const schema = source("src-tauri/src/db/schema.rs");
+const schema = [source("src-tauri/src/db/schema.rs"), source("src-tauri/src/db/schema/history.rs")].join("\n");
 const safeTrash = cleanup;
 const dedupe = source("src-tauri/src/dedupe.rs");
 const ids = source("src-tauri/src/ids.rs");

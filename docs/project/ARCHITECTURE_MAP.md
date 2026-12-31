@@ -241,9 +241,15 @@ Only the backend registers a native watcher for the enabled default scan folders
 
 ## Retired candidate stores
 
-The paused #417 materializer, slot and shadow reader had no runtime entry point. Managed browsing and selection use File Library Query V2 and backend LibrarySelectionV1 resolution. The files writer still uses library_identity, including SourceUID, RootEpoch and conflict checks. Schema 52 validation and migration remain mandatory.
+The paused #417 materializer, slot and shadow reader had no runtime entry point. Managed browsing and selection use File Library Query V2 and backend LibrarySelectionV1 resolution. The files writer still uses library_identity, including SourceUID, RootEpoch and conflict checks. The stored `physicalRoot` grant stays in the existing settings row. Desktop recovery starts with coverage unverified. Effective listeners and durable reconciliation both gate restored Dedupe publication.
 
-The #380 P3-A candidate writer, seal and recovery code had no production consumers. Global Index still publishes through the source-owned repository transactions, checkpoints and FTS maintenance. The coordinator still recovers interrupted work. Schema 42 objects, signatures, triggers and FTS validation remain part of Schema 52. Phase 3 must review dormant database objects and migration fixtures separately before any DDL change.
+The #380 P3-A writer, seal and recovery paths had no remaining consumers. [ADR-0021](DECISIONS/0021-schema-53-baseline.md) retires their verified empty tables and FTS in Schema 53. `db/schema/retired.rs` recognizes old stores only. Live Global Index publication still uses the volume operation revision, checkpoints, rebuild ownership, coverage and active source facts. GC runs after successful publication in a separate cancellable transaction. A scan hint cannot authorize deletion.
+
+### SQLite installation and startup
+
+- `db/schema.rs` checks the SQLite version again under the migration lock. Empty databases use `schema/baseline.rs`, `core.sql` and shared domain builders. Old databases below 52 use `schema/history.rs` once. The common 52→53 transition commits the version after validation. Never downgrade a store or copy an active main file without its committed WAL state.
+- Current opens check required objects and signatures. Only a missing known Journal guard gets repaired. Ambiguous definitions block opening. The startup probe reads SQLite with a bounded retry. The fast opener refuses an unexpected upgrade even if the probe raced with another writer.
+- Query V2 can join a complete small set of rowids inside one snapshot. It reapplies all predicates, permissions and cursor ordering. Counts and selection remain backend-owned. The pool has eight slots, one minimum idle slot and a five-second busy timeout. Journal leases temporarily require FULL and restore the previous policy when returned.
 
 ## Compatibility bridges
 

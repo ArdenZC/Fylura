@@ -177,47 +177,13 @@ fn validate_fixture_structure(connection: &Connection, path: &Path) {
         "prepared fixture schema version mismatch: {}",
         path.display()
     );
-    let generation_tables: i64 = connection
-        .query_row(
-            "SELECT COUNT(*) FROM sqlite_schema WHERE type = 'table' AND name IN
-         ('global_index_generations', 'global_index_generation_heads',
-          'global_index_generation_entries', 'global_index_generation_fts')",
-            [],
-            |row| row.get(0),
-        )
-        .expect("read Schema42 fixture foundation");
+    assert_candidate_retired(connection);
+    let indexed:i64=connection.query_row("SELECT COUNT(*) FROM sqlite_schema WHERE type='index' AND name IN
+       ('idx_ai_job_items_global_entry_id','idx_managed_scopes_global_entry_id','idx_ai_jobs_managed_scope_id',
+        'idx_scan_session_roots_effective_root_id','idx_duplicate_groups_last_built_run_id','idx_dedupe_authority_state_last_authoritative_run_id')",[],|r|r.get(0)).unwrap();
     assert_eq!(
-        generation_tables,
-        4,
-        "prepared fixture Schema42 foundation is incomplete: {}",
-        path.display()
-    );
-    for table in [
-        "global_index_generations",
-        "global_index_generation_entries",
-        "global_index_generation_fts",
-    ] {
-        let count: i64 = connection
-            .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
-                row.get(0)
-            })
-            .expect("read dormant fixture generation rows");
-        assert_eq!(
-            count,
-            0,
-            "prepared fixture has staged/published generation rows: {}",
-            path.display()
-        );
-    }
-    let active_heads: i64 = connection.query_row(
-        "SELECT COUNT(*) FROM global_index_generation_heads WHERE legacy_state <> 'LEGACY_UNVERIFIED'
-         OR published_generation_id IS NOT NULL OR candidate_generation_id IS NOT NULL", [], |row| row.get(0)
-    ).expect("read dormant fixture generation heads");
-    assert_eq!(
-        active_heads,
-        0,
-        "prepared fixture activates generation authority: {}",
-        path.display()
+        indexed, 6,
+        "prepared fixture requires all Schema 53 child indexes"
     );
     let library_index_count: i64 = connection
         .query_row(
@@ -298,15 +264,23 @@ fn seed_library_fresh(path: &Path, row_count: usize) -> Database {
         params![TAG_A, TAG_B],
     )
     .expect("seed benchmark tags");
-    if rebuild_fts_after_seed {
-        conn.execute_batch(
-            "DROP TRIGGER IF EXISTS files_ai; DROP TRIGGER IF EXISTS files_ad; DROP TRIGGER IF EXISTS files_au;",
-        )
-        .expect("suspend FTS triggers for the 1M fixture");
-    }
     let tx = conn
         .unchecked_transaction()
         .expect("start benchmark transaction");
+    // Seeding only inserts rows. Keep the real update and delete triggers
+    // installed, and restore the exact insert trigger before committing.
+    let insert_trigger = rebuild_fts_after_seed.then(|| {
+        let ddl: String = tx
+            .query_row(
+                "SELECT sql FROM sqlite_schema WHERE type='trigger' AND name='files_ai'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        tx.execute_batch("DROP TRIGGER files_ai")
+            .expect("suspend insert indexing for the 1M fixture");
+        ddl
+    });
     for index in 0..row_count {
         let file = benchmark_insert_request(index);
         tx.execute(
@@ -332,28 +306,16 @@ fn seed_library_fresh(path: &Path, row_count: usize) -> Database {
             .expect("seed benchmark tag assignment");
         }
     }
+    if let Some(ddl) = insert_trigger {
+        tx.execute_batch("INSERT INTO files_fts(files_fts) VALUES('rebuild')")
+            .expect("rebuild FTS for the 1M fixture");
+        tx.execute_batch(&ddl)
+            .expect("restore production insert trigger");
+    }
     tx.commit().expect("commit benchmark files");
     if rebuild_fts_after_seed {
-        conn.execute_batch(
-            r#"
-            INSERT INTO files_fts(files_fts) VALUES('rebuild');
-            CREATE TRIGGER files_ai AFTER INSERT ON files BEGIN
-                INSERT INTO files_fts(rowid, name, path) VALUES (new.rowid, new.name, new.path);
-            END;
-            CREATE TRIGGER files_ad AFTER DELETE ON files BEGIN
-                INSERT INTO files_fts(files_fts, rowid, name, path)
-                VALUES('delete', old.rowid, old.name, old.path);
-            END;
-            CREATE TRIGGER files_au AFTER UPDATE ON files BEGIN
-                INSERT INTO files_fts(files_fts, rowid, name, path)
-                VALUES('delete', old.rowid, old.name, old.path);
-                INSERT INTO files_fts(rowid, name, path) VALUES (new.rowid, new.name, new.path);
-            END;
-            INSERT INTO files_fts(files_fts) VALUES('optimize');
-            PRAGMA optimize;
-            "#,
-        )
-        .expect("rebuild and restore FTS triggers for the 1M fixture");
+        conn.execute_batch("INSERT INTO files_fts(files_fts) VALUES('optimize'); PRAGMA optimize;")
+            .expect("optimize the 1M fixture");
     }
     drop(conn);
     db
@@ -378,20 +340,17 @@ pub fn benchmark_insert_request(index: usize) -> InsertFileRequest {
     }
 }
 
-// Test/benchmark fixture teardown only: historical input schemas must not
-// retain current-generation objects before exercising the real migration.
-pub fn drop_schema42_for_historical_fixture(conn: &Connection) {
-    conn.execute_batch(
-        "DROP TRIGGER IF EXISTS global_index_generation_entries_ai;
-         DROP TRIGGER IF EXISTS global_index_generation_entries_insert_guard;
-         DROP TRIGGER IF EXISTS global_index_generation_entries_no_update;
-         DROP TRIGGER IF EXISTS global_index_generation_entries_no_delete;
-         DROP TABLE IF EXISTS global_index_generation_fts;
-         DROP TABLE IF EXISTS global_index_generation_entries;
-         DROP TABLE IF EXISTS global_index_generation_heads;
-         DROP TABLE IF EXISTS global_index_generations;",
-    )
-    .expect("remove only Schema42 objects from historical performance fixture");
+// Check the full candidate namespace, including SQLite-managed FTS shadows.
+pub fn assert_candidate_retired(conn: &Connection) {
+    let remaining: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_schema
+        WHERE name GLOB 'global_index_generation*' OR tbl_name GLOB 'global_index_generation*'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(remaining, 0, "unexpected retired generation objects");
 }
 
 #[cfg(test)]
@@ -414,8 +373,11 @@ mod tests {
 
     fn restore_schema41(path: &Path) {
         let conn = Connection::open(path).unwrap();
-        drop_schema42_for_historical_fixture(&conn);
-        conn.execute_batch("PRAGMA user_version = 41;").unwrap();
+        assert_candidate_retired(&conn);
+        conn.execute_batch(
+            "DROP INDEX idx_ai_job_items_global_entry_id; PRAGMA user_version = 41;",
+        )
+        .unwrap();
     }
 
     fn version(path: &Path) -> i64 {
@@ -426,7 +388,7 @@ mod tests {
     }
 
     #[test]
-    fn schema45_fixture_rejects_schema41_cache_and_working_copy_without_relabeling() {
+    fn schema53_fixture_rejects_schema41_cache_and_working_copy_without_relabeling() {
         let root = FixtureDirectory::new();
         prepare_library_fixture(&root.0, 8);
         let source = library_fixture_path(&root.0, 8);
@@ -474,7 +436,7 @@ mod tests {
     }
 
     #[test]
-    fn schema45_fixture_rejects_a_forged_version_with_missing_foundation() {
+    fn schema53_fixture_rejects_a_forged_version_with_missing_foundation() {
         let root = FixtureDirectory::new();
         prepare_library_fixture(&root.0, 8);
         let path = library_fixture_path(&root.0, 8);

@@ -682,7 +682,7 @@ describe("performance profile and manifest contract", () => {
       expectedFixtureIdentity: "fixture-identity-1",
       expectedSchemaVersion: PERFORMANCE_FIXTURE_SCHEMA_VERSION,
       requiredFiles: ["fixture.sqlite3"],
-    })).toThrow("schema mismatch: expected 46, got 41");
+    })).toThrow("schema mismatch: expected 53, got 41");
     const persistedManifest = readJson(path.join(tempRoot, "manifest.json"));
     if (typeof persistedManifest !== "object" || persistedManifest === null
       || !("schemaVersion" in persistedManifest)
@@ -802,14 +802,17 @@ describe("performance profile and manifest contract", () => {
       runnerArch: "X64",
     });
 
-    expect(PERFORMANCE_FIXTURE_SCHEMA_VERSION).toBe(46);
-    expect(full.schemaVersion).toBe(46);
-    expect(full.payload.schemaVersion).toBe(46);
+    expect(PERFORMANCE_FIXTURE_SCHEMA_VERSION).toBe(53);
+    expect(full.schemaVersion).toBe(53);
+    expect(full.payload.schemaVersion).toBe(53);
     expect(fs.readFileSync("src-tauri/tests/support/performance_fixture.rs", "utf8"))
       .toContain("pub const FIXTURE_SCHEMA_VERSION: i64 = fylura_tauri::db::SUPPORTED_SCHEMA_VERSION as i64;");
     expect(full.payload.inputs).toEqual(expect.arrayContaining([
-      { path: "src-tauri/src/db/schema_global_generations.rs", sha256: sha256File("src-tauri/src/db/schema_global_generations.rs") },
-      { path: "src-tauri/src/db/schema_global_generations.sql", sha256: sha256File("src-tauri/src/db/schema_global_generations.sql") },
+      { path: "src-tauri/src/db/schema/baseline.rs", sha256: sha256File("src-tauri/src/db/schema/baseline.rs") },
+      { path: "src-tauri/src/db/schema/core.sql", sha256: sha256File("src-tauri/src/db/schema/core.sql") },
+      { path: "src-tauri/src/db/schema/history.rs", sha256: sha256File("src-tauri/src/db/schema/history.rs") },
+      { path: "src-tauri/src/db/schema/retired.rs", sha256: sha256File("src-tauri/src/db/schema/retired.rs") },
+      { path: "src-tauri/src/db/schema/retired.sql", sha256: sha256File("src-tauri/src/db/schema/retired.sql") },
     ]));
     expect(full.fixtureIdentity).toBe(fullRepeat.fixtureIdentity);
     expect(full.fixtureCacheKey).toBe(fullRepeat.fixtureCacheKey);

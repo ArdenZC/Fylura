@@ -75,25 +75,14 @@ fn source_writer_object_names() -> [&'static str; 7] {
 }
 
 // Mirror the performance fixture teardown before constructing genuine pre-42 inputs.
-fn drop_schema42_for_historical_fixture(conn: &Connection) {
-    conn.execute_batch(
-        "DROP TRIGGER IF EXISTS global_index_generation_entries_ai;
-         DROP TRIGGER IF EXISTS global_index_generation_entries_insert_guard;
-         DROP TRIGGER IF EXISTS global_index_generation_entries_no_update;
-         DROP TRIGGER IF EXISTS global_index_generation_entries_no_delete;
-         DROP TABLE IF EXISTS global_index_generation_fts;
-         DROP TABLE IF EXISTS global_index_generation_entries;
-         DROP TABLE IF EXISTS global_index_generation_heads;
-         DROP TABLE IF EXISTS global_index_generations;",
-    )
-    .expect("remove only Schema42 objects from historical migration fixture");
+fn assert_candidate_retired(conn: &Connection) {
     let remaining: i64 = conn
         .query_row(
             "SELECT COUNT(*) FROM sqlite_schema WHERE name GLOB 'global_index_generation*' OR tbl_name GLOB 'global_index_generation*'",
             [],
             |row| row.get(0),
         )
-        .expect("inspect Schema42 teardown including FTS shadows and indexes");
+        .expect("inspect candidate retirement including FTS shadows and indexes");
     assert_eq!(remaining, 0, "historical fixture retains Schema42 objects");
 }
 fn drop_source_writer_schema(conn: &Connection) {
@@ -203,147 +192,16 @@ fn full_schema_snapshot(conn: &Connection) -> Vec<(String, String, String, Optio
         .expect("collect schema snapshot")
 }
 
-fn schema42_object_identities() -> Vec<(&'static str, &'static str, &'static str)> {
-    let mut identities = vec![
-        (
-            "table",
-            "global_index_generations",
-            "global_index_generations",
-        ),
-        (
-            "table",
-            "global_index_generation_heads",
-            "global_index_generation_heads",
-        ),
-        (
-            "table",
-            "global_index_generation_entries",
-            "global_index_generation_entries",
-        ),
-        (
-            "table",
-            "global_index_generation_fts",
-            "global_index_generation_fts",
-        ),
-        (
-            "table",
-            "global_index_generation_fts_data",
-            "global_index_generation_fts_data",
-        ),
-        (
-            "table",
-            "global_index_generation_fts_idx",
-            "global_index_generation_fts_idx",
-        ),
-        (
-            "table",
-            "global_index_generation_fts_docsize",
-            "global_index_generation_fts_docsize",
-        ),
-        (
-            "table",
-            "global_index_generation_fts_config",
-            "global_index_generation_fts_config",
-        ),
-        (
-            "trigger",
-            "global_index_generation_entries_insert_guard",
-            "global_index_generation_entries",
-        ),
-        (
-            "trigger",
-            "global_index_generation_entries_no_update",
-            "global_index_generation_entries",
-        ),
-        (
-            "trigger",
-            "global_index_generation_entries_no_delete",
-            "global_index_generation_entries",
-        ),
-        (
-            "trigger",
-            "global_index_generation_entries_ai",
-            "global_index_generation_entries",
-        ),
-    ];
-    identities.sort_unstable();
-    identities
-}
-
-fn schema42_schema_snapshot(conn: &Connection) -> Vec<(String, String, String, Option<String>)> {
-    let mut statement = conn
-        .prepare(
-            "SELECT type, name, tbl_name, sql FROM sqlite_schema \
-             WHERE name NOT LIKE 'sqlite_%' AND \
-             (name GLOB 'global_index_generation*' OR tbl_name GLOB 'global_index_generation*') \
-             ORDER BY type, name",
-        )
-        .expect("prepare complete Schema42 namespace snapshot");
-    statement
-        .query_map([], |row| {
-            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
-        })
-        .expect("query Schema42 namespace snapshot")
-        .collect::<Result<Vec<_>, _>>()
-        .expect("collect Schema42 SQL signatures")
-}
-
-fn assert_schema42_signatures_and_dormant_state(conn: &Connection) {
-    let reference = Connection::open_in_memory().expect("independent Schema42 reference");
-    reference
-        .execute_batch(include_str!("../src/db/schema_global_generations.sql"))
-        .expect("install unchanged production Schema42 SQL in reference");
-    let expected = schema42_schema_snapshot(&reference);
-    let identities = expected
-        .iter()
-        .map(|(kind, name, table, _)| (kind.as_str(), name.as_str(), table.as_str()))
-        .collect::<Vec<_>>();
-    assert_eq!(identities.len(), 12, "Schema42 explicit object inventory");
-    assert_eq!(identities, schema42_object_identities());
-    assert_eq!(
-        schema42_schema_snapshot(conn),
-        expected,
-        "Schema42 objects must be complete and retain their exact SQL signatures"
-    );
-    for table in [
-        "global_index_generations",
-        "global_index_generation_entries",
-        "global_index_generation_fts",
-    ] {
-        let count: i64 = conn
-            .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
-                row.get(0)
-            })
-            .expect("count dormant Schema42 rows");
-        assert_eq!(count, 0, "{table} must remain empty");
-    }
-    let nonlegacy_heads: i64 = conn
-        .query_row(
-            "SELECT COUNT(*) FROM global_index_generation_heads \
-             WHERE legacy_state <> 'LEGACY_UNVERIFIED' \
-             OR published_generation_id IS NOT NULL OR candidate_generation_id IS NOT NULL",
-            [],
-            |row| row.get(0),
-        )
-        .expect("inspect all Schema42 heads");
-    assert_eq!(
-        nonlegacy_heads, 0,
-        "no generation may be published or staged"
-    );
-}
-
 fn schema37_legacy_schema_snapshot(
     conn: &Connection,
 ) -> Vec<(String, String, String, Option<String>)> {
     let p0_names = identity_foundation_object_names();
     let source_writer_names = source_writer_object_names();
-    let schema42_identities = schema42_object_identities();
     full_schema_snapshot(conn)
         .into_iter()
-        .filter(|(kind, name, table, _)| {
+        .filter(|(kind, name, _, _)| {
             !p0_names.contains(&name.as_str())
                 && !source_writer_names.contains(&name.as_str())
-                && !schema42_identities.contains(&(kind.as_str(), name.as_str(), table.as_str()))
                 && !(kind == "table" && name == "operation_batches")
         })
         .collect()
@@ -484,7 +342,7 @@ fn downgrade_current_fixture_to_schema_16(path: &PathBuf) {
     let db = Database::open(path).expect("create current database");
     drop(db);
     let conn = Connection::open(path).expect("open downgrade fixture");
-    drop_schema42_for_historical_fixture(&conn);
+    assert_candidate_retired(&conn);
     conn.execute(
         "UPDATE app_settings SET value = ?1, revision = 41 WHERE key = 'app_settings_v1'",
         [r#"{"closeBehavior":"minimize","folderNamingLanguage":"en","defaultScanFolders":[],"restoreRetentionDays":30,"launchAtLogin":false}"#],
@@ -567,7 +425,7 @@ fn downgrade_current_fixture_to_schema_20_or_21(path: &PathBuf, version: i32) {
     let db = Database::open(path).expect("create current database");
     drop(db);
     let conn = Connection::open(path).expect("open journal downgrade fixture");
-    drop_schema42_for_historical_fixture(&conn);
+    assert_candidate_retired(&conn);
     conn.execute(
         "INSERT INTO operation_batches (id, created_at, status) VALUES ('legacy-pending-batch', 1, 'pending')",
         [],
@@ -712,7 +570,7 @@ fn downgrade_current_fixture_to_schema_34(path: &PathBuf) {
     let db = Database::open(path).expect("create schema 35 database");
     drop(db);
     let conn = Connection::open(path).expect("open schema 34 cleanup fixture");
-    drop_schema42_for_historical_fixture(&conn);
+    assert_candidate_retired(&conn);
     conn.execute(
         "INSERT INTO cleanup_trash_batches (id, created_at, root, total_items, total_size, status) VALUES ('td014-batch', '1', 'C:/td014', 10, 70, 'success')",
         [],
@@ -1255,7 +1113,7 @@ fn schema_20_normalizes_invalid_historical_rule_domains_in_transaction() {
     let db = Database::open(&path).expect("create current database");
     drop(db);
     let conn = Connection::open(&path).expect("open enum fixture");
-    drop_schema42_for_historical_fixture(&conn);
+    assert_candidate_retired(&conn);
     conn.execute(
         r#"
         INSERT INTO rules (
@@ -1303,7 +1161,7 @@ fn performance_100k_files_schema_28_to_29_and_wal_reader() {
     drop(db);
 
     let conn = Connection::open(&path).expect("open schema 29 fixture");
-    drop_schema42_for_historical_fixture(&conn);
+    assert_candidate_retired(&conn);
     conn.execute(
         "INSERT INTO scan_roots (id, normalized_path, display_name, source_kind, enabled, health_status, current_generation, needs_reconciliation, created_at, updated_at) VALUES ('migration-performance-root', '/tmp/migration-performance-root', 'migration-performance-root', 'file_library', 1, 'healthy', 0, 0, 1, 1)",
         [],
@@ -1370,7 +1228,7 @@ fn performance_100k_files_schema_29_to_30_analysis_and_wal_reader() {
     drop(db);
 
     let conn = Connection::open(&path).expect("open schema 30 fixture");
-    drop_schema42_for_historical_fixture(&conn);
+    assert_candidate_retired(&conn);
     conn.execute(
         "INSERT INTO scan_roots (id, normalized_path, display_name, source_kind, enabled, health_status, current_generation, needs_reconciliation, created_at, updated_at) VALUES ('analysis-migration-root', '/tmp/analysis-migration-root', 'analysis-migration-root', 'file_library', 1, 'healthy', 0, 0, 1, 1)",
         [],
@@ -1440,7 +1298,7 @@ fn downgrade_current_fixture_to_schema_22(path: &PathBuf) {
     let db = Database::open(path).expect("create current schema 23 database");
     drop(db);
     let conn = Connection::open(path).expect("open schema 22 fixture");
-    drop_schema42_for_historical_fixture(&conn);
+    assert_candidate_retired(&conn);
     conn.execute_batch(
         r#"
         DROP TRIGGER IF EXISTS operation_logs_restore_phase_guard_insert;
@@ -1683,7 +1541,7 @@ fn p0_t02_schema_37_migration_preserves_representative_legacy_user_facts_and_fts
     let db = Database::open(&path).expect("create current schema fixture");
     drop(db);
     let conn = Connection::open(&path).expect("seed schema 37 preservation fixture");
-    drop_schema42_for_historical_fixture(&conn);
+    assert_candidate_retired(&conn);
     conn.execute_batch(
         "ALTER TABLE operation_batches DROP COLUMN is_complete;
          ALTER TABLE operation_batches DROP COLUMN item_count;",
@@ -1772,7 +1630,7 @@ fn p0_t02_schema_37_migration_preserves_representative_legacy_user_facts_and_fts
         (1, 0)
     );
     assert_eq!(schema37_legacy_schema_snapshot(&conn), before_schema);
-    assert_schema42_signatures_and_dormant_state(&conn);
+    assert_candidate_retired(&conn);
     assert_eq!(fts_rows_matching(&conn, "migrationtoken"), before_fts);
     let authority: (String, i64, Option<String>, i64) = conn
         .query_row(
@@ -1795,7 +1653,7 @@ fn p0_t03_schema_36_migrates_to_38_without_rewriting_files() {
     let db = Database::open(&path).expect("create current schema fixture");
     drop(db);
     let conn = Connection::open(&path).expect("create schema 36 fixture");
-    drop_schema42_for_historical_fixture(&conn);
+    assert_candidate_retired(&conn);
     conn.execute(
         "INSERT INTO files (id, path, name, extension, size, mtime, is_dir, state_code) \
          VALUES ('v36-file', '/legacy/v36preserved.txt', 'v36preserved.txt', 'txt', 12, 9, 0, 0)",
@@ -2080,7 +1938,7 @@ fn schema_38_to_42_adds_source_and_operation_fencing_without_changing_global_ind
     drop(db);
 
     let conn = Connection::open(&path).expect("open schema 42 database as schema 38");
-    drop_schema42_for_historical_fixture(&conn);
+    assert_candidate_retired(&conn);
     conn.execute_batch(
         r#"
         ALTER TABLE global_volumes DROP COLUMN rebuild_completed_revision;
@@ -2170,7 +2028,7 @@ fn schema_39_to_42_adds_writer_claims_without_changing_legacy_file_authority() {
     drop(db);
 
     let conn = Connection::open(&path).expect("open schema 42 as schema 39");
-    drop_schema42_for_historical_fixture(&conn);
+    assert_candidate_retired(&conn);
     let before_file = table_snapshot(&conn, "files");
     conn.execute_batch(
         r#"
@@ -2250,7 +2108,7 @@ fn schema_40_to_42_adds_lookup_and_dormant_generations_and_preserves_existing_fa
 
     drop(db);
     let conn = Connection::open(&path).expect("open Schema42 fixture connection");
-    drop_schema42_for_historical_fixture(&conn);
+    assert_candidate_retired(&conn);
     conn.execute(
         "INSERT INTO scan_roots (
             id, normalized_path, display_name, source_kind, enabled,

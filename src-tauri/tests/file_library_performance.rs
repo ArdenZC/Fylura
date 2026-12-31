@@ -23,7 +23,7 @@ use support::performance_fixture::{
 };
 
 fn drop_source_writer_schema_for_historical_fixture(conn: &Connection) {
-    support::performance_fixture::drop_schema42_for_historical_fixture(conn);
+    support::performance_fixture::assert_candidate_retired(conn);
     conn.execute_batch(
         "DROP INDEX IF EXISTS idx_library_source_root_claims_source_state;
          DROP INDEX IF EXISTS idx_library_source_root_claims_root_path;

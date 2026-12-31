@@ -283,6 +283,13 @@ struct GroupCursor {
     id: String,
 }
 
+#[derive(Clone, Copy)]
+enum AdmissionSource<'a> {
+    Request(Option<&'a str>),
+    Retry(Option<&'a str>),
+    CompletedScan(&'a str),
+}
+
 impl Database {
     /// A runtime failure may prevent writing a gap. Never promote a previous
     /// durable success merely because its revision is unchanged.
@@ -322,8 +329,7 @@ impl Database {
         self.admit_dedupe_run(
             &request.scope,
             &request_key,
-            request.parent_scan_session_id.as_deref(),
-            false,
+            AdmissionSource::Request(request.parent_scan_session_id.as_deref()),
         )
     }
 
@@ -331,48 +337,18 @@ impl Database {
         &self,
         session_id: &str,
     ) -> Result<DedupeAdmission, DbError> {
-        let conn = self.conn()?;
-        let mut statement = conn.prepare(
-            "SELECT DISTINCT effective_root_id FROM scan_session_roots
-             WHERE session_id = ?1 AND resolution = 'effective' AND effective_root_id IS NOT NULL
-             ORDER BY effective_index, effective_root_id",
-        )?;
-        let root_ids = statement
-            .query_map(params![session_id], |row| row.get::<_, String>(0))?
-            .collect::<Result<Vec<_>, _>>()?;
-        if root_ids.is_empty() {
-            return Err(DbError::Validation(
-                "The scan session has no effective managed roots for dedupe.".to_string(),
-            ));
-        }
-        // A scan-triggered run is the sole authoritative publication path.
-        // The effective roots are still validated above for dispatch
-        // ownership, but publication always re-reads every enabled managed
-        // File Library root so a partial session can never publish a local
-        // duplicate universe.
-        let _ = root_ids;
+        // Session membership and retry eligibility belong to admission's
+        // write snapshot. Never reserve a second pool slot while dispatching.
         let scope = DedupeScopeRequest {
             kind: "allManagedFileLibrary".to_string(),
             root_ids: Vec::new(),
         };
         let request_key = format!("scan-session:{session_id}");
-        let existing = conn
-            .query_row(
-                "SELECT status, error_code, request_attempt FROM dedupe_runs WHERE request_key = ?1 ORDER BY request_attempt DESC LIMIT 1",
-                params![request_key],
-                |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?, row.get::<_, i64>(2)?)),
-            )
-            .optional()?;
-        let force_retry = existing
-            .as_ref()
-            .is_some_and(|(status, error_code, attempt)| {
-                matches!(
-                    status.as_str(),
-                    "failed" | "interrupted" | "cancelled" | "completed_with_warnings"
-                ) && !(error_code.as_deref() == Some("scope_changed_retry_exhausted")
-                    && *attempt >= 3)
-            });
-        self.admit_dedupe_run(&scope, &request_key, Some(session_id), force_retry)
+        self.admit_dedupe_run(
+            &scope,
+            &request_key,
+            AdmissionSource::CompletedScan(session_id),
+        )
     }
 
     pub(crate) fn retry_dedupe_run(&self, run_id: &str) -> Result<DedupeAdmission, DbError> {
@@ -386,8 +362,7 @@ impl Database {
         self.admit_dedupe_run(
             &scope,
             &run.request_key,
-            run.parent_scan_session_id.as_deref(),
-            true,
+            AdmissionSource::Retry(run.parent_scan_session_id.as_deref()),
         )
     }
 
@@ -395,8 +370,7 @@ impl Database {
         &self,
         scope_request: &DedupeScopeRequest,
         request_key: &str,
-        parent_scan_session_id: Option<&str>,
-        force_retry: bool,
+        source: AdmissionSource<'_>,
     ) -> Result<DedupeAdmission, DbError> {
         if request_key.len() > 256 {
             return Err(DbError::Validation(
@@ -405,6 +379,15 @@ impl Database {
         }
         let mut conn = self.conn()?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let parent_scan_session_id = match source {
+            AdmissionSource::Request(parent) | AdmissionSource::Retry(parent) => parent,
+            AdmissionSource::CompletedScan(session) => {
+                if !tx.query_row("SELECT EXISTS(SELECT 1 FROM scan_session_roots WHERE session_id=?1 AND resolution='effective' AND effective_root_id IS NOT NULL)",[session],|r|r.get::<_,bool>(0))?{
+                    return Err(DbError::Validation("The scan session has no effective managed roots for dedupe.".to_string()));
+                }
+                Some(session)
+            }
+        };
         let (scope_spec, scope_hash) = canonical_scope(&tx, scope_request)?;
         if !self.watcher_scope_covered(&tx)? {
             return Err(DbError::Validation(
@@ -433,6 +416,17 @@ impl Database {
                 dedupe_run_from_row,
             )
             .optional()?;
+        let force_retry = match source {
+            AdmissionSource::Request(_) => false,
+            AdmissionSource::Retry(_) => true,
+            AdmissionSource::CompletedScan(_) => existing.as_ref().is_some_and(|run| {
+                matches!(
+                    run.status.as_str(),
+                    "failed" | "interrupted" | "cancelled" | "completed_with_warnings"
+                ) && !(run.error_code.as_deref() == Some("scope_changed_retry_exhausted")
+                    && run.request_attempt >= 3)
+            }),
+        };
         if let Some(existing) = existing {
             if !force_retry && existing.scope_hash == scope_hash {
                 tx.commit()?;

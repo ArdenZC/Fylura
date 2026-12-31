@@ -55,10 +55,12 @@ fn legacy_snapshot(conn: &Connection) -> Vec<Vec<String>> {
 }
 
 fn populate41(conn: &Connection) {
-    drop_for_test(conn);
-    // Only the additive 42 namespace was removed: this is the actual previous
-    // product schema, not a miniature model of migration tables.
-    conn.execute_batch("PRAGMA user_version=41;
+    conn.execute_batch("PRAGMA user_version=41;").unwrap();
+    populate_business_rows(conn);
+}
+
+pub(in crate::db::schema) fn populate_business_rows(conn: &Connection) {
+    conn.execute_batch("
         INSERT INTO global_volumes(id,platform,stable_volume_id,display_name,mount_path,filesystem_type,
             drive_kind,provider,index_status,last_error,journal_id,journal_cursor,last_full_index_at,
             entry_count,created_at,updated_at,operation_revision,operation_owner_id,operation_owner_pid,
@@ -109,22 +111,7 @@ fn schema42_populated41_upgrade_preserves_all_legacy_facts_and_marks_no_complete
         .unwrap(),
         "legacy_confirmation_required"
     );
-    let head: (String, Option<String>, Option<String>) = conn.query_row(
-        "SELECT legacy_state,published_generation_id,candidate_generation_id FROM global_index_generation_heads WHERE volume_id='v'",
-        [], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?))).unwrap();
-    assert_eq!(
-        head,
-        ("LEGACY_UNVERIFIED".into(), None, None),
-        "even ready+prior timestamp is not proof"
-    );
-    assert_eq!(
-        conn.query_row("SELECT COUNT(*) FROM global_index_generations", [], |r| r
-            .get::<_, i64>(
-            0
-        ))
-        .unwrap(),
-        0
-    );
+    require_absent(&conn).unwrap();
     assert_eq!(
         conn.query_row(
             "SELECT COUNT(*) FROM global_entries_fts WHERE global_entries_fts MATCH 'legacytoken'",
@@ -134,7 +121,6 @@ fn schema42_populated41_upgrade_preserves_all_legacy_facts_and_marks_no_complete
         .unwrap(),
         1
     );
-    validate(&conn).unwrap();
     drop(conn);
     drop(db);
     let db = Database::open(&path.0).unwrap();
@@ -158,7 +144,7 @@ fn schema42_mid_ddl_failure_rolls_back_without_changing41_or_user_data() {
     let conn = db.conn().unwrap();
     populate41(&conn);
     let before = legacy_snapshot(&conn);
-    // Conflict at the third DDL statement, after both earlier CREATE TABLEs.
+    // A pre-42 store must not already contain candidate objects.
     conn.execute_batch("CREATE TABLE global_index_generation_entries(injected TEXT)")
         .unwrap();
     assert!(schema::migrate(&conn).is_err());
@@ -176,28 +162,15 @@ fn schema42_mid_ddl_failure_rolls_back_without_changing41_or_user_data() {
 }
 
 #[test]
-fn schema42_reopens_both_checkout_line_endings_without_rewriting_schema() {
+fn retirement_accepts_both_checkout_line_endings() {
     let lf = DDL.replace("\r\n", "\n");
     for ddl in [&lf, &lf.replace('\n', "\r\n")] {
-        let (path, db) = fixture();
-        let stored_sql = |conn: &Connection| -> String {
-            conn.query_row(
-                "SELECT sql FROM sqlite_schema WHERE name='global_index_generation_entries_no_update'",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap()
-        };
-        let before = {
-            let conn = db.conn().unwrap();
-            drop_for_test(&conn);
-            conn.execute_batch(ddl).unwrap();
-            stored_sql(&conn)
-        };
-        assert_eq!(before.contains("\r\n"), ddl.contains("\r\n"));
-        drop(db);
-        let reopened = Database::open(&path.0).unwrap();
-        assert_eq!(stored_sql(&reopened.conn().unwrap()), before);
+        let (_path, db) = fixture();
+        let conn = db.conn().unwrap();
+        conn.execute_batch(ddl).unwrap();
+        validate(&conn).unwrap();
+        remove(&conn, 52).unwrap();
+        require_absent(&conn).unwrap();
     }
 }
 
@@ -224,21 +197,11 @@ fn schema42_still_rejects_changed_constraints_and_trigger_literals() {
 #[test]
 fn schema42_fresh_reopen_signature_drift_and_future_version_fail_closed() {
     let (path, db) = fixture();
-    validate(&db.conn().unwrap()).unwrap();
-    assert_eq!(
-        db.conn()
-            .unwrap()
-            .query_row(
-                "SELECT COUNT(*) FROM global_index_generation_entries",
-                [],
-                |r| r.get::<_, i64>(0)
-            )
-            .unwrap(),
-        0
-    );
+    require_absent(&db.conn().unwrap()).unwrap();
     drop(db);
     let db = Database::open(&path.0).unwrap();
     let conn = db.conn().unwrap();
+    install(&conn).unwrap();
     conn.execute_batch("DROP TRIGGER global_index_generation_entries_no_update")
         .unwrap();
     assert!(validate(&conn)

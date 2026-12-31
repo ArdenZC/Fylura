@@ -25,7 +25,7 @@ fn schema36_to37_preserves_populated_manual_history_and_reopens() {
                 .unwrap(),
             i64::from(crate::db::SUPPORTED_SCHEMA_VERSION)
         );
-        super::super::tests::assert_dormant_schema42(&db.conn().unwrap());
+        super::super::tests::assert_retired_schema42(&db.conn().unwrap());
         assert_eq!(
             db.conn()
                 .unwrap()
@@ -57,7 +57,7 @@ fn schema36_to37_preserves_populated_manual_history_and_reopens() {
         assert_eq!(states, 0);
         drop(db);
         let reopened = Database::open(&path).unwrap();
-        super::super::tests::assert_dormant_schema42(&reopened.conn().unwrap());
+        super::super::tests::assert_retired_schema42(&reopened.conn().unwrap());
     }
 }
 

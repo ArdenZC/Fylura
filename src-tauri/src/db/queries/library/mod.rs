@@ -1464,10 +1464,10 @@ fn build_query_parts(
         // sort index and apply the scope/filter predicates until the page is
         // full. These names are a closed mapping to indexes installed by the
         // File Library schema migration.
-        if options.force_sort_index
-            && matches!(canonical.spec.scope, FileLibraryScopeV2::AllEnabledRoots)
-            && canonical.spec.filters == FileQueryFiltersV2::default()
-        {
+        // With ANALYZE statistics a broad filtered query can otherwise
+        // visit and sort the entire library for its first page. Only the
+        // complete small set above may bypass this ordered page walk.
+        if options.force_sort_index {
             format!(
                 "files AS f INDEXED BY {}",
                 library_sort_index(&canonical.spec.sort)

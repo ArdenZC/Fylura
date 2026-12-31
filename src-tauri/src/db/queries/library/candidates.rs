@@ -76,28 +76,34 @@ mod tests {
         };
         let mut scope = resolve_scope(&c, &spec.scope).unwrap();
         assert!(small_candidate_rowids(&c, &spec, &scope).unwrap().is_none());
+        let page = |scope: &ResolvedScope| {
+            build_query_parts(
+                &c,
+                &CanonicalQuery {
+                    spec: spec.clone(),
+                    fingerprint: String::new(),
+                },
+                scope,
+                None,
+                false,
+                QueryPartsOptions {
+                    include_rank: true,
+                    materialize_fts: false,
+                    force_sort_index: true,
+                },
+            )
+            .unwrap()
+        };
+        assert!(page(&scope)
+            .from
+            .contains("INDEXED BY idx_library_files_modified"));
         c.execute_batch(
             "DELETE FROM file_user_tags WHERE file_id NOT IN ('f1','f2','f3');
             UPDATE files SET path='/lib-other/1' WHERE id='f1';",
         )
         .unwrap();
         scope.small_candidate_rowids = small_candidate_rowids(&c, &spec, &scope).unwrap();
-        let parts = build_query_parts(
-            &c,
-            &CanonicalQuery {
-                spec,
-                fingerprint: String::new(),
-            },
-            &scope,
-            None,
-            false,
-            QueryPartsOptions {
-                include_rank: true,
-                materialize_fts: false,
-                force_sort_index: true,
-            },
-        )
-        .unwrap();
+        let parts = page(&scope);
         let query = format!(
             "SELECT f.id FROM {} WHERE {} ORDER BY {} LIMIT 51",
             parts.from, parts.where_clause, parts.order

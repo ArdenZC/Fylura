@@ -4,7 +4,6 @@ import { tauriApi, type OperationProgressPayload } from "../api/tauriApi";
 import { makeTranslator } from "../i18n";
 import type {
   CleanupRestoreProgressPayload,
-  CleanupRestorePreviewItem,
   CleanupRestoreResult,
   CleanupTrashItem,
   LibraryScope,
@@ -14,19 +13,10 @@ import type {
   OperationPreviewResult,
   RuleExecutionSummary
 } from "../types/domain";
-import { applyPreviewNameOverride, localId, localizedStableError, readableError } from "../utils/viewHelpers";
+import { applyPreviewNameOverride, localId, readableError } from "../utils/viewHelpers";
 import { useAppStore } from "./useAppStore";
-import { resolveLegacyLibraryScope } from "./useFileLibraryV2Store";
-import { useRulesStore } from "./useRulesStore";
-import { useOrganizeDecisionStore } from "./useOrganizeDecisionStore";
-import { organizeScopeKey, validateOrganizeFileName, validateOrganizeFileNameForOriginal } from "../views/organize/organizeModel";
+import { organizeScopeKey, validateOrganizeFileName } from "../views/organize/organizeModel";
 import {
-  createRestoreExecutionIntent,
-  resolveCleanupRestoreSelection,
-  resolveOperationRestoreSelection,
-  resolveRestoreExecutionIds,
-  restoreIntentMatchesResolution,
-  type CleanupPreviewAuthority,
   type RestoreExecutionIntent,
   type RestoreResultSummary
 } from "../views/history/historyModel";
@@ -34,9 +24,6 @@ import {
   isPreviewExecutable,
   MAX_OPERATION_LOGS,
   mergeOperationLogs,
-  previewsForExecutionIntent,
-  resolveExecutableSelectedPreviews,
-  resolvePreviewEligibility,
   type PreviewExecutionIntent
 } from "./operationQueue/selectors";
 import {
@@ -50,7 +37,6 @@ import {
   confirmOperationRestore,
   prepareOperationRestoreIntent
 } from "./operationQueue/operationRestoreController";
-import type { OperationQueueControllerContext } from "./operationQueue/controllerTypes";
 export {
   isPreviewBackendApproved,
   isPreviewExecutable,
@@ -398,9 +384,6 @@ export const useOperationQueueStore = create<OperationQueueStore>((set, get) => 
     set((state) => {
       const preview = state.previews.find((item) => item.id === id);
       if (!preview) return {};
-      if (state.executionIntent?.source === "organize" && validateOrganizeFileNameForOriginal(preview.old_name, name) === null) {
-        useOrganizeDecisionStore.getState().setEditedNameForPreview(state.executionIntent.scopeKey, preview, name);
-      }
       const previewNameOverrides = { ...state.previewNameOverrides, [id]: name };
       const displayPreviews = applyOverrides(state.previews, previewNameOverrides);
       return {

@@ -1,7 +1,6 @@
 const COMMANDS: &[&str] = &[
     "init_db",
     "insert_file",
-    "search_files",
     "search_global_entries",
     "get_global_index_status",
     "global_index_coverage",
@@ -19,7 +18,6 @@ const COMMANDS: &[&str] = &[
     "remove_managed_scope",
     "update_managed_scope_policy",
     "get_ai_management_status",
-    "get_paged_files",
     "query_file_library_v2",
     "resolve_file_library_exact_count_v2",
     "get_file_library_detail",

@@ -10,7 +10,6 @@ const api = vi.hoisted(() => ({
 
 vi.mock("../src/api/tauriApi", () => ({ tauriApi: api }));
 
-import { useFileLibraryStore } from "../src/store/useFileLibraryStore";
 import { useOperationQueueStore } from "../src/store/useOperationQueueStore";
 import { useAppStore } from "../src/store/useAppStore";
 
@@ -55,7 +54,6 @@ describe("cleanup restore confirmation intent", () => {
     api.onCleanupRestoreProgress.mockReset().mockResolvedValue(() => undefined);
     useAppStore.setState({ language: "zh", showError: vi.fn(), showSuccess: vi.fn() });
     api.getOperationLogs.mockReset().mockResolvedValue([]);
-    useFileLibraryStore.setState({ refresh: vi.fn(async () => undefined) });
     useOperationQueueStore.setState({
       restoreIntent: null,
       cleanupRestoreError: "",

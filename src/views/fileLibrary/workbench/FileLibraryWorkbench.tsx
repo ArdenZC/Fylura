@@ -28,13 +28,10 @@ import { isFileLibraryShortcutExcludedTarget } from "../fileLibraryInteraction";
 import { FILE_SHORTCUTS, matchesAcceleratorEvent, matchesFileShortcut } from "../../../utils/hotkeys";
 import { useSettingsContext, useChromeContext, useI18nContext } from "../../../contexts/AppContexts";
 import { playOverlayEnter, playOverlayExit, prefersReducedMotion } from "../../../utils/motion";
-import { defaultFileLibraryProjection } from "../../../store/useFileLibraryV2Store";
-import { useFileLibraryStore } from "../../../store/useFileLibraryStore";
 import { useAppStore } from "../../../store/useAppStore";
 import { useWindowsFolderTarget } from "../../../hooks/useWindowsFolderHandoff";
 import { useOperationQueueStore } from "../../../store/useOperationQueueStore";
 import { useFileManagementStore } from "../management/fileManagementStore";
-import type { LibraryScope } from "../../../types/domain";
 import type { WorkspacePlatform } from "../../../types/fileWorkspace";
 import type { WorkspaceViewMode } from "../../../fileWorkspace";
 import type { PreviewExperienceController } from "../preview/previewExperienceController";
@@ -1224,8 +1221,6 @@ const SharedMultiPaneSidebar = memo(function SharedMultiPaneSidebar({
   const getSnapshot = useCallback(() => pane.controller.getState(), [pane.controller]);
   const paneState = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
   const rootRef = useRef<HTMLDivElement | null>(null);
-  const scope = useFileLibraryStore((s) => s.scope);
-  const setScope = useFileLibraryStore((s) => s.setScope);
   const navPlatform = platform === "darwin" || platform === "win32" ? platform : "browser";
   return (
     <div ref={rootRef} className="wb-shared-multi-tree-inner">
@@ -1235,8 +1230,6 @@ const SharedMultiPaneSidebar = memo(function SharedMultiPaneSidebar({
           paneIndex,
           rootRef,
           projection: pane.projection,
-          scope: scope as LibraryScope,
-          setScope,
           routingHint: pane.path,
           pathTargetKey: pane.pathTargetKey,
           visible: true,
@@ -1288,8 +1281,6 @@ const PaneHost = memo(function PaneHost({
   | "id"
   | "rootRef"
   | "projection"
-  | "scope"
-  | "setScope"
   | "routingHint"
   | "updateLocation"
   | "registerPreview"
@@ -1316,14 +1307,6 @@ const PaneHost = memo(function PaneHost({
   externalDrop?: string;
 }) {
   const rootRef = useRef<HTMLDivElement | null>(null);
-  const globalScope = useFileLibraryStore((state) => state.scope);
-  const [localScope, setLocalScope] = useState<LibraryScope>(() => globalScope);
-  const scope =
-    pane.projection === defaultFileLibraryProjection ? globalScope : localScope;
-  const setScope =
-    pane.projection === defaultFileLibraryProjection
-      ? useFileLibraryStore.getState().setScope
-      : setLocalScope;
   const seenMutation = useRef(mutationEpoch);
   const pathUpdater = useRef(props.updateLocation);
   pathUpdater.current = props.updateLocation;
@@ -1359,8 +1342,6 @@ const PaneHost = memo(function PaneHost({
     syncViewModeToAllPanes,
     rootRef,
     projection: pane.projection,
-    scope,
-    setScope,
     restoreError,
     routingHint: panePath,
     pathTargetKey: panePathTargetKey,

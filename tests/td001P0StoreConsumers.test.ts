@@ -8,12 +8,12 @@ function read(relativePath: string) {
 
 describe("TD-001-P0 legacy store consumers", () => {
   it("keeps FileLibraryList page-size copy owned by Query V2 at 50", () => {
-    const list = read("src/views/vault/components/FileLibraryList.tsx");
+    const list = read("src/views/fileLibrary/library/LibraryMode.tsx");
     const v2Store = read("src/store/useFileLibraryV2Store.ts");
 
-    expect(list).toContain('import { FILE_LIBRARY_V2_PAGE_SIZE } from "../../../store/useFileLibraryV2Store";');
+    expect(list).toContain('import { cloneFileQuerySpec, explicitSingleSelectionId, FILE_LIBRARY_V2_PAGE_SIZE } from "../../../store/useFileLibraryV2Store";');
     expect(list).not.toContain('from "../../../store/useFileLibraryStore"');
-    expect(list).toContain("remainingDisplayCount = Math.min(FILE_LIBRARY_V2_PAGE_SIZE, remainingCount)");
+    expect(list).toContain("Math.min(FILE_LIBRARY_V2_PAGE_SIZE, remainingCount)");
     expect(v2Store).toContain("export const FILE_LIBRARY_V2_PAGE_SIZE = 50;");
   });
 

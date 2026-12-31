@@ -87,6 +87,18 @@ pub(crate) fn capture_library_observation(
     capture_observation(path, true)
 }
 
+/// Read-only evidence for Dedupe and Analysis. This checks local availability
+/// on the metadata handle and never relaxes mutation or content-read gates.
+pub(crate) fn capture_analysis_identity(
+    path: &Path,
+) -> Result<PhysicalFileIdentity, PhysicalIdentityError> {
+    let (metadata, identity) = capture_library_observation(path)?;
+    if !metadata.is_file() {
+        return Err(PhysicalIdentityError::UnsupportedType);
+    }
+    Ok(identity)
+}
+
 fn capture_observation(
     path: &Path,
     allow_local_cloud: bool,

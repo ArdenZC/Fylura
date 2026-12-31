@@ -13,7 +13,6 @@ vi.mock("../src/api/tauriApi", () => ({
 }));
 
 import { useOperationQueueStore } from "../src/store/useOperationQueueStore";
-import { useFileLibraryStore } from "../src/store/useFileLibraryStore";
 
 function log(id: string, overrides: Partial<OperationLog> = {}): OperationLog {
   return {
@@ -30,7 +29,6 @@ describe("restore store authoritative selection", () => {
     api.getOperationLogsByIds.mockReset();
     api.restoreMoves.mockReset();
     api.cancelOperations.mockReset().mockResolvedValue(undefined);
-    useFileLibraryStore.setState({ refresh: vi.fn(async () => undefined) });
     useOperationQueueStore.setState({ operationLogs: [], lastRestoreResult: [], restoreError: "", restoreTechnicalError: "", restoreIntent: null, operationProgress: null, activeOperationKind: null });
   });
 

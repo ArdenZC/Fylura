@@ -30,7 +30,6 @@ existing Main-only capture/preview/confirm/execute permission boundary.
 | `run_automation_intent_manual` | `main_state_mutation` | main | Generate a manual plan on a worker for an enabled trigger under PM-02B Trigger V2 CAS. Reject reserved automatic keys and perform no filesystem execution. | default | no | PM-02A/PM-02B + command permission tests |
 | `init_db` | `main_state_mutation` | main | Initialize database | default | yes | command permission contract |
 | `insert_file` | `main_state_mutation` | main | Write indexed file | default | yes | command permission contract |
-| `search_files` | `read_only` | main | Read File Library index | default | no | capability allow-list |
 | `search_global_entries` | `read_only` | main/search | Read the independent global metadata index with typed filters and opaque cursors. Standalone Search can receive an in-memory continuation ID | default/search-window | no | global index isolation tests |
 | `get_global_index_status` | `read_only` | main | Read global index status | default | no | global index status tests |
 | `list_global_index_sources` | `read_only` | main | Read discovered index sources | default | no | global index source tests |
@@ -47,7 +46,6 @@ existing Main-only capture/preview/confirm/execute permission boundary.
 | `remove_managed_scope` | `main_state_mutation` | main | Remove an AI-managed scope | default | yes | managed scope isolation tests |
 | `update_managed_scope_policy` | `main_state_mutation` | main | Update AI processing policy for a scope | default | yes | managed scope isolation tests |
 | `get_ai_management_status` | `read_only` | main | Read AI-managed queue status and worker recovery / availability | default | no | managed scope isolation tests |
-| `get_paged_files` | `read_only` | main | Read file library | default | no | capability allow-list |
 | `query_file_library_v2` | `read_only` | main | Read the durable File Library query snapshot | default | no | File Library V2 query tests |
 | `resolve_file_library_exact_count_v2` | `read_only` | main | Resolve a deferred exact count bound to the canonical query snapshot | default | no | File Library V2 deferred-count tests |
 | `get_file_library_detail` | `read_only` | main | Read metadata-only detail by durable file ID | default | no | File Library V2 detail tests |

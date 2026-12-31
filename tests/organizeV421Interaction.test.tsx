@@ -7,9 +7,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ChromeProvider, type ChromeContextValue } from "../src/contexts/AppContexts";
 import { makeTranslator } from "../src/i18n";
-import { emptyPage, useFileLibraryStore } from "../src/store/useFileLibraryStore";
 import { useOperationQueueStore } from "../src/store/useOperationQueueStore";
-import { useOrganizeDecisionStore } from "../src/store/useOrganizeDecisionStore";
 import type { FileRecord, OperationPreview } from "../src/types/domain";
 import { OrganizeSuggestionsView } from "../src/views/organize/OrganizeSuggestionsView";
 import { ConfirmDialog } from "../src/views/shared/ui";
@@ -152,20 +150,6 @@ beforeEach(() => {
   document.body.append(container);
   root = createRoot(container);
   apiMocks.executeMoves.mockReset().mockResolvedValue({ logs: [], batch_id: "batch-v421" });
-  useFileLibraryStore.setState({
-    scope: { kind: "all" },
-    libraryPage: emptyPage,
-    organizeQueue: [],
-    organizeQueueTotal: 0,
-    organizeQueueTruncated: false,
-    isLoadingOrganizeQueue: false,
-    organizeQueueError: "",
-    loadStats: vi.fn().mockResolvedValue(undefined),
-    loadFirstPage: vi.fn().mockResolvedValue(undefined),
-    refresh: vi.fn().mockResolvedValue(undefined),
-    loadOrganizeQueue: vi.fn().mockResolvedValue(undefined)
-  });
-  useOrganizeDecisionStore.setState({ decisions: {} });
 });
 
 afterEach(() => {

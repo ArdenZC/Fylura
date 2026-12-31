@@ -20,8 +20,8 @@ vi.mock("../src/store/useAppStore", () => ({
   useAppStore: { getState: () => ({ searchQuery: "", showError: runtimeMocks.showError, showToast: runtimeMocks.showToast, language: "zh" }) }
 }));
 
-vi.mock("../src/store/useFileLibraryStore", () => ({
-  useFileLibraryStore: { getState: () => ({ refresh: runtimeMocks.refresh }) }
+vi.mock("../src/store/managedScope", () => ({
+  refreshManagedViews: runtimeMocks.refresh
 }));
 
 vi.mock("../src/store/useScanManagerStore", () => ({

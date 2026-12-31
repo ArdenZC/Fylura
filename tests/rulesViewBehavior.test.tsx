@@ -7,7 +7,7 @@ import { tauriApi } from "../src/api/tauriApi";
 import { ChromeProvider, RulesProvider, type ChromeContextValue, type RulesContextValue } from "../src/contexts/AppContexts";
 import { makeTranslator } from "../src/i18n";
 import { resetModalInfrastructureForTests } from "../src/components/modal/ModalPortal";
-import { useFileLibraryStore } from "../src/store/useFileLibraryStore";
+import { useManagedScope } from "../src/store/managedScope";
 import { useRuleProposalStore } from "../src/store/useRuleProposalStore";
 import { useRulesStore } from "../src/store/useRulesStore";
 import type { AISettings, Rule, RuleProposal } from "../src/types/domain";
@@ -124,7 +124,7 @@ describe("automation rule workspace behavior", () => {
   beforeEach(() => {
     (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
     document.body.innerHTML = '<div id="app-shell-content"></div><div id="test-root"></div>';
-    useFileLibraryStore.setState({ scope: { kind: "all" }, organizeQueueTotal: 4, isLoadingOrganizeQueue: false });
+    useManagedScope.setState({ scope: { kind: "all" } });
     useRulesStore.setState({ catalogRevision: 1 });
     useRuleProposalStore.setState({
       proposals: [],
@@ -175,8 +175,6 @@ describe("automation rule workspace behavior", () => {
 
   async function completeRun(props: HarnessProps = {}) {
     vi.spyOn(tauriApi, "executeRulesForScopeV2").mockResolvedValue(executionResult({ scanned: 1, updated: 1, skipped: 0, needsConfirmation: 0 }));
-    vi.spyOn(useFileLibraryStore.getState(), "loadOrganizeQueue").mockResolvedValue();
-    vi.spyOn(useFileLibraryStore.getState(), "refresh").mockResolvedValue();
     await renderRules(props);
     const run = Array.from(document.querySelectorAll<HTMLButtonElement>("button")).find((button) => button.textContent?.includes("Recalculate compatibility policies"))!;
     await act(async () => run.click());
@@ -259,9 +257,6 @@ describe("automation rule workspace behavior", () => {
     vi.spyOn(tauriApi, "executeRulesForScopeV2")
       .mockReturnValueOnce(firstRun.promise)
       .mockReturnValueOnce(secondRun.promise);
-    vi.spyOn(useFileLibraryStore.getState(), "loadOrganizeQueue").mockResolvedValue();
-    vi.spyOn(useFileLibraryStore.getState(), "loadStats").mockResolvedValue();
-    vi.spyOn(useFileLibraryStore.getState(), "refresh").mockResolvedValue();
     await renderRules();
 
     const openRunConfirmation = async () => {
@@ -272,7 +267,7 @@ describe("automation rule workspace behavior", () => {
     };
 
     await openRunConfirmation();
-    useFileLibraryStore.getState().setScope({ kind: "roots", roots: ["C:/new-scope"] });
+    useManagedScope.getState().setScope({ kind: "roots", roots: ["C:/new-scope"] });
     await act(async () => Promise.resolve());
     await openRunConfirmation();
     expect(document.querySelector('[role="status"]')?.textContent).toContain("Recalculating compatibility classification fields");
@@ -286,8 +281,6 @@ describe("automation rule workspace behavior", () => {
   it("invalidates a pending run when a rule is toggled", async () => {
     const pendingRun = deferred(executionResult({ scanned: 1, updated: 1, skipped: 0, needsConfirmation: 0 }));
     vi.spyOn(tauriApi, "executeRulesForScopeV2").mockReturnValue(pendingRun.promise);
-    vi.spyOn(useFileLibraryStore.getState(), "loadOrganizeQueue").mockResolvedValue();
-    vi.spyOn(useFileLibraryStore.getState(), "refresh").mockResolvedValue();
     let resolveToggle!: () => void;
     const toggleGate = new Promise<void>((resolve) => { resolveToggle = resolve; });
     await renderRules({ toggleGate });
@@ -403,7 +396,7 @@ describe("automation rule workspace behavior", () => {
 
   it("marks a completed result stale after a scope change", async () => {
     await completeRun();
-    act(() => useFileLibraryStore.getState().setScope({ kind: "roots", roots: ["C:/changed-scope"] }));
+    act(() => useManagedScope.getState().setScope({ kind: "roots", roots: ["C:/changed-scope"] }));
     await act(async () => Promise.resolve());
     expect(document.querySelector('[role="status"]')?.textContent).toContain("previous compatibility-field result has expired");
   });
@@ -411,14 +404,12 @@ describe("automation rule workspace behavior", () => {
   it("keeps a stale state after the old response resolves", async () => {
     const pending = deferred(executionResult({ scanned: 1, updated: 1, skipped: 0, needsConfirmation: 0 }));
     vi.spyOn(tauriApi, "executeRulesForScopeV2").mockReturnValue(pending.promise);
-    vi.spyOn(useFileLibraryStore.getState(), "loadOrganizeQueue").mockResolvedValue();
-    vi.spyOn(useFileLibraryStore.getState(), "refresh").mockResolvedValue();
     await renderRules();
     const run = Array.from(document.querySelectorAll<HTMLButtonElement>("button")).find((button) => button.textContent?.includes("Recalculate compatibility policies"))!;
     await act(async () => run.click());
     const confirm = Array.from(document.querySelectorAll<HTMLButtonElement>("[role=alertdialog] button")).find((button) => button.textContent?.includes("Recalculate compatibility policies"))!;
     await act(async () => confirm.click());
-    act(() => useFileLibraryStore.getState().setScope({ kind: "roots", roots: ["C:/stale-scope"] }));
+    act(() => useManagedScope.getState().setScope({ kind: "roots", roots: ["C:/stale-scope"] }));
     await act(async () => Promise.resolve());
     expect(document.querySelector('[role="status"]')?.textContent).toContain("previous compatibility-field result has expired");
     await act(async () => { pending.resolve(); await pending.promise; await Promise.resolve(); });
@@ -586,8 +577,6 @@ describe("automation rule workspace behavior", () => {
   it("passes only durable scope and catalog authority to the manual execution API", async () => {
     const systemRule = { ...rule("system-a", "System rule", true), source: "system" as const };
     const execute = vi.spyOn(tauriApi, "executeRulesForScopeV2").mockResolvedValue(executionResult({ scanned: 1, updated: 1, skipped: 0, needsConfirmation: 0 }));
-    vi.spyOn(useFileLibraryStore.getState(), "loadOrganizeQueue").mockResolvedValue();
-    vi.spyOn(useFileLibraryStore.getState(), "refresh").mockResolvedValue();
     await renderRules({ initialRules: [rule("rule-a", "First rule", true), systemRule] });
 
     const run = Array.from(document.querySelectorAll<HTMLButtonElement>("button")).find((button) => button.textContent?.includes("Recalculate compatibility policies"))!;

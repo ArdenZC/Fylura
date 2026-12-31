@@ -137,6 +137,15 @@ impl Database {
         let enabled = request.enabled.unwrap_or(current.enabled);
         let allow_local_ai = request.allow_local_ai.unwrap_or(current.allow_local_ai);
         let allow_cloud_ai = request.allow_cloud_ai.unwrap_or(current.allow_cloud_ai);
+        if (enabled, allow_local_ai, allow_cloud_ai)
+            == (
+                current.enabled,
+                current.allow_local_ai,
+                current.allow_cloud_ai,
+            )
+        {
+            return Ok(current);
+        }
         let now = unix_now();
         transaction.execute(
             r#"
@@ -153,7 +162,7 @@ impl Database {
             ],
         )?;
         transaction.execute(
-            "UPDATE managed_entries SET enabled = ?2, updated_at = ?3 WHERE managed_scope_id = ?1",
+            "UPDATE managed_entries SET enabled = ?2, updated_at = ?3 WHERE managed_scope_id = ?1 AND enabled<>?2",
             params![request.id, bool_to_i64(enabled), now],
         )?;
         super::managed_worker::retire_changed_scope_claims(&transaction)?;
@@ -164,14 +173,14 @@ impl Database {
             )?;
             transaction.execute(
                 "UPDATE ai_job_items SET status = 'blocked_by_policy', last_error = 'managed_scope_policy_disabled', updated_at = ?2
-                 WHERE job_id IN (SELECT id FROM ai_jobs WHERE managed_scope_id = ?1 AND status = 'blocked_by_policy')",
+                 WHERE status IN ('pending','running') AND job_id IN (SELECT id FROM ai_jobs WHERE managed_scope_id = ?1 AND status = 'blocked_by_policy')",
                 params![request.id, now],
             )?;
             transaction.execute(
                 r#"
                 UPDATE ai_analysis_state
                 SET status = 'blocked_by_policy', last_error = 'managed_scope_policy_disabled', updated_at = ?2
-                WHERE user_corrected = 0
+                WHERE user_corrected = 0 AND status IN ('pending','running')
                   AND global_entry_id IN (SELECT global_entry_id FROM ai_jobs WHERE managed_scope_id = ?1 AND status = 'blocked_by_policy')
                   AND NOT EXISTS (
                       SELECT 1 FROM ai_jobs job

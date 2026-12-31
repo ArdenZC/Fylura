@@ -1,3 +1,4 @@
+import { refreshManagedViews } from "../managedScope";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import { tauriApi } from "../../api/tauriApi";
 import type {
@@ -169,10 +170,7 @@ export async function confirmCleanupRestore(
         cleanupRestoreError: "",
         restoreTechnicalError: ""
       });
-      await import("../useFileLibraryStore").then(({ useFileLibraryStore }) =>
-        useFileLibraryStore.getState().refresh(useAppStore.getState().searchQuery).catch(() => undefined)
-      ).catch(() => undefined);
-      await get().refreshOperationLogs().catch(() => undefined);
+      await refreshManagedViews().catch(() => undefined);
       const previewScope = get().previewScope;
       if (previewScope) await get().refreshPreviewsForScope(previewScope).catch(() => undefined);
       if (summary.failed || summary.missing || summary.conflicts || (summary.canceled && summary.restored)) {

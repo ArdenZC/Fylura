@@ -7,8 +7,8 @@ import { tauriApi } from "../src/api/tauriApi";
 import { makeTranslator } from "../src/i18n";
 import type { ContentScopePolicy, FileLibraryDetail } from "../src/types/domain";
 import { resetModalInfrastructureForTests } from "../src/components/modal/ModalPortal";
-import { ContentSearchPanel } from "../src/views/vault/components/ContentSearchPanel";
-import { ContentUnderstandingSheet, type ContentRefreshResult } from "../src/views/vault/components/ContentUnderstandingSheet";
+import { ContentSearchPanel } from "../src/views/fileLibrary/library/ContentSearchPanel";
+import { ContentUnderstandingSheet, type ContentRefreshResult } from "../src/views/fileLibrary/library/ContentUnderstandingSheet";
 
 const t = makeTranslator("zh");
 let root: Root;

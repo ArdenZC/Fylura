@@ -1,10 +1,10 @@
-import { usePaneProjection, usePane } from "../workbench/PaneContext";
+import { usePaneProjection } from "../workbench/PaneContext";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { tauriApi } from "../../../api/tauriApi";
-import { explicitSingleSelectionId, useFileLibraryInspectorStore, type InspectorDetailLoadResult } from "../../../store/useFileLibraryV2Store";
+import { explicitSingleSelectionId, type InspectorDetailLoadResult } from "../../../store/useFileLibraryV2Store";
 import type { FileLibraryDetail } from "../../../types/domain";
 import type { Translator } from "../../../types/ui";
-import type { ContentRefreshResult } from "../../vault/components/ContentUnderstandingSheet";
+import type { ContentRefreshResult } from "./ContentUnderstandingSheet";
 import type { LibrarySourceOwner } from "./librarySourceOwner";
 
 type LibraryContentSource = Pick<
@@ -13,11 +13,11 @@ type LibraryContentSource = Pick<
 >;
 
 /**
- * Temporary W2 compatibility controller for the existing content sheet. The
+ * Content sheet lifecycle for a mounted Library pane. The
  * sheet remains a leaf; all detail publication still goes through Inspector
  * V2 and its request-epoch guards.
  */
-export function useLibraryContentCompatibility({
+export function useLibraryContent({
   source,
   t,
   onError,
@@ -53,7 +53,7 @@ export function useLibraryContentCompatibility({
     setContentDetail(null);
     // ContentUnderstandingSheet delegates focus restoration to the existing
     // SideSheet/ModalPortal owner. Do not add a competing delayed callback.
-  }, [restoreFocus]);
+  }, []);
 
   useEffect(() => {
     if (contentDetail && contentDetail.id !== canonicalSingleSelectionId) closeContentUnderstanding();

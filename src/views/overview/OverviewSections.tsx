@@ -1,7 +1,7 @@
 import { AlertTriangle, BrainCircuit, ChevronRight, Clock3, FileCog, FolderSync, History, type LucideIcon } from "lucide-react";
 import { FileTypeIcon } from "../../components/FileTypeIcon";
 import type { Language } from "../../i18n";
-import type { FileRecord } from "../../types/domain";
+import type { RecentFile } from "../../store/recentFiles";
 import type { Translator } from "../../types/ui";
 import { formatBytes, formatBytesCompact, formatDate, formatRelativeDate } from "../../utils/format";
 import { buttonGhost, cn, focusVisibleState } from "../../utils/tw";
@@ -122,10 +122,10 @@ export function OverviewRecentFilesList({
   onOpenFile,
   onViewAll
 }: {
-  files: readonly FileRecord[];
+  files: readonly RecentFile[];
   t: Translator;
   language?: Language;
-  onOpenFile: (file: FileRecord) => void;
+  onOpenFile: (file: RecentFile) => void;
   onViewAll: () => void;
 }) {
   return (

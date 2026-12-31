@@ -1,18 +1,15 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { DashboardStats, FileQueryResult, LibraryFilter, LibraryScope } from "../src/types/domain";
+import type { DashboardStats, LibraryScope } from "../src/types/domain";
 import {
-  LIBRARY_PAGE_SIZE,
   LIBRARY_SCOPE_STORAGE_KEY,
-  emptyPage,
   emptyStats,
   readPersistedLibraryScope,
-  useFileLibraryStore
-} from "../src/store/useFileLibraryStore";
+  useManagedScope
+} from "../src/store/managedScope";
 import { useScanManagerStore } from "../src/store/useScanManagerStore";
 
 const apiMocks = vi.hoisted(() => ({
   startManagedScan: vi.fn(),
-  getPagedFiles: vi.fn(),
   getStatsSummary: vi.fn(),
   dialogOpen: vi.fn()
 }));
@@ -24,7 +21,6 @@ vi.mock("@tauri-apps/plugin-dialog", () => ({
 vi.mock("../src/api/tauriApi", () => ({
   tauriApi: {
     startManagedScan: apiMocks.startManagedScan,
-    getPagedFiles: apiMocks.getPagedFiles,
     getStatsSummary: apiMocks.getStatsSummary
   }
 }));
@@ -118,10 +114,6 @@ function stats(): DashboardStats {
   return { ...emptyStats };
 }
 
-function page(): FileQueryResult {
-  return { ...emptyPage, files: [] };
-}
-
 function installLocalStorage() {
   const store = new Map<string, string>();
   Object.defineProperty(globalThis, "localStorage", {
@@ -146,14 +138,8 @@ describe("library scope store", () => {
   beforeEach(() => {
     installLocalStorage();
     apiMocks.startManagedScan.mockReset().mockImplementation((request: { roots: string[] }) => Promise.resolve(managedStart(request.roots)));
-    apiMocks.getPagedFiles.mockReset().mockResolvedValue(page());
     apiMocks.getStatsSummary.mockReset().mockResolvedValue(stats());
-    useFileLibraryStore.setState({
-      stats: emptyStats,
-      libraryPage: emptyPage,
-      selectedFileId: "",
-      firstPageRequestId: 0,
-      libraryFilter: "all" as LibraryFilter,
+    useManagedScope.setState({
       scope: { kind: "current_scan", roots: [] }
     });
     useScanManagerStore.getState().reset();
@@ -169,40 +155,17 @@ describe("library scope store", () => {
   it("sets current scan scope after scanPath succeeds", async () => {
     await useScanManagerStore.getState().scanPath("F:/Downloads");
 
-    expect(useFileLibraryStore.getState().scope).toEqual({
+    expect(useManagedScope.getState().scope).toEqual({
       kind: "current_scan",
       roots: ["F:/Downloads"],
       scanSessionId: "managed-session-test"
     });
   });
 
-  it("refresh carries the active scope to stats and paged files", async () => {
-    const scope: LibraryScope = { kind: "roots", roots: ["F:/Projects"] };
-    useFileLibraryStore.getState().setScope(scope);
-
-    await useFileLibraryStore.getState().refresh("pdf");
-
-    expect(apiMocks.getStatsSummary).toHaveBeenCalledWith(scope);
-    expect(apiMocks.getPagedFiles).toHaveBeenCalledWith(LIBRARY_PAGE_SIZE, 0, "pdf", scope, undefined);
-  });
-
-  it("refresh carries the active library filter to paged files", async () => {
-    const scope: LibraryScope = { kind: "roots", roots: ["F:/Projects"] };
-    useFileLibraryStore.getState().setScope(scope);
-    useFileLibraryStore.getState().setLibraryFilter("review");
-
-    await useFileLibraryStore.getState().refresh("pdf");
-
-    expect(apiMocks.getStatsSummary).toHaveBeenCalledWith(scope);
-    expect(apiMocks.getPagedFiles).toHaveBeenCalledWith(LIBRARY_PAGE_SIZE, 0, "pdf", scope, {
-      libraryFilter: "review"
-    });
-  });
-
   it("switches to all indexed files explicitly", () => {
-    useFileLibraryStore.getState().setScope({ kind: "all" });
+    useManagedScope.getState().setScope({ kind: "all" });
 
-    expect(useFileLibraryStore.getState().scope.kind).toBe("all");
+    expect(useManagedScope.getState().scope.kind).toBe("all");
   });
 
   it("adopts configured Settings roots only when the saved Library scope is still empty", () => {
@@ -214,8 +177,8 @@ describe("library scope store", () => {
       createdAt: "2026-06-22T00:00:00.000Z"
     };
 
-    expect(useFileLibraryStore.getState().adoptConfiguredRootsIfScopeEmpty([configuredRoot])).toBe(true);
-    expect(useFileLibraryStore.getState().scope).toEqual({ kind: "all" });
+    expect(useManagedScope.getState().adoptConfiguredRootsIfScopeEmpty([configuredRoot])).toBe(true);
+    expect(useManagedScope.getState().scope).toEqual({ kind: "all" });
     expect(localStorage.setItem).toHaveBeenCalledWith(
       LIBRARY_SCOPE_STORAGE_KEY,
       JSON.stringify({ version: 1, scope: { kind: "all" } })
@@ -227,14 +190,14 @@ describe("library scope store", () => {
       roots: ["F:/Downloads"],
       scanSessionId: "completed-session"
     };
-    useFileLibraryStore.getState().setScope(selectedScan);
-    expect(useFileLibraryStore.getState().adoptConfiguredRootsIfScopeEmpty([configuredRoot])).toBe(false);
-    expect(useFileLibraryStore.getState().scope).toEqual(selectedScan);
+    useManagedScope.getState().setScope(selectedScan);
+    expect(useManagedScope.getState().adoptConfiguredRootsIfScopeEmpty([configuredRoot])).toBe(false);
+    expect(useManagedScope.getState().scope).toEqual(selectedScan);
 
     const disabledRoot = { ...configuredRoot, enabled: false };
-    useFileLibraryStore.getState().setScope({ kind: "current_scan", roots: [] });
-    expect(useFileLibraryStore.getState().adoptConfiguredRootsIfScopeEmpty([disabledRoot])).toBe(false);
-    expect(useFileLibraryStore.getState().scope).toEqual({ kind: "current_scan", roots: [] });
+    useManagedScope.getState().setScope({ kind: "current_scan", roots: [] });
+    expect(useManagedScope.getState().adoptConfiguredRootsIfScopeEmpty([disabledRoot])).toBe(false);
+    expect(useManagedScope.getState().scope).toEqual({ kind: "current_scan", roots: [] });
   });
 
   it("scan button scans enabled default roots without opening the folder picker", async () => {
@@ -272,7 +235,7 @@ describe("library scope store", () => {
       dedupe: true,
       requestKey: expect.any(String)
     }));
-    expect(useFileLibraryStore.getState().scope).toEqual({
+    expect(useManagedScope.getState().scope).toEqual({
       kind: "current_scan",
       roots: ["F:/Downloads", "D:/Projects"],
       scanSessionId: "managed-session-test"
@@ -282,7 +245,7 @@ describe("library scope store", () => {
   it("persists explicit scope changes to localStorage", () => {
     const scope: LibraryScope = { kind: "roots", roots: ["F:/Projects"] };
 
-    useFileLibraryStore.getState().setScope(scope);
+    useManagedScope.getState().setScope(scope);
 
     expect(localStorage.setItem).toHaveBeenCalledWith(
       LIBRARY_SCOPE_STORAGE_KEY,

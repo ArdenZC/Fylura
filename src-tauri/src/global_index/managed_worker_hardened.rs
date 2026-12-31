@@ -45,6 +45,7 @@ pub(crate) struct ManagedAiJob {
     platform_file_id: String,
     source_provider: String,
     source_revision: i64,
+    claimed_file: Option<crate::fs_safety::physical::PhysicalFileIdentity>,
     pub global_entry_id: String,
     pub managed_scope_id: String,
     pub input_fingerprint: String,
@@ -67,7 +68,41 @@ impl ManagedAiJob {
                 false,
             ) == Some(self.size);
         }
-        true
+        // Synthetic unit-test providers carry no host path. Real recursive
+        // and Spotlight entries must stay readable on the claimed object.
+        #[cfg(test)]
+        if self.platform_file_id.starts_with("worker-test:")
+            || self.platform_file_id.starts_with("semantic-e2e:")
+        {
+            return true;
+        }
+        let Some(expected) = self.claimed_file.as_ref() else {
+            return false;
+        };
+        if i64::try_from(expected.size).ok() != Some(self.size)
+            || expected.modified_ns.map(|n| n.div_euclid(1_000_000_000)) != self.modified_at_fs
+        {
+            return false;
+        }
+        let path = std::path::Path::new(&self.path);
+        #[cfg(windows)]
+        let opened = crate::platform::windows::cloud_metadata::open_local_content(path).ok();
+        #[cfg(target_os = "macos")]
+        let opened = crate::platform::macos::file_semantics::open_content_read(path).ok();
+        #[cfg(not(any(windows, target_os = "macos")))]
+        let opened = std::fs::File::open(path).ok();
+        let Some(file) = opened else { return false };
+        if crate::fs_safety::physical::verify_content_handle(path, &file, expected).is_err() {
+            return false;
+        }
+        #[cfg(target_os = "macos")]
+        if self.platform_file_id.starts_with("mac:dev:") {
+            use std::os::unix::fs::MetadataExt;
+            return file.metadata().is_ok_and(|m| {
+                self.platform_file_id == format!("mac:dev:{:x}:ino:{:x}", m.dev(), m.ino())
+            });
+        }
+        self.platform_file_id == format!("path:{}", super::models::normalize_path(&self.path))
     }
 }
 
@@ -79,6 +114,24 @@ enum ValidationDisposition {
 }
 
 impl Database {
+    pub(crate) fn cancel_managed_ai_queue(&self) -> Result<i64, DbError> {
+        let mut conn = self.conn()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let now = unix_now();
+        let mut statement=tx.prepare("UPDATE ai_jobs SET status='canceled',completed_at=?1,last_error='user_canceled' WHERE status IN ('pending','running') RETURNING id, global_entry_id")?;
+        let changed = statement
+            .query_map([now], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        drop(statement);
+        for (id, entry) in &changed {
+            sync_recovered_job(&tx, now, id, entry)?;
+        }
+        tx.commit()?;
+        Ok(changed.len() as i64)
+    }
+
     fn has_eligible_managed_ai_work(&self, desired_provider: &str) -> Result<bool, DbError> {
         let conn = self.conn()?;
         let eligible = conn.query_row(
@@ -271,11 +324,12 @@ impl Database {
                         platform_file_id: row.get(11)?,
                         source_provider: row.get(12)?,
                         source_revision: row.get(13)?,
+                        claimed_file: None,
                     })
                 })
                 .optional()?
         };
-        let Some(job) = job else {
+        let Some(mut job) = job else {
             transaction.commit()?;
             return Ok(None);
         };
@@ -318,6 +372,13 @@ impl Database {
             ],
         )?;
         transaction.commit()?;
+        if job.platform_file_id.starts_with("path:") || job.platform_file_id.starts_with("mac:dev:")
+        {
+            job.claimed_file = crate::fs_safety::physical::capture_analysis_identity(
+                std::path::Path::new(&job.path),
+            )
+            .ok();
+        }
         Ok(Some(job))
     }
 
@@ -886,6 +947,37 @@ fn run_worker(
     let mut next_resource_slot = 1_u64;
     'worker: while !stop.load(Ordering::Acquire) {
         reap_finished(&mut handles);
+        // Arm before checking for work to close the lost-wake window. Do
+        // not consult the credential store while disabled or idle.
+        let Ok(config) = crate::ai::settings::stored_ai_settings(&db) else {
+            let _ = wake_rx.recv_timeout(RESOURCE_POLICY_RECHECK);
+            continue;
+        };
+        let config = config.filter(|config| config.enabled);
+        db.set_managed_ai_work_wakes_armed(config.is_some());
+        let eligible = config
+            .as_ref()
+            .map(|config| {
+                db.has_eligible_managed_ai_work(match config.provider {
+                    AIProviderKind::Ollama => "local",
+                    AIProviderKind::OpenAICompatible => "cloud",
+                })
+            })
+            .transpose();
+        match eligible {
+            Ok(Some(true)) => {}
+            Ok(_) => {
+                signal_test_idle_wait(&idle_ready);
+                if wake_rx.recv().is_err() {
+                    break;
+                }
+                continue;
+            }
+            Err(_) => {
+                let _ = wake_rx.recv_timeout(RESOURCE_POLICY_RECHECK);
+                continue;
+            }
+        }
         let Ok((settings, revision)) =
             get_ai_settings_with_store_and_revision(&db, credentials.as_ref())
         else {
@@ -903,15 +995,13 @@ fn run_worker(
                 AIProviderKind::Ollama => "local",
                 AIProviderKind::OpenAICompatible => "cloud",
             };
-            let Ok(pending_work) = db.has_eligible_managed_ai_work(desired_provider) else {
-                let _ = wake_rx.recv_timeout(RESOURCE_POLICY_RECHECK);
-                continue;
-            };
-            if !pending_work {
-                signal_test_idle_wait(&idle_ready);
-                if wake_rx.recv().is_err() {
-                    break;
-                }
+            // Settings can change while the credential store is open. Re-arm
+            // with the new provider before reserving resources. The claim still
+            // validates the actual queue and policy in its transaction.
+            if !config
+                .as_ref()
+                .is_some_and(|c| c.provider == settings.provider)
+            {
                 continue;
             }
             let activity_policy = scheduler.policy_decision(WorkClass::Background);
@@ -1060,6 +1150,9 @@ fn process_job(
         return;
     }
 
+    if stop.load(Ordering::Acquire) || !apply_validation(db, job, expected_provider) {
+        return;
+    }
     let request = build_managed_ai_request(job, settings);
     let provider = provider_for_settings(settings);
     // Read credentials outside all write transactions. A concurrent settings
@@ -1880,6 +1973,7 @@ mod tests {
             platform_file_id: String::new(),
             source_provider: PROVIDER_RECURSIVE_FALLBACK.to_string(),
             source_revision: 0,
+            claimed_file: None,
             global_entry_id: "entry".to_string(),
             managed_scope_id: "scope".to_string(),
             input_fingerprint: "fingerprint".to_string(),
@@ -1890,6 +1984,25 @@ mod tests {
             size: 42,
             modified_at_fs: Some(10),
         }
+    }
+
+    #[test]
+    fn fallback_checks_live_identity_even_when_replacement_has_same_size() {
+        let dir = TestDatabaseDirectory::new();
+        let path = dir.database_path().with_extension("txt");
+        std::fs::write(&path, b"test").unwrap();
+        let entry = GlobalEntryInput::from_path("volume", &path, PROVIDER_RECURSIVE_FALLBACK);
+        let mut job = job();
+        job.path = entry.path;
+        job.platform_file_id = entry.platform_file_id;
+        job.size = entry.size;
+        job.modified_at_fs = entry.modified_at_fs;
+        job.claimed_file =
+            Some(crate::fs_safety::physical::capture_analysis_identity(&path).unwrap());
+        assert!(job.live_access());
+        std::fs::rename(&path, path.with_extension("old")).unwrap();
+        std::fs::write(&path, b"test").unwrap();
+        assert!(!job.live_access());
     }
 
     #[test]

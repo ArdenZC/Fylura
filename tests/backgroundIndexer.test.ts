@@ -32,7 +32,7 @@ describe("background indexer", () => {
     expect(indexerStore).toContain("markRecentlyIndexedRoot(root)");
     expect(indexerStore).toContain("options?.force");
     expect(indexerStore).toContain("state.completedRoots.map(normalizeRoot)");
-    expect(indexerStore).toContain("useFileLibraryStore.getState().refresh(useAppStore.getState().searchQuery)");
+    expect(indexerStore).toContain("refreshManagedViews()");
     expect(indexerStore).not.toContain("showSuccess");
     expect(indexerStore).not.toContain("showError");
     expect(indexerStore).not.toContain("setView");

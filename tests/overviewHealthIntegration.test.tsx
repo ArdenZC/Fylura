@@ -7,7 +7,7 @@ import { fileWorkspaceApi } from "../src/api/fileWorkspaceApi";
 import { ChromeProvider, type ChromeContextValue } from "../src/contexts/AppContexts";
 import { makeTranslator } from "../src/i18n";
 import { useBackgroundIndexerStore } from "../src/store/useBackgroundIndexerStore";
-import { useFileLibraryStore } from "../src/store/useFileLibraryStore";
+import { useManagedScope } from "../src/store/managedScope";
 import { useFileLibraryInspectorStore, useFileLibrarySelectionStore } from "../src/store/useFileLibraryV2Store";
 import { FileLibraryExperienceController } from "../src/views/fileLibrary/fileLibraryExperience";
 import { FileLibraryExperienceProvider } from "../src/views/fileLibrary/FileLibraryExperienceProvider";
@@ -18,7 +18,9 @@ import type { AnalysisRun, ContentScopePolicy, DashboardStats, OrganizationPlan 
 import { ScannerView } from "../src/views/scanner/ScannerView";
 
 const apiMocks = vi.hoisted(() => ({
-  getPagedFiles: vi.fn(),
+  queryFileLibraryV2: vi.fn(),
+  getFileLibraryDetail: vi.fn(),
+  getStatsSummary: vi.fn(),
   getGlobalIndexStatus: vi.fn(),
   listScanRoots: vi.fn(),
   listManagedScopes: vi.fn(),
@@ -175,7 +177,9 @@ function configureHealth(overrides: {
 }
 
 function resetStores() {
-  useFileLibraryStore.setState({ scope: { kind: "all" }, stats: stats(), isClassifyingWithAI: false, aiClassificationProgress: null });
+  useManagedScope.setState({ scope: { kind: "all" } });
+  apiMocks.getStatsSummary.mockResolvedValue(stats());
+  apiMocks.queryFileLibraryV2.mockResolvedValue({ files: [] });
   useScanManagerStore.setState({
     selectedFolders: [],
     isScanning: false,
@@ -294,14 +298,14 @@ describe("Overview durable health integration", () => {
     ["darwin", "macos", "/note.txt", "/"]
   ] as const)("opens the recent file's root on %s and selects only after admission", async (platform, runtime, path, parent) => {
     configureHealth({});
-    apiMocks.getPagedFiles.mockResolvedValueOnce({
-      files: [{ id: "root-note", name: "note.txt", path, extension: "txt", file_type: "Document", size: 1, modified_at: "2026-12-01" }]
+    apiMocks.getFileLibraryDetail.mockResolvedValue({ id: "root-note", path });
+    apiMocks.queryFileLibraryV2.mockResolvedValueOnce({
+      files: [{ id: "root-note", name: "note.txt", displayDirectory: parent, extension: "txt", fileType: "Document", size: 1, modifiedAt: 100 }]
     });
     const controller = new FileLibraryExperienceController();
     const onError = vi.fn();
     const open = vi.spyOn(fileWorkspaceApi, "browseOpen").mockRejectedValueOnce(new Error("private path"));
     vi.spyOn(fileWorkspaceApi, "browseDispose").mockResolvedValue(undefined);
-    const select = vi.spyOn(useFileLibraryStore.getState(), "setSelectedFileId").mockImplementation(() => {});
     const explicit = vi.spyOn(useFileLibrarySelectionStore.getState(), "setExplicit").mockImplementation(() => {});
     const detail = vi.spyOn(useFileLibraryInspectorStore.getState(), "loadDetail")
       .mockResolvedValue({ status: "superseded", requestEpoch: 1 });
@@ -312,7 +316,6 @@ describe("Overview durable health integration", () => {
     expect(controller.workspace.getState().suspended).toBe(false);
     expect(button.querySelector(".overview-file-name > span")?.textContent).toBe(parent);
     expect(onError).toHaveBeenCalledWith(t("wbNavigationFailed"));
-    expect(select).not.toHaveBeenCalled();
     expect(explicit).not.toHaveBeenCalled();
     expect(detail).not.toHaveBeenCalled();
 
@@ -331,7 +334,6 @@ describe("Overview durable health integration", () => {
     await act(async () => { button.click(); });
     expect(controller.getState().workspace.session.currentTarget).toMatchObject({ kind: "browse", pathRef: { id: "root" } });
     expect(onError).toHaveBeenCalledTimes(1);
-    expect(select).toHaveBeenCalledWith("root-note");
     expect(explicit).toHaveBeenCalledWith(["root-note"], "root-note", -1);
     expect(detail).toHaveBeenCalledWith("root-note");
   });
@@ -607,7 +609,7 @@ describe("Overview durable health integration", () => {
 
   it("uses persisted plan summary when effectiveSummary is deferred", async () => {
     configureHealth();
-    useFileLibraryStore.setState({ stats: stats({ needsConfirmation: 99 }) });
+    apiMocks.getStatsSummary.mockResolvedValue(stats({ needsConfirmation: 99 }));
     useOrganizationPlanStore.setState({ activePlan: reviewPlan, plans: [reviewPlan] });
     await renderOverview();
     expect(priorityTitle()).toBe("有 4 项需要你确认");

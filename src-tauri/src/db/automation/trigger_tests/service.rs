@@ -118,6 +118,78 @@ fn prepare_local_analysis(f: &Fixture) {
 }
 
 #[test]
+fn waiting_for_index_is_not_a_consent_failure_or_an_execution() {
+    let f = Fixture::new();
+    f.set_watcher_roots(vec![watcher_root_setting("root", "/tmp")]);
+    prepare_local_analysis(&f);
+    let db = f.db();
+    db.conn()
+        .unwrap()
+        .execute("UPDATE global_entries SET is_stale=1", [])
+        .unwrap();
+    let _intent = intent(
+        &f,
+        trigger(json!({"version":2,"kind":"managed_scope_change"})),
+    );
+    revise_root(db, "root", 10);
+    assert_eq!(db.select_automation_trigger(100).unwrap().1, Some(105));
+    let cause = db.select_automation_trigger(105).unwrap().0.unwrap();
+    let run = db.run_automation_intent_automatic(&cause).unwrap();
+    assert_eq!(run.status, "completed");
+    assert_eq!(
+        run.analysis_blocker_code.as_deref(),
+        Some("automation_index_pending")
+    );
+    assert_eq!(run.queued_analysis_count, 0);
+    assert!(run.requires_plan_refresh);
+    let plan = db
+        .get_organization_plan(run.result_plan_id.as_deref().unwrap())
+        .unwrap();
+    assert_eq!(plan.summary.accepted, 0);
+    assert_eq!(
+        db.conn()
+            .unwrap()
+            .query_row("SELECT COUNT(*) FROM ai_jobs", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+}
+
+#[test]
+fn manual_reanalysis_never_adopts_disabled_membership_or_revives_cancelled_jobs() {
+    let f = Fixture::new();
+    prepare_local_analysis(&f);
+    let db = f.db();
+    let admit = || {
+        let mut conn = db.conn().unwrap();
+        let tx = conn.transaction().unwrap();
+        let count =
+            crate::global_index::enqueue_managed_ai_for_library_files(&tx, ["file"], true).unwrap();
+        tx.commit().unwrap();
+        count
+    };
+    db.conn()
+        .unwrap()
+        .execute("UPDATE managed_entries SET enabled=0", [])
+        .unwrap();
+    assert_eq!(admit(), 0);
+    db.conn()
+        .unwrap()
+        .execute("UPDATE managed_entries SET enabled=1", [])
+        .unwrap();
+    assert_eq!(admit(), 1);
+    assert_eq!(db.cancel_managed_ai_queue().unwrap(), 1);
+    assert_eq!(admit(), 0);
+    assert_eq!(
+        db.conn()
+            .unwrap()
+            .query_row("SELECT status FROM ai_jobs", [], |r| r.get::<_, String>(0))
+            .unwrap(),
+        "canceled"
+    );
+}
+
+#[test]
 fn managed_change_keeps_partial_admission_and_blocker_on_replay() {
     let f = Fixture::new();
     f.set_watcher_roots(vec![watcher_root_setting("root", "/tmp")]);
@@ -150,7 +222,7 @@ fn managed_change_keeps_partial_admission_and_blocker_on_replay() {
     assert!(run.requires_plan_refresh);
     assert_eq!(
         run.analysis_blocker_code.as_deref(),
-        Some("managed_scope_missing")
+        Some("automation_index_pending")
     );
     let plan = db
         .get_organization_plan(run.result_plan_id.as_deref().unwrap())
@@ -173,6 +245,51 @@ fn managed_change_keeps_partial_admission_and_blocker_on_replay() {
             )
             .unwrap(),
         1
+    );
+    // Index catch-up publishes through the normal queue, without replaying
+    // orchestration, editing the review plan or dispatching an operation.
+    let volume: String = db
+        .conn()
+        .unwrap()
+        .query_row("SELECT volume_id FROM global_entries LIMIT 1", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    let entry = crate::global_index::GlobalEntryInput {
+        volume_id: volume,
+        platform_file_id: "late".into(),
+        parent_platform_file_id: "parent".into(),
+        name: "unindexed.txt".into(),
+        path: "/tmp/unindexed.txt".into(),
+        extension: "txt".into(),
+        is_directory: false,
+        size: 10,
+        created_at_fs: Some(1),
+        modified_at_fs: Some(1),
+        file_attributes: 0,
+        is_hidden: false,
+        is_system: false,
+        source_provider: "recursive_fallback".into(),
+        last_seen_at: 2,
+    };
+    for _ in 0..2 {
+        db.upsert_global_entries_batch(std::slice::from_ref(&entry))
+            .unwrap();
+    }
+    assert_eq!(
+        db.conn()
+            .unwrap()
+            .query_row(
+                "SELECT COUNT(*) FROM ai_jobs WHERE status='pending'",
+                [],
+                |r| r.get::<_, i64>(0)
+            )
+            .unwrap(),
+        2
+    );
+    assert_eq!(
+        db.get_organization_plan(&plan.id).unwrap().revision,
+        plan.revision
     );
 }
 

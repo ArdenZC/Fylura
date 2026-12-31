@@ -278,8 +278,6 @@ const explicitContracts: CommandContract[] = [
     "get_runtime_capabilities",
   ]),
   ...groupedContracts("READ_ONLY", "none", "src-tauri/src/db/commands.rs", [
-    "search_files",
-    "get_paged_files",
     "get_operation_previews_for_scope",
     "get_operation_previews_by_file_ids",
     "get_manual_move_operation_preview",

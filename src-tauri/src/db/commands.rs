@@ -23,41 +23,6 @@ pub fn insert_file<R: Runtime>(
 }
 
 #[tauri::command]
-pub fn search_files(
-    db: State<'_, Database>,
-    query: String,
-    limit: Option<u32>,
-    scope: Option<LibraryScope>,
-) -> Result<Vec<FileRecordDto>, String> {
-    match scope.as_ref() {
-        Some(scope) => db
-            .search_files_in_scope(&query, limit, scope)
-            .map_err(command_error),
-        None => db.search_files(&query, limit).map_err(command_error),
-    }
-}
-
-#[tauri::command]
-pub fn get_paged_files(
-    db: State<'_, Database>,
-    limit: Option<u32>,
-    offset: Option<u32>,
-    query: Option<String>,
-    scope: Option<LibraryScope>,
-    filter: Option<FileLibraryFilter>,
-) -> Result<PagedFilesResult, String> {
-    let scope = scope.unwrap_or(LibraryScope::All);
-    db.get_paged_files_in_scope_with_filter(
-        limit,
-        offset,
-        query.as_deref(),
-        &scope,
-        filter.as_ref(),
-    )
-    .map_err(command_error)
-}
-
-#[tauri::command]
 pub fn query_file_library_v2<R: Runtime>(
     window: WebviewWindow<R>,
     db: State<'_, Database>,
@@ -607,54 +572,6 @@ pub fn delete_user_rule_v2<R: Runtime>(
 ) -> Result<RuleCatalogStateDto, String> {
     require_main_window(&window)?;
     db.delete_user_rule_v2(request).map_err(command_error)
-}
-
-#[tauri::command]
-pub async fn execute_rules_on_inbox<R: Runtime>(
-    window: WebviewWindow<R>,
-    db: State<'_, Database>,
-    rules: Vec<Rule>,
-) -> Result<RuleExecutionSummary, String> {
-    require_main_window(&window)?;
-    let db = db.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || db.execute_rules_on_inbox(rules))
-        .await
-        .map_err(|error| error.to_string())?
-        .map_err(command_error)
-}
-
-#[tauri::command]
-pub async fn execute_rules_for_paths<R: Runtime>(
-    window: WebviewWindow<R>,
-    db: State<'_, Database>,
-    paths: Vec<String>,
-    rules: Vec<Rule>,
-) -> Result<RuleExecutionSummary, String> {
-    require_main_window(&window)?;
-    let db = db.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || db.execute_rules_for_paths(&paths, rules))
-        .await
-        .map_err(|error| error.to_string())?
-        .map_err(command_error)
-}
-
-#[tauri::command]
-pub async fn execute_rules_for_scope<R: Runtime>(
-    window: WebviewWindow<R>,
-    db: State<'_, Database>,
-    scope: LibraryScope,
-    rules: Vec<Rule>,
-    mode: Option<RuleExecutionMode>,
-) -> Result<RuleExecutionSummary, String> {
-    require_main_window(&window)?;
-    let db = db.inner().clone();
-    let mode = mode.unwrap_or_default();
-    tauri::async_runtime::spawn_blocking(move || {
-        db.execute_rules_for_scope_with_mode(&scope, rules, mode)
-    })
-    .await
-    .map_err(|error| error.to_string())?
-    .map_err(command_error)
 }
 
 #[tauri::command]

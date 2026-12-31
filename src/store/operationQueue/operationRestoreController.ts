@@ -11,7 +11,7 @@ import {
 } from "../../views/history/historyModel";
 import type { RestoreConfirmationOutcome } from "../useOperationQueueStore";
 import { useAppStore } from "../useAppStore";
-import { useFileLibraryStore } from "../useFileLibraryStore";
+import { refreshManagedViews } from "../managedScope";
 import type { OperationQueueControllerContext } from "./controllerTypes";
 import { mergeOperationLogs } from "./selectors";
 import {
@@ -145,7 +145,7 @@ export async function confirmOperationRestore(
       const selectedId = explicitSingleSelectionId(useFileLibrarySelectionStore.getState().selection);
       if (selectedId && sameJournalLibraryPath(selectedId, log.path_after)) await refreshRenamedSelection(selectedId, log.path_before);
     }
-    await useFileLibraryStore.getState().refresh(useAppStore.getState().searchQuery).catch(() => undefined);
+    await refreshManagedViews().catch(() => undefined);
     const previewScope = get().previewScope;
     if (previewScope) await get().refreshPreviewsForScope(previewScope).catch(() => undefined);
     if (summary.canceled > 0 && summary.restored === 0 && summary.failed === 0 && summary.missing === 0) {

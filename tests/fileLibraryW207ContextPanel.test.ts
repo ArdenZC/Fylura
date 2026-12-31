@@ -12,7 +12,7 @@ import {
 } from "../src/fileWorkspace";
 import { makeTranslator } from "../src/i18n";
 import { explicitSingleSelectionId } from "../src/store/useFileLibraryV2Store";
-import { libraryInspectorContentKind, type FileLibraryInspectorProps } from "../src/views/vault/components/FileLibraryInspector";
+import { libraryInspectorContentKind, type FileLibraryInspectorProps } from "../src/views/fileLibrary/context/FileLibraryInspector";
 import { WorkspaceCommandBar } from "../src/views/fileLibrary/FileLibraryWorkspace";
 import { ContextPanel } from "../src/views/fileLibrary/context/ContextPanel";
 import { ContextPanelPresentationProvider } from "../src/views/fileLibrary/context/contextPanelPresentation";

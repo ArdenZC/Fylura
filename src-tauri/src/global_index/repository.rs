@@ -3396,6 +3396,7 @@ pub(super) fn managed_scope_still_matches(
         .is_some_and(|scope| scope.id == expected))
 }
 
+#[cfg(test)]
 pub(crate) fn enqueue_ai_jobs_for_entry(
     transaction: &Transaction<'_>,
     entry_id: &str,
@@ -3405,64 +3406,70 @@ pub(crate) fn enqueue_ai_jobs_for_entry(
     enqueue_ai_jobs_for_entry_with_scopes(transaction, entry_id, entry, &scopes)
 }
 
-pub(crate) fn enqueue_managed_ai_for_library_files(
+/// Both plan analysis and explicit classification resolve current, non-stale
+/// library ids inside the same queue transaction. Never trust a cached path.
+pub(crate) fn enqueue_managed_ai_for_library_files<'a>(
     transaction: &Transaction<'_>,
-    file_ids: &[String],
-) -> Result<(usize, bool), DbError> {
-    let mut queued = 0usize;
-    let mut has_eligible_pending_work = false;
-    for file_id in file_ids {
-        let path = transaction
-            .query_row(
-                "SELECT path FROM files WHERE id = ?1 AND is_stale = 0",
-                params![file_id],
-                |row| row.get::<_, String>(0),
-            )
-            .optional()?;
-        let Some(path) = path else {
+    file_ids: impl IntoIterator<Item = &'a str>,
+    force: bool,
+) -> Result<usize, DbError> {
+    let scopes = load_enabled_scope_policies(transaction)?;
+    if scopes.is_empty() {
+        return Ok(0);
+    }
+    let mut queued = 0;
+    let mut file =
+        transaction.prepare("SELECT path FROM files WHERE id=?1 AND is_stale=0 AND is_dir=0")?;
+    let mut current=transaction.prepare(
+        "SELECT entry.volume_id, entry.platform_file_id, entry.parent_platform_file_id, entry.name,
+         entry.path, entry.extension, entry.is_directory, entry.size, entry.created_at_fs, entry.modified_at_fs,
+         entry.file_attributes, entry.is_hidden, entry.is_system, entry.source_provider, entry.last_seen_at, entry.id
+         FROM global_entries entry JOIN global_volumes volume ON volume.id=entry.volume_id
+         WHERE entry.path_normalized=?1 AND entry.is_stale=0 AND entry.is_directory=0
+         AND volume.enabled=1 AND (volume.platform!='windows' OR volume.scope_authorization_state='authorized')
+         AND entry.scope_decision IN ('include','undetermined')
+         AND EXISTS (SELECT 1 FROM managed_entries membership
+                     WHERE membership.global_entry_id=entry.id
+                       AND membership.managed_scope_id=?2 AND membership.enabled=1)
+         ORDER BY entry.last_seen_at DESC,entry.id LIMIT 1")?;
+    for id in file_ids {
+        let Some(path) = file
+            .query_row([id], |row| row.get::<_, String>(0))
+            .optional()?
+        else {
             continue;
         };
         let normalized = normalize_path(&path);
-        let entry = transaction
-            .query_row(
-                "SELECT id, volume_id, platform_file_id, parent_platform_file_id, name,
-                        path, extension, is_directory, size, created_at_fs, modified_at_fs,
-                        file_attributes, is_hidden, is_system, source_provider, last_seen_at
-                 FROM global_entries WHERE path_normalized = ?1 AND is_stale = 0
-                 ORDER BY last_seen_at DESC, id LIMIT 1",
-                params![normalized],
-                |row| {
-                    let id = row.get::<_, String>(0)?;
-                    let input = GlobalEntryInput {
-                        volume_id: row.get(1)?,
-                        platform_file_id: row.get(2)?,
-                        parent_platform_file_id: row.get(3)?,
-                        name: row.get(4)?,
-                        path: row.get(5)?,
-                        extension: row.get(6)?,
-                        is_directory: row.get::<_, i64>(7)? != 0,
-                        size: row.get(8)?,
-                        created_at_fs: row.get(9)?,
-                        modified_at_fs: row.get(10)?,
-                        file_attributes: row.get(11)?,
-                        is_hidden: row.get::<_, i64>(12)? != 0,
-                        is_system: row.get::<_, i64>(13)? != 0,
-                        source_provider: row.get(14)?,
-                        last_seen_at: row.get(15)?,
-                    };
-                    Ok((id, input))
-                },
-            )
-            .optional()?;
-        let Some((entry_id, input)) = entry else {
+        let Some(scope) = scopes
+            .iter()
+            .find(|scope| path_is_within(&normalized, &scope.path))
+        else {
             continue;
         };
-        if enqueue_ai_jobs_for_entry(transaction, &entry_id, &input)? {
-            has_eligible_pending_work = true;
+        if !scope.allow_local_ai && !scope.allow_cloud_ai {
+            continue;
+        }
+        let Some((entry_id, input)) = current
+            .query_row(params![normalized, scope.id], |row| {
+                Ok((row.get::<_, String>(15)?, global_entry_input_from_row(row)?))
+            })
+            .optional()?
+        else {
+            continue;
+        };
+        if force {
+            transaction.execute(
+                "UPDATE ai_jobs SET status='stale', completed_at=?3, last_error='manual_reanalysis_requested'
+                 WHERE global_entry_id=?1 AND managed_scope_id=?2 AND input_fingerprint=?4
+                 AND status IN ('completed','failed','blocked_by_policy')
+                 AND NOT EXISTS (SELECT 1 FROM ai_analysis_state WHERE global_entry_id=?1 AND user_corrected=1)",
+                params![entry_id,scope.id,unix_now(),metadata_fingerprint(&input)])?;
+        }
+        if enqueue_ai_jobs_for_entry_with_scopes(transaction, &entry_id, &input, &scopes)? {
             queued += 1;
         }
     }
-    Ok((queued, has_eligible_pending_work))
+    Ok(queued)
 }
 
 enum EntryRetirement {
@@ -3536,7 +3543,7 @@ pub(crate) fn enqueue_ai_jobs_for_entry_with_scopes(
             r#"
             INSERT INTO managed_entries (id, global_entry_id, managed_scope_id, enabled, created_at, updated_at)
             VALUES (?1, ?2, ?3, 1, ?4, ?4)
-            ON CONFLICT(global_entry_id, managed_scope_id) DO UPDATE SET enabled = 1, updated_at = excluded.updated_at
+            ON CONFLICT(global_entry_id, managed_scope_id) DO UPDATE SET enabled = 1, updated_at = excluded.updated_at WHERE managed_entries.enabled <> 1
             "#,
             params![managed_entry_id, entry_id, scope_id, unix_now()],
         )?;

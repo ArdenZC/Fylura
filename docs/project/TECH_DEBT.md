@@ -6,12 +6,12 @@ Statuses: `open`, `planned`, `blocked`, `retiring`, `closed`.
 
 | ID | Area | Status | Debt / reason | Exit condition |
 | --- | --- | --- | --- | --- |
-| TD-001 | File Library | open | `useFileLibraryStore` has become a broad compatibility umbrella for scope/stats/scan/AI/legacy list concerns while Query V2 owns managed-library querying | No production imports depend on its legacy facts; affected flows use owning durable projections; focused mounted regressions and full relevant gates pass |
+| TD-001 | File Library | retiring | Phase 2 removed all 16 importing files’ dependencies on `useFileLibraryStore`. Query V2, selection, scan, worker and operation projections own the migrated paths. | Mounted, navigation, paging and browser tests passed locally. Close after the full applicable gates for the integrated candidate pass. |
 | TD-002 | Runtime | open | `AppRuntimeProviders` coordinates too many unrelated lifecycle effects | Ownership split into focused runtime controllers/providers with one composition root and no duplicate lifecycle authority |
 | TD-003 | Watcher | retiring | R05 removed the renderer adapter, path mutation commands and both mode switches. Both targets use the same Rust listener. | Confirm installed Windows and Apple Silicon event delivery, remount, sleep and retry behavior. The former adapter needed the same native listener and could not recover a failed listener. |
 | TD-004 | Operations | closed | Removed the unused renderer preview constructor and store method in R01 | No production callers. The callback regression uses an authoritative result with a partial page. Architecture tests guard both removals. |
-| TD-005 | Organize/Operations | open | `useOrganizeDecisionStore` remains an edited-name compatibility bridge | Edited-name propagation lives in authoritative operation intent/preview projection; no production caller remains; replacement regression proves continuity |
-| TD-006 | Managed AI | open | `global_index/legacy_queue.rs` remains an adapter into the durable managed-AI queue | Production classification/cancel paths use final queue API directly and old durable rows retain tested migration/repair coverage |
+| TD-005 | Organize/Operations | closed | Phase 2 removed the sole queue → `useOrganizeDecisionStore` write and its dead decision model. | Met in source. Plan revisions own persisted edits. Preview overrides stay with the current intent. Rename, rejection, refreshed intent and execution tests pass. |
+| TD-006 | Managed AI | closed | Phase 2 removed `legacy_queue.rs`. Classification and plan analysis use the repository enqueue operation. Worker cancellation and recovery use the same durable jobs. | Met for adapter retirement. Existing-row reopen, disabled membership, restart, cancellation, stale claim, migration and unrelated-job tests pass. Real ACL and provider acceptance remain separate N10 checks. |
 | TD-007 | Design system | open | legacy token aliases remain in production callers | Production/reference search shows no alias usage except migration notes; supported visual states pass |
 | TD-008 | Rust modules | open | several domain modules are very large and mix orchestration with submodules | Module boundaries are documented and extracted around stable responsibilities without changing durable authority or measurable behavior |
 | TD-009 | Windows platform | planned | Windows filesystem safety is mature but less explicitly packaged behind a platform module than macOS | A reviewed platform-boundary refactor preserves existing handle-bound safety and all Windows mutation/recovery tests |
@@ -20,13 +20,17 @@ Statuses: `open`, `planned`, `blocked`, `retiring`, `closed`.
 | TD-012 | Build assets | open | W5-02 now provides exact supported-platform package evidence, so packaging itself no longer blocks evaluation; legacy/one-off brand or installer assets may still be obsolete, but deletion could affect real consumers | Exact supported-platform packaging remains green **and** repository search/caller-equivalence proves each candidate asset has no required consumer before deletion |
 | TD-013 | Evidence ownership | closed | completion evidence was duplicated across V4.3 execution, macOS QA and historical closeouts | G1B established the current evidence index and marked historical records as evidence-only without deleting them |
 | TD-014 | macOS Safe Trash | closed | Schema-34 cleanup identity encoding required a compatibility field for macOS source/Claim physical identity; Schema 35 now stores explicit source volume with raw source/Trash/Claim file IDs and keeps ambiguous historical evidence fail closed | Closed by PR #176 at `master@d7c96c1481caf5105ce82702ca95c2998d83b6cf`: the separately authorized migration normalized only provable historical identity, preserved untagged/mixed/conflicting rows without trust promotion, retired the runtime tagged adapter, preserved Restore/non-macOS semantics, and passed exact-head migration, rollback, recovery, macOS native/race and Windows coverage |
-| TD-015 | File Library compatibility retirement | open | The W2 application route now uses `FileLibraryWorkspace`, but post-W2 Library Mode still intentionally consumes legacy Vault compatibility modules/components (`views/vault/components`, `useLibraryContentCompatibility`) and `VaultView` remains in the production tree/export surface. W2-12 therefore cannot prove the W2-01 compatibility surface has zero production consumers. | A separately reviewed post-W2 retirement task enumerates every remaining compatibility caller, moves each behavior to its durable owning module without changing Query V2/LibrarySelectionV1 authority, proves behavior/real-browser equivalence, confirms no production caller remains, and only then removes the legacy compatibility surface. |
+| TD-015 | File Library compatibility retirement | retiring | Phase 2 removed Vault exports and the old list, model, layout and compatibility callers. Nine modules moved to File Library or Cleanup ownership. | Browser checks for Library and Browse passed locally. Independent post-W2 retirement review remains due. Keep the live Duplicate Copy Review preview until a verified replacement exists. |
 
 ## W5 package-evidence reclassification
 
 W5-02 produced fresh exact-tree Windows NSIS and Apple-Silicon DMG package evidence for the accepted release-hardening tree. That satisfies the specific packaging prerequisite that kept TD-012 `blocked` during W5-01.
 
 TD-012 is therefore now `open`, not `blocked`. It is **not closed** and no asset is authorized for deletion merely because packaging passed. The second half of its exit condition — exact consumer/equivalence proof for each deletion candidate — still applies. TD-012 does not preempt the active W5 release sequence.
+
+## Pre-release phase 2 evidence
+
+See the [phase 2 handoff](../remediation/LEGACY_RETIREMENT_PLAN.md#pre-release-phase-2) for caller counts, scope and checks. The following W2 and W3 entries describe their original decisions.
 
 ## W2-12 debt audit
 
@@ -38,7 +42,7 @@ No unrelated debt item is closed merely because W2 closes. `RECENT_AUTHORITY_MIS
 
 W3 Preview Platform starts while TD-015 remains **open**.
 
-The current Library Preview path is one concrete part of that compatibility surface: Library Mode still reaches the Vault `FileLibraryPreviewDialog`/Inspector compatibility path, and the Inspector may use the existing macOS Quick Look thumbnail compatibility flow. W3 is authorized to replace these **preview-specific callers** with the shared W1/W3 Preview Core + Zen Host path when the owning W3 Track proves focused behavioral/real-browser equivalence.
+At W3 activation, Library Mode still reached the Vault `FileLibraryPreviewDialog`/Inspector compatibility path, and the Inspector may use the existing macOS Quick Look thumbnail compatibility flow. W3 is authorized to replace these **preview-specific callers** with the shared W1/W3 Preview Core + Zen Host path when the owning W3 Track proves focused behavioral/real-browser equivalence.
 
 That narrow retirement does **not** close TD-015 by itself. TD-015 closes only when its broader exit condition is satisfied for every remaining File Library/Vault compatibility caller.
 

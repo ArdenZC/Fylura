@@ -208,6 +208,10 @@ export function createFileLibraryProjection() {
       try {
         const response = await executeLibraryQuery(nextSpec, FILE_LIBRARY_V2_PAGE_SIZE, null, epoch);
         if (epoch !== get().requestEpoch) return;
+        if (response.files.length > FILE_LIBRARY_V2_PAGE_SIZE
+          || (response.hasMore && (!response.nextCursor || !response.files.length))) {
+          throw new Error("library_snapshot_expired");
+        }
         useFileLibraryQueryStore.getState().applyResponse(response);
         set({
           files: response.files,
@@ -267,14 +271,16 @@ export function createFileLibraryProjection() {
           epoch
         );
         if (epoch !== get().requestEpoch) return;
-        useFileLibraryQueryStore.getState().applyResponse(response);
-        if (response.resultState === "snapshot_expired") {
-          set({ isLoading: false, activeQueryKey: null, error: "library_snapshot_expired", resultState: response.resultState });
-          if (useFileLibrarySelectionStore.getState().selection?.kind === "all_matching") {
-            useFileLibrarySelectionStore.getState().clear();
-          }
-          return;
+        const query = useFileLibraryQueryStore.getState();
+        const pageIds = new Set(response.files.map((file) => file.id));
+        if (response.resultState === "snapshot_expired"
+          || response.queryFingerprint !== query.fingerprint || response.snapshotRevision !== query.snapshotRevision
+          || response.files.length > FILE_LIBRARY_V2_PAGE_SIZE
+          || (response.hasMore && (!response.nextCursor || response.nextCursor === cursor || !pageIds.size))
+          || pageIds.size !== response.files.length || get().files.some((file) => pageIds.has(file.id))) {
+          throw new Error("library_snapshot_expired");
         }
+        query.applyResponse(response);
         set((state) => ({
           files: [...state.files, ...response.files],
           totalCount: response.totalCount ?? state.totalCount,
@@ -294,6 +300,8 @@ export function createFileLibraryProjection() {
           isLoading: false,
           activeQueryKey: null,
           error: message,
+          hasMore: false,
+          nextCursor: null,
           resultState: message.includes("library_snapshot_expired") ? "snapshot_expired" : "failed"
         });
         if (message.includes("library_snapshot_expired") && useFileLibrarySelectionStore.getState().selection?.kind === "all_matching") {
@@ -627,15 +635,6 @@ export function selectionContainsFileId(selection: LibrarySelectionV1 | null, fi
   return selection.kind === "explicit"
     ? selectionMembership(selection.fileIds).has(fileId)
     : !selectionMembership(selection.excludedFileIds).has(fileId);
-}
-
-export function buildLegacySearchSpec(scope: FileLibraryScopeV2, text: string): FileQuerySpecV2 {
-  return {
-    scope,
-    text: text.trim() || null,
-    filters: { ...emptyFileQueryFilters },
-    sort: { kind: text.trim() ? "relevance" : "modified", direction: "desc" }
-  };
 }
 
 export function sortForLibrary(kind: FileLibrarySortV2["kind"], direction: FileLibrarySortV2["direction"]): FileLibrarySortV2 {

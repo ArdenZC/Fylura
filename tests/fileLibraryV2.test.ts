@@ -52,13 +52,13 @@ function request(overrides: Partial<FileQueryRequestV2> = {}): FileQueryRequestV
 
 describe("Task 05 File Library Query V2 contracts", () => {
   it("keeps query, summary/detail, selection, tags and Saved Views server-authoritative", () => {
-    const vault = read("src/views/vault/VaultView.tsx");
+    const libraryMode = read("src/views/fileLibrary/library/LibraryMode.tsx");
     const store = read("src/store/useFileLibraryV2Store.ts");
     const library = read("src-tauri/src/db/queries/library/mod.rs");
     const commands = read("src-tauri/src/db/commands.rs");
 
-    expect(vault).not.toContain("collectLibraryPages");
-    expect(vault).not.toContain("getPagedFiles");
+    expect(libraryMode).not.toContain("collectLibraryPages");
+    expect(libraryMode).not.toContain("getPagedFiles");
     expect(store).toContain("queryFileLibraryV2");
     expect(store).toContain("useFileLibraryQueryStore");
     expect(store).toContain("useFileLibraryResultStore");

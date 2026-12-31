@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
 const targetFiles = {
-  assetCard: "src/views/vault/AssetCard.tsx",
+  inspector: "src/views/fileLibrary/context/FileLibraryInspector.tsx",
   previewFileRow: "src/views/timeline/PreviewFileRow.tsx",
   timeline: "src/views/timeline/TimelineView.tsx"
 } as const;
@@ -33,15 +33,15 @@ describe("TD-007-P1 bounded token caller migration", () => {
   });
 
   it("uses the existing semantic roles for each migrated presentation concern", () => {
-    const assetCard = read(targetFiles.assetCard);
+    const inspector = read(targetFiles.inspector);
     const previewFileRow = read(targetFiles.previewFileRow);
     const timeline = read(targetFiles.timeline);
 
-    expect(assetCard).toContain("var(--zc-surface-subtle)");
-    expect(assetCard).toContain("var(--zc-text-primary)");
-    expect(assetCard).toContain("var(--zc-text-secondary)");
-    expect(assetCard).toContain("var(--zc-text-tertiary)");
-    expect(assetCard).toContain("var(--zc-border)");
+    expect(inspector).toContain("var(--zc-surface-subtle)");
+    expect(inspector).toContain("var(--zc-text-primary)");
+    expect(inspector).toContain("var(--zc-text-secondary)");
+    expect(inspector).toContain("var(--zc-text-tertiary)");
+    expect(inspector).toContain("var(--zc-divider)");
 
     expect(previewFileRow).toContain("var(--zc-text-secondary)");
     expect(previewFileRow).toContain("var(--zc-text-tertiary)");
@@ -49,18 +49,18 @@ describe("TD-007-P1 bounded token caller migration", () => {
     expect(previewFileRow).toContain("../fileLibrary/presentation/fileLibraryPresentation");
 
     expect(timeline).toContain("var(--zc-text-secondary)");
-    expect(timeline).toContain("var(--zc-border)");
+    expect(timeline).toContain("var(--zc-divider)");
     expect(timeline).toContain("focusVisibleState");
   });
 
   it("keeps selection, focus and operation authority boundaries intact", () => {
-    const assetCard = read(targetFiles.assetCard);
+    const inspector = read(targetFiles.inspector);
     const previewFileRow = read(targetFiles.previewFileRow);
     const timeline = read(targetFiles.timeline);
-    expect(assetCard).toContain("aria-pressed={isSelected}");
-    expect(assetCard).toContain("isSelected && selectedSurface");
-    expect(assetCard).not.toContain("border-[var(--zc-primary)] bg-[var(--zc-surface-selected)]");
-    expect(assetCard).toContain("focusVisibleState");
+    expect(read("src/views/fileLibrary/list/SharedFileList.tsx")).toContain("aria-selected={selected}");
+    expect(inspector).toContain("selectedSurface");
+    expect(inspector).not.toContain("border-[var(--zc-primary)] bg-[var(--zc-surface-selected)]");
+    expect(inspector).toContain("focusVisibleState");
     expect(previewFileRow).toContain("resolvePreviewEligibility");
     expect(previewFileRow).toContain("riskLabel(preview.risk_level, t)");
     expect(timeline).not.toContain("useFileLibraryStore");

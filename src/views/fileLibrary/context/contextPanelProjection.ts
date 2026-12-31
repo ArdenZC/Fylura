@@ -5,7 +5,7 @@ import type {
 import type { Language } from "../../../i18n";
 import type { Translator } from "../../../types/ui";
 import type { BrowsePresentationEntry } from "../presentation/contracts";
-import type { FileLibraryInspectorProps } from "../../vault/components/FileLibraryInspector";
+import type { FileLibraryInspectorProps } from "./FileLibraryInspector";
 
 export type ContextPanelContentKind = "none" | "inspector" | "selection-summary";
 

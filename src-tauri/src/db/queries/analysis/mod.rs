@@ -385,7 +385,7 @@ impl Database {
         let scope_json = serde_json::to_string(&scope)?;
         let captured_at = current_unix_seconds();
         let (source_snapshot_json, source_snapshot_hash) =
-            analysis_source_snapshot(&tx, &scope, Some(captured_at))?;
+            analysis_source_snapshot(self, &tx, &scope, Some(captured_at))?;
 
         let existing = tx
             .query_row(
@@ -1009,7 +1009,8 @@ impl Database {
                 AnalysisPublishOutcome::CompletedWithWarnings
             });
         }
-        let (_snapshot_json, snapshot_hash) = analysis_source_snapshot(&tx, &run.scope, None)?;
+        let (_snapshot_json, snapshot_hash) =
+            analysis_source_snapshot(self, &tx, &run.scope, None)?;
         if snapshot_hash != run.source_snapshot_hash {
             finish_analysis_run_tx(
                 &tx,
@@ -1210,6 +1211,7 @@ impl Database {
         } else {
             None
         };
+        self.project_duplicate_coverage(&conn, findings.iter_mut())?;
         Ok(AnalysisFindingPageDto {
             run_revision,
             groups,
@@ -1266,12 +1268,12 @@ impl Database {
         );
         values.push(limit.into());
         values.push(offset.into());
-        let result = conn
+        let mut findings = conn
             .prepare(&sql)?
             .query_map(params_from_iter(values.iter()), analysis_finding_from_row)?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(DbError::from);
-        result
+            .collect::<Result<Vec<_>, _>>()?;
+        self.project_duplicate_coverage(&conn, findings.iter_mut())?;
+        Ok(findings)
     }
 
     pub(crate) fn count_analysis_findings_for_run(
@@ -1351,18 +1353,39 @@ impl Database {
         .map_err(DbError::from)
     }
 
+    fn project_duplicate_coverage<'a>(
+        &self,
+        conn: &Connection,
+        findings: impl Iterator<Item = &'a mut AnalysisFindingDto>,
+    ) -> Result<(), DbError> {
+        let mut duplicates = findings
+            .filter(|finding| {
+                finding.primary_subject_kind == "duplicate_group" && finding.status == "active"
+            })
+            .peekable();
+        if duplicates.peek().is_some() && !self.watcher_scope_covered(conn)? {
+            for finding in duplicates {
+                finding.status = "stale".into();
+                finding.executable = false;
+                finding.exact_reclaimable_bytes = None;
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn get_analysis_finding(
         &self,
         finding_id: &str,
     ) -> Result<Option<AnalysisFindingDto>, DbError> {
         let conn = self.conn()?;
-        conn.query_row(
+        let mut finding = conn.query_row(
             &format!("{ANALYSIS_FINDING_SELECT} LEFT JOIN analysis_finding_decisions AS d ON d.finding_key = f.finding_key WHERE f.id = ?1"),
             params![finding_id],
             analysis_finding_from_row,
         )
-        .optional()
-        .map_err(DbError::from)
+        .optional()?;
+        self.project_duplicate_coverage(&conn, finding.iter_mut())?;
+        Ok(finding)
     }
 
     pub(crate) fn list_analysis_finding_evidence(
@@ -1402,6 +1425,10 @@ impl Database {
         let mut conn = self.conn()?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let now = current_unix_seconds();
+        if tx.query_row("SELECT EXISTS(SELECT 1 FROM analysis_findings WHERE finding_key=?1 AND primary_subject_kind='duplicate_group')",
+            [finding_key], |row| row.get::<_, bool>(0))? && !self.watcher_scope_covered(&tx)? {
+            return Err(DbError::Validation("Duplicate evidence requires watcher reconciliation.".into()));
+        }
         let finding_exists: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM analysis_findings WHERE finding_key = ?1)",
             params![finding_key],
@@ -1582,6 +1609,8 @@ impl Database {
                 .ok_or_else(|| DbError::Validation("Cleanup AI finding disappeared; assessment was not published.".to_string()))?;
             let identity_snapshot_json = serde_json::to_string(&finding.identity_snapshot)?;
             if !detector_matches
+                || (finding.primary_subject_kind == "duplicate_group"
+                    && !self.watcher_scope_covered(&tx)?)
                 || finding.status != "active"
                 || finding.id != precondition.finding_id
                 || finding.finding_key != precondition.finding_key
@@ -1707,7 +1736,7 @@ impl Database {
 
     pub(crate) fn get_dedupe_authority(&self) -> Result<DedupeAuthorityDto, DbError> {
         let conn = self.conn()?;
-        query_dedupe_authority(&conn)
+        query_dedupe_authority(self, &conn)
     }
 }
 
@@ -1872,6 +1901,7 @@ fn scope_request_from_value(value: &Value) -> Result<AnalysisScopeRequest, DbErr
 }
 
 fn analysis_source_snapshot(
+    db: &Database,
     conn: &Connection,
     scope: &Value,
     captured_at: Option<i64>,
@@ -1923,16 +1953,13 @@ fn analysis_source_snapshot(
                 .cloned()
                 .unwrap_or_default()
         };
-        let authority = conn.query_row(
-            "SELECT revision, status, last_authoritative_run_id FROM dedupe_authority_state WHERE id = 1",
-            [],
-            |row| Ok(json!({"revision": row.get::<_, i64>(0)?, "status": row.get::<_, String>(1)?, "lastAuthoritativeRunId": row.get::<_, Option<String>>(2)?})),
-        )?;
+        let current = query_dedupe_authority(db, conn)?;
+        let authority = json!({"revision": current.revision, "status": current.status, "lastAuthoritativeRunId": current.last_authoritative_run_id});
         let mut root_values = Vec::with_capacity(roots.len());
         for root in roots {
             let root_id = root.as_str().unwrap_or_default();
             root_values.push(conn.query_row(
-                "SELECT id, enabled, last_successful_generation, watcher_revision, watcher_applied_revision, needs_reconciliation, watcher_rule_recovery_required, health_status FROM scan_roots WHERE id = ?1",
+                "SELECT id, enabled, last_successful_generation, watcher_revision, watcher_applied_revision, needs_reconciliation, watcher_rule_recovery_required, health_status, normalized_path FROM scan_roots WHERE id = ?1",
                 params![root_id],
                 |row| Ok(json!({
                     "rootId": row.get::<_, String>(0)?,
@@ -1940,7 +1967,8 @@ fn analysis_source_snapshot(
                     "lastSuccessfulGeneration": row.get::<_, Option<i64>>(2)?,
                     "watcherRevision": row.get::<_, i64>(3)?,
                     "watcherAppliedRevision": row.get::<_, i64>(4)?,
-                    "needsReconciliation": row.get::<_, i64>(5)? != 0,
+                    "needsReconciliation": row.get::<_, i64>(5)? != 0
+                        || !db.watcher_coverage.covers(&row.get::<_, String>(8)?),
                     "watcherRuleRecoveryRequired": row.get::<_, i64>(6)? != 0,
                     "healthStatus": row.get::<_, String>(7)?,
                 })),

@@ -102,7 +102,7 @@ describe("W2-10 interaction/accessibility/responsive integration contracts", () 
     expect(isFileLibraryFocusTarget(list)).toBe(true);
 
     const libraryMode = read("src/views/fileLibrary/library/LibraryMode.tsx");
-    const contentCompatibility = read("src/views/fileLibrary/library/useLibraryContentCompatibility.ts");
+    const contentCompatibility = read("src/views/fileLibrary/library/useLibraryContent.ts");
     expect(libraryMode).not.toContain("previewOpenEpoch.current !== closeEpoch");
     expect(libraryMode).not.toContain("previewOpenEpoch.current === closeEpoch");
     expect(contentCompatibility).not.toContain("requestAnimationFrame");

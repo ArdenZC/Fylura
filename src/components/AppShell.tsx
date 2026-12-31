@@ -1,3 +1,4 @@
+import { loadRecentFiles } from "../store/recentFiles";
 import {
   Brush,
   ChevronRight,
@@ -49,18 +50,18 @@ import { useWatcherStatusStore } from "../store/useWatcherStatusStore";
 import { deriveWatcherPresentation, watcherPresentationNeedsAttention } from "../utils/watcherPresentation";
 import { mountedLocations } from "../views/fileLibrary/navigation/mountedLocations";
 import { useFileManagementStore } from "../views/fileLibrary/management/fileManagementStore";
-import { useFileLibraryStore } from "../store/useFileLibraryStore";
+import { useManagedScope, useDashboardStats, defaultLibraryScope } from "../store/managedScope";
 import { useFileLibraryInspectorStore, useFileLibrarySelectionStore } from "../store/useFileLibraryV2Store";
 import { organizationPlanPendingReview, useOrganizationPlanStore } from "../store/useOrganizationPlanStore";
 import { useOperationQueueStore } from "../store/useOperationQueueStore";
 import { isActiveCleanupTrashItem, isActiveSafeTrashLog } from "../views/history/historyModel";
 import { useBackgroundIndexerStore } from "../store/useBackgroundIndexerStore";
 import { resolveAIProcessingMode, useAIProcessingModeStore, type AIProcessingModeState } from "../store/useAIProcessingModeStore";
-import type { DashboardStats, LibraryScope } from "../types/domain";
+import type { DashboardStats } from "../types/domain";
 import type { Translator, View } from "../types/ui";
 import { formatDate } from "../utils/format";
 import { cn, focusVisibleState, statusToast, toastTone } from "../utils/tw";
-import { libraryScopeLabel, readableError } from "../utils/viewHelpers";
+import { readableError } from "../utils/viewHelpers";
 import { projectAcceptedFileLibraryActivation } from "../utils/fileLibraryActivation";
 import { useSearchNavigationHandoff } from "../hooks/useSearchNavigationHandoff";
 import { useWindowsFolderHandoff } from "../hooks/useWindowsFolderHandoff";
@@ -193,8 +194,8 @@ export function AppShell() {
     firstOverview.current = false;
     if (!isSearchMode && platform === "win32" && language === "zh") return prepareWorkspaceText(t, initial);
   }, [isSearchMode, platform, language, t]);
-  const stats = useFileLibraryStore((state) => state.stats);
-  const scope = useFileLibraryStore((state) => state.scope);
+  const scope = useManagedScope((state) => view === "scanner" ? state.scope : defaultLibraryScope);
+  const stats = useDashboardStats(view === "scanner" ? scope : null);
   const sidebarHidden = useAppStore((state) => state.sidebarHidden);
   const sidebarRail = useAppStore((state) => state.sidebarRail);
   const setSidebarHidden = useAppStore((state) => state.setSidebarHidden);
@@ -226,8 +227,7 @@ export function AppShell() {
   const activeLabel = view === "automation"
     ? t("automationIntentWorkspaceTitle")
     : groups.flatMap((group) => group.items).find((item) => item.id === view)?.label ?? viewLabel(view, t);
-  const scopeText = libraryScopeLabel(scope, t("allIndexedFiles"), t("noFolderSelected"));
-  const headingDescription = viewDescription(view, stats, scope, scopeText, view === "preview" && executionIntent?.source === "organize" ? executionIntent.allowedPreviewIds.size : previewActionCount, t);
+  const headingDescription = viewDescription(view, stats, view === "preview" && executionIntent?.source === "organize" ? executionIntent.allowedPreviewIds.size : previewActionCount, t);
   const storedSidebarMode = resolveSidebarMode(sidebarHidden, sidebarRail);
   const narrow = useNarrowRail();
   const sidebarMode: SidebarMode = storedSidebarMode === "hidden"
@@ -348,7 +348,7 @@ export function AppShell() {
                       </ViewErrorBoundary>
                     </div>}
                     {view !== "library" && <ViewErrorBoundary key={view}>
-                      <AppViewContent view={view} />
+                      <AppViewContent view={view} stats={stats} />
                     </ViewErrorBoundary>}
                   </div>
                 </main>
@@ -468,7 +468,6 @@ function CommandLauncher({
   const isBackgroundIndexing = useBackgroundIndexerStore((state) => state.isBackgroundIndexing);
   const currentBackgroundRoot = useBackgroundIndexerStore((state) => state.currentRoot);
   const pendingBackgroundRoots = useBackgroundIndexerStore((state) => state.pendingRoots.length);
-  const setSelectedFileId = useFileLibraryStore((state) => state.setSelectedFileId);
   const openGlobalEntry = useOpenSearchParent();
   const [recentFiles, setRecentFiles] = useState<SpotlightRecentFileItem[]>([]);
   const activateFileLibraryFile = useCallback(
@@ -482,12 +481,9 @@ function CommandLauncher({
   useEffect(() => {
     if (standalone) return;
     let disposed = false;
-    void tauriApi.getPagedFiles(12, 0).then((res) => {
+    void loadRecentFiles().then((files) => {
       if (disposed) return;
-      const items = (res?.files ?? [])
-        .filter((item) => !item.is_stale)
-        .sort((a, b) => Date.parse(b.modified_at || "") - Date.parse(a.modified_at || ""))
-        .slice(0, 5)
+      const items = files
         .map((item) => ({
           id: item.id,
           name: item.name,
@@ -528,7 +524,6 @@ function CommandLauncher({
       continuation={continuation}
       inputRef={commandInputRef}
       setView={setView}
-      setSelectedFileId={setSelectedFileId}
       openGlobalEntry={openGlobalEntry}
       activateFileLibraryFile={activateFileLibraryFile}
       onFilterCurrentFolder={filterCurrentFolder}
@@ -974,9 +969,9 @@ function ViewLoading() {
   return <div role="status" className="zc-delayed-loading flex h-full min-h-32 items-center justify-center p-6 text-xs text-[var(--zc-text-tertiary)]"><span>{t("loading")}</span></div>;
 }
 
-const AppViewContent = memo(function AppViewContent({ view }: { view: View }) {
+const AppViewContent = memo(function AppViewContent({ view, stats }: { view: View; stats: DashboardStats }) {
   let content;
-  if (view === "scanner") content = <ScannerView />;
+  if (view === "scanner") content = <ScannerView stats={stats} />;
   else if (view === "cleanup") content = <StorageCleanupView />;
   else if (view === "organize") content = <OrganizeSuggestionsView />;
   else if (view === "preview") content = <TimelineView />;
@@ -1051,8 +1046,6 @@ export function openAIProcessingModeSettings(
 function viewDescription(
   view: View,
   stats: DashboardStats,
-  scope: LibraryScope,
-  scopeText: string,
   previewActionCount: number,
   t: Translator
 ): string {
@@ -1064,7 +1057,7 @@ function viewDescription(
     case "organize":
       return t("viewDescOrganize");
     case "library":
-      return fileLibraryHeadingDescription(scope, stats.totalFiles, scopeText, t);
+      return t("topbarFilesStorageContext");
     case "preview":
       return previewActionCount > 0
         ? `${previewActionCount.toLocaleString()} ${t("items")} · ${t("viewDescPreview")}`
@@ -1113,18 +1106,6 @@ export function navGroups(t: Translator): NavGroup[] {
       ]
     }
   ];
-}
-
-export function fileLibraryHeadingDescription(
-  scope: LibraryScope,
-  scopedTotal: number,
-  scopeText: string,
-  t: Translator
-) {
-  const prefix = `${t("currentScope")}: ${scopeText}`;
-  return scope.kind === "current_scan" && scope.roots.length === 0
-    ? prefix
-    : `${prefix} · ${scopedTotal.toLocaleString()} ${t("files")}`;
 }
 
 function viewLabel(view: View, t: Translator) {

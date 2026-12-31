@@ -10,7 +10,7 @@ import type {
 } from "../../types/domain";
 import { applyPreviewNameOverride, localizedStableError, readableError } from "../../utils/viewHelpers";
 import { useAppStore } from "../useAppStore";
-import { useFileLibraryStore } from "../useFileLibraryStore";
+import { useManagedScope, refreshManagedViews } from "../managedScope";
 import { resolveLegacyLibraryScope } from "../useFileLibraryV2Store";
 import { useRulesStore } from "../useRulesStore";
 import {
@@ -56,7 +56,7 @@ async function reacquireStaleOperationPreviews(
   staleOperations: OperationPreview[]
 ) {
   const state = get();
-  const previewScope = state.previewScope ?? useFileLibraryStore.getState().scope;
+  const previewScope = state.previewScope ?? useManagedScope.getState().scope;
   const ordinaryOperations = staleOperations.filter(
     (operation) => operation.operation_type !== "permanent_delete" && !operation.id.startsWith("op-manual-rename-") && !operation.id.startsWith("op-manual-move-")
   );
@@ -119,7 +119,7 @@ export async function runDispatch(
     return { scanned: 0, updated: 0, skipped: 0, needsConfirmation: 0 };
   }
   try {
-    const scope = useFileLibraryStore.getState().scope;
+    const scope = useManagedScope.getState().scope;
     const durableScope = await resolveLegacyLibraryScope(scope);
     const { summary } = await tauriApi.executeRulesForScopeV2(
       durableScope,
@@ -127,7 +127,7 @@ export async function runDispatch(
       "inbox_only",
       true
     );
-    await useFileLibraryStore.getState().refresh(useAppStore.getState().searchQuery);
+    await refreshManagedViews();
     await get().refreshPreviewsForScope(scope);
     useAppStore.getState().showSuccess(
       `${t("success")}: ${summary.updated.toLocaleString()} / ${summary.scanned.toLocaleString()} (${t("skipped")}: ${summary.skipped.toLocaleString()})`
@@ -282,7 +282,7 @@ export async function executeSelected(
       const log = result.logs.find((item) => item.status === "success" && (item.operation_type === "rename" || item.operation_type === "move" || item.operation_type === "move_rename") && item.new_name === operation.new_name && sameJournalLibraryPath(item.source_path, operation.source_path));
       if (log) await refreshSafely(() => refreshRenamedSelection(operation.fileId, log.path_after));
     }
-    await refreshSafely(() => useFileLibraryStore.getState().refresh(useAppStore.getState().searchQuery));
+    await refreshSafely(() => refreshManagedViews());
     const previewScope = get().previewScope;
     if (previewScope) await refreshSafely(() => get().refreshPreviewsForScope(previewScope));
     const succeeded = result.logs.filter((log) => log.status === "success").length;

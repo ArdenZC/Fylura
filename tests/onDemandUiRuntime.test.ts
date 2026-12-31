@@ -82,7 +82,7 @@ describe("on-demand UI runtime boundaries", () => {
       "src/store/useBackgroundIndexerStore.ts",
       "src/hooks/useFsWatcher.ts",
       "src/store/useOperationQueueStore.ts",
-      "src/store/useFileLibraryStore.ts",
+      "src/store/useFileLibraryV2Store.ts",
       "src/store/useOrganizationPlanStore.ts",
       "src/store/useRulesStore.ts",
       "src/store/useScanManagerStore.ts",

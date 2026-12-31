@@ -1,11 +1,11 @@
+import * as managed from "../src/store/managedScope";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { LibraryScope, LibrarySelectionV1, OperationLog, OperationPreview } from "../src/types/domain";
 import { operationConfirmationTone, operationNeedsCleanupConfirmation, previewsForExecutionIntent, resolveExecutableSelectedPreviews, selectionForPreviewGroup, useOperationQueueStore } from "../src/store/useOperationQueueStore";
-import { useFileLibraryStore } from "../src/store/useFileLibraryStore";
+import { useManagedScope } from "../src/store/managedScope";
 import { useRulesStore } from "../src/store/useRulesStore";
 import { useAppStore } from "../src/store/useAppStore";
 import { useFileLibrarySelectionStore } from "../src/store/useFileLibraryV2Store";
-import { useOrganizeDecisionStore } from "../src/store/useOrganizeDecisionStore";
 
 const apiMocks = vi.hoisted(() => ({
   executeRulesForScopeV2: vi.fn(),
@@ -129,12 +129,9 @@ describe("operation queue store callbacks", () => {
       previewRequestId: 0
     });
     useRulesStore.setState({ rules: [] });
-    useOrganizeDecisionStore.setState({ decisions: {} });
     useAppStore.setState({ language: "en" });
-    useFileLibraryStore.setState({
-      scope: { kind: "current_scan", roots: [] },
-      refresh: vi.fn(async () => {})
-    });
+    useManagedScope.setState({ scope: { kind: "current_scan", roots: [] } });
+    vi.spyOn(managed, "refreshManagedViews").mockResolvedValue();
   });
 
   it("keeps onRenamePreview stable across store updates", () => {
@@ -171,12 +168,8 @@ describe("operation queue store callbacks", () => {
       hasMore: false
     });
     vi.stubGlobal("confirm", confirm);
-    useFileLibraryStore.setState({
-      scope,
-      refresh,
-      organizeQueue: [{ matched_rules: ["ai:deepseek:model"] }] as never
-    });
-
+    useManagedScope.setState({ scope });
+    vi.spyOn(managed, "refreshManagedViews").mockImplementation(refresh);
     await useOperationQueueStore.getState().runDispatch(true);
 
     expect(confirm).not.toHaveBeenCalled();
@@ -198,7 +191,8 @@ describe("operation queue store callbacks", () => {
     const scope: LibraryScope = { kind: "roots", roots: ["F:/Downloads"] };
     const refresh = vi.fn(async () => {});
     vi.stubGlobal("confirm", vi.fn(() => false));
-    useFileLibraryStore.setState({ scope, refresh });
+    useManagedScope.setState({ scope });
+    vi.spyOn(managed, "refreshManagedViews").mockImplementation(refresh);
 
     const result = await useOperationQueueStore.getState().runDispatch(false);
 
@@ -453,29 +447,25 @@ describe("operation queue store callbacks", () => {
     expect(selectionForPreviewGroup(new Set(), [accepted, kept], true, intent)).toEqual(new Set([accepted.id]));
   });
 
-  it("syncs a valid Preview rename back to the organize edited decision", () => {
+  it("keeps a valid organize rename in the current operation preview", () => {
     const operation = preview("rename-sync", true);
-    useOrganizeDecisionStore.setState({ decisions: { [`all::${operation.fileId}`]: { fileId: operation.fileId, scopeKey: "all", signature: "stable", state: "accepted" } } });
     useOperationQueueStore.setState({ previews: [operation], displayPreviews: [operation] });
     useOperationQueueStore.getState().startOrganizePreviewSession("all", new Set([operation.id]));
 
     useOperationQueueStore.getState().onRenamePreview(operation.id, "renamed.txt");
 
-    expect(useOrganizeDecisionStore.getState().decisions[`all::${operation.fileId}`]).toMatchObject({ state: "edited", editedName: "renamed.txt" });
+    expect(useOperationQueueStore.getState().previewNameOverrides[operation.id]).toBe("renamed.txt");
     expect(useOperationQueueStore.getState().displayPreviews[0].new_name).toBe("renamed.txt");
   });
 
   it("keeps repeated Preview rename synchronization idempotent", () => {
     const operation = preview("rename-idempotent", true);
-    useOrganizeDecisionStore.setState({ decisions: { [`all::${operation.fileId}`]: { fileId: operation.fileId, scopeKey: "all", signature: "stable", state: "accepted" } } });
     useOperationQueueStore.setState({ previews: [operation], displayPreviews: [operation] });
     useOperationQueueStore.getState().startOrganizePreviewSession("all", new Set([operation.id]));
     useOperationQueueStore.getState().onRenamePreview(operation.id, "renamed.txt");
     const overrides = useOperationQueueStore.getState().previewNameOverrides;
-    const decisions = useOrganizeDecisionStore.getState().decisions;
     useOperationQueueStore.getState().onRenamePreview(operation.id, "renamed.txt");
     expect(useOperationQueueStore.getState().previewNameOverrides).toBe(overrides);
-    expect(useOrganizeDecisionStore.getState().decisions).toBe(decisions);
   });
 
   it("keeps general Preview renames in the operation override without creating organize decisions", () => {
@@ -483,7 +473,6 @@ describe("operation queue store callbacks", () => {
     useOperationQueueStore.setState({ previews: [operation], displayPreviews: [operation], executionIntent: { source: "general" } });
     useOperationQueueStore.getState().onRenamePreview(operation.id, "general.txt");
     expect(useOperationQueueStore.getState().displayPreviews[0].new_name).toBe("general.txt");
-    expect(useOrganizeDecisionStore.getState().decisions).toEqual({});
   });
 
   it("drops stale organize preview ids after authoritative refresh", () => {
@@ -622,7 +611,7 @@ describe("operation queue store callbacks", () => {
     const logs = [log("done", "success", true)];
     apiMocks.executeMoves.mockResolvedValueOnce({ logs, batch_id: "committed" });
     useOperationQueueStore.setState({ displayPreviews: [operation], selectedOperationIds: new Set([operation.id]) });
-    useFileLibraryStore.setState({ refresh: vi.fn().mockRejectedValue(new Error("offline")) });
+    vi.spyOn(managed, "refreshManagedViews").mockRejectedValue(new Error("offline"));
     expect(await useOperationQueueStore.getState().executeSelected(true)).toEqual(logs);
     const state = useOperationQueueStore.getState();
     expect(state.lastExecutionLogs).toEqual(logs);

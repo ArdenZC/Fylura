@@ -286,6 +286,30 @@ describe("U2 independent workspace instances", () => {
     await root.dispose();
   });
 
+  it("shares only the metadata catalog and rejects a pre-write response from another pane", async () => {
+    const a = createFileLibraryProjection(), b = createFileLibraryProjection();
+    a.useFileLibraryQueryStore.getState().setActiveViewId("left");
+    expect(b.useFileLibraryQueryStore.getState().activeViewId).toBeNull();
+    expect(a.useFileLibrarySavedViewStore).toBe(b.useFileLibrarySavedViewStore);
+    const stale = defer<Awaited<ReturnType<typeof tauriApi.listUserTags>>>();
+    const read = vi.spyOn(tauriApi, "listUserTags").mockReturnValueOnce(stale.promise).mockResolvedValue([]);
+    const remove = vi.spyOn(tauriApi, "deleteUserTag").mockResolvedValue(true);
+    try {
+      const first = a.useFileLibraryTagStore.getState().load();
+      const simultaneous = b.useFileLibraryTagStore.getState().load();
+      await Promise.resolve();
+      expect(read).toHaveBeenCalledTimes(1);
+      await a.useFileLibraryTagStore.getState().remove({ id: "gone", expectedRevision: 1, confirm: true, expectedUsageCount: 0 });
+      stale.resolve([]);
+      await Promise.all([first, simultaneous]);
+      expect(read).toHaveBeenCalledTimes(2);
+      expect(b.useFileLibraryTagStore.getState().isLoading).toBe(false);
+    } finally {
+      read.mockRestore();
+      remove.mockRestore();
+    }
+  });
+
   it("isolates concurrent Query V2 responses, deferred detail publication and all-matching selection", async () => {
     const a = createFileLibraryProjection(),
       b = createFileLibraryProjection();

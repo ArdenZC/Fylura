@@ -260,7 +260,7 @@ function SavedViewManager({
   onApplyView: (view: LibrarySavedView) => void;
   t: Translator;
 }) {
-  const { useFileLibrarySavedViewStore } = usePaneProjection();
+  const { useFileLibrarySavedViewStore, useFileLibraryQueryStore } = usePaneProjection();
   const views = useFileLibrarySavedViewStore((state) => state.views);
   const isLoading = useFileLibrarySavedViewStore((state) => state.isLoading);
   const storeError = useFileLibrarySavedViewStore((state) => state.error);
@@ -291,7 +291,11 @@ function SavedViewManager({
   async function createView() {
     if (!newName.trim()) return;
     try {
-      await run("create", () => create({ displayName: newName.trim(), query, position: views.length }));
+      await run("create", async () => {
+        const created = await create({ displayName: newName.trim(), query, position: views.length });
+        const owner = useFileLibraryQueryStore.getState();
+        if (owner.spec === query) owner.setActiveViewId(created.id);
+      });
       setNewName("");
     } catch {
       // The inline alert owns the failure.
@@ -340,6 +344,8 @@ function SavedViewManager({
     if (!pendingDelete) return;
     try {
       await run(`delete:${pendingDelete.id}`, () => remove({ id: pendingDelete.id, expectedRevision: pendingDelete.revision }));
+      const owner = useFileLibraryQueryStore.getState();
+      if (owner.activeViewId === pendingDelete.id) owner.setActiveViewId(null);
       setPendingDelete(null);
     } catch {
       await load();

@@ -164,9 +164,10 @@ export function useLibrarySourceOwner({ onError }: { onError: (error: unknown) =
   const loadTags = useFileLibraryTagStore((state) => state.load);
   const mutateTags = useFileLibraryTagStore((state) => state.mutate);
   const savedViews = useFileLibrarySavedViewStore((state) => state.views);
-  const activeViewId = useFileLibrarySavedViewStore((state) => state.activeViewId);
+  const appliedView = useFileLibraryQueryStore((state) => state.activeViewId);
+  const activeViewId = savedViews.some(view => view.id === appliedView) ? appliedView : null;
   const loadSavedViews = useFileLibrarySavedViewStore((state) => state.load);
-  const setActiveViewId = useFileLibrarySavedViewStore((state) => state.setActiveViewId);
+  const setActiveViewId = useFileLibraryQueryStore((state) => state.setActiveViewId);
 
   const clearExecutionIntent = useOperationQueueStore((state) => state.clearExecutionIntent);
   const refreshPreviewsForFiles = useOperationQueueStore((state) => state.refreshPreviewsForFiles);

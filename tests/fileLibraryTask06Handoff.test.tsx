@@ -217,7 +217,8 @@ beforeEach(() => {
   useFileLibrarySelectionStore.getState().clear();
   useFileLibraryInspectorStore.setState({ detail: null, selectionSummary: null, selectedId: null, requestEpoch: 0, isLoading: false, error: null });
   useFileLibraryTagStore.setState({ tags: [], isLoading: false, error: null });
-  useFileLibrarySavedViewStore.setState({ views: [], activeViewId: null, isLoading: false, error: null });
+  useFileLibraryQueryStore.getState().setActiveViewId(null);
+  useFileLibrarySavedViewStore.setState({ views: [], isLoading: false, error: null });
 });
 
 afterEach(() => {
@@ -255,8 +256,8 @@ describe("Task 06 File Library handoff interactions", () => {
     await vi.waitFor(() => expect(api.query).toHaveBeenCalledTimes(3));
 
     await act(async () => {
+      useFileLibraryQueryStore.getState().setActiveViewId("view-one");
       useFileLibrarySavedViewStore.setState({
-        activeViewId: "view-one",
         views: [{
           id: "view-one",
           displayName: "View one",

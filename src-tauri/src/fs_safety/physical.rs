@@ -108,8 +108,19 @@ pub(crate) fn capture_analysis_identity(
 #[derive(Clone, Copy)]
 enum ObservationMode {
     Ordinary,
+    #[cfg(windows)]
+    Search,
     Local,
     Namespace,
+}
+
+/// Search needs current READ_DATA / LIST_DIRECTORY rights as well as a
+/// local, non-redirecting handle. No payload bytes are consumed.
+#[cfg(windows)]
+pub(crate) fn capture_search_observation(
+    path: &Path,
+) -> Result<(fs::Metadata, PhysicalFileIdentity), PhysicalIdentityError> {
+    capture_observation(path, ObservationMode::Search)
 }
 
 fn capture_observation(
@@ -117,7 +128,8 @@ fn capture_observation(
     mode: ObservationMode,
 ) -> Result<(fs::Metadata, PhysicalFileIdentity), PhysicalIdentityError> {
     #[cfg(windows)]
-    let file = open_attributes(path).map_err(physical_io_error)?;
+    let file = open_attributes(path, matches!(mode, ObservationMode::Search))
+        .map_err(physical_io_error)?;
     #[cfg(windows)]
     let metadata = file.metadata()?;
     #[cfg(not(windows))]
@@ -128,7 +140,7 @@ fn capture_observation(
     #[cfg(windows)]
     {
         use crate::platform::windows::cloud_metadata;
-        if matches!(mode, ObservationMode::Local)
+        if matches!(mode, ObservationMode::Local | ObservationMode::Search)
             && cloud_metadata::metadata_needs_download(&metadata)
         {
             return Err(PhysicalIdentityError::Io(io::Error::new(
@@ -139,7 +151,7 @@ fn capture_observation(
         if is_reparse_point(&metadata)
             && !match mode {
                 ObservationMode::Ordinary => false,
-                ObservationMode::Local => {
+                ObservationMode::Local | ObservationMode::Search => {
                     cloud_metadata::local_cloud_handle(&file, metadata.is_dir())
                 }
                 ObservationMode::Namespace => {
@@ -267,16 +279,16 @@ fn platform_identity(
 }
 
 #[cfg(windows)]
-fn open_attributes(path: &Path) -> io::Result<fs::File> {
+fn open_attributes(path: &Path, require_read: bool) -> io::Result<fs::File> {
     use std::fs::OpenOptions;
     use std::os::windows::fs::OpenOptionsExt;
     use windows_sys::Win32::Storage::FileSystem::{
         FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_NO_RECALL, FILE_FLAG_OPEN_REPARSE_POINT,
-        FILE_READ_ATTRIBUTES,
+        FILE_READ_ATTRIBUTES, FILE_READ_DATA,
     };
 
     OpenOptions::new()
-        .access_mode(FILE_READ_ATTRIBUTES)
+        .access_mode(FILE_READ_ATTRIBUTES | if require_read { FILE_READ_DATA } else { 0 })
         .custom_flags(
             FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_OPEN_NO_RECALL,
         )

@@ -102,6 +102,11 @@ impl ManagedAiJob {
                 self.platform_file_id == format!("mac:dev:{:x}:ino:{:x}", m.dev(), m.ino())
             });
         }
+        #[cfg(windows)]
+        if self.platform_file_id.starts_with("windows:v1:") {
+            return super::models::fallback_file_id(expected).as_deref()
+                == Some(self.platform_file_id.as_str());
+        }
         self.platform_file_id == format!("path:{}", super::models::normalize_path(&self.path))
     }
 }
@@ -372,7 +377,9 @@ impl Database {
             ],
         )?;
         transaction.commit()?;
-        if job.platform_file_id.starts_with("path:") || job.platform_file_id.starts_with("mac:dev:")
+        if job.platform_file_id.starts_with("path:")
+            || job.platform_file_id.starts_with("windows:v1:")
+            || job.platform_file_id.starts_with("mac:dev:")
         {
             job.claimed_file = crate::fs_safety::physical::capture_analysis_identity(
                 std::path::Path::new(&job.path),

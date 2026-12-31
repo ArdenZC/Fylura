@@ -2558,18 +2558,7 @@ impl GlobalIndexProvider for RecursiveFallbackProvider {
         cancel: &AtomicBool,
     ) -> Result<(), GlobalIndexError> {
         self.stopped.store(false, Ordering::Release);
-        let mut batch = Vec::with_capacity(512);
-        walk_directory(
-            Path::new(&source.volume.mount_path),
-            &mut batch,
-            sink,
-            cancel,
-            &self.stopped,
-        )?;
-        if !batch.is_empty() {
-            sink.write_batch(&batch)?;
-        }
-        Ok(())
+        walk_directory(source, sink, cancel, &self.stopped)
     }
 
     fn resume_incremental_sync(
@@ -2598,43 +2587,81 @@ impl GlobalIndexProvider for RecursiveFallbackProvider {
     }
 }
 
+// One recursive walker. Metadata failures keep the source degraded. A
+// partial enumeration cannot authorize stale cleanup as complete coverage.
 fn walk_directory(
-    root: &Path,
-    batch: &mut Vec<GlobalEntryInput>,
+    source: &GlobalSourceDescriptor,
     sink: &mut dyn GlobalIndexSink,
     cancel: &AtomicBool,
     stopped: &AtomicBool,
 ) -> Result<(), GlobalIndexError> {
-    if cancel.load(Ordering::Acquire) || stopped.load(Ordering::Acquire) {
-        return Err(GlobalIndexError::Paused);
-    }
-    let entries = match fs::read_dir(root) {
-        Ok(entries) => entries,
-        Err(_) => return Ok(()),
-    };
-    let volume_id = format!(
-        "gv_{}",
-        blake3::hash(format!("{}-root", std::env::consts::OS).as_bytes()).to_hex()
-    );
-    for item in entries {
+    let check = || {
         if cancel.load(Ordering::Acquire) || stopped.load(Ordering::Acquire) {
-            return Err(GlobalIndexError::Paused);
+            Err(GlobalIndexError::Paused)
+        } else {
+            Ok(())
         }
-        let item = match item {
-            Ok(item) => item,
-            Err(_) => continue,
+    };
+    check()?;
+    let volume = &source.volume;
+    let root = Path::new(&volume.mount_path);
+    let observe = |path: &Path| {
+        GlobalEntryInput::from_fallback_path(&volume.id, path, PROVIDER_RECURSIVE_FALLBACK)
+    };
+    if !observe(root).is_ok_and(|entry| entry.is_directory) {
+        return Err(GlobalIndexError::PermissionRequired(
+            "global_index_root_unavailable".into(),
+        ));
+    }
+    let mut stack = vec![fs::read_dir(root)
+        .map_err(|error| GlobalIndexError::PermissionRequired(error.to_string()))?];
+    let mut batch = Vec::with_capacity(512);
+    let mut skipped = 0usize;
+    while let Some(dir) = stack.last_mut() {
+        check()?;
+        let Some(item) = dir.next() else {
+            stack.pop();
+            continue;
+        };
+        let Ok(item) = item else {
+            skipped += 1;
+            continue;
         };
         let path = item.path();
-        let input = GlobalEntryInput::from_path(&volume_id, &path, PROVIDER_RECURSIVE_FALLBACK);
-        let is_directory = item.file_type().map(|kind| kind.is_dir()).unwrap_or(false);
+        let Ok(input) = observe(&path) else {
+            skipped += 1;
+            continue;
+        };
+        if input.is_directory {
+            if stack.len() >= 256 {
+                skipped += 1;
+            } else {
+                match fs::read_dir(&path) {
+                    Ok(children) => stack.push(children),
+                    Err(_) => skipped += 1,
+                }
+            }
+        }
         batch.push(input);
         if batch.len() >= 512 {
-            sink.write_batch(batch)?;
+            check()?;
+            sink.write_batch(&batch)?;
             batch.clear();
         }
-        if is_directory {
-            walk_directory(&path, batch, sink, cancel, stopped)?;
-        }
+    }
+    check()?;
+    if !batch.is_empty() {
+        sink.write_batch(&batch)?;
+    }
+    check()?;
+    if skipped != 0 {
+        sink.set_source_state(
+            &volume.id,
+            INDEX_STATUS_PERMISSION_REQUIRED,
+            Some(&format!(
+                "recursive fallback skipped {skipped} inaccessible entries"
+            )),
+        )?;
     }
     Ok(())
 }

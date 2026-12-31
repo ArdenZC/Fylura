@@ -656,7 +656,7 @@ async fn activate_result(
 ) -> Result<(), String> {
     check_search_window(label)?;
     tauri::async_runtime::spawn_blocking(move || {
-        let entry = revalidated_global_entry(&db, &entry_id)?;
+        let entry = revalidated_activation_target(&db, &entry_id)?;
         let path = std::path::Path::new(&entry.path);
         if !path.is_absolute() {
             return Err("global_search_path_outside_source".into());
@@ -669,7 +669,7 @@ async fn activate_result(
         #[cfg(windows)]
         {
             crate::file_workspace::integration::open_search_path(path, || {
-                let current = revalidated_global_entry(&db, &entry_id)?;
+                let current = revalidated_activation_target(&db, &entry_id)?;
                 if current.path != entry.path
                     || current.is_directory != entry.is_directory
                     || current.platform_file_id != entry.platform_file_id
@@ -807,6 +807,16 @@ fn parse_search_cursor(cursor: &str) -> Result<u32, String> {
         .map_err(|_| "global_search_cursor_invalid".to_string())
 }
 
+// Older path-only rows may route to a parent with Unverified focus.
+// They cannot authorize opening or revealing a new occupant of that path.
+fn revalidated_activation_target(db: &Database, entry_id: &str) -> Result<GlobalEntry, String> {
+    let entry = revalidated_global_entry(db, entry_id)?;
+    if entry.platform_file_id.starts_with("path:") {
+        return Err("global_search_result_identity_changed".into());
+    }
+    Ok(entry)
+}
+
 pub(crate) fn revalidated_global_entry(
     db: &Database,
     entry_id: &str,
@@ -929,57 +939,6 @@ fn live_entry_identity_matches(entry: &GlobalEntry, metadata: &fs::Metadata) -> 
     }
     live_native_file_id(&entry.path, metadata)
         .is_some_and(|identity| identity == entry.platform_file_id)
-}
-
-#[cfg(target_os = "macos")]
-fn live_native_file_id(_path: &str, metadata: &fs::Metadata) -> Option<String> {
-    use std::os::unix::fs::MetadataExt;
-    Some(format!(
-        "mac:dev:{:x}:ino:{:x}",
-        metadata.dev(),
-        metadata.ino()
-    ))
-}
-
-#[cfg(windows)]
-fn live_native_file_id(path: &str, metadata: &fs::Metadata) -> Option<String> {
-    use std::fs::OpenOptions;
-    use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
-    use windows_sys::Win32::Storage::FileSystem::{
-        GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_REPARSE_POINT,
-        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_NO_RECALL, FILE_FLAG_OPEN_REPARSE_POINT,
-        FILE_READ_ATTRIBUTES, FILE_READ_DATA,
-    };
-    let file = OpenOptions::new()
-        // Retain the caller's read-access check without reading file data.
-        .access_mode(FILE_READ_DATA | FILE_READ_ATTRIBUTES)
-        .custom_flags(
-            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_OPEN_NO_RECALL,
-        )
-        .open(path)
-        .ok()?;
-    let mut info = unsafe { std::mem::zeroed::<BY_HANDLE_FILE_INFORMATION>() };
-    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0
-        || crate::platform::windows::cloud_metadata::needs_download(info.dwFileAttributes)
-        || (info.dwFileAttributes
-            & windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_DIRECTORY
-            != 0)
-            != metadata.is_dir()
-        || (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
-            && !crate::platform::windows::cloud_metadata::local_cloud_handle(
-                &file,
-                metadata.is_dir(),
-            ))
-    {
-        return None;
-    }
-    let file_id = (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow);
-    Some(format!("{file_id:016x}"))
-}
-
-#[cfg(not(any(windows, target_os = "macos")))]
-fn live_native_file_id(_path: &str, _metadata: &fs::Metadata) -> Option<String> {
-    None
 }
 
 #[cfg(all(test, any(windows, target_os = "macos")))]
@@ -1141,12 +1100,10 @@ mod tests {
         volume.provider = PROVIDER_RECURSIVE_FALLBACK.into();
         volume.index_status = INDEX_STATUS_READY.into();
         db.upsert_global_volume(&volume).unwrap();
-        db.upsert_global_entries_batch(&[GlobalEntryInput::from_path(
-            &volume.id,
-            &fixture,
-            PROVIDER_RECURSIVE_FALLBACK,
-        )])
-        .unwrap();
+        let input =
+            GlobalEntryInput::from_fallback_path(&volume.id, &fixture, PROVIDER_RECURSIVE_FALLBACK)
+                .unwrap();
+        db.upsert_global_entries_batch(&[input]).unwrap();
         let result = db
             .search_global_entries_snapshot("owned.txt", 10, 0)
             .unwrap()
@@ -1154,18 +1111,32 @@ mod tests {
             .remove(0);
         // Both activation commands share this check; do not open an OS app in CI.
         assert_eq!(
-            revalidated_global_entry(&db, &result.id).unwrap().path,
+            revalidated_activation_target(&db, &result.id).unwrap().path,
             fixture.to_string_lossy()
         );
         db.set_global_volume_enabled(&volume.id, false).unwrap();
         assert_eq!(
-            revalidated_global_entry(&db, &result.id).unwrap_err(),
+            revalidated_activation_target(&db, &result.id).unwrap_err(),
             "global_search_source_disabled"
         );
         db.set_global_volume_enabled(&volume.id, true).unwrap();
+        let previous = fixture.with_extension("previous");
+        fs::rename(&fixture, &previous).unwrap();
+        fs::write(&fixture, b"owned fixture").unwrap();
+        assert_eq!(
+            revalidated_activation_target(&db, &result.id).unwrap_err(),
+            "global_search_result_identity_changed"
+        );
+        let legacy = GlobalEntryInput::from_path(&volume.id, &fixture, PROVIDER_RECURSIVE_FALLBACK);
+        let legacy_id = legacy.entry_id();
+        db.upsert_global_entries_batch(&[legacy]).unwrap();
+        assert_eq!(
+            revalidated_activation_target(&db, &legacy_id).unwrap_err(),
+            "global_search_result_identity_changed"
+        );
         fs::remove_file(&fixture).unwrap();
         assert_eq!(
-            revalidated_global_entry(&db, &result.id).unwrap_err(),
+            revalidated_activation_target(&db, &result.id).unwrap_err(),
             "global_search_result_missing"
         );
         drop(db);

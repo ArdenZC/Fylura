@@ -553,6 +553,7 @@ fn main() {
             fylura_tauri::db::get_operation_previews_by_file_ids,
             fylura_tauri::db::get_manual_move_operation_preview,
             fylura_tauri::db::get_manual_rename_operation_preview,
+            fylura_tauri::db::get_manual_rename_operation_previews,
             fylura_tauri::db::get_permanent_delete_operation_preview,
             fylura_tauri::db::get_operation_previews_for_selection,
             fylura_tauri::db::get_stats_summary,

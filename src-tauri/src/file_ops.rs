@@ -93,7 +93,7 @@ mod reveal;
 pub mod transfer_control;
 mod types;
 mod validation;
-pub(crate) use authority::resolve_execute_selections;
+pub(crate) use authority::{batch_rename_previews, resolve_execute_selections};
 pub(crate) use execution::*;
 pub(crate) use identity::{
     file_identity_fingerprint, file_namespace_fingerprint, file_operation_fingerprint,

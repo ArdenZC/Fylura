@@ -90,8 +90,8 @@ pub use content::*;
 pub use db::{
     create_user_rule_v2, delete_user_rule_v2, execute_rules_for_scope_v2,
     get_latest_operation_batch, get_manual_move_operation_preview,
-    get_manual_rename_operation_preview, get_operation_batch, get_operation_logs,
-    get_operation_logs_by_ids, get_operation_previews_by_file_ids,
+    get_manual_rename_operation_preview, get_manual_rename_operation_previews, get_operation_batch,
+    get_operation_logs, get_operation_logs_by_ids, get_operation_previews_by_file_ids,
     get_operation_previews_for_scope, get_operation_previews_for_selection,
     get_permanent_delete_operation_preview, get_rule_catalog_state, get_stats_summary, init_db,
     insert_file, list_user_rules_v2, set_user_rule_enabled_v2, update_user_rule_v2,

@@ -32,7 +32,7 @@ impl Step {
         let pending = Pending {
             source: self.source,
             mirror: self.mirror,
-            observed: item.observed.clone(),
+            observed: item.proof().clone(),
             previous,
         };
         tx.execute("INSERT OR REPLACE INTO file_workspace_sync_baselines(root_pair,relative_path,left_state,right_state,batch_id,synced_at) VALUES(?1,?2,?3,'null',?4,0)",

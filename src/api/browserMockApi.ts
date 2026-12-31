@@ -1196,6 +1196,7 @@ export async function mockInvokeCommand<T>(command: string, args?: Record<string
       return { logs: [], batch_id: "browser-mock-batch" } satisfies ExecuteOperationResult as T;
     case "get_manual_move_operation_preview":
     case "get_manual_rename_operation_preview":
+    case "get_manual_rename_operation_previews":
       throw new Error("file_mutation_unsupported_in_browser");
     case "get_permanent_delete_operation_preview":
       throw new Error("permanent_delete_unsupported");

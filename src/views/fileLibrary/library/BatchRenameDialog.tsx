@@ -10,6 +10,7 @@ import {
   BATCH_RENAME_LIMIT,
   collectExecutableBatchRenamePreviews,
   duplicateBatchRenameFileIds,
+  renameDisplayKey,
   isCurrentExecutableBatchRenamePreview,
   keepBothCandidate,
   validateBatchRenameName,
@@ -20,7 +21,7 @@ import { newRule, type RenameRule, type RenameSource } from "./batchRenameRules"
 import { useBatchRenameDraft } from "./useBatchRenameDraft";
 
 type Props = {
-  files: (Pick<FileLibrarySummary, "id" | "name"> & RenameSource)[];
+  files: (Pick<FileLibrarySummary, "id" | "name"> & RenameSource & { displayDirectory?: string })[];
   t: Translator;
   onClose: () => void;
   onPreview?: (previews: OperationPreview[]) => void;
@@ -74,21 +75,27 @@ export function BatchRenameDialog({ files, t, onClose, onPreview, onContinue, ge
   const templateError = !names;
 
   const rows = useMemo(() => {
-    const normalized = (name: string) => name.normalize("NFC").toLocaleLowerCase("en-US");
-    const sources = new Set(files.map(file => normalized(file.name)));
+    const sources = new Map<string, string | null>();
+    for (const file of files) {
+      const key = renameDisplayKey(file.displayDirectory, file.name);
+      sources.set(key, sources.has(key) ? null : file.id);
+    }
     const base = files.map((file, index) => {
       const draft = names?.[index];
       const name = overrides[file.id] ?? draft?.name ?? file.name;
       const generationError = overrides[file.id] === undefined ? draft?.error : undefined;
+      const key = renameDisplayKey(file.displayDirectory, name);
+      const occupied = sources.has(key) && sources.get(key) !== file.id;
       const validation = generationError ? null : validateBatchRenameName(file.name, name);
       return {
         file,
         name,
-        localError: templateError ? null : generationError ?? (validation ? validationKey(validation) : sources.has(normalized(name)) ? "renameOccupied" as const : null)
+        localError: templateError ? null : generationError ?? (validation ? validationKey(validation) : occupied ? "renameOccupied" as const : null)
       };
     });
     const duplicates = duplicateBatchRenameFileIds(base.map((row) => ({
       fileId: row.file.id,
+      displayDirectory: row.file.displayDirectory,
       name: row.name,
       hasLocalError: Boolean(row.localError)
     })), skippedIds);
@@ -246,10 +253,16 @@ export function BatchRenameDialog({ files, t, onClose, onPreview, onContinue, ge
     setBusy(true);
     setError("");
     setPreviewProgress(null);
+    const parent = rows.find(row => row.file.id === fileId)?.file.displayDirectory;
+    const reserved = new Set(rows.flatMap(row => [
+      renameDisplayKey(row.file.displayDirectory, row.file.name),
+      ...(!skippedIds.has(row.file.id) && row.file.id !== fileId ? [renameDisplayKey(row.file.displayDirectory, row.name)] : [])
+    ]));
     try {
       for (let ordinal = 2; ordinal <= 101; ordinal++) {
         if (!alive.current || requestEpoch.current !== epoch) return;
         const candidate = keepBothCandidate(initialName, ordinal);
+        if (reserved.has(renameDisplayKey(parent, candidate))) continue;
         const preview = await (getPreview ?? tauriApi.getManualRenameOperationPreview.bind(tauriApi))(fileId, candidate);
         if (previewMatches?.(preview, fileId, candidate) ?? isCurrentExecutableBatchRenamePreview(preview, fileId, candidate)) {
           if (alive.current && requestEpoch.current === epoch) {

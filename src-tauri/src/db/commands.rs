@@ -448,13 +448,29 @@ pub async fn get_manual_move_operation_preview(
 }
 
 #[tauri::command]
-pub fn get_manual_rename_operation_preview(
+pub async fn get_manual_rename_operation_preview(
     db: State<'_, Database>,
     file_id: String,
     new_name: String,
 ) -> Result<OperationPreviewDto, String> {
-    db.get_manual_rename_operation_preview(&file_id, &new_name)
-        .map_err(command_error)
+    let db = db.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        db.get_manual_rename_operation_preview(&file_id, &new_name)
+            .map_err(command_error)
+    })
+    .await
+    .map_err(|e| format!("manual rename preview task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn get_manual_rename_operation_previews(
+    db: State<'_, Database>,
+    rows: Vec<(String, String)>,
+) -> Result<Vec<Result<OperationPreviewDto, String>>, String> {
+    let db = db.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || crate::file_ops::batch_rename_previews(&db, rows))
+        .await
+        .map_err(|e| format!("batch rename preview task failed: {e}"))?
 }
 
 #[tauri::command]

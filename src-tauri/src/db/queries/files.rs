@@ -2093,7 +2093,30 @@ impl Database {
         file_id: &str,
         new_name: &str,
     ) -> Result<OperationPreviewDto, DbError> {
-        self.get_manual_file_operation_preview(file_id, Some(new_name), None)
+        self.get_manual_file_operation_preview(
+            file_id,
+            Some(new_name),
+            None,
+            ExtensionChangePolicy::Preserve,
+        )
+    }
+
+    // Only the explicitly edited batch-rename route can change an extension.
+    // Rebuilding the same intent at execution binds the exact final basename.
+    pub(crate) fn explicit_rename_preview(
+        &self,
+        file_id: &str,
+        name: &str,
+    ) -> Result<OperationPreviewDto, DbError> {
+        if name.trim() != name {
+            return Err(DbError::Validation("manual_rename_name_invalid".into()));
+        }
+        self.get_manual_file_operation_preview(
+            file_id,
+            Some(name),
+            None,
+            ExtensionChangePolicy::ExplicitlyAllow,
+        )
     }
 
     pub fn get_manual_move_operation_preview(
@@ -2102,7 +2125,12 @@ impl Database {
         destination_directory: &str,
         new_name: Option<&str>,
     ) -> Result<OperationPreviewDto, DbError> {
-        self.get_manual_file_operation_preview(file_id, new_name, Some(destination_directory))
+        self.get_manual_file_operation_preview(
+            file_id,
+            new_name,
+            Some(destination_directory),
+            ExtensionChangePolicy::Preserve,
+        )
     }
 
     fn get_manual_file_operation_preview(
@@ -2110,6 +2138,7 @@ impl Database {
         file_id: &str,
         proposed_name: Option<&str>,
         destination_directory: Option<&str>,
+        extension_policy: ExtensionChangePolicy,
     ) -> Result<OperationPreviewDto, DbError> {
         let invalid = DbError::Validation;
         let mut row = self
@@ -2137,7 +2166,7 @@ impl Database {
             &row.extension,
             new_name,
             false,
-            ExtensionChangePolicy::Preserve,
+            extension_policy,
         )
         .map_err(invalid)?;
         crate::file_ops::validate_safe_file_name(&name).map_err(invalid)?;
@@ -2155,13 +2184,21 @@ impl Database {
         } else {
             row.suggested_target_path = parent_directory(&row.path);
             row.suggested_action = "Rename".to_string();
-            operation_preview_id_for_intent(&row.id, "manual-rename")
+            operation_preview_id_for_intent(
+                &row.id,
+                if extension_policy == ExtensionChangePolicy::ExplicitlyAllow {
+                    "manual-rename-explicit"
+                } else {
+                    "manual-rename"
+                },
+            )
         };
         row.suggested_name = name;
         row.requires_confirmation = true;
         row.classification_reason = "Manual file operation requested by the user.".to_string();
-        let mut preview = operation_preview_from_indexed_with_id(row, Some(preview_id))
-            .ok_or_else(|| invalid("manual_rename_name_unchanged".to_string()))?;
+        let mut preview =
+            operation_preview_from_indexed_with_id(row, Some(preview_id), extension_policy)
+                .ok_or_else(|| invalid("manual_rename_name_unchanged".to_string()))?;
         preview.editable_new_name = Some(false);
         Ok(preview)
     }
@@ -2660,12 +2697,13 @@ fn post_join_where_clause(clause: Option<&str>) -> String {
 }
 
 pub(crate) fn operation_preview_from_indexed(row: IndexedFileRow) -> Option<OperationPreviewDto> {
-    operation_preview_from_indexed_with_id(row, None)
+    operation_preview_from_indexed_with_id(row, None, ExtensionChangePolicy::Preserve)
 }
 
 fn operation_preview_from_indexed_with_id(
     row: IndexedFileRow,
     preview_id: Option<String>,
+    extension_policy: ExtensionChangePolicy,
 ) -> Option<OperationPreviewDto> {
     let source_directory = parent_directory(&row.path);
     let proposed_name = if row.suggested_name.trim().is_empty() {
@@ -2679,7 +2717,7 @@ fn operation_preview_from_indexed_with_id(
         &row.extension,
         &proposed_name,
         row.is_dir,
-        ExtensionChangePolicy::Preserve,
+        extension_policy,
     ) {
         Ok(name) => name,
         Err(error) => {
@@ -2715,7 +2753,7 @@ fn operation_preview_from_indexed_with_id(
             &row.extension,
             &new_name,
             row.is_dir,
-            ExtensionChangePolicy::Preserve,
+            extension_policy,
         ) {
             Ok(normalized_name) => new_name = normalized_name,
             Err(error) => {

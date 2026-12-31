@@ -318,7 +318,11 @@ fn tree_sync_shared_budget_resumes_once_and_never_authorizes_partial_results() {
     for side in ["left", "right"] {
         fs::create_dir(f.root.join(side)).unwrap();
         fs::write(f.root.join(side).join("same"), b"same").unwrap();
-        fs::write(f.root.join(side).join("different"), side.as_bytes()).unwrap();
+        fs::write(
+            f.root.join(side).join("different"),
+            if side == "left" { b"left" } else { b"rght" },
+        )
+        .unwrap();
     }
     let (rt, roots) = session(&f.root, &f.db);
     let id = "budget".to_string();
@@ -385,6 +389,54 @@ fn tree_sync_shared_budget_resumes_once_and_never_authorizes_partial_results() {
     };
     assert_eq!(start(timeout).unwrap_err(), TIME_LIMIT);
     assert!(rt.inner.transfers.lock().unwrap().tree.current.is_none());
+    rt.dispose();
+    drop(rt);
+    f.finish();
+}
+
+#[test]
+fn first_contact_defers_bytes_and_unsupported_links_block_only_their_own_row() {
+    let f = Fixture::unindexed();
+    let left = f.root.join("left");
+    let right = f.root.join("right");
+    fs::create_dir(&left).unwrap();
+    fs::create_dir(&right).unwrap();
+    fs::write(left.join("only"), "unique").unwrap();
+    fs::write(left.join("different"), "long").unwrap();
+    fs::write(right.join("different"), "x").unwrap();
+    fs::write(left.join("shared"), "shared").unwrap();
+    fs::hard_link(left.join("shared"), f.root.join("outside")).unwrap();
+    fs::write(left.join("Alias"), "different objects").unwrap();
+    fs::write(right.join("alias"), "case").unwrap();
+    let (rt, roots) = session(&f.root, &f.db);
+    let cancel = Arc::new(AtomicBool::new(false));
+    let mut scan = Scan::new(&rt, roots, cancel).unwrap();
+    let mut page = PageBudget {
+        remaining: 0,
+        ..PageBudget::new()
+    };
+    scan.advance(&rt, &mut page).unwrap();
+    assert_eq!(scan.verified_bytes, 0);
+    let plan = Arc::new(build_plan(&rt, scan, &page).unwrap());
+    assert!(!plan.mirror_allowed);
+    for (index, item) in plan.items.iter().enumerate() {
+        let step = Step {
+            plan: plan.clone(),
+            index,
+            source: 0,
+            mirror: false,
+        };
+        if matches!(item.path.as_str(), "only" | "different") {
+            assert_eq!(item.state, "first");
+            assert!(item.observed[0].as_ref().unwrap().hash.is_none());
+            step.prepare(&rt).unwrap();
+            assert!(item.proof().iter().flatten().all(|s| s.hash.is_some()));
+        } else {
+            assert_eq!(item.state, "unknown");
+            assert!(step.prepare(&rt).is_err());
+        }
+    }
+    assert_eq!(plan.items.len(), 5);
     rt.dispose();
     drop(rt);
     f.finish();

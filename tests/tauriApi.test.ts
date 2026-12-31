@@ -127,6 +127,12 @@ describe("tauriApi", () => {
       .rejects.toThrow("file_mutation_unsupported_in_browser");
   });
 
+  it("batches explicit rename intents without renderer paths or execution authority", async () => {
+    await tauriApi.getManualRenameOperationPreviews([{ fileId: "book", name: "中文.md" }]);
+    expect(apiMocks.invoke).toHaveBeenCalledWith("get_manual_rename_operation_previews", { rows: [["book", "中文.md"]] });
+    await expect(mockInvokeCommand("get_manual_rename_operation_previews", { rows: [] })).rejects.toThrow("file_mutation_unsupported_in_browser");
+  });
+
   it("requests permanent-delete previews through the backend command", async () => {
     await tauriApi.getPermanentDeleteOperationPreview("file-id");
     expect(apiMocks.invoke).toHaveBeenCalledWith("get_permanent_delete_operation_preview", { fileId: "file-id" });

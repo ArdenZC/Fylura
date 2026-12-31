@@ -52,6 +52,8 @@ pub(super) struct Scan {
     pub trees: [BTreeMap<String, Stamp>; 2],
     pub hidden: [usize; 2],
     pub verified_bytes: u64,
+    pub blocked: HashSet<String>,
+    checks: Option<Vec<(usize, String)>>,
     initial: [PhysicalFileIdentity; 2],
     pending: Vec<(usize, PathBuf, usize)>,
     active: Option<Folder>,
@@ -75,17 +77,25 @@ impl Scan {
             trees: Default::default(),
             hidden: [0, 0],
             verified_bytes: 0,
+            blocked: HashSet::new(),
+            checks: None,
             pending: vec![(1, PathBuf::new(), 0), (0, PathBuf::new(), 0)],
             active: None,
         })
     }
 
     pub fn has_more(&self) -> bool {
-        self.active.is_some() || !self.pending.is_empty()
+        self.active.is_some()
+            || !self.pending.is_empty()
+            || self.checks.as_ref().is_some_and(|c| !c.is_empty())
     }
 
     pub fn count(&self) -> usize {
-        self.trees.iter().map(|t| t.len()).sum()
+        self.trees
+            .iter()
+            .map(|t| t.len())
+            .sum::<usize>()
+            .saturating_sub(self.checks.as_ref().map_or(0, Vec::len))
     }
 
     fn check_roots(&self, runtime: &FileWorkspaceRuntime) -> Result<(), String> {
@@ -108,7 +118,7 @@ impl Scan {
         page: &mut PageBudget,
     ) -> Result<(), String> {
         page.check(&self.cancel)?;
-        let resumed = self.count() > 0;
+        let resumed = self.count() > 0 || self.checks.is_some();
         if resumed {
             self.check_roots(runtime)?;
             if let Some(folder) = &self.active {
@@ -182,14 +192,32 @@ impl Scan {
                 }
                 validate_safe_file_name(&name)?;
                 let relative = folder.parent.join(name);
-                // Peek until the full digest succeeds, so a page boundary
-                // never consumes or silently skips the deferred entry.
-                let item = read_stamp(&child, &self.cancel, Some(page))?.ok_or(STALE)?;
+                let label = utf8_relative_path(&relative)?;
+                let item = match read_stamp(&child, &self.cancel, Some(page), true) {
+                    Ok(Some(item)) => item,
+                    Err(e)
+                        if matches!(
+                            e.as_str(),
+                            "sync_link" | "sync_file_limit" | "cloud_file_requires_download"
+                        ) =>
+                    {
+                        let before = object(&child)?;
+                        self.blocked.insert(label);
+                        Stamp {
+                            object: object_key(&before)?,
+                            directory: false,
+                            modified: before.modified_ns,
+                            bytes: before.size,
+                            hash: None,
+                        }
+                    }
+                    Err(e) => return Err(e),
+                    Ok(None) => return Err(STALE.into()),
+                };
                 if item.directory {
                     self.pending
                         .push((side, relative.clone(), folder.depth + 1));
                 }
-                self.verified_bytes += item.bytes;
                 if entries
                     .insert(utf8_relative_path(&relative)?, item)
                     .is_some()
@@ -200,10 +228,82 @@ impl Scan {
             let _ = folder.entries.next();
         }
         self.check_roots(runtime)?;
+        if self.checks.is_none() {
+            // Restrict the read to this root pair. If its history exceeds the
+            // bounded lookup, require full verification for every observation.
+            let known = {
+                let conn = runtime.inner.database.conn().map_err(|_| STALE)?;
+                let mut stmt=conn.prepare("SELECT relative_path FROM file_workspace_sync_baselines WHERE root_pair=?1 LIMIT ?2").map_err(|_|STALE)?;
+                let rows = stmt
+                    .query_map(params![self.key, (LIMIT_ROWS + 1) as i64], |r| {
+                        r.get::<_, String>(0)
+                    })
+                    .map_err(|_| STALE)?;
+                let mut names = HashSet::new();
+                for row in rows {
+                    page.check(&self.cancel)?;
+                    names.insert(row.map_err(|_| STALE)?);
+                }
+                names
+            };
+            let mut checks = Vec::new();
+            for (side, tree) in self.trees.iter().enumerate() {
+                for (name, item) in tree {
+                    page.check(&self.cancel)?;
+                    if item.directory || self.blocked.contains(name) {
+                        continue;
+                    }
+                    let other = self.trees[1 - side].get(name);
+                    if known.len() <= LIMIT_ROWS
+                        && !known.contains(name)
+                        && defer_first_copy(Some(item), other)
+                    {
+                        let path = self.paths[side].join(name);
+                        VerifiedDirectory::open_existing(path.parent().ok_or(STALE)?)
+                            .map_err(|_| STALE)?;
+                        crate::fs_safety::identity::probe_file_read(&path).map_err(|_| STALE)?;
+                        continue;
+                    }
+                    checks.push((side, name.clone()));
+                }
+            }
+            checks.reverse();
+            self.checks = Some(checks);
+        }
+        // A failed or partial hash stays at the head of the remaining work.
+        let checks = self.checks.as_mut().ok_or(STALE)?;
+        while let Some((side, name)) = checks.last() {
+            page.check(&self.cancel)?;
+            let path = self.paths[*side].join(name);
+            let parent = path.parent().ok_or(STALE)?;
+            let _guard = VerifiedDirectory::open_existing(parent).map_err(|_| STALE)?;
+            let relative = parent.strip_prefix(&self.paths[*side]).map_err(|_| STALE)?;
+            if !relative.as_os_str().is_empty() {
+                let observed = self.trees[*side]
+                    .get(&utf8_relative_path(relative)?)
+                    .ok_or(STALE)?;
+                if !observed.directory || observed.object != object_key(&object(parent)?)? {
+                    return Err(STALE.into());
+                }
+            }
+            let current = read_stamp(&path, &self.cancel, Some(page), false)?.ok_or(STALE)?;
+            let before = self.trees[*side].get_mut(name).ok_or(STALE)?;
+            if current.directory
+                || current.object != before.object
+                || current.modified != before.modified
+                || current.bytes != before.bytes
+            {
+                return Err(STALE.into());
+            }
+            self.verified_bytes += current.bytes;
+            *before = current;
+            checks.pop();
+        }
+        self.check_roots(runtime)?;
         for (side, entries) in self.trees.iter_mut().enumerate() {
             for (name, stamp) in entries {
                 page.check(&self.cancel)?;
-                if resumed {
+                if resumed && !self.blocked.contains(name) {
                     let actual = object(&self.paths[side].join(name))?;
                     if stamp.object != object_key(&actual)?
                         || stamp.modified != actual.modified_ns

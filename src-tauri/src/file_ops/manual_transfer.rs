@@ -1431,7 +1431,6 @@ impl FileWorkspaceRuntime {
                         return Err("transfer_target_exists".into());
                     }
                     let case_change = request.action == TransferAction::Rename
-                        && request.ticket_ids.len() == 1
                         && crate::fs_safety::case_alias(source_path, &target);
                     if target_exists && !case_change {
                         if !request.overwrite.contains(&id)
@@ -3668,7 +3667,8 @@ fn validate_independent_renames(
     if sources.len() > 500 {
         return Err("transfer_rename_selection_invalid".into());
     }
-    let mut originals = HashSet::new();
+    let mut originals = HashMap::new();
+    let key = |name: &str| crate::path_identity::reservation_key(Path::new(name));
     let mut targets = HashSet::new();
     let mut parent = None;
     for (id, source) in sources {
@@ -3682,15 +3682,27 @@ fn validate_independent_renames(
         {
             return Err("transfer_rename_same_directory_required".into());
         }
-        if !originals.insert(ticket.name.to_lowercase()) {
+        if originals.insert(key(&ticket.name), id).is_some() {
             return Err("transfer_rename_selection_invalid".into());
         }
-        if !request.skip.contains(id) && !targets.insert(request.new_names[id].to_lowercase()) {
+    }
+    for (id, source) in sources {
+        if request.skip.contains(id) {
+            continue;
+        }
+        let target = &request.new_names[id];
+        let name = key(target);
+        if !targets.insert(name.clone()) {
             return Err("transfer_target_exists".into());
         }
-    }
-    if !(cfg!(windows) && sources.len() == 1) && !originals.is_disjoint(&targets) {
-        return Err("transfer_target_exists".into());
+        if let Some(owner) = originals.get(&name) {
+            let ticket = &source.as_ref().ok_or("transfer_reference_expired")?.ticket;
+            let path = Path::new(&ticket.path);
+            validate_safe_file_name(target)?;
+            if *owner != id || !crate::fs_safety::case_alias(path, &path.with_file_name(target)) {
+                return Err("transfer_target_exists".into());
+            }
+        }
     }
     Ok(())
 }

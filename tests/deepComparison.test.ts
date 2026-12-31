@@ -34,6 +34,15 @@ describe("comparison boundaries", () => {
     expect(check).toHaveBeenCalledTimes(1);
     expect(rows.map(row => row.status)).toEqual(["different","unknown","conflict"]);
   });
+  it("keeps spelling conflicts blocked and skips unnecessary content reads", async () => {
+    const check = vi.spyOn(api, "compareContent").mockResolvedValue("same");
+    const signal = new AbortController().signal;
+    const rows = await compareInTurns(signal, [file("A"), file("a"), file("other")],
+      [file("a"), { ...file("other"), size: 42 }]);
+    await inspectRows(rows, true, signal, vi.fn());
+    expect(rows.map(row => row.status)).toEqual(["conflict", "conflict", "different"]);
+    expect(check).not.toHaveBeenCalled();
+  });
   it("keeps a denied subtree unknown and disposes both private sessions", async () => {
     const sources = ["left","right"].map(id => ({ currentPathRef:{id}, browse:{rootPathRef:{id},location:{ref:{kind:"managed",scanRootId:id}}} } as unknown as BrowseSourceOwner));
     let index = 0;

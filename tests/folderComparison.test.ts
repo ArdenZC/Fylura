@@ -14,7 +14,10 @@ describe("current-level metadata comparison", () => {
     expect(compareFolders(left, right, false).find((r) => r.name === "time")?.status).toBe("same");
   });
   it("does not assume case folding or Unicode normalization from the host OS", () => {
-    expect(compareFolders([entry("Case.txt"), entry("é")], [entry("case.txt"), entry("e\u0301")]).map((r) => r.status)).toEqual(["left", "left", "right", "right"]);
+    const rows = compareFolders([entry("Case.txt"), entry("é")], [entry("case.txt"), entry("e\u0301")]);
+    expect(rows.map(r => r.name)).toEqual(["Case.txt", "é", "case.txt", "e\u0301"]);
+    expect(rows.map(r => r.status)).toEqual(["conflict", "conflict", "conflict", "conflict"]);
+    expect(rows.every(row => Boolean(row.left) !== Boolean(row.right))).toBe(true);
   });
   it("refuses matching conclusions for missing metadata or mismatched types", () => {
     expect(compareFolders([{ ...entry("a"), size: undefined }, entry("b"), entry("c")], [entry("a"), { ...entry("b"), modifiedAt: undefined }, { ...entry("c"), entryKind: "directory" }]).map((r) => r.status)).toEqual(["unknown", "unknown", "different"]);

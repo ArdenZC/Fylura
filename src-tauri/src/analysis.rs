@@ -1261,11 +1261,13 @@ fn cleanup_finding(
     };
     let executable =
         tier == "safe" && candidate.trash_allowed && action_kind == "safe_trash_candidate";
-    let exact = executable.then_some(candidate.size as i64);
+    // Eligibility to move into Safe Trash proves neither allocation nor
+    // release. Path scans supply estimates, including for safe candidates.
+    let estimate = i64::try_from(candidate.size).unwrap_or(i64::MAX);
     let potential = if candidate.category == "macos_package" {
         0
     } else {
-        candidate.size as i64
+        estimate
     };
     Ok(FindingDraft {
         id: deterministic_id("analysis-finding", &finding_key),
@@ -1278,9 +1280,9 @@ fn cleanup_finding(
         title: candidate.name.clone(),
         reason: candidate.reason.clone(),
         risk_note: candidate.risk_note.clone(),
-        confidence: if tier == "safe" { "exact" } else { "estimated" }.to_string(),
-        size_bytes: candidate.size as i64,
-        exact_reclaimable_bytes: exact,
+        confidence: "estimated".to_string(),
+        size_bytes: estimate,
+        exact_reclaimable_bytes: None,
         potential_reclaimable_bytes: potential,
         requires_confirmation: true,
         executable,
@@ -1780,6 +1782,12 @@ mod tests {
         assert_eq!(heuristic_finding.tier, "safe");
         assert_eq!(heuristic_finding.action_kind, "safe_trash_candidate");
         assert!(heuristic_finding.executable);
+        assert_eq!(heuristic_finding.confidence, "estimated");
+        assert_eq!(heuristic_finding.exact_reclaimable_bytes, None);
+        assert_eq!(
+            heuristic_finding.potential_reclaimable_bytes,
+            candidate.size as i64
+        );
         assert_eq!(
             size_finding.primary_subject_id,
             heuristic_finding.primary_subject_id

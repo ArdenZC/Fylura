@@ -563,6 +563,12 @@ fn run_durable_dedupe_inner(
     checkpoint.phase = "capturing_identity".to_string();
     emit_checkpoint(db, emitter, &mut run, &checkpoint)?;
 
+    // Size filtering at the database boundary counts paths. Count independent
+    // objects after alias collapse before spending any prehash I/O.
+    let mut copies_by_size = HashMap::<i64, usize>::new();
+    for first in by_subject.values().filter_map(|members| members.first()) {
+        *copies_by_size.entry(first.candidate.size).or_default() += 1;
+    }
     let mut subjects = Vec::<HashSubject>::with_capacity(by_subject.len());
     let mut prehash_io_bytes = 0_u64;
     for (_subject_key, mut members) in by_subject {
@@ -597,7 +603,9 @@ fn run_durable_dedupe_inner(
                 .flatten()
         }) {
             subject.prehash = prehash;
-        } else if subject.size >= PREHASH_MIN_SIZE {
+        } else if subject.size >= PREHASH_MIN_SIZE
+            && copies_by_size.get(&subject.size).is_some_and(|&n| n > 1)
+        {
             match hash_file_prehash_with_identity(
                 &subject.path,
                 subject.size,
@@ -680,6 +688,7 @@ fn run_durable_dedupe_inner(
         .filter(|indexes| {
             indexes.len() == 1
                 && subjects[indexes[0]].size >= PREHASH_MIN_SIZE
+                && !subjects[indexes[0]].prehash.is_empty()
                 && subjects[indexes[0]].full_hash.is_none()
         })
         .map(|indexes| subjects[indexes[0]].file_ids.len() as i64)

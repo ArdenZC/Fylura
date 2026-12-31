@@ -404,6 +404,28 @@ fn hardlink_aliases_share_identity_without_becoming_duplicate_copies() {
 }
 
 #[test]
+fn large_alias_only_bucket_reads_no_bytes_until_an_independent_copy_appears() {
+    let dir = test_dir("large-alias-no-prehash");
+    let db = Database::open(dir.join("db.sqlite3")).unwrap();
+    insert_managed_root(&db, &dir, "root-large-alias");
+    let bytes = vec![0x7d; 2 * 1024 * 1024];
+    let first = write_indexed_file(&db, &dir, "a.bin", &bytes, 1);
+    let alias = dir.join("b.bin");
+    fs::hard_link(&first, &alias).unwrap();
+    insert_path_only_indexed_file(&db, &alias, "b.bin");
+    let result = run_duplicate_detection(&db, &NoopDedupeEventEmitter).unwrap();
+    assert_eq!((result.hashed_files, result.duplicate_files), (0, 0));
+    let conn = Connection::open(db.path()).unwrap();
+    let counts: (i64, i64, i64) = conn.query_row(
+        "SELECT processed_bytes, prehashed_files, (SELECT COUNT(*) FROM file_fingerprints WHERE prehash IS NOT NULL) FROM dedupe_runs",
+        [], |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?))).unwrap();
+    assert_eq!(counts, (0, 0, 0));
+    write_indexed_file(&db, &dir, "copy.bin", &bytes, 2);
+    let result = run_duplicate_detection(&db, &NoopDedupeEventEmitter).unwrap();
+    assert!(result.hashed_files > 0 && result.duplicate_files > 0);
+}
+
+#[test]
 fn hardlink_alias_and_true_copy_count_logical_duplicates_without_promising_disk_savings() {
     let dir = test_dir("durable-hardlink-copy");
     let db = Database::open(dir.join("db.sqlite3")).expect("open database");

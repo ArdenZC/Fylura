@@ -926,6 +926,11 @@ export type FilePersonalMetadataRequest =
   | { kind: "list"; favorites: boolean; offset: number; tagId?: string };
 
 export interface FileLibraryDetail {
+  organizationAdvice?: Pick<FileLibrarySummary, "fileType" | "purpose" | "lifecycle" | "risk" | "confidence" | "requiresReview"> & {
+    reason: string;
+    action: string;
+    suggestedName: string;
+  };
   id: string;
   name: string;
   path: string;

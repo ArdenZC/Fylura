@@ -79,6 +79,7 @@ impl Database {
             map_managed_scope,
         )?;
         super::managed_worker::retire_changed_scope_claims(&transaction)?;
+        crate::db::bump_library_query_revision_in_transaction(&transaction)?;
         transaction.commit()?;
         drop(conn);
         let backfill_result = backfill_managed_scope(self, &scope);
@@ -111,6 +112,9 @@ impl Database {
         // The existing foreign keys remove only this scope's jobs and items.
         let removed =
             transaction.execute("DELETE FROM managed_scopes WHERE id = ?1", params![id])?;
+        if removed > 0 {
+            crate::db::bump_library_query_revision_in_transaction(&transaction)?;
+        }
         transaction.commit()?;
         self.notify_managed_ai_control_wake();
         Ok(removed > 0)
@@ -214,6 +218,7 @@ impl Database {
             params![request.id],
             map_managed_scope,
         )?;
+        crate::db::bump_library_query_revision_in_transaction(&transaction)?;
         transaction.commit()?;
         self.notify_managed_ai_control_wake();
         Ok(updated)

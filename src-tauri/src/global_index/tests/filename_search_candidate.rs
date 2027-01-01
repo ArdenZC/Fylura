@@ -1161,6 +1161,94 @@ fn transient_persistence_sqlite_full_restores_connection_and_recovers_on_reopen(
 }
 
 #[test]
+fn pending_fts_recovery_skips_live_writer_and_survives_last_independent_open_dropping() {
+    let (db, path) = open_candidate_database();
+    let source = db.get_global_volume("gv_test").unwrap().unwrap();
+    let owner = db
+        .claim_global_index_operation(
+            &source,
+            "fts-owner-transfer",
+            crate::global_index::SourceOperationKind::Initial,
+            crate::global_index::SourceOperationRoute::Coordinator,
+        )
+        .unwrap()
+        .unwrap();
+    assert!(
+        db.begin_initial_global_source_fts_bulk_build_owned_timed(&owner)
+            .unwrap()
+            .0
+    );
+    let entry = test_entry(
+        r"C:\Global\ftsrecovertransfer.txt",
+        "ftsrecovertransfer.txt",
+        false,
+    );
+    db.upsert_global_entries_batch_owned_timed(&[entry], &owner)
+        .unwrap();
+    db.recover_pending_global_fts_bulk_builds_with_cancellation(|| false)
+        .unwrap();
+    let pending: bool = db
+        .conn()
+        .unwrap()
+        .query_row(
+            "SELECT fts_bulk_build FROM global_volumes WHERE id='gv_test'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(
+        pending,
+        "a delayed recovery must leave the active producer's flag alone"
+    );
+    let next = test_entry(
+        r"C:\Global\ftsrecoveryother.txt",
+        "ftsrecoveryother.txt",
+        false,
+    );
+    db.upsert_global_entries_batch_owned_timed(&[next], &owner)
+        .unwrap();
+
+    // Simulate a stopped producer leaving its source owned but no longer live.
+    db.forget_local_global_index_operation(&owner);
+    drop(db);
+    let first =
+        Database::open_with_delayed_fts_recovery_for_test(&path, Duration::from_millis(700))
+            .unwrap();
+    let surviving_clone = first.clone();
+    let second = Database::open(&path).unwrap();
+    drop(first);
+    drop(second);
+    wait_for_fts_recovery(&surviving_clone, "gv_test");
+    let rows: i64 = surviving_clone.conn().unwrap().query_row(
+        "SELECT count(*) FROM global_entries_fts WHERE global_entries_fts MATCH 'ftsrecovertransfer OR ftsrecoveryother'",
+        [], |r| r.get(0),
+    ).unwrap();
+    assert_eq!(rows, 2);
+    let replacement = surviving_clone
+        .claim_global_index_operation(
+            &source,
+            "fts-owner-replacement",
+            crate::global_index::SourceOperationKind::Initial,
+            crate::global_index::SourceOperationRoute::Coordinator,
+        )
+        .unwrap()
+        .unwrap();
+    assert!(surviving_clone
+        .finish_initial_global_source_fts_bulk_build_owned_timed(&owner)
+        .is_err());
+    assert!(surviving_clone
+        .finish_global_index_operation(
+            &replacement,
+            INDEX_STATUS_READY,
+            None,
+            Some(20),
+            None,
+            false
+        )
+        .unwrap());
+}
+
+#[test]
 fn pending_new_source_fts_build_recovers_on_database_reopen() {
     let (db, path) = open_candidate_database();
     let baseline = fixture_entry(

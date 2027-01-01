@@ -40,6 +40,7 @@ export function ContentUnderstandingSheet({ open, detail, t, onClose, restoreFoc
   const [contentBusy, setContentBusy] = useState(false);
   const [contentMessage, setContentMessage] = useState<string | null>(null);
   const [contentPolicy, setContentPolicy] = useState<ContentScopePolicy | null>(null);
+  const policyBaseline = useRef<ContentScopePolicy | null>(null);
   const [policyDirty, setPolicyDirty] = useState(false);
   const policyDirtyRef = useRef(false);
   const [contentPreview, setContentPreview] = useState<ContentPreview | null>(null);
@@ -75,6 +76,7 @@ export function ContentUnderstandingSheet({ open, detail, t, onClose, restoreFoc
       };
     }
     setContentPolicy(null);
+    policyBaseline.current = null;
     updatePolicyDirty(false);
     setContentPreview(null);
     setPendingContentRequest(null);
@@ -97,6 +99,7 @@ export function ContentUnderstandingSheet({ open, detail, t, onClose, restoreFoc
       tauriApi.getActiveContentRunForFile(detailId)
     ]).then(async ([policy, runs, activeRun]) => {
       if (!ownsHydration()) return;
+      policyBaseline.current = policy;
       setContentPolicy(policy);
       updatePolicyDirty(false);
       setRecentContentRuns(runs);
@@ -194,6 +197,7 @@ export function ContentUnderstandingSheet({ open, detail, t, onClose, restoreFoc
     if (!contentScope || !detail.scanRootId) return null;
     const policy = contentPolicy ?? await tauriApi.getContentScopePolicy(detail.scanRootId);
     if (!contentPolicy) {
+      policyBaseline.current = policy;
       setContentPolicy(policy);
       updatePolicyDirty(false);
     }
@@ -257,6 +261,7 @@ export function ContentUnderstandingSheet({ open, detail, t, onClose, restoreFoc
 
   async function saveContentPolicy() {
     if (!contentPolicy || !detail.scanRootId) return;
+    const epoch = contentHydrationEpoch.current;
     setContentBusy(true);
     setContentMessage(null);
     try {
@@ -268,12 +273,15 @@ export function ContentUnderstandingSheet({ open, detail, t, onClose, restoreFoc
         confirmed: true,
         policy: contentPolicy
       });
+      if (epoch !== contentHydrationEpoch.current) return;
+      policyBaseline.current = saved;
       setContentPolicy(saved);
       updatePolicyDirty(false);
       const outcome = await refreshAuthoritativeContentState();
       if (outcome.status === "applied") setContentMessage(t("contentPolicySaved"));
       else if (outcome.status === "failed") setContentMessage(t("contentOperationFailed"));
     } catch (error) {
+      if (epoch !== contentHydrationEpoch.current) return;
       if (isContentRevisionConflict(error)) {
         const outcome = await refreshAuthoritativeContentState();
         if (outcome.status === "applied") setContentMessage(t("contentRevisionChanged"));
@@ -369,9 +377,11 @@ export function ContentUnderstandingSheet({ open, detail, t, onClose, restoreFoc
   }
 
   async function refreshAuthoritativeContentState(): Promise<ContentRefreshResult> {
+    const epoch = contentHydrationEpoch.current;
     try {
       if (onRefreshAuthoritativeContentState) {
         const refreshed = await onRefreshAuthoritativeContentState();
+        if (epoch !== contentHydrationEpoch.current) return { status: "superseded" };
         if (refreshed.status === "applied") {
           applyAuthoritativePolicy(refreshed.policy);
         }
@@ -381,6 +391,7 @@ export function ContentUnderstandingSheet({ open, detail, t, onClose, restoreFoc
         const refreshedPolicy = detail.scanRootId
           ? await tauriApi.getContentScopePolicy(detail.scanRootId)
           : null;
+        if (epoch !== contentHydrationEpoch.current) return { status: "superseded" };
         applyAuthoritativePolicy(refreshedPolicy);
         return { status: "applied", detail, policy: refreshedPolicy };
       }
@@ -390,10 +401,12 @@ export function ContentUnderstandingSheet({ open, detail, t, onClose, restoreFoc
   }
 
   function applyAuthoritativePolicy(refreshedPolicy: ContentScopePolicy | null) {
-    if (policyDirtyRef.current) {
-      if (refreshedPolicy) {
-        setContentPolicy((draft) => draft ? mergeContentPolicyDraft(draft, refreshedPolicy) : refreshedPolicy);
-      }
+    const base = policyBaseline.current;
+    if (base && refreshedPolicy && (base.rootId !== refreshedPolicy.rootId
+      || refreshedPolicy.rootRevision < base.rootRevision || refreshedPolicy.policyRevision < base.policyRevision)) return;
+    policyBaseline.current = refreshedPolicy;
+    if (policyDirtyRef.current && base && refreshedPolicy) {
+      setContentPolicy((draft) => draft ? mergeContentPolicyDraft(base, draft, refreshedPolicy) : refreshedPolicy);
       return;
     }
     setContentPolicy(refreshedPolicy);
@@ -427,7 +440,7 @@ export function ContentUnderstandingSheet({ open, detail, t, onClose, restoreFoc
         <section className="grid gap-3 border-b border-[var(--zc-divider)] pb-4" aria-labelledby="content-policy-title">
           <div><h3 id="content-policy-title" className="text-sm font-semibold">{t("contentPolicyTitle")}</h3>{contentPolicy ? <p className={cn(mutedText, "mt-1")}>{contentPolicy.enabled ? t("contentPolicyEnabledDesc") : t("contentPolicyOffDesc")}</p> : null}</div>
           {!detail.scanRootId ? <NoticeBanner tone="info" title={t("contentNoRootTitle")}>{t("contentNoRootDesc")}</NoticeBanner> : contentPolicy ? (
-            <fieldset className={cn(panelSurface, "grid gap-3 p-3")}>
+            <fieldset disabled={contentBusy} className={cn(panelSurface, "grid gap-3 p-3")}>
               <legend className="px-1 text-xs font-semibold text-[var(--zc-text-tertiary)]">{t("contentPolicy")}</legend>
               <label className="flex items-start gap-2 text-sm"><input type="checkbox" checked={contentPolicy.enabled} onChange={(event) => { updatePolicyDirty(true); setContentPolicy({ ...contentPolicy, enabled: event.target.checked }); }} />{t("contentEnableAnalysis")}</label>
               <label className="flex items-start gap-2 text-sm"><input type="checkbox" checked={contentPolicy.localAllowed} onChange={(event) => { updatePolicyDirty(true); setContentPolicy({ ...contentPolicy, localAllowed: event.target.checked }); }} />{t("contentAllowLocal")}</label>
@@ -599,19 +612,26 @@ function contentError(error: unknown, t: Translator) {
   return t("contentOperationFailed");
 }
 
-function mergeContentPolicyDraft(draft: ContentScopePolicy, authoritative: ContentScopePolicy): ContentScopePolicy {
+function mergeContentPolicyDraft(base: ContentScopePolicy, draft: ContentScopePolicy, authoritative: ContentScopePolicy): ContentScopePolicy {
+  if (base.policyRevision === authoritative.policyRevision && base.rootRevision === authoritative.rootRevision) return draft;
+  // Keep explicit restrictions. An intervening revision requires the user to
+  // select and confirm any expansion again, including newly retained text.
+  const grant = (key: "enabled" | "localAllowed" | "cloudAllowed") =>
+    authoritative[key] && (base[key] === draft[key] || draft[key]);
+  const limit = (key: "maxBytes" | "maxChars") =>
+    base[key] === draft[key] ? authoritative[key] : Math.min(draft[key], authoritative[key]);
+  const stopRetention = base.rawRetentionMode !== draft.rawRetentionMode && draft.rawRetentionMode === "none";
   return {
     ...authoritative,
-    enabled: draft.enabled,
-    extractorFamilies: draft.extractorFamilies,
-    maxBytes: draft.maxBytes,
-    maxChars: draft.maxChars,
-    maxPages: draft.maxPages,
-    maxRows: draft.maxRows,
-    rawRetentionMode: draft.rawRetentionMode,
-    rawRetentionChars: draft.rawRetentionChars,
-    localAllowed: draft.localAllowed,
-    cloudAllowed: draft.cloudAllowed
+    enabled: grant("enabled"),
+    extractorFamilies: authoritative.extractorFamilies.filter((family) =>
+      !base.extractorFamilies.includes(family) || draft.extractorFamilies.includes(family)),
+    maxBytes: limit("maxBytes"),
+    maxChars: limit("maxChars"),
+    rawRetentionMode: stopRetention ? "none" : authoritative.rawRetentionMode,
+    rawRetentionChars: stopRetention ? 0 : Math.min(authoritative.rawRetentionChars, limit("maxChars")),
+    localAllowed: grant("localAllowed"),
+    cloudAllowed: grant("cloudAllowed")
   };
 }
 

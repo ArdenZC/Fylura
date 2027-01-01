@@ -848,6 +848,25 @@ describe("Content Understanding independent review behavior", () => {
     expect(container.textContent).toContain(t("contentSavePolicyFirst"));
   });
 
+  it("keeps a local restriction without restoring unedited grants revoked on another revision", async () => {
+    const original = { ...policy, cloudAllowed: true, rawRetentionMode: "bounded" as const, rawRetentionChars: 400 };
+    const latest = { ...policy, policyRevision: 3, localAllowed: false, maxPages: 3, extractorFamilies: ["txt"] };
+    vi.spyOn(tauriApi, "getFileLibraryDetail").mockResolvedValue(detail());
+    vi.spyOn(tauriApi, "getContentScopePolicy").mockResolvedValueOnce(original).mockResolvedValue(latest);
+    const save = vi.spyOn(tauriApi, "setContentScopePolicy").mockRejectedValue(new Error("content_policy_revision_conflict"));
+    await act(async () => root.render(createElement(Harness)));
+    await flush();
+    await act(async () => container.querySelector<HTMLInputElement>('input[type="checkbox"]')?.click());
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await act(async () => findButton("保存根目录策略").click());
+      const confirm = [...document.querySelectorAll<HTMLButtonElement>('[role="alertdialog"] button')].find((button) => button.textContent === "确认");
+      await act(async () => confirm?.click());
+      await flush(8);
+      expect(save).toHaveBeenCalledTimes(attempt + 1);
+    }
+    expect(save).toHaveBeenLastCalledWith(expect.objectContaining({ policy: { ...latest, enabled: false } }));
+  });
+
   it("merges current CAS revisions into a dirty draft across repeated conflicts and succeeds on retry", async () => {
     const refreshed = detail({ revision: 9, contentRevision: 4, contentSummary: "Retryable policy summary" });
     const latestPolicyA = { ...policy, rootRevision: 5, policyRevision: 3, enabled: true, maxBytes: 4096 };

@@ -19,6 +19,7 @@ const mocks = vi.hoisted(() => ({
   listAIProviderPresets: vi.fn(),
   listAIModels: vi.fn(),
   saveAISettings: vi.fn(),
+  refreshManagedViews: vi.fn(async () => undefined),
   publishAIProcessingMode: vi.fn(),
   getGlobalHotkeyStatus: vi.fn(),
   testAIProviderConnection: vi.fn(),
@@ -155,6 +156,7 @@ vi.mock("../src/store/useAppStore", () => ({
   })
 }));
 
+vi.mock("../src/store/managedScope", () => ({ refreshManagedViews: mocks.refreshManagedViews }));
 vi.mock("../src/store/useAIProcessingModeStore", () => ({
   useAIProcessingModeStore: (selector: (state: { status: "ready"; settings: { enabled: boolean; provider: "openai_compatible" }; publish: typeof mocks.publishAIProcessingMode }) => unknown) => selector({
     status: mocks.runtimeState.status,
@@ -427,6 +429,7 @@ describe("settings view behavior", () => {
     const save = container.querySelector<HTMLButtonElement>("[data-ai-save-bar] button")!;
     await act(async () => save.click());
     expect(mocks.saveAISettings).toHaveBeenCalledWith(expect.objectContaining({ autoRefreshModels: false }));
+    expect(mocks.refreshManagedViews).toHaveBeenCalledTimes(1);
     expect(mocks.listAIModels).not.toHaveBeenCalled();
   });
 

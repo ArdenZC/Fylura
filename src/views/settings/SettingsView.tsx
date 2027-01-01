@@ -15,6 +15,7 @@ import { useScanManagerStore } from "../../store/useScanManagerStore";
 import { useAppStore } from "../../store/useAppStore";
 import { useBackgroundIndexerStore } from "../../store/useBackgroundIndexerStore";
 import { useAIProcessingModeStore } from "../../store/useAIProcessingModeStore";
+import { refreshManagedViews } from "../../store/managedScope";
 import { useWatcherStatusStore } from "../../store/useWatcherStatusStore";
 import {
   explicitSingleSelectionId,
@@ -902,7 +903,13 @@ export function SettingsView() {
     setAiSettingsSaveError(false);
     setAiConnectionStatus(null);
     try {
-      await tauriApi.saveAISettings(next);
+      try {
+        await tauriApi.saveAISettings(next);
+      } finally {
+        // Even a failed credential readback can follow a durable revision
+        // change. Invalidate in-flight Inspector requests before reading back.
+        void refreshManagedViews().catch(() => undefined);
+      }
       const saved = await tauriApi.getAISettings();
       if (requestedKeyAction === "replace" && !saved.apiKeyConfigured) {
         throw new Error(t("aiCredentialReadbackFailed"));

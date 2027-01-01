@@ -96,7 +96,7 @@ const EXTRACTOR_VERSION: &str = "content-extractor-v1";
 const DOCX_VERSION: &str = "content-docx-visible-runs-v2";
 const XLSX_VERSION: &str = "content-xlsx-visible-values-v4";
 const PPTX_VERSION: &str = "content-pptx-visible-slides-v3";
-const PDF_VERSION: &str = "content-pdf-xref-pages-v3";
+const PDF_VERSION: &str = "content-pdf-visible-advances-v4";
 
 fn extractor_version(family: &str) -> &'static str {
     match family {
@@ -5809,7 +5809,7 @@ mod tests {
         let objects = [
             "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
             "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
-            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R >>".to_string(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>".to_string(),
             format!(
                 "<< /Length {} >>\nstream\n{}endstream",
                 stream.len(),
@@ -7531,7 +7531,7 @@ mod tests {
         check_unreferenced_recovery(
             "pdf",
             "pdf_text",
-            EXTRACTOR_VERSION,
+            "content-pdf-xref-pages-v3",
             PDF_VERSION,
             include_bytes!("../tests/fixtures/content-s07/sample.pdf"),
         );

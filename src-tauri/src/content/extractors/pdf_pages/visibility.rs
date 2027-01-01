@@ -2,7 +2,7 @@
 //! Any uncertainty invalidates the whole extraction, including prior streams.
 use super::{number, token, PdfStop, Value, AMBIGUOUS};
 
-fn decimal(value: &[u8]) -> Option<f64> {
+pub(super) fn decimal(value: &[u8]) -> Option<f64> {
     std::str::from_utf8(value)
         .ok()?
         .parse::<f64>()
@@ -64,7 +64,10 @@ pub(super) struct Visibility {
     count: usize,
     origin: [f64; 2],
     leading: f64,
-    saves: Vec<f64>,
+    cursor: f64,
+    size: f64,
+    spacing: f64,
+    saves: Vec<(f64, f64, f64)>,
 }
 
 impl Visibility {
@@ -78,6 +81,28 @@ impl Visibility {
             return Err(AMBIGUOUS);
         }
         self.origin = [x, y];
+        self.cursor = x;
+        Ok(())
+    }
+
+    pub(super) fn shift(&mut self, adjustment: f64) {
+        self.cursor -= self.size * adjustment / 1000.;
+    }
+
+    pub(super) fn glyph(&mut self, width: f64, area: Option<[f64; 4]>) -> Result<(), PdfStop> {
+        let [left, bottom, right, top] = area.ok_or(AMBIGUOUS)?;
+        let next = self.cursor + self.size * width / 1000.;
+        if !next.is_finite()
+            || self.cursor < left
+            || self.cursor >= right
+            || next > right
+            || self.origin[1] < bottom
+            || self.origin[1] + self.size > top
+            || self.size < 1.
+        {
+            return Err(AMBIGUOUS);
+        }
+        self.cursor = next + self.spacing;
         Ok(())
     }
 
@@ -106,7 +131,10 @@ impl Visibility {
         let count = std::mem::take(&mut self.count);
         let [a, b, c, d, e, f] = self.numbers;
         match op {
-            b"BT" => self.origin = [0., 0.],
+            b"BT" => {
+                self.origin = [0., 0.];
+                self.cursor = 0.;
+            }
             // A general transform, invisible type size or off-page origin
             // requires a renderer. Never index the strings on speculation.
             b"cm" if count != 6 || self.numbers != [1., 0., 0., 1., 0., 0.] => {
@@ -129,10 +157,13 @@ impl Visibility {
             }
             b"TL" if count == 1 => self.leading = a,
             b"TL" => return Err(AMBIGUOUS),
-            b"T*" | b"'" | b"\"" => {
-                self.position(self.origin[0], self.origin[1] - self.leading, area)?
-            }
+            b"'" | b"\"" => return Err(AMBIGUOUS),
+            b"T*" => self.position(self.origin[0], self.origin[1] - self.leading, area)?,
             b"Tf" if count != 1 || a < 1. => return Err(AMBIGUOUS),
+            b"Tf" => self.size = a,
+            b"Tc" if count == 1 => self.spacing = a,
+            b"Tc" => return Err(AMBIGUOUS),
+            b"Tw" if count != 1 || a != 0. => return Err(AMBIGUOUS),
             b"Tz" if count != 1 || a != 100. => return Err(AMBIGUOUS),
             b"Ts" if count != 1 || a != 0. => return Err(AMBIGUOUS),
             b"Tr" | b"g" if zeros < 1 => return Err(AMBIGUOUS),
@@ -141,10 +172,10 @@ impl Visibility {
                 if self.saves.len() >= 64 {
                     return Err(AMBIGUOUS);
                 }
-                self.saves.push(self.leading);
+                self.saves.push((self.leading, self.size, self.spacing));
                 let _ = page_clip(rest, area);
             }
-            b"Q" => self.leading = self.saves.pop().ok_or(AMBIGUOUS)?,
+            b"Q" => (self.leading, self.size, self.spacing) = self.saves.pop().ok_or(AMBIGUOUS)?,
             b"/Artifact" => {
                 if token(rest) != Some(b"BMC") {
                     return Err(AMBIGUOUS);

@@ -156,18 +156,6 @@ impl PdfTextAccumulator {
     }
 
     fn push_mapped_bytes(&mut self, bytes: &[u8], cmap: &HashMap<Vec<u8>, String>) {
-        if bytes.len() == 1 && bytes[0] == 0 && !cmap.is_empty() {
-            return;
-        }
-        if bytes.len() >= 4
-            && bytes.len().is_multiple_of(2)
-            && bytes.chunks_exact(2).all(|chunk| chunk[0] == 0)
-        {
-            for chunk in bytes.chunks_exact(2) {
-                self.push_char(char::from(chunk[1]));
-            }
-            return;
-        }
         if cmap.is_empty() {
             self.push_bytes(bytes);
             return;
@@ -708,6 +696,7 @@ fn parse_pdf_text_stream(
                     return Err(PdfStop::Invalid);
                 }
                 if state.visible(&stream[index..]) {
+                    state.show(page, maps, &literal)?;
                     accumulator.push_mapped_bytes(&literal, state.map(maps, &empty));
                 }
             }
@@ -746,6 +735,7 @@ fn parse_pdf_text_stream(
                 }
                 index += 1; // Skip the closing angle bracket before reading the operator.
                 if state.visible(&stream[index..]) {
+                    state.show(page, maps, &decoded)?;
                     accumulator.push_mapped_bytes(&decoded, state.map(maps, &empty));
                 }
             }

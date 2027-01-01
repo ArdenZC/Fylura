@@ -116,6 +116,35 @@ fn with_fixture(check: impl FnOnce(&Fixture)) {
 }
 
 #[test]
+fn legacy_hint_can_only_route_to_an_unverified_parent_after_replacement() {
+    with_fixture(|f| {
+        let target = &f.files[0];
+        let opened = f.open(target, false);
+        let id = GlobalEntryInput::from_path(&f.volume.id, target, &f.volume.provider).entry_id();
+        assert_eq!(
+            opened.initial_page.unwrap().search_focus,
+            Some(BrowseSearchFocus::Unverified)
+        );
+        assert!(opened.focus_entry_ref.is_none());
+        fs::rename(
+            target,
+            target.parent().unwrap().parent().unwrap().join("retired"),
+        )
+        .unwrap();
+        fs::write(target, b"test").unwrap();
+        let db = &f.runtime.inner.database;
+        assert_eq!(
+            revalidated_activation_target(db, &id).unwrap_err(),
+            "global_search_result_identity_changed"
+        );
+        assert!(revalidated_global_entry(db, &id)
+            .unwrap()
+            .platform_file_id
+            .starts_with("path:"));
+    });
+}
+
+#[test]
 fn search_focus_uses_real_page_refs_at_the_boundary_and_only_once() {
     with_fixture(|f| {
         for position in [32, 33, 64] {

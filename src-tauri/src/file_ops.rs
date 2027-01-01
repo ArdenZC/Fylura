@@ -1868,7 +1868,7 @@ mod tests {
         );
         let cross = expected_restore_identity_from_log(&log).expect("cross-volume identity");
         assert_eq!(cross.platform_volume_id.as_deref(), Some("volume-b"));
-        assert!(cross.platform_file_id.is_none());
+        assert_eq!(cross.platform_file_id.as_deref(), Some("target-file-id"));
 
         log.source_platform_volume_id = None;
         log.target_platform_volume_id = None;
@@ -1897,10 +1897,13 @@ mod tests {
             restore_volume_relation(&log),
             RestoreVolumeRelation::Unknown
         );
-        assert!(expected_restore_identity_from_log(&log)
-            .expect("target-only-volume identity")
-            .platform_file_id
-            .is_none());
+        assert_eq!(
+            expected_restore_identity_from_log(&log)
+                .expect("target-only-volume identity")
+                .platform_file_id
+                .as_deref(),
+            Some("target-file-id")
+        );
     }
 
     #[test]
@@ -1933,6 +1936,16 @@ mod tests {
         log.source_quick_hash = identity.quick_hash;
         log.source_full_hash = identity.full_hash.clone();
         log.target_full_hash = identity.full_hash;
+        if identity.platform_volume_id.is_some() && identity.platform_file_id.is_some() {
+            log.source_platform_volume_id = Some("other-volume".into());
+            log.target_platform_volume_id = identity.platform_volume_id;
+            log.target_platform_file_id = identity.platform_file_id;
+            assert!(operation_restore_identity_result(&log, &after).is_ok());
+            let alternate = root.join("same-content-other-object");
+            fs::copy(&after, &alternate).expect("independent file");
+            assert!(operation_restore_identity_result(&log, &alternate).is_err());
+            assert_eq!(restore_claim_identity_matches(&log, &alternate), Ok(false));
+        }
         log.source_platform_volume_id = None;
         log.target_platform_volume_id = None;
         log.source_platform_file_id = Some("old-source-id".to_string());

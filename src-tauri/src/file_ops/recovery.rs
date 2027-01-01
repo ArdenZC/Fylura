@@ -620,11 +620,15 @@ pub(crate) fn expected_restore_identity_from_log(
     }
     // A copied publication has its own physical ID, including on portable
     // same-volume filesystems. Only fall back for legacy same-volume rows.
-    let platform_file_id = log.target_platform_file_id.clone().or_else(|| {
-        (restore_volume_relation(log) == RestoreVolumeRelation::SameVolume)
-            .then(|| log.source_platform_file_id.clone())
-            .flatten()
-    });
+    let platform_file_id = log
+        .target_platform_volume_id
+        .as_ref()
+        .and(log.target_platform_file_id.clone())
+        .or_else(|| {
+            (restore_volume_relation(log) == RestoreVolumeRelation::SameVolume)
+                .then(|| log.source_platform_file_id.clone())
+                .flatten()
+        });
     Some(crate::fs_safety::ExpectedFileIdentity {
         size: log.source_size?,
         modified_ns: None,
@@ -1005,15 +1009,15 @@ pub(crate) fn restore_claim_identity_matches(
                 .flatten()
         })
     } else {
-        log.restore_claim_platform_file_id.clone().or_else(|| {
-            (restore_volume_relation(log) == RestoreVolumeRelation::SameVolume)
-                .then(|| {
-                    log.target_platform_file_id
-                        .clone()
-                        .or_else(|| log.source_platform_file_id.clone())
-                })
-                .flatten()
-        })
+        if log.restore_claim_platform_volume_id.is_some()
+            && log.restore_claim_platform_file_id.is_some()
+        {
+            log.restore_claim_platform_file_id.clone()
+        } else if platform_volume_id == log.target_platform_volume_id {
+            expected_restore_identity_from_log(log).and_then(|proof| proof.platform_file_id)
+        } else {
+            return Err(());
+        }
     };
     let expected = crate::fs_safety::ExpectedFileIdentity {
         size,

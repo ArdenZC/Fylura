@@ -59,6 +59,26 @@ impl Snapshot {
         Ok(snapshot)
     }
 
+    /// Recheck the original snapshot before irreversible, non-filesystem
+    /// steps such as clearing credentials. Do not refresh the proof.
+    pub(crate) fn check_unchanged(&self, parent: &VerifiedDirectory) -> Result<(), Error> {
+        parent.ensure_unchanged().map_err(map_directory_error)?;
+        self.check_at(parent.raw_fd())?;
+        parent.ensure_unchanged().map_err(map_directory_error)
+    }
+
+    fn check_at(&self, parent: RawFd) -> Result<(), Error> {
+        verify(parent, &self.name, self.expected, true)?;
+        if !self.children.is_empty() {
+            let opened = open_directory(parent, &component(&self.name)?, self.expected)?;
+            for child in &self.children {
+                child.check_at(opened.as_raw_fd())?;
+            }
+            verify(parent, &self.name, self.expected, true)?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn remove(
         self,
         parent: &VerifiedDirectory,

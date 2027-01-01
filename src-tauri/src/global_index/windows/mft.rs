@@ -269,38 +269,43 @@ fn resolve_directory_paths(
     (by_key, by_reference)
 }
 
-pub(super) fn is_ntfs_root_reference(reference: &str) -> bool {
+fn ntfs_record_number(reference: &str) -> Option<u64> {
     let bytes = reference.as_bytes();
-    if bytes.len() == 16 {
-        return u64::from_str_radix(reference, 16)
-            .ok()
-            .is_some_and(|value| {
-                value & NTFS_FILE_RECORD_NUMBER_MASK == NTFS_ROOT_FILE_RECORD_NUMBER
-            });
+    if !matches!(bytes.len(), 16 | 32) || !bytes.iter().all(u8::is_ascii_hexdigit) {
+        return None;
     }
-    if bytes.len() != 32 {
-        return false;
-    }
+    // V2 is printed as a number. V3 is a little-endian FILE_ID_128 with
+    // unused high bytes on NTFS. Never coerce a different 128-bit identity.
+    let value = match bytes.len() {
+        16 => u64::from_str_radix(reference, 16).ok()?,
+        32 if bytes[16..] == *b"0000000000000000" => u64::from_str_radix(reference.get(..16)?, 16)
+            .ok()?
+            .swap_bytes(),
+        _ => return None,
+    };
+    Some(value & NTFS_FILE_RECORD_NUMBER_MASK)
+}
 
-    // USN_RECORD_V3 carries NTFS's 48-bit MFT index in the low bits of its
-    // little-endian 128-bit file ID; the upper 64 bits are unused on NTFS.
-    let mut low_file_id = [0u8; 8];
-    for (index, byte) in low_file_id.iter_mut().enumerate() {
-        let offset = index * 2;
-        let Ok(pair) = std::str::from_utf8(&bytes[offset..offset + 2]) else {
-            return false;
-        };
-        let Ok(parsed) = u8::from_str_radix(pair, 16) else {
-            return false;
-        };
-        *byte = parsed;
+pub(super) fn is_ntfs_root_reference(reference: &str) -> bool {
+    ntfs_record_number(reference) == Some(NTFS_ROOT_FILE_RECORD_NUMBER)
+}
+
+// NTFS reserves MFT record 11 for the root $Extend directory. Its children
+// can be enumerated without the system directory row. This hint is only
+// usable at an NTFS drive root covered by the existing protected-tree rule.
+// Ordinary parent IDs still require the complete file reference, including
+// its sequence number. A name alone must never resolve an orphan.
+pub(super) fn extend_parent(root: &str, ntfs: bool, reference: &str) -> Option<String> {
+    if !ntfs || ntfs_record_number(reference) != Some(11) {
+        return None;
     }
-    for pair in bytes[16..].chunks_exact(2) {
-        if pair != b"00" {
-            return false;
-        }
-    }
-    u64::from_le_bytes(low_file_id) & NTFS_FILE_RECORD_NUMBER_MASK == NTFS_ROOT_FILE_RECORD_NUMBER
+    let path = join_windows_path(root, "$Extend");
+    crate::global_index::coverage::reserved_tree(
+        std::path::Path::new(&path),
+        std::path::Path::new(root),
+        true,
+    )
+    .then_some(path)
 }
 
 fn stream_mft_records(
@@ -313,7 +318,10 @@ fn stream_mft_records(
 ) -> Result<MftEntryStreamStats, GlobalIndexError> {
     let mut cursor = 0u64;
     let mut stats = MftEntryStreamStats::default();
-    let mut paths = MftPathResolver::new(&source.volume.mount_path);
+    let mut paths = MftPathResolver::new(
+        &source.volume.mount_path,
+        source.volume.filesystem_type.eq_ignore_ascii_case("NTFS"),
+    );
     let defer_metadata = sink.defer_initial_mft_metadata(&source.volume.id);
     let batch_size = mft_emit_batch_size();
     let mut batch = Vec::with_capacity(batch_size);
@@ -373,7 +381,13 @@ fn stream_mft_records(
                         .map(|value| value.to_string_lossy().to_lowercase())
                         .unwrap_or_default()
                 };
-                let metadata = if is_directory || defer_metadata {
+                let metadata = if is_directory
+                    || defer_metadata
+                    || crate::global_index::coverage::reserved_tree(
+                        std::path::Path::new(&path),
+                        std::path::Path::new(&source.volume.mount_path),
+                        false,
+                    ) {
                     None
                 } else {
                     let metadata_started = Instant::now();
@@ -1025,7 +1039,7 @@ mod tests {
 
     #[test]
     fn streaming_path_resolver_emits_late_parent_children_without_root_fallback() {
-        let mut resolver = MftPathResolver::new("C:\\");
+        let mut resolver = MftPathResolver::new("C:\\", true);
         let child = MftRecord {
             file_reference: "20".into(),
             parent_reference: "10".into(),

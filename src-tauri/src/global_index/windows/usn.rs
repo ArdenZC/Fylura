@@ -495,6 +495,12 @@ fn resolve_change_path(
 ) -> Result<Option<String>, GlobalIndexError> {
     let parent = if mft::is_ntfs_root_reference(&record.parent_reference) {
         source.volume.mount_path.clone()
+    } else if let Some(path) = mft::extend_parent(
+        &source.volume.mount_path,
+        source.volume.filesystem_type.eq_ignore_ascii_case("NTFS"),
+        &record.parent_reference,
+    ) {
+        path
     } else if let Some(path) =
         sink.resolve_parent_path(&source.volume.id, &record.parent_reference)?
     {

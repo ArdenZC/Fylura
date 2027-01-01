@@ -44,7 +44,7 @@ export interface TreeSyncItem {
   state: "first" | "changedLeft" | "changedRight" | "deletedLeft" | "deletedRight" | "both" | "conflict" | "deleteConflict" | "unknown";
 }
 export type TreeSyncScan = {items: TreeSyncItem[]; visible: [number, number]; hidden: [number, number]; mirrorAllowed: boolean};
-export type TreeSyncProgress = { cursor: string; verified: number; verifiedBytes: number };
+export type TreeSyncProgress = { cursor: string; phase: "enumerating" | "hashing" | "revalidating"; observed: number; verified: number; verifiedBytes: number };
 export type TreeSyncRoot = Pick<TransferBrowseDestination, "sessionId" | "pathRef">;
 export interface TransferTask extends TransferControlStatus {
   previewId: string;

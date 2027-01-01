@@ -10,12 +10,16 @@ pub(super) const TIME_LIMIT: &str = "sync_time_limit";
 pub(super) struct PageBudget {
     pub remaining: u64,
     pub deadline: Instant,
+    #[cfg(test)]
+    pub max_observations: usize,
 }
 
 impl PageBudget {
     pub fn new() -> Self {
         Self {
             // Both trees share one allowance. A pair at the file limit fits.
+            #[cfg(test)]
+            max_observations: usize::MAX,
             remaining: 2 * crate::file_workspace::integration::COMPARE_MAX_FILE_BYTES,
             deadline: Instant::now() + Duration::from_secs(30),
         }
@@ -52,6 +56,8 @@ pub(super) struct Scan {
     pub trees: [BTreeMap<String, Stamp>; 2],
     pub hidden: [usize; 2],
     pub verified_bytes: u64,
+    pub verified: usize,
+    resumed: bool,
     pub blocked: HashSet<String>,
     checks: Option<Vec<(usize, String)>>,
     initial: [PhysicalFileIdentity; 2],
@@ -77,6 +83,8 @@ impl Scan {
             trees: Default::default(),
             hidden: [0, 0],
             verified_bytes: 0,
+            verified: 0,
+            resumed: false,
             blocked: HashSet::new(),
             checks: None,
             pending: vec![(1, PathBuf::new(), 0), (0, PathBuf::new(), 0)],
@@ -84,18 +92,26 @@ impl Scan {
         })
     }
 
-    pub fn has_more(&self) -> bool {
-        self.active.is_some()
-            || !self.pending.is_empty()
-            || self.checks.as_ref().is_some_and(|c| !c.is_empty())
+    pub fn observed(&self) -> usize {
+        self.trees.iter().map(BTreeMap::len).sum()
     }
 
-    pub fn count(&self) -> usize {
-        self.trees
-            .iter()
-            .map(|t| t.len())
-            .sum::<usize>()
-            .saturating_sub(self.checks.as_ref().map_or(0, Vec::len))
+    pub fn phase(&self) -> &'static str {
+        match self.checks.as_ref() {
+            None => "enumerating",
+            Some(checks) if checks.is_empty() => "revalidating",
+            Some(_) => "hashing",
+        }
+    }
+
+    // Scheduling hashes cannot erase observations. Finishing enumeration
+    // counts as progress even if the page runs out before the first hash.
+    pub fn progress(&self) -> (usize, bool, usize) {
+        (
+            self.observed() + self.hidden.iter().sum::<usize>(),
+            self.checks.is_some(),
+            self.verified,
+        )
     }
 
     fn check_roots(&self, runtime: &FileWorkspaceRuntime) -> Result<(), String> {
@@ -118,7 +134,7 @@ impl Scan {
         page: &mut PageBudget,
     ) -> Result<(), String> {
         page.check(&self.cancel)?;
-        let resumed = self.count() > 0 || self.checks.is_some();
+        let resumed = std::mem::replace(&mut self.resumed, true);
         if resumed {
             self.check_roots(runtime)?;
             if let Some(folder) = &self.active {
@@ -226,6 +242,10 @@ impl Scan {
                 }
             }
             let _ = folder.entries.next();
+            #[cfg(test)]
+            if self.observed() >= page.max_observations {
+                return Err(TIME_LIMIT.into());
+            }
         }
         self.check_roots(runtime)?;
         if self.checks.is_none() {
@@ -296,11 +316,14 @@ impl Scan {
                 return Err(STALE.into());
             }
             self.verified_bytes += current.bytes;
+            self.verified += 1;
             *before = current;
             checks.pop();
         }
         self.check_roots(runtime)?;
-        for (side, entries) in self.trees.iter_mut().enumerate() {
+        // Do not strip the mtimes from half the directories on timeout.
+        // A resumed final review verifies the full set before releasing a plan.
+        for (side, entries) in self.trees.iter().enumerate() {
             for (name, stamp) in entries {
                 page.check(&self.cancel)?;
                 if resumed && !self.blocked.contains(name) {
@@ -313,8 +336,11 @@ impl Scan {
                         return Err(STALE.into());
                     }
                 }
-                // Directory mtime only guards the walk. It is not part of
-                // the durable baseline or subsequent step validation.
+            }
+        }
+        for tree in &mut self.trees {
+            for stamp in tree.values_mut() {
+                // Directory mtime only guards the walk, never a durable baseline.
                 if stamp.directory {
                     stamp.modified = None;
                 }

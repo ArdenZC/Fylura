@@ -624,7 +624,13 @@ fn guard_claim_writes(
         || actual.platform_volume_id != expected.platform_volume_id
         || actual.platform_file_id != expected.platform_file_id
         || actual.size != expected.size
-        || actual.modified_ns != expected.modified_ns
+        // A restore has the published file ID and digest, but not necessarily
+        // the timestamp of that copy. Require the full digest in that case.
+        // The write guard spans the stream hash check and source retirement.
+        || match expected.modified_ns {
+            Some(modified) => actual.modified_ns != Some(modified),
+            None => expected.full_hash.is_none(),
+        }
     {
         return Err(AtomicMoveError::SourceChanged);
     }

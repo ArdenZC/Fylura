@@ -339,7 +339,14 @@ pub fn reconcile_pending_operation_journal(db: &Database) -> Result<usize, Strin
                     log.restore_phase.as_str(),
                     "target_committed" | "source_cleanup_pending" | "completed"
                 );
-            if source_path_reappeared && target_commit_observed {
+            if restore_source_binding(&log).is_none() {
+                set_restore_manual_review(
+                    &mut log,
+                    "target_committed",
+                    crate::recovery::RecoveryErrorCode::RestoreSourceIdentityUnreadable,
+                    "the restore claim cannot be bound to the forward publication; preserve all paths",
+                );
+            } else if source_path_reappeared && target_commit_observed {
                 set_restore_manual_review(
                     &mut log,
                     "source_cleanup_pending",
@@ -604,16 +611,16 @@ pub(crate) fn directory_move_tree_fingerprint(log: &OperationLogDto) -> Option<&
         log.target_full_hash.as_deref(),
     )
     .or_else(|| {
-        (restore_volume_relation(log) == RestoreVolumeRelation::SameVolume)
+        (restore_volume_relation(log) == RestoreVolumeRelation::SameVolume
+            && log.target_platform_file_id.is_some()
+            && log.target_platform_file_id == log.source_platform_file_id)
             .then(|| crate::file_ops::manual_transfer::transfer_directory_tree_fingerprint(&log.id))
             .flatten()
     })
 }
 
-/// Identity of the path currently holding the file being restored (path_after).
-/// A file ID is meaningful only when both operation volumes are known to be
-/// the same. Missing volume metadata is deliberately not treated as proof of
-/// same-volume semantics.
+/// The forward publication is the restore source. Its ID is scoped to its
+/// own volume, even when the forward move copied within a single volume.
 pub(crate) fn expected_restore_identity_from_log(
     log: &OperationLogDto,
 ) -> Option<crate::fs_safety::ExpectedFileIdentity> {
@@ -658,17 +665,10 @@ pub(crate) fn expected_restore_identity_from_log(
             full_hash: None,
         });
     }
-    // A copied publication has its own physical ID, including on portable
-    // same-volume filesystems. Only fall back for legacy same-volume rows.
     let platform_file_id = log
         .target_platform_volume_id
         .as_ref()
-        .and(log.target_platform_file_id.clone())
-        .or_else(|| {
-            (restore_volume_relation(log) == RestoreVolumeRelation::SameVolume)
-                .then(|| log.source_platform_file_id.clone())
-                .flatten()
-        });
+        .and(log.target_platform_file_id.clone());
     Some(crate::fs_safety::ExpectedFileIdentity {
         size: log.source_size?,
         modified_ns: None,
@@ -682,64 +682,87 @@ pub(crate) fn expected_restore_identity_from_log(
     })
 }
 
-/// Identity of the original path after a restore. A copy-commit across
-/// volumes may legitimately receive a new file ID, so only a proven
-/// SameVolume relation permits the old source ID to be checked.
-pub(crate) fn expected_restore_original_identity_from_log(
-    log: &OperationLogDto,
-) -> Option<crate::fs_safety::ExpectedFileIdentity> {
-    if log.operation_type == "replace" && cfg!(target_os = "macos") {
-        return Some(crate::fs_safety::ExpectedFileIdentity {
-            size: log.source_size?,
-            modified_ns: None,
-            platform_volume_id: None,
-            platform_file_id: None,
-            sample_hash: log.source_quick_hash.clone(),
-            full_hash: log.source_full_hash.clone(),
-        });
-    }
-    if is_directory_move_log(log) {
-        let size = fs::symlink_metadata(&log.path_before)
-            .ok()
-            .map(|metadata| metadata.len())
-            .or(log.source_size)?;
-        return Some(crate::fs_safety::ExpectedFileIdentity {
-            size,
-            modified_ns: None,
-            platform_volume_id: log.source_platform_volume_id.clone(),
-            platform_file_id: (restore_volume_relation(log) == RestoreVolumeRelation::SameVolume)
-                .then(|| log.source_platform_file_id.clone())
-                .flatten(),
-            sample_hash: None,
-            full_hash: None,
-        });
-    }
-    // Replacement publishes the source through a verified copy/clone commit.
-    // Restoring that content to the original source path therefore does not
-    // preserve the original source file ID, even when both paths share a
-    // volume.  Content and volume identity remain useful; the physical file
-    // ID must be left unbound for this transaction shape.
-    let preserve_source_file_id = log.operation_type != "replace";
-    Some(crate::fs_safety::ExpectedFileIdentity {
-        size: log.source_size?,
-        modified_ns: None,
-        platform_volume_id: log.source_platform_volume_id.clone(),
-        platform_file_id: (preserve_source_file_id
-            && restore_volume_relation(log) == RestoreVolumeRelation::SameVolume)
-            .then(|| log.source_platform_file_id.clone())
-            .flatten(),
-        sample_hash: log.source_quick_hash.clone(),
-        full_hash: log
-            .source_full_hash
-            .clone()
-            .or_else(|| log.target_full_hash.clone()),
-    })
+fn physical_pair<'a>(
+    volume: &'a Option<String>,
+    file: &'a Option<String>,
+) -> Option<(&'a str, &'a str)> {
+    Some((
+        volume.as_deref().filter(|v| !v.is_empty() && *v != "0")?,
+        file.as_deref().filter(|v| !v.is_empty() && *v != "0")?,
+    ))
 }
 
-pub(crate) fn expected_restore_final_target_identity_from_log(
+/// A prepared claim must bind the forward publication. An older row without
+/// a claim can still identify the exact object from the forward receipt.
+pub(crate) fn restore_source_binding(log: &OperationLogDto) -> Option<(&str, &str)> {
+    let published = if log.operation_type == "replace" || is_copy_operation_log(log) {
+        physical_pair(&log.source_platform_volume_id, &log.source_platform_file_id)?
+    } else {
+        physical_pair(&log.target_platform_volume_id, &log.target_platform_file_id)?
+    };
+    if log.restore_claim_path.is_some()
+        || log.restore_claim_platform_volume_id.is_some()
+        || log.restore_claim_platform_file_id.is_some()
+    {
+        let claim = physical_pair(
+            &log.restore_claim_platform_volume_id,
+            &log.restore_claim_platform_file_id,
+        )?;
+        if claim != published {
+            return None;
+        }
+    }
+    Some(published)
+}
+
+/// Without a live publication receipt the journal can prove only physical
+/// continuity from the restore source. Never substitute the original source
+/// ID, or accept a new copy just because its bytes or volume match.
+fn expected_restore_original_identity_from_log(
     log: &OperationLogDto,
 ) -> Option<crate::fs_safety::ExpectedFileIdentity> {
-    expected_restore_original_identity_from_log(log)
+    let (volume, file) = restore_source_binding(log)?;
+    let mut expected = restore_destination_identity(log)?;
+    if expected.platform_volume_id.as_deref() != Some(volume) {
+        return None;
+    }
+    expected.platform_file_id = Some(file.to_owned());
+    Some(expected)
+}
+
+/// Expected content and destination volume only. The published file ID must
+/// come from the live receipt or proven continuity on restart.
+fn restore_destination_identity(
+    log: &OperationLogDto,
+) -> Option<crate::fs_safety::ExpectedFileIdentity> {
+    let directory = is_directory_move_log(log);
+    let size = if directory {
+        fs::symlink_metadata(&log.path_before)
+            .ok()
+            .map(|metadata| metadata.len())
+            .or(log.source_size)?
+    } else {
+        log.source_size?
+    };
+    let mut expected = crate::fs_safety::ExpectedFileIdentity {
+        size,
+        modified_ns: None,
+        platform_volume_id: log.source_platform_volume_id.clone(),
+        platform_file_id: None,
+        sample_hash: None,
+        full_hash: None,
+    };
+    if !directory {
+        expected.sample_hash = log.source_quick_hash.clone();
+        expected.full_hash = log.source_full_hash.clone();
+        if log.operation_type != "replace" {
+            expected.full_hash = expected.full_hash.or_else(|| log.target_full_hash.clone());
+        } else if cfg!(target_os = "macos") {
+            // The published replacement may be on a different volume.
+            expected.platform_volume_id = None;
+        }
+    }
+    Some(expected)
 }
 
 fn capture_recovery_identity(
@@ -1029,41 +1052,12 @@ pub(crate) fn restore_claim_identity_matches(
         .restore_claim_full_hash
         .clone()
         .or_else(|| log.source_full_hash.clone());
-    let replacement_same_volume = log.operation_type == "replace"
-        && restore_volume_relation(log) == RestoreVolumeRelation::SameVolume;
-    let platform_volume_id = if log.operation_type == "replace" {
-        log.restore_claim_platform_volume_id.clone().or_else(|| {
-            replacement_same_volume
-                .then(|| log.source_platform_volume_id.clone())
-                .flatten()
-        })
-    } else {
-        log.restore_claim_platform_volume_id
-            .clone()
-            .or_else(|| log.target_platform_volume_id.clone())
-    };
-    let platform_file_id = if log.operation_type == "replace" {
-        log.restore_claim_platform_file_id.clone().or_else(|| {
-            replacement_same_volume
-                .then(|| log.source_platform_file_id.clone())
-                .flatten()
-        })
-    } else {
-        if log.restore_claim_platform_volume_id.is_some()
-            && log.restore_claim_platform_file_id.is_some()
-        {
-            log.restore_claim_platform_file_id.clone()
-        } else if platform_volume_id == log.target_platform_volume_id {
-            expected_restore_identity_from_log(log).and_then(|proof| proof.platform_file_id)
-        } else {
-            return Err(());
-        }
-    };
+    let (volume, file) = restore_source_binding(log).ok_or(())?;
     let expected = crate::fs_safety::ExpectedFileIdentity {
         size,
         modified_ns: None,
-        platform_volume_id,
-        platform_file_id,
+        platform_volume_id: Some(volume.to_owned()),
+        platform_file_id: Some(file.to_owned()),
         sample_hash: log.source_quick_hash.clone(),
         full_hash,
     };
@@ -1094,6 +1088,9 @@ pub(crate) fn verify_restore_publications(
     };
     let primary = !is_copy_operation_log(log);
     let backup = is_replacement_log(log);
+    if primary && restore_source_binding(log).is_none() {
+        return Err(mismatch());
+    }
     if let Some(receipts) = receipts {
         if receipts.len() != usize::from(primary) + usize::from(backup) {
             return Err(mismatch());
@@ -1108,9 +1105,9 @@ pub(crate) fn verify_restore_publications(
             let current = crate::fs_safety::capture_namespace_identity_only(Path::new(path), None)
                 .map_err(|_| mismatch())?;
             let id = &receipt.identity;
-            if id.platform_volume_id.is_none()
-                || id.platform_file_id.is_none()
-                || current.platform_volume_id != id.platform_volume_id
+            let published =
+                physical_pair(&id.platform_volume_id, &id.platform_file_id).ok_or_else(mismatch)?;
+            if current.platform_volume_id != id.platform_volume_id
                 || current.platform_file_id != id.platform_file_id
                 || (!receipt.is_directory
                     && (current.size != id.size || current.modified_ns != id.modified_ns))
@@ -1118,25 +1115,23 @@ pub(crate) fn verify_restore_publications(
             {
                 return Err(mismatch());
             }
-            if receipt.method == AtomicMoveMethod::SameVolumeNoReplace {
-                let (volume, file) = if restoring_backup {
-                    (&log.target_platform_volume_id, &log.target_platform_file_id)
-                } else {
-                    (
-                        &log.restore_claim_platform_volume_id,
-                        &log.restore_claim_platform_file_id,
-                    )
-                };
-                if volume.is_some()
-                    && file.is_some()
-                    && (volume != &id.platform_volume_id || file != &id.platform_file_id)
-                {
-                    return Err(mismatch());
-                }
+            let origin = if restoring_backup {
+                physical_pair(&log.target_platform_volume_id, &log.target_platform_file_id)
+            } else {
+                restore_source_binding(log)
+            };
+            if receipt.method == AtomicMoveMethod::SameVolumeNoReplace && origin != Some(published)
+            {
+                return Err(mismatch());
             }
         }
     }
     if backup {
+        if receipts.is_none()
+            && physical_pair(&log.target_platform_volume_id, &log.target_platform_file_id).is_none()
+        {
+            return Err(mismatch());
+        }
         let mut proof = log.clone();
         if let Some(receipt) = receipts.and_then(|r| r.last()) {
             // The backup may have been recreated on a portable volume.
@@ -1189,26 +1184,27 @@ pub(crate) fn verify_restore_publications(
     }
     }
     let target = Path::new(&log.path_before);
-    let mut expected = expected_restore_final_target_identity_from_log(log).ok_or_else(|| {
+    let Some(receipt) = receipts.and_then(|r| r.first()) else {
+        return operation_restore_original_identity_result(log, target);
+    };
+    let mut expected = restore_destination_identity(log).ok_or_else(|| {
         crate::recovery::RecoveryFailure::new(
             crate::recovery::RecoveryErrorCode::TargetCommittedIdentityUnreadable,
             "restore target identity is incomplete",
         )
     })?;
-    if let Some(receipt) = receipts.and_then(|r| r.first()) {
-        if !backup
-            && expected.platform_volume_id.is_some()
-            && expected.platform_volume_id != receipt.identity.platform_volume_id
-        {
-            return Err(mismatch());
-        }
-        expected
-            .platform_volume_id
-            .clone_from(&receipt.identity.platform_volume_id);
-        expected
-            .platform_file_id
-            .clone_from(&receipt.identity.platform_file_id);
+    if !backup
+        && expected.platform_volume_id.is_some()
+        && expected.platform_volume_id != receipt.identity.platform_volume_id
+    {
+        return Err(mismatch());
     }
+    expected
+        .platform_volume_id
+        .clone_from(&receipt.identity.platform_volume_id);
+    expected
+        .platform_file_id
+        .clone_from(&receipt.identity.platform_file_id);
     let actual = capture_recovery_identity(target, &expected).map_err(|error| {
         crate::recovery::RecoveryFailure::new(
             crate::recovery::RecoveryErrorCode::TargetCommittedIdentityUnreadable,

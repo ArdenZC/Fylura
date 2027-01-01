@@ -120,26 +120,8 @@ pub(crate) fn restore_moves_with_persistence_with_app_data(
                 phase_log.restore_phase = phase.to_string();
                 phase_log.restore_status = "pending".to_string();
                 phase_log.restore_error = None;
-                if phase == "target_committed" && super::is_directory_move_log(&phase_log) {
-                    let restored_target = Path::new(&phase_log.path_before);
-                    let tree = crate::file_ops::manual_transfer::directory_tree_snapshot(
-                        restored_target,
-                    )
-                    .and_then(|tree| {
-                        crate::file_ops::manual_transfer::encode_directory_tree_journal_fingerprint(
-                            &tree,
-                        )
-                        .ok_or_else(|| "directory tree fingerprint encoding failed".into())
-                    })
-                    .map_err(|_| {
-                        crate::fs_safety::AtomicMoveError::TargetCommittedDurabilityUnknown
-                    })?;
-                    // `target_full_hash` stores the tree currently published
-                    // at the original path. Replacing this proof at the
-                    // restore commit boundary lets restart recovery identify
-                    // the restored object without reusing an old preview.
-                    phase_log.target_full_hash = Some(tree);
-                }
+                // A phase may precede publication verification. Keep the forward
+                // tree and the planned claim intact for restart reconciliation.
                 db.update_operation_restore_phase(&phase_log)
                     .map_err(|error| {
                         if matches!(
@@ -365,6 +347,12 @@ pub(crate) fn restore_operation_log_with_observer(
     if log.path_before.trim().is_empty() || log.path_after.trim().is_empty() {
         return mark_restore_failed(log, "Restore metadata is incomplete.");
     }
+    if restore_source_binding(log).is_none() {
+        return mark_restore_manual_review(
+            log,
+            "restore_source_identity_unreadable: the journal cannot bind the restore source to a physical object.",
+        );
+    }
     if let Err(error) = verify_directory_restore_tree(log, Path::new(&log.path_after)) {
         return mark_restore_manual_review(log, error);
     }
@@ -447,6 +435,8 @@ pub(crate) fn restore_operation_log_with_observer(
 
     let mut restored = log.clone();
     if restore_directory_move {
+        // An observation for the live result only. This never replaces the
+        // journal's forward proof and cannot authorize a recovered restore.
         let tree = match crate::file_ops::manual_transfer::directory_tree_snapshot(&target)
             .and_then(|tree| {
                 crate::file_ops::manual_transfer::encode_directory_tree_journal_fingerprint(

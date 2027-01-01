@@ -641,33 +641,38 @@ impl Database {
             crate::file_ops::rename_probe::span(crate::file_ops::rename_probe::Phase::Journal);
 
         let conn = self.journal_conn()?;
-        conn.execute(
+        // Phase notifications are not publication receipts. In particular a
+        // copy-commit cannot overwrite the claim identity prepared before I/O.
+        let updated = conn.execute(
             r#"
             UPDATE operation_logs
-            SET restore_status = ?2,
-                restore_phase = ?3,
-                restore_error = ?4,
-                restore_claim_path = ?5,
-                restore_claim_created_at = ?6,
-                restore_claim_platform_file_id = ?7,
-                restore_claim_platform_volume_id = ?8,
-                restore_claim_full_hash = ?9,
-                target_full_hash = ?10
-            WHERE id = ?1
+            SET restore_phase = ?2, restore_error = ?3
+            WHERE id = ?1 AND restore_status = 'pending'
+              AND target_full_hash IS ?4
+              AND restore_claim_path IS ?5
+              AND restore_claim_created_at IS ?6
+              AND restore_claim_platform_file_id IS ?7
+              AND restore_claim_platform_volume_id IS ?8
+              AND restore_claim_full_hash IS ?9
             "#,
             params![
                 log.id,
-                log.restore_status,
                 log.restore_phase,
                 log.restore_error,
+                log.target_full_hash,
                 log.restore_claim_path,
                 log.restore_claim_created_at,
                 log.restore_claim_platform_file_id,
                 log.restore_claim_platform_volume_id,
                 log.restore_claim_full_hash,
-                log.target_full_hash
             ],
         )?;
+        if updated != 1 {
+            return Err(DbError::Validation(format!(
+                "Restore claim changed before phase update: {}",
+                log.id
+            )));
+        }
         Ok(())
     }
 

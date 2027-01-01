@@ -239,3 +239,229 @@ fn m1_h1_outside_root_move_restore_reobserves_retired_uid_and_fails_closed() {
         }
     }
 }
+
+fn ordinary_restore_move(f: &Fixture) -> OperationLogDto {
+    let result = execute_moves_with_persistence(
+        &f.db,
+        ExecuteMovesRequest {
+            operations: vec![OperationPreviewRequest {
+                id: "portable-restore".into(),
+                file_id: f.id.clone(),
+                operation_type: "move".into(),
+                source_path: normalize_path(&f.source),
+                target_path: normalize_path(&f.root.join("moved.txt")),
+                old_name: "original.txt".into(),
+                new_name: "moved.txt".into(),
+                is_executable: Some(true),
+            }],
+        },
+    )
+    .unwrap();
+    let log = result.logs.into_iter().next().unwrap();
+    assert_eq!(log.status, "success", "{log:?}");
+    assert!(log.can_restore);
+    log
+}
+
+fn reopen_restore_fixture(mut f: Fixture) -> (Fixture, OperationLogDto) {
+    drop(f.db);
+    f.db = Database::open(f.root.join("fixture.sqlite3")).unwrap();
+    assert_eq!(reconcile_pending_operation_journal(&f.db).unwrap(), 1);
+    assert_eq!(reconcile_pending_operation_journal(&f.db).unwrap(), 0);
+    let history = f.db.get_operation_logs(None).unwrap().remove(0);
+    (f, history)
+}
+
+#[test]
+fn restore_publication_copy_commit_on_one_volume_needs_the_live_receipt() {
+    use crate::fs_safety::{AtomicMoveMethod, FileOperationEvent};
+
+    for interrupt in ["none", "completed", "published"] {
+        let mut f = Fixture::unindexed();
+        let mut log = ordinary_restore_move(&f);
+        let from = PathBuf::from(&log.path_after);
+        let expected = expected_restore_identity_from_log(&log).unwrap();
+        let claim_path = plan_restore_claim_path(&from, &log.id).unwrap();
+        log.restore_claim_path = Some(normalize_path(&claim_path));
+        log.restore_claim_platform_volume_id = expected.platform_volume_id.clone();
+        log.restore_claim_platform_file_id = expected.platform_file_id.clone();
+        log.restore_claim_full_hash = expected.full_hash.clone();
+        log.restore_claim_created_at = Some(current_timestamp_ms().to_string());
+        log.restore_status = "pending".into();
+        log.restore_phase = "prepared".into();
+        f.db.prepare_operation_restores(std::slice::from_ref(&log))
+            .unwrap();
+        let mut changed = log.clone();
+        changed.restore_claim_platform_file_id = Some("different".into());
+        assert!(f.db.update_operation_restore_phase(&changed).is_err());
+
+        // Call the same copy primitive selected for LocalPortable, bypassing
+        // only volume selection. The observer receives a real staged receipt.
+        let mut publications = Vec::new();
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut observer = |event| {
+                match event {
+                    FileOperationEvent::Published(receipt) => {
+                        publications.push(*receipt);
+                        if interrupt == "published" {
+                            panic!("interrupt after publication");
+                        }
+                    }
+                    FileOperationEvent::Phase(phase) => {
+                        log.restore_phase = phase;
+                        f.db.update_operation_restore_phase(&log).unwrap();
+                        if interrupt == "completed" && log.restore_phase == "completed" {
+                            panic!("interrupt before restore finalization");
+                        }
+                    }
+                    _ => {}
+                }
+                Ok(())
+            };
+            #[cfg(windows)]
+            {
+                use crate::fs_safety::{claim_source_at, copy_commit, VerifiedDirectory};
+                let mut claim =
+                    claim_source_at(&from, &expected, &claim_path, "restore", None).unwrap();
+                let parent = VerifiedDirectory::open_existing(f.source.parent().unwrap()).unwrap();
+                copy_commit::copy_commit_claim(
+                    &mut claim,
+                    parent,
+                    f.source.file_name().unwrap(),
+                    None,
+                    Some(&mut observer),
+                )
+                .unwrap();
+            }
+            #[cfg(target_os = "macos")]
+            crate::platform::macos::copy::copy_commit_source_stable(
+                &from,
+                &f.source,
+                Some(&expected),
+                Some(&claim_path),
+                None,
+                Some(&mut observer),
+                true,
+                None,
+                None,
+            )
+            .unwrap();
+        }));
+        assert_eq!(result.is_err(), interrupt != "none");
+        assert_eq!(publications.len(), 1);
+        let receipt = &publications[0];
+        assert_eq!(receipt.method, AtomicMoveMethod::CrossVolumeCopyCommit);
+        assert_eq!(
+            receipt.identity.platform_volume_id,
+            expected.platform_volume_id
+        );
+        assert_ne!(receipt.identity.platform_file_id, expected.platform_file_id);
+        assert_eq!(fs::read(&f.source).unwrap(), b"owned fixture");
+        if interrupt == "none" {
+            log.restore_status = "restored".into();
+            log.restored_at = Some(current_timestamp_ms().to_string());
+            log.can_restore = false;
+            log.can_undo = false;
+            assert!(operation_restore_final_identity_check(&log).is_err());
+            f.db.finalize_restore_with_publications(&log, Some(&publications))
+                .unwrap();
+            let history = f.db.get_operation_logs(None).unwrap().remove(0);
+            assert_eq!(history.restore_status, "restored");
+            assert!(history.restore_claim_path.is_none());
+            assert!(!from.exists() && !claim_path.exists());
+        } else {
+            if interrupt == "published" {
+                #[cfg(windows)]
+                {
+                    assert_eq!(fs::read(&claim_path).unwrap(), b"owned fixture");
+                    fs::write(&from, b"independent occupant").unwrap();
+                }
+                #[cfg(target_os = "macos")]
+                assert_eq!(fs::read(&from).unwrap(), b"owned fixture");
+            } else {
+                assert_eq!(log.restore_phase, "completed");
+                assert!(!from.exists() && !claim_path.exists());
+            }
+            drop(publications);
+            let history;
+            (f, history) = reopen_restore_fixture(f);
+            assert_eq!(history.restore_status, "manual_review", "{history:?}");
+            assert!(history.restored_at.is_none() && !history.can_restore);
+            assert_eq!(history.restore_claim_path, log.restore_claim_path);
+            assert_eq!(
+                history.restore_claim_platform_file_id,
+                expected.platform_file_id
+            );
+            assert_eq!(fs::read(&f.source).unwrap(), b"owned fixture");
+            if interrupt == "published" {
+                #[cfg(windows)]
+                {
+                    assert_eq!(fs::read(&claim_path).unwrap(), b"owned fixture");
+                    assert_eq!(fs::read(&from).unwrap(), b"independent occupant");
+                }
+                #[cfg(target_os = "macos")]
+                assert_eq!(fs::read(&from).unwrap(), b"owned fixture");
+            }
+        }
+        f.finish();
+    }
+}
+
+#[test]
+fn restore_publication_restart_binds_forward_copy_and_refuses_legacy_guesses() {
+    for variant in [
+        "continuity",
+        "stale_original",
+        "missing_target_id",
+        "missing_volume",
+    ] {
+        let f = Fixture::unindexed();
+        let mut log = ordinary_restore_move(&f);
+        let from = Path::new(&log.path_after);
+        let saved = f.root.join("saved-original");
+        let stage = f.root.join("stage");
+        // A forward copy on one volume publishes an independent object.
+        // Capture its proof before publication and retain the old inode.
+        fs::rename(from, &saved).unwrap();
+        fs::copy(&saved, &stage).unwrap();
+        let published = crate::fs_safety::capture_identity(&stage, None).unwrap();
+        assert_eq!(published.platform_volume_id, log.source_platform_volume_id);
+        assert_ne!(published.platform_file_id, log.source_platform_file_id);
+        log.target_platform_file_id = published.platform_file_id;
+        log.target_platform_volume_id = published.platform_volume_id;
+        log.target_full_hash = published.full_hash;
+        fs::rename(&stage, from).unwrap();
+        match variant {
+            "missing_target_id" => log.target_platform_file_id = None,
+            "missing_volume" => log.target_platform_volume_id = None,
+            _ => {}
+        }
+        f.db.save_operation_logs(&log.batch_id, std::slice::from_ref(&log))
+            .unwrap();
+        f.db.mark_operation_restores_pending(std::slice::from_ref(&log.id))
+            .unwrap();
+        if matches!(variant, "stale_original" | "missing_target_id") {
+            fs::rename(from, &stage).unwrap();
+            fs::rename(&saved, &f.source).unwrap();
+        } else {
+            fs::rename(from, &f.source).unwrap();
+        }
+        let (f, history) = reopen_restore_fixture(f);
+        assert_eq!(fs::read(&f.source).unwrap(), b"owned fixture");
+        if variant == "continuity" {
+            assert_eq!(history.restore_status, "restored", "{history:?}");
+            assert!(history.restored_at.is_some());
+        } else {
+            assert_eq!(
+                history.restore_status, "manual_review",
+                "{variant}: {history:?}"
+            );
+            assert!(history.restored_at.is_none() && !history.can_restore);
+        }
+        assert_eq!(
+            fs::read(if stage.exists() { stage } else { saved }).unwrap(),
+            b"owned fixture"
+        );
+        f.finish();
+    }
+}

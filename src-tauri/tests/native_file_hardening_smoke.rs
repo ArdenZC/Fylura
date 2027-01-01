@@ -321,7 +321,11 @@ fn native_file_hardening_smoke() {
         },
     )
     .expect("restore production persisted move");
-    assert_eq!(restored.restored, 1);
+    assert_eq!(
+        restored.restored, 1,
+        "persisted move restore failed: {:?}",
+        restored.logs[0].restore_error
+    );
     assert_eq!(
         fs::read(&source).expect("read restored source"),
         b"bound native operation payload"

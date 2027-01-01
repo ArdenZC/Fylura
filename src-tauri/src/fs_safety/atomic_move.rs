@@ -1107,7 +1107,7 @@ fn atomic_permanent_delete_uncoordinated(
         .verify_current_namespace_binding()
         .map_err(map_claim_error)?;
     let delete_result = if claim.kind() == source_claim::ClaimedEntryKind::Directory {
-        claim.delete_claim_tree()
+        claim.delete_claim_tree_with_cancel(cancel)
     } else {
         claim.delete_claim()
     };

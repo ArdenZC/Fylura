@@ -618,13 +618,13 @@ pub(crate) fn expected_restore_identity_from_log(
             full_hash: None,
         });
     }
-    let platform_file_id = if restore_volume_relation(log) == RestoreVolumeRelation::SameVolume {
-        log.target_platform_file_id
-            .clone()
-            .or_else(|| log.source_platform_file_id.clone())
-    } else {
-        None
-    };
+    // A copied publication has its own physical ID, including on portable
+    // same-volume filesystems. Only fall back for legacy same-volume rows.
+    let platform_file_id = log.target_platform_file_id.clone().or_else(|| {
+        (restore_volume_relation(log) == RestoreVolumeRelation::SameVolume)
+            .then(|| log.source_platform_file_id.clone())
+            .flatten()
+    });
     Some(crate::fs_safety::ExpectedFileIdentity {
         size: log.source_size?,
         modified_ns: None,

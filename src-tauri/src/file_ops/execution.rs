@@ -216,9 +216,34 @@ pub(crate) fn execute_moves_with_precondition(
         },
     );
 
+    // Child trash entries may be nested under a directory retired later in
+    // this merge. Validate their final binding while preserving the original
+    // path for reverse-order Restore. Never substitute the current file ID.
+    let retired_directories = operations
+        .iter()
+        .zip(&result.logs)
+        .filter(|(op, log)| {
+            op.operation_type == "move_empty_directory_to_trash"
+                && log.status == "success"
+                && log.source_platform_file_id.is_some()
+                && log.source_platform_file_id == log.target_platform_file_id
+                && log.source_platform_volume_id.is_some()
+                && log.source_platform_volume_id == log.target_platform_volume_id
+        })
+        .map(|(_, log)| {
+            (
+                PathBuf::from(&log.path_before),
+                PathBuf::from(&log.path_after),
+            )
+        })
+        .collect::<Vec<_>>();
     for (operation, log) in operations.iter().zip(result.logs.iter_mut()) {
         if let Some(prepared) = prepared_operations.get(&operation.id) {
-            apply_source_fingerprint(log, &prepared.fingerprint);
+            if log.status != "success"
+                || !matches!(operation.operation_type.as_str(), "copy" | "duplicate")
+            {
+                apply_source_fingerprint(log, &prepared.fingerprint);
+            }
             if let Some(claim_path) = prepared.claim_path.as_deref() {
                 log.source_claim_path
                     .get_or_insert_with(|| normalize_path(claim_path));
@@ -231,118 +256,34 @@ pub(crate) fn execute_moves_with_precondition(
             }
             continue;
         }
-        let identity_path = PathBuf::from(&log.path_after);
-        let moved_file = super::journal::bind_moved_file(log, &identity_path);
-        if log.status != "success" {
-            continue;
+        let mut identity_path = PathBuf::from(&log.path_after);
+        if operation.operation_type == "move_empty_directory_to_trash" {
+            for (parent, moved) in &retired_directories {
+                if let Ok(relative) = identity_path.strip_prefix(parent) {
+                    identity_path = moved.join(relative);
+                }
+            }
         }
-        if !(moved_file
-            || is_replacement_log(log)
-            || cfg!(windows) && matches!(operation.operation_type.as_str(), "copy" | "duplicate"))
-        {
-            if let Ok(target_fingerprint) =
-                file_operation_fingerprint(&identity_path, &operation.operation_type)
+        if super::journal::bind_moved_file(log, &identity_path) {
+            if log.status != "success" {
+                continue;
+            }
+            if matches!(operation.operation_type.as_str(), "copy" | "duplicate") {
+                log.can_restore = identity_path.is_file() || is_directory_copy_log(log);
+                log.can_undo = log.can_restore;
+                if !log.can_restore {
+                    super::journal::reject_publication(log);
+                    continue;
+                }
+            }
+            if matches!(
+                operation.operation_type.as_str(),
+                "move_to_trash" | "move_empty_directory_to_trash"
+            ) && identity_path.is_dir()
             {
-                apply_target_fingerprint(log, &target_fingerprint);
-                if matches!(
-                    operation.operation_type.as_str(),
-                    "move_to_trash" | "move_empty_directory_to_trash"
-                ) && identity_path
-                    .symlink_metadata()
-                    .is_ok_and(|metadata| metadata.is_dir())
-                {
-                    // Directory merges change the source namespace before it
-                    // is retired. Store the moved directory's current size
-                    // so History can verify the same object when restoring it.
-                    log.source_size = Some(target_fingerprint.size);
-                }
-            }
-        }
-        if operation.operation_type == "move"
-            && identity_path
-                .symlink_metadata()
-                .is_ok_and(|metadata| metadata.is_dir())
-        {
-            match crate::file_ops::manual_transfer::directory_tree_snapshot(&identity_path)
-                .and_then(|tree| {
-                    crate::file_ops::manual_transfer::encode_directory_tree_journal_fingerprint(
-                        &tree,
-                    )
-                    .ok_or_else(|| "directory tree fingerprint encoding failed".into())
-                }) {
-                Ok(tree) => log.target_full_hash = Some(tree),
-                Err(error) => {
-                    log.status = "manual_review".to_string();
-                    log.can_undo = false;
-                    log.can_restore = false;
-                    log.operation_phase = "target_committed".to_string();
-                    log.error_message = Some(format!(
-                        "target_committed_identity_unreadable: directory tree proof could not be captured: {error}"
-                    ));
-                }
-            }
-        }
-        if matches!(operation.operation_type.as_str(), "copy" | "duplicate") {
-            let target = Path::new(&log.path_after);
-            match file_namespace_fingerprint(target) {
-                Ok(identity) => {
-                    // Finalization runs after the entire batch, possibly after
-                    // another task ran while paused. A replacement at the same
-                    // path must never become the object owned by Copy Undo.
-                    if cfg!(windows)
-                        && log.source_full_hash.is_some()
-                        && (log.target_platform_file_id.is_none()
-                            || log.target_platform_volume_id.is_none()
-                            || identity.platform_file_id != log.target_platform_file_id
-                            || identity.platform_volume_id != log.target_platform_volume_id)
-                    {
-                        log.status = "manual_review".into();
-                        log.can_undo = false;
-                        log.can_restore = false;
-                        log.operation_phase = "target_committed".into();
-                        log.error_message = Some("Copied destination identity changed or could not be verified before batch completion.".into());
-                        continue;
-                    }
-                    log.source_size = Some(identity.size);
-                    log.source_modified_ns = identity.modified_ns.map(|value| value.to_string());
-                    log.source_platform_file_id = identity.platform_file_id;
-                    log.source_platform_volume_id = identity.platform_volume_id;
-                    if target.is_dir() {
-                        match crate::file_ops::manual_transfer::directory_tree_snapshot(target)
-                            .and_then(|tree| {
-                                crate::file_ops::manual_transfer::encode_directory_tree_journal_fingerprint(&tree)
-                                    .ok_or_else(|| "directory tree fingerprint encoding failed".into())
-                            })
-                        {
-                            Ok(tree) => log.target_full_hash = Some(tree),
-                            Err(error) => {
-                                log.status = "manual_review".into();
-                                log.error_message = Some(format!(
-                                    "target_committed_identity_unreadable: copied directory proof could not be captured: {error}"
-                                ));
-                            }
-                        }
-                    }
-                    log.can_restore = log.source_platform_file_id.is_some()
-                        && log.source_platform_volume_id.is_some()
-                        && (target.is_file()
-                            || crate::file_ops::manual_transfer::directory_tree_journal_fingerprint(
-                                log.target_full_hash.as_deref(),
-                            )
-                            .is_some());
-                    log.can_undo = log.can_restore;
-                    if !log.can_restore {
-                        log.restore_error = Some("Copied target identity is unavailable.".into());
-                    }
-                }
-                Err(error) => {
-                    log.status = "manual_review".into();
-                    log.can_undo = false;
-                    log.can_restore = false;
-                    log.error_message = Some(format!(
-                        "target_committed_identity_unreadable: copied target identity could not be captured: {error}"
-                    ));
-                }
+                log.source_size = file_namespace_fingerprint(&identity_path)
+                    .ok()
+                    .map(|v| v.size);
             }
         }
         if is_replacement_log(log) {

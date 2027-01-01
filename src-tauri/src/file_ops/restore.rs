@@ -607,26 +607,16 @@ fn restore_copy_operation_with_persistence(
 
     if is_copy_replacement_log(log) {
         let backup = replacement_backup_path_for_log(log);
-        if let Err(failure) = replacement_backup_identity_result(log, &backup) {
-            return mark_restore_manual_review(log, failure.message());
-        }
+        let backup_identity = match verified_replacement_backup_identity(log, &backup) {
+            Ok(identity) => identity,
+            Err(failure) => return mark_restore_manual_review(log, failure.message()),
+        };
         if std::fs::symlink_metadata(&log.path_after).is_ok() {
             return mark_restore_manual_review(
                 log,
                 "The old destination cannot be restored because a new item now occupies its path.",
             );
         }
-        let backup_identity =
-            match crate::fs_safety::capture_namespace_identity(&backup, Some(cancel_flag.as_ref()))
-            {
-                Ok(identity) => identity,
-                Err(error) => {
-                    return mark_restore_manual_review(
-                        log,
-                        format!("Replacement backup could not be verified: {error}"),
-                    )
-                }
-            };
         let backup_claim = match plan_restore_claim_path(&backup, &format!("{}-backup", log.id)) {
             Ok(path) => path,
             Err(error) => return mark_restore_manual_review(log, error),
@@ -720,20 +710,9 @@ fn restore_replacement_operation_log_with_observer(
     if let Err(error) = ensure_general_file_operation_allowed(&backup) {
         return mark_restore_failed(log, error);
     }
-    if let Err(failure) = replacement_backup_identity_result(log, &backup) {
-        return mark_restore_manual_review(log, failure.message());
-    }
-    let backup_identity = match crate::fs_safety::capture_namespace_identity(&backup, cancel_flag)
-    {
+    let backup_identity = match verified_replacement_backup_identity(log, &backup) {
         Ok(identity) => identity,
-        Err(error) => {
-            return mark_restore_manual_review(
-                log,
-                format!(
-                    "target_committed_identity_unreadable: replacement backup identity could not be captured: {error}"
-                ),
-            )
-        }
+        Err(failure) => return mark_restore_manual_review(log, failure.message()),
     };
     let backup_claim_path = match plan_restore_claim_path(&backup, &format!("{}-backup", log.id)) {
         Ok(path) => path,

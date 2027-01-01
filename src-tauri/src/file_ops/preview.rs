@@ -59,6 +59,30 @@ pub(crate) fn execute_preview_operation_with_app_data(
             file_operation_fingerprint(Path::new(&operation.source_path), &operation.operation_type)
                 .ok()
         });
+    let mut receipt = None;
+    let mut forward = context.phase_observer;
+    let has_journal = forward.is_some();
+    let mut observe = |event: crate::fs_safety::FileOperationEvent| {
+        if let crate::fs_safety::FileOperationEvent::Published(proof) = &event {
+            receipt = Some(proof.clone());
+        }
+        if let Some(sink) = forward.as_deref_mut() {
+            sink(event)?;
+        }
+        Ok(())
+    };
+    let mut paths = context.actual_path_observer;
+    let mut relay = |source: &Path, target: &Path, claim: Option<&Path>| {
+        if let Some(sink) = paths.as_deref_mut() {
+            sink(source, target, claim)?;
+        }
+        Ok(())
+    };
+    let context = OperationExecutionContext {
+        phase_observer: Some(&mut observe),
+        actual_path_observer: Some(&mut relay),
+        ..context
+    };
     let status = if operation.is_executable == Some(false) {
         Err(FileMutationError::Validation(
             "Operation is not executable.".to_string(),
@@ -201,36 +225,45 @@ pub(crate) fn execute_preview_operation_with_app_data(
     if let Some(fingerprint) = source_fingerprint.as_ref() {
         apply_source_fingerprint(&mut log, fingerprint);
     }
-    if log.status == "success" {
-        let identity_path = if operation.operation_type == "replace" {
-            crate::fs_safety::atomic_move::replacement_backup_path(
-                Path::new(&log.path_before),
-                Path::new(&log.path_after),
-            )
-        } else {
-            PathBuf::from(&log.path_after)
-        };
-        if super::journal::bind_moved_file(&mut log, &identity_path) {
-            return log;
-        }
-        if cfg!(windows) && matches!(operation.operation_type.as_str(), "copy" | "duplicate") {
-            if let Ok(mut target_fingerprint) =
-                crate::file_ops::identity::file_namespace_fingerprint(&identity_path)
-            {
-                if !identity_path
-                    .symlink_metadata()
-                    .is_ok_and(|metadata| metadata.is_dir())
-                {
-                    target_fingerprint.full_hash = source_fingerprint
-                        .as_ref()
-                        .and_then(|fingerprint| fingerprint.full_hash.clone());
-                }
-                apply_target_fingerprint(&mut log, &target_fingerprint);
+    if super::journal::requires_publication(&log) {
+        if let Some(receipt) = receipt {
+            let id = &receipt.identity;
+            log.target_platform_volume_id
+                .clone_from(&id.platform_volume_id);
+            log.target_platform_file_id.clone_from(&id.platform_file_id);
+            if !receipt.is_directory {
+                log.target_full_hash = id
+                    .full_hash
+                    .clone()
+                    .or_else(|| log.source_full_hash.clone());
             }
-        } else if let Ok(target_fingerprint) =
-            file_operation_fingerprint(&identity_path, &operation.operation_type)
+            if matches!(log.operation_type.as_str(), "copy" | "duplicate") {
+                // Completed Copy rows historically store the Undo object's
+                // metadata in source_* as well. Pending rows keep the original.
+                log.source_size = Some(id.size);
+                log.source_modified_ns = id.modified_ns.map(|v| v.to_string());
+                log.source_platform_volume_id
+                    .clone_from(&id.platform_volume_id);
+                log.source_platform_file_id.clone_from(&id.platform_file_id);
+            }
+            if log.status == "success" {
+                let path = PathBuf::from(&log.path_after);
+                if !has_journal
+                    && receipt.is_directory
+                    && super::journal::bind_publication(&mut log, &receipt).is_err()
+                {
+                    super::journal::reject_publication(&mut log);
+                }
+                super::journal::bind_moved_file(&mut log, &path);
+            }
+        } else if log.status == "success" {
+            super::journal::reject_publication(&mut log);
+        }
+    } else if log.status == "success" && !is_replacement_log(&log) {
+        if let Ok(identity) =
+            file_operation_fingerprint(Path::new(&log.path_after), &operation.operation_type)
         {
-            apply_target_fingerprint(&mut log, &target_fingerprint);
+            apply_target_fingerprint(&mut log, &identity);
         }
     }
     log

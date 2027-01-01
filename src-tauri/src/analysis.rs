@@ -1234,7 +1234,14 @@ fn cleanup_finding(
     candidate: &StorageCandidate,
     metadata: Option<&fs::Metadata>,
 ) -> Result<FindingDraft, String> {
-    let identity = candidate_identity(&candidate.path, candidate.size, metadata);
+    let mut identity = candidate_identity(&candidate.path, candidate.size, metadata);
+    if metadata.is_some_and(fs::Metadata::is_dir)
+        && candidate.suggested_action == CleanupActionKind::MoveToTrash
+    {
+        identity["subtree"] = json!(storage_analyzer::cleanup_proof::directory_proof(Path::new(
+            &candidate.path
+        )));
+    }
     let identity_hash = blake3::hash(
         serde_json::to_string(&identity)
             .unwrap_or_default()
@@ -1409,10 +1416,10 @@ pub(crate) fn candidate_identity(
     let logical_size = metadata
         .filter(|item| item.is_file())
         .map(fs::Metadata::len);
-    let physical = if metadata.is_some_and(fs::Metadata::is_file) {
-        capture_analysis_identity(Path::new(path))
+    let physical = if metadata.is_some_and(|m| m.is_file() || m.is_dir()) {
+        crate::fs_safety::physical::capture_library_observation(Path::new(path))
             .ok()
-            .map(|identity| {
+            .map(|(_, identity)| {
                 json!({
                     "physicalKey": identity.physical_key,
                     "platformFileId": identity.platform_file_id,
@@ -1567,7 +1574,14 @@ fn approved_path_identity_matches(finding: &AnalysisFindingDto) -> bool {
         .and_then(Value::as_u64)
         .unwrap_or(size);
     let size_matches = metadata.is_dir() || metadata.len() == logical_size;
-    size_matches && candidate_identity(path, size, Some(&metadata)) == finding.identity_snapshot
+    let mut current = candidate_identity(path, size, Some(&metadata));
+    if metadata.is_dir() && finding.action_kind == "safe_trash_candidate" {
+        let Some(proof) = storage_analyzer::cleanup_proof::directory_proof(Path::new(path)) else {
+            return false;
+        };
+        current["subtree"] = json!(proof);
+    }
+    size_matches && current == finding.identity_snapshot
 }
 
 fn deterministic_id(prefix: &str, value: &str) -> String {

@@ -104,7 +104,7 @@ pub struct AnalysisDetectorDto {
     pub error_message: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AnalysisFindingDto {
     pub id: String,
@@ -1368,6 +1368,40 @@ impl Database {
                 finding.status = "stale".into();
                 finding.executable = false;
                 finding.exact_reclaimable_bytes = None;
+            }
+        }
+        Ok(())
+    }
+
+    /// Called under the same SQLite write lock that admits the cleanup batch.
+    /// The decision may change without bumping the Finding revision.
+    pub(crate) fn validate_cleanup_admission(
+        tx: &Transaction<'_>,
+        expected: &[AnalysisFindingDto],
+    ) -> Result<(), DbError> {
+        let mut query = tx.prepare(&format!(
+            "{ANALYSIS_FINDING_SELECT} LEFT JOIN analysis_finding_decisions AS d
+             ON d.finding_key = f.finding_key WHERE f.id = ?1 AND f.status = 'active'"
+        ))?;
+        let mut runs = HashSet::new();
+        for finding in expected {
+            if runs.insert(&finding.run_id) {
+                let run = query_analysis_run(tx, &finding.run_id)?;
+                if run.scope["kind"] != "approved_cleanup_paths"
+                    || !matches!(run.status.as_str(), "completed" | "completed_with_warnings")
+                {
+                    return Err(DbError::Validation(
+                        "cleanup_run_no_longer_executable".into(),
+                    ));
+                }
+            }
+            let current = query
+                .query_row([&finding.id], analysis_finding_from_row)
+                .optional()?;
+            if current.as_ref() != Some(finding) {
+                return Err(DbError::Validation(
+                    "cleanup_finding_or_decision_changed".into(),
+                ));
             }
         }
         Ok(())

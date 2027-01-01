@@ -1,6 +1,39 @@
 //! Bind live Safe Trash transfers and validate historical recovery evidence.
 use super::*;
 
+fn valid_ids(volume: Option<&str>, file: Option<&str>) -> bool {
+    [volume, file]
+        .into_iter()
+        .all(|id| id.is_some_and(|value| !value.is_empty() && value != "0"))
+}
+
+pub(super) fn bind_trash_publication(
+    item: &mut CleanupTrashItem,
+    receipt: &crate::fs_safety::PublishedObjectReceipt,
+) -> Result<(), crate::fs_safety::AtomicMoveError> {
+    use crate::fs_safety::AtomicMoveError::TargetCommittedIdentityMismatch;
+    let id = &receipt.identity;
+    if !valid_ids(
+        id.platform_volume_id.as_deref(),
+        id.platform_file_id.as_deref(),
+    ) || (receipt.method == AtomicMoveMethod::SameVolumeNoReplace
+        && (id.platform_volume_id != item.source_platform_volume_id
+            || id.platform_file_id != item.source_platform_file_id))
+        || (!receipt.is_directory && id.size != item.size)
+    {
+        return Err(TargetCommittedIdentityMismatch);
+    }
+    item.trash_platform_volume_id
+        .clone_from(&id.platform_volume_id);
+    item.trash_platform_file_id.clone_from(&id.platform_file_id);
+    item.trash_modified_ns = id.modified_ns.map(|value| value.to_string());
+    // Carry the source digest only when its publication has actually been
+    // verified. A subsequent pathname observation must match this receipt.
+    item.trash_quick_hash.clone_from(&item.source_quick_hash);
+    item.trash_full_hash.clone_from(&item.source_full_hash);
+    Ok(())
+}
+
 pub(super) fn verified_trash_destination(
     item: &CleanupTrashItem,
     method: AtomicMoveMethod,
@@ -9,6 +42,15 @@ pub(super) fn verified_trash_destination(
     let path = Path::new(&item.trash_path);
     let file = item.source_platform_file_id.as_deref();
     let same = method == AtomicMoveMethod::SameVolumeNoReplace;
+    if !valid_ids(
+        item.trash_platform_volume_id.as_deref(),
+        item.trash_platform_file_id.as_deref(),
+    ) || (same
+        && (item.trash_platform_volume_id.as_deref() != volume
+            || item.trash_platform_file_id.as_deref() != file))
+    {
+        return Err("Safe Trash publication proof unavailable".into());
+    }
     // Atomic move verified the full digest through its retained claim. Only
     // the very same regular object can inherit it at journal publication.
     if cfg!(windows)
@@ -47,7 +89,11 @@ pub(super) fn verified_trash_destination(
         item.source_full_hash.as_deref(),
         item.source_quick_hash.as_deref(),
     )?;
-    if same && !cleanup_physical_identity_matches(volume, file, &actual) {
+    if !cleanup_physical_identity_matches(
+        item.trash_platform_volume_id.as_deref(),
+        item.trash_platform_file_id.as_deref(),
+        &actual,
+    ) {
         return Err("Safe Trash destination was replaced".into());
     }
     Ok(actual)
@@ -106,7 +152,12 @@ fn cleanup_claim_source_volume_id(item: &CleanupTrashItem) -> Option<&str> {
 }
 
 pub(super) fn safe_trash_identity_matches(item: &CleanupTrashItem, path: &Path) -> bool {
-    if item.identity_status != "verified" {
+    if item.identity_status != "verified"
+        || !valid_ids(
+            item.trash_platform_volume_id.as_deref(),
+            item.trash_platform_file_id.as_deref(),
+        )
+    {
         return false;
     }
     if !cleanup_has_explicit_macos_identity_provenance(item) {
@@ -146,7 +197,12 @@ pub(super) fn safe_trash_restore_source_identity_check(
     item: &CleanupTrashItem,
     path: &Path,
 ) -> Result<bool, crate::recovery::RecoveryFailure> {
-    if item.identity_status != "verified" {
+    if item.identity_status != "verified"
+        || !valid_ids(
+            item.trash_platform_volume_id.as_deref(),
+            item.trash_platform_file_id.as_deref(),
+        )
+    {
         return Err(crate::recovery::RecoveryFailure::new(
             crate::recovery::RecoveryErrorCode::ManualReviewRequired,
             "Safe Trash item has no verified identity fingerprint",
@@ -208,6 +264,7 @@ pub(super) fn safe_trash_restore_identity_check(
     item: &CleanupTrashItem,
     path: &Path,
     expected_is_dir: bool,
+    publication: Option<&crate::fs_safety::PublishedObjectReceipt>,
 ) -> Result<(), crate::recovery::RecoveryFailure> {
     if !cfg!(target_os = "macos") && item.trash_full_hash.is_none() {
         return Err(crate::recovery::RecoveryFailure::new(
@@ -226,6 +283,22 @@ pub(super) fn safe_trash_restore_identity_check(
             format!("restored target identity could not be read: {error}"),
         )
     })?;
+    if !publication.is_some_and(|receipt| {
+        let id = &receipt.identity;
+        receipt.is_directory == expected_is_dir
+            && valid_ids(
+                id.platform_volume_id.as_deref(),
+                id.platform_file_id.as_deref(),
+            )
+            && id.platform_volume_id == actual.platform_volume_id
+            && id.platform_file_id == actual.platform_file_id
+            && id.modified_ns == actual.modified_ns
+    }) {
+        return Err(crate::recovery::RecoveryFailure::new(
+            crate::recovery::RecoveryErrorCode::TargetCommittedIdentityMismatch,
+            "restored target does not match the verified publication",
+        ));
+    }
     let actual_is_dir = fs::symlink_metadata(path)
         .map(|metadata| metadata.is_dir())
         .map_err(|error| {
@@ -318,6 +391,14 @@ pub(super) fn pending_safe_trash_source_identity_matches(
     item: &CleanupTrashItem,
     path: &Path,
 ) -> Result<bool, ()> {
+    // During Restore the published source is the verified Trash object.
+    // An unrelated original pathname can never establish a successful restore.
+    if matches!(
+        item.identity_status.as_str(),
+        "restore_pending" | "restore_pending_recovery"
+    ) {
+        return pending_safe_trash_target_identity_matches(item, path);
+    }
     pending_identity_matches(
         item,
         path,
@@ -335,12 +416,8 @@ pub(super) fn pending_safe_trash_target_identity_matches(
     pending_identity_matches(
         item,
         path,
-        item.trash_full_hash
-            .as_deref()
-            .or(item.source_full_hash.as_deref()),
-        item.trash_quick_hash
-            .as_deref()
-            .or(item.source_quick_hash.as_deref()),
+        item.trash_full_hash.as_deref(),
+        item.trash_quick_hash.as_deref(),
         item.trash_platform_volume_id.as_deref(),
         item.trash_platform_file_id.as_deref(),
     )
@@ -386,6 +463,9 @@ fn pending_identity_matches(
     volume: Option<&str>,
     file: Option<&str>,
 ) -> Result<bool, ()> {
+    if !valid_ids(volume, file) {
+        return Ok(false);
+    }
     if !cleanup_has_explicit_macos_identity_provenance(item)
         || (!cfg!(target_os = "macos") && full.is_none())
     {

@@ -1472,6 +1472,34 @@
         assert_eq!(root_a_stats.duplicate_files, 1);
     }
 
+    fn assert_local_move_preview(preview: &crate::db::OperationPreviewDto) {
+        assert!(std::path::Path::new(&preview.source_path).is_file());
+        #[cfg(target_os = "macos")]
+        {
+            use crate::platform::macos::strategy;
+            let source = std::path::Path::new(&preview.source_path);
+            let capability = strategy::source_retirement_capability(source);
+            assert_eq!(preview.source_retirement_eligible, Some(capability.eligible));
+            let needs_probe = !capability.eligible
+                && matches!(
+                    preview.strategy.as_deref(),
+                    Some("cross_volume_copy_verify" | "local_portable" | "network_portable")
+                )
+                && strategy::source_retirement_probe_required(source);
+            assert_eq!(preview.source_retirement_probe_required, Some(needs_probe));
+            if !capability.eligible && !needs_probe {
+                assert_eq!(preview.is_executable, Some(false));
+                assert_eq!(preview.selected_by_default, Some(false));
+                assert!(preview.requires_confirmation);
+                assert!(preview.blocking_reason.as_deref().is_some_and(|reason|
+                    reason.contains("safe source retirement")));
+                return;
+            }
+        }
+        assert_eq!(preview.is_executable, Some(true), "{}", preview.file_id);
+        assert!(preview.blocking_reason.is_none(), "{}", preview.file_id);
+    }
+
     #[test]
     fn get_operation_previews_for_scope_uses_full_scope_not_first_page() {
         let root = test_dir();
@@ -1518,19 +1546,9 @@
         assert_eq!(result.previews.len(), 60);
         assert!(!result.truncated);
         assert!(!result.has_more);
-        #[cfg(target_os = "macos")]
-        assert!(result.previews.iter().all(|preview| {
-            preview.is_executable == Some(false)
-                && preview
-                    .blocking_reason
-                    .as_deref()
-                    .is_some_and(|reason| reason.contains("safe source retirement"))
-        }));
-        #[cfg(not(target_os = "macos"))]
-        assert!(result
-            .previews
-            .iter()
-            .all(|preview| preview.is_executable != Some(false)));
+        for preview in &result.previews {
+            assert_local_move_preview(preview);
+        }
         fs::remove_dir_all(root).expect("remove isolated preview files");
     }
 
@@ -1808,17 +1826,7 @@
                 .find(|preview| preview.file_id == id)
                 .expect("preview for case");
             assert_eq!(preview.new_name, expected_name, "{id}");
-            #[cfg(target_os = "macos")]
-            {
-                assert_eq!(preview.is_executable, Some(false), "{id}");
-                assert!(preview
-                    .blocking_reason
-                    .as_deref()
-                    .unwrap_or_default()
-                    .contains("safe source retirement"), "{id}");
-            }
-            #[cfg(not(target_os = "macos"))]
-            assert_ne!(preview.is_executable, Some(false), "{id}");
+            assert_local_move_preview(preview);
         }
 
         let blocked = previews

@@ -1,6 +1,48 @@
 //! Clipboard export/reuse of the existing Transfer ticket registry.
 use super::*;
 
+#[cfg(windows)]
+impl Source {
+    pub(crate) fn clipboard_path(&self) -> &str {
+        &self.ticket.path
+    }
+}
+
+#[cfg(windows)]
+impl FileWorkspaceRuntime {
+    pub(crate) fn capture_external_cut(
+        &self,
+        paths: Vec<String>,
+        previous: Option<&[Source]>,
+        release: Vec<String>,
+    ) -> Result<(Vec<TransferTicket>, Vec<Source>), String> {
+        self.ensure_live()?;
+        let sources = capture_external_sources(paths)?;
+        if sources.is_empty()
+            || sources.iter().any(|source| {
+                source.identity.platform_volume_id.is_none()
+                    || source.identity.platform_file_id.is_none()
+            })
+        {
+            return Err("transfer_identity_unavailable".into());
+        }
+        if let Some(previous) = previous {
+            if previous.len() != sources.len()
+                || previous.iter().zip(&sources).any(|(old, new)| {
+                    old.ticket.path != new.ticket.path
+                        || old.identity != new.identity
+                        || old.ticket.is_directory != new.ticket.is_directory
+                        || old.tree_guard != new.tree_guard
+                })
+            {
+                return Err("transfer_source_changed".into());
+            }
+        }
+        let tickets = self.register_transfer_sources(sources.clone(), release)?;
+        Ok((tickets, sources))
+    }
+}
+
 impl FileWorkspaceRuntime {
     /// Revalidate an already matched native clipboard generation and its
     /// original ticket IDs. A path match alone never establishes ownership.

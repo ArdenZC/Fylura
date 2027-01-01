@@ -218,6 +218,20 @@ fn external_cut_stays_bound_to_one_ticket_until_the_native_generation_changes() 
     assert_eq!(first.action, TransferAction::Move);
     let again = read_cut(77).unwrap();
     assert_eq!(first.tickets[0].id, again.tickets[0].id);
+    let release = |ticket: &TransferTicket| {
+        runtime
+            .capture_transfer(CaptureRequest {
+                refs: vec![],
+                selection: None,
+                release_ids: vec![ticket.id.clone()],
+                external_paths: vec![],
+            })
+            .unwrap();
+    };
+    release(&first.tickets[0]);
+    let retried = read_cut(77).unwrap();
+    assert_ne!(first.tickets[0].id, retried.tickets[0].id);
+    release(&retried.tickets[0]);
     fs::rename(&path, f.0.join("previous")).unwrap();
     fs::write(&path, b"replacement").unwrap();
     assert_eq!(

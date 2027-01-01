@@ -123,6 +123,29 @@ mod authorization {
     }
 
     #[test]
+    fn completed_advice_cannot_reactivate_after_an_endpoint_round_trip() {
+        let f = Fixture::new();
+        let response = parse_semantic_assessment(&f.job, &f.classification()).unwrap();
+        f.db.complete_managed_ai_job(&f.job, &f.snapshot.model, &response)
+            .unwrap();
+        let mut changed = f.snapshot.clone();
+        changed.base_url = "https://other.example".into();
+        changed.api_key.clear();
+        changed.api_key_action = crate::ai::settings::ApiKeyAction::Clear;
+        changed.enabled = false;
+        save_ai_settings_with_store(&f.db, &changed, &f.keys).unwrap();
+        let mut original = f.snapshot.clone();
+        original.api_key_action = crate::ai::settings::ApiKeyAction::Replace;
+        save_ai_settings_with_store(&f.db, &original, &f.keys).unwrap();
+        let (status, retained): (String, bool) = f.db.conn().unwrap().query_row(
+            "SELECT status,classification_json IS NOT NULL FROM ai_analysis_state WHERE global_entry_id=?1",
+            [&f.job.global_entry_id], |row|Ok((row.get(0)?,row.get(1)?))
+        ).unwrap();
+        assert_eq!(status, "stale");
+        assert!(retained);
+    }
+
+    #[test]
     fn managed_dispatch_rejects_privacy_aba_and_key_rotation_without_json_changes() {
         for rotate_key in [true, false] {
             let f = Fixture::new();

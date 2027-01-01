@@ -100,6 +100,25 @@ pub struct AISettings {
     pub active_custom_profile_id: Option<String>,
 }
 
+impl AISettings {
+    // OpenAI-compatible endpoints keep their existing cloud-only policy.
+    // Ollama is a protocol and can also point at an external HTTPS server.
+    pub(crate) fn destination(&self) -> &'static str {
+        if self.provider == AIProviderKind::Ollama
+            && url::Url::parse(self.base_url.trim()).is_ok_and(|url| {
+                matches!(url.scheme(), "http" | "https")
+                    && url.username().is_empty()
+                    && url.password().is_none()
+                    && matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"))
+            })
+        {
+            "local"
+        } else {
+            "cloud"
+        }
+    }
+}
+
 impl Default for AISettings {
     fn default() -> Self {
         Self {

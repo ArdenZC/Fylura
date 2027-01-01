@@ -8,7 +8,6 @@
 use super::*;
 use crate::{
     ai::{
-        schema::AIProviderKind,
         semantic::{SemanticAssessmentV1, SemanticSourceBinding},
         settings::{normalize_ai_settings, AI_SETTINGS_KEY},
     },
@@ -321,10 +320,7 @@ fn resolve_current_assessment(
             "managed_ai_provider_disabled",
         ));
     }
-    let current_provider = match settings.provider {
-        AIProviderKind::Ollama => "local",
-        AIProviderKind::OpenAICompatible => "cloud",
-    };
+    let current_provider = settings.destination();
     let effective_scope_id = conn
         .query_row(
             "SELECT scope.id

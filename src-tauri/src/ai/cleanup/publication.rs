@@ -154,6 +154,22 @@ pub(super) fn analyze_cleanup_candidates_with_provider(
             batch_size: Some(batch_candidates.len()),
             ..Default::default()
         };
+        // Each batch and invalid-JSON retry is a distinct disclosure. Never
+        // reuse the earlier consent or send a replaced candidate in a retry.
+        let check_batch = || -> Result<(), String> {
+            let stale = revalidate_cleanup_ai_request(
+                db,
+                &run,
+                batch,
+                expected_revisions,
+                settings_revision,
+            )?;
+            if !stale.is_empty() {
+                return Err("Cleanup AI candidates changed before dispatch.".into());
+            }
+            Ok(())
+        };
+        check_batch()?;
         let content = call_ai_cleanup_provider(
             provider,
             settings,
@@ -164,6 +180,7 @@ pub(super) fn analyze_cleanup_candidates_with_provider(
         let outputs = match parse_ai_cleanup_analysis_response(&content) {
             Ok(outputs) => outputs,
             Err(_) => {
+                check_batch()?;
                 let retry_content = call_ai_cleanup_provider(
                     provider,
                     settings,

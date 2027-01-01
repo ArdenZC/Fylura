@@ -511,6 +511,30 @@ fn source_change_during_provider_call_makes_result_stale() {
 }
 
 #[test]
+fn revoked_cleanup_policy_blocks_malformed_json_retry_before_second_disclosure() {
+    let fixture = new_cleanup_ai_fixture();
+    let run = complete_cleanup_analysis_run(fixture.db(), &fixture.source_root);
+    let candidates = active_cleanup_candidates(fixture.db(), &run.id);
+    let db = fixture.db().clone();
+    let provider = StaticCleanupProvider::with_callback(
+        vec![
+            "invalid-json".into(),
+            response_for_ids(&[candidates[0].id.clone()]),
+        ],
+        move || {
+            db.conn().unwrap().execute(
+                "INSERT INTO app_settings (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                rusqlite::params![AI_SETTINGS_KEY,serde_json::to_string(&AISettings::default()).unwrap()]
+            ).unwrap();
+        },
+    );
+    let result = analyze_fixture_candidates(fixture.db(), &run, &candidates[..1], &provider);
+    assert!(result.is_err());
+    assert_eq!(provider.calls.load(Ordering::Relaxed), 1);
+    assert!(!has_current_ai_assessment(fixture.db(), &candidates[0].id));
+}
+
+#[test]
 fn provider_policy_change_during_provider_call_makes_result_stale() {
     let fixture = new_cleanup_ai_fixture();
     let run = complete_cleanup_analysis_run(fixture.db(), &fixture.source_root);

@@ -2172,8 +2172,7 @@ impl Database {
                     )?;
                     continue;
                 }
-                let provider_is_cloud =
-                    matches!(settings.provider, AIProviderKind::OpenAICompatible);
+                let provider_is_cloud = settings.destination() == "cloud";
                 if provider_is_cloud
                     && matches!(artifact.risk_level.as_str(), "Sensitive" | "System")
                 {

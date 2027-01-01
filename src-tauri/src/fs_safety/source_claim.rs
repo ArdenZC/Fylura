@@ -403,7 +403,12 @@ impl SourceClaim {
             cancel,
             |_, _, _, _| Ok(true),
         )?;
-        snapshot.remove(&self.current_parent, cancel, &mut || {})?;
+        let session = bound_tree::Session::for_claim(
+            &self.original_parent,
+            &self.current_parent,
+            &self.current_name,
+        )?;
+        snapshot.remove(&self.current_parent, &session, cancel, &mut || {})?;
         self.deleted = true;
         Ok(())
     }

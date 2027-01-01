@@ -3,7 +3,10 @@
 use super::{safe_trash_name, CleanupResult};
 use crate::{
     fs_safety::{
-        source_claim::{bound_tree::Snapshot, SourceClaimError},
+        source_claim::{
+            bound_tree::{Session, Snapshot},
+            SourceClaimError,
+        },
         VerifiedDirectory,
     },
     platform::macos::identity::MacPhysicalIdentity as Identity,
@@ -19,6 +22,7 @@ struct Captured {
     parent: VerifiedDirectory,
     identity: Identity,
     tree: Snapshot,
+    session: Session,
 }
 
 pub(super) struct Plan {
@@ -78,7 +82,10 @@ impl Plan {
             },
         )
         .map_err(|e| format!("{REFUSED} ({e})"))?;
+        // Establish private retirement before clearing any credentials.
+        let session = Session::create(&parent).map_err(|e| format!("{REFUSED} ({e})"))?;
         plan.captured = Some(Captured {
+            session,
             parent,
             identity: expected,
             tree,
@@ -89,8 +96,9 @@ impl Plan {
     pub(super) fn verify(&self) -> Result<(), String> {
         match &self.captured {
             Some(c) => c
-                .tree
-                .check_unchanged(&c.parent)
+                .session
+                .verify()
+                .and_then(|_| c.tree.check_unchanged(&c.parent))
                 .map_err(|_| REFUSED.to_string()),
             None => require_absent(&self.path),
         }
@@ -125,7 +133,7 @@ impl Plan {
         self.verify()?;
         if let Some(c) = self.captured {
             c.tree
-                .remove(&c.parent, None, &mut || {})
+                .remove(&c.parent, &c.session, None, &mut || {})
                 .map_err(|e| format!("cleanup incomplete ({e})"))?;
             if self.preserved == 0 {
                 require_absent(&self.path)?;

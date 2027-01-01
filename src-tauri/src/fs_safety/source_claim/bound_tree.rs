@@ -1,6 +1,8 @@
-//! A bounded, single-use proof for recursive removals. Darwin has no unlink
-//! by handle. Keep the private claim and every ancestor fd alive, and check
-//! the complete chain again immediately before each namespace operation.
+//! Single-use bounded proof for post-order removal. Every selected entry
+//! goes through the same private retirement session, including the root.
+mod quarantine;
+pub(crate) use quarantine::Session;
+
 use super::{is_cancelled, map_directory_error, SourceClaimError as Error, VerifiedDirectory};
 use crate::fs_safety::identity::{DirectoryEntryNameBudget, DIRECTORY_IDENTITY_DEPTH_LIMIT};
 use crate::platform::macos::identity::MacPhysicalIdentity as Identity;
@@ -32,6 +34,9 @@ struct Plan<'a> {
 }
 
 struct Execution<'a> {
+    session: &'a Session,
+    #[cfg(test)]
+    hook: &'a mut quarantine::Hook<'a>,
     cancel: Option<&'a AtomicBool>,
     removed: usize,
     bytes: u64,
@@ -82,10 +87,32 @@ impl Snapshot {
     pub(crate) fn remove(
         self,
         parent: &VerifiedDirectory,
+        session: &Session,
         cancel: Option<&AtomicBool>,
         on_removed: &mut dyn FnMut(),
     ) -> Result<(), Error> {
+        self.execute(
+            parent,
+            session,
+            cancel,
+            on_removed,
+            #[cfg(test)]
+            &mut |_, _, _| {},
+        )
+    }
+
+    fn execute(
+        self,
+        parent: &VerifiedDirectory,
+        session: &Session,
+        cancel: Option<&AtomicBool>,
+        on_removed: &mut dyn FnMut(),
+        #[cfg(test)] hook: &mut quarantine::Hook<'_>,
+    ) -> Result<(), Error> {
         let mut execution = Execution {
+            session,
+            #[cfg(test)]
+            hook,
             cancel,
             removed: 0,
             bytes: 0,
@@ -127,8 +154,8 @@ impl Snapshot {
             return Ok(());
         }
         let name = component(&self.name)?;
-        // Keep the child's descriptor alive through its own removal as well.
-        let _opened = if directory {
+        // Hold the object through exclusive transfer and final disposition.
+        let opened = if directory {
             let opened = open_directory(parent, &name, expected)?;
             let check_chain = || {
                 check()?;
@@ -138,9 +165,9 @@ impl Snapshot {
             for child in &self.children {
                 child.visit(opened.as_raw_fd(), &check_chain, execution)?;
             }
-            Some(opened)
+            opened
         } else {
-            None
+            quarantine::open_leaf(parent, &name, expected)?
         };
         check_cancel(execution.cancel)?;
         check()?;
@@ -148,10 +175,19 @@ impl Snapshot {
         if self.retain {
             return Ok(());
         }
-        let flags = if directory { libc::AT_REMOVEDIR } else { 0 };
-        if unsafe { libc::unlinkat(parent, name.as_ptr(), flags) } != 0 {
-            return Err(io::Error::last_os_error().into());
-        }
+        let entry = quarantine::Entry {
+            parent,
+            name: &name,
+            opened: &opened,
+            expected,
+        };
+        execution.session.retire(
+            entry,
+            check,
+            execution.cancel,
+            #[cfg(test)]
+            execution.hook,
+        )?;
         execution.removed += 1;
         if !directory && self.expected.nlink > 1 {
             *execution.links.entry(key).or_default() += 1;
@@ -312,161 +348,4 @@ impl Drop for DirectoryStream {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::{fs, path::PathBuf, sync::atomic::Ordering};
-
-    struct Fixture(PathBuf);
-    impl Fixture {
-        fn new() -> Self {
-            let root = std::env::temp_dir().join(format!("claim-tree-{}", uuid::Uuid::new_v4()));
-            fs::create_dir_all(root.join("claim/child")).unwrap();
-            fs::write(root.join("claim/child/a"), b"original").unwrap();
-            fs::write(root.join("claim/child/b"), b"original").unwrap();
-            Self(root)
-        }
-
-        fn parent(&self) -> VerifiedDirectory {
-            VerifiedDirectory::open_existing(&self.0).unwrap()
-        }
-
-        fn capture(&self, parent: &VerifiedDirectory) -> Snapshot {
-            let identity = Identity::from_path_no_follow(&self.0.join("claim")).unwrap();
-            Snapshot::capture(parent, OsStr::new("claim"), identity, None, |_, _, _, _| {
-                Ok(true)
-            })
-            .unwrap()
-        }
-
-        fn rebind(&self, name: &str) {
-            let path = self.0.join(name);
-            fs::rename(&path, self.0.join("saved")).unwrap();
-            fs::create_dir(&path).unwrap();
-            fs::write(path.join("foreign"), b"untouched").unwrap();
-        }
-    }
-
-    impl Drop for Fixture {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
-
-    #[test]
-    fn rebound_between_observation_and_open_is_never_enumerated() {
-        for (depth, name) in [(0, "claim"), (1, "claim/child")] {
-            let fixture = Fixture::new();
-            let parent = fixture.parent();
-            let id = Identity::from_path_no_follow(&fixture.0.join("claim")).unwrap();
-            let mut reached = 0;
-            let result =
-                Snapshot::capture(&parent, OsStr::new("claim"), id, None, |_, _, _, level| {
-                    reached = level;
-                    if depth == level {
-                        fixture.rebind(name);
-                    }
-                    Ok(true)
-                });
-            assert!(matches!(result, Err(Error::MacClaimNamespaceRebound)));
-            assert_eq!(reached, depth);
-            assert_eq!(
-                fs::read(fixture.0.join(name).join("foreign")).unwrap(),
-                b"untouched"
-            );
-        }
-    }
-
-    #[test]
-    fn detached_ancestor_stops_removal_after_the_first_unlink() {
-        for name in ["claim", "claim/child"] {
-            let fixture = Fixture::new();
-            let parent = fixture.parent();
-            let snapshot = fixture.capture(&parent);
-            let mut removed = 0;
-            let error = snapshot
-                .remove(&parent, None, &mut || {
-                    removed += 1;
-                    if removed == 1 {
-                        fixture.rebind(name);
-                    }
-                })
-                .unwrap_err();
-            assert!(error.to_string().contains("entries removed=1"));
-            assert_eq!(removed, 1);
-            assert_eq!(
-                fs::read(fixture.0.join(name).join("foreign")).unwrap(),
-                b"untouched"
-            );
-        }
-    }
-
-    #[test]
-    fn leaf_replacement_and_cancellation_retain_unprocessed_entries() {
-        for cancel_instead in [true, false] {
-            let fixture = Fixture::new();
-            let parent = fixture.parent();
-            let snapshot = fixture.capture(&parent);
-            let cancel = AtomicBool::new(false);
-            let child = fixture.0.join("claim/child");
-            let error = snapshot
-                .remove(&parent, Some(&cancel), &mut || {
-                    if cancel_instead {
-                        cancel.store(true, Ordering::Release);
-                    } else {
-                        let file = fs::read_dir(&child)
-                            .unwrap()
-                            .next()
-                            .unwrap()
-                            .unwrap()
-                            .path();
-                        fs::rename(&file, fixture.0.join("saved")).unwrap();
-                        fs::write(file, b"foreign").unwrap();
-                    }
-                })
-                .unwrap_err();
-            assert!(error.to_string().contains("entries removed=1"));
-            assert_eq!(fs::read_dir(&child).unwrap().count(), 1);
-            let file = fs::read_dir(&child)
-                .unwrap()
-                .next()
-                .unwrap()
-                .unwrap()
-                .path();
-            assert_eq!(
-                fs::read(file).unwrap(),
-                if cancel_instead {
-                    &b"original"[..]
-                } else {
-                    &b"foreign"[..]
-                }
-            );
-        }
-    }
-
-    #[test]
-    fn traversal_error_precedes_any_removal_and_links_are_never_followed() {
-        use std::os::unix::fs::symlink;
-        let fixture = Fixture::new();
-        let parent = fixture.parent();
-        let id = Identity::from_path_no_follow(&fixture.0.join("claim")).unwrap();
-        let result = Snapshot::capture(&parent, OsStr::new("claim"), id, None, |_, _, _, level| {
-            if level == 2 {
-                return Err(io::Error::from(io::ErrorKind::PermissionDenied).into());
-            }
-            Ok(true)
-        });
-        assert!(matches!(result, Err(Error::Io(e)) if e.kind() == io::ErrorKind::PermissionDenied));
-        let leaf = fixture.0.join("claim/child/a");
-        assert_eq!(fs::read(&leaf).unwrap(), b"original");
-        let external = fixture.0.join("external");
-        fs::hard_link(&leaf, &external).unwrap();
-        fs::hard_link(&leaf, fixture.0.join("claim/second")).unwrap();
-        symlink(&external, fixture.0.join("claim/link")).unwrap();
-        fixture
-            .capture(&parent)
-            .remove(&parent, None, &mut || {})
-            .unwrap();
-        assert_eq!(fs::read(&external).unwrap(), b"original");
-        assert!(!fixture.0.join("claim").exists());
-    }
-}
+mod tests;

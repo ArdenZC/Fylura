@@ -1194,6 +1194,17 @@ impl StaticCleanupProvider {
 }
 
 impl AIProvider for StaticCleanupProvider {
+    fn chat_json_with_dispatch(
+        &self,
+        request: AIChatRequest,
+        cancelled: &dyn Fn() -> bool,
+        dispatch: Option<&crate::ai::provider::ChatDispatch<'_>>,
+    ) -> Result<String, AIProviderError> {
+        if cancelled() || dispatch.is_some_and(|allow| !allow(&mut || {})) {
+            return Err(AIProviderError::new("denied"));
+        }
+        self.chat_json(request)
+    }
     fn chat_json(&self, request: AIChatRequest) -> Result<String, AIProviderError> {
         self.requests
             .lock()

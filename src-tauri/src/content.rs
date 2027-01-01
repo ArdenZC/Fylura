@@ -2261,7 +2261,34 @@ impl Database {
                     "schemaVersion": "content_understanding_v1",
                     "text": payload,
                 });
-                let raw = match provider.chat_json_with_cancellation(AIChatRequest {
+                let cancelled = || cancellation.is_some_and(CancellationToken::is_cancelled);
+                // Close the configuration/claim gap between prompt preparation and
+                // submission. The transaction ends before waiting on any I/O.
+                let dispatch = |submit: &mut dyn FnMut()| {
+                    let Ok(mut conn) = self.conn() else {
+                        return false;
+                    };
+                    let Ok(tx) = conn.transaction_with_behavior(TransactionBehavior::Immediate)
+                    else {
+                        return false;
+                    };
+                    if !Self::provider_dispatch_is_current(
+                        &tx,
+                        run_id,
+                        &run_claim,
+                        &item_claim,
+                        &artifact,
+                        &settings_revision,
+                    )
+                    .unwrap_or(false)
+                        || cancelled()
+                    {
+                        return false;
+                    }
+                    submit();
+                    true
+                };
+                let raw = match provider.chat_json_with_dispatch(AIChatRequest {
                 messages: vec![
                     AIChatMessage {
                         role: "system".into(),
@@ -2291,7 +2318,7 @@ impl Database {
                     }),
                     ..Default::default()
                 },
-            }, &|| cancellation.is_some_and(CancellationToken::is_cancelled)) {
+            }, &cancelled, Some(&dispatch)) {
                 Ok(raw) => raw,
                 Err(error) => {
                     blocked += 1;
@@ -2439,6 +2466,7 @@ impl Database {
             tx.commit()?;
             return Ok(None);
         }
+        let settings_revision = ai_settings_revision_on(&tx)?;
         let claim = tx.query_row(
             "SELECT provider_revision, source_size, source_mtime, source_hash,
                     root_id, policy_revision
@@ -2448,6 +2476,7 @@ impl Database {
             params![run_id, artifact_id, owner],
             |row| {
                 Ok(ProviderItemClaim {
+                    settings_revision,
                     owner: owner.clone(),
                     provider_revision: row.get(0)?,
                     source_size: row.get(1)?,
@@ -2811,6 +2840,40 @@ impl Database {
         Ok(extraction.text.chars().take(12_000).collect())
     }
 
+    fn provider_dispatch_is_current(
+        conn: &Connection,
+        run_id: &str,
+        run_claim: &ProviderRunClaim,
+        item_claim: &ProviderItemClaim,
+        artifact: &UnderstandingArtifact,
+        settings_revision: &str,
+    ) -> Result<bool, DbError> {
+        if settings_revision != item_claim.settings_revision
+            || ai_settings_revision_on(conn)? != settings_revision
+            || current_library_revision(conn)? != run_claim.expected_library_revision
+        {
+            return Ok(false);
+        }
+        Ok(conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM content_run_items i
+             JOIN content_runs r ON r.id=i.run_id
+             JOIN content_artifacts a ON a.id=i.artifact_id
+             WHERE r.id=?1 AND r.revision=?2 AND r.provider_owner=?3 AND r.status='running'
+               AND i.provider_owner=?4 AND i.provider_revision=?5 AND i.provider_status='running'
+               AND i.status='completed' AND a.id=?6 AND a.revision=?7 AND a.status='current')",
+            params![
+                run_id,
+                run_claim.revision,
+                run_claim.owner,
+                item_claim.owner,
+                item_claim.provider_revision,
+                artifact.id,
+                artifact.revision
+            ],
+            |row| row.get(0),
+        )?)
+    }
+
     fn publish_provider_result(
         &self,
         run_id: &str,
@@ -2835,6 +2898,8 @@ impl Database {
             .map(|value| value.chars().take(16).collect::<String>());
         let provenance = serde_json::json!({
             "source": "interactive-provider",
+            "providerPolicyRevision": item_claim.settings_revision,
+            "destination": settings.destination(),
             "provider": format!("{:?}", settings.provider),
             "model": settings.model.chars().take(128).collect::<String>(),
             "promptPolicyVersion": 1,
@@ -2842,6 +2907,16 @@ impl Database {
         });
         let mut conn = self.conn()?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if ai_settings_revision_on(&tx)? != item_claim.settings_revision {
+            tx.execute("UPDATE content_run_items SET provider_status='stale',provider_owner=NULL,
+                 error_code='content_provider_configuration_changed',revision=revision+1, updated_at=unixepoch()
+                 WHERE run_id=?1 AND artifact_id=?2 AND provider_status='running' AND provider_owner=?3 AND provider_revision=?4",
+                 params![run_id,artifact.id,item_claim.owner,item_claim.provider_revision])?;
+            tx.commit()?;
+            return Err(DbError::Validation(
+                "content_provider_configuration_changed".into(),
+            ));
+        }
         let run_state: (String, i64, Option<String>) = tx.query_row(
             "SELECT status, revision, provider_owner FROM content_runs WHERE id=?1",
             params![run_id],
@@ -6676,6 +6751,17 @@ mod tests {
     }
 
     impl AIProvider for CountingProvider {
+        fn chat_json_with_dispatch(
+            &self,
+            request: AIChatRequest,
+            cancelled: &dyn Fn() -> bool,
+            dispatch: Option<&crate::ai::provider::ChatDispatch<'_>>,
+        ) -> Result<String, crate::ai::provider::AIProviderError> {
+            if cancelled() || dispatch.is_some_and(|allow| !allow(&mut || {})) {
+                return Err(crate::ai::provider::AIProviderError::new("denied"));
+            }
+            self.chat_json(request)
+        }
         fn chat_json(
             &self,
             _request: AIChatRequest,
@@ -6876,6 +6962,61 @@ mod tests {
                 ],
             )
             .unwrap();
+    }
+
+    #[test]
+    fn provider_settings_change_after_dispatch_cannot_publish_old_advice() {
+        let (db, db_path, root, run_id, artifact_id, item_id, file_id) =
+            provider_settings_fixture("changed-after-dispatch");
+        let run = db.claim_provider_phase(&run_id, 1).unwrap();
+        let claim = db
+            .claim_provider_item(&run_id, &artifact_id, &run)
+            .unwrap()
+            .unwrap();
+        let artifact = UnderstandingArtifact {
+            id: artifact_id.clone(),
+            file_id,
+            revision: 1,
+            status: "current".into(),
+            root_id: Some(claim.root_id.clone()),
+            source_hash: claim.source_hash.clone(),
+            raw_text: None,
+            risk_level: "Normal".into(),
+        };
+        let current = || {
+            Database::provider_dispatch_is_current(
+                &db.conn().unwrap(),
+                &run_id,
+                &run,
+                &claim,
+                &artifact,
+                &claim.settings_revision,
+            )
+            .unwrap()
+        };
+        assert!(current());
+        let settings = get_ai_settings_for_db(&db).unwrap();
+        let mut changed = settings.clone();
+        changed.base_url = "https://another.example".into();
+        overwrite_ai_settings_for_test(&db, &changed);
+        assert!(!current());
+        let envelope = ContentModelEnvelopeV1 {
+            summary: "unauthorized result".into(),
+            keywords: vec![],
+            language: None,
+            warnings: vec![],
+        };
+        let result =
+            db.publish_provider_result(&run_id, &run, &claim, &artifact, &envelope, &settings);
+        assert_eq!(
+            content_error_code(&result.unwrap_err()),
+            "content_provider_configuration_changed"
+        );
+        let state:(String,Option<String>)=db.conn().unwrap().query_row(
+          "SELECT i.provider_status,a.provider_kind FROM content_run_items i JOIN content_artifacts a ON a.id=i.artifact_id WHERE i.id=?1",
+          [item_id],|row|Ok((row.get(0)?,row.get(1)?))).unwrap();
+        assert_eq!(state, ("stale".into(), None));
+        cleanup_provider_settings_fixture(db, db_path, root);
     }
 
     #[test]

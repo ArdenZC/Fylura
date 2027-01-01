@@ -604,6 +604,14 @@ fn persist_ai_settings_in_transaction(
         // Retire the current attempts in the same commit, including a switch
         // away and back or a key-only change through the recovery marker.
         crate::global_index::managed_worker::retire_changed_settings_claims(transaction)?;
+        // A configuration round-trip must not restore an in-flight grant.
+        transaction.execute(
+            "UPDATE content_run_items SET provider_status='stale',provider_owner=NULL,
+               provider_revision=provider_revision+1, revision=revision+1,
+               error_code='content_provider_configuration_changed',updated_at=unixepoch()
+             WHERE provider_status='running' AND provider_owner IS NOT NULL",
+            [],
+        )?;
         crate::db::bump_library_query_revision_in_transaction(transaction)?;
     }
     // Provider/model/prompt policy changes invalidate provider-derived content

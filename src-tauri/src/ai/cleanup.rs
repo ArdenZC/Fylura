@@ -146,6 +146,7 @@ fn call_ai_cleanup_provider(
     candidates: &[StorageCandidate],
     retry_json_only: bool,
     trace_context: AITraceContext,
+    dispatch: &crate::ai::provider::ChatDispatch<'_>,
 ) -> Result<String, String> {
     let mut messages = build_ai_cleanup_analysis_prompt(candidates, settings)?;
     if retry_json_only {
@@ -155,28 +156,32 @@ fn call_ai_cleanup_provider(
         });
     }
     provider
-        .chat_json(AIChatRequest {
-            messages,
-            model: settings.model.clone(),
-            temperature: if retry_json_only {
-                0.0
-            } else {
-                settings.temperature
-            },
-            max_tokens: settings.max_tokens,
-            force_json: settings.force_json_output || retry_json_only,
-            provider_options: AIProviderOptions {
-                enable_thinking: Some(if retry_json_only {
-                    false
+        .chat_json_with_dispatch(
+            AIChatRequest {
+                messages,
+                model: settings.model.clone(),
+                temperature: if retry_json_only {
+                    0.0
                 } else {
-                    settings.enable_thinking
-                }),
-                reasoning_effort: settings.reasoning_effort.clone(),
-                extra_body_json: None,
-                use_response_format: retry_json_only.then_some(true),
-                trace_context: Some(trace_context),
+                    settings.temperature
+                },
+                max_tokens: settings.max_tokens,
+                force_json: settings.force_json_output || retry_json_only,
+                provider_options: AIProviderOptions {
+                    enable_thinking: Some(if retry_json_only {
+                        false
+                    } else {
+                        settings.enable_thinking
+                    }),
+                    reasoning_effort: settings.reasoning_effort.clone(),
+                    extra_body_json: None,
+                    use_response_format: retry_json_only.then_some(true),
+                    trace_context: Some(trace_context),
+                },
             },
-        })
+            &|| false,
+            Some(dispatch),
+        )
         .map_err(|error| sanitize_ai_cleanup_error(error.to_string(), &settings.api_key))
 }
 

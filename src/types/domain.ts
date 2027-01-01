@@ -1687,6 +1687,11 @@ export interface RuleMutationResultV2 {
 }
 
 export interface RuleExecutionResultV2 {
+  partial?: {
+    committedLibraryRevision: number;
+    failedBatch: number | null;
+    reason: string;
+  } | null;
   summary: RuleExecutionSummary;
   catalogRevision: number;
   classificationVersion: string;

@@ -43,43 +43,63 @@ impl Database {
             &classification_version,
         )?;
         let scope = self.resolve_authoritative_rule_scope(&request.scope)?;
-        let (summary, owned_library_revision_delta) = self.classify_selected_files(
+        let mut pass = self.classify_selected_files(
             scoped_files_sql(Some(&scope)),
             request.mode,
             &active_rules,
             &settings,
             Some(snapshot.library_revision),
         )?;
-        // Revalidate catalog/settings/rule/scope authority after the write
-        // batches. The library revision is intentionally allowed to advance
-        // here because these batches publish classification metadata; root and
-        // catalog revisions must remain identical to the frozen snapshot.
-        let after_settings = crate::settings::get_app_settings(self)?;
-        let after_rules = self.authoritative_rules_for_settings(&after_settings)?;
-        let after_version = classification_version_for_rules(&after_rules, &after_settings)?;
-        let after_catalog = self.get_rule_catalog_state()?;
-        let after = self.capture_rule_execution_snapshot(
-            &request.scope,
-            after_catalog.revision,
-            &after_settings,
-            &after_rules,
-            &after_version,
-        )?;
-        // Sparse pages and rows rejected by the write-time checks can make
-        // the number of commits differ from ceil(updated / batch size).
-        if after_catalog.revision != catalog.revision
-            || after.library_revision
-                != snapshot
-                    .library_revision
-                    .saturating_add(owned_library_revision_delta)
-            || snapshot.authority_fingerprint != after.authority_fingerprint
-        {
-            return Err(DbError::Validation(
-                "rule_execution_snapshot_stale".to_string(),
-            ));
+        let committed_revision = snapshot
+            .library_revision
+            .saturating_add(pass.published_batches);
+        if pass.partial.is_none() {
+            let revalidate = || -> Result<(), DbError> {
+                // Revalidate catalog/settings/rule/scope authority after the write
+                // batches. The library revision is intentionally allowed to advance
+                // here because these batches publish classification metadata; root and
+                // catalog revisions must remain identical to the frozen snapshot.
+                let after_settings = crate::settings::get_app_settings(self)?;
+                let after_rules = self.authoritative_rules_for_settings(&after_settings)?;
+                let after_version =
+                    classification_version_for_rules(&after_rules, &after_settings)?;
+                let after_catalog = self.get_rule_catalog_state()?;
+                let after = self.capture_rule_execution_snapshot(
+                    &request.scope,
+                    after_catalog.revision,
+                    &after_settings,
+                    &after_rules,
+                    &after_version,
+                )?;
+                // Sparse pages and rows rejected by the write-time checks can make
+                // the number of commits differ from ceil(updated / batch size).
+                if after_catalog.revision != catalog.revision
+                    || after.library_revision != committed_revision
+                    || snapshot.authority_fingerprint != after.authority_fingerprint
+                {
+                    return Err(DbError::Validation(
+                        "rule_execution_snapshot_stale".to_string(),
+                    ));
+                }
+                Ok(())
+            };
+            if let Err(error) = revalidate() {
+                if pass.published_batches == 0 {
+                    return Err(error);
+                }
+                // Persisted updates cannot become an ordinary failure merely
+                // because final authority revalidation was interrupted.
+                pass.partial = Some(RuleExecutionPartial {
+                    committed_library_revision: committed_revision,
+                    failed_batch: None,
+                    reason: "rule_execution_revalidation_failed",
+                });
+                pass.summary.warning = Some("rule_execution_revalidation_failed".into());
+            }
         }
         Ok(RuleExecutionResultV2 {
-            summary,
+            summary: pass.summary,
+            partial: pass.partial,
             catalog_revision: catalog.revision,
             classification_version,
         })
@@ -271,7 +291,7 @@ impl Database {
             settings,
             None,
         )
-        .map(|(summary, _)| summary)
+        .map(|pass| pass.summary)
     }
 
     #[cfg(test)]
@@ -326,7 +346,7 @@ impl Database {
             settings,
             None,
         )
-        .map(|(summary, _)| summary)
+        .map(|pass| pass.summary)
     }
 
     fn classify_selected_files(
@@ -336,35 +356,80 @@ impl Database {
         all_rules: &[Rule],
         settings: &AppSettings,
         expected_library_revision: Option<i64>,
-    ) -> Result<(RuleExecutionSummary, i64), DbError> {
+    ) -> Result<ClassificationPass, DbError> {
         let inputs = ClassificationInputs::new(all_rules, settings, current_unix_seconds())?;
         let mut conn = self.conn()?;
         let mut pages = ClassificationPages::new(&conn, scoped, mode)?;
         let mut summary = empty_classification_summary();
         let mut published_batches = 0_i64;
-        while let Some(mut batch) = pages.next(&conn)? {
-            summary.scanned += batch.len() as i64;
-            batch.retain(|row| should_classify_file(row, &inputs));
-            if batch.is_empty() {
-                continue;
+        let mut page_number = 0_i64;
+        let mut failed_files = None;
+        let run = (|| -> Result<(), DbError> {
+            loop {
+                page_number += 1;
+                failed_files = None;
+                let Some(mut batch) = pages.next(&conn)? else {
+                    return Ok(());
+                };
+                summary.scanned += batch.len() as i64;
+                batch.retain(|row| should_classify_file(row, &inputs));
+                if batch.is_empty() {
+                    continue;
+                }
+                failed_files = Some(batch.len() as i64);
+                let result = execute_classification_batch(
+                    &mut conn,
+                    &batch,
+                    all_rules,
+                    &inputs,
+                    settings,
+                    expected_library_revision.map(|rev| rev.saturating_add(published_batches)),
+                )?;
+                if result.updated > 0 {
+                    published_batches += 1;
+                }
+                summary.updated += result.updated;
+                summary.needs_confirmation += result.needs_confirmation;
             }
-            let result = execute_classification_batch(
-                &mut conn,
-                &batch,
-                all_rules,
-                &inputs,
-                settings,
-                expected_library_revision.map(|rev| rev.saturating_add(published_batches)),
-            )?;
-            if result.updated > 0 {
-                published_batches += 1;
-            }
-            summary.updated += result.updated;
-            summary.needs_confirmation += result.needs_confirmation;
-        }
-        summary.skipped = summary.scanned - summary.updated;
-        Ok((summary, published_batches))
+        })();
+        let partial = if let Err(error) = run {
+            // Legacy inbox classification does not have a confirmed V2 revision
+            // or a partial receipt consumer. Preserve its error contract.
+            let Some(revision) = expected_library_revision.filter(|_| published_batches > 0) else {
+                return Err(error);
+            };
+            let reason = match &error {
+                DbError::Validation(code) if code == "rule_execution_snapshot_stale" => {
+                    "rule_execution_snapshot_stale"
+                }
+                _ if failed_files.is_some() => "rule_execution_batch_failed",
+                _ => "rule_execution_page_failed",
+            };
+            summary.failed_files = failed_files;
+            summary.failed_batches = Some(1);
+            summary.warning = Some(reason.into());
+            Some(RuleExecutionPartial {
+                committed_library_revision: revision.saturating_add(published_batches),
+                failed_batch: Some(page_number),
+                reason,
+            })
+        } else {
+            None
+        };
+        summary.skipped =
+            summary.scanned - summary.updated - summary.failed_files.unwrap_or_default();
+        Ok(ClassificationPass {
+            summary,
+            published_batches,
+            partial,
+        })
     }
+}
+
+struct ClassificationPass {
+    summary: RuleExecutionSummary,
+    published_batches: i64,
+    partial: Option<RuleExecutionPartial>,
 }
 
 fn empty_classification_summary() -> RuleExecutionSummary {
@@ -462,7 +527,17 @@ pub struct ExecuteRulesForScopeV2Request {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct RuleExecutionPartial {
+    pub committed_library_revision: i64,
+    pub failed_batch: Option<i64>,
+    pub reason: &'static str,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct RuleExecutionResultV2 {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub partial: Option<RuleExecutionPartial>,
     pub summary: RuleExecutionSummary,
     pub catalog_revision: i64,
     pub classification_version: String,
@@ -1259,6 +1334,63 @@ mod concurrent_classification_tests {
         assert_eq!((scope.scanned, scope.updated), (1, 1));
         let inbox = db.execute_rules_on_inbox(vec![]).unwrap();
         assert_eq!(inbox.updated, 1);
+    }
+
+    #[test]
+    fn v2_reports_committed_prefix_when_next_page_fails() {
+        let dir = TestDir::new();
+        let db = dir.database();
+        seed_files(&db, CLASSIFY_BATCH_SIZE + 2);
+        db.conn()
+            .unwrap()
+            .execute_batch(&format!(
+                "INSERT INTO scan_roots (id, normalized_path, display_name, source_kind, enabled,
+                    health_status, needs_reconciliation, watcher_rule_recovery_required,
+                    watcher_revision, watcher_applied_revision, created_at, updated_at)
+               VALUES ('paged', '/paged', 'paged', 'file_library', 1, 'healthy', 0, 0, 0, 0, 1, 1);
+             CREATE TRIGGER fail_next_page BEFORE UPDATE OF classified_rule_version ON files
+                WHEN OLD.id = 'item-{}' BEGIN SELECT RAISE(ABORT,'test interruption');END;",
+                CLASSIFY_BATCH_SIZE + 2
+            ))
+            .unwrap();
+        let request = ExecuteRulesForScopeV2Request {
+            scope: FileLibraryScopeV2::Roots {
+                scan_root_ids: vec!["paged".into()],
+            },
+            mode: RuleExecutionMode::AllChangedOrRuleChanged,
+            expected_catalog_revision: db.get_rule_catalog_state().unwrap().revision,
+            confirmed: true,
+        };
+        let before = current_library_revision(&db.conn().unwrap()).unwrap();
+        let outcome = db.execute_rules_for_scope_v2(request.clone()).unwrap();
+        let partial = outcome.partial.unwrap();
+        assert_eq!(partial.failed_batch, Some(2));
+        assert_eq!(partial.committed_library_revision, before + 1);
+        assert_eq!(
+            current_library_revision(&db.conn().unwrap()).unwrap(),
+            before + 1
+        );
+        assert_eq!(outcome.summary.updated, CLASSIFY_BATCH_SIZE as i64);
+        assert_eq!(outcome.summary.failed_files, Some(2));
+        assert_eq!(outcome.summary.skipped, 0);
+        assert_eq!(outcome.summary.failed_batches, Some(1));
+        let classified: i64 = db
+            .conn()
+            .unwrap()
+            .query_row(
+                "SELECT count(*) FROM files WHERE last_classified_at > 0",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(classified, CLASSIFY_BATCH_SIZE as i64);
+        db.conn()
+            .unwrap()
+            .execute_batch("DROP TRIGGER fail_next_page;")
+            .unwrap();
+        let rerun = db.execute_rules_for_scope_v2(request).unwrap();
+        assert!(rerun.partial.is_none());
+        assert_eq!(rerun.summary.updated, 2);
     }
 
     #[test]

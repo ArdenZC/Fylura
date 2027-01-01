@@ -226,6 +226,18 @@ describe("app settings helpers", () => {
     expect(defaultScanRootSettingsEqual(persisted, requested)).toBe(true);
   });
 
+  it("preserves drive roots, network shares, verbatim spelling and POSIX case", () => {
+    for (const [input, expected] of [
+      ["C:\\", "C:/"], ["C:/", "C:/"], ["\\\\server\\共享\\", "//server/共享"],
+      ["\\\\?\\C:\\", "\\\\?\\C:\\"], ["/Volumes/Case\\file", "/Volumes/Case\\file"]
+    ]) {
+      expect(createScanRootSetting(input).path).toBe(expected);
+      expect(createSearchRootSetting(input).path).toBe(expected);
+    }
+    expect(defaultScanRootSettingsEqual([createScanRootSetting("C:")], [createScanRootSetting("C:/")])).toBe(false);
+    expect(upsertSearchRoot([createSearchRootSetting("/Volumes/Case")], "/Volumes/case")).toHaveLength(2);
+  });
+
   it("generates distinct IDs for paths whose slugs collide", () => {
     const first = createScanRootSetting("C:/A+B", "2026-07-10T00:00:00.000Z");
     const second = createScanRootSetting("C:/A B", "2026-07-10T00:00:00.000Z");

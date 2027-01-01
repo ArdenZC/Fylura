@@ -4,6 +4,7 @@ import { openFolderDialog } from "../../utils/openFolderDialog";
 import { tauriApi, type GlobalHotkeyStatus } from "../../api/tauriApi";
 import { useCommandContext, useI18nContext, useNavigationContext, useSettingsContext, useThemeContext, useWindowContext } from "../../contexts/AppContexts";
 import {
+  settingsRootKey,
   removeSearchRoot,
   removeDefaultScanRoot,
   toggleSearchRoot,
@@ -50,7 +51,7 @@ import {
 } from "./aiSettingsModel";
 import { FileShortcuts, shortcutMessages } from "./sections/FileShortcuts";
 import { shortcutConflict, FILE_SHORTCUTS, acceleratorFromKeyboardEvent, formatHotkeyLabel, isValidSearchHotkey } from "../../utils/hotkeys";
-import { compactPath, localizedStableError, normalizePathLike, readableError } from "../../utils/viewHelpers";
+import { compactPath, localizedStableError, readableError } from "../../utils/viewHelpers";
 import { globalIndexStatusText as translateGlobalIndexStatus } from "../../utils/globalIndexStatus";
 import { buttonSecondary, cn } from "../../utils/tw";
 import {
@@ -671,10 +672,10 @@ export function SettingsView() {
   }
 
   function backgroundRootState(root: SearchRootSetting) {
-    const normalized = normalizeSettingsRoot(root.path);
-    if (currentBackgroundRoot && normalizeSettingsRoot(currentBackgroundRoot) === normalized) return "indexing";
-    if (pendingBackgroundRoots.some((path) => normalizeSettingsRoot(path) === normalized)) return "queued";
-    if (completedBackgroundRoots.some((path) => normalizeSettingsRoot(path) === normalized)) return "completed";
+    const normalized = settingsRootKey(root.path);
+    if (currentBackgroundRoot && settingsRootKey(currentBackgroundRoot) === normalized) return "indexing";
+    if (pendingBackgroundRoots.some((path) => settingsRootKey(path) === normalized)) return "queued";
+    if (completedBackgroundRoots.some((path) => settingsRootKey(path) === normalized)) return "completed";
     return "idle";
   }
 
@@ -1473,9 +1474,6 @@ export function SettingsView() {
   );
 }
 
-function normalizeSettingsRoot(path: string) {
-  return normalizePathLike(path.trim());
-}
 
 function defaultAISettingsFromPreset(preset?: AIProviderPreset): AISettings | null {
   if (!preset) return null;

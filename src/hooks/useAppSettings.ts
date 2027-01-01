@@ -8,7 +8,7 @@ import type {
   VersionedAppSettings
 } from "../types/domain";
 import { DEFAULT_SEARCH_HOTKEY } from "../utils/hotkeys";
-import { normalizePathLike, readableError } from "../utils/viewHelpers";
+import { readableError } from "../utils/viewHelpers";
 
 const defaultFormatSettingsError = (error: unknown) => readableError(error);
 
@@ -183,8 +183,7 @@ export function defaultScanRootSettingsEqual(
 function scanRootSettingsByPath(roots: readonly ScanRootSetting[]) {
   const byPath = new Map<string, boolean>();
   for (const root of roots) {
-    const normalizedPath = normalizeScanRootPath(root.path);
-    const path = normalizePathLike(normalizedPath) || normalizedPath;
+    const path = settingsRootKey(root.path);
     if (!path) return null;
     const existingEnabled = byPath.get(path);
     if (existingEnabled !== undefined && existingEnabled !== root.enabled) return null;
@@ -266,13 +265,26 @@ function enabledRootPaths(roots: Array<ScanRootSetting | SearchRootSetting>): st
     .map((root) => root.path.trim());
 }
 
-function normalizeScanRootPath(path: string) {
-  const normalized = path.trim().replace(/\\+/g, "/");
-  return normalized.replace(/\/+$/g, "") || normalized;
+// Keep the selected path distinct from its display/comparison key. In
+// particular C: is relative and //server/share must retain both separators.
+export function normalizeScanRootPath(path: string) {
+  const raw = path.trim();
+  if (/^(?:\\\\|\/\/)[?.][\\/]/.test(raw)) return raw;
+  const normalized = /^\/(?!\/)/.test(raw) ? raw : raw.replaceAll("\\", "/");
+  if (/^[a-z]:\/+$/i.test(normalized)) return normalized.slice(0, 3);
+  return normalized.replace(/\/+$/, "") || normalized;
+}
+
+// Only for settings rows and status labels. File access still uses backend proof.
+export function settingsRootKey(path: string) {
+  const normalized = normalizeScanRootPath(path);
+  return /^(?:[a-z]:\/|\/\/)/i.test(normalized)
+    ? normalized.replace(/[A-Z]/g, (ch) => ch.toLowerCase())
+    : normalized;
 }
 
 function sameScanRootPath(left: string, right: string) {
-  return normalizePathLike(normalizeScanRootPath(left)) === normalizePathLike(normalizeScanRootPath(right));
+  return settingsRootKey(left) === settingsRootKey(right);
 }
 
 function scanRootLabel(path: string) {
@@ -282,7 +294,7 @@ function scanRootLabel(path: string) {
 }
 
 function scanRootId(path: string) {
-  const normalizedPath = normalizePathLike(normalizeScanRootPath(path));
+  const normalizedPath = settingsRootKey(path);
   const slug = normalizedPath
     .replace(/^[a-z]:/i, (drive) => drive[0] ?? "")
     .replace(/[^a-z0-9\u4e00-\u9fff]+/gi, "-")

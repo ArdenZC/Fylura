@@ -636,10 +636,10 @@ fn legacy_scan_root(folder: &str, home: Option<&Path>, enabled: bool) -> ScanRoo
 }
 
 fn push_unique_scan_root(roots: &mut Vec<ScanRootSetting>, root: ScanRootSetting) {
-    let normalized_path = root.path.to_lowercase();
+    let normalized_path = settings_root_key(&root.path);
     if roots
         .iter()
-        .any(|existing| existing.path.to_lowercase() == normalized_path)
+        .any(|existing| settings_root_key(&existing.path) == normalized_path)
     {
         return;
     }
@@ -647,10 +647,10 @@ fn push_unique_scan_root(roots: &mut Vec<ScanRootSetting>, root: ScanRootSetting
 }
 
 fn push_unique_search_root(roots: &mut Vec<SearchRootSetting>, root: SearchRootSetting) {
-    let normalized_path = root.path.to_lowercase();
+    let normalized_path = settings_root_key(&root.path);
     if roots
         .iter()
-        .any(|existing| existing.path.to_lowercase() == normalized_path)
+        .any(|existing| settings_root_key(&existing.path) == normalized_path)
     {
         return;
     }
@@ -658,12 +658,35 @@ fn push_unique_search_root(roots: &mut Vec<SearchRootSetting>, root: SearchRootS
 }
 
 fn normalize_scan_root_path(path: &str) -> String {
-    let normalized = path.trim().replace('\\', "/");
-    let without_trailing = normalized.trim_end_matches('/');
-    if without_trailing.is_empty() {
-        normalized
+    let raw = path.trim();
+    if [r"\\?\", r"\\.\", "//?/", "//./"]
+        .iter()
+        .any(|prefix| raw.starts_with(prefix))
+    {
+        return raw.to_string();
+    }
+    if raw.starts_with('/') && !raw.starts_with("//") {
+        let plain = raw.trim_end_matches('/');
+        return if plain.is_empty() {
+            "/".into()
+        } else {
+            plain.into()
+        };
+    }
+    crate::db::trim_trailing_path_separators(raw).replace('\\', "/")
+}
+
+fn settings_root_key(path: &str) -> String {
+    let path = normalize_scan_root_path(path);
+    if path.starts_with("//")
+        || path
+            .as_bytes()
+            .get(0..3)
+            .is_some_and(|prefix| prefix[0].is_ascii_alphabetic() && &prefix[1..] == b":/")
+    {
+        path.to_ascii_lowercase()
     } else {
-        without_trailing.to_string()
+        path
     }
 }
 
@@ -692,7 +715,7 @@ fn scan_root_id(path: &str) -> String {
         .trim_matches('-')
         .to_string();
 
-    let normalized = normalize_scan_root_path(path).to_lowercase();
+    let normalized = settings_root_key(path);
     let digest = blake3::hash(normalized.as_bytes()).to_hex().to_string();
     format!(
         "scan-root-{}-{}",
@@ -1130,6 +1153,29 @@ mod settings_save_tests {
         fn database_path(&self) -> PathBuf {
             self.0.join("settings.sqlite3")
         }
+    }
+
+    #[test]
+    fn settings_preserve_drive_roots_unc_and_native_spelling() {
+        let paths = [
+            (r"C:\", "C:/"),
+            (r"\\server\共享\", "//server/共享"),
+            (r"\\?\C:\", r"\\?\C:\"),
+            (r"/Volumes/Case\file", r"/Volumes/Case\file"),
+        ];
+        for (input, expected) in paths {
+            let entry = serde_json::json!({"path":input});
+            assert_eq!(
+                scan_roots_from_values(vec![entry.clone()], None)[0].path,
+                expected
+            );
+            assert_eq!(search_roots_from_values(vec![entry])[0].path, expected);
+        }
+        assert_ne!(settings_root_key("C:"), settings_root_key("C:/"));
+        assert_ne!(
+            settings_root_key("/Volumes/Case"),
+            settings_root_key("/Volumes/case")
+        );
     }
 
     #[test]

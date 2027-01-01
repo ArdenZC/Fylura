@@ -1,7 +1,7 @@
 import { useCallback, useMemo } from "react";
 import { tauriApi } from "../api/tauriApi";
 import { useAppStore } from "../store/useAppStore";
-import { defaultScanRootSettingsEqual, useAppSettings } from "./useAppSettings";
+import { defaultScanRootSettingsEqual, normalizeScanRootPath, useAppSettings } from "./useAppSettings";
 import { localizedStableError, readableError } from "../utils/viewHelpers";
 import type { Translator } from "../types/ui";
 import type { CloseBehavior, FolderNamingLanguage, OrganizeRootMode, RestoreRetentionDays, ScanRootSetting, SearchRootSetting, SearchScopeMode } from "../types/domain";
@@ -187,6 +187,5 @@ function arraysEqual<T>(left: readonly T[], right: readonly T[]) {
 }
 
 function normalizeOptionalPath(path?: string | null) {
-  const normalized = path?.trim().replace(/\\+/g, "/").replace(/\/+$/g, "");
-  return normalized || undefined;
+  return path ? normalizeScanRootPath(path) || undefined : undefined;
 }

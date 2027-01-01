@@ -1220,7 +1220,7 @@ fn verify_committed_copy(
     verify_binding()
 }
 
-fn clone_file_if_possible(
+pub(super) fn clone_file_if_possible(
     source: &File,
     target_parent_fd: RawFd,
     target_name: &OsStr,

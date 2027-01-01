@@ -499,23 +499,15 @@ fn ensure_cache_dir(cache_dir: &Path) -> Result<(), String> {
         .map_err(|error| format!("macos_quick_look_cache_permissions_failed:{error}"))
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(all(test, target_os = "macos"))]
 fn set_private_file(path: &Path) -> Result<(), String> {
-    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
-    let file = File::options()
+    use std::os::unix::fs::OpenOptionsExt;
+    File::options()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
         .open(path)
-        .map_err(|error| format!("macos_quick_look_cache_file_open_failed:{error}"))?;
-    let metadata = file
-        .metadata()
-        .map_err(|error| format!("macos_quick_look_cache_file_stat_failed:{error}"))?;
-    if !metadata.is_file() || metadata.uid() != unsafe { libc::geteuid() } || metadata.nlink() != 1
-    {
-        return Err("macos_quick_look_cache_entry_not_safe".to_string());
-    }
-    file.set_permissions(fs::Permissions::from_mode(0o600))
-        .map_err(|error| format!("macos_quick_look_cache_file_permissions_failed:{error}"))
+        .and_then(|file| staging::make_private(&file))
+        .map_err(|error| error.to_string())
 }
 
 #[cfg(target_os = "macos")]
@@ -732,29 +724,15 @@ fn generate_thumbnail(
     check_native_state(cancel, deadline)?;
 
     stage.verify_for_helper()?;
-    let generated = fs::read_dir(&output_dir)
-        .map_err(|error| format!("macos_quick_look_thumbnail_output_failed:{error}"))?
-        .filter_map(Result::ok)
-        .map(|entry| entry.path())
-        .find(|path| {
-            fs::symlink_metadata(path)
-                .map(|metadata| metadata.is_file() && !metadata.file_type().is_symlink())
-                .unwrap_or(false)
-        })
-        .ok_or_else(|| "macos_quick_look_thumbnail_output_missing".to_string())?;
-    if fs::symlink_metadata(&generated)
-        .map(|metadata| metadata.len() > max_bytes)
-        .unwrap_or(true)
-    {
-        return Err("macos_quick_look_thumbnail_too_large".to_string());
-    }
-    let cache_path = cache_dir.join(format!("{key}.png"));
-    reject_cache_symlink(&cache_path)?;
-    if !is_usable_cache_file(&cache_path, max_bytes) {
-        set_private_file(&generated)?;
-        fs::rename(&generated, &cache_path)
-            .map_err(|error| format!("macos_quick_look_thumbnail_cache_commit_failed:{error}"))?;
-    }
+    let generated = stage
+        .bind_thumbnail(max_bytes)
+        .map_err(|error| format!("macos_quick_look_thumbnail_output_failed:{error}"))?;
+    check_native_state(cancel, deadline)?;
+    let cache_name = format!("{key}.png");
+    let cache_path = cache_dir.join(&cache_name);
+    stage
+        .publish_thumbnail(&generated, OsStr::new(&cache_name))
+        .map_err(|error| format!("macos_quick_look_thumbnail_cache_commit_failed:{error}"))?;
     trim_cache(cache_dir, max_entries, max_bytes, &cache_path);
     Ok(cache_path)
 }
@@ -1269,6 +1247,63 @@ mod tests {
         assert!(error.starts_with("macos_quick_look_helper_start_failed:"));
         assert_no_staging_residue(&root);
         std::fs::remove_dir_all(root).expect("cleanup");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn helper_output_swap_or_occupied_cache_never_replaces_the_winner() {
+        use std::{ffi::OsStr, fs};
+        let root = test_root("output-binding");
+        ensure_cache_dir(&root).unwrap();
+        let stage = Stage::create(&root, OsStr::new("fixture.txt"), 3, true).unwrap();
+        let generated = stage.output_path().join("thumbnail.png");
+        let cache_name = OsStr::new("bound.png");
+        let cache_path = root.join(cache_name);
+        fs::write(&generated, b"png").unwrap();
+        assert!(stage.bind_thumbnail(2).is_err());
+        let thumbnail = stage.bind_thumbnail(3).unwrap();
+        let kept = root.join("kept");
+        fs::rename(&generated, &kept).unwrap();
+        fs::copy(&kept, &generated).unwrap();
+        assert!(stage.publish_thumbnail(&thumbnail, cache_name).is_err());
+        assert_eq!(fs::read(&generated).unwrap(), b"png");
+        assert!(!cache_path.exists());
+        fs::remove_file(&generated).unwrap();
+        fs::rename(&kept, &generated).unwrap();
+        fs::write(&cache_path, b"winner").unwrap();
+        assert!(stage.publish_thumbnail(&thumbnail, cache_name).is_err());
+        assert_eq!(fs::read(&cache_path).unwrap(), b"winner");
+        assert_eq!(fs::read(&generated).unwrap(), b"png");
+        fs::remove_file(&generated).unwrap();
+        drop(thumbnail);
+        drop(stage);
+        assert_no_staging_residue(&root);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn helper_output_links_and_unrecognized_names_are_preserved() {
+        use std::{ffi::OsStr, fs, os::unix::fs::symlink};
+        let root = test_root("unsafe-output");
+        ensure_cache_dir(&root).unwrap();
+        let stage = Stage::create(&root, OsStr::new("fixture.txt"), 4, true).unwrap();
+        let unrelated = root.join("unrelated");
+        let generated = stage.output_path().join("input.txt.png");
+        fs::write(&unrelated, b"foreign").unwrap();
+        symlink(&unrelated, &generated).unwrap();
+        assert!(stage.bind_thumbnail(32).is_err());
+        fs::remove_file(&generated).unwrap();
+        fs::hard_link(&unrelated, &generated).unwrap();
+        assert!(stage.bind_thumbnail(32).is_err());
+        fs::remove_file(&generated).unwrap();
+        let unknown = stage.output_path().join("unknown.png");
+        fs::write(&unknown, b"foreign").unwrap();
+        assert!(stage.bind_thumbnail(32).is_err());
+        drop(stage);
+        assert_eq!(fs::read(&unrelated).unwrap(), b"foreign");
+        assert_eq!(fs::read(&unknown).unwrap(), b"foreign");
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[cfg(target_os = "macos")]

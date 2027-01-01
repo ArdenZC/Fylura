@@ -125,11 +125,20 @@ pub(crate) fn apply_target_fingerprint(
     log.target_full_hash = fingerprint.full_hash.clone();
 }
 
-/// Refresh the two durable identities that make a completed replacement
-/// restorable. `source_*` is the object published at `path_after`, while
-/// `target_*` is the retained old destination at the deterministic backup
-/// path. The pre-commit source proof remains in the claim fields and source
-/// claim path, so no additional journal columns are required.
+// Replacement keeps the backup in target_* and the input claim in claim_*.
+// source_* is the live replacement consumed by Undo on a completed operation.
+pub(super) fn bind_replacement_receipt(
+    log: &mut OperationLogDto,
+    receipt: &crate::fs_safety::PublishedObjectReceipt,
+) {
+    let id = &receipt.identity;
+    log.source_platform_volume_id
+        .clone_from(&id.platform_volume_id);
+    log.source_platform_file_id.clone_from(&id.platform_file_id);
+    log.source_size = Some(id.size);
+    log.source_modified_ns = id.modified_ns.map(|ns| ns.to_string());
+}
+
 pub(crate) fn refresh_replacement_journal_identities(
     log: &mut OperationLogDto,
 ) -> Result<(), String> {
@@ -144,29 +153,16 @@ pub(crate) fn refresh_replacement_journal_identities(
         Path::new(&log.path_after),
     );
     replacement_backup_identity_result(log, &backup_path).map_err(|failure| failure.message())?;
-    let copy_replacement = is_copy_replacement_log(log);
-    let same_volume_move =
-        !copy_replacement && restore_volume_relation(log) == RestoreVolumeRelation::SameVolume;
-    if !copy_replacement && !cfg!(target_os = "macos") && !same_volume_move {
-        return Ok(());
-    }
-    let published = file_namespace_fingerprint(Path::new(&log.path_after))
+    let current = file_namespace_fingerprint(Path::new(&log.path_after))
         .map_err(|error| format!("published replacement identity unavailable: {error}"))?;
-    if cfg!(windows)
-        && (log.claim_platform_file_id.is_none()
-            || log.claim_platform_volume_id.is_none()
-            || log.claim_platform_file_id != published.platform_file_id
-            || log.claim_platform_volume_id != published.platform_volume_id)
+    if log.source_platform_file_id.is_none()
+        || log.source_platform_volume_id.is_none()
+        || log.source_platform_file_id != current.platform_file_id
+        || log.source_platform_volume_id != current.platform_volume_id
+        || Some(current.size) != log.source_size
+        || current.modified_ns.map(|ns| ns.to_string()) != log.source_modified_ns
     {
-        return Err("published replacement no longer matches the claimed source".into());
-    }
-    if !copy_replacement && !cfg!(target_os = "macos") {
-        return Ok(());
-    }
-    let expected_copy_hash = log.source_full_hash.clone();
-    apply_source_fingerprint(log, &published);
-    if copy_replacement {
-        log.source_full_hash = expected_copy_hash;
+        return Err("published replacement no longer matches the verified publication".into());
     }
     Ok(())
 }

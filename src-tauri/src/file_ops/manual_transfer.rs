@@ -2852,8 +2852,13 @@ pub(crate) fn execute(
             "copy"
         };
         let mut phase_observer = context.phase_observer;
+        let mut staged_proof = None;
         {
             let mut staging_observer = |event| {
+                if let crate::fs_safety::FileOperationEvent::Published(proof) = event {
+                    staged_proof = Some(proof.identity);
+                    return Ok(());
+                }
                 if matches!(
                     &event,
                     crate::fs_safety::FileOperationEvent::Phase(phase)
@@ -2880,9 +2885,9 @@ pub(crate) fn execute(
             )
             .map_err(FileMutationError::Atomic)?;
         }
-        let staged_namespace =
-            crate::fs_safety::capture_namespace_identity_only(&staging, context.cancel_flag)
-                .map_err(|error| FileMutationError::Validation(error.to_string()))?;
+        let staged_namespace = staged_proof.ok_or(FileMutationError::Atomic(
+            crate::fs_safety::AtomicMoveError::TargetCommittedIdentityMismatch,
+        ))?;
         let mut staged_identity = staged_namespace.clone();
         if let Some(source_identity) = context.expected_identity {
             staged_identity.sample_hash = source_identity.sample_hash.clone();
@@ -2905,10 +2910,23 @@ pub(crate) fn execute(
                 target_path: normalize_path(&target),
             }),
             Err(error) => {
-                if crate::fs_safety::capture_namespace_identity_only(&staging, None).is_ok_and(
-                    |actual| crate::fs_safety::identity_matches(&staged_namespace, &actual),
+                // Only a bound claim can retire our original private copy.
+                if let Ok(mut claim) = crate::fs_safety::source_claim::claim_source(
+                    &staging,
+                    &staged_identity,
+                    &operation.id,
+                    None,
                 ) {
-                    let _ = std::fs::remove_file(&staging);
+                    if claim.delete_claim().is_err() {
+                        return Err(FileMutationError::Atomic(
+                            crate::fs_safety::AtomicMoveError::SourceClaimRecoveryRequired(
+                                format!(
+                                    "staged copy retained at {}",
+                                    claim.current_path().display()
+                                ),
+                            ),
+                        ));
+                    }
                 }
                 Err(error)
             }

@@ -78,6 +78,7 @@ pub(crate) fn restore_moves_with_persistence_with_app_data(
         #[cfg(test)]
         let _sample = super::rename_probe::item(index);
         let mut phase_log = log.clone();
+        let mut publications = Vec::with_capacity(2);
         let mut phase_observer =
             |event: crate::fs_safety::FileOperationEvent| {
                 let phase = match event {
@@ -90,7 +91,15 @@ pub(crate) fn restore_moves_with_persistence_with_app_data(
                     crate::fs_safety::FileOperationEvent::DurableRange(_) => {
                         return Err(crate::fs_safety::AtomicMoveError::UnsafePath)
                     }
-                    crate::fs_safety::FileOperationEvent::Published(_) => return Ok(()),
+                    crate::fs_safety::FileOperationEvent::Published(receipt) => {
+                        if publications.len() == 2 {
+                            return Err(
+                                crate::fs_safety::AtomicMoveError::TargetCommittedIdentityMismatch,
+                            );
+                        }
+                        publications.push(*receipt);
+                        return Ok(());
+                    }
                     crate::fs_safety::FileOperationEvent::Phase(phase) => phase,
                     crate::fs_safety::FileOperationEvent::Progress(progress) => {
                         emitter.emit_progress(OperationProgressPayload {
@@ -197,7 +206,7 @@ pub(crate) fn restore_moves_with_persistence_with_app_data(
         #[cfg(test)]
         drop(_probe_filesystem);
         let result = if result.restore_status == "restored" {
-            if let Err(failure) = operation_restore_final_identity_check(&result) {
+            if let Err(failure) = verify_restore_publications(&result, Some(&publications)) {
                 let mut review = result;
                 review.restored_at = None;
                 set_restore_manual_review(
@@ -213,7 +222,7 @@ pub(crate) fn restore_moves_with_persistence_with_app_data(
                 failed += 1;
                 review
             } else {
-                match db.finalize_successful_operation_restore(&result) {
+                match db.finalize_restore_with_publications(&result, Some(&publications)) {
                     Ok(()) => {
                         restored += 1;
                         let mut finalized = result;

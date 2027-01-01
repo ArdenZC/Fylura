@@ -563,12 +563,20 @@ impl Database {
         &self,
         log: &OperationLogDto,
     ) -> Result<(), DbError> {
+        self.finalize_restore_with_publications(log, None)
+    }
+
+    pub(crate) fn finalize_restore_with_publications(
+        &self,
+        log: &OperationLogDto,
+        receipts: Option<&[crate::fs_safety::PublishedObjectReceipt]>,
+    ) -> Result<(), DbError> {
         #[cfg(test)]
         let _probe_journal =
             crate::file_ops::rename_probe::span(crate::file_ops::rename_probe::Phase::Journal);
 
         for attempt in 0..RESTORE_FINALIZATION_MAX_ATTEMPTS {
-            match self.finalize_successful_operation_restore_once(log) {
+            match self.finalize_successful_operation_restore_once(log, receipts) {
                 Err(error)
                     if attempt + 1 < RESTORE_FINALIZATION_MAX_ATTEMPTS
                         && is_retryable_restore_database_lock(&error) =>
@@ -584,12 +592,13 @@ impl Database {
     fn finalize_successful_operation_restore_once(
         &self,
         log: &OperationLogDto,
+        receipts: Option<&[crate::fs_safety::PublishedObjectReceipt]>,
     ) -> Result<(), DbError> {
         if log.operation_type == "replace" {
-            return self.finalize_successful_replace_restore(log);
+            return self.finalize_successful_replace_restore(log, receipts);
         }
         if crate::file_ops::is_copy_replacement_log(log) {
-            return self.finalize_successful_copy_replacement_restore(log);
+            return self.finalize_successful_copy_replacement_restore(log, receipts);
         }
         if log.restore_status != "restored" || log.restore_phase != "completed" {
             return Err(DbError::Validation(
@@ -598,7 +607,7 @@ impl Database {
             ));
         }
 
-        crate::file_ops::validate_operation_restore_final_identity(log)
+        crate::file_ops::validate_operation_restore_final_identity(log, receipts)
             .map_err(DbError::Validation)?;
 
         let target = PathBuf::from(&log.path_before);
@@ -633,7 +642,7 @@ impl Database {
         let mut conn = self.journal_conn()?;
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         super::operations::validate_copy_undo_child_tx(&tx, log)?;
-        crate::file_ops::validate_operation_restore_final_identity(log)
+        crate::file_ops::validate_operation_restore_final_identity(log, receipts)
             .map_err(DbError::Validation)?;
         let physical = crate::fs_safety::capture_source_object_identity(&target).ok();
         let (target_row_id, source_row_id) =
@@ -984,6 +993,7 @@ impl Database {
     fn finalize_successful_copy_replacement_restore(
         &self,
         log: &OperationLogDto,
+        receipts: Option<&[crate::fs_safety::PublishedObjectReceipt]>,
     ) -> Result<(), DbError> {
         if log.restore_status != "restored" || log.restore_phase != "completed" {
             return Err(DbError::Validation(
@@ -991,7 +1001,7 @@ impl Database {
                     .to_string(),
             ));
         }
-        crate::file_ops::validate_operation_restore_final_identity(log)
+        crate::file_ops::validate_operation_restore_final_identity(log, receipts)
             .map_err(DbError::Validation)?;
 
         // Copy replacement Undo restores the prior destination object at the
@@ -999,7 +1009,7 @@ impl Database {
         let mut conn = self.journal_conn()?;
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         super::operations::validate_copy_undo_child_tx(&tx, log)?;
-        crate::file_ops::validate_operation_restore_final_identity(log)
+        crate::file_ops::validate_operation_restore_final_identity(log, receipts)
             .map_err(DbError::Validation)?;
         let finalized = tx.execute(
             r#"
@@ -1037,7 +1047,11 @@ impl Database {
         Ok(())
     }
 
-    fn finalize_successful_replace_restore(&self, log: &OperationLogDto) -> Result<(), DbError> {
+    fn finalize_successful_replace_restore(
+        &self,
+        log: &OperationLogDto,
+        receipts: Option<&[crate::fs_safety::PublishedObjectReceipt]>,
+    ) -> Result<(), DbError> {
         if log.restore_status != "restored" || log.restore_phase != "completed" {
             return Err(DbError::Validation(
                 "successful replacement restore finalization requires restore_status=restored and restore_phase=completed"
@@ -1045,7 +1059,7 @@ impl Database {
             ));
         }
 
-        crate::file_ops::validate_operation_restore_final_identity(log)
+        crate::file_ops::validate_operation_restore_final_identity(log, receipts)
             .map_err(DbError::Validation)?;
 
         let restored_source = PathBuf::from(&log.path_before);
@@ -1074,7 +1088,7 @@ impl Database {
 
         let mut conn = self.journal_conn()?;
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        crate::file_ops::validate_operation_restore_final_identity(log)
+        crate::file_ops::validate_operation_restore_final_identity(log, receipts)
             .map_err(DbError::Validation)?;
         let before_row_id = Self::resolve_unique_restore_index_row(
             &tx,

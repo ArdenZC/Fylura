@@ -240,7 +240,8 @@ pub(crate) fn execute_moves_with_precondition(
     for (operation, log) in operations.iter().zip(result.logs.iter_mut()) {
         if let Some(prepared) = prepared_operations.get(&operation.id) {
             if log.status != "success"
-                || !matches!(operation.operation_type.as_str(), "copy" | "duplicate")
+                || (!is_replacement_log(log)
+                    && !matches!(operation.operation_type.as_str(), "copy" | "duplicate"))
             {
                 apply_source_fingerprint(log, &prepared.fingerprint);
             }
@@ -443,7 +444,12 @@ fn execute_moves_core_with_identity(
                 match event {
                     crate::fs_safety::FileOperationEvent::Published(receipt) => {
                         if let Some(log) = phase_log.borrow_mut().as_mut() {
-                            if !is_replacement_log(log) {
+                            if log.operation_type == "replace" {
+                                super::journal::bind_replacement_receipt(log, &receipt);
+                                if let Some(db) = journal_db {
+                                    db.update_operation_phase(log).map_err(|_| crate::fs_safety::AtomicMoveError::TargetCommittedDurabilityUnknown)?;
+                                }
+                            } else if !is_copy_replacement_log(log) {
                                 super::journal::bind_publication(log, &receipt)?;
                                 if let Some(db) = journal_db {
                                     db.update_operation_phase(log).map_err(|_| crate::fs_safety::AtomicMoveError::TargetCommittedDurabilityUnknown)?;

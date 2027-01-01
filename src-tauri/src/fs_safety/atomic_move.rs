@@ -686,81 +686,7 @@ fn atomic_move_noreplace_with_claim_path_and_observer_uncoordinated(
         let target_parent_identity = target_parent.identity().clone();
         let result = claim.commit_to_with_cancel(target_parent, target_name, cancel);
         return match result {
-            Ok(_committed_path) => {
-                notify_phase(&mut observer, "target_committed")?;
-                #[cfg(any(test, feature = "native-qa"))]
-                if test_faults::take_fault(test_faults::AtomicFaultPoint::SourceCleanup) {
-                    notify_phase(&mut observer, "source_cleanup_pending")?;
-                    return Err(AtomicMoveError::TargetCommittedSourceCleanupPending);
-                }
-                #[cfg(any(test, feature = "native-qa"))]
-                if test_faults::take_fault(test_faults::AtomicFaultPoint::TargetDurability) {
-                    return Err(AtomicMoveError::TargetCommittedDurabilityUnknown);
-                }
-                claim
-                    .sync()
-                    .map_err(|_| AtomicMoveError::TargetCommittedDurabilityUnknown)?;
-                claim
-                    .sync_current_parent()
-                    .map_err(|_| AtomicMoveError::TargetCommittedDurabilityUnknown)?;
-                claim
-                    .sync_original_parent()
-                    .map_err(|_| AtomicMoveError::TargetCommittedDurabilityUnknown)?;
-                claim
-                    .current_parent_unchanged()
-                    .map_err(|_| AtomicMoveError::TargetCommittedIdentityMismatch)?;
-                #[cfg(any(test, feature = "native-qa"))]
-                if test_faults::take_fault(test_faults::AtomicFaultPoint::TargetIdentity) {
-                    return Err(AtomicMoveError::TargetCommittedIdentityMismatch);
-                }
-                let actual = claim
-                    .verify_current_identity(cancel)
-                    .map_err(|_| AtomicMoveError::TargetCommittedIdentityMismatch)?;
-                if !identity::identity_matches(&expected, &actual) {
-                    return Err(AtomicMoveError::TargetCommittedIdentityMismatch);
-                }
-                #[cfg(target_os = "macos")]
-                let path_actual =
-                    identity::capture_namespace_identity_only(claim.current_path(), cancel)
-                        .map_err(|_| AtomicMoveError::TargetCommittedIdentityMismatch)?;
-                #[cfg(target_os = "macos")]
-                // The retained descriptor was already checked for full
-                // content identity above; this pathname recheck is only a
-                // physical namespace binding check on macOS.
-                let path_identity_matches = identity::identity_matches(
-                    &identity::ExpectedFileIdentity {
-                        size: actual.size,
-                        modified_ns: actual.modified_ns,
-                        platform_volume_id: actual.platform_volume_id.clone(),
-                        platform_file_id: actual.platform_file_id.clone(),
-                        sample_hash: None,
-                        full_hash: None,
-                    },
-                    &path_actual,
-                );
-                #[cfg(not(target_os = "macos"))]
-                let path_identity_matches = identity::verified_claim_path_matches(
-                    &actual,
-                    claim.current_path(),
-                    cancel,
-                    matches!(claim.kind(), source_claim::ClaimedEntryKind::File),
-                )
-                .map_err(|_| AtomicMoveError::TargetCommittedIdentityMismatch)?;
-                if !path_identity_matches {
-                    return Err(AtomicMoveError::TargetCommittedIdentityMismatch);
-                }
-                super::PublishedObjectReceipt::emit(
-                    &mut observer,
-                    actual,
-                    AtomicMoveMethod::SameVolumeNoReplace,
-                    matches!(claim.kind(), source_claim::ClaimedEntryKind::Directory),
-                )?;
-                notify_phase(&mut observer, "completed")?;
-                Ok(AtomicMoveOutcome {
-                    method: AtomicMoveMethod::SameVolumeNoReplace,
-                    commit_state: AtomicMoveCommitState::Completed,
-                })
-            }
+            Ok(_committed_path) => finish_bound_rename(&claim, &expected, cancel, observer),
             Err(error) => {
                 #[cfg(target_os = "macos")]
                 if expected_target_parent.is_none()
@@ -828,6 +754,88 @@ fn enforce_target_volume_policy(
     } else {
         Ok(())
     }
+}
+
+fn finish_bound_rename(
+    claim: &source_claim::SourceClaim,
+    expected: &identity::ExpectedFileIdentity,
+    cancel: Option<&AtomicBool>,
+    mut observer: Option<&mut crate::fs_safety::PhaseObserver<'_>>,
+) -> Result<AtomicMoveOutcome, AtomicMoveError> {
+    notify_phase(&mut observer, "target_committed")
+        .map_err(|_| AtomicMoveError::TargetCommittedDurabilityUnknown)?;
+    #[cfg(any(test, feature = "native-qa"))]
+    if test_faults::take_fault(test_faults::AtomicFaultPoint::SourceCleanup) {
+        notify_phase(&mut observer, "source_cleanup_pending")?;
+        return Err(AtomicMoveError::TargetCommittedSourceCleanupPending);
+    }
+    #[cfg(any(test, feature = "native-qa"))]
+    if test_faults::take_fault(test_faults::AtomicFaultPoint::TargetDurability) {
+        return Err(AtomicMoveError::TargetCommittedDurabilityUnknown);
+    }
+    claim
+        .sync()
+        .map_err(|_| AtomicMoveError::TargetCommittedDurabilityUnknown)?;
+    claim
+        .sync_current_parent()
+        .map_err(|_| AtomicMoveError::TargetCommittedDurabilityUnknown)?;
+    claim
+        .sync_original_parent()
+        .map_err(|_| AtomicMoveError::TargetCommittedDurabilityUnknown)?;
+    claim
+        .current_parent_unchanged()
+        .map_err(|_| AtomicMoveError::TargetCommittedIdentityMismatch)?;
+    #[cfg(any(test, feature = "native-qa"))]
+    if test_faults::take_fault(test_faults::AtomicFaultPoint::TargetIdentity) {
+        return Err(AtomicMoveError::TargetCommittedIdentityMismatch);
+    }
+    let actual = claim
+        .verify_current_identity(cancel)
+        .map_err(|_| AtomicMoveError::TargetCommittedIdentityMismatch)?;
+    if !identity::identity_matches(expected, &actual) {
+        return Err(AtomicMoveError::TargetCommittedIdentityMismatch);
+    }
+    #[cfg(target_os = "macos")]
+    let path_actual = identity::capture_namespace_identity_only(claim.current_path(), cancel)
+        .map_err(|_| AtomicMoveError::TargetCommittedIdentityMismatch)?;
+    #[cfg(target_os = "macos")]
+    // The retained descriptor was already checked for full
+    // content identity above; this pathname recheck is only a
+    // physical namespace binding check on macOS.
+    let path_identity_matches = identity::identity_matches(
+        &identity::ExpectedFileIdentity {
+            size: actual.size,
+            modified_ns: actual.modified_ns,
+            platform_volume_id: actual.platform_volume_id.clone(),
+            platform_file_id: actual.platform_file_id.clone(),
+            sample_hash: None,
+            full_hash: None,
+        },
+        &path_actual,
+    );
+    #[cfg(not(target_os = "macos"))]
+    let path_identity_matches = identity::verified_claim_path_matches(
+        &actual,
+        claim.current_path(),
+        cancel,
+        matches!(claim.kind(), source_claim::ClaimedEntryKind::File),
+    )
+    .map_err(|_| AtomicMoveError::TargetCommittedIdentityMismatch)?;
+    if !path_identity_matches {
+        return Err(AtomicMoveError::TargetCommittedIdentityMismatch);
+    }
+    super::PublishedObjectReceipt::emit(
+        &mut observer,
+        actual,
+        AtomicMoveMethod::SameVolumeNoReplace,
+        matches!(claim.kind(), source_claim::ClaimedEntryKind::Directory),
+    )?;
+    notify_phase(&mut observer, "completed")
+        .map_err(|_| AtomicMoveError::TargetCommittedDurabilityUnknown)?;
+    Ok(AtomicMoveOutcome {
+        method: AtomicMoveMethod::SameVolumeNoReplace,
+        commit_state: AtomicMoveCommitState::Completed,
+    })
 }
 
 fn notify_phase(
@@ -1365,46 +1373,44 @@ fn atomic_replace_uncoordinated(
         ));
     }
 
+    #[cfg(windows)]
+    if source_claim.original_volume_id() == target_parent.identity().volume_id {
+        if let Err(error) = source_claim.commit_to_with_cancel(target_parent, target_name, cancel) {
+            let mapped = map_claim_error(error);
+            return Err(if mapped.is_post_commit() {
+                mapped
+            } else {
+                rollback_replacement(Some(&mut source_claim), &mut backup_claim, mapped)
+            });
+        }
+        // The replacement is visible now. Never roll it back on a later
+        // durability, identity or journal failure.
+        return finish_bound_rename(&source_claim, &expected_source, cancel, observer);
+    }
     #[cfg(target_os = "macos")]
     let commit_result = crate::platform::macos::copy::copy_commit_claim(
         &mut source_claim,
         target_parent,
         target_name,
         cancel,
-        None,
+        observer,
     );
     #[cfg(windows)]
-    let commit_result = {
-        let same_volume = source_claim.original_volume_id() == target_parent.identity().volume_id;
-        if same_volume {
-            source_claim
-                .commit_to_with_cancel(target_parent, target_name, cancel)
-                .map(|_| ())
-                .map_err(map_claim_error)
-        } else {
-            copy_commit::copy_commit_claim(
-                &mut source_claim,
-                target_parent,
-                target_name,
-                cancel,
-                None,
-            )
-        }
-    };
+    let commit_result = copy_commit::copy_commit_claim(
+        &mut source_claim,
+        target_parent,
+        target_name,
+        cancel,
+        observer,
+    );
     #[cfg(not(any(windows, target_os = "macos")))]
     let commit_result: Result<(), AtomicMoveError> = Err(AtomicMoveError::UnsupportedPlatformLinux);
 
     match commit_result {
-        Ok(()) => {
-            for phase in ["target_committed", "source_cleanup_pending", "completed"] {
-                notify_phase(&mut observer, phase)
-                    .map_err(|_| AtomicMoveError::TargetCommittedDurabilityUnknown)?;
-            }
-            Ok(AtomicMoveOutcome {
-                method: AtomicMoveMethod::CrossVolumeCopyCommit,
-                commit_state: AtomicMoveCommitState::Completed,
-            })
-        }
+        Ok(()) => Ok(AtomicMoveOutcome {
+            method: AtomicMoveMethod::CrossVolumeCopyCommit,
+            commit_state: AtomicMoveCommitState::Completed,
+        }),
         Err(error) if error.is_post_commit() => Err(error),
         Err(error) => Err(rollback_replacement(
             Some(&mut source_claim),

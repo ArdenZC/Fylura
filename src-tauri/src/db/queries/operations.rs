@@ -564,7 +564,9 @@ impl Database {
                 claim_full_hash = ?9,
                 target_platform_file_id = ?10,
                 target_platform_volume_id = ?11,
-                target_full_hash = ?12
+                target_full_hash = ?12,
+                source_platform_file_id = CASE WHEN operation_type='replace' THEN ?14 ELSE source_platform_file_id END,
+                source_platform_volume_id = CASE WHEN operation_type='replace' THEN ?15 ELSE source_platform_volume_id END
             WHERE id = ?1 AND status = 'pending' AND operation_type = ?13
             "#,
             params![
@@ -580,7 +582,9 @@ impl Database {
                 log.target_platform_file_id,
                 log.target_platform_volume_id,
                 log.target_full_hash,
-                log.operation_type
+                log.operation_type,
+                log.source_platform_file_id,
+                log.source_platform_volume_id
             ],
         )?;
         if updated != 1 {

@@ -225,7 +225,13 @@ pub(crate) fn execute_preview_operation_with_app_data(
     if let Some(fingerprint) = source_fingerprint.as_ref() {
         apply_source_fingerprint(&mut log, fingerprint);
     }
-    if super::journal::requires_publication(&log) {
+    if is_replacement_log(&log) && log.status == "success" {
+        if let Some(receipt) = receipt {
+            super::journal::bind_replacement_receipt(&mut log, &receipt);
+        } else {
+            super::journal::reject_publication(&mut log);
+        }
+    } else if super::journal::requires_publication(&log) {
         if let Some(receipt) = receipt {
             let id = &receipt.identity;
             log.target_platform_volume_id

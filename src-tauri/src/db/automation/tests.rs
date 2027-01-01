@@ -336,23 +336,23 @@ fn stale_assessment_checks_fresh_readiness_and_keeps_plan() {
 }
 #[test]
 fn schema36_migration_preserves_populated35_and_constraints() {
-    let f = Fixture::new();
-    f.file();
-    let db_path = f.root.join("old35.sqlite3");
-    let db = Database::open(&db_path).unwrap();
-    let conn = db.conn().unwrap();
-    crate::db::drop_source_writer_schema_for_test(&conn);
-    conn.execute(
+    let db_path = crate::path_filter::managed_test_temp_dir()
+        .join(format!("old35-{}.sqlite3", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(db_path.parent().unwrap()).unwrap();
+    let old = crate::db::schema::historical_fixture::open35(&db_path);
+    old.execute(
         "INSERT INTO app_settings(key,value) VALUES ('preserved','content')",
         [],
     )
     .unwrap();
-    conn.execute_batch(
-        "DROP TABLE automation_trigger_state; DROP TABLE automation_runs; DROP TABLE automation_intents; ALTER TABLE scan_roots DROP COLUMN library_change_revision; ALTER TABLE files DROP COLUMN filesystem_observation_key; PRAGMA user_version=35;",
-    )
-    .unwrap();
-    drop(conn);
-    drop(db);
+    // Intent creation needs an enabled root. Carry it through the real
+    // migration instead of creating the intent against a separate fixture.
+    old.execute(
+        "INSERT INTO scan_roots(id,normalized_path,display_name,source_kind,enabled,health_status,current_generation,needs_reconciliation,created_at,updated_at)
+         VALUES ('root','/tmp','Test','file_library',1,'healthy',1,0,1,1)",
+        [],
+    ).unwrap();
+    // Keep a reader open so the migration must see committed WAL content.
     let migrated = Database::open(&db_path).unwrap();
     let conn = migrated.conn().unwrap();
     assert_eq!(
@@ -374,8 +374,9 @@ fn schema36_migration_preserves_populated35_and_constraints() {
     assert_eq!(tables, 2);
     drop(conn);
     drop(migrated);
-    Database::open(&db_path).unwrap();
-    let i = f.db().create_automation_intent(draft()).unwrap();
+    drop(old);
+    let reopened = Database::open(&db_path).unwrap();
+    let i = reopened.create_automation_intent(draft()).unwrap();
     for (column, value) in [
         ("workflow_kind", "cleanup"),
         ("trigger_json", r#"{"version":1,"kind":"scheduled"}"#),
@@ -384,16 +385,25 @@ fn schema36_migration_preserves_populated35_and_constraints() {
             r#"{"version":1,"review":"required","autoExecute":true}"#,
         ),
     ] {
-        assert!(f
-            .db()
+        let err = reopened
             .conn()
             .unwrap()
             .execute(
                 &format!("UPDATE automation_intents SET {column}=?2 WHERE id=?1"),
-                params![i.id, value]
+                params![i.id, value],
             )
-            .is_err());
+            .expect_err("a malformed intent must fail on the migrated database");
+        assert_eq!(
+            err.sqlite_error_code(),
+            Some(rusqlite::ErrorCode::ConstraintViolation)
+        );
+        assert_eq!(
+            reopened.get_automation_intent(&i.id).unwrap().revision,
+            i.revision
+        );
     }
+    drop(reopened);
+    std::fs::remove_file(db_path).unwrap();
 }
 
 #[test]

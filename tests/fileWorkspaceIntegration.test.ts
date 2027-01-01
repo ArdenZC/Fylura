@@ -183,6 +183,37 @@ describe("W1-10 File Workspace integration", () => {
     await expect(pending).resolves.toEqual({ cacheKey: "logical-key", bytes: new Uint8Array([1]) });
   });
 
+  it.each(["query", "monitor", "cursor"])("does not let a late %s replace or release the newer listing on the same path", async (kind) => {
+    const delayed = deferred<BrowsePage>();
+    const release = vi.fn(async () => undefined);
+    const page = (id: string): BrowsePage => ({
+      sessionId: "session", requestId: id, enumerationId: id, entries: [],
+      completion: "partial", nextCursor: id + "-next"
+    });
+    const controller = new FileWorkspaceController(fakeApi({
+      browseStartEnumeration: async ({ requestId }) => requestId === "old" ? delayed.promise : page(requestId),
+      changeRefresh: () => delayed.promise,
+      browseNextPage: async ({ cursor }) => cursor === "first-next" ? delayed.promise : page("new"),
+      browseReleasePage: release
+    }));
+    await controller.openBrowse({ platform: "windows", routingHint: "C:/Documents" });
+    await controller.startEnumeration(undefined, "first");
+    await controller.startChange({ id: "root" });
+    const pending = kind === "query" ? controller.startEnumeration(undefined, "old")
+      : kind === "monitor" ? controller.refreshChange("old") : controller.nextPage();
+    const latest = await controller.startEnumeration(undefined, "new");
+    const stale = page(kind === "cursor" ? "first" : "old");
+    delayed.resolve(stale);
+    await expect(pending).resolves.toBeNull();
+    expect(controller.getState().page).toBe(latest);
+    expect(release).toHaveBeenCalledWith({ page: stale });
+    expect(release).not.toHaveBeenCalledWith({ page: latest });
+    await expect(controller.nextPage(10, { expectedEnumerationId: "old" })).resolves.toBeNull();
+    expect(controller.getState().page).toBe(latest);
+    expect((await controller.nextPage(10, { expectedEnumerationId: "new" }))?.enumerationId).toBe("new");
+    await controller.dispose();
+  });
+
   it("cancels a pending Browse start by request identity during target teardown", async () => {
     const page = deferred<BrowsePage>();
     const browseCancel = vi.fn(async () => undefined);

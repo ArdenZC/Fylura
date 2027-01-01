@@ -261,7 +261,9 @@ export function useBrowseSourceOwner({
   );
   const queryRef = useRef(query);
   const [{ ids: selectedIds, plain }, setSelection] = useState(() => ({ ids: new Set<string>(), plain: false }));
+  const selectionRevision = useRef(0);
   const setSelectedIds = useCallback((update: SetStateAction<Set<string>>, plain = false) => {
+    selectionRevision.current++;
     setSelection(({ ids }) => ({ ids: typeof update === "function" ? update(ids) : update, plain }));
   }, []);
   const checkSelectedRow = useCallback(() => {
@@ -311,6 +313,7 @@ export function useBrowseSourceOwner({
   hasMoreRef.current = activePage?.nextCursor !== undefined;
 
   const clearDirectorySelection = useCallback(() => {
+    selectionRevision.current++;
     const previous = directorySelectionRef.current;
     directorySelectionRef.current = null;
     setDirectorySelection(null);
@@ -320,6 +323,31 @@ export function useBrowseSourceOwner({
         snapshotId: previous.snapshotId
       }).catch(() => undefined);
     }
+  }, []);
+
+  // A snapshot includes visibility when it is created. Its count and opaque
+  // membership cannot be reinterpreted after the hidden-file setting changes.
+  const hiddenRef = useRef(showHidden);
+  useLayoutEffect(() => {
+    if (hiddenRef.current === showHidden) return;
+    hiddenRef.current = showHidden;
+    clearDirectorySelection();
+    if (showHidden) return;
+    const visible = (id: string) => {
+      const index = indexOf(sessionId, id);
+      return index >= 0 && !entries[index].isHidden;
+    };
+    setSelectedIds(current => new Set([...current].filter(visible)));
+    if (selectionAnchorRef.current && !visible(selectionAnchorRef.current)) selectionAnchorRef.current = null;
+    if (focusedIdRef.current && !visible(focusedIdRef.current)) setFocusedId(null);
+  }, [clearDirectorySelection, entries, indexOf, sessionId, setFocusedId, setSelectedIds, showHidden]);
+  useLayoutEffect(() => () => {
+    selectionRevision.current++;
+    const previous = directorySelectionRef.current;
+    directorySelectionRef.current = null;
+    if (previous) void fileWorkspaceApi.browseSelectionSnapshotRelease?.({
+      sessionId: previous.sessionId, snapshotId: previous.snapshotId
+    }).catch(() => undefined);
   }, []);
 
   const isExpectedBrowseTarget = useCallback((expectedTargetKey: string, expectedSessionId: string | null) => {
@@ -866,6 +894,7 @@ export function useBrowseSourceOwner({
         : BROWSE_PAGE_SIZE;
       const scan = await scanNextBrowsePages({
         loadPage: (moreInBatch) => controller.workspace.nextPage(locateSize || ordinaryPageSize, {
+          expectedEnumerationId,
           deferEmptyProgress: moreInBatch && query.sort !== undefined
         }),
         scanEmptyPages: !!locateSize || scanEmptyQueryPages,
@@ -1037,8 +1066,9 @@ export function useBrowseSourceOwner({
 
   const selectEntry = useCallback((entryId: string, intent: BrowseSelectionIntent) => {
     const index = indexOf(sessionId, entryId);
-    if (index < 0) return;
+    if (index < 0 || (!showHidden && entries[index].isHidden)) return;
     if (directorySelection && intent === "toggle") {
+      selectionRevision.current++;
       setDirectorySelection((current) => {
         if (!current || current.snapshotId !== directorySelection.snapshotId) return current;
         const excludedEntryIds = new Set(current.excludedEntryIds);
@@ -1063,11 +1093,13 @@ export function useBrowseSourceOwner({
       const anchor = selectionAnchorRef.current;
       const anchorIndex = anchor === null ? index : indexOf(sessionId, anchor);
       if (anchorIndex < 0) return new Set([entryId]);
-      return new Set(entries.slice(Math.min(anchorIndex, index), Math.max(anchorIndex, index) + 1).map((entry) => entry.entryRef.entryId));
+      return new Set(entries.slice(Math.min(anchorIndex, index), Math.max(anchorIndex, index) + 1)
+        .filter(entry => entry.entryRef.browseSessionId === sessionId && (showHidden || !entry.isHidden))
+        .map(entry => entry.entryRef.entryId));
     }, intent === "replace");
     setFocusedId(entryId);
     if (intent !== "range") selectionAnchorRef.current = entryId;
-  }, [clearDirectorySelection, directorySelection, entries, indexOf, sessionId, setFocusedId]);
+  }, [clearDirectorySelection, directorySelection, entries, indexOf, sessionId, setFocusedId, showHidden]);
 
   const currentPageIds = useMemo(
     () => (activePage?.entries ?? [])
@@ -1115,6 +1147,11 @@ export function useBrowseSourceOwner({
     const expectedTargetKey = targetKey;
     void (async () => {
       clearDirectorySelection();
+      const revision = selectionRevision.current;
+      const isCurrent = () => selectionRevision.current === revision && generationRef.current === expectedGeneration
+        && expectedTargetKey !== null && queryTargetKey === expectedTargetKey
+        && isExpectedBrowseTarget(expectedTargetKey, expectedSessionId)
+        && JSON.stringify(queryRef.current) === expectedQueryKey && hiddenRef.current === expectedHidden;
       try {
         const snapshot = await fileWorkspaceApi.browseSelectionSnapshotCreate!({
           sessionId: expectedSessionId,
@@ -1122,13 +1159,7 @@ export function useBrowseSourceOwner({
           query: expectedQuery,
           includeHidden: expectedHidden
         });
-        if (generationRef.current !== expectedGeneration
-          || activeTargetKeyRef.current !== expectedTargetKey
-          || queryTargetKey !== expectedTargetKey
-          || sessionId !== expectedSessionId
-          || currentPathRef?.id !== expectedPathRefId
-          || JSON.stringify(queryRef.current) !== expectedQueryKey
-          || showHidden !== expectedHidden) {
+        if (!isCurrent()) {
           await fileWorkspaceApi.browseSelectionSnapshotRelease?.({ sessionId: expectedSessionId, snapshotId: snapshot.snapshotId });
           return;
         }
@@ -1144,13 +1175,15 @@ export function useBrowseSourceOwner({
         directorySelectionRef.current = next;
         setDirectorySelection(next);
         setSelectedIds(new Set());
-        setFocusedId(entries[0]?.entryRef.entryId ?? null);
-        selectionAnchorRef.current = entries[0]?.entryRef.entryId ?? null;
+        const first = entries.find(entry => expectedHidden || !entry.isHidden)?.entryRef.entryId ?? null;
+        setFocusedId(first);
+        selectionAnchorRef.current = first;
       } catch (error) {
+        if (!isCurrent()) return;
         useAppStore.getState().showError(t("browseSelectionSnapshotFailed").replace("{error}", String(error)));
       }
     })();
-  }, [clearDirectorySelection, currentPathRef, entries, query, queryTargetKey, sessionId, setFocusedId, showHidden, stopSearch, t, targetKey]);
+  }, [clearDirectorySelection, currentPathRef, entries, isExpectedBrowseTarget, query, queryTargetKey, sessionId, setFocusedId, showHidden, stopSearch, t, targetKey]);
 
   const clearSelection = useCallback(() => {
     filterSelectionRef.current = null;
@@ -1220,9 +1253,13 @@ export function useBrowseSourceOwner({
   }, [controller, invalidateEnumerationRequests]);
   const selectIds = useCallback((ids: readonly string[], intent: "replace" | "add" = "replace") => {
     stopSearch();
-    const matching = ids.filter((id) => indexOf(sessionId, id) >= 0);
+    const matching = ids.filter((id) => {
+      const index = indexOf(sessionId, id);
+      return index >= 0 && (showHidden || !entries[index].isHidden);
+    });
     if (directorySelection && intent === "add") {
       if (!matching.length) return;
+      selectionRevision.current++;
       setDirectorySelection((current) => {
         if (!current || current.snapshotId !== directorySelection.snapshotId) return current;
         const excludedEntryIds = new Set(current.excludedEntryIds);
@@ -1238,7 +1275,7 @@ export function useBrowseSourceOwner({
     const focusId = matching.at(-1) ?? null;
     if (focusId !== null) setFocusedId(focusId);
     if (matching.length) selectionAnchorRef.current = matching[0];
-  }, [clearDirectorySelection, directorySelection, indexOf, sessionId, setFocusedId, stopSearch]);
+  }, [clearDirectorySelection, directorySelection, entries, indexOf, sessionId, setFocusedId, showHidden, stopSearch]);
 
   const focusedIndex = indexOf(sessionId, focusedId);
   return {

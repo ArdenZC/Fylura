@@ -1076,6 +1076,21 @@ impl Database {
         Ok(detail)
     }
 
+    pub(crate) fn library_observation_is_current(
+        &self,
+        file_id: &str,
+        path: &std::path::Path,
+        identity: &crate::fs_safety::PhysicalFileIdentity,
+    ) -> Result<bool, DbError> {
+        let id = validate_file_id(file_id)?;
+        let mut conn = self.conn()?;
+        let tx = conn.transaction()?;
+        let bound:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM files WHERE id=?1 AND path=?2 AND is_dir=0 AND is_stale=0)",params![id,path.to_str()],|row|row.get(0))?;
+        Ok(bound
+            && super::library_identity::verify_legacy_source_identity_tx(&tx, &id, Some(identity))?
+                .is_some())
+    }
+
     pub fn resolve_file_library_path(&self, file_id: &str) -> Result<String, DbError> {
         let file_id = validate_file_id(file_id)?;
         let conn = self.conn()?;

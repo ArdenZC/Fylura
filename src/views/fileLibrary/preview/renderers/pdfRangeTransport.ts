@@ -7,6 +7,15 @@ export type PreviewAssetRequestHandler = (request: PreviewAssetRequest) => Promi
 export const PDF_RANGE_CHUNK_BYTES = 1024 * 1024;
 const PDF_MEDIA_TYPE = "application/pdf";
 
+// A PDF.js range must arrive as one contiguous buffer. Reserve its output
+// and one transient IPC chunk before allocating either. All open transports
+// in this renderer share the same budget until their reads actually settle.
+export const PDF_MAX_RANGE_BYTES = 8 * PDF_RANGE_CHUNK_BYTES;
+export const PDF_MAX_IN_FLIGHT_BYTES = 32 * PDF_RANGE_CHUNK_BYTES;
+const PDF_MAX_IN_FLIGHT_REQUESTS = 32;
+let reservedBytes = 0;
+let activeRequests = 0;
+
 /**
  * PDF.js asks for arbitrary [begin, end) ranges. This adapter splits every
  * request at the existing Preview Read Gate ceiling and keeps the browser
@@ -14,7 +23,6 @@ const PDF_MEDIA_TYPE = "application/pdf";
  */
 export class PreviewPdfRangeTransport extends PDFDataRangeTransport {
   private aborted = false;
-  private readonly requests = new Set<Promise<void>>();
   private errorHandler: ((error: unknown) => void) | null = null;
 
   constructor(
@@ -35,13 +43,24 @@ export class PreviewPdfRangeTransport extends PDFDataRangeTransport {
       || end <= begin
       || end > this.length
     ) return;
-    const operation = this.fetchRange(begin, end);
-    this.requests.add(operation);
-    void operation
+    const length = end - begin;
+    const reservation = length + Math.min(PDF_RANGE_CHUNK_BYTES, length);
+    if (length > PDF_MAX_RANGE_BYTES
+      || activeRequests >= PDF_MAX_IN_FLIGHT_REQUESTS
+      || reservation > PDF_MAX_IN_FLIGHT_BYTES - reservedBytes) {
+      this.errorHandler?.(new Error("preview_pdf_range_budget_exceeded"));
+      return;
+    }
+    reservedBytes += reservation;
+    activeRequests++;
+    void this.fetchRange(begin, end)
       .catch((error: unknown) => {
         if (!this.aborted) this.errorHandler?.(error);
       })
-      .finally(() => this.requests.delete(operation))
+      .finally(() => {
+        reservedBytes -= reservation;
+        activeRequests--;
+      })
       .catch(() => undefined);
   }
 
@@ -55,8 +74,7 @@ export class PreviewPdfRangeTransport extends PDFDataRangeTransport {
 
   private async fetchRange(begin: number, end: number) {
     let offset = begin;
-    const chunks: Uint8Array[] = [];
-    let byteLength = 0;
+    const merged = new Uint8Array(end - begin);
     while (!this.aborted && offset < end) {
       const maxBytes = Math.min(PDF_RANGE_CHUNK_BYTES, end - offset);
       const artifact = await this.requestPreviewAsset({
@@ -74,22 +92,10 @@ export class PreviewPdfRangeTransport extends PDFDataRangeTransport {
       if (bytes.byteLength !== maxBytes) {
         throw new Error("preview_pdf_range_invalid");
       }
-      chunks.push(bytes);
-      byteLength += bytes.byteLength;
+      merged.set(bytes, offset - begin);
       offset += bytes.byteLength;
-      if (bytes.byteLength < maxBytes && offset < end) {
-        throw new Error("preview_pdf_range_truncated");
-      }
     }
     if (this.aborted) return;
-    const merged = chunks.length === 1 ? chunks[0]! : new Uint8Array(byteLength);
-    if (chunks.length > 1) {
-      let cursor = 0;
-      for (const chunk of chunks) {
-        merged.set(chunk, cursor);
-        cursor += chunk.byteLength;
-      }
-    }
     this.onDataRange(begin, merged);
     this.onDataProgress(end, this.length);
   }

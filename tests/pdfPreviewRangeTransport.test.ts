@@ -2,7 +2,9 @@ import { describe, expect, it, vi } from "vitest";
 import { pdfPageNumbers, watchPdfResolution } from "../src/views/fileLibrary/preview/renderers/PdfPreviewRenderer";
 import {
   PreviewPdfRangeTransport,
-  PDF_RANGE_CHUNK_BYTES
+  PDF_RANGE_CHUNK_BYTES,
+  PDF_MAX_RANGE_BYTES,
+  PDF_MAX_IN_FLIGHT_BYTES
 } from "../src/views/fileLibrary/preview/renderers/pdfRangeTransport";
 import type { PreviewAssetRequest } from "../src/types/fileWorkspace";
 
@@ -82,6 +84,41 @@ describe("PreviewPdfRangeTransport", () => {
     ]);
     expect(calls.every(({ maxBytes }) => maxBytes !== undefined && maxBytes <= PDF_RANGE_CHUNK_BYTES)).toBe(true);
     expect(ranges).toEqual([{ begin: 0, length: 2 * PDF_RANGE_CHUNK_BYTES + 128 }]);
+  });
+
+  it("bounds a single aggregate before admitting any IPC", () => {
+    const read = vi.fn();
+    const transport = new PreviewPdfRangeTransport(512 * PDF_RANGE_CHUNK_BYTES, request, read);
+    const error = vi.fn();
+    transport.setErrorHandler(error);
+    transport.requestDataRange(0, PDF_MAX_RANGE_BYTES + 1);
+    expect(read).not.toHaveBeenCalled();
+    expect(error).toHaveBeenCalledWith(new Error("preview_pdf_range_budget_exceeded"));
+  });
+
+  it("accounts for pending IPC across documents until even aborted reads settle", async () => {
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => { release = resolve; });
+    const read = vi.fn(async () => {
+      await pending;
+      return { mediaType: "application/pdf", bytes: new Uint8Array(PDF_RANGE_CHUNK_BYTES) };
+    });
+    const transport = new PreviewPdfRangeTransport(PDF_MAX_RANGE_BYTES, request, read);
+    const other = new PreviewPdfRangeTransport(PDF_MAX_RANGE_BYTES, request, read);
+    const error = vi.fn();
+    other.setErrorHandler(error);
+    const accepted = Math.floor(PDF_MAX_IN_FLIGHT_BYTES / (PDF_MAX_RANGE_BYTES + PDF_RANGE_CHUNK_BYTES));
+    for (let i = 0; i < accepted; i++) transport.requestDataRange(0, PDF_MAX_RANGE_BYTES);
+    transport.abort();
+    other.requestDataRange(0, PDF_MAX_RANGE_BYTES);
+    expect(error).toHaveBeenCalledTimes(1);
+    expect(read).toHaveBeenCalledTimes(accepted);
+    release();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    other.requestDataRange(0, PDF_MAX_RANGE_BYTES);
+    expect(read).toHaveBeenCalledTimes(accepted + 1);
+    other.abort();
+    await new Promise((resolve) => setTimeout(resolve, 0));
   });
 
   it("stops reading and publishing when closed during the first chunk", async () => {

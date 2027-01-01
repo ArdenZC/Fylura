@@ -749,6 +749,12 @@ fn atomic_move_noreplace_with_claim_path_and_observer_uncoordinated(
                 if !path_identity_matches {
                     return Err(AtomicMoveError::TargetCommittedIdentityMismatch);
                 }
+                super::PublishedObjectReceipt::emit(
+                    &mut observer,
+                    actual,
+                    AtomicMoveMethod::SameVolumeNoReplace,
+                    matches!(claim.kind(), source_claim::ClaimedEntryKind::Directory),
+                )?;
                 notify_phase(&mut observer, "completed")?;
                 Ok(AtomicMoveOutcome {
                     method: AtomicMoveMethod::SameVolumeNoReplace,

@@ -279,6 +279,22 @@ impl<'a> StagingFile<'a> {
         Ok(())
     }
 
+    fn report_publication(
+        &self,
+        observer: &mut Option<&mut super::PhaseObserver<'_>>,
+    ) -> Result<(), AtomicMoveError> {
+        let identity = self
+            .verified_identity
+            .clone()
+            .ok_or(AtomicMoveError::TargetCommittedIdentityMismatch)?;
+        super::PublishedObjectReceipt::emit(
+            observer,
+            identity,
+            super::AtomicMoveMethod::CrossVolumeCopyCommit,
+            false,
+        )
+    }
+
     fn verify_committed(&self, cancel: Option<&AtomicBool>) -> Result<(), AtomicMoveError> {
         let expected = self
             .verified_identity
@@ -555,6 +571,7 @@ fn copy_file_source_preserving_path(
         .sync()
         .map_err(|_| AtomicMoveError::TargetCommittedDurabilityUnknown)?;
     staging.verify_committed(cancel)?;
+    staging.report_publication(&mut observer)?;
     if let Some(observer) = observer {
         observer(crate::fs_safety::FileOperationEvent::Phase(
             "completed".to_string(),
@@ -680,6 +697,7 @@ pub(crate) fn copy_commit_claim(
             return Err(AtomicMoveError::TargetCommittedIdentityMismatch);
         }
         staging.verify_committed(cancel)?;
+        staging.report_publication(&mut observer)?;
         crate::file_ops::measure_native_qa_copy_phase("source_claim_sync", || {
             claim
                 .sync()
@@ -943,7 +961,7 @@ fn copy_directory_claim(
         let staged_identity =
             identity::capture_identity(&staging.path, cancel).map_err(map_identity_error)?;
         progress.reset("publishing", None, None, &mut observer)?;
-        crate::file_ops::measure_native_qa_copy_phase("commit_publish", || {
+        let published = crate::file_ops::measure_native_qa_copy_phase("commit_publish", || {
             publish_staged_directory(
                 &staging.path,
                 &target_parent,
@@ -988,6 +1006,12 @@ fn copy_directory_claim(
         if target_digest.hash != source_before.hash {
             return Err(AtomicMoveError::TargetCommittedIdentityMismatch);
         }
+        super::PublishedObjectReceipt::emit(
+            &mut observer,
+            published,
+            super::AtomicMoveMethod::CrossVolumeCopyCommit,
+            true,
+        )?;
         claim
             .verify_current_identity(cancel)
             .map_err(|_| AtomicMoveError::TargetCommittedIdentityMismatch)?;
@@ -1162,7 +1186,7 @@ fn copy_directory_source_preserving_path(
     let staged_identity = identity::capture_namespace_identity_only(&staging.path, cancel)
         .map_err(map_identity_error)?;
     progress.reset("publishing", None, None, &mut observer)?;
-    crate::file_ops::measure_native_qa_copy_phase("commit_publish", || {
+    let published = crate::file_ops::measure_native_qa_copy_phase("commit_publish", || {
         publish_staged_directory(
             &staging.path,
             &target_parent,
@@ -1194,6 +1218,12 @@ fn copy_directory_source_preserving_path(
             return Err(AtomicMoveError::TargetCommittedIdentityMismatch);
         }
     }
+    super::PublishedObjectReceipt::emit(
+        &mut observer,
+        published,
+        super::AtomicMoveMethod::CrossVolumeCopyCommit,
+        true,
+    )?;
     if let Some(observer) = observer {
         observer(crate::fs_safety::FileOperationEvent::Phase(
             "completed".to_string(),
@@ -2413,7 +2443,7 @@ fn publish_staged_directory(
     target_name: &std::ffi::OsStr,
     expected: &identity::ExpectedFileIdentity,
     cancel: Option<&AtomicBool>,
-) -> Result<(), AtomicMoveError> {
+) -> Result<identity::ExpectedFileIdentity, AtomicMoveError> {
     use super::source_claim::ClaimedEntryKind;
     let source_parent_path = stage_path.parent().ok_or(AtomicMoveError::UnsafePath)?;
     let source_parent =
@@ -2466,7 +2496,7 @@ fn publish_staged_directory(
     if is_cancelled(cancel) {
         return Err(AtomicMoveError::TargetCommittedSourceCleanupPending);
     }
-    Ok(())
+    Ok(after_handle)
 }
 
 #[cfg(windows)]
@@ -3234,7 +3264,8 @@ mod tests {
         let mut progress_events = Vec::new();
         let mut observer = |event: crate::fs_safety::FileOperationEvent| {
             match event {
-                crate::fs_safety::FileOperationEvent::CopySession(_) => {}
+                crate::fs_safety::FileOperationEvent::CopySession(_)
+                | crate::fs_safety::FileOperationEvent::Published(_) => {}
                 crate::fs_safety::FileOperationEvent::DurableRange(_)
                 | crate::fs_safety::FileOperationEvent::ReplacementPrepared { .. } => {
                     unreachable!()

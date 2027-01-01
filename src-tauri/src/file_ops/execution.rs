@@ -500,6 +500,16 @@ fn execute_moves_core_with_identity(
             let mut observed_phase = None;
             let mut phase_observer = |event: crate::fs_safety::FileOperationEvent| {
                 match event {
+                    crate::fs_safety::FileOperationEvent::Published(receipt) => {
+                        if let Some(log) = phase_log.borrow_mut().as_mut() {
+                            if !is_replacement_log(log) {
+                                super::journal::bind_publication(log, &receipt)?;
+                                if let Some(db) = journal_db {
+                                    db.update_operation_phase(log).map_err(|_| crate::fs_safety::AtomicMoveError::TargetCommittedDurabilityUnknown)?;
+                                }
+                            }
+                        }
+                    }
                     crate::fs_safety::FileOperationEvent::ReplacementPrepared {
                         source,
                         backup,
@@ -574,48 +584,6 @@ fn execute_moves_core_with_identity(
                                 // transaction succeeds.
                                 log.status = "pending".to_string();
                                 log.error_message = None;
-                                // Keep the original source proof until the batch commits.
-                                // A completed file also needs its published object ID so
-                                // restart never adopts an equal-content replacement.
-                                if phase == "completed"
-                                    && matches!(
-                                        operation.operation_type.as_str(),
-                                        "copy" | "duplicate"
-                                    )
-                                    && log.source_full_hash.is_some()
-                                {
-                                    if let Ok(identity) =
-                                        file_namespace_fingerprint(Path::new(&log.path_after))
-                                    {
-                                        apply_target_fingerprint(log, &identity);
-                                    }
-                                }
-                                if operation.operation_type == "move"
-                                    && phase == "target_committed"
-                                    && Path::new(&log.path_after)
-                                        .symlink_metadata()
-                                        .is_ok_and(|metadata| metadata.is_dir())
-                                {
-                                    let target = PathBuf::from(&log.path_after);
-                                    let fingerprint =
-                                        file_operation_fingerprint(&target, "move").map_err(|_| {
-                                            crate::fs_safety::AtomicMoveError::TargetCommittedDurabilityUnknown
-                                        })?;
-                                    apply_target_fingerprint(log, &fingerprint);
-                                    let tree = crate::file_ops::manual_transfer::directory_tree_snapshot(
-                                        &target,
-                                    )
-                                    .and_then(|tree| {
-                                        crate::file_ops::manual_transfer::encode_directory_tree_journal_fingerprint(
-                                            &tree,
-                                        )
-                                        .ok_or_else(|| "directory tree fingerprint encoding failed".into())
-                                    })
-                                    .map_err(|_| {
-                                        crate::fs_safety::AtomicMoveError::TargetCommittedDurabilityUnknown
-                                    })?;
-                                    log.target_full_hash = Some(tree);
-                                }
                                 crate::file_ops::measure_native_qa_copy_phase(
                                     "journal_phase_write",
                                     || {

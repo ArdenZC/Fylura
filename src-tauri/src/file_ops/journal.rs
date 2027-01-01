@@ -22,6 +22,49 @@ pub(crate) fn apply_source_fingerprint(
     log.source_full_hash = fingerprint.full_hash.clone();
 }
 
+pub(super) fn bind_publication(
+    log: &mut OperationLogDto,
+    receipt: &crate::fs_safety::PublishedObjectReceipt,
+) -> Result<(), crate::fs_safety::AtomicMoveError> {
+    use crate::fs_safety::AtomicMoveError::TargetCommittedIdentityMismatch as Changed;
+    let identity = &receipt.identity;
+    let path = Path::new(&log.path_after);
+    let check = || {
+        let current = file_namespace_fingerprint(path).map_err(|_| Changed)?;
+        if current.platform_file_id != identity.platform_file_id
+            || current.platform_volume_id != identity.platform_volume_id
+            || (!receipt.is_directory
+                && (current.size != identity.size || current.modified_ns != identity.modified_ns))
+        {
+            return Err(Changed);
+        }
+        Ok(())
+    };
+    check()?;
+    let hash = if receipt.is_directory
+        && matches!(log.operation_type.as_str(), "move" | "copy" | "duplicate")
+    {
+        let tree =
+            crate::file_ops::manual_transfer::directory_tree_snapshot(path).map_err(|_| Changed)?;
+        check()?;
+        Some(
+            crate::file_ops::manual_transfer::encode_directory_tree_journal_fingerprint(&tree)
+                .ok_or(Changed)?,
+        )
+    } else {
+        identity
+            .full_hash
+            .clone()
+            .or_else(|| log.source_full_hash.clone())
+    };
+    log.target_platform_file_id
+        .clone_from(&identity.platform_file_id);
+    log.target_platform_volume_id
+        .clone_from(&identity.platform_volume_id);
+    log.target_full_hash = hash;
+    Ok(())
+}
+
 /// A successful handle-relative move already verified the digest before
 /// releasing the claim. Bind the destination to that object on both immediate
 /// and batch finalization. A later occupant must never acquire Undo rights.

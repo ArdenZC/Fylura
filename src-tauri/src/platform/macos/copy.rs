@@ -412,6 +412,7 @@ pub(crate) fn copy_commit_claim(
     target_parent
         .sync()
         .map_err(|_| AtomicMoveError::TargetCommittedDurabilityUnknown)?;
+    publication.report(&mut observer, claim.kind(), &source_identity)?;
     notify_phase(&mut observer, "source_cleanup_pending").map_err(committed_error)?;
     if is_cancelled(cancel) {
         claim
@@ -843,6 +844,7 @@ pub(crate) fn copy_commit_source_stable(
             .sync()
             .map_err(|_| AtomicMoveError::TargetCommittedDurabilityUnknown)
     })?;
+    publication.report(&mut observer, kind, &source_identity)?;
     if !retire_source {
         notify_phase(&mut observer, "completed").map_err(committed_error)?;
         return Ok(());
@@ -2420,6 +2422,29 @@ enum PublicationProof {
 }
 
 impl PublicationProof {
+    fn report(
+        &self,
+        observer: &mut Option<&mut crate::fs_safety::PhaseObserver<'_>>,
+        kind: ClaimedEntryKind,
+        source: &identity::ExpectedFileIdentity,
+    ) -> Result<(), AtomicMoveError> {
+        let bound = self.physical();
+        let identity = identity::ExpectedFileIdentity {
+            size: bound.size,
+            modified_ns: Some(bound.mtime_ns),
+            platform_volume_id: Some(bound.dev.to_string()),
+            platform_file_id: Some(bound.ino.to_string()),
+            sample_hash: source.sample_hash.clone(),
+            full_hash: source.full_hash.clone(),
+        };
+        crate::fs_safety::PublishedObjectReceipt::emit(
+            observer,
+            identity,
+            crate::fs_safety::AtomicMoveMethod::CrossVolumeCopyCommit,
+            matches!(kind, ClaimedEntryKind::Directory),
+        )
+    }
+
     fn physical(&self) -> MacPhysicalIdentity {
         match self {
             Self::Preserved(physical)

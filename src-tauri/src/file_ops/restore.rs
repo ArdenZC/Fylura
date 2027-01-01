@@ -90,6 +90,7 @@ pub(crate) fn restore_moves_with_persistence_with_app_data(
                     crate::fs_safety::FileOperationEvent::DurableRange(_) => {
                         return Err(crate::fs_safety::AtomicMoveError::UnsafePath)
                     }
+                    crate::fs_safety::FileOperationEvent::Published(_) => return Ok(()),
                     crate::fs_safety::FileOperationEvent::Phase(phase) => phase,
                     crate::fs_safety::FileOperationEvent::Progress(progress) => {
                         emitter.emit_progress(OperationProgressPayload {

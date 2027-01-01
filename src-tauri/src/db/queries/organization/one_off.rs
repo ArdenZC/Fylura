@@ -765,6 +765,7 @@ impl Database {
             &settings,
             &ready.binding_fingerprint,
             || !cancelled() && provider_readiness_is_current(self, &ready.binding_fingerprint),
+            cancelled,
         )
     }
 
@@ -775,6 +776,7 @@ impl Database {
         settings: &crate::ai::settings::AISettings,
         policy: &str,
         policy_is_current: impl Fn() -> bool,
+        cancelled: &dyn Fn() -> bool,
     ) -> Result<AnalyzeOrganizationPlanItemsResult, DbError> {
         if request.item_ids.len() > 1 {
             return Err(validation("one_off_ai_one_item_per_request"));
@@ -846,7 +848,7 @@ impl Database {
                         ..Default::default()
                     },
                 },
-                &|| !policy_is_current(),
+                cancelled,
             )
             .map_err(|_| "one_off_ai_provider_failed".to_string())
             .and_then(|raw| {

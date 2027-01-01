@@ -27,12 +27,8 @@ pub(super) fn stream_bounded(
     if !eligibility.is_eligible() {
         return Err(DbError::Validation(eligibility.reason().into()));
     }
-    #[cfg(windows)]
     let (metadata, expected) = crate::fs_safety::physical::capture_library_observation(path)
         .map_err(|_| DbError::Validation("content_source_unavailable".into()))?;
-    #[cfg(not(windows))]
-    let metadata = std::fs::symlink_metadata(path)
-        .map_err(|_| DbError::Validation("content_source_metadata_unavailable".into()))?;
     if !metadata.is_file() || metadata.file_type().is_symlink() {
         return Err(DbError::Validation(
             "content_source_not_regular_file".into(),
@@ -66,6 +62,7 @@ pub(super) fn stream_bounded(
     let hash_time = Instant::now();
     let mut digest = Hasher::new();
     let read = || -> std::io::Result<()> {
+        crate::fs_safety::physical::verify_content_handle(path, &file, &expected)?;
         let mut input = &file;
         let mut total = 0;
         let mut buffer = [0u8; 64 * 1024];
@@ -89,16 +86,10 @@ pub(super) fn stream_bounded(
         if total as u64 != metadata.len() {
             return Err(std::io::Error::other("content_source_changed"));
         }
-        Ok(())
+        crate::fs_safety::physical::verify_content_handle(path, &file, &expected)
     };
     #[cfg(windows)]
-    let result =
-        crate::platform::windows::cloud_metadata::with_transfer_content_read(&file, || {
-            crate::fs_safety::physical::verify_content_handle(path, &file, &expected)?;
-            let mut read = read;
-            read()?;
-            crate::fs_safety::physical::verify_content_handle(path, &file, &expected)
-        });
+    let result = crate::platform::windows::cloud_metadata::with_transfer_content_read(&file, read);
     #[cfg(all(test, windows))]
     search_profile::phase(3, hash_time);
     #[cfg(not(windows))]
@@ -116,6 +107,32 @@ pub(super) fn stream_bounded(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn same_size_rebinding_during_extraction_never_returns_a_digest() {
+        let root =
+            crate::path_filter::managed_test_temp_dir().join(uuid::Uuid::new_v4().to_string());
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("source.txt");
+        let kept = root.join("kept.txt");
+        let bytes = vec![b'x'; 128 * 1024];
+        std::fs::write(&path, &bytes).unwrap();
+        let mut swapped = false;
+        let result = stream_bounded(&path, bytes.len(), None, |_| {
+            if !swapped {
+                std::fs::rename(&path, &kept).unwrap();
+                std::fs::copy(&kept, &path).unwrap();
+                swapped = true;
+            }
+        });
+        assert!(swapped);
+        assert!(
+            matches!(result, Err(DbError::Validation(reason)) if reason=="content_source_read_failed")
+        );
+        std::fs::remove_file(kept).unwrap();
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_dir(root).unwrap();
+    }
+
     #[test]
     fn cancel_at_chunk_boundary_never_returns_a_partial_digest() {
         let path =

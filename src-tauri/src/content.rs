@@ -93,12 +93,14 @@ enum ArtifactWrite {
 
 const CONTENT_VERSION: i32 = 1;
 const EXTRACTOR_VERSION: &str = "content-extractor-v1";
-const XLSX_VERSION: &str = "content-xlsx-visible-values-v3";
-const PPTX_VERSION: &str = "content-pptx-visible-slides-v2";
+const DOCX_VERSION: &str = "content-docx-visible-runs-v2";
+const XLSX_VERSION: &str = "content-xlsx-visible-values-v4";
+const PPTX_VERSION: &str = "content-pptx-visible-slides-v3";
 const PDF_VERSION: &str = "content-pdf-xref-pages-v3";
 
 fn extractor_version(family: &str) -> &'static str {
     match family {
+        "docx" => DOCX_VERSION,
         "xlsx" => XLSX_VERSION,
         "pptx" => PPTX_VERSION,
         "pdf_text" => PDF_VERSION,
@@ -684,7 +686,7 @@ impl Database {
         let now = crate::db::current_unix_seconds();
         // Older Office/PDF extractors could emit unreferenced text. Scrub
         // derived fields and FTS together, preserving stale identity only.
-        for family in ["xlsx", "pptx", "pdf_text"] {
+        for family in ["docx", "xlsx", "pptx", "pdf_text"] {
             let version = extractor_version(family);
             conn.execute(
                 "DELETE FROM content_artifact_fts WHERE artifact_id IN (
@@ -704,7 +706,7 @@ impl Database {
         conn.execute(
             "UPDATE content_artifacts SET status='stale', revision=revision+1,
                     updated_at=?1
-             WHERE status='current' AND extractor_family NOT IN ('xlsx','pptx','pdf_text') AND extractor_version <> ?2",
+             WHERE status='current' AND extractor_family NOT IN ('docx','xlsx','pptx','pdf_text') AND extractor_version <> ?2",
             params![now, EXTRACTOR_VERSION],
         )?;
         let changed = conn.execute(
@@ -3755,8 +3757,10 @@ fn artifact_is_readable(
     library: i64,
     cancel: Option<&CancellationToken>,
 ) -> bool {
-    if matches!(hit.extractor_family.as_str(), "xlsx" | "pptx" | "pdf_text")
-        && hit.extractor_version != extractor_version(&hit.extractor_family)
+    if matches!(
+        hit.extractor_family.as_str(),
+        "docx" | "xlsx" | "pptx" | "pdf_text"
+    ) && hit.extractor_version != extractor_version(&hit.extractor_family)
     {
         return false;
     }
@@ -4845,7 +4849,10 @@ mod tests {
 
         let docx = office_xml_extraction(
             "docx",
-            office_fixture("word/document.xml", "<w:document>Hello docx</w:document>"),
+            office_fixture(
+                "word/document.xml",
+                "<w:document><w:t>Hello docx</w:t></w:document>",
+            ),
             &policy,
             &["word/document.xml"],
         )
@@ -4874,7 +4881,7 @@ mod tests {
             "pptx",
             office_fixture(
                 "ppt/slides/slide1.xml",
-                "<p:sld><p:sp>Slide value</p:sp></p:sld>",
+                "<p:sld><p:sp><a:t>Slide value</a:t></p:sp></p:sld>",
             ),
             &policy,
             &["ppt/slides/slide1.xml"],
@@ -5851,9 +5858,10 @@ mod tests {
 
     #[test]
     fn office_xml_entities_comments_and_malformed_input_fail_closed() {
-        let parsed = parse_xml_text(b"<root>A &amp; B<!-- bounded comment --></root>").unwrap();
+        let parsed =
+            parse_xml_text(b"<root><w:t>A &amp; B</w:t><!-- bounded comment --></root>").unwrap();
         assert!(parsed.contains('A') && parsed.contains('&') && parsed.contains('B'));
-        assert!(parsed.contains("bounded comment"));
+        assert!(!parsed.contains("bounded comment"));
         assert!(parse_xml_text(b"<root><child>").is_err());
     }
 
@@ -5863,7 +5871,9 @@ mod tests {
         writer
             .start_file("word/document.xml", SimpleFileOptions::default())
             .unwrap();
-        writer.write_all(b"<root>safe document</root>").unwrap();
+        writer
+            .write_all(b"<root><w:t>safe document</w:t></root>")
+            .unwrap();
         let valid = writer.finish().unwrap().into_inner();
         let central = valid.windows(4).position(|w| w == b"PK\x01\x02").unwrap();
         let mut invalid_name = valid.clone();
@@ -5928,7 +5938,7 @@ mod tests {
     fn rustsec_office_symlink_permissions_and_unsafe_decoys_have_no_path_authority() {
         let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
         for (name, payload) in [
-            ("word/document.xml", "<root>safe document</root>"),
+            ("word/document.xml", "<root><w:t>safe document</w:t></root>"),
             ("../escape.xml", "<root>outside decoy</root>"),
             ("/absolute.xml", "<root>absolute decoy</root>"),
         ] {
@@ -6056,7 +6066,10 @@ mod tests {
             Err(DbError::Validation(code)) if code == "content_office_xml_depth_limit_exceeded"
         ));
 
-        let oversized_text = format!("<root>{}</root>", "x".repeat(OFFICE_MAX_TEXT_BYTES));
+        let oversized_text = format!(
+            "<root><w:t>{}X</w:t></root>",
+            "x".repeat(OFFICE_MAX_TEXT_BYTES)
+        );
         assert!(matches!(
             parse_xml_text(oversized_text.as_bytes()),
             Err(DbError::Validation(code)) if code == "content_office_text_limit_exceeded"
@@ -7478,6 +7491,17 @@ mod tests {
         drop(conn);
         drop(db);
         let _ = std::fs::remove_file(db_path);
+    }
+
+    #[test]
+    fn legacy_docx_recovery_scrubs_fts_and_rebuilds_only_with_consent() {
+        check_unreferenced_recovery(
+            "docx",
+            "docx",
+            EXTRACTOR_VERSION,
+            DOCX_VERSION,
+            include_bytes!("../tests/fixtures/content-s07/sample.docx"),
+        );
     }
 
     #[test]

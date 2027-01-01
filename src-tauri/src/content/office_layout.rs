@@ -195,6 +195,58 @@ pub(super) fn hidden_slide(xml: &[u8], active: &dyn Fn() -> bool) -> Result<bool
 
 /// Concatenate runs exactly (including xml:space). Ignore instructions,
 /// comments and removed runs rather than reading every XML text node.
+pub(super) fn hidden_dimension(element: &BytesStart<'_>, size: &[u8]) -> Result<bool, DbError> {
+    Ok(attr(element, b"hidden")?
+        .is_some_and(|value| !matches!(value.as_str(), "0" | "false" | "off"))
+        || attr(element, size)?
+            .is_some_and(|value| !value.parse::<f64>().is_ok_and(|v| v.is_finite() && v > 0.)))
+}
+
+// Excel caps columns at XFD. A difference array bounds overlapping ranges
+// without expanding every column in every <col> declaration.
+const MAX_COLUMNS: usize = 16_384;
+pub(super) fn hidden_columns(xml: &[u8], active: &dyn Fn() -> bool) -> Result<Vec<i32>, DbError> {
+    let mut hidden = Vec::new();
+    walk(xml, active, |event, _| {
+        if let Event::Start(e) | Event::Empty(e) = event {
+            if e.local_name().as_ref() == b"col" && hidden_dimension(&e, b"width")? {
+                let col = |key| {
+                    attr(&e, key)?
+                        .and_then(|v| v.parse::<usize>().ok())
+                        .filter(|v| (1..=MAX_COLUMNS).contains(v))
+                        .ok_or_else(invalid)
+                };
+                let (first, last) = (col(b"min")?, col(b"max")?);
+                if first > last {
+                    return Err(invalid());
+                }
+                hidden.resize(MAX_COLUMNS + 2, 0);
+                hidden[first] += 1;
+                hidden[last + 1] -= 1;
+            }
+        }
+        Ok(())
+    })?;
+    for i in 1..hidden.len() {
+        hidden[i] += hidden[i - 1];
+    }
+    Ok(hidden)
+}
+
+pub(super) fn column_is_hidden(hidden: &[i32], address: &str) -> bool {
+    if hidden.is_empty() {
+        return false;
+    }
+    let mut column = 0;
+    for c in address.bytes().take_while(u8::is_ascii_alphabetic) {
+        column = column * 26 + usize::from(c.to_ascii_uppercase() - b'A' + 1);
+        if column > MAX_COLUMNS {
+            return true;
+        }
+    }
+    column == 0 || hidden[column] > 0
+}
+
 pub(super) fn paragraphs(xml: &[u8], active: &dyn Fn() -> bool) -> Result<String, DbError> {
     let mut text = String::new();
     let mut skip = None;
@@ -214,7 +266,9 @@ pub(super) fn paragraphs(xml: &[u8], active: &dyn Fn() -> bool) -> Result<String
                 let open = matches!(event, Event::Start(_));
                 match e.local_name().as_ref() {
                     b"del" | b"moveFrom" | b"instrText" | b"delText" | b"fallback"
-                    | b"Fallback"
+                    | b"Fallback" | b"extLst" | b"rPrChange" | b"pPrChange" | b"sectPrChange"
+                    | b"hidden" | b"object" | b"oleObj" | b"script" | b"customXmlPr" | b"sdtPr"
+                    | b"comment"
                         if open =>
                     {
                         skip = Some(depth)
@@ -230,7 +284,7 @@ pub(super) fn paragraphs(xml: &[u8], active: &dyn Fn() -> bool) -> Result<String
                     }
                     b"t" => in_text = open,
                     b"r" if open => run = Some(depth),
-                    b"vanish"
+                    b"vanish" | b"webHidden" | b"specVanish"
                         if run.is_some()
                             && !attr(e, b"w:val")?
                                 .is_some_and(|v| matches!(v.as_str(), "0" | "false" | "off")) =>
@@ -310,6 +364,37 @@ mod tests {
             ..default_policy("fixture", 0)
         };
         office_xml_extraction(kind, package(files), &policy, &[])
+    }
+
+    #[test]
+    fn hidden_rows_columns_and_zero_height_are_absent_in_text_and_index() {
+        let files = [(
+            "xl/worksheets/sheet1.xml",
+            r#"<worksheet>
+            <cols><col min="2" max="4" hidden="1"/></cols>
+            <row><c r="A1"><v>visible</v></c><c r="C1"><v>private</v></c></row>
+            <row hidden="true"><c r="A2"><v>private</v></c></row>
+            <row ht="0"><c r="A3"><v>private</v></c></row></worksheet>"#,
+        )];
+        assert_eq!(
+            indexed("xlsx", &files, 1024).unwrap().text.trim(),
+            "visible"
+        );
+        assert_eq!(preview("xlsx", &files).unwrap().trim(), "A1\tvisible");
+    }
+
+    #[test]
+    fn exact_character_boundary_distinguishes_a_complete_part_from_a_complete_file() {
+        let files = [
+            ("ppt/slides/slide1.xml", "<p:sld><a:t>中文</a:t></p:sld>"),
+            ("ppt/slides/slide2.xml", "<p:sld><a:t>more</a:t></p:sld>"),
+        ];
+        let first = indexed("pptx", &files[..1], 3).unwrap();
+        assert_eq!(first.text, "中文\n");
+        assert!(!first.truncated);
+        let partial = indexed("pptx", &files, 3).unwrap();
+        assert_eq!(partial.text, first.text);
+        assert!(partial.truncated);
     }
 
     #[test]
@@ -455,7 +540,16 @@ mod tests {
             <w:del><w:r><w:t>removed</w:t></w:r></w:del><!--sensitive--><w:instrText>private</w:instrText>
             <w:r><w:rPr><w:vanish/></w:rPr><w:t>secret</w:t></w:r>
             <w:tbl><w:tr><w:tc><w:p><w:t>A</w:t></w:p></w:tc><w:tc><w:p><w:t>B</w:t></w:p></w:tc></w:tr></w:tbl></w:document>"#;
-        let text = preview("docx", &[("word/document.xml", xml)]).unwrap();
+        let files = [("word/document.xml", xml)];
+        let text = preview("docx", &files).unwrap();
+        let indexed = office_xml_extraction(
+            "docx",
+            package(&files),
+            &default_policy("fixture", 0),
+            &["word/document.xml"],
+        )
+        .unwrap();
+        assert_eq!(text, indexed.text);
         assert_eq!(text.trim_end_matches('\n'), "# 第一章 & 说明\nA \tB \t");
         assert!(paragraphs(b"<!DOCTYPE x><x/>", &|| true).is_err());
     }
@@ -464,6 +558,11 @@ mod tests {
     fn preview_layout_omits_hidden_group_from_slide_text() {
         let xml=br#"<p:sld><p:grpSp><p:nvGrpSpPr><p:cNvPr hidden="1"/></p:nvGrpSpPr><p:sp><a:p><a:t>hidden</a:t></a:p></p:sp></p:grpSp><p:sp><a:p><a:t>visible</a:t></a:p></p:sp></p:sld>"#;
         assert_eq!(paragraphs(xml, &|| true).unwrap().trim(), "visible");
+        let files = [("ppt/slides/slide1.xml", std::str::from_utf8(xml).unwrap())];
+        assert_eq!(
+            indexed("pptx", &files, 1024).unwrap().text.trim(),
+            "visible"
+        );
     }
 
     #[test]

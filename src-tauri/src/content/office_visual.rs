@@ -528,7 +528,7 @@ fn parse_nodes(
                 if !sheet && !links && story.is_none() {
                     presentation::properties(kind, e, &mut stack, &mut budget)?;
                 }
-                if kind == "vanish" {
+                if matches!(kind, "vanish" | "webHidden" | "specVanish") {
                     let hidden = !super::office_layout::attr(e, b"w:val")?
                         .is_some_and(|v| matches!(v.as_str(), "0" | "false" | "off"));
                     if hidden {

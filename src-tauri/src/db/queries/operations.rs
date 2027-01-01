@@ -958,6 +958,19 @@ const OPERATION_LOG_SELECT_BY_ID: &str = concat!(
     "FROM operation_logs WHERE id = ?1"
 );
 
+pub(super) fn validate_copy_undo_child_tx(
+    conn: &rusqlite::Connection,
+    log: &OperationLogDto,
+) -> Result<(), DbError> {
+    if crate::file_ops::is_copy_operation_log(log) {
+        let id = crate::file_ops::copy_undo_batch_id(log).map_err(DbError::Validation)?;
+        let batch = operation_batch_from_connection(conn, &id)?
+            .ok_or_else(|| DbError::Validation("Copy Undo Safe Trash journal is missing".into()))?;
+        crate::file_ops::verify_copy_undo_child(log, &batch).map_err(DbError::Validation)?;
+    }
+    Ok(())
+}
+
 fn operation_batch_from_connection(
     conn: &rusqlite::Connection,
     batch_id: &str,

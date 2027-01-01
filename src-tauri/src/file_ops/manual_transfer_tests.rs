@@ -658,6 +658,88 @@ fn fl42_copy_undo_refuses_to_remove_a_modified_destination() {
 }
 
 #[test]
+fn copy_undo_restart_requires_the_complete_linked_trash_batch() {
+    for missing_child in [true, false] {
+        let action = TransferAction::Copy;
+        let f = Fixture::new();
+        let runtime = runtime(&f);
+        let id = capture(&runtime, &f)[0].id.clone();
+        let destination = f.root.join("copy-undo-destination");
+        fs::create_dir(&destination).unwrap();
+        let plan = preview(&runtime, vec![id], &destination, action, vec![], vec![]);
+        let result = execute_moves_with_persistence(
+            &f.db,
+            runtime
+                .take_transfer(TransferExecuteRequest {
+                    preview_id: plan.id,
+                    confirmed: true,
+                })
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(result.logs[0].status, "success");
+        assert!(result.logs[0].can_restore);
+        let copied_target = PathBuf::from(&result.logs[0].path_after);
+        assert_eq!(fs::read(&copied_target).unwrap(), b"owned fixture");
+        assert_eq!(fs::read(&f.source).unwrap(), b"owned fixture");
+
+        let app_data = f.root.join("app-data");
+        fs::create_dir(&app_data).unwrap();
+        let parent = result.logs[0].id.clone();
+        set_operation_test_fault(Some(
+            OperationTestFaultPoint::AfterRestoreTargetCommittedBeforeFinalPersist,
+        ));
+        let interrupted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = restore_moves_with_persistence_with_app_data(
+                &f.db,
+                RestoreMovesRequest { logs: result.logs },
+                Arc::new(AtomicBool::new(false)),
+                &NoopOperationProgressEmitter,
+                Some(app_data),
+            );
+        }));
+        set_operation_test_fault(None);
+        assert!(interrupted.is_err());
+        let pending =
+            f.db.get_operation_logs(None)
+                .unwrap()
+                .into_iter()
+                .find(|log| log.id == parent)
+                .unwrap();
+        let batch_id = copy_undo_batch_id(&pending).unwrap();
+        let batch = f.db.get_operation_batch(&batch_id).unwrap().unwrap();
+        verify_copy_undo_child(&pending, &batch).unwrap();
+        if missing_child {
+            f.db.journal_conn()
+                .unwrap()
+                .execute(
+                    "UPDATE operation_batches SET is_complete=0 WHERE id=?1",
+                    [&batch_id],
+                )
+                .unwrap();
+        }
+        assert_eq!(reconcile_pending_operation_journal(&f.db).unwrap(), 1);
+        let restored =
+            f.db.get_operation_logs(None)
+                .unwrap()
+                .into_iter()
+                .find(|log| log.id == parent)
+                .unwrap();
+        assert_eq!(
+            restored.restore_status,
+            if missing_child {
+                "manual_review"
+            } else {
+                "restored"
+            }
+        );
+        assert!(Path::new(&batch.logs[0].path_after).exists());
+        assert_eq!(fs::read(&f.source).unwrap(), b"owned fixture");
+        runtime.dispose();
+    }
+}
+
+#[test]
 fn fl42_copy_and_duplicate_undo_removes_only_the_new_target() {
     for action in [TransferAction::Copy, TransferAction::Duplicate] {
         let f = Fixture::new();

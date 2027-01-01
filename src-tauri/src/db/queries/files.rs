@@ -632,6 +632,7 @@ impl Database {
         let target_candidates = path_lookup_candidates(&log.path_before, &normalized_target);
         let mut conn = self.journal_conn()?;
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        super::operations::validate_copy_undo_child_tx(&tx, log)?;
         crate::file_ops::validate_operation_restore_final_identity(log)
             .map_err(DbError::Validation)?;
         let physical = crate::fs_safety::capture_source_object_identity(&target).ok();
@@ -997,6 +998,7 @@ impl Database {
         // same path, so its indexed row did not move. Finalize only the log.
         let mut conn = self.journal_conn()?;
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        super::operations::validate_copy_undo_child_tx(&tx, log)?;
         crate::file_ops::validate_operation_restore_final_identity(log)
             .map_err(DbError::Validation)?;
         let finalized = tx.execute(

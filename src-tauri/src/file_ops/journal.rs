@@ -104,6 +104,9 @@ pub(super) fn bind_moved_file(log: &mut OperationLogDto, path: &Path) -> bool {
                 || log.source_full_hash.is_none()
                 || current.platform_file_id != log.source_platform_file_id
                 || current.platform_volume_id != log.source_platform_volume_id
+                // A recovered Copy deliberately has no original mtime for the
+                // independent destination. Prove its recorded bytes instead.
+                || (log.source_modified_ns.is_none() && journal_target_identity_matches(log,path)==Ok(true))
                 || (Some(current.size) == log.source_size
                     && current.modified_ns.map(|v| v.to_string()) == log.source_modified_ns))
     });

@@ -467,6 +467,50 @@ pub(crate) fn restore_operation_log_with_observer(
     restored
 }
 
+// Each attempt has a unique prepared claim path, persisted before touching the
+// copied object. Derive the linkage without using a path as object identity.
+pub(crate) fn copy_undo_batch_id(log: &OperationLogDto) -> Result<String, String> {
+    let claim = log
+        .restore_claim_path
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .ok_or("Copy Undo has no durable attempt")?;
+    let mut key = blake3::Hasher::new();
+    key.update(log.id.as_bytes());
+    key.update(&[0]);
+    key.update(claim.as_bytes());
+    Ok(format!("copy-undo-{}", key.finalize().to_hex()))
+}
+
+pub(crate) fn verify_copy_undo_child(
+    log: &OperationLogDto,
+    batch: &OperationLogBatchDto,
+) -> Result<(), String> {
+    let [child] = batch.logs.as_slice() else {
+        return Err("Copy Undo requires one Safe Trash operation".into());
+    };
+    if !batch.is_complete
+        || batch.batch_id != copy_undo_batch_id(log)?
+        || child.operation_type != "move_to_trash"
+        || child.status != "success"
+        || child.operation_phase != "completed"
+        || child.restore_status != "not_restored"
+        || child.path_before != log.path_after
+        || child.source_platform_volume_id.is_none()
+        || child.source_platform_file_id.is_none()
+        || child.source_platform_volume_id != log.source_platform_volume_id
+        || child.source_platform_file_id != log.source_platform_file_id
+        || child.target_platform_volume_id.is_none()
+        || child.target_platform_file_id.is_none()
+        || journal_target_identity_matches(child, Path::new(&child.path_after)) != Ok(true)
+    {
+        return Err(
+            "Copy Undo could not verify its committed Safe Trash journal and object".into(),
+        );
+    }
+    Ok(())
+}
+
 fn restore_copy_operation_with_persistence(
     db: &Database,
     log: &OperationLogDto,
@@ -526,6 +570,10 @@ fn restore_copy_operation_with_persistence(
             );
         }
     }
+    let child_batch = match copy_undo_batch_id(log) {
+        Ok(id) => id,
+        Err(error) => return mark_restore_manual_review(log, error),
+    };
     let trash_result = execute_moves_with_precondition(
         db,
         ExecuteMovesRequest {
@@ -534,7 +582,7 @@ fn restore_copy_operation_with_persistence(
         Arc::clone(cancel_flag),
         &NoopOperationProgressEmitter,
         app_data_dir.map(Path::to_path_buf),
-        None,
+        Some(child_batch.clone()),
         Some(OperationPrecondition::ExpectedIdentity(
             expected_copy_identity,
         )),
@@ -591,7 +639,17 @@ fn restore_copy_operation_with_persistence(
             )
         }
     };
-    let _safe_trash_target = trash_log.path_after.clone();
+    if !db.get_operation_batch(&child_batch).is_ok_and(|batch| {
+        batch.is_some_and(|batch| {
+            batch.logs.first().is_some_and(|row| row.id == trash_log.id)
+                && verify_copy_undo_child(log, &batch).is_ok()
+        })
+    }) {
+        return mark_restore_manual_review(
+            log,
+            "Copy Undo could not confirm the linked Safe Trash commit.",
+        );
+    }
     if let Some(observer) = phase_observer.as_deref_mut() {
         if observer(crate::fs_safety::FileOperationEvent::Phase(
             "target_committed".into(),

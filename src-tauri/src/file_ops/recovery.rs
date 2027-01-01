@@ -196,6 +196,50 @@ pub fn reconcile_pending_operation_journal(db: &Database) -> Result<usize, Strin
     }
     if !pending_restores.is_empty() {
         for mut log in pending_restores {
+            if is_copy_operation_log(&log)
+                && (log.restore_phase != "prepared"
+                    || operation_restore_identity_matches(&log, Path::new(&log.path_after))
+                        != Ok(true))
+            {
+                let child = copy_undo_batch_id(&log)
+                    .ok()
+                    .and_then(|id| db.get_operation_batch(&id).ok().flatten());
+                let linked = child
+                    .as_ref()
+                    .is_some_and(|batch| verify_copy_undo_child(&log, batch).is_ok());
+                let claim_absent = log.restore_claim_path.as_deref().is_some_and(|path| {
+                    fs::symlink_metadata(path)
+                        .is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
+                });
+                let outcome = if linked
+                    && claim_absent
+                    && operation_restore_final_identity_check(&log).is_ok()
+                {
+                    log.can_undo = false;
+                    log.can_restore = false;
+                    log.restored_at = Some(current_timestamp_ms().to_string());
+                    log.restore_status = "restored".into();
+                    log.restore_phase = "completed".into();
+                    log.restore_error = None;
+                    db.finalize_successful_operation_restore(&log)
+                        .map_err(|error| error.to_string())
+                } else {
+                    Err("Copy Undo is missing a verified Safe Trash commit or final object. Check both operation records.".to_owned())
+                };
+                if let Err(detail) = outcome {
+                    log.restored_at = None;
+                    set_restore_manual_review(
+                        &mut log,
+                        "target_committed",
+                        crate::recovery::RecoveryErrorCode::TargetCommittedDurabilityUnknown,
+                        detail,
+                    );
+                    db.finalize_operation_restore_outcome(std::slice::from_ref(&log))
+                        .map_err(|error| error.to_string())?;
+                }
+                reconciled += 1;
+                continue;
+            }
             if log.operation_type == "replace" {
                 let reconciled_log = reconcile_pending_replacement_restore(&log);
                 if reconciled_log.restore_status == "restored" {

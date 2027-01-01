@@ -143,8 +143,7 @@ export function operationConfirmationTone(previews: readonly OperationPreview[])
   return "default";
 }
 
-export function distinctPreviews(previews: OperationPreview[]) {
-  const seen = new Set<string>();
+export function distinctPreviews(previews: OperationPreview[], seen = new Set<string>()) {
   return previews.filter(({ id }) => {
     if (seen.has(id)) return false;
     seen.add(id);

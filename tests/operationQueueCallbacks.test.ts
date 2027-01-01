@@ -123,7 +123,11 @@ describe("operation queue store callbacks", () => {
       previewScope: null,
       previewTotal: 0,
       previewLimit: 0,
-      previewOffset: 0,
+      previewNextOffset: 0,
+      previewSelection: null,
+      operationOwner: null,
+      activeOperationKind: null,
+      isOperationCanceling: false,
       previewTruncated: false,
       previewHasMore: false,
       lastExecutionLogs: [],
@@ -595,12 +599,66 @@ describe("operation queue store callbacks", () => {
     expect(result?.truncated).toBe(false);
   });
 
+  it("keeps a replacement operation and its selection when an older call finally returns", async () => {
+    const first = preview("old", true);
+    const response = deferred<{ logs: OperationLog[]; batchId: string }>();
+    apiMocks.executeMoves.mockReturnValueOnce(response.promise);
+    useOperationQueueStore.setState({ displayPreviews: [first], selectedOperationIds: new Set([first.id]) });
+    const pending = useOperationQueueStore.getState().executeSelected(true);
+    expect(apiMocks.executeMoves).toHaveBeenCalledOnce();
+    const next = Symbol("new");
+    useOperationQueueStore.setState({
+      operationOwner: next, activeOperationKind: "execute", selectedOperationIds: new Set(["new"])
+    });
+    response.resolve({ logs: [log("old", "success")], batchId: "old" });
+    await pending;
+    expect(useOperationQueueStore.getState()).toMatchObject({
+      operationOwner: next, activeOperationKind: "execute", selectedOperationIds: new Set(["new"]), lastExecutionLogs: []
+    });
+  });
+
+  it("never replaces a newer scope with a late manual preview reacquisition", async () => {
+    const operation = preview("op-manual-rename-first", true);
+    const newer = preview("new-scope", true);
+    const reply = deferred<OperationPreview>();
+    apiMocks.executeMoves.mockRejectedValueOnce(new Error("operation_preview_stale"));
+    apiMocks.getManualRenameOperationPreview.mockReturnValueOnce(reply.promise);
+    useOperationQueueStore.getState().setPreviewResult(previewResult([operation]), { kind: "all" });
+    const pending = useOperationQueueStore.getState().executeSelected(true);
+    await vi.waitFor(() => expect(apiMocks.getManualRenameOperationPreview).toHaveBeenCalledOnce());
+    useOperationQueueStore.getState().setPreviewResult(previewResult([newer]), { kind: "roots", roots: ["F:/Other"] });
+    reply.resolve(operation);
+    await pending;
+    expect(useOperationQueueStore.getState().previews).toEqual([newer]);
+    expect(useOperationQueueStore.getState().executionError).toBe("");
+    expect(apiMocks.executeMoves).toHaveBeenCalledOnce();
+  });
+
+  it("advances by received rows across overlapping pages and keeps the first preview per id", async () => {
+    const first = preview("A", true);
+    const next = preview("B", true);
+    const last = preview("C", false);
+    const scope = { kind: "all" } as const;
+    useOperationQueueStore.getState().setPreviewResult({
+      ...previewResult([first]), limit: 3, total: 5, hasMore: true
+    }, scope);
+    apiMocks.getOperationPreviewsForScope.mockResolvedValueOnce({
+      ...previewResult([first, next, next]), offset: 1, total: 5, limit: 3, hasMore: true
+    }).mockResolvedValueOnce({ ...previewResult([last]), limit: 3, offset: 4, total: 5 });
+    await useOperationQueueStore.getState().loadMorePreviews();
+    await useOperationQueueStore.getState().loadMorePreviews();
+    expect(apiMocks.getOperationPreviewsForScope).toHaveBeenLastCalledWith(scope, undefined, 3, 4);
+    expect(useOperationQueueStore.getState().previews).toEqual([first, next, last]);
+  });
+
   it("does not impose a renderer entry safety limit on exact ids", async () => {
-    const exactResponse = Array.from({ length: 12_000 }, (_, index) => preview(`entry-${index}`, true));
+    const exactResponse = Array.from({ length: 100_000 }, (_, index) => preview(`entry-${index}`, true));
     apiMocks.getOperationPreviewsByFileIds.mockResolvedValue(exactResponse);
     const result = await useOperationQueueStore.getState().refreshPreviewsForFiles({ kind: "all" }, new Set(["missing"]));
     expect(apiMocks.getOperationPreviewsByFileIds).toHaveBeenCalledOnce();
     expect(result?.truncated).toBe(false);
+    expect(result?.previews).toHaveLength(100_000);
+    expect(result?.previews.at(-1)?.id).toBe("entry-99999");
   });
 
   it("deduplicates preview ids while preserving first-seen backend order", async () => {

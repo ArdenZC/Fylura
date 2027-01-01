@@ -75,7 +75,7 @@ export interface OperationQueueStore {
   previewSelection: LibrarySelectionV1 | null;
   previewTotal: number;
   previewLimit: number;
-  previewOffset: number;
+  previewNextOffset: number;
   previewTruncated: boolean;
   previewHasMore: boolean;
   previewActionCount: number;
@@ -167,7 +167,7 @@ export const useOperationQueueStore = create<OperationQueueStore>((set, get) => 
   previewSelection: null,
   previewTotal: 0,
   previewLimit: 0,
-  previewOffset: 0,
+  previewNextOffset: 0,
   previewTruncated: false,
   previewHasMore: false,
   previewActionCount: 0,
@@ -212,30 +212,32 @@ export const useOperationQueueStore = create<OperationQueueStore>((set, get) => 
     return persistedLogs;
   },
   setPreviewResult: (result, scope, selection = null) => {
-    const displayPreviews = applyOverrides(result.previews, {});
+    const previews = distinctPreviews(result.previews);
+    const displayPreviews = applyOverrides(previews, {});
     set((state) => {
       const scopedIntent = state.executionIntent?.source === "organize" && state.executionIntent.scopeKey !== organizeScopeKey(scope)
         ? null
         : state.executionIntent;
-      const executionIntent = reconcileExecutionIntent(scopedIntent, result.previews);
+      const executionIntent = reconcileExecutionIntent(scopedIntent, previews);
       const allowed = executionIntent?.source === "organize" ? executionIntent.allowedPreviewIds : null;
       return {
-      previewRequestId: state.previewRequestId + 1,
-        previews: result.previews,
-      displayPreviews,
-      previewNameOverrides: {},
-      previewScope: scope,
-      previewSelection: selection,
-      previewTotal: result.total,
-      previewLimit: result.limit,
-      previewOffset: result.offset,
-      previewTruncated: result.truncated,
-      previewHasMore: result.hasMore,
-      previewActionCount: previewActionCount(displayPreviews),
-      executionIntent,
-      selectedOperationIds: allowed
-        ? new Set([...state.selectedOperationIds].filter((id) => allowed.has(id)))
-        : defaultSelectedPreviewIds(result.previews)
+        previewRequestId: state.previewRequestId + 1,
+        previews,
+        displayPreviews,
+        previewNameOverrides: {},
+        previewScope: scope,
+        previewSelection: selection,
+        previewTotal: result.total,
+        previewLimit: result.limit,
+        // The server offset counts rows consumed, including repeated IDs.
+        previewNextOffset: result.offset + result.previews.length,
+        previewTruncated: result.truncated,
+        previewHasMore: result.hasMore,
+        previewActionCount: previewActionCount(displayPreviews),
+        executionIntent,
+        selectedOperationIds: allowed
+          ? new Set([...state.selectedOperationIds].filter((id) => allowed.has(id)))
+          : defaultSelectedPreviewIds(previews)
       };
     });
   },
@@ -285,7 +287,7 @@ export const useOperationQueueStore = create<OperationQueueStore>((set, get) => 
     if (!state.previewScope || !state.previewHasMore) return;
 
     const limit = state.previewLimit || 1000;
-    const offset = state.previewOffset + state.previews.length;
+    const offset = state.previewNextOffset;
     try {
       const result = state.previewSelection
         ? await tauriApi.getOperationPreviewsForSelection(state.previewSelection, limit, offset)
@@ -293,7 +295,7 @@ export const useOperationQueueStore = create<OperationQueueStore>((set, get) => 
       set((current) => {
         if (current.previewRequestId !== state.previewRequestId || current.previews !== state.previews) return current;
         const seen = new Set(current.previews.map((preview) => preview.id));
-        const appended = result.previews.filter((preview) => !seen.has(preview.id));
+        const appended = distinctPreviews(result.previews, seen);
         const previews = [...current.previews, ...appended];
         const selectedOperationIds = new Set(current.selectedOperationIds);
         for (const id of defaultSelectedPreviewIds(appended)) {
@@ -306,12 +308,14 @@ export const useOperationQueueStore = create<OperationQueueStore>((set, get) => 
           selectedOperationIds,
           previewTotal: result.total,
           previewLimit: result.limit,
+          previewNextOffset: offset + result.previews.length,
           previewTruncated: result.truncated,
           previewHasMore: result.hasMore,
           previewActionCount: previewActionCount(displayPreviews)
         };
       });
     } catch (error) {
+      if (get().previewRequestId !== state.previewRequestId || get().previews !== state.previews) return;
       useAppStore.getState().showError(readableError(error));
       throw error;
     }

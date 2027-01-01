@@ -5,10 +5,9 @@ interface RulesStore {
   rules: Rule[];
   catalogRevision: number;
   replaceUserRules: (rules: Rule[], catalogRevision?: number) => void;
-  hydrateUserRulesFromSQLite: (rules: Rule[], _replaceUserRuleIds?: string[]) => void;
+  hydrateUserRulesFromSQLite: (rules: Rule[], catalogRevision: number) => void;
   upsertRule: (rule: Rule, catalogRevision?: number) => void;
   removeUserRule: (id: string, catalogRevision?: number) => void;
-  setCatalogRevision: (revision: number) => void;
   loadRules: () => void;
 }
 
@@ -24,8 +23,10 @@ export const useRulesStore = create<RulesStore>((set) => ({
       rules: rules.filter((rule) => rule.source === "user"),
       catalogRevision: catalogRevision ?? state.catalogRevision
     })),
-  hydrateUserRulesFromSQLite: (rules) =>
-    set({ rules: rules.filter((rule) => rule.source === "user") }),
+  hydrateUserRulesFromSQLite: (rules, catalogRevision) =>
+    set((state) => catalogRevision < state.catalogRevision ? state : {
+      rules: rules.filter((rule) => rule.source === "user"), catalogRevision
+    }),
   upsertRule: (rule, catalogRevision) =>
     set((state) => ({
       rules: state.rules.some((current) => current.id === rule.id)
@@ -38,6 +39,5 @@ export const useRulesStore = create<RulesStore>((set) => ({
       rules: state.rules.filter((rule) => rule.id !== id),
       catalogRevision: catalogRevision ?? state.catalogRevision
     })),
-  setCatalogRevision: (catalogRevision) => set({ catalogRevision }),
   loadRules: () => undefined
 }));

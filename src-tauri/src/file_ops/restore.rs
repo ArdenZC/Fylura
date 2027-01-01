@@ -168,7 +168,7 @@ pub(crate) fn restore_moves_with_persistence_with_app_data(
         #[cfg(test)]
         let _probe_filesystem =
             crate::file_ops::rename_probe::span(crate::file_ops::rename_probe::Phase::Filesystem);
-        let result = if is_operation_cancelled(&cancel_flag) {
+        let mut result = if is_operation_cancelled(&cancel_flag) {
             mark_restore_canceled(log)
         } else if is_copy_operation_log(log) {
             restore_copy_operation_with_persistence(
@@ -187,6 +187,23 @@ pub(crate) fn restore_moves_with_persistence_with_app_data(
         };
         #[cfg(test)]
         drop(_probe_filesystem);
+        // A helper error is based on the prepared row. Preserve the observed
+        // phase and claim, which may hold the only surviving object.
+        if result.restore_status == "manual_review"
+            && result.restore_claim_path.is_none()
+            && restore_phase_requires_recovery(&phase_log.restore_phase)
+        {
+            // An individual leg can complete before a replacement fails.
+            if phase_log.restore_phase == "completed" {
+                phase_log.restore_phase = "target_committed".into();
+            }
+            result = mark_restore_manual_review(
+                &phase_log,
+                result.restore_error.unwrap_or_else(|| {
+                    "restore_pending_reconciliation: preserve the active restore claim".into()
+                }),
+            );
+        }
         let result = if result.restore_status == "restored" {
             if let Err(failure) = verify_restore_publications(&result, Some(&publications)) {
                 let mut review = result;

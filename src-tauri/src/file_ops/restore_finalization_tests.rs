@@ -465,3 +465,50 @@ fn restore_publication_restart_binds_forward_copy_and_refuses_legacy_guesses() {
         f.finish();
     }
 }
+
+#[cfg(windows)]
+#[test]
+fn restore_publication_error_keeps_the_active_journal_claim() {
+    use crate::fs_safety::atomic_move::test_faults::{self, AtomicFaultPoint};
+
+    let _serial = test_faults::lock();
+    for (fault, phase) in [
+        (AtomicFaultPoint::TargetDurability, "target_committed"),
+        (AtomicFaultPoint::SourceCleanup, "source_cleanup_pending"),
+    ] {
+        let f = Fixture::unindexed();
+        let log = ordinary_restore_move(&f);
+        test_faults::set_fault(Some(fault));
+        let result = restore_moves_with_persistence(
+            &f.db,
+            RestoreMovesRequest {
+                logs: vec![log.clone()],
+            },
+        );
+        test_faults::set_fault(None);
+        let result = result.unwrap();
+        assert_eq!((result.restored, result.failed), (0, 1));
+        let history = f.db.get_operation_logs(None).unwrap().remove(0);
+        assert_eq!(history.restore_status, "manual_review", "{history:?}");
+        assert_eq!(history.restore_phase, phase);
+        assert!(history.restore_claim_path.is_some());
+        assert_eq!(
+            history.restore_claim_path,
+            result.logs[0].restore_claim_path
+        );
+        assert_eq!(
+            history.restore_claim_platform_file_id,
+            log.target_platform_file_id
+        );
+        assert_eq!(
+            history.restore_claim_platform_volume_id,
+            log.target_platform_volume_id
+        );
+        assert_eq!(history.restore_claim_full_hash, log.target_full_hash);
+        assert!(!history.can_restore && history.restored_at.is_none());
+        assert_eq!(reconcile_pending_operation_journal(&f.db).unwrap(), 0);
+        assert_eq!(fs::read(&f.source).unwrap(), b"owned fixture");
+        assert!(!Path::new(&log.path_after).exists());
+        f.finish();
+    }
+}

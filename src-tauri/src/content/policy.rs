@@ -45,7 +45,10 @@ pub(crate) fn load_policy(
             },
         )
         .optional()?;
-    Ok(row.unwrap_or_else(|| default_policy(root_id, now)))
+    Ok(row.unwrap_or_else(|| ContentScopePolicyDto {
+        root_revision,
+        ..default_policy(root_id.trim(), now)
+    }))
 }
 
 pub(crate) fn validate_policy(

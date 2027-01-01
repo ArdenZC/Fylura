@@ -62,6 +62,7 @@ pub(crate) use office_visual::{OfficeAsset, OfficePage};
 mod policy;
 mod preview;
 mod repository;
+mod retention;
 #[cfg(all(test, windows))]
 mod search_profile;
 mod search_window;
@@ -145,6 +146,7 @@ pub struct ContentRunManager(Arc<Mutex<ContentRunRegistry>>);
 struct ContentRunRegistry {
     active: HashMap<String, ContentRunCancellation>,
     next_generation: u64,
+    retention: Option<tokio::sync::mpsc::Sender<()>>,
 }
 
 #[derive(Clone)]
@@ -640,47 +642,7 @@ impl Database {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let now = crate::db::current_unix_seconds();
         let stale_cutoff = now.saturating_sub(30 * 24 * 60 * 60);
-        let retained_cutoff = now.saturating_sub(7 * 24 * 60 * 60);
-        tx.execute(
-            "UPDATE content_artifacts SET raw_text=NULL, text_retained=0,
-                    revision=revision+1, updated_at=?1
-             WHERE text_retained=1 AND updated_at < ?2",
-            params![now, retained_cutoff],
-        )?;
-        let retained_ids = {
-            let mut stmt = tx.prepare(
-                "SELECT id, COALESCE(length(CAST(raw_text AS BLOB)), 0)
-                 FROM content_artifacts
-                 WHERE text_retained=1 AND raw_text IS NOT NULL
-                 ORDER BY updated_at DESC, id DESC",
-            )?;
-            let rows = stmt.query_map([], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
-            })?;
-            let mut used = 0_i64;
-            let mut overflow = Vec::new();
-            for row in rows {
-                let (id, chars) = row?;
-                if used.saturating_add(chars) > MAX_RETAINED_TEXT_BYTES {
-                    overflow.push(id);
-                } else {
-                    used = used.saturating_add(chars);
-                }
-            }
-            overflow
-        };
-        for id in retained_ids {
-            tx.execute(
-                "UPDATE content_artifacts SET raw_text=NULL, text_retained=0,
-                        revision=revision+1, updated_at=?2 WHERE id=?1",
-                params![id, now],
-            )?;
-        }
-        tx.execute(
-            "UPDATE content_artifact_fts SET raw_text=NULL
-             WHERE artifact_id IN (SELECT id FROM content_artifacts WHERE text_retained=0)",
-            [],
-        )?;
+        retention::enforce(&tx, now)?;
         let deleted_artifacts = tx.execute(
             "DELETE FROM content_artifacts WHERE status='stale' AND updated_at < ?1",
             params![stale_cutoff],
@@ -820,6 +782,11 @@ impl Database {
         {
             return Err(DbError::Validation("content_root_revision_conflict".into()));
         }
+        if load_policy(&tx, &request.root_id)?.policy_revision != request.expected_policy_revision {
+            return Err(DbError::Validation(
+                "content_policy_revision_conflict".into(),
+            ));
+        }
         let now = crate::db::current_unix_seconds();
         let families = serde_json::to_string(&request.policy.extractor_families)?;
         let changed = tx.execute(
@@ -908,7 +875,7 @@ impl Database {
         &self,
         request: StartContentRunRequest,
     ) -> Result<ContentRunDto, DbError> {
-        self.start_content_run_inner(request, None)
+        self.start_content_run_inner(request, None, None)
     }
 
     pub fn start_content_run_with_manager(
@@ -916,13 +883,16 @@ impl Database {
         request: StartContentRunRequest,
         manager: &ContentRunManager,
     ) -> Result<ContentRunDto, DbError> {
-        self.start_content_run_inner(request, Some(manager))
+        let result = self.start_content_run_inner(request, Some(manager), None);
+        manager.retention_changed();
+        result
     }
 
     fn start_content_run_inner(
         &self,
         request: StartContentRunRequest,
         manager: Option<&ContentRunManager>,
+        rebuild: Option<&ContentArtifactMutationRequest>,
     ) -> Result<ContentRunDto, DbError> {
         validate_start_request(&request)?;
         let confirmed_snapshot = |conn: &Connection| -> Result<ContentSnapshot, DbError> {
@@ -981,6 +951,17 @@ impl Database {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         // The transaction must still see the same preview and provider.
         let snapshot = confirmed_snapshot(&tx)?;
+        if let Some(rebuild) = rebuild {
+            if !tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM content_artifacts WHERE file_id=?1 AND revision=?2)",
+                params![rebuild.file_id.trim(), rebuild.expected_revision],
+                |row| row.get::<_, bool>(0),
+            )? {
+                return Err(DbError::Validation(
+                    "content_artifact_revision_conflict".into(),
+                ));
+            }
+        }
         if let Some(revision) = &provider_settings_revision {
             if ai_settings_revision_on(&tx)? != *revision {
                 return Err(DbError::Validation(
@@ -1052,6 +1033,17 @@ impl Database {
         for (ordinal, candidate) in snapshot.candidates.iter().enumerate() {
             let policy = load_policy(&tx, &candidate.root_id)?;
             let extractor_family = classify_candidate(candidate, Some(&policy)).extractor_family;
+            // Transfer the per-file publication right in the admission transaction.
+            // A missing or stale item can never regain it by finishing later.
+            tx.execute(
+                "UPDATE content_run_items SET status='stale', provider_status='stale',
+                    provider_owner=NULL, provider_revision=provider_revision+1,
+                    error_code='content_item_superseded', revision=revision+1, updated_at=?2
+                 WHERE file_id=?1 AND (status IN ('pending','running')
+                   OR (status='completed' AND provider_status IN ('pending','running','failed','stale')
+                       AND run_id IN (SELECT id FROM content_runs WHERE provider_confirmed=1)))",
+                params![candidate.id, now],
+            )?;
             tx.execute(
                 "INSERT INTO content_run_items(
                     id, run_id, file_id, ordinal, status, root_id, source_is_dir,
@@ -1481,7 +1473,7 @@ impl Database {
             where_clause.push_str(
                 " AND content_artifact_fts MATCH ?
                   AND (content_artifact_fts.raw_text IS NULL OR
-                    (ca.text_retained=1 AND p.raw_retention_mode='bounded'
+                    (ca.text_retained=1 AND p.raw_retention_mode='bounded' AND ca.created_at>?
                      AND length(ca.raw_text)<=p.raw_retention_chars
                      AND content_artifact_fts.raw_text=ca.raw_text))",
             );
@@ -1489,6 +1481,9 @@ impl Database {
             excerpt =
                 "substr(snippet(content_artifact_fts,-1,char(57344),char(57345),'…',24),1,480)";
             params.push(SqlValue::Text(query));
+            params.push(SqlValue::Integer(
+                crate::db::current_unix_seconds() - retention::RAW_TTL,
+            ));
         }
         // Materialize only bounded candidate IDs before building excerpts.
         // Continue after denied rows internally. The public cursor always
@@ -1757,7 +1752,7 @@ impl Database {
             preview_fingerprint: preview.preview_fingerprint,
             confirmed: true,
         };
-        self.start_content_run(run_request)?;
+        self.start_content_run_inner(run_request, None, Some(&request))?;
         let rebuilt = self
             .get_content_artifact(&request.file_id)?
             .ok_or_else(|| DbError::Validation("content_artifact_not_created".into()))?;
@@ -1796,9 +1791,10 @@ impl Database {
         )?;
         let affected_run_ids = {
             let mut stmt =
-                tx.prepare("SELECT DISTINCT run_id FROM content_run_items WHERE artifact_id=?1")?;
-            let rows =
-                stmt.query_map(params![artifact_id.as_str()], |row| row.get::<_, String>(0))?;
+                tx.prepare("SELECT DISTINCT run_id FROM content_run_items WHERE file_id=?1")?;
+            let rows = stmt.query_map(params![request.file_id.trim()], |row| {
+                row.get::<_, String>(0)
+            })?;
             rows.collect::<Result<Vec<_>, _>>()?
         };
         tx.execute(
@@ -1806,15 +1802,17 @@ impl Database {
             params![artifact_id],
         )?;
         tx.execute(
-            "UPDATE content_run_items SET artifact_id=NULL, provider_status='stale',
+            "UPDATE content_run_items SET artifact_id=NULL, status='stale', provider_status='stale',
+                    provider_owner=NULL, provider_revision=provider_revision+1,
                     error_code='content_artifact_deleted', error_detail='Content artifact deleted by user.',
                     revision=revision+1, updated_at=?2
-             WHERE artifact_id=?1",
-            params![artifact_id, crate::db::current_unix_seconds()],
+             WHERE file_id=?1",
+            params![request.file_id.trim(), crate::db::current_unix_seconds()],
         )?;
         for run_id in affected_run_ids {
             tx.execute(
-                "UPDATE content_runs SET status=CASE WHEN status IN ('completed','partially_completed') THEN 'stale' ELSE status END,
+                "UPDATE content_runs SET status=CASE WHEN status IN ('completed','partially_completed')
+                        OR provider_owner IS NOT NULL THEN 'stale' ELSE status END, provider_owner=NULL,
                         last_error_code='content_artifact_deleted',
                         last_error_detail='A referenced content artifact was deleted; the source file remains untouched.',
                         revision=revision+1, updated_at=?2 WHERE id=?1",
@@ -1837,7 +1835,7 @@ impl Database {
             ));
         }
         let mut conn = self.conn()?;
-        let tx = conn.transaction()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let current = current_library_revision(&tx)?;
         if current != request.expected_library_revision {
             return Err(DbError::Validation(
@@ -1845,7 +1843,10 @@ impl Database {
             ));
         }
         let resolved = resolve_scope(&tx, &request.scope)?;
-        if resolved.health.state != "healthy" && resolved.health.state != "empty" {
+        if !matches!(
+            resolved.health.state.as_str(),
+            "healthy" | "empty" | "partial"
+        ) {
             return Err(DbError::Validation("content_scope_unavailable".into()));
         }
         let root_ids = resolved
@@ -1890,62 +1891,36 @@ impl Database {
                 ));
             }
         }
-        let scoped_file_sql = format!("SELECT f.id FROM files f WHERE {}", resolved.clause);
-        let scoped_file_ids = {
-            let mut stmt = tx.prepare(&scoped_file_sql)?;
-            let rows = stmt.query_map(params_from_iter(resolved.params.iter()), |row| {
-                row.get::<_, String>(0)
-            })?;
-            rows.collect::<Result<Vec<_>, _>>()?
-        };
-        if scoped_file_ids.is_empty() {
-            tx.commit()?;
-            return Ok(0);
-        }
-        let scoped_artifact_ids = {
-            let mut stmt = tx.prepare(&format!(
-                "SELECT ca.id FROM content_artifacts ca JOIN files f ON f.id=ca.file_id WHERE {}",
-                resolved.clause
-            ))?;
-            let rows = stmt.query_map(params_from_iter(resolved.params.iter()), |row| {
-                row.get::<_, String>(0)
-            })?;
-            rows.collect::<Result<Vec<_>, _>>()?
-        };
+        // Purge owns stored data, not the live Browse projection. Offline,
+        // disabled and relocated roots still have an exact durable identity.
+        let roots = serde_json::to_string(&root_ids)?;
         let run_ids = {
-            let mut stmt = tx.prepare(&format!(
-                "SELECT DISTINCT cri.run_id FROM content_run_items cri
-                 JOIN files f ON f.id=cri.file_id WHERE {}",
-                resolved.clause
-            ))?;
-            let rows = stmt.query_map(params_from_iter(resolved.params.iter()), |row| {
-                row.get::<_, String>(0)
-            })?;
+            let mut stmt = tx.prepare(
+                "SELECT DISTINCT run_id FROM content_run_items
+                 WHERE root_id IN (SELECT value FROM json_each(?1))
+                    OR (root_id IS NULL AND artifact_id IN (
+                        SELECT id FROM content_artifacts WHERE scan_root_id IN (SELECT value FROM json_each(?1))))",
+            )?;
+            let rows = stmt.query_map([&roots], |row| row.get::<_, String>(0))?;
             rows.collect::<Result<Vec<_>, _>>()?
         };
+        tx.execute(
+            "DELETE FROM content_run_items
+             WHERE root_id IN (SELECT value FROM json_each(?1))
+                OR (root_id IS NULL AND artifact_id IN (
+                    SELECT id FROM content_artifacts WHERE scan_root_id IN (SELECT value FROM json_each(?1))))",
+            [&roots],
+        )?;
+        tx.execute(
+            "DELETE FROM content_artifact_fts WHERE artifact_id IN
+               (SELECT id FROM content_artifacts WHERE scan_root_id IN (SELECT value FROM json_each(?1)))",
+            [&roots],
+        )?;
         let changed = tx.execute(
-            &format!(
-                "DELETE FROM content_artifacts WHERE file_id IN ({})",
-                scoped_file_sql
-            ),
-            params_from_iter(resolved.params.iter()),
+            "DELETE FROM content_artifacts WHERE scan_root_id IN (SELECT value FROM json_each(?1))",
+            [&roots],
         )? as i64;
-        for artifact_id in scoped_artifact_ids {
-            tx.execute(
-                "DELETE FROM content_artifact_fts WHERE artifact_id=?1",
-                params![artifact_id],
-            )?;
-        }
         for run_id in run_ids {
-            let mut values = vec![SqlValue::Text(run_id.clone())];
-            values.extend(resolved.params.iter().cloned());
-            tx.execute(
-                &format!(
-                    "DELETE FROM content_run_items WHERE run_id=?1 AND file_id IN ({})",
-                    scoped_file_sql
-                ),
-                params_from_iter(values.iter()),
-            )?;
             let remaining: i64 = tx.query_row(
                 "SELECT COUNT(*) FROM content_run_items WHERE run_id=?1",
                 params![run_id],
@@ -3106,7 +3081,10 @@ impl Database {
                 self.finish_content_run(run_id, "cancelled", completed, blocked, failed, None)?;
                 return self.get_content_run(run_id);
             }
-            self.mark_content_item(run_id, ordinal as i64, "running", None, None)?;
+            if !self.mark_content_item(run_id, ordinal as i64, "running", None, None)? {
+                blocked += 1;
+                continue;
+            }
             let policy = self.get_content_scope_policy(&candidate.root_id)?;
             let classification = classify_candidate(candidate, Some(&policy));
             let extraction = if classification.status == "supported" {
@@ -3215,8 +3193,11 @@ impl Database {
                 }
             }
             if extraction.status == "completed" {
-                self.mark_content_item(run_id, ordinal as i64, "completed", None, None)?;
-                completed += 1;
+                if self.mark_content_item(run_id, ordinal as i64, "completed", None, None)? {
+                    completed += 1;
+                } else {
+                    blocked += 1;
+                }
             } else if matches!(extraction.status, "blocked" | "unsupported") {
                 self.mark_content_item(
                     run_id,
@@ -3253,7 +3234,7 @@ impl Database {
         status: &str,
         code: Option<&str>,
         detail: Option<&str>,
-    ) -> Result<(), DbError> {
+    ) -> Result<bool, DbError> {
         let conn = self.conn()?;
         let changed = conn.execute(
             "UPDATE content_run_items SET status=?3, error_code=?4, error_detail=?5,
@@ -3269,11 +3250,17 @@ impl Database {
             ],
         )?;
         if changed != 1 {
+            if conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM content_run_items WHERE run_id=?1 AND ordinal=?2 AND status='stale')",
+                params![run_id, ordinal], |row| row.get::<_, bool>(0),
+            )? {
+                return Ok(false);
+            }
             return Err(DbError::Validation(
                 "content_run_item_owner_conflict".into(),
             ));
         }
-        Ok(())
+        Ok(true)
     }
 
     fn finish_content_run(
@@ -3374,6 +3361,14 @@ impl Database {
                 "content_run_item_owner_conflict".into(),
             ));
         }
+        if !tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM content_run_items
+             WHERE run_id=?1 AND file_id=?2 AND status='running')",
+            params![run_id, candidate.id],
+            |row| row.get::<_, bool>(0),
+        )? {
+            return Ok(ArtifactWrite::Stale);
+        }
         if extraction.status == "completed" {
             let live = load_policy(&tx, &candidate.root_id)?;
             match revalidate_content_ledger(
@@ -3442,6 +3437,7 @@ impl Database {
                 summary=excluded.summary, keywords_json=excluded.keywords_json,
                 language=excluded.language, truncated=excluded.truncated,
                 text_retained=excluded.text_retained, raw_text=excluded.raw_text,
+                created_at=excluded.created_at, provider_kind=NULL, provider_model=NULL, prompt_policy_version=NULL,
                 provenance_json=excluded.provenance_json, revision=content_artifacts.revision+1,
                 updated_at=excluded.updated_at, last_run_id=excluded.last_run_id",
             params![
@@ -3491,6 +3487,9 @@ impl Database {
                 candidate.id,
             ],
         )?;
+        if raw_retained {
+            retention::enforce(&tx, now)?;
+        }
         tx.commit()?;
         Ok(ArtifactWrite::Published)
     }
@@ -5328,11 +5327,23 @@ mod tests {
         exercise_publication_race(PublicationRace::PolicyRevoked);
     }
 
+    #[test]
+    fn newer_run_owns_the_artifact_when_an_earlier_read_finishes_late() {
+        exercise_publication_race(PublicationRace::Superseded);
+    }
+
+    #[test]
+    fn delete_revokes_an_in_flight_file_item_without_an_artifact_link() {
+        exercise_publication_race(PublicationRace::Deleted);
+    }
+
     #[derive(Clone, Copy)]
     enum PublicationRace {
         ExtractorCancel,
         RunCancel,
         PolicyRevoked,
+        Superseded,
+        Deleted,
     }
 
     fn exercise_publication_race(race: PublicationRace) {
@@ -5457,9 +5468,20 @@ mod tests {
         let started_for_hook = Arc::clone(&started);
         let db = Arc::new(db);
         let db_for_worker = Arc::clone(&db);
+        if matches!(race, PublicationRace::Deleted) {
+            db.conn().unwrap().execute(
+                "INSERT INTO content_artifacts(id,file_id,scan_root_id,source_size,source_mtime,source_is_dir,
+                 source_hash,extractor_family,extractor_version,policy_revision,content_fingerprint,status,
+                 revision,created_at,updated_at) VALUES('previous','pdf-run-cancel-file',?1,?2,?3,0,?4,
+                 'pdf_text',?5,1,'test','current',1,1,1)",
+                params![root_id,size,mtime,source_hash,PDF_VERSION],
+            ).unwrap();
+        }
         let run = run_pdf_with_hang_protection(move || {
             let cancel_hook = || {
-                started_for_hook.store(true, Ordering::SeqCst);
+                if started_for_hook.swap(true, Ordering::SeqCst) {
+                    return;
+                }
                 match race {
                     PublicationRace::ExtractorCancel => {
                         cancel_for_hook.store(true, Ordering::SeqCst)
@@ -5476,6 +5498,38 @@ mod tests {
                     PublicationRace::PolicyRevoked => {
                         assert_eq!(db_for_worker.conn().unwrap().execute(
                             "UPDATE content_scope_policies SET enabled=0,policy_revision=policy_revision+1 WHERE scan_root_id=?1",[root_id]).unwrap(),1);
+                    }
+                    PublicationRace::Superseded => {
+                        let preview = db_for_worker
+                            .preview_content(ContentPreviewRequest {
+                                version: CONTENT_VERSION,
+                                request_id: request.request_id.clone(),
+                                scope: request.scope.clone(),
+                                selection_file_ids: request.selection_file_ids.clone(),
+                                mode: request.mode.clone(),
+                                expected_library_revision: library_revision,
+                                expected_policy_revisions: request
+                                    .expected_policy_revisions
+                                    .clone(),
+                                provider_mode: request.provider_mode.clone(),
+                            })
+                            .unwrap();
+                        let newer = db_for_worker
+                            .start_content_run(StartContentRunRequest {
+                                preview_fingerprint: preview.preview_fingerprint,
+                                ..request.clone()
+                            })
+                            .unwrap();
+                        assert_eq!(newer.status, "completed");
+                    }
+                    PublicationRace::Deleted => {
+                        db_for_worker
+                            .delete_content_artifact(ContentArtifactMutationRequest {
+                                file_id: "pdf-run-cancel-file".into(),
+                                expected_revision: 1,
+                                confirmed: true,
+                            })
+                            .unwrap();
                     }
                 }
             };
@@ -5535,13 +5589,24 @@ mod tests {
             PublicationRace::ExtractorCancel => ("failed", "content_extractor_cancelled"),
             PublicationRace::RunCancel => ("cancelled", "content_run_cancelled"),
             PublicationRace::PolicyRevoked => ("stale", "content_scope_stale_or_blocked"),
+            PublicationRace::Superseded => ("stale", "content_item_superseded"),
+            PublicationRace::Deleted => ("stale", "content_artifact_deleted"),
         };
         assert_eq!(item_status, expected_status);
         assert_eq!(error_code.as_deref(), Some(expected_reason));
         assert_eq!(running_items, 0);
         assert_eq!(run_in_progress, 0);
-        assert_eq!(artifacts, 0);
-        assert_eq!(fts, 0);
+        if matches!(race, PublicationRace::Superseded) {
+            assert_eq!((artifacts, fts), (1, 1));
+            let hit = db
+                .get_content_artifact("pdf-run-cancel-file")
+                .unwrap()
+                .unwrap();
+            assert_eq!(hit.revision, 1);
+            assert_ne!(hit.last_run_id.as_deref(), Some("pdf-run-cancel-run"));
+        } else {
+            assert_eq!((artifacts, fts), (0, 0));
+        }
         drop(conn);
         drop(db);
         let _ = std::fs::remove_file(db_path);
@@ -7608,7 +7673,7 @@ mod tests {
         // Only retained body text contains the term. Both roots have hits.
         db.conn().unwrap().execute_batch(
             "UPDATE content_scope_policies SET raw_retention_mode='bounded', raw_retention_chars=128;
-             UPDATE content_artifacts SET text_retained=1, raw_text='Body research excerpt';
+             UPDATE content_artifacts SET text_retained=1, created_at=unixepoch(), raw_text='Body research excerpt';
              INSERT INTO content_artifact_fts(artifact_id, summary, raw_text)
              SELECT id, summary, raw_text FROM content_artifacts;",
         ).unwrap();
@@ -7625,6 +7690,19 @@ mod tests {
             })
             .unwrap()
         };
+        // A delayed/failed cleanup must never advertise expired raw text.
+        db.conn()
+            .unwrap()
+            .execute(
+                "UPDATE content_artifacts SET created_at=unixepoch()-?1",
+                [retention::RAW_TTL],
+            )
+            .unwrap();
+        assert!(lookup().artifacts.is_empty());
+        db.conn()
+            .unwrap()
+            .execute("UPDATE content_artifacts SET created_at=unixepoch()", [])
+            .unwrap();
         let req = ContentArtifactPageRequest {
             query: "research".into(),
             scope: scope.clone(),
@@ -7896,6 +7974,15 @@ mod tests {
             .unwrap()
             .execute_batch("DROP TRIGGER task08_abort_purge;")
             .unwrap();
+        // Health gates extraction, never removal of already stored data.
+        db.conn()
+            .unwrap()
+            .execute(
+                "UPDATE scan_roots SET enabled=0 WHERE id='purge-root-a'",
+                [],
+            )
+            .unwrap();
+        let library_revision = current_library_revision(&db.conn().unwrap()).unwrap();
         let purged = db
             .purge_content_scope(PurgeContentScopeRequest {
                 version: CONTENT_VERSION,
@@ -8036,17 +8123,21 @@ mod tests {
                 |row| row.get(0),
             )
             .unwrap();
+        let first = db.get_content_scope_policy(root_id).unwrap();
+        assert_eq!(
+            (first.root_revision, first.policy_revision),
+            (root_revision, 0)
+        );
         db.set_content_scope_policy(SetContentScopePolicyRequest {
             version: CONTENT_VERSION,
             root_id: root_id.into(),
-            expected_root_revision: root_revision,
-            expected_policy_revision: 0,
+            expected_root_revision: first.root_revision,
+            expected_policy_revision: first.policy_revision,
             confirmed: true,
             policy: ContentScopePolicyDto {
-                root_revision,
                 enabled: true,
                 local_allowed: true,
-                ..default_policy(root_id, 1)
+                ..first
             },
         })
         .unwrap();

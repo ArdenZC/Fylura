@@ -255,10 +255,17 @@ pub async fn rebuild_content_artifact<R: Runtime>(
 ) -> Result<ContentArtifactDto, String> {
     require_main_window(&window)?;
     let db = db.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || db.rebuild_content_artifact(request))
-        .await
-        .map_err(|_| "content_rebuild_task_failed".to_string())?
-        .map_err(|error| error.to_string())
+    let manager = tauri::Manager::state::<ContentRunManager>(&window)
+        .inner()
+        .clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let result = db.rebuild_content_artifact(request);
+        manager.retention_changed();
+        result
+    })
+    .await
+    .map_err(|_| "content_rebuild_task_failed".to_string())?
+    .map_err(|error| error.to_string())
 }
 
 #[tauri::command]

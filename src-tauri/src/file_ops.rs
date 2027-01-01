@@ -445,6 +445,7 @@ pub async fn execute_moves<R: Runtime>(
     app: AppHandle<R>,
     db: State<'_, Database>,
     cancel: State<'_, OperationCancellationToken>,
+    operation_owner: Option<String>,
     request: ExecuteMovesByIdRequest,
 ) -> Result<ExecuteMovesResult, String> {
     require_main_window(&window)?;
@@ -456,7 +457,7 @@ pub async fn execute_moves<R: Runtime>(
         .flat_map(|operation| [operation.source_path.clone(), operation.target_path.clone()])
         .collect::<Vec<_>>();
     let app_data_dir = app.path().app_data_dir().ok();
-    let guard = cancel.begin()?;
+    let guard = cancel.begin_owned(operation_owner)?;
     let cancel_flag = Arc::clone(&cancel.cancel);
     tauri::async_runtime::spawn_blocking(move || {
         let _guard = guard;
@@ -482,6 +483,7 @@ pub async fn materialize_provider_preview<R: Runtime>(
     app: AppHandle<R>,
     db: State<'_, Database>,
     cancel: State<'_, OperationCancellationToken>,
+    operation_owner: Option<String>,
     request: MaterializeProviderRequest,
 ) -> Result<MaterializeProviderResult, String> {
     require_main_window(&window)?;
@@ -528,7 +530,7 @@ pub async fn materialize_provider_preview<R: Runtime>(
     let request_preview_id = request.preview_id.clone();
     let request_file_id = request.file_id.clone();
     let db = db.inner().clone();
-    let guard = cancel.begin()?;
+    let guard = cancel.begin_owned(operation_owner)?;
     #[cfg(target_os = "macos")]
     let cancel_flag = std::sync::Arc::clone(&cancel.cancel);
     tauri::async_runtime::spawn_blocking(move || {
@@ -639,9 +641,14 @@ pub(crate) async fn execute_canonical_operations<R: Runtime>(
 pub fn cancel_operations<R: Runtime>(
     window: WebviewWindow<R>,
     cancel: State<'_, OperationCancellationToken>,
+    operation_owner: Option<String>,
 ) -> Result<(), String> {
     require_main_window(&window)?;
-    transfer_control::cancel_current(&cancel);
+    if let Some(id) = operation_owner {
+        cancel.cancel_owner(&id);
+    } else {
+        transfer_control::cancel_current(&cancel);
+    }
     Ok(())
 }
 

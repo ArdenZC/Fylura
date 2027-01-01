@@ -227,6 +227,34 @@ pub struct OperationCancellationToken {
     pub(crate) exit_intent: crate::exit_intent::ExitIntentState,
     pub(crate) cancel: Arc<AtomicBool>,
     pub(crate) running: Arc<AtomicBool>,
+    owners: Arc<std::sync::Mutex<OperationOwners>>,
+}
+
+#[derive(Default)]
+struct OperationOwners {
+    current: Option<String>,
+    cancelled: CancelledOwners,
+}
+
+// IPC delivery is not ordered across commands. Remember early cancellations
+// under the same lock as admission, with no paths or persistent task state.
+#[derive(Default)]
+pub(crate) struct CancelledOwners(std::collections::VecDeque<String>);
+impl CancelledOwners {
+    pub(crate) const fn new() -> Self {
+        Self(std::collections::VecDeque::new())
+    }
+    pub(crate) fn record(&mut self, owner: &str) {
+        if !owner.is_empty() && owner.len() <= 64 && !self.contains(owner) {
+            if self.0.len() >= 256 {
+                self.0.pop_front();
+            }
+            self.0.push_back(owner.to_owned());
+        }
+    }
+    pub(crate) fn contains(&self, owner: &str) -> bool {
+        self.0.iter().any(|id| id == owner)
+    }
 }
 
 impl OperationCancellationToken {
@@ -238,10 +266,30 @@ impl OperationCancellationToken {
     }
 
     pub(crate) fn begin(&self) -> Result<OperationRunGuard, String> {
+        self.begin_owned(None)
+    }
+
+    pub(crate) fn cancel_owner(&self, owner: &str) {
+        let mut state = self.owners.lock().unwrap_or_else(|e| e.into_inner());
+        state.cancelled.record(owner);
+        if state.current.as_deref() == Some(owner) {
+            self.cancel.store(true, Ordering::Release);
+        }
+    }
+
+    pub(crate) fn begin_owned(&self, owner: Option<String>) -> Result<OperationRunGuard, String> {
         let file_task = self.exit_intent.begin_file_task()?;
+        let mut state = self.owners.lock().unwrap_or_else(|e| e.into_inner());
+        if owner
+            .as_ref()
+            .is_some_and(|id| id.is_empty() || id.len() > 64 || state.cancelled.contains(id))
+        {
+            return Err("operation_cancelled".into());
+        }
         self.running
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Relaxed)
             .map_err(|_| "Another file operation is already running.".to_string())?;
+        state.current = owner;
         self.cancel.store(false, Ordering::Release);
         Ok(OperationRunGuard {
             _file_task: file_task,
@@ -263,5 +311,25 @@ pub(crate) struct OperationRunGuard {
 impl Drop for OperationRunGuard {
     fn drop(&mut self) {
         self.running.store(false, Ordering::Release);
+    }
+}
+
+#[cfg(test)]
+mod owner_tests {
+    use super::*;
+    #[test]
+    fn cancellation_spans_materialization_and_execute_but_never_the_next_owner() {
+        let token = OperationCancellationToken::default();
+        token.cancel_owner("early");
+        assert!(token.begin_owned(Some("early".into())).is_err());
+        let guard = token.begin_owned(Some("download".into())).unwrap();
+        token.cancel_owner("download");
+        assert!(token.cancel.load(Ordering::Acquire));
+        drop(guard);
+        assert!(token.begin_owned(Some("download".into())).is_err());
+        let _new = token.begin_owned(Some("new".into())).unwrap();
+        token.cancel_owner("download");
+        assert!(!token.cancel.load(Ordering::Acquire));
+        assert!(token.running.load(Ordering::Acquire));
     }
 }

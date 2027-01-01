@@ -819,7 +819,18 @@ const mockContentPolicy = (rootId: string, enabled = false): ContentScopePolicy 
   updatedAt: Math.floor(Date.now() / 1000)
 });
 
+const canceledOperationOwners = new Set<string>();
+
 export async function mockInvokeCommand<T>(command: string, args?: Record<string, unknown>): Promise<T> {
+  if (typeof args?.operationOwner === "string") {
+    const owner = args.operationOwner;
+    if (command === "cancel_operations") {
+      canceledOperationOwners.add(owner);
+      if (canceledOperationOwners.size > 256) canceledOperationOwners.delete(canceledOperationOwners.values().next().value!);
+    } else if ((command === "materialize_provider_preview" || command === "execute_moves") && canceledOperationOwners.has(owner)) {
+      throw Error("operation_cancelled");
+    }
+  }
   if (isManagementCommand(command)) {
     return managementMock(command, args?.request ?? {}, (ref) => {
       if (ref.kind === "ephemeral") return resolveManagementMockEntry(ref);

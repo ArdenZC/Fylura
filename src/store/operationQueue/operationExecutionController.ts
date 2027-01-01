@@ -127,12 +127,22 @@ export async function runDispatch(
   try {
     const scope = useManagedScope.getState().scope;
     const durableScope = await resolveLegacyLibraryScope(scope);
-    const { summary } = await tauriApi.executeRulesForScopeV2(
+    const { summary, partial } = await tauriApi.executeRulesForScopeV2(
       durableScope,
       useRulesStore.getState().catalogRevision,
       "inbox_only",
       true
     );
+    if (partial) {
+      const warning = t(partial.failedBatch == null ? "automationRunRevalidation" : "automationRunPartial")
+        .replace("{updated}", String(summary.updated))
+        .replace("{revision}", String(partial.committedLibraryRevision))
+        .replace("{batch}", String(partial.failedBatch));
+      const refresh = await Promise.allSettled([refreshManagedViews(), get().refreshPreviewsForScope(scope)]);
+      useAppStore.getState().showError(refresh.some((reply) => reply.status === "rejected")
+        ? [warning, t("fmRefreshFailed")].join(" · ") : warning);
+      return summary;
+    }
     await refreshManagedViews();
     await get().refreshPreviewsForScope(scope);
     useAppStore.getState().showSuccess(
@@ -161,7 +171,7 @@ export async function executeSelected(
 
   const materializationTargets = operations.filter(requiresExplicitMaterialization);
 
-  const owner = Symbol("execute");
+  const owner = materializationTargets.length ? crypto.randomUUID() : Symbol("execute");
   const canceled = () => get().operationOwner !== owner || get().isOperationCanceling;
   set({
     operationOwner: owner, activeOperationKind: materializationTargets.length ? "materialize" : "execute",
@@ -192,7 +202,7 @@ export async function executeSelected(
         }
       });
       if (canceled()) return [];
-      const materialized = await tauriApi.materializeProviderPreview(preview);
+      const materialized = await tauriApi.materializeProviderPreview(preview, typeof owner === "string" ? owner : undefined);
       if (canceled()) return [];
       if (materialized.previewId !== preview.id || materialized.fileId !== preview.fileId) {
         throw new Error("The authoritative preview changed during materialization; refresh it before executing.");
@@ -274,7 +284,9 @@ export async function executeSelected(
       });
     }
     if (canceled()) return [];
-    const result = await tauriApi.executeMoves(operations as OperationPreview[]);
+    const result = typeof owner === "string"
+      ? await tauriApi.executeMoves(operations as OperationPreview[], owner)
+      : await tauriApi.executeMoves(operations as OperationPreview[]);
     if (get().operationOwner !== owner) return result.logs;
     set((state) => ({
       operationLogs: mergeOperationLogs(result.logs, [...result.logs, ...state.operationLogs]).slice(0, MAX_OPERATION_LOGS),

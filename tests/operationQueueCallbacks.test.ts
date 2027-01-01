@@ -399,9 +399,11 @@ describe("operation queue store callbacks", () => {
 
     await useOperationQueueStore.getState().executeSelected(true);
 
-    expect(apiMocks.materializeProviderPreview).toHaveBeenCalledWith(previewWithDownload);
+    const owner = apiMocks.materializeProviderPreview.mock.calls[0][1];
+    expect(owner).toEqual(expect.any(String));
+    expect(apiMocks.materializeProviderPreview).toHaveBeenCalledWith(previewWithDownload, owner);
     expect(apiMocks.getOperationPreviewsByFileIds).toHaveBeenCalledWith([previewWithDownload.fileId]);
-    expect(apiMocks.executeMoves).toHaveBeenCalledWith([refreshedPreview]);
+    expect(apiMocks.executeMoves).toHaveBeenCalledWith([refreshedPreview], owner);
   });
 
   it("applies the final whitelist, availability, blocking, and name-validity intersection before execution", async () => {
@@ -508,6 +510,21 @@ describe("operation queue store callbacks", () => {
     useOperationQueueStore.getState().setPreviewResult(previewResult([operation]), { kind: "roots", roots: ["B:/"] });
     expect(useOperationQueueStore.getState().executionIntent).toBeNull();
     expect(useOperationQueueStore.getState().selectedOperationIds).toEqual(new Set([operation.id]));
+  });
+
+  it("keeps a committed rule prefix visible even when the followup refresh fails", async () => {
+    const error = vi.spyOn(useAppStore.getState(), "showError");
+    const success = vi.spyOn(useAppStore.getState(), "showSuccess");
+    apiMocks.executeRulesForScopeV2.mockResolvedValueOnce({
+      summary: { scanned: 1000, updated: 985, skipped: 15, needsConfirmation: 0 },
+      partial: { committedLibraryRevision: 135, failedBatch: 2, reason: "fixture" }
+    });
+    apiMocks.getOperationPreviewsForScope.mockRejectedValueOnce(new Error("refresh failed"));
+    const summary = await useOperationQueueStore.getState().runDispatch(true);
+    expect(summary.updated).toBe(985);
+    expect(success).not.toHaveBeenCalled();
+    expect(error).toHaveBeenCalledWith(expect.stringContaining("135"));
+    expect(error).toHaveBeenCalledWith(expect.stringContaining("985"));
   });
 
   it("keeps a newer exact selection when an old scope reply arrives last", async () => {

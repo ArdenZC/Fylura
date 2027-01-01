@@ -26,7 +26,7 @@ export function manualMoveDestinationDirectory(operation: Pick<OperationPreview,
 }
 
 export const operationApi = {
-  executeMoves(operations: OperationPreview[]): Promise<ExecuteOperationResult> {
+  executeMoves(operations: OperationPreview[], operationOwner?: string): Promise<ExecuteOperationResult> {
     const unavailable = rejectUnavailableFileMutation<ExecuteOperationResult>();
     if (unavailable) return unavailable;
     const operationFingerprints = operations.map((operation) => operation.operationFingerprint?.trim() ?? "");
@@ -43,7 +43,7 @@ export const operationApi = {
         ...(operation.id.startsWith("op-manual-move-") ? { destinationDirectory: manualMoveDestinationDirectory(operation) } : {})
       }))
     };
-    return invokeCommand<ExecuteOperationResult>("execute_moves", { request });
+    return invokeCommand<ExecuteOperationResult>("execute_moves", { request, ...(operationOwner ? { operationOwner } : {}) });
   },
   restoreMoves(logs: OperationLog[]): Promise<RestoreMovesResult> {
     const unavailable = rejectUnavailableFileMutation<RestoreMovesResult>();
@@ -61,10 +61,10 @@ export const operationApi = {
       }
     });
   },
-  cancelOperations(): Promise<void> {
-    return invokeCommand<void>("cancel_operations");
+  cancelOperations(operationOwner?: string): Promise<void> {
+    return operationOwner ? invokeCommand<void>("cancel_operations", { operationOwner }) : invokeCommand<void>("cancel_operations");
   },
-  materializeProviderPreview(preview: OperationPreview): Promise<{
+  materializeProviderPreview(preview: OperationPreview, operationOwner?: string): Promise<{
     previewId: string;
     fileId: string;
     materialization: string;
@@ -82,6 +82,7 @@ export const operationApi = {
       return Promise.reject(new Error("This preview must be refreshed before materialization."));
     }
     return invokeCommand("materialize_provider_preview", {
+      ...(operationOwner ? { operationOwner } : {}),
       request: {
         previewId: preview.id,
         fileId: preview.fileId,

@@ -51,7 +51,8 @@ export async function cancelOperations({ get, set }: OperationQueueControllerCon
   const owner = get().operationOwner;
   set({ isOperationCanceling: true });
   try {
-    await tauriApi.cancelOperations();
+    if (typeof owner === "string") await tauriApi.cancelOperations(owner);
+    else await tauriApi.cancelOperations();
   } catch (error) {
     if (owner !== get().operationOwner) return;
     set({ isOperationCanceling: false });

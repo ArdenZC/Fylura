@@ -97,7 +97,7 @@ export interface OperationQueueStore {
   requestedCleanupBatchId: string | null;
   operationProgress: OperationProgressPayload | null;
   isOperationCanceling: boolean;
-  operationOwner: symbol | null;
+  operationOwner: symbol | string | null;
   activeOperationKind: OperationProgressPayload["kind"] | null;
   listenersRegistered: boolean;
   registrationPromise: Promise<void> | null;
@@ -342,7 +342,7 @@ export const useOperationQueueStore = create<OperationQueueStore>((set, get) => 
       );
       return;
     }
-    const owner = Symbol("materialize");
+    const owner = crypto.randomUUID();
     set({
       operationOwner: owner, activeOperationKind: "materialize",
       isOperationCanceling: false,
@@ -356,7 +356,7 @@ export const useOperationQueueStore = create<OperationQueueStore>((set, get) => 
       }
     });
     try {
-      const materialized = await tauriApi.materializeProviderPreview(preview);
+      const materialized = await tauriApi.materializeProviderPreview(preview, owner);
       if (get().operationOwner !== owner || get().isOperationCanceling) return;
       if (materialized.previewId !== preview.id || materialized.fileId !== preview.fileId) {
         throw new Error("The authoritative preview changed during materialization; refresh it before executing.");

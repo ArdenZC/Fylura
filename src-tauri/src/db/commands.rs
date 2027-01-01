@@ -328,13 +328,9 @@ pub async fn analyze_organization_plan_items<R: Runtime>(
         None
     };
     tauri::async_runtime::spawn_blocking(move || {
-        let _guard = guard;
-        if database
-            .is_one_off_organization_plan(&request.plan_id)
-            .map_err(command_error)?
-        {
+        if let Some(guard) = guard {
             database
-                .analyze_one_off_organization_plan(request)
+                .analyze_one_off_cancellable(request, &|| guard.cancelled())
                 .map_err(command_error)
         } else {
             database

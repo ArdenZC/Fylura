@@ -39,28 +39,39 @@ const DEFAULT_AI_CLASSIFICATION_LIMIT: u32 = 100;
 
 #[derive(Clone, Default)]
 pub struct AIClassificationCancellationToken {
+    transition: Arc<std::sync::Mutex<()>>,
     cancel: Arc<AtomicBool>,
     running: Arc<AtomicBool>,
 }
 
 impl AIClassificationCancellationToken {
     pub(crate) fn begin(&self) -> Result<AIClassificationRunGuard, String> {
+        let _transition = self.transition.lock().unwrap_or_else(|e| e.into_inner());
         self.running
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Relaxed)
             .map_err(|_| "Another AI classification job is already running.".to_string())?;
         self.cancel.store(false, Ordering::Release);
         Ok(AIClassificationRunGuard {
+            cancel: Arc::clone(&self.cancel),
             running: Arc::clone(&self.running),
         })
     }
 
     pub fn cancel_for_lifecycle(&self) {
+        let _transition = self.transition.lock().unwrap_or_else(|e| e.into_inner());
         self.cancel.store(true, Ordering::Release);
     }
 }
 
 pub(crate) struct AIClassificationRunGuard {
+    cancel: Arc<AtomicBool>,
     running: Arc<AtomicBool>,
+}
+
+impl AIClassificationRunGuard {
+    pub(crate) fn cancelled(&self) -> bool {
+        self.cancel.load(Ordering::Acquire)
+    }
 }
 
 impl Drop for AIClassificationRunGuard {
@@ -329,15 +340,27 @@ fn queue_classification(
     db: &Database,
     targets: &[IndexedFileRow],
     force: bool,
+    guard: &AIClassificationRunGuard,
 ) -> Result<ClassificationAdmission, DbError> {
     let scanned = targets.len() as i64;
     let mut conn = db.conn()?;
-    let tx = conn.transaction()?;
+    // Acquire SQLite's writer slot before checking cancellation. A cancellation
+    // that races this check must then see these inserts in its queue update.
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let check = || {
+        if guard.cancelled() {
+            Err(DbError::Validation("ai_classification_cancelled".into()))
+        } else {
+            Ok(())
+        }
+    };
+    check()?;
     let admission = crate::global_index::enqueue_managed_ai_for_library_files(
         &tx,
         targets.iter().map(|row| row.id.as_str()),
         force,
     )?;
+    check()?;
     let queued = admission.queued as i64;
     tx.commit()?;
     if queued > 0 {
@@ -380,7 +403,7 @@ pub async fn classify_files_with_ai<R: Runtime>(
             .unwrap_or(false);
         let targets = collect_ai_classification_targets(&db, &scope, options.as_ref(), &settings)
             .map_err(string_error)?;
-        queue_classification(&db, &targets, force).map_err(string_error)
+        queue_classification(&db, &targets, force, &_guard).map_err(string_error)
     })
     .await
     .map_err(|error| error.to_string())?
@@ -410,7 +433,7 @@ pub async fn classify_selected_files_with_ai<R: Runtime>(
         }
         let targets =
             collect_selected_ai_classification_targets(&db, &file_ids).map_err(string_error)?;
-        queue_classification(&db, &targets, true).map_err(string_error)
+        queue_classification(&db, &targets, true, &_guard).map_err(string_error)
     })
     .await
     .map_err(|error| error.to_string())?
@@ -423,7 +446,11 @@ pub fn cancel_ai_classification<R: Runtime>(
     cancellation: State<'_, AIClassificationCancellationToken>,
 ) -> Result<(), String> {
     require_main_window(&window)?;
-    cancellation.cancel.store(true, Ordering::SeqCst);
+    let _transition = cancellation
+        .transition
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    cancellation.cancel.store(true, Ordering::Release);
     db.cancel_managed_ai_queue()
         .map(|_| ())
         .map_err(|error| error.to_string())

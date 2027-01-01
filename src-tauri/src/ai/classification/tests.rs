@@ -2414,6 +2414,21 @@ fn enabled_settings() -> AISettings {
     }
 }
 
+#[test]
+fn late_classification_admission_is_cancelled_before_it_touches_the_queue() {
+    let db = test_db();
+    let token = AIClassificationCancellationToken::default();
+    let guard = token.begin().unwrap();
+    token.cancel_for_lifecycle();
+    assert!(
+        matches!(queue_classification(&db, &[], true, &guard), Err(DbError::Validation(reason)) if reason == "ai_classification_cancelled")
+    );
+    assert!(token.begin().is_err());
+    drop(guard);
+    let next = token.begin().unwrap();
+    assert!(!next.cancelled());
+}
+
 fn test_db() -> Database {
     Database::open(test_db_path()).expect("open test database")
 }

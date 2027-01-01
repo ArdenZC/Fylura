@@ -97,6 +97,7 @@ function operationRestoreStatusLabel(log: OperationLog, t: Translator) {
 }
 
 function batchStateLabel(value: OperationHistoryBatch["executionState"] | OperationHistoryBatch["restoreState"], t: Translator) {
+  if (value === "manual_review") return t("historyStatusManualReview");
   if (value === "success") return t("historyStatusSuccess");
   if (value === "partial") return t("historyStatusPartial");
   if (value === "failed") return t("historyStatusFailed");

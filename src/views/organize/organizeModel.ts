@@ -9,9 +9,11 @@ export interface OperationResultSummary {
   success: number;
   skipped: number;
   failed: number;
+  manualReview: number;
+  pending: number;
   restorable: number;
 }
-export type OperationResultState = "success" | "partial" | "failed" | "canceled" | "no-changes";
+export type OperationResultState = "success" | "partial" | "failed" | "canceled" | "no-changes" | "manual_review" | "pending";
 
 export type OrganizationGroupInclusionState = "none" | "partial" | "all";
 export type OrganizationGroupInclusionAction = "accepted" | "undecided" | null;
@@ -88,17 +90,25 @@ export function validateOrganizeFileNameForOriginal(originalName: string, name: 
 }
 
 export function summarizeOperationLogs(logs: readonly OperationLog[]): OperationResultSummary {
-  return {
-    success: logs.filter((log) => log.status === "success").length,
-    skipped: logs.filter((log) => log.status === "skipped").length,
-    failed: logs.filter((log) => log.status === "failed").length,
-    restorable: logs.filter((log) => log.status === "success" && (log.can_restore || log.can_undo)).length
-  };
+  const summary = { success: 0, skipped: 0, failed: 0, manualReview: 0, pending: 0, restorable: 0 };
+  for (const log of logs) {
+    if (log.status === "manual_review" || log.restore_status === "manual_review") summary.manualReview++;
+    else if (log.status === "pending" || log.restore_status === "pending") summary.pending++;
+    else if (log.status === "success") {
+      summary.success++;
+      if (log.restore_status === "not_restored" && (log.can_restore || log.can_undo)) summary.restorable++;
+    } else if (log.status === "failed") summary.failed++;
+    else if (log.status === "skipped") summary.skipped++;
+    else summary.manualReview++;
+  }
+  return summary;
 }
 
 export function operationResultState(summary: OperationResultSummary, apiFailed = false): OperationResultState {
-  if (apiFailed && summary.success === 0) return "failed";
-  if (summary.success > 0 && (summary.failed > 0 || summary.skipped > 0)) return "partial";
+  if (summary.success > 0 && (apiFailed || summary.failed || summary.skipped || summary.manualReview || summary.pending)) return "partial";
+  if (summary.manualReview > 0) return "manual_review";
+  if (summary.pending > 0) return "pending";
+  if (apiFailed) return "failed";
   if (summary.success > 0) return "success";
   if (summary.failed > 0) return "failed";
   if (summary.skipped > 0) return "canceled";

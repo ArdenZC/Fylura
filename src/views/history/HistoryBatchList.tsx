@@ -5,9 +5,10 @@ import type { OperationLog } from "../../types/domain";
 import { formatCount } from "../../i18n";
 import { cn, selectedFocusSurface } from "../../utils/tw";
 import { compactPath, formatDisplayPath, displayPathWithoutNamespace } from "../../utils/viewHelpers";
-import { historyTime, operationTypeLabel, type OperationHistoryBatch } from "./historyModel";
+import { historyTime, isNoOpLog, operationTypeLabel, type OperationHistoryBatch } from "./historyModel";
 
 function executionStateLabel(batch: OperationHistoryBatch, t: Translator) {
+  if (batch.executionState === "manual_review") return t("historyStatusManualReview");
   if (batch.executionState === "partial") return t("historyStatusPartial");
   if (batch.executionState === "failed") return t("historyStatusFailed");
   if (batch.executionState === "skipped") return t("historyStatusSkipped");
@@ -92,7 +93,8 @@ export function HistoryBatchList({
         const opType = first?.operation_type ?? "";
         const isTrashOp = opType === "move_to_trash" || opType === "move_to_system_trash";
         const semanticTitle = `${first ? operationTypeLabel(first, t) : t("historyOperationSourceUnknown")} · ${formatCount(t, batch.total, { zero: "historyBatchItemsZero", one: "historyBatchItemsOne", other: "historyBatchItemsOther" })}`;
-        const issueCount = batch.failed + batch.skipped + batch.pending + batch.noOp;
+        const reviewCount = batch.logs.filter((log) => log.status === "manual_review" || log.restore_status === "manual_review").length;
+        const issueCount = batch.logs.filter((log) => log.status !== "success" || log.restore_status === "manual_review" || isNoOpLog(log)).length;
         const formattedTime = relativeHistoryTime(batch.createdAt, t);
         return (
           <div
@@ -135,6 +137,7 @@ export function HistoryBatchList({
                 <span className="zc-history-pill">{executionStateLabel(batch, t)}</span>
                 {batch.restoreState === "restored" || batch.restoreState === "partially_restored" ? <span className="zc-history-pill">{restoreStateLabel(batch, t)}</span> : null}
                 {batch.restorable > 0 ? <span className="zc-history-pill is-accent">{batch.restorable} {t("restorable")}</span> : null}
+                {reviewCount > 0 && batch.executionState !== "manual_review" ? <span className="zc-history-pill is-warn">{t("historyStatusManualReview")} {reviewCount}</span> : null}
                 {issueCount > 0 ? <span className="zc-history-pill is-warn">{t("historyFilterNeedsAttention")} {issueCount}</span> : null}
               </div>
             </div>

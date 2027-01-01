@@ -119,6 +119,9 @@ export const operationApi = {
   getManualRenameOperationPreview(fileId: string, newName: string): Promise<OperationPreview> {
     return invokeCommand<OperationPreview>("get_manual_rename_operation_preview", { fileId, newName });
   },
+  getManualRenameOperationPreviews(rows: { fileId: string; name: string }[]): Promise<({ Ok: OperationPreview } | { Err: string })[]> {
+    return invokeCommand("get_manual_rename_operation_previews", { rows: rows.map(row => [row.fileId, row.name]) });
+  },
   getPermanentDeleteOperationPreview(fileId: string): Promise<OperationPreview> {
     return invokeCommand<OperationPreview>("get_permanent_delete_operation_preview", { fileId });
   },

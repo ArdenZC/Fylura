@@ -184,6 +184,45 @@ pub fn capture_namespace_identity_only(
     .into_expected())
 }
 
+/// After verification through the still-open claim handle, check the
+/// directory entry against that handle. This function never authorizes an
+/// independent copy, a new claim, or historical recovery.
+pub(crate) fn verified_claim_path_matches(
+    verified: &ExpectedFileIdentity,
+    path: &Path,
+    cancel: Option<&AtomicBool>,
+    retained_regular_file: bool,
+) -> Result<bool, IdentityError> {
+    #[cfg(windows)]
+    if retained_regular_file
+        && verified.full_hash.is_some()
+        && verified.modified_ns.is_some()
+        && verified
+            .platform_file_id
+            .as_deref()
+            .is_some_and(|id| !id.is_empty() && id != "0")
+        && verified
+            .platform_volume_id
+            .as_deref()
+            .is_some_and(|id| !id.is_empty() && id != "0")
+    {
+        ensure_supported_entry(path)?;
+        let actual = capture_namespace_identity_only(path, cancel)?;
+        return Ok(verified.platform_volume_id == actual.platform_volume_id
+            && verified.platform_file_id == actual.platform_file_id
+            && verified.size == actual.size
+            && verified.modified_ns == actual.modified_ns);
+    }
+    #[cfg(not(windows))]
+    let _ = retained_regular_file;
+    let observed = if verified.full_hash.is_some() || verified.sample_hash.is_some() {
+        capture_namespace_identity(path, cancel)
+    } else {
+        capture_namespace_identity_only(path, cancel)
+    }?;
+    Ok(identity_matches(verified, &observed))
+}
+
 pub fn identity_matches(expected: &ExpectedFileIdentity, actual: &ExpectedFileIdentity) -> bool {
     identity_components_match(expected, actual)
         && modified_time_matches(expected.modified_ns, actual.modified_ns)
@@ -364,15 +403,30 @@ fn file_hasher(size: u64) -> blake3::Hasher {
     hasher
 }
 
+/// Establish read permission and sharing without consuming any file bytes.
+/// A deferred digest never substitutes for a denied read handle.
+pub(crate) fn probe_file_read(path: &Path) -> Result<(), IdentityError> {
+    ensure_supported_entry(path)?;
+    with_hash_file(path, |file| {
+        if !file.metadata()?.is_file() {
+            return Err(IdentityError::UnsupportedFileType);
+        }
+        Ok(())
+    })
+}
+
 /// Reads at most the admitted size, without the sample hash's tail reread.
 /// A changing file or an interrupted read must never publish a partial digest.
 pub(crate) fn bounded_file_hash(
     path: &Path,
-    size: u64,
+    expected: &super::physical::PhysicalFileIdentity,
     stopped: impl Fn() -> bool,
 ) -> Result<String, IdentityError> {
     ensure_supported_entry(path)?;
+    let size = expected.size;
     with_hash_file(path, |mut file| {
+        #[cfg(windows)]
+        super::physical::verify_content_handle(path, &file, expected)?;
         let before = file.metadata()?;
         if !before.is_file() || before.len() != size {
             return Err(IdentityError::UnsupportedFileType);
@@ -399,6 +453,8 @@ pub(crate) fn bounded_file_hash(
         if before.modified()? != after.modified()? || after.len() != size {
             return Err(io::Error::from(io::ErrorKind::InvalidData).into());
         }
+        #[cfg(windows)]
+        super::physical::verify_content_handle(path, &file, expected)?;
         Ok(hasher.finalize().to_hex().to_string())
     })
 }
@@ -1150,17 +1206,20 @@ mod tests {
         let path = root.join("large.bin");
         let size = 3 * HASH_BUFFER_SIZE + 1;
         fs::write(&path, vec![b'a'; size]).unwrap();
-        let size = size as u64;
+        let mut observed = crate::fs_safety::capture_source_object_identity(&path).unwrap();
         let expected = capture_identity(&path, None).unwrap();
         assert_eq!(
-            Some(bounded_file_hash(&path, size, || false).unwrap()),
+            Some(bounded_file_hash(&path, &observed, || false).unwrap()),
             expected.full_hash
         );
-        assert!(bounded_file_hash(&path, size - 1, || false).is_err());
-        assert!(bounded_file_hash(&path, size + 1, || false).is_err());
+        observed.size -= 1;
+        assert!(bounded_file_hash(&path, &observed, || false).is_err());
+        observed.size += 2;
+        assert!(bounded_file_hash(&path, &observed, || false).is_err());
+        observed.size -= 1;
         let checks = std::cell::Cell::new(0);
         assert!(matches!(
-            bounded_file_hash(&path, size, || {
+            bounded_file_hash(&path, &observed, || {
                 checks.set(checks.get() + 1);
                 checks.get() == 2
             }),

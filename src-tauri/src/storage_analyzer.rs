@@ -26,6 +26,9 @@ use std::{
 };
 use tauri::{AppHandle, Emitter, Manager, Runtime, State, WebviewWindow};
 
+mod trash_identity;
+use crate::fs_safety::atomic_move::AtomicMoveMethod;
+use trash_identity::*;
 pub(crate) mod usage;
 #[cfg(windows)]
 mod windows_usage;
@@ -1878,7 +1881,9 @@ pub fn move_cleanup_candidates_to_safe_trash_for_candidates(
         logs: Vec::new(),
     };
     let mut items = Vec::new();
-    let mut candidate_ids_by_item = HashMap::<String, String>::new();
+    // Keep the live volume proof for this attempt. Historical Windows
+    // journals do not use the macOS source-volume provenance field.
+    let mut prepared = Vec::new();
 
     for (index, id) in ids.into_iter().enumerate() {
         let Some(candidate) = by_id.get(id.as_str()) else {
@@ -2030,7 +2035,7 @@ pub fn move_cleanup_candidates_to_safe_trash_for_candidates(
             claim_platform_file_id: fingerprint.platform_file_id.clone(),
             claim_full_hash: fingerprint.full_hash.clone(),
         };
-        candidate_ids_by_item.insert(item.id.clone(), candidate.id.clone());
+        prepared.push((candidate.id.clone(), fingerprint.platform_volume_id));
         items.push(item);
     }
 
@@ -2052,7 +2057,7 @@ pub fn move_cleanup_candidates_to_safe_trash_for_candidates(
             format!("failed to persist safe-trash journal before moving files: {error}")
         })?;
 
-        for item in &mut items {
+        for (item, (candidate_id, source_volume)) in items.iter_mut().zip(prepared) {
             let move_result = {
                 let original_path = item.original_path.clone();
                 let trash_path = item.trash_path.clone();
@@ -2061,7 +2066,7 @@ pub fn move_cleanup_candidates_to_safe_trash_for_candidates(
                     modified_ns: item.source_modified_ns.clone(),
                     quick_hash: item.source_quick_hash.clone(),
                     full_hash: item.source_full_hash.clone(),
-                    platform_volume_id: item.source_platform_volume_id.clone(),
+                    platform_volume_id: source_volume.clone(),
                     platform_file_id: item.source_platform_file_id.clone(),
                 };
                 let claim_path = item.source_claim_path.clone();
@@ -2114,12 +2119,8 @@ pub fn move_cleanup_candidates_to_safe_trash_for_candidates(
                 result
             };
             let (status, log_status, message) = match move_result {
-                Ok(()) => {
-                    match safe_trash_operation_fingerprint(
-                        Path::new(&item.trash_path),
-                        item.source_full_hash.as_deref(),
-                        item.source_quick_hash.as_deref(),
-                    ) {
+                Ok(method) => {
+                    match verified_trash_destination(item, method, source_volume.as_deref()) {
                         Ok(trash_fingerprint)
                             if trash_fingerprint.size == item.size
                                 && trash_fingerprint.quick_hash == item.source_quick_hash
@@ -2205,7 +2206,7 @@ pub fn move_cleanup_candidates_to_safe_trash_for_candidates(
                 format!("safe-trash item moved but journal update failed: {error}")
             })?;
             result.logs.push(CleanupExecutionLog {
-                candidate_id: candidate_ids_by_item.get(&item.id).cloned(),
+                candidate_id: Some(candidate_id),
                 path: item.original_path.clone(),
                 name: item.name.clone(),
                 size: item.size,
@@ -4889,7 +4890,7 @@ fn move_path_to_safe_trash(
     planned_claim_path: Option<&Path>,
     phase_observer: Option<&mut crate::fs_safety::PhaseObserver<'_>>,
     actual_path_observer: Option<&mut crate::fs_safety::ActualPathObserver<'_>>,
-) -> Result<(), SafeTrashMutationError> {
+) -> Result<AtomicMoveMethod, SafeTrashMutationError> {
     move_path_with_copy_fallback(
         source,
         trash_path,
@@ -4918,6 +4919,7 @@ fn move_path_to_restore_location(
         None,
         SafeTrashOperation::Restore(cancel),
     )
+    .map(|_| ())
 }
 
 fn move_path_with_copy_fallback(
@@ -4928,7 +4930,7 @@ fn move_path_with_copy_fallback(
     phase_observer: Option<&mut crate::fs_safety::PhaseObserver<'_>>,
     actual_path_observer: Option<&mut crate::fs_safety::ActualPathObserver<'_>>,
     operation: SafeTrashOperation<'_>,
-) -> Result<(), SafeTrashMutationError> {
+) -> Result<AtomicMoveMethod, SafeTrashMutationError> {
     use crate::fs_safety::atomic_move::AtomicMoveOperation;
     let (operation, cancel) = match operation {
         SafeTrashOperation::MoveToTrash => (AtomicMoveOperation::Trash, None),
@@ -4982,395 +4984,8 @@ fn move_path_with_copy_fallback(
         operation,
         actual_path_observer,
     )
-    .map(|_| ())
+    .map(|outcome| outcome.method)
     .map_err(SafeTrashMutationError::Atomic)
-}
-
-fn safe_trash_operation_fingerprint(
-    path: &Path,
-    full_hash: Option<&str>,
-    quick_hash: Option<&str>,
-) -> Result<crate::file_ops::FileIdentityFingerprint, String> {
-    if full_hash.is_some() || quick_hash.is_some() || !cfg!(target_os = "macos") {
-        crate::file_ops::file_identity_fingerprint(path)
-    } else {
-        crate::file_ops::file_namespace_fingerprint(path)
-    }
-}
-
-fn cleanup_physical_identity_matches(
-    expected_volume: Option<&str>,
-    expected_file: Option<&str>,
-    actual: &crate::file_ops::FileIdentityFingerprint,
-) -> bool {
-    if cfg!(target_os = "macos") {
-        return matches!(
-            (
-                expected_volume,
-                expected_file,
-                actual.platform_volume_id.as_deref(),
-                actual.platform_file_id.as_deref(),
-            ),
-            (Some(expected_volume), Some(expected_file), Some(actual_volume), Some(actual_file))
-                if expected_volume == actual_volume && expected_file == actual_file
-        );
-    }
-
-    expected_volume.is_none_or(|expected| actual.platform_volume_id.as_deref() == Some(expected))
-        && expected_file.is_none_or(|expected| actual.platform_file_id.as_deref() == Some(expected))
-}
-
-fn cleanup_has_explicit_macos_identity_provenance(item: &CleanupTrashItem) -> bool {
-    // Schema 35 makes the source volume the persisted proof that the
-    // physical IDs came from an explicit macOS capture. Trash/Claim IDs
-    // alone are historical evidence and cannot establish that provenance.
-    !cfg!(target_os = "macos") || item.source_platform_volume_id.is_some()
-}
-
-fn cleanup_claim_source_volume_id(item: &CleanupTrashItem) -> Option<&str> {
-    if matches!(
-        item.identity_status.as_str(),
-        "restore_pending" | "restore_pending_recovery"
-    ) {
-        item.trash_platform_volume_id.as_deref()
-    } else {
-        item.source_platform_volume_id.as_deref()
-    }
-}
-
-fn safe_trash_identity_matches(item: &CleanupTrashItem, path: &Path) -> bool {
-    if item.identity_status != "verified" {
-        return false;
-    }
-    if !cleanup_has_explicit_macos_identity_provenance(item) {
-        return false;
-    }
-    if !cfg!(target_os = "macos") && item.trash_full_hash.is_none() {
-        return false;
-    }
-    let Ok(actual) = safe_trash_operation_fingerprint(
-        path,
-        item.trash_full_hash.as_deref(),
-        item.trash_quick_hash.as_deref(),
-    ) else {
-        return false;
-    };
-    if actual.size != item.size
-        || item
-            .trash_full_hash
-            .as_deref()
-            .is_some_and(|expected| actual.full_hash.as_deref() != Some(expected))
-    {
-        return false;
-    }
-    if let Some(expected_quick_hash) = item.trash_quick_hash.as_deref() {
-        if actual.quick_hash.as_deref() != Some(expected_quick_hash) {
-            return false;
-        }
-    }
-    cleanup_physical_identity_matches(
-        item.trash_platform_volume_id.as_deref(),
-        item.trash_platform_file_id.as_deref(),
-        &actual,
-    )
-}
-
-fn safe_trash_restore_source_identity_check(
-    item: &CleanupTrashItem,
-    path: &Path,
-) -> Result<bool, crate::recovery::RecoveryFailure> {
-    if item.identity_status != "verified" {
-        return Err(crate::recovery::RecoveryFailure::new(
-            crate::recovery::RecoveryErrorCode::ManualReviewRequired,
-            "Safe Trash item has no verified identity fingerprint",
-        ));
-    }
-    if !cleanup_has_explicit_macos_identity_provenance(item) {
-        return Err(crate::recovery::RecoveryFailure::new(
-            crate::recovery::RecoveryErrorCode::RestoreSourceIdentityUnreadable,
-            "Safe Trash item lacks explicit macOS source identity provenance",
-        ));
-    }
-    if !cfg!(target_os = "macos") && item.trash_full_hash.is_none() {
-        return Err(crate::recovery::RecoveryFailure::new(
-            crate::recovery::RecoveryErrorCode::ClaimIdentityUnreadable,
-            "Safe Trash item full hash is missing",
-        ));
-    }
-    let actual = safe_trash_operation_fingerprint(
-        path,
-        item.trash_full_hash.as_deref(),
-        item.trash_quick_hash.as_deref(),
-    )
-    .map_err(|error| {
-        crate::recovery::RecoveryFailure::new(
-            crate::recovery::RecoveryErrorCode::ClaimIdentityUnreadable,
-            format!("Safe Trash item identity could not be read: {error}"),
-        )
-    })?;
-    let matches = actual.size == item.size
-        && item
-            .trash_quick_hash
-            .as_deref()
-            .is_none_or(|expected| actual.quick_hash.as_deref() == Some(expected))
-        && item
-            .trash_full_hash
-            .as_deref()
-            .is_none_or(|expected| actual.full_hash.as_deref() == Some(expected))
-        && cleanup_physical_identity_matches(
-            item.trash_platform_volume_id.as_deref(),
-            item.trash_platform_file_id.as_deref(),
-            &actual,
-        );
-    if !matches {
-        return Err(crate::recovery::RecoveryFailure::new(
-            crate::recovery::RecoveryErrorCode::ClaimIdentityMismatch,
-            "Safe Trash item identity changed; automatic restore is blocked for manual review",
-        ));
-    }
-    let metadata = fs::symlink_metadata(path).map_err(|error| {
-        crate::recovery::RecoveryFailure::new(
-            crate::recovery::RecoveryErrorCode::ClaimIdentityUnreadable,
-            format!("Safe Trash item type could not be read: {error}"),
-        )
-    })?;
-    Ok(metadata.is_dir())
-}
-
-fn safe_trash_restore_identity_check(
-    item: &CleanupTrashItem,
-    path: &Path,
-    expected_is_dir: bool,
-) -> Result<(), crate::recovery::RecoveryFailure> {
-    if !cfg!(target_os = "macos") && item.trash_full_hash.is_none() {
-        return Err(crate::recovery::RecoveryFailure::new(
-            crate::recovery::RecoveryErrorCode::TargetCommittedIdentityUnreadable,
-            "Safe Trash restore identity is incomplete",
-        ));
-    }
-    let actual = safe_trash_operation_fingerprint(
-        path,
-        item.trash_full_hash.as_deref(),
-        item.trash_quick_hash.as_deref(),
-    )
-    .map_err(|error| {
-        crate::recovery::RecoveryFailure::new(
-            crate::recovery::RecoveryErrorCode::TargetCommittedIdentityUnreadable,
-            format!("restored target identity could not be read: {error}"),
-        )
-    })?;
-    let actual_is_dir = fs::symlink_metadata(path)
-        .map(|metadata| metadata.is_dir())
-        .map_err(|error| {
-            crate::recovery::RecoveryFailure::new(
-                crate::recovery::RecoveryErrorCode::TargetCommittedIdentityUnreadable,
-                format!("restored target type could not be read: {error}"),
-            )
-        })?;
-    safe_trash_restore_target_identity_matches(
-        item,
-        &actual,
-        actual_is_dir,
-        expected_is_dir,
-        item.trash_full_hash.as_deref().unwrap_or_default(),
-    )
-}
-
-fn safe_trash_restore_target_identity_matches(
-    item: &CleanupTrashItem,
-    actual: &crate::file_ops::FileIdentityFingerprint,
-    actual_is_dir: bool,
-    expected_is_dir: bool,
-    expected_hash: &str,
-) -> Result<(), crate::recovery::RecoveryFailure> {
-    if actual.size != item.size || actual_is_dir != expected_is_dir {
-        return Err(crate::recovery::RecoveryFailure::new(
-            crate::recovery::RecoveryErrorCode::TargetCommittedIdentityMismatch,
-            "restored target content or object type does not match the Safe Trash journal",
-        ));
-    }
-    if !expected_hash.is_empty() {
-        let Some(actual_full_hash) = actual.full_hash.as_deref() else {
-            return Err(crate::recovery::RecoveryFailure::new(
-                crate::recovery::RecoveryErrorCode::TargetCommittedIdentityUnreadable,
-                "restored target full hash could not be read",
-            ));
-        };
-        if actual_full_hash != expected_hash {
-            return Err(crate::recovery::RecoveryFailure::new(
-                crate::recovery::RecoveryErrorCode::TargetCommittedIdentityMismatch,
-                "restored target full hash does not match the Safe Trash journal",
-            ));
-        }
-    }
-    if let Some(expected_quick_hash) = item.trash_quick_hash.as_deref() {
-        let Some(actual_quick_hash) = actual.quick_hash.as_deref() else {
-            return Err(crate::recovery::RecoveryFailure::new(
-                crate::recovery::RecoveryErrorCode::TargetCommittedIdentityUnreadable,
-                "restored target quick hash could not be read",
-            ));
-        };
-        if actual_quick_hash != expected_quick_hash {
-            return Err(crate::recovery::RecoveryFailure::new(
-                crate::recovery::RecoveryErrorCode::TargetCommittedIdentityMismatch,
-                "restored target quick hash does not match the Safe Trash journal",
-            ));
-        }
-    }
-
-    let volume_relation = match (
-        item.trash_platform_volume_id.as_deref(),
-        actual.platform_volume_id.as_deref(),
-    ) {
-        (Some(expected), Some(actual)) if expected == actual => Some(true),
-        (Some(_), Some(_)) => Some(false),
-        _ => None,
-    };
-    if volume_relation == Some(true) {
-        if item.trash_platform_file_id.is_none() || actual.platform_file_id.is_none() {
-            return Err(crate::recovery::RecoveryFailure::new(
-                crate::recovery::RecoveryErrorCode::TargetCommittedIdentityUnreadable,
-                "restored target file identity is unavailable on a proven same-volume restore",
-            ));
-        }
-        if !cleanup_physical_identity_matches(
-            item.trash_platform_volume_id.as_deref(),
-            item.trash_platform_file_id.as_deref(),
-            actual,
-        ) {
-            return Err(crate::recovery::RecoveryFailure::new(
-                crate::recovery::RecoveryErrorCode::TargetCommittedIdentityMismatch,
-                "restored target physical identity does not match the same-volume Safe Trash journal",
-            ));
-        }
-    }
-    Ok(())
-}
-
-fn pending_safe_trash_source_identity_matches(
-    item: &CleanupTrashItem,
-    path: &Path,
-) -> Result<bool, ()> {
-    if !cleanup_has_explicit_macos_identity_provenance(item) {
-        return Err(());
-    }
-    if !cfg!(target_os = "macos") && item.source_full_hash.is_none() {
-        return Err(());
-    }
-    let actual = safe_trash_operation_fingerprint(
-        path,
-        item.source_full_hash.as_deref(),
-        item.source_quick_hash.as_deref(),
-    )
-    .map_err(|_| ())?;
-    if actual.size != item.size
-        || item
-            .source_full_hash
-            .as_deref()
-            .is_some_and(|expected| actual.full_hash.as_deref() != Some(expected))
-    {
-        return Ok(false);
-    }
-    if let Some(expected_quick_hash) = item.source_quick_hash.as_deref() {
-        if actual.quick_hash.as_deref() != Some(expected_quick_hash) {
-            return Ok(false);
-        }
-    }
-    if !cleanup_physical_identity_matches(
-        item.source_platform_volume_id.as_deref(),
-        item.source_platform_file_id.as_deref(),
-        &actual,
-    ) {
-        return Ok(false);
-    }
-    Ok(true)
-}
-
-fn pending_safe_trash_target_identity_matches(
-    item: &CleanupTrashItem,
-    path: &Path,
-) -> Result<bool, ()> {
-    if !cleanup_has_explicit_macos_identity_provenance(item) {
-        return Err(());
-    }
-    let expected_hash = item
-        .trash_full_hash
-        .as_deref()
-        .or(item.source_full_hash.as_deref());
-    if !cfg!(target_os = "macos") && expected_hash.is_none() {
-        return Err(());
-    }
-    let actual = safe_trash_operation_fingerprint(
-        path,
-        expected_hash,
-        item.trash_quick_hash
-            .as_deref()
-            .or(item.source_quick_hash.as_deref()),
-    )
-    .map_err(|_| ())?;
-    if actual.size != item.size
-        || expected_hash.is_some_and(|expected| actual.full_hash.as_deref() != Some(expected))
-    {
-        return Ok(false);
-    }
-    if let Some(expected_quick_hash) = item.trash_quick_hash.as_deref() {
-        if actual.quick_hash.as_deref() != Some(expected_quick_hash) {
-            return Ok(false);
-        }
-    }
-    if !cleanup_physical_identity_matches(
-        item.trash_platform_volume_id.as_deref(),
-        item.trash_platform_file_id.as_deref(),
-        &actual,
-    ) {
-        return Ok(false);
-    }
-    Ok(true)
-}
-
-fn pending_safe_trash_claim_identity_matches(
-    item: &CleanupTrashItem,
-    path: &Path,
-) -> Result<bool, ()> {
-    if !cleanup_has_explicit_macos_identity_provenance(item) {
-        return Err(());
-    }
-    let restore_claim = matches!(
-        item.identity_status.as_str(),
-        "restore_pending" | "restore_pending_recovery"
-    );
-    let expected_hash = item.claim_full_hash.as_deref().or(if restore_claim {
-        item.trash_full_hash.as_deref()
-    } else {
-        item.source_full_hash.as_deref()
-    });
-    if !cfg!(target_os = "macos") && expected_hash.is_none() {
-        return Err(());
-    }
-    let expected_quick_hash = if restore_claim {
-        item.trash_quick_hash
-            .as_deref()
-            .or(item.source_quick_hash.as_deref())
-    } else {
-        item.source_quick_hash.as_deref()
-    };
-    let actual = safe_trash_operation_fingerprint(path, expected_hash, expected_quick_hash)
-        .map_err(|_| ())?;
-    if actual.size != item.size
-        || expected_hash.is_some_and(|expected| actual.full_hash.as_deref() != Some(expected))
-    {
-        return Ok(false);
-    }
-    if let Some(expected_quick_hash) = expected_quick_hash {
-        if actual.quick_hash.as_deref() != Some(expected_quick_hash) {
-            return Ok(false);
-        }
-    }
-    Ok(cleanup_physical_identity_matches(
-        cleanup_claim_source_volume_id(item),
-        item.claim_platform_file_id.as_deref(),
-        &actual,
-    ))
 }
 
 fn default_scan_roots() -> Vec<PathBuf> {
@@ -5977,6 +5592,55 @@ mod temp_safety_tests {
             object_type_mismatch.code,
             crate::recovery::RecoveryErrorCode::TargetCommittedIdentityMismatch
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn same_volume_trash_rejects_equal_content_substitution_after_move() {
+        let root = std::env::temp_dir().join(format!(
+            "trash-identity-{}-{}",
+            std::process::id(),
+            current_timestamp_ms()
+        ));
+        fs::create_dir(&root).unwrap();
+        let source = root.join("original.txt");
+        let target = root.join("trash.txt");
+        fs::write(&source, b"equal bytes").unwrap();
+        let modified = fs::metadata(&source).unwrap().modified().unwrap();
+        let proof = crate::file_ops::file_identity_fingerprint(&source).unwrap();
+        let mut item = safe_trash_restore_test_item();
+        item.trash_path = target.to_string_lossy().into_owned();
+        item.size = proof.size;
+        item.source_modified_ns = proof.modified_ns.map(|ns| ns.to_string());
+        item.source_platform_volume_id = None;
+        item.source_platform_file_id = proof.platform_file_id;
+        item.source_quick_hash = proof.quick_hash;
+        item.source_full_hash = proof.full_hash;
+        let volume = proof.platform_volume_id.as_deref();
+        fs::rename(&source, &target).unwrap();
+        let same = AtomicMoveMethod::SameVolumeNoReplace;
+        assert_eq!(
+            verified_trash_destination(&item, same, volume)
+                .unwrap()
+                .full_hash,
+            item.source_full_hash
+        );
+        fs::rename(&target, &source).unwrap();
+        fs::write(&target, b"equal bytes").unwrap();
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&target)
+            .unwrap()
+            .set_modified(modified)
+            .unwrap();
+        assert_eq!(fs::metadata(&target).unwrap().modified().unwrap(), modified);
+        assert!(verified_trash_destination(&item, same, volume).is_err());
+        fs::write(&target, b"other bytes").unwrap();
+        let independent =
+            verified_trash_destination(&item, AtomicMoveMethod::CrossVolumeCopyCommit, volume)
+                .unwrap();
+        assert_ne!(independent.full_hash, item.source_full_hash);
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

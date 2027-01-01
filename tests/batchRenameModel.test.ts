@@ -74,7 +74,8 @@ describe("FL-19 batch rename model", () => {
   it("rejects invalid, unsafe, and unchanged names and builds Keep Both names", () => {
     expect(validateBatchRenameName("old.txt", "  ")).toBe("empty");
     expect(validateBatchRenameName("old.txt", "../new.txt")).toBe("unsafe");
-    expect(validateBatchRenameName("old.txt", "OLD.TXT")).toBe("unchanged");
+    expect(validateBatchRenameName("old.txt", "old.txt")).toBe("unchanged");
+    expect(validateBatchRenameName("old.txt", "OLD.TXT")).toBeNull();
     expect(keepBothCandidate("报告.final.zip", 2)).toBe("报告.final (2).zip");
   });
 
@@ -86,6 +87,8 @@ describe("FL-19 batch rename model", () => {
     ];
     expect(duplicateBatchRenameFileIds(duplicateRows, new Set())).toEqual(new Set(["a", "b"]));
     expect(duplicateBatchRenameFileIds(duplicateRows, new Set(["b"]))).toEqual(new Set());
+    const separate = duplicateRows.map(row => ({ ...row, displayDirectory: "/parent/" + row.fileId }));
+    expect(duplicateBatchRenameFileIds(separate, new Set())).toEqual(new Set());
   });
 
   it("accepts only an explicit loaded selection of 2 through 500 regular current files", () => {

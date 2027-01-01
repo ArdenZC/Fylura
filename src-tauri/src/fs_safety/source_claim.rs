@@ -950,11 +950,12 @@ fn verify_new_claim(
 ) -> Result<ExpectedFileIdentity, SourceClaimError> {
     let actual = claim.current_identity(cancel)?;
     let expected = &claim.expected_identity;
-    let claim_path_identity = if expected.full_hash.is_some() || expected.sample_hash.is_some() {
-        identity::capture_namespace_identity(&claim.claim_path, cancel)
-    } else {
-        identity::capture_namespace_identity_only(&claim.claim_path, cancel)
-    }
+    let binding_matches = identity::verified_claim_path_matches(
+        &actual,
+        &claim.claim_path,
+        cancel,
+        matches!(claim.kind, ClaimedEntryKind::File) && claim.handle.is_some(),
+    )
     .map_err(map_identity_error)?;
     #[cfg(target_os = "macos")]
     let claim_physical_identity = crate::platform::macos::identity::MacPhysicalIdentity::from_at(
@@ -973,7 +974,7 @@ fn verify_new_claim(
     }
     let claim_mismatch = !identity::identity_matches(expected, &actual)
         || !identity::identity_matches(&claim.actual_identity, &actual)
-        || !identity::identity_matches(&claim.actual_identity, &claim_path_identity);
+        || !binding_matches;
     #[cfg(target_os = "macos")]
     let claim_mismatch =
         claim_mismatch || !claim.physical_identity.matches(claim_physical_identity);

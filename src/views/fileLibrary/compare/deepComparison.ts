@@ -57,8 +57,9 @@ export async function inspectRows(rows: ComparisonRow[], content: boolean, signa
     signal.throwIfAborted();
     const { left, right } = row;
     if (left && right && left.entryKind !== right.entryKind) row.status = "conflict";
-    else if (content && left?.entryKind === "file" && right?.entryKind === "file") {
+    else if (row.status !== "conflict" && content && left?.entryKind === "file" && right?.entryKind === "file") {
       row.status = left.materialization !== "local" || right.materialization !== "local" ? "unknown"
+        : left.size !== undefined && right.size !== undefined && left.size !== right.size ? "different"
         : await api.compareContent(left.entryRef, right.entryRef, signal).catch(() => "unknown" as const);
     }
     signal.throwIfAborted();

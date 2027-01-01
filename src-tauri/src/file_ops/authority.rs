@@ -30,6 +30,7 @@ pub(crate) fn resolve_execute_selections(
         }
     }
     let mut operations = Vec::with_capacity(request.operations.len());
+    let mut rename_targets = std::collections::HashSet::new();
     for selection in request.operations {
         let operation_fingerprint = selection.operation_fingerprint.trim();
         let expected_revision = selection.expected_revision.trim();
@@ -60,9 +61,15 @@ pub(crate) fn resolve_execute_selections(
                 .new_name
                 .as_deref()
                 .ok_or_else(|| OPERATION_PREVIEW_STALE.to_string())?;
-            let preview = db
-                .get_manual_rename_operation_preview(&selection.file_id, name)
-                .map_err(|_| OPERATION_PREVIEW_STALE.to_string())?;
+            let preview = if selection.id.starts_with("op-manual-rename-explicit-") {
+                db.explicit_rename_preview(&selection.file_id, name)
+            } else {
+                db.get_manual_rename_operation_preview(&selection.file_id, name)
+            }
+            .map_err(|_| OPERATION_PREVIEW_STALE.to_string())?;
+            if !rename_targets.insert(rename_destination_key(&preview.target_path)?) {
+                return Err("manual_file_target_exists".into());
+            }
             previews_by_identity.insert((preview.file_id.clone(), preview.id.clone()), preview);
         }
         let preview = previews_by_identity
@@ -81,12 +88,20 @@ pub(crate) fn resolve_execute_selections(
         let (original_name, indexed_extension, is_dir) = db
             .get_indexed_file_naming(&selection.file_id)
             .map_err(|error| error.to_string())?;
+        let extension_policy = if preview.id.starts_with("op-manual-rename-explicit-")
+            && preview.operation_type == "rename"
+            && selection.new_name.as_deref() == Some(&preview.new_name)
+        {
+            ExtensionChangePolicy::ExplicitlyAllow
+        } else {
+            ExtensionChangePolicy::Preserve
+        };
         let mut new_name = normalize_proposed_file_name(
             &original_name,
             &indexed_extension,
             &preview.new_name,
             is_dir,
-            ExtensionChangePolicy::Preserve,
+            extension_policy,
         )?;
         validate_safe_file_name(&new_name)?;
         let mut target_path = preview.target_path.clone();
@@ -96,7 +111,7 @@ pub(crate) fn resolve_execute_selections(
                 &indexed_extension,
                 &override_name,
                 is_dir,
-                ExtensionChangePolicy::Preserve,
+                extension_policy,
             )?;
             validate_safe_file_name(&normalized_override)?;
             let parent = Path::new(&target_path)
@@ -117,4 +132,54 @@ pub(crate) fn resolve_execute_selections(
         });
     }
     Ok(ExecuteMovesRequest { operations })
+}
+
+fn rename_destination_key(target: &str) -> Result<(String, String, PathBuf), String> {
+    let path = Path::new(target);
+    let parent = crate::fs_safety::VerifiedDirectory::open_existing(
+        path.parent().ok_or(OPERATION_PREVIEW_STALE)?,
+    )
+    .map_err(|_| OPERATION_PREVIEW_STALE)?;
+    let identity = parent.identity();
+    let name = path.file_name().ok_or(OPERATION_PREVIEW_STALE)?;
+    Ok((
+        identity.volume_id.clone(),
+        identity.file_id.clone(),
+        crate::path_identity::reservation_key(Path::new(name)),
+    ))
+}
+
+pub(crate) fn batch_rename_previews(
+    db: &Database,
+    rows: Vec<(String, String)>,
+) -> Result<Vec<Result<crate::db::OperationPreviewDto, String>>, String> {
+    let mut ids = std::collections::HashSet::new();
+    if rows.is_empty()
+        || rows.len() > 500
+        || rows
+            .iter()
+            .any(|(id, name)| id.is_empty() || name.len() > 2048 || !ids.insert(id))
+    {
+        return Err("transfer_rename_selection_invalid".into());
+    }
+    let mut targets = std::collections::HashMap::new();
+    let mut previews = Vec::with_capacity(rows.len());
+    for (id, name) in rows {
+        let mut result = db
+            .explicit_rename_preview(&id, &name)
+            .map_err(|e| e.to_string());
+        if let Ok(preview) = &result {
+            match rename_destination_key(&preview.target_path) {
+                Err(error) => result = Err(error),
+                Ok(key) => {
+                    if let Some(first) = targets.insert(key, previews.len()) {
+                        previews[first] = Err("manual_file_target_exists".into());
+                        result = Err("manual_file_target_exists".into());
+                    }
+                }
+            }
+        }
+        previews.push(result);
+    }
+    Ok(previews)
 }

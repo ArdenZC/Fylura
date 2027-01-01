@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { ListOrdered } from "lucide-react";
+import { tauriApi } from "../../../api/tauriApi";
 import type { OperationPreview } from "../../../types/domain";
 import type { Translator } from "../../../types/ui";
 import { buttonSubtle, cn } from "../../../utils/tw";
@@ -14,6 +15,18 @@ type Props = {
   t: Translator;
   onPreview: (previews: OperationPreview[]) => void;
 };
+
+async function previewNames(rows: { fileId: string; name: string }[]) {
+  const results = await tauriApi.getManualRenameOperationPreviews(rows);
+  const previews: Record<string, OperationPreview> = Object.create(null);
+  const errors: Record<string, string> = Object.create(null);
+  rows.forEach(({ fileId }, index) => {
+    const result = results[index];
+    if (result && "Ok" in result && result.Ok.fileId === fileId) previews[fileId] = result.Ok;
+    else errors[fileId] = result && "Err" in result ? result.Err : "transfer_preview_incomplete";
+  });
+  return { previews, errors };
+}
 
 export function BatchRenameAction({ source, renameAvailable, paneVisible, t, onPreview }: Props) {
   const triggerRef = useRef<HTMLButtonElement | null>(null);
@@ -49,6 +62,13 @@ export function BatchRenameAction({ source, renameAvailable, paneVisible, t, onP
       t={t}
       onClose={() => setOpen(false)}
       restoreFocus={() => triggerRef.current}
+      getPreviews={previewNames}
+      getPreview={async (fileId, name) => {
+        const batch = await previewNames([{ fileId, name }]);
+        const preview = batch.previews[fileId];
+        if (!preview) throw new Error(batch.errors[fileId] ?? "transfer_preview_incomplete");
+        return preview;
+      }}
       onPreview={continueToPreview}
     /> : null}
   </>;

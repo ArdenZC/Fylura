@@ -46,7 +46,13 @@ export type BatchRenamePreviewRow = {
   fileId: string;
   name: string;
   hasLocalError: boolean;
+  displayDirectory?: string;
 };
+
+// UI hint only. The backend reserves names against a verified parent handle.
+export function renameDisplayKey(directory: string | undefined, name: string) {
+  return JSON.stringify([directory ?? "", name.toLocaleLowerCase("en-US").normalize("NFC")]);
+}
 
 export function duplicateBatchRenameFileIds(
   rows: readonly BatchRenamePreviewRow[],
@@ -55,7 +61,7 @@ export function duplicateBatchRenameFileIds(
   const idsByTarget = new Map<string, string[]>();
   for (const row of rows) {
     if (skippedIds.has(row.fileId) || row.hasLocalError || !row.name) continue;
-    const key = row.name.normalize("NFC").toLocaleLowerCase("en-US");
+    const key = renameDisplayKey(row.displayDirectory, row.name);
     const ids = idsByTarget.get(key);
     if (ids) ids.push(row.fileId); else idsByTarget.set(key, [row.fileId]);
   }
@@ -121,7 +127,7 @@ export function buildBatchRenameName(name: string, index: number, template: Batc
 export function validateBatchRenameName(oldName: string, newName: string): "empty" | "unsafe" | "unchanged" | null {
   if (!newName.trim()) return "empty";
   if (newName !== newName.trim() || /[\\/\u0000-\u001f]/.test(newName)) return "unsafe";
-  if (oldName.toLocaleLowerCase("en-US") === newName.toLocaleLowerCase("en-US")) return "unchanged";
+  if (oldName === newName) return "unchanged";
   return null;
 }
 

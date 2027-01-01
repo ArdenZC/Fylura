@@ -1,29 +1,13 @@
-use crate::global_index::coordinator::{GlobalIndexError, GlobalIndexSink};
-use crate::global_index::models::{
-    GlobalEntryInput, GlobalSourceDescriptor, INDEX_STATUS_PERMISSION_REQUIRED,
-    PROVIDER_WINDOWS_RECURSIVE_FALLBACK,
-};
+use crate::global_index::coordinator::GlobalIndexError;
+#[cfg(test)]
+use crate::global_index::models::PROVIDER_WINDOWS_RECURSIVE_FALLBACK;
 use crate::global_index::wake::GlobalIndexWakeSlot;
 use notify::{recommended_watcher, Event, RecommendedWatcher, RecursiveMode, Watcher};
+#[cfg(test)]
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-
-#[derive(Default)]
-struct FallbackScanSummary {
-    inaccessible_directories: usize,
-    first_error: Option<String>,
-}
-
-impl FallbackScanSummary {
-    fn record(&mut self, path: &str, error: impl std::fmt::Display) {
-        self.inaccessible_directories += 1;
-        if self.first_error.is_none() {
-            self.first_error = Some(format!("recursive fallback cannot read {path}: {error}"));
-        }
-    }
-}
 
 /// Windows native indexing uses filesystem events only as a coalesced wake
 /// hint. Event paths are discarded and USN remains the row-change authority.
@@ -214,91 +198,6 @@ fn is_path_within(path: &Path, root: &Path) -> bool {
         || path
             .strip_prefix(&root)
             .is_some_and(|suffix| suffix.starts_with('\\'))
-}
-
-pub fn index_volume(
-    source: &GlobalSourceDescriptor,
-    sink: &mut dyn GlobalIndexSink,
-    cancel: &AtomicBool,
-) -> Result<(), GlobalIndexError> {
-    let mut batch = Vec::with_capacity(512);
-    let mut summary = FallbackScanSummary::default();
-    walk(
-        &source.volume.mount_path,
-        &source.volume.id,
-        &mut batch,
-        sink,
-        cancel,
-        &mut summary,
-    )?;
-    if !batch.is_empty() {
-        sink.write_batch(&batch)?;
-    }
-    if summary.inaccessible_directories > 0 {
-        let message = format!(
-            "{}; {} inaccessible directories were skipped",
-            summary.first_error.unwrap_or_else(|| {
-                "recursive fallback encountered inaccessible directories".to_string()
-            }),
-            summary.inaccessible_directories
-        );
-        sink.set_source_state(
-            &source.volume.id,
-            INDEX_STATUS_PERMISSION_REQUIRED,
-            Some(&message),
-        )?;
-    }
-    Ok(())
-}
-
-fn walk(
-    path: &str,
-    volume_id: &str,
-    batch: &mut Vec<GlobalEntryInput>,
-    sink: &mut dyn GlobalIndexSink,
-    cancel: &AtomicBool,
-    summary: &mut FallbackScanSummary,
-) -> Result<(), GlobalIndexError> {
-    if cancel.load(Ordering::Acquire) {
-        return Err(GlobalIndexError::Paused);
-    }
-    let entries = match fs::read_dir(path) {
-        Ok(entries) => entries,
-        Err(error) => {
-            summary.record(path, error);
-            return Ok(());
-        }
-    };
-    for item in entries {
-        if cancel.load(Ordering::Acquire) {
-            return Err(GlobalIndexError::Paused);
-        }
-        let item = match item {
-            Ok(item) => item,
-            Err(error) => {
-                summary.record(path, error);
-                continue;
-            }
-        };
-        let item_path = item.path();
-        let mut input =
-            GlobalEntryInput::from_path(volume_id, &item_path, PROVIDER_WINDOWS_RECURSIVE_FALLBACK);
-        input.source_provider = PROVIDER_WINDOWS_RECURSIVE_FALLBACK.to_string();
-        let is_directory = item
-            .file_type()
-            .map(|value| value.is_dir())
-            .unwrap_or(false);
-        batch.push(input);
-        if batch.len() >= 512 {
-            sink.write_batch(batch)?;
-            batch.clear();
-        }
-        if is_directory {
-            let child = item_path.to_string_lossy().into_owned();
-            walk(&child, volume_id, batch, sink, cancel, summary)?;
-        }
-    }
-    Ok(())
 }
 
 #[cfg(test)]

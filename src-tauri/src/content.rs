@@ -73,6 +73,8 @@ thread_local! {
     static AFTER_READABLE_HIT: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
 }
 
+mod source;
+use source::{read_bounded_file, stream_bounded};
 mod types;
 pub use commands::*;
 use eligibility::*;
@@ -81,6 +83,12 @@ use policy::*;
 use preview::*;
 use repository::*;
 use types::*;
+
+enum ArtifactWrite {
+    Published,
+    Cancelled,
+    Stale,
+}
 
 const CONTENT_VERSION: i32 = 1;
 const EXTRACTOR_VERSION: &str = "content-extractor-v1";
@@ -2748,16 +2756,10 @@ impl Database {
                 "content_source_changed_before_provider_send".into(),
             ));
         }
-        if !metadata.is_dir() {
-            let mut digest = Hasher::new();
-            stream_bounded(path, max_bytes, cancel, |chunk| {
-                digest.update(chunk);
-            })?;
-            if digest.finalize().to_hex().as_str() != expected_hash {
-                return Err(DbError::Validation(
-                    "content_source_changed_before_provider_send".into(),
-                ));
-            }
+        if !metadata.is_dir() && stream_bounded(path, max_bytes, cancel, |_| {})? != expected_hash {
+            return Err(DbError::Validation(
+                "content_source_changed_before_provider_send".into(),
+            ));
         }
         Ok(())
     }
@@ -3063,10 +3065,7 @@ impl Database {
         let mut blocked = 0_i64;
         let mut failed = 0_i64;
         for (ordinal, candidate) in candidates.iter().enumerate() {
-            let status = self
-                .get_content_run(run_id)
-                .map(|run| run.status)
-                .unwrap_or_else(|_| "running".into());
+            let status = self.get_content_run(run_id)?.status;
             if status == "cancelling" {
                 self.finish_content_run(run_id, "cancelled", completed, blocked, failed, None)?;
                 return self.get_content_run(run_id);
@@ -3102,10 +3101,7 @@ impl Database {
                     }
                 };
             let _qos_scope = crate::resource_governor::scope_thread_qos(WorkClass::Background);
-            let status = self
-                .get_content_run(run_id)
-                .map(|run| run.status)
-                .unwrap_or_else(|_| "running".into());
+            let status = self.get_content_run(run_id)?.status;
             if status == "cancelling" {
                 self.finish_content_run(run_id, "cancelled", completed, blocked, failed, None)?;
                 return self.get_content_run(run_id);
@@ -3141,6 +3137,7 @@ impl Database {
                                 pdf_work_hook,
                                 pdf_cancel,
                                 pdf_deadline_after,
+                                run_cancellation,
                             ),
                             Err(error) => Err(error),
                         }
@@ -3163,6 +3160,10 @@ impl Database {
                     reason: classification.reason,
                 })
             };
+            if run_cancellation.is_some_and(CancellationToken::is_cancelled) {
+                self.finish_content_run(run_id, "cancelled", completed, blocked, failed, None)?;
+                return self.get_content_run(run_id);
+            }
             let extraction = match extraction {
                 Ok(extraction) => extraction,
                 Err(error) => Extraction {
@@ -3178,14 +3179,45 @@ impl Database {
                     reason: Some(content_error_code(&error)),
                 },
             };
+            // A cooperative extractor timeout/cancel never replaces a current
+            // artifact. Other failures retire the old projection as stale.
+            if should_publish_failed_pdf_extraction(&extraction) {
+                match self.persist_artifact(
+                    run_id,
+                    candidate,
+                    &policy,
+                    &extraction,
+                    request.expected_library_revision,
+                )? {
+                    ArtifactWrite::Published => {}
+                    ArtifactWrite::Cancelled => {
+                        self.finish_content_run(
+                            run_id,
+                            "cancelled",
+                            completed,
+                            blocked,
+                            failed,
+                            None,
+                        )?;
+                        return self.get_content_run(run_id);
+                    }
+                    ArtifactWrite::Stale => {
+                        self.mark_content_item(
+                            run_id,
+                            ordinal as i64,
+                            "stale",
+                            Some("content_scope_stale_or_blocked"),
+                            None,
+                        )?;
+                        blocked += 1;
+                        continue;
+                    }
+                }
+            }
             if extraction.status == "completed" {
-                self.persist_artifact(run_id, candidate, &policy, &extraction)?;
                 self.mark_content_item(run_id, ordinal as i64, "completed", None, None)?;
                 completed += 1;
             } else if matches!(extraction.status, "blocked" | "unsupported") {
-                if should_publish_failed_pdf_extraction(&extraction) {
-                    self.persist_artifact(run_id, candidate, &policy, &extraction)?;
-                }
                 self.mark_content_item(
                     run_id,
                     ordinal as i64,
@@ -3195,14 +3227,6 @@ impl Database {
                 )?;
                 blocked += 1;
             } else {
-                // A rebuild failure must never leave an older current artifact
-                // masquerading as the result of this run. Publish a bounded
-                // failed projection (or replace the stale projection) before
-                // recording the item failure, except for a cooperative PDF
-                // timeout/cancel, which must publish no artifact or FTS row.
-                if should_publish_failed_pdf_extraction(&extraction) {
-                    self.persist_artifact(run_id, candidate, &policy, &extraction)?;
-                }
                 self.mark_content_item(
                     run_id,
                     ordinal as i64,
@@ -3219,7 +3243,6 @@ impl Database {
             "completed"
         };
         self.finish_content_run(run_id, final_status, completed, blocked, failed, None)?;
-        let _ = request;
         self.get_content_run(run_id)
     }
 
@@ -3262,17 +3285,27 @@ impl Database {
         failed: i64,
         error: Option<&str>,
     ) -> Result<(), DbError> {
-        let conn = self.conn()?;
-        conn.execute(
+        let mut conn = self.conn()?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        tx.execute(
             "UPDATE content_runs SET status=CASE
                         WHEN status='cancelling' AND ?2 IN ('completed','partially_completed')
                         THEN 'cancelled' ELSE ?2 END,
                     completed_count=?3, blocked_count=?4,
                     failed_count=?5, last_error_detail=?6, revision=revision+1,
                     updated_at=?7, completed_at=CASE WHEN ?2 IN ('completed','partially_completed','cancelled','failed') OR status='cancelling' THEN ?7 ELSE completed_at END
-             WHERE id=?1",
+             WHERE id=?1 AND status IN ('running','cancelling')",
             params![run_id, status, completed, blocked, failed, error, crate::db::current_unix_seconds()],
         )?;
+        tx.execute(
+            "UPDATE content_run_items
+                SET status='cancelled', error_code='content_run_cancelled',
+                    updated_at=?2, revision=revision+1
+              WHERE run_id=?1 AND status IN ('running','pending')
+                AND EXISTS (SELECT 1 FROM content_runs WHERE id=?1 AND status='cancelled')",
+            params![run_id, crate::db::current_unix_seconds()],
+        )?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -3282,7 +3315,8 @@ impl Database {
         candidate: &Candidate,
         policy: &ContentScopePolicyDto,
         extraction: &Extraction,
-    ) -> Result<(), DbError> {
+        library_revision: i64,
+    ) -> Result<ArtifactWrite, DbError> {
         let now = crate::db::current_unix_seconds();
         let source_hash = if extraction.source_hash.is_empty() {
             hash_bytes(
@@ -3324,7 +3358,37 @@ impl Database {
             "rawRetention": if raw_retained { "bounded" } else { "none" },
         });
         let mut conn = self.conn()?;
-        let tx = conn.transaction()?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        // Serialize the cancellation decision and publication. No filesystem
+        // access or waiting for a scheduler lease inside this transaction.
+        let (state, cancelled): (String, bool) = tx.query_row(
+            "SELECT status, cancel_requested FROM content_runs WHERE id=?1",
+            [run_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        if cancelled || matches!(state.as_str(), "cancelling" | "cancelled") {
+            return Ok(ArtifactWrite::Cancelled);
+        }
+        if state != "running" {
+            return Err(DbError::Validation(
+                "content_run_item_owner_conflict".into(),
+            ));
+        }
+        if extraction.status == "completed" {
+            let live = load_policy(&tx, &candidate.root_id)?;
+            match revalidate_content_ledger(
+                &tx,
+                candidate,
+                library_revision,
+                policy.root_revision,
+                policy.policy_revision,
+                &live,
+            ) {
+                Ok(_) => {}
+                Err(DbError::Validation(_)) => return Ok(ArtifactWrite::Stale),
+                Err(error) => return Err(error),
+            }
+        }
         let artifact_status = if extraction.status == "completed" {
             "current"
         } else {
@@ -3358,7 +3422,7 @@ impl Database {
                     ],
                 )?;
                 tx.commit()?;
-                return Ok(());
+                return Ok(ArtifactWrite::Published);
             }
         }
         tx.execute(
@@ -3428,7 +3492,7 @@ impl Database {
             ],
         )?;
         tx.commit()?;
-        Ok(())
+        Ok(ArtifactWrite::Published)
     }
 }
 
@@ -3914,6 +3978,34 @@ fn revalidate_content_boundary(
     expected_policy_revision: i64,
     policy: &ContentScopePolicyDto,
 ) -> Result<String, DbError> {
+    let root_path = revalidate_content_ledger(
+        conn,
+        candidate,
+        expected_library_revision,
+        expected_root_revision,
+        expected_policy_revision,
+        policy,
+    )?;
+    let canonical = std::fs::canonicalize(&candidate.path)
+        .map_err(|_| DbError::Validation("content_source_unavailable".into()))?;
+    let canonical_root = std::fs::canonicalize(&root_path)
+        .map_err(|_| DbError::Validation("content_root_unavailable".into()))?;
+    if !canonical.starts_with(&canonical_root) || !canonical.is_file() {
+        return Err(DbError::Validation(
+            "content_symlink_traversal_blocked".into(),
+        ));
+    }
+    Ok(root_path)
+}
+
+fn revalidate_content_ledger(
+    conn: &Connection,
+    candidate: &Candidate,
+    expected_library_revision: i64,
+    expected_root_revision: i64,
+    expected_policy_revision: i64,
+    policy: &ContentScopePolicyDto,
+) -> Result<String, DbError> {
     if current_library_revision(conn)? != expected_library_revision {
         return Err(DbError::Validation(
             "content_library_revision_conflict".into(),
@@ -4001,16 +4093,6 @@ fn revalidate_content_boundary(
             "content_source_identity_changed".into(),
         ));
     }
-
-    let canonical = std::fs::canonicalize(&candidate.path)
-        .map_err(|_| DbError::Validation("content_source_unavailable".into()))?;
-    let canonical_root = std::fs::canonicalize(&root_path)
-        .map_err(|_| DbError::Validation("content_root_unavailable".into()))?;
-    if !canonical.starts_with(&canonical_root) || !canonical.is_file() {
-        return Err(DbError::Validation(
-            "content_symlink_traversal_blocked".into(),
-        ));
-    }
     Ok(root_path)
 }
 
@@ -4019,7 +4101,7 @@ fn extract_candidate(
     policy: &ContentScopePolicyDto,
     root_path: &str,
 ) -> Result<Extraction, DbError> {
-    extract_candidate_with_pdf_hook(candidate, policy, root_path, None, None, None)
+    extract_candidate_with_pdf_hook(candidate, policy, root_path, None, None, None, None)
 }
 
 fn extract_candidate_with_pdf_hook(
@@ -4029,6 +4111,7 @@ fn extract_candidate_with_pdf_hook(
     pdf_work_hook: Option<&dyn Fn()>,
     pdf_cancel: Option<&AtomicBool>,
     pdf_deadline_after: Option<Duration>,
+    run_cancellation: Option<&CancellationToken>,
 ) -> Result<Extraction, DbError> {
     if let Some(local) = local_text_family(
         &candidate
@@ -4072,7 +4155,8 @@ fn extract_candidate_with_pdf_hook(
     }
     // The selected root is resolved again from the backend ledger. A file is
     // never read merely because a renderer supplied a path.
-    let source_bytes = read_bounded_file(&canonical, policy.max_bytes as usize)?;
+    let (source_bytes, source_hash) =
+        read_bounded_file(&canonical, policy.max_bytes as usize, run_cancellation)?;
     let after_metadata = std::fs::metadata(&canonical)
         .map_err(|_| DbError::Validation("content_source_metadata_unavailable".into()))?;
     if after_metadata.len() != source_metadata.len()
@@ -4082,7 +4166,6 @@ fn extract_candidate_with_pdf_hook(
             "content_source_changed_during_read".into(),
         ));
     }
-    let source_hash = hash_bytes(&source_bytes);
     if is_valid_content_hash(&candidate.content_hash)
         && !candidate.content_hash.eq_ignore_ascii_case(&source_hash)
     {
@@ -4102,16 +4185,18 @@ fn extract_candidate_with_pdf_hook(
             "txt" => text_extraction("txt", source_bytes, policy),
             "md" | "markdown" => text_extraction("md", source_bytes, policy),
             "csv" => csv_extraction(source_bytes, policy),
-            "pdf" => match pdf_work_hook {
-                Some(hook) => pdf_text_extraction_with_limits_and_hook(
+            "pdf" if pdf_work_hook.is_some() || run_cancellation.is_some() => {
+                pdf_text_extraction_with_limits_and_hook(
                     &source_bytes,
                     policy,
                     Instant::now() + pdf_deadline_after.unwrap_or_else(|| Duration::from_secs(2)),
-                    pdf_cancel,
-                    Some(hook),
-                ),
-                None => pdf_text_extraction(source_bytes, policy),
-            },
+                    run_cancellation
+                        .map(|v| v as &dyn PdfCancellation)
+                        .or_else(|| pdf_cancel.map(|v| v as &dyn PdfCancellation)),
+                    pdf_work_hook,
+                )
+            }
+            "pdf" => pdf_text_extraction(source_bytes, policy),
             "docx" => office_xml_extraction("docx", source_bytes, policy, &["word/document.xml"]),
             "xlsx" => office_xml_extraction(
                 "xlsx",
@@ -4210,100 +4295,6 @@ fn should_publish_failed_pdf_extraction(extraction: &Extraction) -> bool {
             extraction.reason.as_deref(),
             Some("content_extractor_timeout") | Some("content_extractor_cancelled")
         ))
-}
-
-fn read_bounded_file(path: &Path, max_bytes: usize) -> Result<Vec<u8>, DbError> {
-    let mut bytes = Vec::new();
-    stream_bounded(path, max_bytes, None, |chunk| {
-        bytes.extend_from_slice(chunk)
-    })?;
-    Ok(bytes)
-}
-
-fn stream_bounded(
-    path: &Path,
-    max_bytes: usize,
-    cancel: Option<&CancellationToken>,
-    mut consume: impl FnMut(&[u8]),
-) -> Result<(), DbError> {
-    let eligibility = classify_path(path, false);
-    if !eligibility.is_eligible() {
-        return Err(DbError::Validation(eligibility.reason().into()));
-    }
-    let metadata = std::fs::symlink_metadata(path)
-        .map_err(|_| DbError::Validation("content_source_metadata_unavailable".into()))?;
-    if !metadata.is_file() || metadata.file_type().is_symlink() {
-        return Err(DbError::Validation(
-            "content_source_not_regular_file".into(),
-        ));
-    }
-    if metadata.len() > max_bytes as u64 {
-        return Err(DbError::Validation(
-            "content_source_byte_limit_exceeded".into(),
-        ));
-    }
-    #[cfg(windows)]
-    let (_, expected) = crate::fs_safety::physical::capture_library_observation(path)
-        .map_err(|_| DbError::Validation("content_source_unavailable".into()))?;
-    let file = {
-        #[cfg(target_os = "macos")]
-        {
-            crate::platform::macos::file_semantics::open_content_read(path)
-                .map_err(|reason| DbError::Validation(reason.to_string()))
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
-            #[cfg(windows)]
-            {
-                crate::platform::windows::cloud_metadata::open_transfer_content(path)
-                    .map_err(|error| DbError::Validation(error.to_string()))
-            }
-            #[cfg(not(windows))]
-            File::open(path).map_err(|error| DbError::Validation(error.to_string()))
-        }
-    }?;
-    #[cfg(all(test, windows))]
-    search_profile::open();
-    #[cfg(all(test, windows))]
-    let hash_time = Instant::now();
-    let read = || -> std::io::Result<()> {
-        let mut input = &file;
-        let mut total = 0;
-        let mut buffer = [0u8; 64 * 1024];
-        loop {
-            if cancel.is_some_and(CancellationToken::is_cancelled) {
-                return Err(std::io::Error::other("cancelled"));
-            }
-            let n = input.read(&mut buffer)?;
-            if n == 0 {
-                break;
-            }
-            total += n;
-            if total > max_bytes {
-                return Err(std::io::Error::other("too large"));
-            }
-            #[cfg(all(test, windows))]
-            search_profile::read(n);
-            consume(&buffer[..n]);
-        }
-        Ok(())
-    };
-    #[cfg(windows)]
-    let result =
-        crate::platform::windows::cloud_metadata::with_transfer_content_read(&file, || {
-            crate::fs_safety::physical::verify_content_handle(path, &file, &expected)?;
-            let mut read = read;
-            read()?;
-            crate::fs_safety::physical::verify_content_handle(path, &file, &expected)
-        });
-    #[cfg(all(test, windows))]
-    search_profile::phase(3, hash_time);
-    #[cfg(not(windows))]
-    let result = {
-        let mut read = read;
-        read()
-    };
-    result.map_err(|_| DbError::Validation("content_source_read_failed".into()))
 }
 
 fn modified_unix_seconds(metadata: &std::fs::Metadata) -> i64 {
@@ -5324,13 +5315,39 @@ mod tests {
 
     #[test]
     fn pdf_midflight_cancel_through_run_publishes_no_artifact_or_fts() {
+        exercise_publication_race(PublicationRace::ExtractorCancel);
+    }
+
+    #[test]
+    fn durable_cancel_after_content_read_blocks_publication_without_a_signal() {
+        exercise_publication_race(PublicationRace::RunCancel);
+    }
+
+    #[test]
+    fn revoked_scope_after_content_read_blocks_publication() {
+        exercise_publication_race(PublicationRace::PolicyRevoked);
+    }
+
+    #[derive(Clone, Copy)]
+    enum PublicationRace {
+        ExtractorCancel,
+        RunCancel,
+        PolicyRevoked,
+    }
+
+    fn exercise_publication_race(race: PublicationRace) {
         let root = std::env::temp_dir().join(format!(
             "zen-content-pdf-run-cancel-{}",
             uuid::Uuid::new_v4()
         ));
         std::fs::create_dir_all(&root).unwrap();
         let path = root.join("hostile.pdf");
-        let bytes = compressed_pdf_fixture(&vec![b'x'; 2 * 1024 * 1024]);
+        let bytes = match race {
+            PublicationRace::ExtractorCancel => {
+                compressed_pdf_fixture(&vec![b'x'; 2 * 1024 * 1024])
+            }
+            _ => valid_pdf_fixture(),
+        };
         std::fs::write(&path, &bytes).unwrap();
         let metadata = std::fs::metadata(&path).unwrap();
         let size = metadata.len() as i64;
@@ -5441,9 +5458,26 @@ mod tests {
         let db = Arc::new(db);
         let db_for_worker = Arc::clone(&db);
         let run = run_pdf_with_hang_protection(move || {
-            let cancel_hook = move || {
+            let cancel_hook = || {
                 started_for_hook.store(true, Ordering::SeqCst);
-                cancel_for_hook.store(true, Ordering::SeqCst);
+                match race {
+                    PublicationRace::ExtractorCancel => {
+                        cancel_for_hook.store(true, Ordering::SeqCst)
+                    }
+                    PublicationRace::RunCancel => {
+                        db_for_worker
+                            .cancel_content_run(ContentRunIdRequest {
+                                run_id: "pdf-run-cancel-run".into(),
+                                expected_revision: 1,
+                                confirmed: true,
+                            })
+                            .unwrap();
+                    }
+                    PublicationRace::PolicyRevoked => {
+                        assert_eq!(db_for_worker.conn().unwrap().execute(
+                            "UPDATE content_scope_policies SET enabled=0,policy_revision=policy_revision+1 WHERE scan_root_id=?1",[root_id]).unwrap(),1);
+                    }
+                }
             };
             db_for_worker
                 .process_content_run_with_pdf_hook(
@@ -5456,7 +5490,13 @@ mod tests {
                 .unwrap()
         });
         assert!(started.load(Ordering::SeqCst));
-        assert_eq!(run.status, "partially_completed");
+        assert_eq!(
+            run.status,
+            match race {
+                PublicationRace::RunCancel => "cancelled",
+                _ => "partially_completed",
+            }
+        );
         let conn = db.conn().unwrap();
         let (item_status, error_code): (String, Option<String>) = conn
             .query_row(
@@ -5491,8 +5531,13 @@ mod tests {
                 |row| row.get(0),
             )
             .unwrap();
-        assert_eq!(item_status, "failed");
-        assert_eq!(error_code.as_deref(), Some("content_extractor_cancelled"));
+        let (expected_status, expected_reason) = match race {
+            PublicationRace::ExtractorCancel => ("failed", "content_extractor_cancelled"),
+            PublicationRace::RunCancel => ("cancelled", "content_run_cancelled"),
+            PublicationRace::PolicyRevoked => ("stale", "content_scope_stale_or_blocked"),
+        };
+        assert_eq!(item_status, expected_status);
+        assert_eq!(error_code.as_deref(), Some(expected_reason));
         assert_eq!(running_items, 0);
         assert_eq!(run_in_progress, 0);
         assert_eq!(artifacts, 0);

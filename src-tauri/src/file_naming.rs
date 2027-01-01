@@ -1,7 +1,6 @@
 const EXTENSION_CHANGE_ERROR: &str =
     "Changing a file extension is not allowed during organization.";
 
-#[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ExtensionChangePolicy {
     Preserve,

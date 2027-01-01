@@ -2,7 +2,7 @@
 use crate::platform::windows::cloud_metadata;
 use std::{fs, os::windows::fs::MetadataExt, path::Path};
 use windows_sys::Win32::Storage::FileSystem::{
-    FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_SPARSE_FILE,
+    FILE_ATTRIBUTE_COMPRESSED, FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_SPARSE_FILE,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -23,7 +23,7 @@ fn classify(attributes: u32, local_cloud: impl FnOnce() -> bool) -> Observation 
             Observation::Skip
         };
     }
-    if attributes & FILE_ATTRIBUTE_SPARSE_FILE != 0 {
+    if attributes & (FILE_ATTRIBUTE_SPARSE_FILE | FILE_ATTRIBUTE_COMPRESSED) != 0 {
         return Observation::MeasureOnly;
     }
     Observation::Ordinary
@@ -53,8 +53,10 @@ pub(super) fn inspect(
     if bytes == 0 {
         return;
     }
-    let sparse = metadata.is_file() && metadata.file_attributes() & FILE_ATTRIBUTE_SPARSE_FILE != 0;
-    if !(sparse
+    let special_allocation = metadata.is_file()
+        && metadata.file_attributes() & (FILE_ATTRIBUTE_SPARSE_FILE | FILE_ATTRIBUTE_COMPRESSED)
+            != 0;
+    if !(special_allocation
         || (metadata.is_dir() && super::is_generated_dir_name(path))
         || (metadata.is_file() && bytes >= super::LARGE_FILE_THRESHOLD))
     {
@@ -72,8 +74,8 @@ pub(super) fn inspect(
             Inspection {
                 path: text.to_owned(),
                 bytes,
-                allocated_bytes: if sparse {
-                    sparse_allocation(path, metadata)
+                allocated_bytes: if special_allocation {
+                    special_file_allocation(path, metadata)
                 } else {
                     None
                 },
@@ -83,7 +85,7 @@ pub(super) fn inspect(
     }
 }
 
-fn sparse_allocation(path: &Path, observed: &fs::Metadata) -> Option<u64> {
+fn special_file_allocation(path: &Path, observed: &fs::Metadata) -> Option<u64> {
     use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
     use windows_sys::Win32::Storage::FileSystem::{
         FileCompressionInfo, GetFileInformationByHandleEx, FILE_COMPRESSION_INFO,
@@ -180,6 +182,10 @@ mod tests {
         }
         assert_eq!(classify(FILE_ATTRIBUTE_REPARSE_POINT, || false), Skip);
         assert_eq!(classify(FILE_ATTRIBUTE_REPARSE_POINT, || true), MeasureOnly);
+        assert_eq!(
+            classify(FILE_ATTRIBUTE_COMPRESSED, || panic!("compression probe")),
+            Observation::MeasureOnly
+        );
         assert_eq!(
             classify(FILE_ATTRIBUTE_SPARSE_FILE, || panic!("sparse probe")),
             MeasureOnly

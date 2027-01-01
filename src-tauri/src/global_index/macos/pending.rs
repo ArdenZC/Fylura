@@ -1,13 +1,102 @@
 //! Bounded Spotlight updates. Only one coordinator drains a source at a time.
 //! Watchers may enqueue new changes while a batch is being written.
-use crate::global_index::{coordinator::GlobalIndexError, models::GlobalEntryInput};
+use crate::global_index::{
+    coordinator::GlobalIndexError,
+    models::{normalize_path, GlobalEntryInput},
+};
 use std::collections::{HashMap, HashSet};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
-    Mutex,
+    Arc, Mutex,
 };
 
 pub(crate) const MAX_PENDING_SPOTLIGHT_ENTRIES: usize = 4096;
+
+// A removal hint is not an inventory. If a path was not retained the
+// callback requests reconciliation instead of guessing which row to retire.
+const MAX_KNOWN_ENTRIES: usize = 131_072;
+const MAX_KNOWN_TEXT_BYTES: usize = 32 * 1024 * 1024;
+
+#[derive(Debug, Default)]
+pub(super) struct KnownEntries {
+    entry_id_by_path: HashMap<Arc<str>, Arc<str>>,
+    path_by_entry_id: HashMap<Arc<str>, Arc<str>>,
+    text_bytes: usize,
+}
+
+impl KnownEntries {
+    pub(super) fn upsert(&mut self, entry: &GlobalEntryInput) {
+        self.insert(
+            normalize_path(&entry.path),
+            entry.entry_id(),
+            MAX_KNOWN_ENTRIES,
+            MAX_KNOWN_TEXT_BYTES,
+        );
+    }
+
+    fn insert(&mut self, path: String, id: String, rows: usize, bytes: usize) {
+        if let Some(previous) = self.entry_id_by_path.get(path.as_str()).cloned() {
+            if previous.as_ref() == id {
+                return;
+            }
+            self.forget_entry_id(&previous);
+        }
+        // Invalidate both former bindings even when the new spelling is
+        // too long to cache. A delayed removal must never target a rename.
+        self.forget_entry_id(&id);
+        let next = self
+            .text_bytes
+            .saturating_add(path.len())
+            .saturating_add(id.len());
+        if next > bytes || self.entry_id_by_path.len() >= rows {
+            return;
+        }
+        let path: Arc<str> = path.into();
+        let id: Arc<str> = id.into();
+        self.entry_id_by_path.insert(path.clone(), id.clone());
+        self.path_by_entry_id.insert(id, path);
+        self.text_bytes = next;
+    }
+
+    pub(super) fn current_entry_id_for_path(&self, path: &str) -> Option<String> {
+        self.entry_id_by_path
+            .get(normalize_path(path).as_str())
+            .map(ToString::to_string)
+    }
+
+    pub(super) fn forget_entry_id(&mut self, entry_id: &str) {
+        if let Some(path) = self.path_by_entry_id.remove(entry_id) {
+            self.entry_id_by_path.remove(&path);
+            self.text_bytes -= path.len() + entry_id.len();
+        }
+    }
+
+    pub(super) fn clear(&mut self) {
+        *self = Self::default();
+    }
+
+    #[cfg(test)]
+    fn path_for_entry_id(&self, entry_id: &str) -> Option<&str> {
+        self.path_by_entry_id.get(entry_id).map(AsRef::as_ref)
+    }
+
+    #[cfg(test)]
+    pub(super) fn counts(&self) -> (usize, usize) {
+        (self.entry_id_by_path.len(), self.path_by_entry_id.len())
+    }
+}
+
+// Bound native enumeration before allocating callback vectors. The queue
+// independently accounts for distinct identities across callbacks.
+pub(super) fn reserve_callback_items(remaining: &mut usize, count: usize) -> bool {
+    match remaining.checked_sub(count) {
+        Some(left) => {
+            *remaining = left;
+            true
+        }
+        None => false,
+    }
+}
 
 #[derive(Default)]
 pub(crate) struct PendingUpdates {
@@ -207,6 +296,124 @@ mod tests {
     use super::*;
     use crate::db::DbError;
     use rusqlite::Connection;
+
+    #[test]
+    fn known_entries_is_bidirectional_and_delayed_old_remove_is_ignored() {
+        let mut known = KnownEntries::default();
+        let old = input(11);
+        let mut renamed = old.clone();
+        renamed.path = "/tmp/renamed-file.txt".to_string();
+
+        known.upsert(&old);
+        assert_eq!(
+            known.current_entry_id_for_path(&old.path),
+            Some(old.entry_id())
+        );
+        assert_eq!(
+            known.path_for_entry_id(&old.entry_id()),
+            Some(old.path.as_str())
+        );
+
+        known.upsert(&renamed);
+        assert_eq!(known.current_entry_id_for_path(&old.path), None);
+        assert_eq!(
+            known.current_entry_id_for_path(&renamed.path),
+            Some(renamed.entry_id())
+        );
+        assert_eq!(
+            known.path_for_entry_id(&renamed.entry_id()),
+            Some(renamed.path.as_str())
+        );
+
+        // A delayed remove for the old path must resolve through the old path
+        // first. The physical identity is still current at the renamed path,
+        // so forgetting that identity directly would incorrectly delete the
+        // live entry.
+        if let Some(entry_id) = known.current_entry_id_for_path(&old.path) {
+            known.forget_entry_id(&entry_id);
+        }
+        assert_eq!(
+            known.current_entry_id_for_path(&renamed.path),
+            Some(renamed.entry_id())
+        );
+        known.forget_entry_id(&renamed.entry_id());
+        assert_eq!(known.current_entry_id_for_path(&renamed.path), None);
+    }
+
+    #[test]
+    fn known_entries_removes_previous_identity_when_a_path_is_reused() {
+        let mut known = KnownEntries::default();
+        let first = input(21);
+        let mut second = input(22);
+        second.path = first.path.clone();
+
+        known.upsert(&first);
+        known.upsert(&second);
+
+        assert_eq!(
+            known.current_entry_id_for_path(&first.path),
+            Some(second.entry_id())
+        );
+        assert_eq!(known.path_for_entry_id(&first.entry_id()), None);
+        assert_eq!(
+            known.path_for_entry_id(&second.entry_id()),
+            Some(second.path.as_str())
+        );
+    }
+
+    #[test]
+    fn known_entries_multiple_renames_leave_only_the_current_path() {
+        let mut known = KnownEntries::default();
+        let mut entry = input(31);
+        let paths = [
+            "/tmp/rename-a.txt",
+            "/tmp/rename-b.txt",
+            "/tmp/rename-c.txt",
+            "/tmp/rename-d.txt",
+        ];
+        let mut previous = entry.path.clone();
+        for path in paths {
+            entry.path = path.to_string();
+            known.upsert(&entry);
+            assert_eq!(known.current_entry_id_for_path(&previous), None);
+            assert_eq!(
+                known.current_entry_id_for_path(&entry.path),
+                Some(entry.entry_id())
+            );
+            previous = entry.path.clone();
+        }
+        known.forget_entry_id(&entry.entry_id());
+        for path in paths {
+            assert_eq!(known.current_entry_id_for_path(path), None);
+        }
+    }
+
+    #[test]
+    fn oversized_rename_drops_the_old_hint_and_cache_clear_releases_buckets() {
+        let mut known = KnownEntries::default();
+        known.insert("/a".into(), "1".into(), 1, 4);
+        known.insert("/b".into(), "2".into(), 1, 4);
+        assert_eq!(known.counts(), (1, 1));
+        assert_eq!(known.current_entry_id_for_path("/b"), None);
+        known.insert("/long".into(), "1".into(), 1, 4);
+        assert_eq!(known.current_entry_id_for_path("/a"), None);
+        assert_eq!(known.text_bytes, 0);
+        known.insert("/b".into(), "2".into(), 1, 4);
+        known.clear();
+        assert_eq!(known.counts(), (0, 0));
+        assert_eq!(known.entry_id_by_path.capacity(), 0);
+        assert_eq!(known.path_by_entry_id.capacity(), 0);
+        assert_eq!(known.text_bytes, 0);
+    }
+
+    #[test]
+    fn added_changed_removed_share_one_callback_budget() {
+        let mut remaining = MAX_PENDING_SPOTLIGHT_ENTRIES;
+        assert!(reserve_callback_items(&mut remaining, 2047));
+        assert!(reserve_callback_items(&mut remaining, 2049));
+        assert!(!reserve_callback_items(&mut remaining, 1));
+        assert!(!reserve_callback_items(&mut remaining, usize::MAX));
+    }
 
     #[test]
     fn spotlight_large_removal_callback_counts_distinct_objects_and_precedes_later_deletes() {

@@ -20,6 +20,11 @@ use std::collections::{HashMap, HashSet};
 #[cfg(test)]
 use std::time::Instant;
 
+mod dry_run;
+use super::destination::destination_evidence;
+#[cfg(test)]
+use super::destination::namespace_cross_volume;
+use dry_run::build_organization_dry_run;
 mod materialize;
 mod one_off;
 #[cfg(test)]
@@ -2589,437 +2594,6 @@ fn mark_plan_scope_stale(
     Ok(())
 }
 
-fn build_organization_dry_run(
-    conn: &rusqlite::Connection,
-    request: &OrganizationPlanSelectionRequest,
-) -> Result<OrganizationPlanDryRunDto, DbError> {
-    let plan_id = {
-        #[cfg(test)]
-        let _profile = OrganizationExecutionProfileTimer::new("dry_run.validate_plan_id");
-        validate_id(&request.plan_id, "organization_plan_id_invalid")?
-    };
-    {
-        #[cfg(test)]
-        let _profile = OrganizationExecutionProfileTimer::new("dry_run.revision_status_query");
-        require_plan_revision_and_status(
-            conn,
-            &plan_id,
-            request.expected_plan_revision,
-            &["ready", "partially_completed"],
-        )?;
-    }
-    let source_query = {
-        #[cfg(test)]
-        let _profile = OrganizationExecutionProfileTimer::new("dry_run.source_query_load");
-        load_plan_source_query(conn, &plan_id)?
-    };
-    let selected = {
-        #[cfg(test)]
-        let _profile = OrganizationExecutionProfileTimer::new("dry_run.selected_items_query");
-        selected_plan_items(conn, request)?
-    };
-    let file_ids = selected
-        .iter()
-        .map(|item| item.file_id_snapshot.clone())
-        .collect::<Vec<_>>();
-    let current_files = {
-        #[cfg(test)]
-        let _profile = OrganizationExecutionProfileTimer::new("dry_run.current_files_batch_load");
-        load_indexed_files_for_projection(conn, &file_ids)?
-    };
-    let scope_memberships = {
-        const SCOPE_ID_CHUNK: usize = 500;
-        let mut memberships = HashMap::with_capacity(file_ids.len());
-        for chunk in file_ids.chunks(SCOPE_ID_CHUNK) {
-            let matching_ids = {
-                #[cfg(test)]
-                let _profile =
-                    OrganizationExecutionProfileTimer::new("dry_run.scope_membership_query");
-                files_matching_authoritative_query_scope(conn, &source_query, chunk)
-            };
-            match matching_ids {
-                Ok(matching_ids) => {
-                    for file_id in chunk {
-                        memberships.insert(file_id.clone(), Ok(matching_ids.contains(file_id)));
-                    }
-                }
-                Err(_) => {
-                    for file_id in chunk {
-                        memberships.insert(file_id.clone(), Err(()));
-                    }
-                }
-            }
-        }
-        memberships
-    };
-    let mut scope_memberships = scope_memberships;
-    for file_id in file_ids.iter().filter(|id| one_off::is_source_id(id)) {
-        scope_memberships.insert(file_id.clone(), Ok(true));
-    }
-    let mut items = Vec::with_capacity(selected.len());
-    let mut kinds = HashSet::new();
-    let mut total_bytes = 0_i64;
-    let mut executable_count = 0_i64;
-    let mut blocked_count = 0_i64;
-    let mut stale_count = 0_i64;
-    let mut fingerprint_parts = vec![plan_id.clone(), request.expected_plan_revision.to_string()];
-
-    for item in selected {
-        let current = current_files.get(&item.file_id_snapshot).cloned();
-        let mut source_health = "healthy";
-        let mut blocking_code = item.blocking_code.clone();
-        let mut live_proposal = None;
-        let mut final_target = item.proposed_target_path.clone();
-        let mut collision = false;
-        let mut invalid_filename = false;
-        let mut classification_inputs = Vec::new();
-
-        if let Some(row) = current.as_ref() {
-            let source_unchanged = normalize_text_for_compare(&row.path)
-                == normalize_text_for_compare(&item.source_path_snapshot)
-                && row.size == item.source_size_snapshot
-                && row.mtime == item.source_mtime_snapshot
-                && row.is_dir == item.source_is_dir_snapshot;
-            if !source_unchanged {
-                source_health = "stale";
-                blocking_code = Some("source_identity_changed".to_string());
-            }
-            let scope_match = scope_memberships
-                .get(&item.file_id_snapshot)
-                .copied()
-                .unwrap_or(Err(()));
-            match scope_match {
-                Ok(true) => {}
-                Ok(false) => {
-                    source_health = "invalid_scope";
-                    blocking_code = Some("managed_scope_membership_changed".to_string());
-                }
-                Err(_) => {
-                    source_health = "invalid_scope";
-                    blocking_code = Some("managed_scope_unavailable".to_string());
-                }
-            }
-            classification_inputs.extend([
-                row.file_type.clone(),
-                row.purpose.clone(),
-                row.lifecycle.clone(),
-                row.context.clone(),
-                row.risk_level.clone(),
-                row.suggested_action.clone(),
-                row.suggested_target_path.clone(),
-                row.suggested_name.clone(),
-                row.confidence.to_bits().to_string(),
-                row.classification_reason.clone(),
-                row.classification_status.clone(),
-                row.matched_rules.clone(),
-                row.requires_confirmation.to_string(),
-                row.content_hash.clone(),
-                row.ctime.to_string(),
-                row.last_classified_at.to_string(),
-                row.classified_rule_version.clone(),
-                row.last_classified_mtime.to_string(),
-                row.last_classified_size.to_string(),
-            ]);
-            let proposal = {
-                #[cfg(test)]
-                let _profile =
-                    OrganizationExecutionProfileTimer::new("dry_run.current_proposal_query");
-                current_organization_proposal(conn, row)?
-            };
-            if proposal.fingerprint != item.proposal_fingerprint {
-                source_health = "stale";
-                blocking_code = Some("live_proposal_changed".to_string());
-            }
-            final_target = if let Some(edited) = item.edited_name.as_deref() {
-                if crate::file_ops::validate_safe_file_name(edited).is_err() {
-                    invalid_filename = true;
-                    blocking_code = Some("organization_edited_filename_invalid".to_string());
-                }
-                std::path::Path::new(&proposal.target_directory)
-                    .join(edited)
-                    .to_string_lossy()
-                    .to_string()
-            } else {
-                proposal.target_path.clone()
-            };
-            collision = {
-                #[cfg(test)]
-                let _profile = OrganizationExecutionProfileTimer::new(
-                    "dry_run.target_collision_filesystem_check",
-                );
-                normalize_text_for_compare(&final_target) != normalize_text_for_compare(&row.path)
-                    && std::path::Path::new(&final_target).exists()
-            };
-            if collision {
-                blocking_code = Some("organization_target_collision".to_string());
-            }
-            let edited_collision_resolved = item.edited_name.is_some()
-                && proposal.blocking_code.as_deref() == Some("target_collision")
-                && !collision
-                && !invalid_filename;
-            if edited_collision_resolved
-                && matches!(
-                    blocking_code.as_deref(),
-                    Some("target_collision" | "organization_target_collision")
-                )
-            {
-                blocking_code = None;
-            }
-            live_proposal = Some(proposal);
-        } else {
-            source_health = "missing";
-            blocking_code = Some("source_missing".to_string());
-        }
-
-        let (operation_kind, risk_level, requires_confirmation, preview_id, mut live_validity) =
-            live_proposal.as_ref().map_or_else(
-                || {
-                    (
-                        item.proposal_kind.clone(),
-                        item.risk_level.clone(),
-                        item.requires_confirmation,
-                        None,
-                        "stale".to_string(),
-                    )
-                },
-                |proposal| {
-                    (
-                        proposal.kind.clone(),
-                        proposal.risk.clone(),
-                        proposal.requires_confirmation,
-                        proposal.preview_id.clone(),
-                        proposal.validity.clone(),
-                    )
-                },
-            );
-        if item.edited_name.is_some()
-            && live_proposal.as_ref().is_some_and(|proposal| {
-                proposal.blocking_code.as_deref() == Some("target_collision")
-            })
-            && !collision
-            && !invalid_filename
-        {
-            live_validity = "needs_review".to_string();
-        }
-        let explicitly_reviewed = matches!(item.decision.as_str(), "accepted" | "edited")
-            && matches!(item.validity.as_str(), "ready" | "needs_review");
-        let supported_operation =
-            matches!(operation_kind.as_str(), "move" | "rename" | "move_rename");
-        let executable = explicitly_reviewed
-            && source_health == "healthy"
-            && matches!(live_validity.as_str(), "ready" | "needs_review")
-            && supported_operation
-            && preview_id.is_some()
-            && !collision
-            && !invalid_filename
-            && blocking_code.is_none();
-        if executable {
-            executable_count += 1;
-            total_bytes = total_bytes.saturating_add(item.source_size_snapshot);
-            kinds.insert(operation_kind.clone());
-        } else {
-            blocked_count += 1;
-            if matches!(source_health, "stale" | "missing" | "invalid_scope") {
-                stale_count += 1;
-            }
-        }
-        let parent_directory_to_create = {
-            #[cfg(test)]
-            let _profile =
-                OrganizationExecutionProfileTimer::new("dry_run.parent_directory_filesystem_check");
-            std::path::Path::new(&final_target)
-                .parent()
-                .filter(|path| !path.exists())
-                .map(|path| path.to_string_lossy().to_string())
-        };
-        let (cross_volume, parent_evidence) =
-            destination_evidence(&item.source_path_snapshot, &final_target);
-        #[cfg(test)]
-        let _fingerprint_profile =
-            OrganizationExecutionProfileTimer::new("dry_run.fingerprint_and_result_build");
-        let canonical_item_fingerprint = blake3::hash(
-            [
-                vec![
-                    item.id.clone(),
-                    item.file_id_snapshot.clone(),
-                    item.revision.to_string(),
-                    item.decision.clone(),
-                    item.edited_name.clone().unwrap_or_default(),
-                    item.proposal_fingerprint.clone(),
-                    source_health.to_string(),
-                    operation_kind.clone(),
-                    final_target.clone(),
-                    risk_level.clone(),
-                    requires_confirmation.to_string(),
-                    collision.to_string(),
-                    cross_volume.to_string(),
-                    parent_evidence,
-                    preview_id.clone().unwrap_or_default(),
-                    current
-                        .as_ref()
-                        .map(|row| row.path.clone())
-                        .unwrap_or_default(),
-                    current
-                        .as_ref()
-                        .map(|row| row.size.to_string())
-                        .unwrap_or_default(),
-                    current
-                        .as_ref()
-                        .map(|row| row.mtime.to_string())
-                        .unwrap_or_default(),
-                    current
-                        .as_ref()
-                        .map(|row| row.is_dir.to_string())
-                        .unwrap_or_default(),
-                ],
-                classification_inputs,
-            ]
-            .concat()
-            .join("\0")
-            .as_bytes(),
-        )
-        .to_hex()
-        .to_string();
-        fingerprint_parts.push(canonical_item_fingerprint);
-        items.push(OrganizationDryRunItemDto {
-            item_id: item.id,
-            operation_kind,
-            from: current
-                .as_ref()
-                .map(|row| row.path.clone())
-                .unwrap_or(item.source_path_snapshot),
-            to: final_target,
-            edited_filename: item.edited_name,
-            parent_directory_to_create,
-            collision,
-            cross_volume,
-            risk_level,
-            requires_confirmation,
-            source_health: source_health.to_string(),
-            authoritative_preview_id: preview_id,
-            executable,
-            blocking_code,
-        });
-    }
-
-    let dry_run_fingerprint = blake3::hash(fingerprint_parts.join("\0").as_bytes())
-        .to_hex()
-        .to_string();
-    let mut operation_kinds = kinds.into_iter().collect::<Vec<_>>();
-    operation_kinds.sort();
-    Ok(OrganizationPlanDryRunDto {
-        plan_id,
-        plan_revision: request.expected_plan_revision,
-        selected_count: items.len() as i64,
-        executable_count,
-        blocked_count,
-        stale_count,
-        total_bytes,
-        operation_kinds,
-        items,
-        execution_batch_limit: ORGANIZATION_EXECUTION_MAX_ITEMS,
-        dry_run_fingerprint,
-    })
-}
-
-fn selected_plan_items(
-    conn: &rusqlite::Connection,
-    request: &OrganizationPlanSelectionRequest,
-) -> Result<Vec<OrganizationPlanItemDto>, DbError> {
-    if request.all_accepted != request.item_ids.is_empty() {
-        return Err(DbError::Validation(
-            "organization_selection_invalid".to_string(),
-        ));
-    }
-    let sql = "SELECT id, plan_id, ordinal, file_id_snapshot, source_path_snapshot,
-            source_name_snapshot, source_size_snapshot, source_mtime_snapshot,
-            source_is_dir_snapshot, proposal_fingerprint, proposal_kind,
-            proposed_target_directory, proposed_name, proposed_target_path,
-            decision, edited_name, validity, confidence, risk_level,
-            requires_confirmation, blocking_code, blocking_detail,
-            authoritative_preview_id, operation_log_id, execution_id, revision,
-            created_at, updated_at
-         FROM organization_plan_items WHERE plan_id = ?1
-           AND decision IN ('accepted', 'edited')"
-        .to_string();
-    let requested = request.item_ids.iter().cloned().collect::<HashSet<_>>();
-    let mut items = {
-        let mut stmt = conn.prepare(&sql)?;
-        let rows = stmt.query_map(params![request.plan_id], item_from_row)?;
-        rows.collect::<Result<Vec<_>, _>>()?
-    };
-    if !request.all_accepted {
-        items.retain(|item| requested.contains(&item.id));
-        if items.len() != requested.len() {
-            return Err(DbError::Validation(
-                "organization_selection_item_invalid".to_string(),
-            ));
-        }
-    }
-    items.sort_by_key(|item| (item.ordinal, item.id.clone()));
-    Ok(items)
-}
-
-// This is a risk projection, never execution authority. Bind the nearest
-// existing parent to the dry-run fingerprint so a same-path replacement or
-// creation of a previously missing ancestor requires another preview.
-fn destination_evidence(source: &str, target: &str) -> (bool, String) {
-    use std::path::Path;
-    let unknown = || (true, "parent-unverified".to_owned());
-    let Ok(source_id) =
-        crate::fs_safety::physical::capture_source_object_identity(Path::new(source))
-    else {
-        return unknown();
-    };
-    let Some(volume) = source_id.platform_volume_id else {
-        return unknown();
-    };
-    for (depth, parent) in Path::new(target).ancestors().skip(1).enumerate() {
-        match std::fs::symlink_metadata(parent) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-            Ok(meta) if meta.is_dir() && !meta.is_symlink() => {}
-            _ => return unknown(),
-        }
-        let Ok(bound) = crate::fs_safety::VerifiedDirectory::open_existing(parent) else {
-            return unknown();
-        };
-        let id = bound.identity();
-        let cross = volume != id.volume_id || namespace_cross_volume(source, target);
-        return (cross, format!("{depth}:{}:{}", id.volume_id, id.file_id));
-    }
-    unknown()
-}
-
-// Different UNC shares remain a conservative boundary even when two
-// servers return the same serial. Equal drive letters alone prove nothing.
-fn namespace_cross_volume(left: &str, right: &str) -> bool {
-    fn volume(path: &str) -> String {
-        let normalized = path.replace('\\', "/").to_ascii_lowercase();
-        let unc = normalized.strip_prefix("//?/unc/").or_else(|| {
-            if normalized.starts_with("//?/") {
-                None
-            } else {
-                normalized.strip_prefix("//")
-            }
-        });
-        if let Some(unc) = unc {
-            let mut parts = unc.split('/');
-            return format!(
-                "//{}/{}",
-                parts.next().unwrap_or_default(),
-                parts.next().unwrap_or_default()
-            );
-        }
-        normalized
-            .trim_start_matches("//?/")
-            .split('/')
-            .next()
-            .unwrap_or_default()
-            .to_owned()
-    }
-    volume(left) != volume(right)
-}
-
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -3340,6 +2914,36 @@ pub(crate) mod tests {
         ORGANIZATION_FULL_PROJECTION_COUNT.with(Cell::get)
     }
 
+    // Reviewable previews require a readable, local source. Keep synthetic
+    // SQL-only paths for tests that deliberately model unavailable files.
+    fn bind_review_source(db: &Database, path: &std::path::Path) -> std::path::PathBuf {
+        let root = path.with_extension("review-source");
+        std::fs::create_dir(&root).unwrap();
+        let file = root.join("source.txt");
+        std::fs::write(&file, b"a").unwrap();
+        let source = file.to_string_lossy().replace('\\', "/");
+        let dir = root.to_string_lossy().replace('\\', "/");
+        let conn = db.conn().unwrap();
+        conn.execute(
+            "UPDATE scan_roots SET normalized_path=?1 WHERE id='organization-test-root'",
+            [&dir],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE files SET path=?1,suggested_target_path=?2 WHERE id='file-test'",
+            params![source, dir],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE organization_plan_items SET source_path_snapshot=?1,
+                    proposed_target_directory=?2, proposed_target_path=?2||'/renamed.txt'
+             WHERE id='item-test'",
+            params![source, dir],
+        )
+        .unwrap();
+        root
+    }
+
     fn seed_plan(db: &Database, status: &str) {
         let conn = db.conn().expect("seed connection");
         conn.execute(
@@ -3632,6 +3236,7 @@ pub(crate) mod tests {
         std::fs::create_dir_all(&second_target).expect("create second group target");
         {
             let conn = db.conn().expect("group fixture connection");
+            std::fs::write(first_target.join("source-item-test.txt"), b"a").unwrap();
             conn.execute(
                 "UPDATE organization_plan_items SET source_path_snapshot = ?1,
                     proposed_target_directory = ?2, proposed_target_path = ?3
@@ -3707,6 +3312,7 @@ pub(crate) mod tests {
                 ("3", &second_target, 0.9_f64),
             ] {
                 let source = target.join(format!("source-item-group-{id}.txt"));
+                std::fs::write(&source, b"0123456789").unwrap();
                 let target_text = target.to_string_lossy().replace('\\', "/");
                 conn.execute(
                     "INSERT INTO files (
@@ -4562,6 +4168,7 @@ pub(crate) mod tests {
         std::fs::create_dir_all(&fixture).expect("create group-action target");
         {
             let conn = db.conn().expect("group action fixture connection");
+            std::fs::write(fixture.join("source-item-test.txt"), b"a").unwrap();
             conn.execute(
                 "UPDATE organization_plan_items SET source_path_snapshot = ?1,
                     proposed_target_directory = ?2, proposed_target_path = ?3
@@ -4609,6 +4216,7 @@ pub(crate) mod tests {
         {
             let conn = db.conn().expect("group action member connection");
             let source = fixture.join("source-item-group-blocked.txt");
+            std::fs::write(&source, b"0123456789").unwrap();
             conn.execute(
                 "INSERT INTO files (id, path, name, extension, size, mtime,
                         suggested_action, suggested_target_path, suggested_name,
@@ -4768,6 +4376,7 @@ pub(crate) mod tests {
     fn group_mutation_rejects_edit_and_unknown_decisions_without_panic() {
         let (db, path) = test_database();
         seed_plan(&db, "ready");
+        let fixture = bind_review_source(&db, &path);
         sync_item_proposal_fingerprint(&db, "item-test", "file-test");
         let group = db
             .query_organization_plan_groups(QueryOrganizationPlanGroupsRequest {
@@ -4881,6 +4490,7 @@ pub(crate) mod tests {
         assert_eq!(kept.plan.summary.kept, 1);
 
         drop(db);
+        std::fs::remove_dir_all(fixture).unwrap();
         let _ = std::fs::remove_file(path);
     }
 
@@ -5188,6 +4798,7 @@ pub(crate) mod tests {
     fn decision_batch_uses_plan_and_item_revision_cas() {
         let (db, path) = test_database();
         seed_plan(&db, "ready");
+        let fixture = bind_review_source(&db, &path);
         sync_item_proposal_fingerprint(&db, "item-test", "file-test");
         let updated = db
             .update_organization_plan_decisions(UpdateOrganizationPlanDecisionsRequest {
@@ -5226,6 +4837,7 @@ pub(crate) mod tests {
             })
             .is_err());
         drop(db);
+        std::fs::remove_dir_all(fixture).unwrap();
         let _ = std::fs::remove_file(path);
     }
 
@@ -5514,6 +5126,7 @@ pub(crate) mod tests {
     fn effective_readiness_revalidates_live_facts_without_mutating_validity() {
         let (db, path) = test_database();
         seed_plan(&db, "ready");
+        let fixture = bind_review_source(&db, &path);
         sync_item_proposal_fingerprint(&db, "item-test", "file-test");
         let initial = db
             .query_organization_plan_items(QueryOrganizationPlanItemsRequest {
@@ -5588,7 +5201,7 @@ pub(crate) mod tests {
         {
             let conn = db.conn().expect("restore source connection");
             conn.execute(
-                "UPDATE files SET path = '/tmp/source.txt', mtime = 2 WHERE id = 'file-test'",
+                "UPDATE files SET path = (SELECT source_path_snapshot FROM organization_plan_items WHERE id='item-test'), mtime = 2 WHERE id = 'file-test'",
                 [],
             )
             .expect("change source mtime");
@@ -5773,6 +5386,7 @@ pub(crate) mod tests {
         assert_eq!(refreshed.status, "stale");
         assert!(refreshed.effective_summary.is_none());
         drop(db);
+        std::fs::remove_dir_all(fixture).unwrap();
         let _ = std::fs::remove_file(path);
     }
 
@@ -5868,6 +5482,7 @@ pub(crate) mod tests {
     fn needs_review_requires_explicit_accept_before_becoming_reviewed() {
         let (db, path) = test_database();
         seed_plan(&db, "stale");
+        let fixture = bind_review_source(&db, &path);
         sync_item_proposal_fingerprint(&db, "item-test", "file-test");
         {
             let conn = db.conn().expect("review fixture");
@@ -5931,6 +5546,7 @@ pub(crate) mod tests {
         assert_eq!(after_groups.groups.len(), 1);
         assert_eq!(after_groups.groups[0].readiness, "reviewed");
         drop(db);
+        std::fs::remove_dir_all(fixture).unwrap();
         let _ = std::fs::remove_file(path);
     }
 

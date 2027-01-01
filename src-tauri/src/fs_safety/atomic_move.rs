@@ -723,18 +723,6 @@ fn atomic_move_noreplace_with_claim_path_and_observer_uncoordinated(
                 let path_actual =
                     identity::capture_namespace_identity_only(claim.current_path(), cancel)
                         .map_err(|_| AtomicMoveError::TargetCommittedIdentityMismatch)?;
-                #[cfg(not(target_os = "macos"))]
-                let path_actual = if namespace_directory_operation {
-                    // A directory operation is authorized by the stable
-                    // namespace identity above.  Capturing the general
-                    // namespace identity here would recursively hash the
-                    // directory tree, which is both unbounded and can report
-                    // a different identity shape than the retained handle.
-                    identity::capture_namespace_identity_only(claim.current_path(), cancel)
-                } else {
-                    identity::capture_namespace_identity(claim.current_path(), cancel)
-                }
-                .map_err(|_| AtomicMoveError::TargetCommittedIdentityMismatch)?;
                 #[cfg(target_os = "macos")]
                 // The retained descriptor was already checked for full
                 // content identity above; this pathname recheck is only a
@@ -751,7 +739,13 @@ fn atomic_move_noreplace_with_claim_path_and_observer_uncoordinated(
                     &path_actual,
                 );
                 #[cfg(not(target_os = "macos"))]
-                let path_identity_matches = identity::identity_matches(&actual, &path_actual);
+                let path_identity_matches = identity::verified_claim_path_matches(
+                    &actual,
+                    claim.current_path(),
+                    cancel,
+                    matches!(claim.kind(), source_claim::ClaimedEntryKind::File),
+                )
+                .map_err(|_| AtomicMoveError::TargetCommittedIdentityMismatch)?;
                 if !path_identity_matches {
                     return Err(AtomicMoveError::TargetCommittedIdentityMismatch);
                 }

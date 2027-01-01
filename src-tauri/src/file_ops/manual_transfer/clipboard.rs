@@ -33,9 +33,9 @@ impl FileWorkspaceRuntime {
         }
         #[cfg(windows)]
         for (ticket, actual) in tickets.iter().zip(paths) {
-            use crate::path_identity::shell_clipboard_path;
-            if shell_clipboard_path(&ticket.path)?.to_lowercase()
-                != shell_clipboard_path(actual)?.to_lowercase()
+            use crate::path_identity::shell_win32_path;
+            if shell_win32_path(&ticket.path)?.to_lowercase()
+                != shell_win32_path(actual)?.to_lowercase()
             {
                 return Ok(None);
             }
@@ -90,7 +90,7 @@ impl FileWorkspaceRuntime {
             }
             #[cfg(windows)]
             {
-                let display = crate::path_identity::shell_clipboard_path(&source.ticket.path)?;
+                let display = crate::path_identity::shell_win32_path(&source.ticket.path)?;
                 if source.identity.platform_file_id.is_none()
                     || source.identity.platform_volume_id.is_none()
                     || file_namespace_fingerprint(Path::new(&display))? != source.identity

@@ -49,7 +49,11 @@ fn decimal(v: &str) -> Option<u64> {
     v.parse().ok()
 }
 fn range(value: &str, len: u64) -> Option<(u64, u64)> {
-    let (left, right) = value.strip_prefix("bytes=")?.split_once('-')?;
+    let (unit, bounds) = value.trim().split_once('=')?;
+    if !unit.eq_ignore_ascii_case("bytes") {
+        return None;
+    }
+    let (left, right) = bounds.split_once('-')?;
     let (first, last) = if left.is_empty() {
         let suffix = decimal(right)?;
         if suffix == 0 {
@@ -150,42 +154,104 @@ pub(super) fn serve(
     if req.method() == Method::HEAD {
         return response.header("Content-Length", len).body(Vec::new()).ok();
     }
-    let requested = req.headers().get("Range");
+    let mut ranges = req.headers().get_all("Range").iter();
+    let requested = ranges.next();
+    if ranges.next().is_some() {
+        return response
+            .status(416)
+            .header("Content-Range", format!("bytes */{len}"))
+            .header("Content-Length", 0)
+            .body(vec![])
+            .ok();
+    }
+    // UriSchemeResponder owns a complete Vec. Never label an unsolicited
+    // prefix as a complete file or fabricate a Range request for the client.
+    if requested.is_none() && len > MAX_WHOLE {
+        return response
+            .status(StatusCode::NOT_ACCEPTABLE)
+            .header("Content-Length", 0)
+            .header("X-Fylura-Limit", "range-required")
+            .body(vec![])
+            .ok();
+    }
     let span = match requested {
-        Some(v) => range(v.to_str().ok()?, len),
-        None => Some((0, len.min(CHUNK) - 1)),
+        Some(v) => v.to_str().ok().and_then(|v| range(v, len)),
+        None => Some((0, len - 1)),
     };
     let Some((start, end)) = span else {
         return response
             .status(416)
             .header("Content-Range", format!("bytes */{len}"))
+            .header("Content-Length", 0)
             .body(vec![])
             .ok();
     };
     let size = end - start + 1;
-    binding.offset_bytes = Some(start);
-    binding.max_bytes = Some(size as u32);
     let bytes = if let Some(data) = compatible {
         data.get(start as usize..=end as usize)?.to_vec()
     } else {
-        let asset = runtime.request_preview_asset(binding).ok()?;
-        if asset.media_type != media_type || asset.bytes.len() as u64 != size {
-            return None;
-        }
-        asset.bytes
+        read_span(start, size, |offset, count| {
+            binding.offset_bytes = Some(offset);
+            binding.max_bytes = Some(count);
+            let asset = runtime.request_preview_asset(binding.clone()).ok()?;
+            (asset.media_type == media_type).then_some(asset.bytes)
+        })?
     };
-    if requested.is_some() || size < len {
+    if requested.is_some() {
         response = response
             .status(206)
             .header("Content-Range", format!("bytes {start}-{end}/{len}"));
     }
     response.header("Content-Length", size).body(bytes).ok()
 }
+const MAX_WHOLE: u64 = crate::file_workspace::preview_asset::MAX_PREVIEW_ASSET_BYTES as u64;
+// Every chunk renews the same live asset capability and cancellation check.
+fn read_span(
+    start: u64,
+    size: u64,
+    mut read: impl FnMut(u64, u32) -> Option<Vec<u8>>,
+) -> Option<Vec<u8>> {
+    if size == 0 || size > MAX_WHOLE {
+        return None;
+    }
+    let mut out = Vec::new();
+    while (out.len() as u64) < size {
+        let done = out.len() as u64;
+        let count = (size - done).min(CHUNK) as u32;
+        let bytes = read(start.checked_add(done)?, count)?;
+        if bytes.len() != count as usize {
+            return None;
+        }
+        if size <= CHUNK {
+            return Some(bytes);
+        }
+        out.extend_from_slice(&bytes);
+    }
+    Some(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     #[test]
+    fn full_responses_require_every_chunk_and_never_return_a_partial_prefix() {
+        let mut offsets = vec![];
+        let bytes = read_span(0, CHUNK + 1, |off, count| {
+            offsets.push((off, count));
+            Some(vec![1; count as usize])
+        })
+        .unwrap();
+        assert_eq!(offsets, [(0, CHUNK as u32), (CHUNK, 1)]);
+        assert_eq!(bytes.len() as u64, CHUNK + 1);
+        assert!(read_span(0, CHUNK + 1, |off, count| (off == 0)
+            .then(|| vec![0; count as usize]))
+        .is_none());
+        assert!(read_span(0, MAX_WHOLE + 1, |_, _| panic!()).is_none());
+        assert!(read_span(1, 5, |_, _| Some(vec![1; 4])).is_none());
+    }
+    #[test]
     fn range_is_single_and_bounded() {
+        assert_eq!(range("BYTES=0-1", 100), Some((0, 1)));
         assert_eq!(range("bytes=0-1", 100), Some((0, 1)));
         assert_eq!(range("bytes=0-", 1 << 34), Some((0, CHUNK - 1)));
         assert_eq!(range("bytes=-5", 100), Some((95, 99)));

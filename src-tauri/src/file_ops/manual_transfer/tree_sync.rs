@@ -59,13 +59,14 @@ fn object(path: &Path) -> Result<PhysicalFileIdentity, String> {
 }
 
 fn stamp(path: &Path, cancel: &AtomicBool) -> Result<Option<Stamp>, String> {
-    read_stamp(path, cancel, None)
+    read_stamp(path, cancel, None, false)
 }
 
 fn read_stamp(
     path: &Path,
     cancel: &AtomicBool,
     page: Option<&mut PageBudget>,
+    metadata_only: bool,
 ) -> Result<Option<Stamp>, String> {
     if cancel.load(Ordering::Acquire) {
         return Err(CANCELLED.into());
@@ -88,32 +89,41 @@ fn read_stamp(
         VerifiedDirectory::open_existing(path).map_err(|_| STALE)?;
         None
     } else {
+        if !meta.is_file() {
+            return Err(STALE.into());
+        }
         if before.size > crate::file_workspace::integration::COMPARE_MAX_FILE_BYTES {
             return Err("sync_file_limit".into());
         }
         if before.link_count != Some(1) {
             return Err("sync_link".into());
         }
-        if let Some(budget) = page.as_deref() {
-            budget.check(cancel)?;
-            if before.size > budget.remaining {
-                return Err(PAGE_FULL.into());
-            }
-        }
-        let stopped =
-            || cancel.load(Ordering::Acquire) || page.as_ref().is_some_and(|p| p.expired());
-        let hash = crate::fs_safety::identity::bounded_file_hash(path, before.size, stopped)
-            .map_err(|e| match e {
-                crate::fs_safety::IdentityError::Cancelled if cancel.load(Ordering::Acquire) => {
-                    CANCELLED
+        if metadata_only {
+            None
+        } else {
+            if let Some(budget) = page.as_deref() {
+                budget.check(cancel)?;
+                if before.size > budget.remaining {
+                    return Err(PAGE_FULL.into());
                 }
-                crate::fs_safety::IdentityError::Cancelled => TIME_LIMIT,
-                _ => STALE,
-            })?;
-        if let Some(budget) = page {
-            budget.remaining -= before.size;
+            }
+            let stopped =
+                || cancel.load(Ordering::Acquire) || page.as_ref().is_some_and(|p| p.expired());
+            let hash = crate::fs_safety::identity::bounded_file_hash(path, &before, stopped)
+                .map_err(|e| match e {
+                    crate::fs_safety::IdentityError::Cancelled
+                        if cancel.load(Ordering::Acquire) =>
+                    {
+                        CANCELLED
+                    }
+                    crate::fs_safety::IdentityError::Cancelled => TIME_LIMIT,
+                    _ => STALE,
+                })?;
+            if let Some(budget) = page {
+                budget.remaining -= before.size;
+            }
+            Some(hash)
         }
-        Some(hash)
     };
     if before != object(path)? {
         return Err(STALE.into());
@@ -148,7 +158,53 @@ struct Item {
     #[serde(skip)]
     observed: Pair,
     #[serde(skip)]
+    prepared: std::sync::OnceLock<Pair>,
+    #[serde(skip)]
     baseline: Option<String>,
+}
+
+impl Item {
+    fn proof(&self) -> &Pair {
+        self.prepared.get().unwrap_or(&self.observed)
+    }
+
+    // A first-contact size or presence difference needs no content read to
+    // display. Seal both live digests before generating any Transfer preview.
+    // Compare every captured field first and never upgrade a deletion proof.
+    fn seal_first_copy(&self, paths: &[PathBuf; 2], cancel: &AtomicBool) -> Result<(), String> {
+        if self.state != "first" || self.baseline.is_some() || self.directory {
+            return Err(STALE.into());
+        }
+        let current = [stamp(&paths[0], cancel)?, stamp(&paths[1], cancel)?];
+        for (old, new) in self.observed.iter().zip(&current) {
+            match (old, new) {
+                (None, None) => {}
+                (Some(a), Some(b))
+                    if !a.directory
+                        && !b.directory
+                        && b.hash.is_some()
+                        && a.object == b.object
+                        && a.modified == b.modified
+                        && a.bytes == b.bytes
+                        && (a.hash.is_none() || a.hash == b.hash) => {}
+                _ => return Err(STALE.into()),
+            }
+        }
+        if let Err(attempt) = self.prepared.set(current) {
+            if self.proof() != &attempt {
+                return Err(STALE.into());
+            }
+        }
+        Ok(())
+    }
+}
+
+fn defer_first_copy(left: Option<&Stamp>, right: Option<&Stamp>) -> bool {
+    match (left, right) {
+        (Some(a), Some(b)) => !a.directory && !b.directory && a.bytes != b.bytes,
+        (Some(a), None) | (None, Some(a)) => !a.directory,
+        _ => false,
+    }
 }
 
 fn classify(now: &Pair, last: Option<&Pair>) -> &'static str {
@@ -248,11 +304,13 @@ fn build_plan(
         key,
         cancel,
         trees,
+        blocked,
         hidden,
         ..
     } = scan;
     let mut names = std::collections::BTreeSet::new();
-    let mut spellings = HashSet::new();
+    let mut spellings = HashMap::new();
+    let mut ambiguous = HashSet::new();
     let mut parents = HashMap::new();
     for (i, tree) in trees.iter().enumerate() {
         for (name, item) in tree {
@@ -260,10 +318,15 @@ fn build_plan(
             if item.directory {
                 parents.insert((i, name.clone()), item.object.clone());
             }
-            if names.insert(name.clone())
-                && (!spellings.insert(name.to_lowercase()) || names.len() > LIMIT_ROWS)
-            {
-                return Err("sync_ambiguous".into());
+            if names.insert(name.clone()) {
+                if names.len() > LIMIT_ROWS {
+                    return Err("sync_capacity".into());
+                }
+                let folded = crate::path_identity::reservation_key(Path::new(name));
+                if let Some(other) = spellings.insert(folded, name.clone()) {
+                    ambiguous.insert(other);
+                    ambiguous.insert(name.clone());
+                }
             }
         }
     }
@@ -289,7 +352,13 @@ fn build_plan(
             .optional()
             .map_err(|_| STALE)?;
         let baseline = last.as_ref().map(|row| row.2.clone());
-        let unknown = unresolved.contains(&path) || last.as_ref().is_some_and(|row| row.3 == 0);
+        let unknown = blocked.contains(&path)
+            || unresolved.contains(&path)
+            || last.as_ref().is_some_and(|row| row.3 == 0)
+            || Path::new(&path)
+                .ancestors()
+                .filter_map(Path::to_str)
+                .any(|prefix| ambiguous.contains(prefix) || blocked.contains(prefix));
         let last = match last {
             Some(_) if unknown => None,
             Some((a, b, _, _)) => Some([
@@ -300,6 +369,8 @@ fn build_plan(
         };
         let state = if unknown {
             "unknown"
+        } else if last.is_none() && defer_first_copy(observed[0].as_ref(), observed[1].as_ref()) {
+            "first"
         } else {
             classify(&observed, last.as_ref())
         };
@@ -313,11 +384,17 @@ fn build_plan(
             directory,
             present: [observed[0].is_some(), observed[1].is_some()],
             observed,
+            prepared: Default::default(),
             baseline,
         });
     }
     if pair_key(&paths)? != key {
         return Err(STALE.into());
+    }
+    if (!blocked.is_empty() || !ambiguous.is_empty())
+        && items.iter().all(|item| item.state == "unknown")
+    {
+        return Err("sync_no_safe_entry".into());
     }
     page.check(&cancel)?;
     Ok(Plan {
@@ -369,7 +446,7 @@ impl Step {
         let paths = self.check_parents(runtime)?;
         let item = &self.plan.items[self.index];
         for (i, path) in paths.iter().enumerate() {
-            if stamp(path, &self.plan.cancel)? != item.observed[i] {
+            if stamp(path, &self.plan.cancel)? != item.proof()[i] {
                 return Err(STALE.into());
             }
         }
@@ -398,7 +475,20 @@ impl Step {
         } else if !item.present[from] {
             return Err(STALE.into());
         }
-        let paths = self.validate(runtime)?;
+        let paths = if !self.mirror
+            && item.state == "first"
+            && item
+                .observed
+                .iter()
+                .flatten()
+                .any(|s| !s.directory && s.hash.is_none())
+        {
+            let paths = self.check_parents(runtime)?;
+            item.seal_first_copy(&paths, &self.plan.cancel)?;
+            paths
+        } else {
+            self.validate(runtime)?
+        };
         let src = &paths[if self.mirror { to } else { from }];
         let target = &paths[to];
         let action = if self.mirror {
@@ -484,7 +574,7 @@ impl Step {
             stamp(&paths[0], &self.plan.cancel)?,
             stamp(&paths[1], &self.plan.cancel)?,
         ];
-        if now[self.source] != item.observed[self.source] {
+        if now[self.source] != item.proof()[self.source] {
             return Err(STALE.into());
         }
         let target = 1 - self.source;

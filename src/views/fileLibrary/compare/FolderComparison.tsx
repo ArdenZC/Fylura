@@ -18,7 +18,7 @@ export function FolderComparison({ paneIds: available, activate, compact = false
   const [content, setContent] = useState(false);
   const [recursive, setRecursive] = useState(false);
   function label(status: Difference) {
-    if (status === "conflict") return zh ? "类型冲突" : "Type conflict";
+    if (status === "conflict") return zh ? "名称或类型冲突" : "Name or type conflict";
     if (status === "unknown" && (content || recursive)) return zh ? "未核实" : "Unverified";
     if (status === "directory" && recursive) return zh ? "两侧目录" : "Paired folders";
     if (content && status === "same") return zh ? "哈希相同" : "Hashes match";

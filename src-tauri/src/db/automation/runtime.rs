@@ -225,7 +225,7 @@ impl AutomationTriggerCoordinator {
     pub fn resume(&self) {
         self.signal.set_paused(false);
     }
-    pub fn shutdown(&self) {
+    pub(crate) fn request_shutdown(&self) {
         {
             self.signal
                 .state
@@ -234,6 +234,9 @@ impl AutomationTriggerCoordinator {
                 .stopping = true;
         }
         self.signal.wake();
+    }
+    pub fn shutdown(&self) {
+        self.request_shutdown();
         #[cfg(target_os = "windows")]
         {
             self.resume

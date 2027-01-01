@@ -9,23 +9,40 @@ struct Chapter {
     images: HashMap<String, (String, String)>,
 }
 
+// Decode each URI segment once. A decoded delimiter must never change the
+// archive hierarchy, including when the path belongs to the OPF itself.
+fn component(part: &str) -> Option<String> {
+    let mut input = part.as_bytes().iter().copied();
+    let mut decoded = Vec::with_capacity(part.len());
+    while let Some(b) = input.next() {
+        if b == b'%' {
+            let hi = (input.next()? as char).to_digit(16)?;
+            let lo = (input.next()? as char).to_digit(16)?;
+            decoded.push((hi * 16 + lo) as u8);
+        } else {
+            decoded.push(b);
+        }
+    }
+    let value = String::from_utf8(decoded).ok()?;
+    (local(&value) && !value.contains('/') && !value.chars().any(char::is_control)).then_some(value)
+}
 fn target(opf: &str, href: &str) -> Option<String> {
     let href = href.split('#').next()?;
-    if href.is_empty() || href.starts_with('/') || href.contains([':', '\\', '?']) {
+    if href.is_empty() || href.len() > 1536 || href.starts_with('/') {
         return None;
     }
-    let mut path = opf.split('/').collect::<Vec<_>>();
+    let mut path = opf.split('/').map(str::to_owned).collect::<Vec<_>>();
     path.pop()?;
     for part in href.split('/') {
         match part {
-            "" | "." => {}
+            "." => {}
             ".." => {
                 path.pop()?;
             }
-            other => path.push(other),
+            other => path.push(component(other)?),
         }
     }
-    let joined = path.join("/").replace("%20", " ");
+    let joined = path.join("/");
     local(&joined).then_some(joined)
 }
 pub(super) fn read<R: Read + Seek>(
@@ -38,6 +55,8 @@ pub(super) fn read<R: Read + Seek>(
         container.descendants().find(|&el| tag(el) == "rootfile")?,
         "full-path",
     )?;
+    let opf = target("", opf)?;
+    let opf = opf.as_str();
     let package = bundle.xml(opf)?;
     let doc = xml(&package)?;
     if tag(doc.root_element()) != "package" {
@@ -46,10 +65,21 @@ pub(super) fn read<R: Read + Seek>(
     let mut manifest = HashMap::new();
     let mut illustrations = std::collections::HashSet::new();
     let mut assets = HashMap::<String, (String, String)>::new();
-    for item in doc
-        .descendants()
-        .filter(|&x| tag(x) == "item" && x.parent().is_some_and(|p| tag(p) == "manifest"))
+    let unique_child = |name: &str| {
+        let mut matches = doc.root_element().children().filter(|&x| tag(x) == name);
+        let first = matches.next()?;
+        matches.next().is_none().then_some(first)
+    };
+    let mut ids = std::collections::HashSet::new();
+    for item in unique_child("manifest")?
+        .children()
+        .filter(|&x| tag(x) == "item")
     {
+        if let Some(id) = attr(item, "id") {
+            if id.is_empty() || !ids.insert(id) {
+                return None;
+            }
+        }
         if matches!(attr(item, "media-type"), Some("image/png" | "image/jpeg")) {
             if let Some(path) = attr(item, "href").and_then(|href| target(opf, href)) {
                 illustrations.insert(path);
@@ -69,7 +99,9 @@ pub(super) fn read<R: Read + Seek>(
     let mut chapters = Vec::new();
     let mut partial = false;
     let mut left = MAX_TEXT;
-    let spine = doc.descendants().find(|&el| tag(el) == "spine")?;
+    let spine = unique_child("spine")?;
+    // This sub-budget is charged to the existing aggregate ZIP limit as well.
+    let mut image_bytes = XML_LIMIT;
     for item in spine
         .children()
         .filter(|&el| tag(el) == "itemref" && attr(el, "linear") != Some("no"))
@@ -89,15 +121,14 @@ pub(super) fn read<R: Read + Seek>(
             partial = true;
             continue;
         };
-        if html.len() > left {
-            html.truncate(html.floor_char_boundary(left));
-            partial = true;
-        }
-        left -= html.len();
         // Accept only inline JPEG/PNG illustrations explicitly listed in the
         // manifest. A chapter URL can never serve as an asset capability.
         let mut images = HashMap::new();
-        let title = xml(&html)
+        let parsed = xml(&html);
+        if parsed.is_none() {
+            partial = true;
+        }
+        let title = parsed
             .and_then(|doc| {
                 for image in doc.descendants().filter(|&el| tag(el) == "img").take(32) {
                     let Some(src) = attr(image, "src").filter(|s| s.len() <= 512) else {
@@ -115,10 +146,10 @@ pub(super) fn read<R: Read + Seek>(
                         partial = true;
                         break;
                     }
-                    if let Some(asset) = bundle
-                        .part(&key, XML_LIMIT)
-                        .and_then(|bytes| publish(&bytes))
-                    {
+                    if let Some(asset) = bundle.part(&key, image_bytes).and_then(|bytes| {
+                        image_bytes -= bytes.len();
+                        publish(&bytes)
+                    }) {
                         images.insert(src.to_owned(), asset.clone());
                         assets.insert(key, asset);
                     } else {
@@ -131,6 +162,11 @@ pub(super) fn read<R: Read + Seek>(
                     .map(|s| s.trim().chars().take(120).collect())
             })
             .unwrap_or_default();
+        if html.len() > left {
+            html.truncate(html.floor_char_boundary(left));
+            partial = true;
+        }
+        left -= html.len();
         chapters.push(Chapter {
             title,
             html,
@@ -149,6 +185,18 @@ fn spine_paths_stay_inside_book() {
         Some("a/c/d e.xhtml")
     );
     for link in [
+        "%2e%2E/private",
+        "..%2fprivate",
+        "%5croot",
+        "%ff",
+        "x%00",
+        "%",
+        "%2",
+        "https%3a//example",
+        "a%3fb",
+        "%23",
+        "%c0%af",
+        "%2froot",
         "../../private",
         "/files",
         "//host",

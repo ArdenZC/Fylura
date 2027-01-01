@@ -3,6 +3,7 @@
 use super::*;
 use crate::global_index::{INDEX_STATUS_DISCOVERED, SCOPE_AUTHORIZATION_NOT_REQUIRED};
 use std::{
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     time::Duration,
 };

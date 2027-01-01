@@ -1488,17 +1488,24 @@ impl Database {
     }
 
     pub(crate) fn mark_analysis_finding_stale(&self, finding_id: &str) -> Result<(), DbError> {
-        let conn = self.conn()?;
-        let changed = conn.execute(
-            "UPDATE analysis_findings SET status = 'stale', stale_at = ?1, revision = revision + 1, updated_at = ?1 WHERE id = ?2 AND status = 'active'",
-            params![current_unix_seconds(), finding_id],
-        )?;
-        if changed == 0 {
+        if !self.mark_analysis_finding_stale_at_revision(finding_id, None)? {
             return Err(DbError::Validation(
                 "Analysis finding is no longer active.".to_string(),
             ));
         }
         Ok(())
+    }
+    pub(crate) fn mark_analysis_finding_stale_at_revision(
+        &self,
+        finding_id: &str,
+        expected: Option<i64>,
+    ) -> Result<bool, DbError> {
+        let conn = self.conn()?;
+        let changed=conn.execute(
+            "UPDATE analysis_findings SET status = 'stale', stale_at = ?1, revision = revision + 1, updated_at = ?1 WHERE id = ?2 AND status = 'active' AND (?3 IS NULL OR revision = ?3)",
+            params![current_unix_seconds(), finding_id,expected],
+        )?;
+        Ok(changed != 0)
     }
 
     /// Atomically publish only exact, uniquely covered AI assessments against
@@ -1599,19 +1606,31 @@ impl Database {
                 params![precondition.run_id, precondition.detector_id, precondition.detector_version, precondition.detector_status, precondition.detector_revision],
                 |row| row.get(0),
             )?;
+            if !detector_matches
+                || precondition.run_id != batch.run_id
+                || (precondition.primary_subject_kind == "duplicate_group"
+                    && !self.watcher_scope_covered(&tx)?)
+            {
+                return Err(DbError::Validation(
+                    "Cleanup AI detector or coverage changed.".into(),
+                ));
+            }
             let finding = tx
                 .query_row(
                     &format!("{ANALYSIS_FINDING_SELECT} LEFT JOIN analysis_finding_decisions AS d ON d.finding_key = f.finding_key WHERE f.id = ?1"),
                     params![precondition.finding_id],
                     analysis_finding_from_row,
                 )
-                .optional()?
-                .ok_or_else(|| DbError::Validation("Cleanup AI finding disappeared; assessment was not published.".to_string()))?;
+                .optional()?;
+            let Some(finding) = finding else {
+                eprintln!(
+                    "Cleanup AI finding={} skipped=finding_missing",
+                    precondition.finding_id
+                );
+                continue;
+            };
             let identity_snapshot_json = serde_json::to_string(&finding.identity_snapshot)?;
-            if !detector_matches
-                || (finding.primary_subject_kind == "duplicate_group"
-                    && !self.watcher_scope_covered(&tx)?)
-                || finding.status != "active"
+            if finding.status != "active"
                 || finding.id != precondition.finding_id
                 || finding.finding_key != precondition.finding_key
                 || finding.run_id != precondition.run_id
@@ -1625,9 +1644,11 @@ impl Database {
                 || finding.path_snapshot != precondition.path_snapshot
                 || identity_snapshot_json != precondition.identity_snapshot_json
             {
-                return Err(DbError::Validation(
-                    "Cleanup AI finding revision or identity is stale; assessment was not published.".to_string(),
-                ));
+                eprintln!(
+                    "Cleanup AI finding={} skipped=stale_at_commit",
+                    precondition.finding_id
+                );
+                continue;
             }
             findings_by_id.insert(precondition.finding_id.as_str(), finding);
         }
@@ -1635,9 +1656,9 @@ impl Database {
         let now = current_unix_seconds();
         let mut published_ids = Vec::with_capacity(batch.assessments.len());
         for publication in &batch.assessments {
-            let finding = findings_by_id
-                .get(publication.finding_id.as_str())
-                .expect("assessment candidate was validated in the request manifest");
+            let Some(finding) = findings_by_id.get(publication.finding_id.as_str()) else {
+                continue;
+            };
             let tier = higher_risk_tier(&finding.tier, &publication.requested_tier);
             let executable =
                 finding.executable && publication.requested_trash_allowed && tier == "safe";
@@ -1695,6 +1716,11 @@ impl Database {
             published_ids.push(finding.id.clone());
         }
 
+        if published_ids.is_empty() {
+            return Err(DbError::Validation(
+                "Cleanup AI finding revision or identity is stale.".into(),
+            ));
+        }
         refresh_analysis_run_aggregate_tx(&tx, &batch.run_id, now)?;
         let mut results = Vec::with_capacity(published_ids.len());
         for finding_id in published_ids {

@@ -393,6 +393,17 @@ fn remap(entry: &mut GlobalEntryInput, from: &GlobalEntry, new: &GlobalEntry) ->
     let Some(ancestor) = coverage::matching_ancestor(path, Path::new(&from.path)) else {
         return false;
     };
+    // Normalized SQL ranges also contain Windows case-sensitive siblings.
+    // Only these two physical directory spellings are covered by this pair.
+    // The second spelling admits an interrupted case-only replay.
+    // A direct child also carries this exact directory's native parent ID.
+    // Descendants further down have no such proof for an alternate prefix.
+    if entry.parent_platform_file_id != new.platform_file_id
+        && ancestor != Path::new(&from.path)
+        && !(from.path_normalized == new.path_normalized && ancestor == Path::new(&new.path))
+    {
+        return false;
+    }
     let Ok(relative) = path.strip_prefix(ancestor) else {
         return false;
     };

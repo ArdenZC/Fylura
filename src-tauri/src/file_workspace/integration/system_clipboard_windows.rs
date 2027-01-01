@@ -171,7 +171,7 @@ impl Memory {
 pub(super) fn write(files: &ClipboardFiles, owner: Option<usize>) -> Result<NonZeroU64, String> {
     let mut names = Vec::<u16>::new();
     for path in &files.paths {
-        names.extend(crate::path_identity::shell_clipboard_path(path)?.encode_utf16());
+        names.extend(crate::path_identity::shell_win32_path(path)?.encode_utf16());
         names.push(0);
     }
     names.push(0);
@@ -216,7 +216,7 @@ mod tests {
 
     #[test]
     fn shell_paths_preserve_unicode_unc_and_long_names_and_reject_device_spelling() {
-        use crate::path_identity::shell_clipboard_path as shell;
+        use crate::path_identity::shell_win32_path as shell;
         assert_eq!(shell("//?/C:/中文/a b.txt").unwrap(), r"C:\中文\a b.txt");
         assert_eq!(
             shell("//?/UNC/server/share/中文.txt").unwrap(),
@@ -278,7 +278,7 @@ mod tests {
         let original = crate::fs_safety::capture_physical_identity(&path).unwrap();
         let canonical = path.canonicalize().unwrap();
         let ticket = crate::path_identity::normalize_path(&canonical);
-        let value = crate::path_identity::shell_clipboard_path(&ticket).unwrap();
+        let value = crate::path_identity::shell_win32_path(&ticket).unwrap();
         assert_shell_file(&value, &canonical, &original);
         assert!(!value.starts_with(r"\\?\"));
         let wide = value.encode_utf16().chain(Some(0)).collect::<Vec<_>>();

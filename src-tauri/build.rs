@@ -59,6 +59,7 @@ const COMMANDS: &[&str] = &[
     "get_operation_previews_by_file_ids",
     "get_manual_move_operation_preview",
     "get_manual_rename_operation_preview",
+    "get_manual_rename_operation_previews",
     "get_permanent_delete_operation_preview",
     "get_operation_previews_for_selection",
     "get_stats_summary",

@@ -1,13 +1,16 @@
 //! Select text streams from a single, unambiguous page tree. This is only
 //! for Content Understanding, never the PDF viewer. Unsupported revisions
 //! must not fall back to scraping every stream in physical file order.
-use super::{pdf_budget_check, PdfStop, PDF_MAX_OBJECTS, PDF_MAX_TEMP_BUFFER_BYTES};
+use super::{
+    pdf_budget_check, PdfCancellation, PdfStop, PDF_MAX_OBJECTS, PDF_MAX_TEMP_BUFFER_BYTES,
+};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
-    sync::atomic::AtomicBool,
     time::Instant,
 };
 
+pub(super) mod objects;
+mod visibility;
 mod xref;
 
 const AMBIGUOUS: PdfStop = PdfStop::Limit("content_pdf_ambiguous_revision");
@@ -161,49 +164,6 @@ impl<'a> Graph<'a> {
         }
     }
 
-    pub(super) fn insert(
-        &mut self,
-        offset: usize,
-        end: usize,
-        mut header: &'a [u8],
-        stream: Option<usize>,
-        raw: Option<&'a [u8]>,
-    ) -> Result<(), PdfStop> {
-        if header.len() > PDF_MAX_TEMP_BUFFER_BYTES {
-            return Err(PdfStop::Limit("content_pdf_object_limit_exceeded"));
-        }
-        let id = token(&mut header)
-            .and_then(number)
-            .ok_or(PdfStop::Invalid)?;
-        let generation = token(&mut header)
-            .and_then(number)
-            .ok_or(PdfStop::Invalid)?;
-        if token(&mut header) != Some(b"obj") {
-            return Err(PdfStop::Invalid);
-        }
-        let value = parse(&mut header, &mut self.remaining, 0)?;
-        if !header.trim_ascii().is_empty() {
-            return Err(AMBIGUOUS);
-        }
-        if let Some(data) = raw {
-            if let Some(Value::Atom(length)) = value.field(b"/Length") {
-                let extra = data
-                    .get(number(length).ok_or(AMBIGUOUS)?..)
-                    .ok_or(AMBIGUOUS)?;
-                if !matches!(extra, b"" | b"\n" | b"\r" | b"\r\n") {
-                    return Err(AMBIGUOUS);
-                }
-            } else if matches!(value.kind(), b"/XRef" | b"/ObjStm") {
-                return Err(AMBIGUOUS);
-            }
-        }
-        self.physical.insert(
-            offset,
-            ((id, generation), end, Object { value, stream, raw }),
-        );
-        Ok(())
-    }
-
     fn text_stream(&self, id: Ref) -> Result<usize, PdfStop> {
         let obj = self.get(id)?;
         if matches!(obj.value.kind(), b"/ObjStm" | b"/XRef")
@@ -239,26 +199,37 @@ impl<'a> Graph<'a> {
         streams: &'a [Vec<u8>],
         max_pages: i64,
         deadline: Instant,
-        cancel: Option<&AtomicBool>,
+        cancel: Option<&dyn PdfCancellation>,
     ) -> Result<Vec<Page<'a>>, PdfStop> {
         let root = self.select_revision(bytes, streams, deadline, cancel)?;
         let mut count = 0;
         let catalog = &self.get(root)?.value;
-        if catalog.kind() != b"/Catalog" {
+        if catalog.kind() != b"/Catalog"
+            || catalog.field(b"/OCProperties").is_some()
+            || catalog.field(b"/AcroForm").is_some()
+        {
             return Err(AMBIGUOUS);
         }
         let tree = catalog.field(b"/Pages").ok_or(AMBIGUOUS)?.reference()?;
         let mut visited = HashSet::new();
-        let mut stack = vec![(tree, None)];
+        let mut stack = vec![(tree, None, None, None)];
         let mut pages = Vec::new();
         let mut remaining = PDF_MAX_OBJECTS;
-        while let Some((id, inherited)) = stack.pop() {
+        while let Some((id, inherited, inherited_box, inherited_crop)) = stack.pop() {
             pdf_budget_check(visited.len(), bytes.len(), deadline, cancel)?;
             if !visited.insert(id) {
                 return Err(AMBIGUOUS);
             }
             let node = &self.get(id)?.value;
             let resources = node.field(b"/Resources").or(inherited);
+            let media = node.field(b"/MediaBox").or(inherited_box);
+            let crop = node.field(b"/CropBox").or(inherited_crop);
+            if let Some(crop) = crop {
+                let area = visibility::bounds(self.resolve(crop)?)?;
+                if area != visibility::bounds(self.resolve(media.ok_or(AMBIGUOUS)?)?)? {
+                    return Err(AMBIGUOUS);
+                }
+            }
             match node.kind() {
                 b"/Pages" => {
                     let kids = self.resolve(node.field(b"/Kids").ok_or(AMBIGUOUS)?)?;
@@ -267,10 +238,13 @@ impl<'a> Graph<'a> {
                     };
                     remaining = remaining.checked_sub(kids.len()).ok_or(AMBIGUOUS)?;
                     for kid in kids.iter().rev() {
-                        stack.push((kid.reference()?, resources));
+                        stack.push((kid.reference()?, resources, media, crop));
                     }
                 }
                 b"/Page" => {
+                    if node.field(b"/Annots").is_some() || node.field(b"/Group").is_some() {
+                        return Err(AMBIGUOUS);
+                    }
                     count += 1;
                     if count > max_pages {
                         return Err(PdfStop::Limit("content_pdf_page_limit_exceeded"));
@@ -278,7 +252,12 @@ impl<'a> Graph<'a> {
                     let Some(contents) = node.field(b"/Contents") else {
                         continue;
                     };
-                    let mut page = Page::default();
+                    let mut page = Page {
+                        bounds: media
+                            .map(|v| visibility::bounds(self.resolve(v)?))
+                            .transpose()?,
+                        ..Page::default()
+                    };
                     let refs = match self.resolve(contents)? {
                         Value::Array(list) => list.as_slice(),
                         _ => std::slice::from_ref(contents),
@@ -294,7 +273,11 @@ impl<'a> Graph<'a> {
                             };
                             remaining = remaining.checked_sub(map.len()).ok_or(AMBIGUOUS)?;
                             for (name, font) in map {
-                                if let Some(mapping) = self.resolve(font)?.field(b"/ToUnicode") {
+                                let font = self.resolve(font)?;
+                                if matches!(font.field(b"/Subtype"), Some(Value::Atom(b"/Type3"))) {
+                                    return Err(AMBIGUOUS);
+                                }
+                                if let Some(mapping) = font.field(b"/ToUnicode") {
                                     let index = self.text_stream(mapping.reference()?)?;
                                     page.fonts.insert(*name, index);
                                 }
@@ -315,6 +298,7 @@ impl<'a> Graph<'a> {
 
 #[derive(Default)]
 pub(super) struct Page<'a> {
+    bounds: Option<[f64; 4]>,
     pub(super) streams: Vec<usize>,
     pub(super) fonts: HashMap<&'a [u8], usize>,
 }
@@ -324,6 +308,7 @@ pub(super) struct TextState {
     active: Option<usize>,
     in_text: bool,
     array: bool,
+    visibility: visibility::Visibility,
 }
 
 pub(super) type Maps = HashMap<usize, HashMap<Vec<u8>, String>>;
@@ -345,12 +330,21 @@ impl TextState {
         self.array || matches!(token(&mut rest), Some(b"Tj" | b"'" | b"\""))
     }
 
-    pub(super) fn advance(&mut self, bytes: &[u8], page: &Page<'_>) -> usize {
+    pub(super) fn finish_page(&self) -> Result<(), PdfStop> {
+        if self.in_text || self.array || !self.visibility.complete() {
+            Err(AMBIGUOUS)
+        } else {
+            Ok(())
+        }
+    }
+
+    pub(super) fn advance(&mut self, bytes: &[u8], page: &Page<'_>) -> Result<usize, PdfStop> {
         let mut rest = bytes;
-        let Some(op) = token(&mut rest) else {
-            return bytes.len();
-        };
+        let op = token(&mut rest).ok_or(AMBIGUOUS)?;
+        self.visibility.observe(op, &mut rest, page.bounds)?;
         match op {
+            b"BT" if self.in_text => return Err(AMBIGUOUS),
+            b"ET" if !self.in_text || self.array => return Err(AMBIGUOUS),
             b"BT" => {
                 self.in_text = true;
                 self.array = false;
@@ -380,7 +374,7 @@ impl TextState {
             }
             _ => {}
         }
-        bytes.len() - rest.len()
+        Ok(bytes.len() - rest.len())
     }
 }
 
@@ -398,6 +392,95 @@ mod tests {
 
     fn stream(data: &str) -> String {
         format!("<< /Length {} >>\nstream\n{data}\nendstream", data.len())
+    }
+
+    #[test]
+    fn stream_boundaries_ignore_literals_and_unreachable_deflate_is_never_inflated() {
+        let text = "BT (/Encrypt endobj endstream current) Tj ET";
+        let result = extract(&[
+            "<< /Type/Catalog /Pages 2 0 R /Label (endobj) >>",
+            "<< /Type/Pages /Kids [3 0 R] /Count 1 >>",
+            "<< /Type/Page /Contents 4 0 R >>",
+            &stream(text),
+            "<< /Length 4 /Filter /FlateDecode >>\nstream\njunk\nendstream",
+        ]);
+        assert_eq!(result.text, "/Encrypt endobj endstream current");
+        let indirect = extract(&[
+            "<< /Type/Catalog /Pages 2 0 R >>",
+            "<< /Type/Pages /Kids [3 0 R] >>",
+            "<< /Type/Page /Contents 4 0 R >>",
+            &format!("<< /Length 5 0 R >>\nstream\n{text}\nendstream"),
+            &text.len().to_string(),
+        ]);
+        assert_eq!(indirect.text, result.text);
+    }
+    #[test]
+    fn uncertain_layers_forms_and_annotations_do_not_publish_text() {
+        for (catalog, page) in [
+            ("/OCProperties << >>", ""),
+            ("/AcroForm << >>", ""),
+            ("", "/Annots []"),
+        ] {
+            let out = extract(&[
+                &format!("<< /Type/Catalog /Pages 2 0 R {catalog} >>"),
+                "<< /Type/Pages /Kids [3 0 R] >>",
+                &format!("<< /Type/Page /Contents 4 0 R {page} >>"),
+                &stream("BT (hidden) Tj ET"),
+            ]);
+            assert!(out.text.is_empty());
+        }
+    }
+    #[test]
+    fn visibility_guards_apply_to_operators_and_discard_earlier_page_text() {
+        for extra in [
+            "BT /F1 0 Tf (invisible) Tj ET",
+            "0 0 0 0 0 0 cm BT (zero area) Tj ET",
+            "BT 0 Tz (zero width) Tj ET",
+            "BT 9000 Ts (offset) Tj ET",
+            "BT 1 0 0 1 100 9999 Tm (off page) Tj ET",
+            "BT 10 40 Td 9000 10 Td (off page) Tj ET",
+            "BT 3 Tr (invisible) Tj ET",
+            "BT 3\0Tr (invisible) Tj ET",
+            "q 0 0 1 1 re W* n",
+            "/Span <</MCID 4 /OC 8 0 R>> BDC BT (optional) Tj ET EMC",
+            "q 1 1 1 rg BT (white) Tj ET Q",
+            "/OC /Layer BDC BT (hidden) Tj ET EMC",
+            "q 0 0 100 30 re f Q",
+            "/Form Do",
+            "/Fade gs",
+            "W n",
+            "1 g",
+            "BT (unfinished) Tj",
+        ] {
+            let out = extract(&[
+                "<< /Type/Catalog /Pages 2 0 R >>",
+                "<< /Type/Pages /Kids [3 0 R] >>",
+                "<< /Type/Page /MediaBox [0 0 612 792] /Contents [4 0 R 5 0 R] >>",
+                &stream("BT (before) Tj ET"),
+                &stream(extra),
+            ]);
+            assert_eq!(out.status, "blocked", "{extra}");
+            assert!(out.text.is_empty());
+        }
+        let out = extract(&[
+            "<< /Type/Catalog /Pages 2 0 R >>",
+            "<< /Type/Pages /Kids [3 0 R] >>",
+            "<< /Type/Page /Contents 4 0 R >>",
+            &stream("BT 0 Tr (3 Tr Do BDC f) Tj ET"),
+        ]);
+        assert_eq!(out.text, "3 Tr Do BDC f");
+    }
+
+    #[test]
+    fn inherited_crop_cannot_expose_hidden_text_on_a_larger_child_page() {
+        let out = extract(&[
+            "<< /Type/Catalog /Pages 2 0 R >>",
+            "<< /Type/Pages /Kids [3 0 R] /MediaBox [0 0 100 100] /CropBox [0 0 100 100] >>",
+            "<< /Type/Page /MediaBox [0 0 612 792] /Contents 4 0 R >>",
+            &stream("BT 1 0 0 1 300 300 Tm (outside crop) Tj ET"),
+        ]);
+        assert_eq!(out.status, "blocked");
+        assert!(out.text.is_empty());
     }
 
     #[test]

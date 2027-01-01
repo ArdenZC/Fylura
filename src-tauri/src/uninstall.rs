@@ -847,6 +847,51 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
+    fn junction_during_inventory_and_hardlinked_database_preserve_sentinels() {
+        use crate::ai::settings::CredentialStore;
+        let profile = test_root("junction-inventory");
+        let data = profile.join("data");
+        let cache = profile.join("cache");
+        let other = profile.join("other");
+        for dir in [&data, &cache, &other, &data.join("safe-trash")] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        let file = data.join(DATABASE_NAME);
+        let keep = other.join("keep.txt");
+        let trash = data.join("safe-trash").join("user.txt");
+        for path in [&file, &keep, &trash] {
+            fs::write(path, b"sentinel").unwrap();
+        }
+        windows_owner::own_fixture(&data, &cache);
+        let creds = TestCredentials::default();
+        creds.set("mock").unwrap();
+        let link = data.join("alias");
+        let late = link.clone();
+        *creds.during_inventory.lock().unwrap() = Some(Box::new(move || {
+            assert!(std::process::Command::new("cmd.exe")
+                .args(["/D", "/C", "mklink", "/J"])
+                .arg(&late)
+                .arg(&other)
+                .output()
+                .unwrap()
+                .status
+                .success());
+        }));
+        assert!(clean_application_data_roots(&data, &cache, &creds).is_err());
+        assert!(link.join("keep.txt").exists());
+        assert!(clean_application_data_roots(&data, &cache, &creds).is_err());
+        fs::remove_dir(&link).unwrap();
+        fs::hard_link(&file, profile.join("db-alias")).unwrap();
+        assert!(clean_application_data_roots(&data, &cache, &creds).is_err());
+        for path in [&file, &keep, &trash] {
+            assert_eq!(fs::read(path).unwrap(), b"sentinel");
+        }
+        assert_eq!(creds.get().unwrap().as_deref(), Some("mock"));
+        fs::remove_dir_all(profile).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
     fn locked_cache_prevents_database_and_key_removal() {
         use crate::ai::settings::CredentialStore;
         use std::os::windows::fs::OpenOptionsExt;

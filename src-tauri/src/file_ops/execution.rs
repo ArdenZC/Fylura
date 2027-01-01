@@ -232,7 +232,12 @@ pub(crate) fn execute_moves_with_precondition(
             continue;
         }
         let identity_path = PathBuf::from(&log.path_after);
-        if !(is_replacement_log(log)
+        let moved_file = super::journal::bind_moved_file(log, &identity_path);
+        if log.status != "success" {
+            continue;
+        }
+        if !(moved_file
+            || is_replacement_log(log)
             || cfg!(windows) && matches!(operation.operation_type.as_str(), "copy" | "duplicate"))
         {
             if let Ok(target_fingerprint) =

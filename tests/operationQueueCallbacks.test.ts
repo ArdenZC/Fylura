@@ -16,6 +16,7 @@ const apiMocks = vi.hoisted(() => ({
   getManualMoveOperationPreview: vi.fn(),
   getFileLibraryDetail: vi.fn(),
   getManualRenameOperationPreview: vi.fn(),
+  getManualRenameOperationPreviews: vi.fn(),
   getPermanentDeleteOperationPreview: vi.fn(),
   getOperationLogs: vi.fn(),
   getOperationLogsByIds: vi.fn(),
@@ -35,6 +36,7 @@ vi.mock("../src/api/tauriApi", () => ({
     getOperationPreviewsByFileIds: apiMocks.getOperationPreviewsByFileIds,
     getManualMoveOperationPreview: apiMocks.getManualMoveOperationPreview,
     getFileLibraryDetail: apiMocks.getFileLibraryDetail,
+    getManualRenameOperationPreviews: apiMocks.getManualRenameOperationPreviews,
     getManualRenameOperationPreview: apiMocks.getManualRenameOperationPreview,
     getPermanentDeleteOperationPreview: apiMocks.getPermanentDeleteOperationPreview,
     getOperationLogs: apiMocks.getOperationLogs,
@@ -72,6 +74,7 @@ describe("operation queue store callbacks", () => {
   beforeEach(() => {
     useFileLibrarySelectionStore.getState().clear();
     apiMocks.getFileLibraryDetail.mockReset();
+    apiMocks.getManualRenameOperationPreviews.mockReset();
     apiMocks.getManualRenameOperationPreview.mockReset();
     apiMocks.getManualMoveOperationPreview.mockReset();
     apiMocks.executeRulesForScopeV2.mockReset().mockResolvedValue({
@@ -354,6 +357,18 @@ describe("operation queue store callbacks", () => {
     await useOperationQueueStore.getState().executeSelected(true);
 
     expect(apiMocks.executeMoves).toHaveBeenCalledWith([allowed]);
+  });
+
+  it("leaves uncoordinated placeholders blocked even after execution confirmation", async () => {
+    const item = {
+      ...preview("offline",false), operation_type:"copy" as const,
+      is_executable:false, blocking_reason:"cloud_file_requires_download",
+      providerCoordination:false, materialization_requirement:"explicit_download_required"
+    };
+    useOperationQueueStore.setState({ previews:[item], displayPreviews:[item], selectedOperationIds:new Set([item.id]) });
+    await useOperationQueueStore.getState().executeSelected(true);
+    expect(apiMocks.materializeProviderPreview).not.toHaveBeenCalled();
+    expect(apiMocks.executeMoves).not.toHaveBeenCalled();
   });
 
   it("materializes explicit-download previews before retrying the original selection", async () => {
@@ -709,6 +724,28 @@ describe("operation queue store callbacks", () => {
     expect(useOperationQueueStore.getState().selectedOperationIds.size).toBe(0);
     await useOperationQueueStore.getState().executeSelected(true);
     expect(apiMocks.executeMoves).toHaveBeenCalledOnce();
+  });
+
+  it.each(["op-manual-rename-normal","op-ai-suggested"])("blocks unapproved extension changes in %s", async (id) => {
+    const operation: OperationPreview = { ...preview(id, false, "owned-file"),
+      operation_type: "rename", new_name: "chosen.md", target_path: "F:/Downloads/chosen.md", editable_new_name: false };
+    useOperationQueueStore.setState({ previews: [operation], displayPreviews: [operation], selectedOperationIds: new Set([operation.id]) });
+    await useOperationQueueStore.getState().executeSelected(true);
+    expect(apiMocks.executeMoves).not.toHaveBeenCalled();
+  });
+
+  it("refreshes an explicit extension change without reissuing the move", async () => {
+    const operation: OperationPreview = { ...preview("op-manual-rename-explicit-fixture", false, "owned-file"),
+      operation_type: "rename", new_name: "chosen.md", target_path: "F:/Downloads/chosen.md", editable_new_name: false };
+    const fresh = { ...operation, operationFingerprint: "renewed" };
+    apiMocks.executeMoves.mockRejectedValueOnce(new Error("operation_preview_stale"));
+    apiMocks.getManualRenameOperationPreviews.mockResolvedValueOnce([{ Ok: fresh }]);
+    useOperationQueueStore.setState({ previews: [operation], displayPreviews: [operation], previewScope: { kind: "all" }, selectedOperationIds: new Set([operation.id]) });
+    await useOperationQueueStore.getState().executeSelected(true);
+    expect(apiMocks.executeMoves).toHaveBeenCalledOnce();
+    expect(apiMocks.getManualRenameOperationPreviews).toHaveBeenCalledWith([{ fileId: operation.fileId, name: "chosen.md" }]);
+    expect(apiMocks.getManualRenameOperationPreview).not.toHaveBeenCalled();
+    expect(useOperationQueueStore.getState().previews).toEqual([fresh]);
   });
 
   it("reacquires manual rename consent without substituting AI suggestions or retrying execution", async () => {

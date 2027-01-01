@@ -28,7 +28,7 @@ export function compareOffThread(signal: AbortSignal, left: readonly Entry[], ri
       if (data === "done") { resolve(rows); return; }
       const initial = rows.length === 0;
       for (let k = 0; k < data.length; k += 3) {
-        rows.push(pairRow(left[data[k]], right[data[k + 1]], !!data[k + 2], modified));
+        rows.push(pairRow(left[data[k]], right[data[k + 1]], data[k + 2] === 2 ? 2 : !!data[k + 2], modified));
       }
       if (initial) first?.(rows.slice(0, 40));
     };

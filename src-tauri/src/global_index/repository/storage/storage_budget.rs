@@ -437,3 +437,41 @@ fn large_children_and_cancellation_preserve_references_and_retry_the_same_window
     );
     assert_consistent(&conn);
 }
+
+#[test]
+fn scan_hints_are_bounded_and_disabling_a_volume_preserves_all_history() {
+    let (_cleanup, db, owner) = fixture(SCAN_ROWS as usize + 1);
+    let mut conn = db.conn().unwrap();
+    conn.execute(
+        "UPDATE global_entries SET is_directory=1 WHERE is_stale=1",
+        [],
+    )
+    .unwrap();
+    {
+        let mut hints = db.stale_index_scan_positions.lock().unwrap();
+        for i in 0..MAX_SCAN_HINTS {
+            hints.insert(format!("inactive-{i}"), 1);
+        }
+    }
+    db.maintain_index_storage(&mut conn, &owner);
+    {
+        let hints = db.stale_index_scan_positions.lock().unwrap();
+        assert!(hints.contains_key(&owner.volume_id));
+        assert_eq!(hints.len(), MAX_SCAN_HINTS);
+    }
+    drop(conn);
+    db.set_global_volume_enabled(&owner.volume_id, false)
+        .unwrap();
+    let mut conn = db.conn().unwrap();
+    db.maintain_index_storage(&mut conn, &owner);
+    assert!(!db
+        .stale_index_scan_positions
+        .lock()
+        .unwrap()
+        .contains_key(&owner.volume_id));
+    assert_eq!(
+        scalar(&conn, "SELECT count(*) FROM global_entries"),
+        SCAN_ROWS + 2
+    );
+    assert_consistent(&conn);
+}

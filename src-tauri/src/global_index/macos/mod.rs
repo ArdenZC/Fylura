@@ -9,7 +9,7 @@ mod fsevents;
 mod pending;
 #[cfg(test)]
 use pending::MAX_PENDING_SPOTLIGHT_ENTRIES;
-use pending::{PendingChange, PendingUpdates};
+use pending::{KnownEntries, PendingChange, PendingUpdates};
 #[cfg(feature = "native-qa")]
 mod smart_lean_qa;
 #[cfg(feature = "native-qa")]
@@ -20,14 +20,13 @@ pub(crate) use volumes::MacosVolumeProvider;
 
 use super::coordinator::{GlobalIndexError, GlobalIndexProvider, GlobalIndexSink};
 use super::models::{
-    normalize_path, GlobalEntryInput, GlobalSourceDescriptor, GlobalVolume,
-    INDEX_STATUS_FSEVENTS_UNAVAILABLE, INDEX_STATUS_PERMISSION_REQUIRED, INDEX_STATUS_READY,
+    GlobalEntryInput, GlobalSourceDescriptor, GlobalVolume, INDEX_STATUS_FSEVENTS_UNAVAILABLE,
+    INDEX_STATUS_PERMISSION_REQUIRED, INDEX_STATUS_READY,
     INDEX_STATUS_SPOTLIGHT_EXTERNAL_NOT_INDEXED, INDEX_STATUS_SPOTLIGHT_NOT_INDEXED,
     INDEX_STATUS_SPOTLIGHT_UNAVAILABLE, INDEX_STATUS_UNAVAILABLE,
     PROVIDER_MACOS_FSEVENTS_RECONCILE, PROVIDER_MACOS_SPOTLIGHT,
 };
 use super::wake::{GlobalIndexWakeReason, GlobalIndexWakeSlot};
-use std::collections::{HashMap, HashSet};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc, Mutex,
@@ -107,57 +106,6 @@ pub(super) fn record_async_watcher_error(
     pending.last_error = Some(error.into());
     drop(pending);
     wake.notify(GlobalIndexWakeReason::ProviderChange);
-}
-
-#[derive(Debug, Default)]
-pub(crate) struct KnownEntries {
-    entry_id_by_path: HashMap<String, String>,
-    path_by_entry_id: HashMap<String, String>,
-}
-
-impl KnownEntries {
-    fn upsert(&mut self, entry: &GlobalEntryInput) {
-        let path = normalize_path(&entry.path);
-        let entry_id = entry.entry_id();
-        if let Some(previous_id) = self.entry_id_by_path.insert(path.clone(), entry_id.clone()) {
-            if previous_id != entry_id && self.path_by_entry_id.get(&previous_id) == Some(&path) {
-                self.path_by_entry_id.remove(&previous_id);
-            }
-        }
-        if let Some(previous_path) = self.path_by_entry_id.insert(entry_id.clone(), path.clone()) {
-            if previous_path != path && self.entry_id_by_path.get(&previous_path) == Some(&entry_id)
-            {
-                self.entry_id_by_path.remove(&previous_path);
-            }
-        }
-    }
-
-    fn current_entry_id_for_path(&self, path: &str) -> Option<String> {
-        self.entry_id_by_path.get(&normalize_path(path)).cloned()
-    }
-
-    fn forget_entry_id(&mut self, entry_id: &str) {
-        let Some(path) = self.path_by_entry_id.remove(entry_id) else {
-            return;
-        };
-        if self
-            .entry_id_by_path
-            .get(&path)
-            .is_some_and(|value| value == entry_id)
-        {
-            self.entry_id_by_path.remove(&path);
-        }
-    }
-
-    fn clear(&mut self) {
-        self.entry_id_by_path.clear();
-        self.path_by_entry_id.clear();
-    }
-
-    #[cfg(test)]
-    fn path_for_entry_id(&self, entry_id: &str) -> Option<&str> {
-        self.path_by_entry_id.get(entry_id).map(String::as_str)
-    }
 }
 
 pub struct MacosSpotlightProvider {
@@ -940,97 +888,6 @@ mod tests {
         assert_eq!(pending.upserts.len(), 1);
     }
 
-    #[test]
-    fn known_entries_is_bidirectional_and_delayed_old_remove_is_ignored() {
-        let mut known = KnownEntries::default();
-        let old = input(11);
-        let mut renamed = old.clone();
-        renamed.path = "/tmp/renamed-file.txt".to_string();
-
-        known.upsert(&old);
-        assert_eq!(
-            known.current_entry_id_for_path(&old.path),
-            Some(old.entry_id())
-        );
-        assert_eq!(
-            known.path_for_entry_id(&old.entry_id()),
-            Some(old.path.as_str())
-        );
-
-        known.upsert(&renamed);
-        assert_eq!(known.current_entry_id_for_path(&old.path), None);
-        assert_eq!(
-            known.current_entry_id_for_path(&renamed.path),
-            Some(renamed.entry_id())
-        );
-        assert_eq!(
-            known.path_for_entry_id(&renamed.entry_id()),
-            Some(renamed.path.as_str())
-        );
-
-        // A delayed remove for the old path must resolve through the old path
-        // first. The physical identity is still current at the renamed path,
-        // so forgetting that identity directly would incorrectly delete the
-        // live entry.
-        if let Some(entry_id) = known.current_entry_id_for_path(&old.path) {
-            known.forget_entry_id(&entry_id);
-        }
-        assert_eq!(
-            known.current_entry_id_for_path(&renamed.path),
-            Some(renamed.entry_id())
-        );
-        known.forget_entry_id(&renamed.entry_id());
-        assert_eq!(known.current_entry_id_for_path(&renamed.path), None);
-    }
-
-    #[test]
-    fn known_entries_removes_previous_identity_when_a_path_is_reused() {
-        let mut known = KnownEntries::default();
-        let first = input(21);
-        let mut second = input(22);
-        second.path = first.path.clone();
-
-        known.upsert(&first);
-        known.upsert(&second);
-
-        assert_eq!(
-            known.current_entry_id_for_path(&first.path),
-            Some(second.entry_id())
-        );
-        assert_eq!(known.path_for_entry_id(&first.entry_id()), None);
-        assert_eq!(
-            known.path_for_entry_id(&second.entry_id()),
-            Some(second.path.as_str())
-        );
-    }
-
-    #[test]
-    fn known_entries_multiple_renames_leave_only_the_current_path() {
-        let mut known = KnownEntries::default();
-        let mut entry = input(31);
-        let paths = [
-            "/tmp/rename-a.txt",
-            "/tmp/rename-b.txt",
-            "/tmp/rename-c.txt",
-            "/tmp/rename-d.txt",
-        ];
-        let mut previous = entry.path.clone();
-        for path in paths {
-            entry.path = path.to_string();
-            known.upsert(&entry);
-            assert_eq!(known.current_entry_id_for_path(&previous), None);
-            assert_eq!(
-                known.current_entry_id_for_path(&entry.path),
-                Some(entry.entry_id())
-            );
-            previous = entry.path.clone();
-        }
-        known.forget_entry_id(&entry.entry_id());
-        for path in paths {
-            assert_eq!(known.current_entry_id_for_path(path), None);
-        }
-    }
-
     #[cfg(target_os = "macos")]
     #[test]
     fn macos_native_bookkeeping_benchmark_is_bounded_by_unique_identity() {
@@ -1073,12 +930,12 @@ mod tests {
             "macos_spotlight_bookkeeping operations={} active_identities={} known_paths={} pending_unique={} elapsed_ms={}",
             operations,
             active_identities,
-            known.entry_id_by_path.len(),
+            known.counts().0,
             pending.unique_pending_identities(),
             elapsed.as_secs_f64() * 1000.0
         );
-        assert!(known.entry_id_by_path.len() <= active_identities);
-        assert!(known.path_by_entry_id.len() <= active_identities);
+        assert!(known.counts().0 <= active_identities);
+        assert!(known.counts().1 <= active_identities);
         assert!(pending.unique_pending_identities() <= active_identities);
     }
 }

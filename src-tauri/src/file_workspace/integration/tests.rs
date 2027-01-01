@@ -2658,3 +2658,45 @@ fn s06_large_comparison_evidence() {
     }
     rt.dispose();
 }
+
+#[cfg(any(windows, target_os = "macos"))]
+#[test]
+fn basket_comparison_resolves_only_the_requested_pair_in_request_order() {
+    use crate::file_ops::manual_transfer::{BasketAddRequest, BasketPageRequest, CaptureRequest};
+    let fixture = Fixture::new("compare-basket-subset");
+    let runtime = fixture.runtime();
+    let paths = ["extra", "a", "b"].map(|s| fixture.root.join(s));
+    for p in &paths {
+        fs::write(p, b"same content").unwrap();
+    }
+    let tickets = runtime
+        .capture_transfer(CaptureRequest {
+            refs: vec![],
+            selection: None,
+            release_ids: vec![],
+            external_paths: paths
+                .iter()
+                .map(|p| p.to_string_lossy().into_owned())
+                .collect(),
+        })
+        .unwrap();
+    runtime
+        .basket_add(BasketAddRequest {
+            ticket_ids: tickets.into_iter().map(|t| t.id).collect(),
+        })
+        .unwrap();
+    let entries = runtime
+        .basket_page(BasketPageRequest {
+            offset: 0,
+            limit: 3,
+        })
+        .unwrap()
+        .entries;
+    assert_eq!(entries.len(), 3);
+    let selected = [entries[2].id.clone(), entries[1].id.clone()];
+    fs::remove_file(&entries[0].path).unwrap();
+    assert_eq!(runtime.compare_basket(&selected, || false), Some(true));
+    assert!(runtime
+        .compare_basket(&[selected[1].clone(), "absent".into()], || false)
+        .is_none());
+}

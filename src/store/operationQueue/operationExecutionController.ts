@@ -75,12 +75,20 @@ async function reacquireStaleOperationPreviews(
       : await get().refreshPreviewsForScope(previewScope);
   }
 
-  const manualRenames = staleOperations.filter((operation) => operation.id.startsWith("op-manual-rename-"));
+  const explicitRenames = staleOperations.filter(operation => operation.id.startsWith("op-manual-rename-explicit-"));
+  const manualRenames = staleOperations.filter(operation => operation.id.startsWith("op-manual-rename-") && !operation.id.startsWith("op-manual-rename-explicit-"));
+  const explicit = explicitRenames.length ? await tauriApi.getManualRenameOperationPreviews(
+    explicitRenames.map(operation => ({ fileId: operation.fileId, name: operation.new_name }))
+  ) : [];
+  if (explicit.length !== explicitRenames.length) throw new Error("operation_preview_stale");
   const manualMoves = staleOperations.filter((operation) => operation.id.startsWith("op-manual-move-"));
-  if (!permanentFileIds.length && !manualRenames.length && !manualMoves.length) return;
+  if (!explicit.length && !permanentFileIds.length && !manualRenames.length && !manualMoves.length) return;
 
   const refreshedPermanent = await Promise.all(
-    [...permanentFileIds.map((fileId) => tauriApi.getPermanentDeleteOperationPreview(fileId)),
+    [...explicit.map(result => {
+      if ("Err" in result) throw new Error(result.Err);
+      return result.Ok;
+    }), ...permanentFileIds.map((fileId) => tauriApi.getPermanentDeleteOperationPreview(fileId)),
       ...manualRenames.map((operation) => tauriApi.getManualRenameOperationPreview(operation.fileId, operation.new_name)),
       ...manualMoves.map((operation) => tauriApi.getManualMoveOperationPreview(operation.fileId, manualMoveDestinationDirectory(operation), operation.new_name))]
   );

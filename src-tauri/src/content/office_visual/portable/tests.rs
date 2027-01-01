@@ -165,3 +165,33 @@ fn spreadsheet_preserves_text_style_row_height_and_background() {
     assert!(layout.styles[0].c[1].c.iter().any(|item| item.k == "b"));
     assert_eq!(layout.styles[1].c[1].c[0].c[0].a["rgb"], "dcebf2");
 }
+
+#[test]
+fn epub_resolves_encoded_chinese_before_truncating_the_display() {
+    let html = format!(
+        "<html><title>章节</title><body><img src=\"%E5%9B%BE.jpg\"/><p>{}</p></body></html>",
+        "中".repeat(MAX_TEXT / 3 + 1)
+    );
+    let archive = bundle(&[
+        (
+            "META-INF/container.xml",
+            r#"<container><rootfile full-path="OPS/%E4%B9%A6.opf"/></container>"#,
+        ),
+        (
+            "OPS/书.opf",
+            r#"<package><manifest><item id="ch" href="%E7%AB%A0%20part.xhtml" media-type="application/xhtml+xml"/><item id="pic" href="图.jpg" media-type="image/jpeg"/></manifest><spine><itemref idref="ch"/></spine></package>"#,
+        ),
+        ("OPS/章 part.xhtml", &html),
+        ("OPS/图.jpg", "image"),
+    ]);
+    let (out, partial, _) = package("epub", archive, &|| true, &mut |bytes| {
+        assert_eq!(bytes, b"image");
+        Some(("asset".into(), "image/jpeg".into()))
+    })
+    .unwrap();
+    let data: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert!(partial);
+    assert_eq!(data[0]["title"], "章节");
+    assert_eq!(data[0]["images"]["%E5%9B%BE.jpg"][0], "asset");
+    assert!(data[0]["html"].as_str().unwrap().len() <= MAX_TEXT);
+}

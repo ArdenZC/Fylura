@@ -3644,6 +3644,8 @@ fn s06_batch_rename_refuses_dependencies_before_consent() {
     for targets in [
         ["second.txt", "original.txt", "new.txt"],
         ["second.txt", "third.txt", "original.txt"],
+        ["SECOND.txt", "new.txt", "other.txt"],
+        ["Café.txt", "Cafe\u{301}.txt", "other.txt"],
         ["ORIGINAL.txt", "new.txt", "other.txt"],
         ["result.txt", "RESULT.txt", "unique.txt"],
     ] {
@@ -3663,6 +3665,18 @@ fn s06_batch_rename_refuses_dependencies_before_consent() {
             overwrite: vec![],
             skip: vec![],
         });
+        #[cfg(windows)]
+        if targets[0] == "ORIGINAL.txt"
+            && crate::fs_safety::case_alias(&f.source, &parent.join("ORIGINAL.txt"))
+        {
+            let preview = result.unwrap();
+            assert_eq!(preview.rows.len(), 3);
+            assert!(preview
+                .rows
+                .iter()
+                .all(|r| r.error.is_none() && r.preview.is_some()));
+            continue;
+        }
         assert_eq!(result.err().as_deref(), Some("transfer_target_exists"));
     }
     assert_eq!(fs::read(&f.source).unwrap(), b"owned fixture");

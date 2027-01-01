@@ -135,6 +135,7 @@ impl ServiceRuntime {
     fn request_stop(&self) {
         self.stop.store(true, Ordering::Release);
         self.cancel.store(true, Ordering::Release);
+        super::service::notify_pipe_stop();
         let _ = self.provider.pause();
         self.set_state("stopping", None);
     }
@@ -783,14 +784,10 @@ unsafe extern "system" fn service_control_handler(
     _context: *mut std::ffi::c_void,
 ) -> u32 {
     if matches!(control, SERVICE_CONTROL_STOP | SERVICE_CONTROL_SHUTDOWN) {
+        report_service_status(SERVICE_STOP_PENDING, 0, 0, 15_000);
         if let Some(runtime) = SERVICE_CONTEXT.get() {
             runtime.request_stop();
         }
-        // ConnectNamedPipe is intentionally synchronous so the transport
-        // stays small and auditable. A local wake-up makes the SCM stop
-        // callback unblock the accept loop immediately.
-        std::thread::spawn(super::service::wake_service_pipe);
-        report_service_status(SERVICE_STOP_PENDING, 0, 0, 15_000);
     }
     0
 }

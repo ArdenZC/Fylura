@@ -1,4 +1,4 @@
-use super::models::SearchFilters;
+use super::{models::SearchFilters, search::canonical};
 use pinyin::ToPinyinMulti;
 use regex::{Regex, RegexBuilder};
 
@@ -7,6 +7,7 @@ const INVALID: &str = "global_search_filter_invalid";
 pub(super) enum Matcher {
     Literal,
     Pattern(Regex),
+    Wildcard(Regex),
     // A disjunction of conjunctions. NOT binds to the following term.
     Groups(Vec<Vec<(String, bool)>>),
     Romanized(String, bool),
@@ -46,7 +47,7 @@ impl Matcher {
         match mode {
             "regex" | "wildcard" => {
                 let pattern = if mode == "wildcard" {
-                    let body = regex::escape(query)
+                    let body = regex::escape(&canonical::nfc(query))
                         .replace(r"\*", ".*")
                         .replace(r"\?", ".");
                     format!("^{body}$")
@@ -59,7 +60,11 @@ impl Matcher {
                     .dfa_size_limit(1 << 20)
                     .nest_limit(32)
                     .build()
-                    .map(Self::Pattern)
+                    .map(if mode == "wildcard" {
+                        Self::Wildcard
+                    } else {
+                        Self::Pattern
+                    })
                     .map_err(|_| INVALID.into())
             }
             "terms" | "boolean" => parse_terms(query, mode == "boolean").map(Self::Groups),
@@ -78,9 +83,11 @@ impl Matcher {
     pub fn matches(&self, name: &str) -> bool {
         match self {
             Self::Literal => true,
+            // Regex syntax and explicit character classes retain the original spelling.
             Self::Pattern(re) => re.is_match(name),
+            Self::Wildcard(re) => re.is_match(&canonical::nfc(name)),
             Self::Groups(groups) => {
-                let name = name.to_lowercase();
+                let name = canonical::key(name);
                 groups.iter().any(|terms| {
                     terms
                         .iter()
@@ -127,7 +134,7 @@ fn parse_terms(query: &str, boolean: bool) -> Result<Vec<Vec<(String, bool)>>, S
                 need_word = true;
             }
             _ => {
-                terms.push((token.to_lowercase(), negate));
+                terms.push((canonical::key(token), negate));
                 negate = false;
                 need_word = false;
             }
@@ -209,6 +216,9 @@ mod tests {
             ("initials", "CQA", "重庆A"),
             ("terms", "report \"new york\"", "New York Report"),
             ("wildcard", "file?.PDF", "file1.pdf"),
+            ("wildcard", "résum?.pdf", "re\u{301}sume\u{301}.PDF"),
+            ("terms", "Re\u{301}sume\u{301}", "résumé.pdf"),
+            ("boolean", "é AND NOT draft", "e\u{301}.pdf"),
             ("regex", r"^a[0-9]+", "A33"),
             ("boolean", "Q1 OR Q2 AND NOT old", "q2.txt"),
         ] {

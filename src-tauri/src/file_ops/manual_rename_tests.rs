@@ -137,6 +137,18 @@ fn m1_r4_manual_rename_preview_execute_history_restore_preserves_file_and_tags()
         let request = resolve_execute_selections(db, fixture.selection(&preview)).unwrap();
         let result = execute_moves_with_persistence(db, request).unwrap();
         assert_eq!(result.logs[0].status, "success");
+        #[cfg(windows)]
+        {
+            let mut log = result.logs[0].clone();
+            assert!(log.source_full_hash.is_some());
+            assert_eq!(log.target_full_hash, log.source_full_hash);
+            assert_eq!(log.target_platform_file_id, log.source_platform_file_id);
+            let impostor = fixture.root.join("impostor.txt");
+            fs::copy(&log.path_after, &impostor).unwrap();
+            assert!(super::journal::bind_moved_file(&mut log, &impostor));
+            assert_eq!(log.status, "manual_review");
+            assert!(!log.can_restore && !log.can_undo);
+        }
         assert!(!fixture.source.exists());
         assert_eq!(fs::read(&preview.target_path).unwrap(), b"owned fixture");
         let renamed_id = if legacy {
@@ -367,4 +379,38 @@ fn windows_case_only_manual_rename_round_trips_with_the_same_identity() {
     );
     assert_eq!(fs::read(&f.source).unwrap(), b"owned fixture");
     f.finish();
+}
+
+#[test]
+fn explicit_batch_extension_edit_requires_fresh_exact_intent_and_round_trips() {
+    let fixture = Fixture::new();
+    let db = &fixture.db;
+    let row = (fixture.id.clone(), "changed.md".to_owned());
+    assert!(batch_rename_previews(db, vec![row.clone(), row.clone()]).is_err());
+    assert!(db
+        .get_manual_rename_operation_preview(&fixture.id, "changed.md")
+        .is_err());
+    let mut batch = batch_rename_previews(db, vec![row]).unwrap();
+    let preview = batch.pop().unwrap().unwrap();
+    assert_eq!(preview.new_name, "changed.md");
+    assert!(preview.requires_confirmation);
+    let mut forged = fixture.selection(&preview);
+    forged.operations[0].new_name = Some("different.exe".to_owned());
+    assert!(resolve_execute_selections(db, forged).is_err());
+    let request = resolve_execute_selections(db, fixture.selection(&preview)).unwrap();
+    let result = execute_moves_with_persistence(db, request).unwrap();
+    assert_eq!(
+        result.logs[0].status, "success",
+        "{:?}",
+        result.logs[0].error_message
+    );
+    assert_eq!(
+        fs::read(fixture.source.with_file_name("changed.md")).unwrap(),
+        b"owned fixture"
+    );
+    let restored =
+        restore_moves_with_persistence(db, RestoreMovesRequest { logs: result.logs }).unwrap();
+    assert_eq!(restored.restored, 1);
+    assert_eq!(fs::read(&fixture.source).unwrap(), b"owned fixture");
+    fixture.finish();
 }

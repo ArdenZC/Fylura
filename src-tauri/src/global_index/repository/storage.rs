@@ -5,6 +5,9 @@ use crate::global_index::models::unix_now;
 use rusqlite::{params, Connection};
 use std::time::{Duration, Instant};
 
+// Eviction merely restarts a later bounded scan. These hints grant no
+// authorization and never represent rebuild or recovery progress.
+const MAX_SCAN_HINTS: usize = 256;
 const SCAN_ROWS: i64 = 256;
 const MAX_DELETIONS: usize = 64;
 const MAX_TEXT_BYTES: i64 = 64 * 1024;
@@ -189,6 +192,11 @@ impl Database {
         {
             positions.remove(&owner.volume_id);
         } else {
+            if positions.len() >= MAX_SCAN_HINTS && !positions.contains_key(&owner.volume_id) {
+                if let Some(evicted) = positions.keys().next().cloned() {
+                    positions.remove(&evicted);
+                }
+            }
             positions.insert(owner.volume_id.clone(), next);
         }
         drop(positions);

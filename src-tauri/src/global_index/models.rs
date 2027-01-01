@@ -318,15 +318,119 @@ pub struct GlobalEntryInput {
     pub last_seen_at: i64,
 }
 
+#[cfg(target_os = "macos")]
+pub(super) fn live_native_file_id(_path: &str, metadata: &std::fs::Metadata) -> Option<String> {
+    use std::os::unix::fs::MetadataExt;
+    Some(format!(
+        "mac:dev:{:x}:ino:{:x}",
+        metadata.dev(),
+        metadata.ino()
+    ))
+}
+
+#[cfg(windows)]
+pub(super) fn live_native_file_id(path: &str, metadata: &std::fs::Metadata) -> Option<String> {
+    let (opened, identity) =
+        crate::fs_safety::physical::capture_search_observation(std::path::Path::new(path)).ok()?;
+    if opened.is_dir() != metadata.is_dir() {
+        return None;
+    }
+    fallback_file_id(&identity)
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+pub(super) fn live_native_file_id(_path: &str, metadata: &std::fs::Metadata) -> Option<String> {
+    use std::os::unix::fs::MetadataExt;
+    Some(format!(
+        "unix:dev:{:x}:ino:{:x}",
+        metadata.dev(),
+        metadata.ino()
+    ))
+}
+#[cfg(not(any(unix, windows)))]
+pub(super) fn live_native_file_id(_path: &str, _metadata: &std::fs::Metadata) -> Option<String> {
+    None
+}
+
+#[cfg(windows)]
+pub(crate) fn fallback_file_id(
+    identity: &crate::fs_safety::PhysicalFileIdentity,
+) -> Option<String> {
+    if [
+        identity.platform_volume_id.as_deref(),
+        identity.platform_file_id.as_deref(),
+    ]
+    .into_iter()
+    .any(|v| v.is_none_or(|id| id.is_empty() || id == "0"))
+    {
+        return None;
+    }
+    Some(format!(
+        "{}:{}",
+        identity.physical_key.as_deref()?,
+        identity.created_ns?
+    ))
+}
+
 impl GlobalEntryInput {
     pub fn from_path(
         volume_id: impl Into<String>,
         path: &Path,
         provider: impl Into<String>,
     ) -> Self {
-        let volume_id = volume_id.into();
+        Self::from_metadata(
+            volume_id.into(),
+            path,
+            provider.into(),
+            std::fs::symlink_metadata(path).ok(),
+        )
+    }
+
+    // A fallback walker must never turn failed metadata acquisition into a
+    // file with length zero, or descend into a cloud/reparse directory.
+    pub(crate) fn from_fallback_path(
+        volume_id: &str,
+        path: &Path,
+        provider: &str,
+    ) -> Result<Self, String> {
+        let path_text = path.to_str().ok_or("global_index_path_unrepresentable")?;
+        #[cfg(windows)]
+        let (metadata, identity) = crate::fs_safety::physical::capture_search_observation(path)
+            .map_err(|error| error.to_string())?;
+        #[cfg(not(windows))]
+        let metadata = std::fs::symlink_metadata(path).map_err(|error| error.to_string())?;
+        if !metadata.is_file() && !metadata.is_dir() {
+            return Err("global_index_invalid_entry_kind".into());
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+            if metadata.is_dir() && metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+                return Err("global_index_reparse_directory".into());
+            }
+        }
+        #[cfg(windows)]
+        let native = fallback_file_id(&identity);
+        #[cfg(not(windows))]
+        let native = live_native_file_id(path_text, &metadata);
+        let mut entry = Self::from_metadata(
+            volume_id.into(),
+            Path::new(path_text),
+            provider.into(),
+            Some(metadata),
+        );
+        entry.platform_file_id = native.ok_or("global_index_identity_unavailable")?;
+        Ok(entry)
+    }
+
+    fn from_metadata(
+        volume_id: String,
+        path: &Path,
+        provider: String,
+        metadata: Option<std::fs::Metadata>,
+    ) -> Self {
         let path_text = path.to_string_lossy().into_owned();
-        let metadata = std::fs::symlink_metadata(path).ok();
         let is_directory = metadata.as_ref().is_some_and(std::fs::Metadata::is_dir);
         let name = path
             .file_name()
@@ -366,7 +470,7 @@ impl GlobalEntryInput {
             file_attributes: 0,
             is_hidden: false,
             is_system: false,
-            source_provider: provider.into(),
+            source_provider: provider,
             last_seen_at: unix_now(),
         }
     }

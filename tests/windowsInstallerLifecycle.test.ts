@@ -2144,6 +2144,33 @@ describe("W4-04 package NSIS lifecycle", () => {
     );
   });
 
+  it("pins the captured SCM object and never deletes a later name match", () => {
+    const hooks = installerHooksSource();
+    const capture = functionBody(hooks, "un.CaptureZenCanvasOriginalServiceState");
+    const remove = functionBody(hooks, "un.DeleteZenCanvasIndexService");
+    const opened = capture.indexOf("OpenServiceW");
+    expect(opened).toBeGreaterThan(0);
+    expect(capture.indexOf("Call un.ReadZenCanvasIndexServiceOwnership")).toBeGreaterThan(opened);
+    expect(capture).toContain("StrCpy $ZC_UNINSTALL_SERVICE_HANDLE $2");
+    expect(capture).toContain("$3 != 1060");
+    const deletion = remove.indexOf("DeleteService(p $ZC_UNINSTALL_SERVICE_HANDLE)");
+    expect(deletion).toBeGreaterThan(0);
+    const guard = remove.slice(0, deletion);
+    for (const condition of [
+      "$ZC_UNINSTALL_SERVICE_STATE_CAPTURED != 1",
+      "$ZC_UNINSTALL_ORIGINAL_SERVICE != 1",
+      "$ZC_UNINSTALL_SERVICE_HANDLE == 0",
+      "$ZC_INDEX_SERVICE_RUNTIME_STATE != 2",
+      "$ZC_INDEX_SERVICE_OWNERSHIP != 1",
+    ]) expect(guard).toContain(condition);
+    expect(guard).toContain("Call un.ReadZenCanvasIndexServiceOwnership");
+    expect(remove).not.toMatch(/sc\.exe" delete|OpenServiceW/);
+    expect(remove.indexOf("Call un.CloseCapturedZenCanvasService")).toBeGreaterThan(deletion);
+    expect(remove.indexOf("un_delete_wait_loop:")).toBeGreaterThan(
+      remove.indexOf("Call un.CloseCapturedZenCanvasService"),
+    );
+  });
+
   it("does not report uninstall success until SCM and the service registry key are both clear", () => {
     const serviceCleanup = functionBody(installerHooksSource(), "un.DeleteZenCanvasIndexService");
     expect(serviceCleanup).toContain("StrCpy $ZC_UNINSTALL_SERVICE_CLEAN 0");

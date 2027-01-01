@@ -164,12 +164,13 @@ describe("Task 05 File Library Query V2 contracts", () => {
     expect(first.queryFingerprint).toHaveLength(64);
     expect(first.files[0]).not.toHaveProperty("path");
 
-    if (first.nextCursor) {
-      const second = await mockInvokeCommand<FileQueryResponseV2>("query_file_library_v2", {
-        request: request({ cursor: first.nextCursor })
-      });
-      expect(second.files.map((file) => file.id)).not.toEqual(first.files.map((file) => file.id));
-    }
+    expect(first.nextCursor).toBeTruthy();
+    const second = await mockInvokeCommand<FileQueryResponseV2>("query_file_library_v2", {
+      request: request({ cursor: first.nextCursor })
+    });
+    expect(second.files.length).toBeGreaterThan(0);
+    const firstIds = new Set(first.files.map(file => file.id));
+    expect(second.files.every(file => !firstIds.has(file.id))).toBe(true);
 
     const tagName = `Task 05 ${Date.now()}`;
     const tag = await mockInvokeCommand<UserTag>("create_user_tag", {

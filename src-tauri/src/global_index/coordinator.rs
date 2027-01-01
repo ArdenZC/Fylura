@@ -2162,7 +2162,7 @@ fn run_index_cycle_with_topology(
                     current_status.filter(|status| is_degraded_index_status(status));
                 let prior_degraded = (!source_reappeared
                     && !(is_rebuild && volume.index_status == INDEX_STATUS_REBUILD_REQUIRED)
-                    && is_persistent_degraded_index_status(&volume.index_status))
+                    && retain_prior_degradation(&volume, current_status))
                 .then_some(volume.index_status.as_str());
                 let degraded_status = operation_reported_degraded.or(prior_degraded);
                 let preserved_error = degraded_status.and_then(|_| {
@@ -2458,6 +2458,19 @@ fn is_degraded_index_status(status: &str) -> bool {
             | INDEX_STATUS_FSEVENTS_UNAVAILABLE
             | INDEX_STATUS_UNAVAILABLE
     )
+}
+
+fn retain_prior_degradation(volume: &GlobalVolume, current_status: Option<&str>) -> bool {
+    // Admission replaces the prior state with indexing/syncing. Only a
+    // positive Spotlight collection under this owner writes Ready. A no-op
+    // incremental cycle is not evidence that prior restrictions were lifted.
+    let confirmed_recovery = volume.platform == "macos"
+        && volume
+            .provider
+            .split('+')
+            .any(|p| p == PROVIDER_MACOS_SPOTLIGHT)
+        && current_status == Some(INDEX_STATUS_READY);
+    !confirmed_recovery && is_persistent_degraded_index_status(&volume.index_status)
 }
 
 fn is_persistent_degraded_index_status(status: &str) -> bool {
@@ -2908,6 +2921,32 @@ mod tests {
                 let _ = fs::remove_file(PathBuf::from(path));
             }
         }
+    }
+
+    #[test]
+    fn only_confirmed_spotlight_recovery_releases_persistent_degradation() {
+        let mut volume = crate::global_index::tests::test_volume();
+        volume.platform = "macos".into();
+        volume.provider = format!("{PROVIDER_MACOS_SPOTLIGHT}+{PROVIDER_MACOS_FSEVENTS_RECONCILE}");
+        for previous in [
+            INDEX_STATUS_PERMISSION_REQUIRED,
+            INDEX_STATUS_FSEVENTS_UNAVAILABLE,
+            INDEX_STATUS_SPOTLIGHT_NOT_INDEXED,
+        ] {
+            volume.index_status = previous.into();
+            assert!(retain_prior_degradation(&volume, None));
+            assert!(retain_prior_degradation(
+                &volume,
+                Some(INDEX_STATUS_SYNCING)
+            ));
+            assert!(retain_prior_degradation(
+                &volume,
+                Some(INDEX_STATUS_SPOTLIGHT_UNAVAILABLE)
+            ));
+            assert!(!retain_prior_degradation(&volume, Some(INDEX_STATUS_READY)));
+        }
+        volume.platform = "windows".into();
+        assert!(retain_prior_degradation(&volume, Some(INDEX_STATUS_READY)));
     }
 
     struct AuthorizationProbeProvider {

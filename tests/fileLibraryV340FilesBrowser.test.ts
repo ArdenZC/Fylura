@@ -98,6 +98,8 @@ describe("v3.40 Files browser surfaces", () => {
     const source = (selection: unknown, totalCount: number | null) => ({ selection, totalCount } as unknown as LibrarySourceOwner);
     const exclusions = { kind: "all_matching", query: {}, queryFingerprint: "f", snapshotRevision: 1, excludedFileIds: ["a", "b"] };
     expect(librarySelectionCount(source(exclusions, 100))).toBe(98);
+    const authoritative = { ...source(exclusions, 100), selectionSummary: { count: 98 } } as LibrarySourceOwner;
+    expect(librarySelectionCount(authoritative)).toBe(98);
     expect(librarySelectionCount(source(exclusions, null))).toBeNull();
     expect(librarySelectionCount(source({ kind: "explicit", fileIds: ["x", "y"] }, 100))).toBe(2);
     expect(librarySelectionCount(source(null, 100))).toBe(0);

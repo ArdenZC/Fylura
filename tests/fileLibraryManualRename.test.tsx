@@ -8,7 +8,7 @@ import { makeTranslator } from "../src/i18n";
 import type { FileLibrarySummary, OperationPreview } from "../src/types/domain";
 import { LibraryContextMenu } from "../src/views/fileLibrary/library/LibraryContextMenu";
 import { ManualRenameDialog } from "../src/views/fileLibrary/library/ManualRenameDialog";
-import { refreshRenamedSelection, libraryPathFromJournal } from "../src/store/operationQueue/renameSelectionRefresh";
+import { refreshRenamedSelection, libraryPathFromJournal, sameJournalLibraryPath } from "../src/store/operationQueue/renameSelectionRefresh";
 import { useFileLibraryInspectorStore, useFileLibrarySelectionStore } from "../src/store/useFileLibraryV2Store";
 import type { FileLibraryDetail } from "../src/types/domain";
 
@@ -52,6 +52,9 @@ it("rebinds legacy path IDs after rename and restore using backend-confirmed det
 it("projects only recognized Windows journal prefixes for library lookup", () => {
   expect(libraryPathFromJournal("\\\\?\\UNC\\server\\share\\file.txt")).toBe("//server/share/file.txt");
   expect(libraryPathFromJournal("//?/F:/owned/file.txt")).toBe("F:/owned/file.txt");
+  expect(sameJournalLibraryPath("//?/F:/Owned/NAME.txt", "F:/Owned/name.txt")).toBe(false);
+  expect(sameJournalLibraryPath("/Users/a/file\\name", "/Users/a/file/name")).toBe(false);
+  expect(sameJournalLibraryPath("\\\\?\\UNC\\server\\share\\x", "//server/share/x")).toBe(true);
   expect(libraryPathFromJournal("//?/Volume{opaque}/file.txt")).toBe("//?/Volume{opaque}/file.txt");
 });
 

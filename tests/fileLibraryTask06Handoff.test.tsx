@@ -237,6 +237,25 @@ afterEach(() => {
 });
 
 describe("Task 06 File Library handoff interactions", () => {
+  it("clears the executable previous scope when root resolution fails and retries the same scope", async () => {
+    await act(async () => root.render(createElement(ChromeProvider, { value: chrome, children: createElement(ManagedLibraryFixture) })));
+    await vi.waitFor(() => expect(api.query).toHaveBeenCalledTimes(1));
+    api.listRoots.mockRejectedValueOnce(new Error("roots unavailable"));
+    await act(async () => {
+      useFileLibrarySelectionStore.getState().setExplicit(["old-file"], "old-file");
+      useManagedScope.setState({ scope: { kind: "roots", roots: ["C:/Data"] } });
+    });
+    await vi.waitFor(() => expect(useFileLibrarySelectionStore.getState().selection).toBeNull());
+    expect(useFileLibraryResultStore.getState().files).toEqual([]);
+    expect(useFileLibraryQueryStore.getState().spec.scope).toEqual({ kind: "roots", scanRootIds: [] });
+    expect(api.query).toHaveBeenCalledTimes(1);
+    const retry = [...container.querySelectorAll("button")].find((button) => button.textContent === chrome.t("libraryRetry"));
+    expect(retry).toBeDefined();
+    await act(async () => retry!.click());
+    await vi.waitFor(() => expect(api.query).toHaveBeenCalledTimes(2));
+    expect(useFileLibraryQueryStore.getState().spec.scope).toEqual({ kind: "roots", scanRootIds: ["root-one"] });
+  });
+
   it("mounts Library Mode in Strict Mode and issues one request for each committed query intent", async () => {
     await act(async () => {
       root.render(createElement(StrictMode, null, createElement(ChromeProvider, { value: chrome, children: createElement(ManagedLibraryFixture) })));

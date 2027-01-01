@@ -23,7 +23,7 @@ import { useLibraryContextMenu } from "./useLibraryContextMenu";
 import { useLibraryContent } from "./useLibraryContent";
 import { createLibraryInteractionProjection } from "../list/interactionAdapters";
 import { SharedFileList } from "../list/SharedFileList";
-import { LibraryStatusBar } from "../status/libraryStatus";
+import { LibraryStatusBar, librarySelectionCount } from "../status/libraryStatus";
 import { SharedFileGrid } from "../list/SharedFileGrid";
 import type { LibraryPresentationEntry, PresentationEntry } from "../presentation/contracts";
 import { useFileLibraryExperience } from "../FileLibraryExperienceProvider";
@@ -293,6 +293,10 @@ export function LibraryMode() {
   }
 
   function libraryState() {
+    if (source.scopeFailed) return {
+      tone: "error" as const, title: t("libraryLoadFailedTitle"), description: t("libraryLoadFailedDesc"),
+      primaryAction: <button className={buttonSecondary} onClick={source.retryScope}>{t("libraryRetry")}</button>
+    };
     if (source.resultState === "snapshot_expired" || source.error === "library_snapshot_expired") return null;
     if (source.error || source.resultState === "failed") {
       return {
@@ -480,7 +484,7 @@ export function LibraryMode() {
         kind={pane && !pane.visible ? null : metadataManager}
         query={cloneFileQuerySpec({ ...source.querySpec, text: source.debouncedSearchQuery.trim() || null })}
         selection={source.selection}
-        selectionCount={source.selectionSummary?.count ?? (source.selection?.kind === "all_matching" ? source.totalCount : source.selectedIds.size)}
+        selectionCount={librarySelectionCount(source)}
         activeViewId={source.activeViewId}
         t={t}
         onApplyView={(view) => { source.applySavedView(view); setMetadataManager(null); }}

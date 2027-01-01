@@ -68,14 +68,18 @@ describe("search hotkeys", () => {
       runtimeProvidersSource.indexOf("const setSearchScopeMode = useCallback")
     );
 
-    expect(setSearchHotkey.indexOf("tauriApi.registerGlobalSearchHotkey(next)"))
-      .toBeLessThan(setSearchHotkey.indexOf("updateSettings({ searchHotkey: next })"));
+    expect(setSearchHotkey).toContain("tauriApi.registerGlobalSearchHotkey(next)");
+    expect(setSearchHotkey).toContain("updateSettingsWithResult({ searchHotkey: next }, { register, restore })");
+    const save = readFileSync(resolve("src/hooks/useAppSettings.ts"), "utf8").split("const saveIntent = async () => {")[1]!;
+    expect(save.indexOf("await hotkey.register()")).toBeGreaterThan(0);
+    expect(save.indexOf("await saveSettingsIntent(")).toBeGreaterThan(save.indexOf("await hotkey.register()"));
+    expect(save.indexOf("await hotkey.restore(")).toBeGreaterThan(save.indexOf("await saveSettingsIntent("));
     expect(setSearchHotkey).toContain("!status.registered");
     expect(setSearchHotkey).toContain("status.effectiveAccelerator !== next");
     expect(setSearchHotkey).toContain("|| status.error");
     expect(setSearchHotkey).toContain("return false");
     expect(setSearchHotkey).toContain("registerGlobalSearchHotkey(previous)");
-    expect(setSearchHotkey).toContain("if (savedSettings.searchHotkey === next) return true");
+    expect(setSearchHotkey).toContain("return saved.persisted && saved.settings.searchHotkey === next");
   });
 });
 

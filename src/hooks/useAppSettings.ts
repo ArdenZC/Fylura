@@ -42,6 +42,11 @@ export interface SettingsUpdateResult {
   persisted: boolean;
 }
 
+interface HotkeyChange {
+  register: () => Promise<boolean>;
+  restore: (previous: string) => Promise<void>;
+}
+
 type SettingsPersistenceApi = Pick<typeof tauriApi, "getSettings" | "saveSettings">;
 
 type SettingsLoadGate = {
@@ -84,6 +89,11 @@ export async function saveSettingsIntent(
   } catch (error) {
     if (!isSettingsRevisionConflict(error)) throw error;
     const latest = await api.getSettings();
+    // A fresh hotkey may belong to a different registration. Never replay an
+    // earlier shortcut over that setting during an unrelated CAS retry.
+    if (partial.searchHotkey !== undefined && latest.settings.searchHotkey !== base.settings.searchHotkey) {
+      throw error;
+    }
     return api.saveSettings({
       settings: mergeAppSettings(latest.settings, partial),
       expectedRevision: latest.revision
@@ -408,15 +418,17 @@ export function useAppSettings({
   }, [isDatabaseReady]);
 
   const updateSettingsWithResult = useCallback(
-    async (partial: Partial<AppSettings>) => {
+    async (partial: Partial<AppSettings>, hotkey?: HotkeyChange) => {
       const requestId = saveRequestIdRef.current + 1;
       saveRequestIdRef.current = requestId;
       writeEpochRef.current += 1;
       const previousOptimisticSettings = latestSettingsRef.current;
       const nextSettings = mergeAppSettings(previousOptimisticSettings, partial);
 
-      latestSettingsRef.current = nextSettings;
-      setSettings(nextSettings);
+      if (!hotkey) {
+        latestSettingsRef.current = nextSettings;
+        setSettings(nextSettings);
+      }
 
       const saveIntent = async () => {
         let initialLoad: VersionedAppSettings | null = null;
@@ -441,6 +453,15 @@ export function useAppSettings({
         }
         if (settingsLoadFailedRef.current || !settingsLoadedRef.current) {
           throw new Error("settings_load_required");
+        }
+        // The native registration and any compensating action must occupy
+        // the same queue slot as the revision-checked settings write.
+        if (hotkey && (!mountedRef.current || !await hotkey.register())) {
+          if (mountedRef.current && requestId === saveRequestIdRef.current) {
+            latestSettingsRef.current = persistedSettingsRef.current;
+            setSettings(persistedSettingsRef.current);
+          }
+          return { settings: persistedSettingsRef.current, persisted: false };
         }
         try {
           const saved = await saveSettingsIntent(
@@ -476,6 +497,10 @@ export function useAppSettings({
               setSettings(persistedSettingsRef.current);
             }
             return { settings: persistedSettingsRef.current, persisted: false };
+        } finally {
+          if (hotkey && persistedSettingsRef.current.searchHotkey !== partial.searchHotkey) {
+            await hotkey.restore(persistedSettingsRef.current.searchHotkey);
+          }
         }
       };
 

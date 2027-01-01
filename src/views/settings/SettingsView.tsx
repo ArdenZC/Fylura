@@ -398,6 +398,7 @@ export function SettingsView() {
   const [developerMode, setDeveloperMode] = useState(readDeveloperMode);
   const [aiAdvancedOpen, setAiAdvancedOpen] = useState(false);
   const [secretRevealResetVersion, setSecretRevealResetVersion] = useState(0);
+  const hotkeyRequestRef = useRef(0);
   const hotkeyCaptureRef = useRef<HTMLDivElement | null>(null);
   const hotkeyTriggerRef = useRef<HTMLButtonElement | null>(null);
   const aiSaveRequestRef = useRef(0);
@@ -464,8 +465,9 @@ export function SettingsView() {
 
   useEffect(() => {
     let disposed = false;
+    const request = hotkeyRequestRef.current;
     void tauriApi.getGlobalHotkeyStatus().then((status) => {
-      if (!disposed) {
+      if (!disposed && request === hotkeyRequestRef.current) {
         setGlobalHotkeyStatus(status);
         setGlobalHotkeyError(status?.error ?? "");
       }
@@ -700,8 +702,11 @@ export function SettingsView() {
       showStatus(conflict === "reserved" ? copy.reserved : t("hotkeyConflictHint"), "warning");
       return;
     }
+    const request = ++hotkeyRequestRef.current;
     const saved = await setSearchHotkey(next);
+    if (request !== hotkeyRequestRef.current) return;
     const status = await tauriApi.getGlobalHotkeyStatus().catch(() => null);
+    if (request !== hotkeyRequestRef.current) return;
     setGlobalHotkeyStatus(status);
     if (saved) {
       showStatus(t("hotkeySaved"));

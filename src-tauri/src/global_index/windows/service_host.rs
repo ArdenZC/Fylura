@@ -539,7 +539,10 @@ impl GlobalIndexSink for PipeSink<'_> {
     fn write_batch(&mut self, entries: &[GlobalEntryInput]) -> Result<usize, GlobalIndexError> {
         self.ensure_running()?;
         let mut written = 0;
-        for chunk in entries.chunks(64) {
+        // Bound one impersonation pass. The transport splits the projected
+        // rows by their actual encoded size, including the event envelope.
+        const VISIBILITY_BATCH_ROWS: usize = 64;
+        for chunk in entries.chunks(VISIBILITY_BATCH_ROWS) {
             self.ensure_running()?;
             self.connection
                 .send_event(IndexServiceEvent::Entries {

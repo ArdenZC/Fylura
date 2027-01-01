@@ -63,6 +63,7 @@ pub(crate) struct MftBaselineStats {
     pub(crate) enumerated_records: u64,
     pub(crate) resolved_entries: u64,
     pub(crate) emitted_entries: u64,
+    pub(crate) pending_path_records: usize,
     pub(crate) checkpoint_usn: i64,
 }
 
@@ -142,6 +143,7 @@ fn enumerate_with_handle(
         enumerated_records: stream.enumerated_records,
         resolved_entries: stream.resolved_entries,
         emitted_entries: stream.emitted_entries,
+        pending_path_records: stream.pending_path_records,
         checkpoint_usn: journal.NextUsn,
     };
     validate_initial_baseline(baseline)?;
@@ -445,6 +447,15 @@ fn mft_emit_batch_size_from(value: Option<&str>) -> usize {
 }
 
 fn validate_initial_baseline(stats: MftBaselineStats) -> Result<(), GlobalIndexError> {
+    // Sink consumption includes deliberate coverage/ACL exclusions. A record
+    // still held by the resolver has never reached that decision, so it cannot
+    // be skipped by moving the durable USN checkpoint past this baseline.
+    if stats.pending_path_records != 0 {
+        return Err(mft_integrity_error(format!(
+            "unresolved parent paths at end of MFT baseline: {}",
+            stats.pending_path_records
+        )));
+    }
     if stats.emitted_entries == 0 {
         return Err(GlobalIndexError::RebuildRequired(format!(
             "windows_mft_baseline_empty: enumerated_records={} resolved_entries={} emitted_entries={} checkpoint_usn={}",
@@ -1050,11 +1061,16 @@ mod tests {
         };
         assert!(resolver.push(orphan).is_empty());
         assert_eq!(resolver.pending_records, 1);
-        // The prior SQLite-backed MFT path omitted records whose parent could
-        // not be resolved. Keep that behavior: an unresolvable name cannot be
-        // proven to belong to this authorized source, but it must not abort the
-        // otherwise valid source scan. `pending_path_records` is retained in
-        // the native timing evidence so unusual volumes remain diagnosable.
+        assert!(matches!(
+            validate_initial_baseline(MftBaselineStats {
+                enumerated_records: 3,
+                resolved_entries: 2,
+                emitted_entries: 2,
+                pending_path_records: resolver.pending_records,
+                checkpoint_usn: 417,
+            }),
+            Err(GlobalIndexError::RebuildRequired(_))
+        ));
     }
 
     #[test]
@@ -1146,6 +1162,7 @@ mod tests {
             enumerated_records: 3,
             resolved_entries: 2,
             emitted_entries: 2,
+            pending_path_records: 0,
             checkpoint_usn: 417,
         };
 
@@ -1158,6 +1175,7 @@ mod tests {
             enumerated_records: 12,
             resolved_entries: 0,
             emitted_entries: 0,
+            pending_path_records: 0,
             checkpoint_usn: 8192,
         };
 

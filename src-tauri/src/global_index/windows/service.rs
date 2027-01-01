@@ -1213,14 +1213,12 @@ mod named_pipe {
             else {
                 return Ok(());
             };
-            write_frame(
-                self.pipe,
-                self.stop.as_ref(),
-                &IndexServiceFrame::Event {
-                    request_id: self.request_id.clone(),
-                    event,
-                },
-            )
+            // Only the projected event is safe to encode. Its metadata and
+            // escaped byte length can differ from the SYSTEM observation.
+            send_projected_event(&self.request_id, event, &mut |bytes| {
+                write_encoded_frame(self.pipe, self.stop.as_ref(), bytes)
+            })
+            .map_err(|error| error.to_string())
         }
 
         pub fn send_response(&mut self, mut response: IndexServiceResponse) -> Result<(), String> {
@@ -1851,15 +1849,63 @@ mod named_pipe {
         write_frame_typed(pipe, stop, value).map_err(|error| error.to_string())
     }
 
+    fn encode_frame<T: serde::Serialize>(
+        value: &T,
+    ) -> Result<Vec<u8>, super::IndexServiceCallError> {
+        let mut frame = serde_json::to_vec(value).map_err(|error| {
+            super::IndexServiceCallError::Protocol(format!("index_service_encode_failed: {error}"))
+        })?;
+        frame.push(b'\n');
+        Ok(frame)
+    }
+
+    fn send_projected_event(
+        request_id: &str,
+        event: IndexServiceEvent,
+        send: &mut impl FnMut(&[u8]) -> Result<(), super::IndexServiceCallError>,
+    ) -> Result<(), super::IndexServiceCallError> {
+        let event = IndexServiceFrame::Event {
+            request_id: request_id.into(),
+            event,
+        };
+        let frame = encode_frame(&event)?;
+        if frame.len() <= MAX_FRAME_BYTES {
+            return send(&frame);
+        }
+        drop(frame);
+        if let IndexServiceFrame::Event {
+            event: IndexServiceEvent::Entries { mut entries },
+            ..
+        } = event
+        {
+            if entries.len() > 1 {
+                let tail = entries.split_off(entries.len() / 2);
+                send_projected_event(request_id, IndexServiceEvent::Entries { entries }, send)?;
+                return send_projected_event(
+                    request_id,
+                    IndexServiceEvent::Entries { entries: tail },
+                    send,
+                );
+            }
+        }
+        Err(super::IndexServiceCallError::Protocol(
+            "index_service_frame_too_large".into(),
+        ))
+    }
+
     fn write_frame_typed<T: serde::Serialize>(
         pipe: HANDLE,
         stop: Option<&Arc<AtomicBool>>,
         value: &T,
     ) -> Result<(), super::IndexServiceCallError> {
-        let mut frame = serde_json::to_vec(value).map_err(|error| {
-            super::IndexServiceCallError::Protocol(format!("index_service_encode_failed: {error}"))
-        })?;
-        frame.push(b'\n');
+        write_encoded_frame(pipe, stop, &encode_frame(value)?)
+    }
+
+    fn write_encoded_frame(
+        pipe: HANDLE,
+        stop: Option<&Arc<AtomicBool>>,
+        frame: &[u8],
+    ) -> Result<(), super::IndexServiceCallError> {
         if frame.is_empty() || frame.len() > MAX_FRAME_BYTES {
             return Err(super::IndexServiceCallError::Protocol(
                 "index_service_frame_too_large".into(),
@@ -1883,6 +1929,73 @@ mod named_pipe {
             )));
         }
         Ok(())
+    }
+
+    #[test]
+    fn projected_unicode_entries_split_by_encoded_bytes_before_the_checkpoint() {
+        use crate::global_index::models::GlobalEntryInput;
+        let row = |i| {
+            let mut row = GlobalEntryInput::from_path("v", std::path::Path::new("test"), "mft");
+            row.name = format!("{i}.txt");
+            row.path = format!("C:\\{}{}", "资料庫\\💿\\".repeat(1400), row.name);
+            row
+        };
+        let mut received = vec![];
+        let mut frames = 0usize;
+        let mut done = false;
+        let mut send = |bytes: &[u8]| {
+            assert!(bytes.len() <= MAX_FRAME_BYTES);
+            assert_eq!(bytes.last(), Some(&b'\n'));
+            assert!(!done);
+            frames += 1;
+            let IndexServiceFrame::Event { request_id, event } =
+                serde_json::from_slice(bytes).unwrap()
+            else {
+                panic!()
+            };
+            assert_eq!(request_id, "request");
+            match event {
+                IndexServiceEvent::Entries { entries } => {
+                    received.extend(entries.into_iter().map(|row| row.name))
+                }
+                IndexServiceEvent::Checkpoint { .. } => done = true,
+                _ => panic!(),
+            }
+            Ok(())
+        };
+        send_projected_event(
+            "request",
+            IndexServiceEvent::Entries {
+                entries: (0..64).map(row).collect(),
+            },
+            &mut send,
+        )
+        .unwrap();
+        send_projected_event(
+            "request",
+            IndexServiceEvent::Checkpoint {
+                volume_id: "v".into(),
+                journal_id: None,
+                journal_cursor: None,
+            },
+            &mut send,
+        )
+        .unwrap();
+        assert!(done && frames > 2);
+        assert_eq!(
+            received,
+            (0..64).map(|i| format!("{i}.txt")).collect::<Vec<_>>()
+        );
+        let mut huge = row(0);
+        huge.path = "x".repeat(MAX_FRAME_BYTES);
+        assert!(send_projected_event(
+            "request",
+            IndexServiceEvent::Entries {
+                entries: vec![huge]
+            },
+            &mut |_| panic!()
+        )
+        .is_err());
     }
 
     fn read_frame(pipe: HANDLE, stop: Option<&Arc<AtomicBool>>) -> Result<Vec<u8>, String> {

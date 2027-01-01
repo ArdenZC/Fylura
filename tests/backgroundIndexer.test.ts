@@ -23,7 +23,10 @@ describe("background indexer", () => {
     expect(indexerStore).toContain("completedRoots: string[]");
     expect(indexerStore).toContain("useScanManagerStore.getState().isScanning");
     expect(indexerStore).toContain("await tauriApi.startManagedScan(request)");
-    expect(indexerStore).toContain("await waitForManagedBackgroundSession(request, start)");
+    expect(indexerStore).toContain("await waitForManagedBackgroundSession(runGeneration, start)");
+    expect(indexerStore).toContain("backgroundGeneration !== generation || activeBackgroundSessionId !== current.id");
+    expect(indexerStore).toContain("snapshot.session.id === current.id && snapshot.session.revision >= current.revision");
+    expect(indexerStore).toContain("await tauriApi.cancelScanRun(lateRun.id)");
     expect(indexerStore).toContain("await tauriApi.cancelScanRun(jobId)");
     expect(indexerStore).toContain("const knownRoots = new Set");
     expect(indexerStore).toContain("...state.pendingRoots.map(normalizeRoot)");

@@ -293,17 +293,14 @@ export function LibraryMode() {
   }
 
   function libraryState() {
-    if (source.scopeFailed) return {
-      tone: "error" as const, title: t("libraryLoadFailedTitle"), description: t("libraryLoadFailedDesc"),
-      primaryAction: <button className={buttonSecondary} onClick={source.retryScope}>{t("libraryRetry")}</button>
-    };
     if (source.resultState === "snapshot_expired" || source.error === "library_snapshot_expired") return null;
-    if (source.error || source.resultState === "failed") {
+    if (source.scopeFailed || source.error || source.resultState === "failed") {
+      const retry = source.scopeFailed ? source.retryScope : () => void source.refreshResults().catch(() => undefined);
       return {
         tone: "error" as const,
         title: t("libraryLoadFailedTitle"),
         description: source.error ?? t("libraryLoadFailedDesc"),
-        primaryAction: <button className={buttonSecondary} onClick={() => void source.refreshResults().catch(() => undefined)}>{t("libraryRetry")}</button>
+        primaryAction: <button className={buttonSecondary} onClick={retry}>{t("libraryRetry")}</button>
       };
     }
     if (source.isLoading && source.totalCount === 0) return { tone: "info" as const, title: t("libraryLoadingResults"), description: t("libraryScopeHint") };

@@ -1136,6 +1136,25 @@ fn transient_persistence_sqlite_full_restores_connection_and_recovers_on_reopen(
     })
     .expect("inspect and restore all pooled connections after failure");
 
+    // A failed batch leaves service ownership intact until its error is
+    // recorded. Recovery must not clear a live producer's pending work.
+    db.recover_pending_global_fts_bulk_builds_with_cancellation(|| false)
+        .expect("inspect pending builds while the service still owns the source");
+    assert!(db.conn().unwrap().query_row(
+        "SELECT fts_bulk_build FROM global_volumes WHERE id='gv_disk_full' AND operation_owner_id=?1",
+        [&owner.operation_id],
+        |row| row.get::<_, bool>(0),
+    ).unwrap());
+    assert!(db
+        .finish_global_index_operation(
+            &owner,
+            crate::global_index::models::INDEX_STATUS_ERROR,
+            Some("SQLITE_FULL"),
+            None,
+            None,
+            false,
+        )
+        .expect("the service records its failed operation without completing the rebuild"));
     drop(db);
     let reopened = Database::open(&path).expect("reopen and recover after SQLITE_FULL");
     wait_for_fts_recovery(&reopened, "gv_disk_full");

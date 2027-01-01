@@ -125,18 +125,6 @@ impl Database {
         let current_revision = current_library_revision(&tx)?;
         let (where_sql, where_params, missing_count, excluded_count, fingerprint) =
             selection_where(&tx, &request.selection, current_revision)?;
-        if let Some(expected) = request.expected_count {
-            let count: i64 = tx.query_row(
-                &format!("SELECT COUNT(*) FROM files AS f WHERE {where_sql}"),
-                params_from_iter(where_params.iter()),
-                |row| row.get(0),
-            )?;
-            if count != expected {
-                return Err(DbError::Validation(
-                    "library_selection_expected_count_mismatch".to_string(),
-                ));
-            }
-        }
         let target_count: i64 = tx.query_row(
             &format!("SELECT COUNT(*) FROM files AS f WHERE {where_sql}"),
             params_from_iter(where_params.iter()),
@@ -147,6 +135,36 @@ impl Database {
                 "library_selection_too_large".to_string(),
             ));
         }
+        if request
+            .expected_count
+            .is_some_and(|count| count != target_count)
+        {
+            return Err(DbError::Validation(
+                "library_selection_expected_count_mismatch".into(),
+            ));
+        }
+        // A tag in the predicate may itself be removed by the first write.
+        // Freeze the bounded selection inside this transaction, before mutation.
+        let (where_sql, where_params) = if tag_ids.len() > 1
+            && matches!(&request.selection, LibrarySelectionV1::AllMatching { .. })
+        {
+            let rows = tx.execute(
+                &format!("INSERT INTO temp.library_selection_ids(kind,file_id) SELECT 'mutation', f.id FROM files AS f WHERE {where_sql}"),
+                params_from_iter(where_params.iter()),
+            )?;
+            if rows as i64 != target_count {
+                return Err(DbError::Validation(
+                    "library_selection_expected_count_mismatch".into(),
+                ));
+            }
+            (
+                "f.id IN (SELECT file_id FROM temp.library_selection_ids WHERE kind = 'mutation')"
+                    .to_string(),
+                Vec::new(),
+            )
+        } else {
+            (where_sql, where_params)
+        };
         let timestamp = current_unix_seconds();
         let mut applied = 0_i64;
         let total_pairs = target_count.saturating_mul(i64::try_from(tag_ids.len()).unwrap_or(0));

@@ -983,6 +983,7 @@ fn issue366_thread_cpu_time_ns() -> Option<u128> {
 #[cfg(all(test, feature = "performance-test-tauri"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ManagedScanWriteTestPoint {
+    BeforeCheckout,
     BeforeTransaction,
     TransactionAcquired,
     AfterCommit,
@@ -2714,6 +2715,8 @@ impl Database {
         expected_session_revision: i64,
         batch: &ScanBatchInput<'_>,
     ) -> Result<ScanRunRecord, DbError> {
+        #[cfg(all(test, feature = "performance-test-tauri"))]
+        invoke_managed_scan_write_test_hook(run_id, ManagedScanWriteTestPoint::BeforeCheckout);
         let (mut conn, trace_checkout) =
             checkout_managed_scan_write_connection!(self, Some(run_id))?;
         #[cfg(all(test, feature = "performance-test-tauri"))]

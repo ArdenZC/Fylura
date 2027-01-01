@@ -2310,12 +2310,14 @@ mod tests {
                 && point == ManagedScanWriteTestPoint::TransactionAcquired
             {
                 let _ = hook_events.send(("contender_transaction_acquired", run_id.to_string()));
-            } else if point == ManagedScanWriteTestPoint::BeforeTransaction
+            } else if point == ManagedScanWriteTestPoint::BeforeCheckout
                 && filler_ids_for_hook
                     .iter()
                     .any(|filler_run_id| filler_run_id.as_str() == run_id)
             {
-                let _ = hook_events.send(("filler_before_begin", run_id.to_string()));
+                // Fill scheduler leases only. Holding every pooled connection here
+                // prevents replacement admission before the writer race starts.
+                let _ = hook_events.send(("filler_before_checkout", run_id.to_string()));
                 let release_rx = filler_receivers_for_hook
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -2414,7 +2416,7 @@ mod tests {
             let filler_before = events_rx
                 .recv_timeout(Duration::from_secs(10))
                 .expect("capacity-filling scan reaches its deterministic pre-transaction barrier");
-            assert_eq!(filler_before, ("filler_before_begin", run_id.clone()));
+            assert_eq!(filler_before, ("filler_before_checkout", run_id.clone()));
             fillers.push(filler);
         }
 

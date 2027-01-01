@@ -34,6 +34,10 @@ W5-02 produced fresh exact-tree Windows NSIS and Apple-Silicon DMG package evide
 
 TD-012 is therefore now `open`, not `blocked`. It is **not closed** and no asset is authorized for deletion merely because packaging passed. The second half of its exit condition — exact consumer/equivalence proof for each deletion candidate — still applies. TD-012 does not preempt the active W5 release sequence.
 
+## Phase 6 and 7 follow-up
+
+The [integrated handoff](../remediation/LEGACY_RETIREMENT_PLAN.md#pre-release-phases-6-and-7) keeps TD-001 and TD-015 pending review of real merged bases. TD-003, TD-008 and TD-009 retain their exit conditions. Shared receipt and claim logic reduces identity reconstruction, but adds verification and journal work. Existing records without adequate proof still require manual review. A durable method field would need a separate schema decision. TD-012 remains open. Browser doubles cannot establish native cancellation, credentials, service ownership or safe removal. Preserve the five symlink failures and use [#487](https://github.com/ArdenZC/Fylura/issues/487) for device evidence.
+
 ## Pre-release phase 2 evidence
 
 See the [phase 2 handoff](../remediation/LEGACY_RETIREMENT_PLAN.md#pre-release-phase-2) for caller counts, scope and checks. The following W2 and W3 entries describe their original decisions.

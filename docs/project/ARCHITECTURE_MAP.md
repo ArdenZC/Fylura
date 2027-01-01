@@ -85,6 +85,13 @@ owns keyboard intent; mutation refresh is routed to affected pane projections.
 
 Managed AI admission returns queued and skipped counts with the first blocker. A job needs the current volume, source, membership, provider, fingerprint, matching completed job and item before its assessment can populate Query V2 detail or an Organization Plan. The worker bumps the existing library revision in the completion transaction. List filters and sorts remain deterministic file metadata. Current corrections are review-only inputs. Preview, decision CAS and journal authority remain in force. Historical learned rows have no review evidence and stay outside rule loading and prompts. Rule Repository V2 remains the user rule writer.
 
+### Phase 6 and 7 responsibilities
+
+- The bound filesystem publisher reports the namespace change and a verified `PublishedObjectReceipt` separately through `PhaseObserver`. The receipt carries the real method, object kind and identity. Operation Journal records evidence in the existing operation-specific fields before source retirement. Restore preserves known volume and file ID pairs. Replacement keeps the backup distinct from the incoming object. Copy Undo checks its linked Safe Trash batch before closing the parent.
+- The scan ledger owns reconciliation. A live subscription can mask incomplete coverage immediately and only the current registration may acknowledge its gap. Global Index owns its FTS build and writer. Independent database sessions share delayed recovery. Dedupe writes require the claimed revision. A missing coverage proof stays visible.
+- The first managed preview checks the original indexed observation through the read gate. The asset registry enforces cancellation and lifetime. Content operations guard artifact publication with live policy and item state. Provider changes invalidate outstanding and completed advice. Dispatch checks the actual destination. Changes cannot retract bytes already sent.
+- Browse and operation projections reject late owners. Cancellation follows the originating operation across materialization and execution. History reads durable outcomes. Rule Repository V2 returns the committed prefix and catalog revision on a later batch failure. SQLite freezes the initial AllMatching set for multi-tag writes. No new command permission or schema version is needed.
+
 ### Phase 5 frontend responsibilities
 
 - Query V2 projects the indexed classification into rows, detail, filters, sort and counts. The optional detail field `organizationAdvice` uses the same live assessment resolution as the plan. Current user corrections win. Scope and provider changes invalidate the library revision. A proposal cannot grant execution.

@@ -327,6 +327,145 @@ Two local Chromium comparisons used the same machine and fixtures. These are dia
 - Five local Chromium checks at `3513baa4` covered Classic and Liquid Glass, light and dark, 980/1180/1440 widths, 1×/1.5×/2× density, reduced motion and forced colors across the sample. They exercised focus return, Escape, selection and overflow. Screen reader, native contrast and the full display matrix remain unverified.
 - [#487](https://github.com/ArdenZC/Fylura/issues/487) retains installed Windows, real shell activation, OneDrive, multi-user, external volume, restart, power loss and Apple Silicon acceptance. Five earlier Windows symlink failures remain open. The isolated privilege probe still returned OS 1314. No substitution with junctions. Real end-to-end AI organization, cleanup, Restore, active writer exit and cloud behavior require native fixtures. Preserve [#637](https://github.com/ArdenZC/Fylura/pull/637). Review and release decisions remain with the Owner. RELEASE=NO_GO.
 
+## Pre-release phases 6 and 7
+
+### Integration and boundaries
+
+The sole review candidate `codex/p67-integrated` builds on [#665](https://github.com/ArdenZC/Fylura/pull/665) at `afe24f1dafd890edc6d11ba1ea9b9a15941388b0`. The [current status](../project/STATUS.md) records the preceding dependency chain. The code checkpoint is `3fc9cd79f9e8a1b713217183b31970a3dbbb282e`, tree `5ec6a824de38b8e7de87e2f7e59caccd3e384777`. Against the phase 5 base, 50 commits change 172 paths with 8,450 insertions and 2,518 deletions. This includes 32 paths under tests and src-tauri/tests, embedded regressions in source modules, the installer and the permission matrix. These are diff counts. No deletion target or resource improvement is inferred.
+
+- R-A links lower-level publication proof to Operation Journal, Copy Undo, Restore and Safe Trash. A namespace change alone cannot retire a source. Keep claims and review ambiguous outcomes. Replacement backup and incoming proof remain separate. Preserve legacy entries that cannot prove identity. No additional persistent method field is authorized.
+- R-B and R-C retain scan, index and read authorities. Watcher gaps survive transient database failure. FTS retains live writers. Dedupe uses the claimed revision. Preview checks the indexed observation before granting a lease. Path spelling can help a projection but cannot authorize mutation.
+- R-D and R-E bind disclosure, artifact lifetime, preview, cancellation, selection and rule results to their current owners. A committed prefix remains visible on a later failure. Rule changes and file writes still require the existing review and confirmation paths.
+- R-F and R-G retain Schema 53, the original migration chain, FULL journal requirements and existing CI gates. The historical 35 fixture comes from `d7c96c1481caf5105ce82702ca95c2998d83b6cf`. Its generation recipe is in `src-tauri/src/db/schema/historical_fixture.rs`. Synthetic downgrades exercise other versions separately. Tests use disposable data.
+
+### Windows local evidence by revision
+
+All Rust commands use `--manifest-path src-tauri/Cargo.toml` with the local Windows toolchain. Cargo tests used `--offline --features desktop-runtime` and the named filters below. Results overlap across runs and should not be added. Host checks and per-platform qualification are separate.
+
+- `232bc35981174e2fc91279ec1e17ce3e1b15f09f`, tree `865513a96409849d8fc8a6dc246792536a11224a`. The selected `cargo test --lib` covered file operations, identity, read gate, archive, clipboard, AI, content, rules, Dedupe, watcher, index, scheduler, storage, migration and uninstall. It passed 1,146, failed 4 and ignored 18. The separate database query, scan and connection selection passed 52 and ignored 4. Search focus, Spotlight state, path alias and settings tests passed 25 in the same Rust test binary. The Dedupe integration suite passed 13. Frontend tests passed 2,950 after fixing a stale admission assertion and reducing LibraryMode below its existing limit.
+- Initial failures at `232bc359` included three uninstall symlink fixtures and Windows sharing error 32 during deletion of the upgraded test database after its assertions. The migrations target passed 18, failed 3 and ignored 2. The storage target passed 63 and failed 3. Four synthetic databases had future columns left in older layouts. They did not represent a historical ALTER sequence.
+- `d7b5042f6405e392062776ae5e3e6c59c4fab5ad`, tree `0a3aa20e0c4b1584c40103876cdd056f3d0b80b6`. Removed later columns from the disposable pre-22 and pre-39 fixture layouts. Kept DDL validation intact. Retry only sharing violations on owned test teardown, with final removal required. `cargo test --test migrations` passed 21 and ignored 2. `cargo test --test storage_analyzer` passed 64 and failed the two symlink fixtures. The `--lib` automation, trigger service and baseline selection passed 30 including the historical database test. The worker and recovery selection passed 11. Explicitly running the ignored #345 contention test exposed pool exhaustion in the test harness before replacement admission.
+- `2cd136c123dbed7b6277cd1c47ca3a6deaa70e2b`, tree `8eac5461446a53dca2fdc5505f45fa22712cc012`. The six capacity fillers now wait before connection checkout. Real owner and contender still block immediately before their transactions. With `--features desktop-runtime,performance-test-tauri --lib`, the #375 scan, reconciliation, first lease, FTS, linked Undo and replacement selection passed 11. Explicit `--ignored --exact scanner::tests::issue345_concurrent_real_managed_scan_writers_hold_and_release_authority` passed. The eight-slot fixture reported 433 ms contender wait, 192 ms foreground wait, zero active traced writers at finish, and progress after cancellation. These timings describe this controlled run only. Desktop `cargo clippy --all-targets -- -D warnings` passed.
+- `3fc9cd79` changes only the preview queue and its frontend tests since `2cd136c1`. New tests first reproduced late manual reacquisition overwriting a newer scope and overlapping pages advancing by the wrong count. The queue and workflow selection then passed 117. `npm run typecheck`, `npm test -- --maxWorkers=5` (2,953 tests in 263 files), `npm run test:performance:architecture` (50 tests), `npm run build:frontend` and `cargo fmt -- --check` passed. The preflight plan retains the normal path-based checks.
+
+### Remaining acceptance
+
+Five original Windows tests still fail at fixture creation with OS 1314. The [phase 4 failure list](#local-checks-by-code-revision) names all five. Repeat them with legitimate symlink privileges in an isolated test environment. Junction and hard-link checks do not satisfy them. Ignored performance, real clipboard and long-running recovery tests retain their original controls. The full Rust workspace, all feature combinations and hosted CI were not run for this checkpoint.
+
+Use [#487](https://github.com/ArdenZC/Fylura/issues/487) for installed Windows 11, Shell and clipboard interchange, service replacement and multi-account uninstall, real NTFS and independent volumes, cloud providers, interruption, recovery, scale and GUI acceptance. Apple Silicon macOS 13+ must exercise APFS and portable volumes, FSEvents, Spotlight, Quick Look, login items and descriptor-bound removal. Preserve [#637](https://github.com/ArdenZC/Fylura/pull/637) as independent SIGBUS evidence. No real customer database, other account, release package, tag or merge is part of these results. Owner and ChatGPT review pending. RELEASE=NO_GO.
+
+### Historical dispositions
+
+The 105 historical records contain 75 focused fixes, 1 prior fix, 3 aliases, 12 partial results, 12 unverified entries, 1 inapplicable action and 1 withdrawn counterexample with limited non-reproduction. These counts cover records, including test contracts. They do not count distinct production defects. FIXED means the stated code path and focused regression only. PARTIAL identifies remaining proof or scope. Each row inherits the revision-specific results above. The native column concerns installed device acceptance. A dash means a test contract or missing historical identity has no separate device verdict.
+
+| ID | Work | Disposition | Source, test or remaining dependency | Native |
+| --- | --- | --- | --- | --- |
+| A01 | R-D | PARTIAL | `6ed8cb23` PDF metrics reject invisible suffixes after glyph advances and TJ offsets. Complex fonts and real page comparison remain open. | UNVERIFIED |
+| A02 | R-D | FIXED | `6ed8cb23` PDF extraction policy changes invalidate obsolete artifacts. Mixed low-CID and stale-text checks cover the new policy. | UNVERIFIED |
+| A03 | R-C | PARTIAL | `5bbe010f` content/source and fs_safety compare the opened handle before and after hashing. Equal-byte replacement fails. macOS descriptor runs pending. | UNVERIFIED |
+| A04 | R-D | FIXED | `acbb790d` Content publication rejects an earlier read finishing after the newer job owns the file. | UNVERIFIED |
+| A05 | R-B | FIXED | `0341e380` Tree Sync continuation advances independently of remaining hashes. Restart and shared-budget tests cover partial pages. | UNVERIFIED |
+| A06 | R-C | ALREADY_FIXED | `9d2fd1dd` Legacy path hints cannot open or reveal a replaced entry. search_focus_tests confirm only unverified parent navigation. | UNVERIFIED |
+| A07 | R-B | FIXED | `1022b33f` scanManagerSnapshots covers stale polling and completion against the admitted session and revision. | UNVERIFIED |
+| A08 | R-E | FIXED | `39ad87e1` and `3fc9cd79` queue ownership prevents stale finally handlers clearing new execution. operationQueueCallbacks covers supersession. | UNVERIFIED |
+| A09 | R-C | FIXED | `db747862` Result projection conservatively preserves exact components. Manual rename tests distinguish Windows case changes and literal POSIX backslashes. | UNVERIFIED |
+| A10 | R-D | FIXED | `5fc4ef3d` AI settings saves invalidate cached Inspector advice. Settings and content review tests cover refresh. | UNVERIFIED |
+| A11 | R-E | FIXED | `1b6605b4` useRulesStore publishes rows only across a stable catalog revision. RulesView tests reject torn hydration. | UNVERIFIED |
+| A12 | R-B | FIXED | `64f095c7` Watcher registration masks unrecorded loss. Old worker, failed handoff and reconciliation tests keep healthy coverage fenced. | UNVERIFIED |
+| A13 | R-C | FIXED | `9b5943f6` Managed worker compares scope directory identity before use. A replaced root containing the original file is rejected. | UNVERIFIED |
+| A14 | R-F | FIXED | `b934fb12` Baseline checks DDL including columns, CHECKs, defaults, indexes and triggers. Corruption, WAL and authentic 35 tests pass after fixture corrections. | UNVERIFIED |
+| A15 | R-B | PARTIAL | `50059f84` macos_pending keeps distinct path rows for hard links to one object. Portable alias test passed. APFS pending. | UNVERIFIED |
+| A16 | R-C | FIXED | `9f4ae505` Clipboard registration serializes external Cut ownership. Ticket tests cover concurrent reads and generation changes. | UNVERIFIED |
+| A17 | R-B | FIXED | `44c36a0e` MFT unresolved paths retain partial coverage. Windows reconstruction and source coverage tests distinguish omissions. | UNVERIFIED |
+| A18 | R-A | FIXED | `8597886f` ZIP stage substitution cannot publish or clean up the incoming object. zip_stage_swap regression passed. | UNVERIFIED |
+| A19 | R-A | FIXED | `8597886f` ZIP cancellation and missing archive after publication preserve committed progress. Partial extraction tests passed. | UNVERIFIED |
+| A20 | R-D | FIXED | `f0e75e76` Worker and cleanup responses recheck live settings. Post-dispatch policy changes reject earlier advice. | UNVERIFIED |
+| A21 | R-D | FIXED | `acbb790d` File deletion revokes even an in-flight item without an artifact link. Late writes cannot repopulate it. | UNVERIFIED |
+| A22 | R-D | FIXED | `acbb790d` Scope purge works after source loss. Scoped purge and stale cursor tests check removal and rejection. | UNVERIFIED |
+| A23 | R-D | FIXED | `acbb790d` Retention runs at writes and expiry deadlines. Byte cap, expiry and failed-cleanup rollback share a transaction test. | UNVERIFIED |
+| A24 | R-D | FIXED | `acbb790d` First policy write uses the initial revision. Content policy tests exercise initial enable and stale writes. | UNVERIFIED |
+| A25 | R-A | FIXED | `35b8c91e` Copy Undo requires the original receipt and complete linked Safe Trash evidence. Restart rejects incomplete or replaced children. | UNVERIFIED |
+| A26 | R-A | FIXED | `82f7892a` Replacement uses the validated backup through both legs. Journal tests cover rebound backup, interrupted first leg and both IDs. | UNVERIFIED |
+| A27 | R-A | PARTIAL | `93438163` PhaseObserver distinguishes committed namespace from proof. Forced publication failure preserves the claim. Special shell and creation paths need separate device evidence. | UNVERIFIED |
+| A28 | R-E | FIXED | `646e5214` Automation finds an older pending review even when a newer manual plan is terminal. | UNVERIFIED |
+| A29 | R-A | PARTIAL | `ab7ddecb` Finding proofs cover the subtree. Cleanup tests reject changed descendants and legacy snapshots. Native macOS removal pending. | UNVERIFIED |
+| A30 | R-A | FIXED | `ab7ddecb` Cleanup recovery refuses a path without its original identity. Replaced trash and manual-review tests pass. | UNVERIFIED |
+| A31 | R-A | FIXED | `ab7ddecb` Admission compares Finding and decision revisions in the writer transaction. Cleanup selection CAS test passes. | UNVERIFIED |
+| A32 | R-A | FIXED | `ab7ddecb` Missing Safe Trash publication proof cannot rebind an equal-path replacement after interruption. | UNVERIFIED |
+| A33 | R-D | FIXED | `9b5943f6` Destination governs consent. Remote Ollama requires cloud permission even with local access enabled. | UNVERIFIED |
+| A34 | R-D | FIXED | `17d7d975` HTTP dispatch and retry revalidate consent. Malformed-response retry after revocation makes no second disclosure. | UNVERIFIED |
+| A35 | R-B | FIXED | `9d2fd1dd` Windows live fingerprint compares handle mtime. Same-size edit with unchanged file reference is detected. | UNVERIFIED |
+| A36 | R-D | FIXED | `f0e75e76` Settings changes retire advice. Endpoint round-trip regression cannot reactivate completed advice. | UNVERIFIED |
+| A37 | R-D | FIXED | `763bece2` Active PDF retains a locator across idle reads until cancellation. Registry test resumes the page after expiry. | UNVERIFIED |
+| A38 | R-D | FIXED | `763bece2` Revoked sessions cannot read already registered bytes before cleanup. Cancelled publication test passed. | UNVERIFIED |
+| A39 | R-D | FIXED | `763bece2` PDF range transport limits aggregate in-flight buffers. Renderer concurrency tests cover budgeting independently of IPC chunks. | UNVERIFIED |
+| A40 | R-E | FIXED | `39ad87e1` and `3fc9cd79` reject stale scope and manual preview replies. Overlapping page tests advance by consumed rows. | UNVERIFIED |
+| A41 | R-E | FIXED | `39ad87e1` Durable History wins over older queue copies. Operation log tests cover mixed updates. | UNVERIFIED |
+| A42 | R-E | FIXED | `42650e52` Materialization and execution share the operation owner. Cancellation spans both calls and stops at the next owner. | UNVERIFIED |
+| A43 | R-E | FIXED | `39ad87e1` and `3fc9cd79` use ordered Set membership. Queue tests cover 100,000 rows and distinct IDs on overlapping pages. | UNVERIFIED |
+| A44 | R-E | FIXED | `9f4ae505` Releasing Cut permits retry only with the same generation and original evidence. Clipboard ownership tests reject substitution. | UNVERIFIED |
+| A45 | R-A | FIXED | `5d8e1f6c` Restore and recovery retain known volume and file ID pairs. Replacement and changed-target tests reject same-content substitutes. | UNVERIFIED |
+| A46 | R-A | PARTIAL | `82f7892a` Runtime receipts carry the actual method. Old ambiguous entries require review. LocalPortable restart on a separate volume is unverified. | UNVERIFIED |
+| A47 | R-C | UNVERIFIED | `704415a1` Quick Look uses an exclusive clone from the verified output descriptor. Unsupported clones fail closed. macOS helper substitution test requires hardware. | UNVERIFIED |
+| A48 | R-E | FIXED | `d389dc8e` Scheduler saturated-waiter test observes no extra dispatch wake while admission is unchanged. Device CPU remains unmeasured. | UNVERIFIED |
+| A49 | R-B | FIXED | `c2b6e1a1` FTS recovery retains independent database sessions and clones. Dropping the last opener leaves surviving recovery usable. | UNVERIFIED |
+| A50 | R-E | FIXED | `3031cc69` A forced second-page SQLite failure retains the committed prefix and catalog revision. `42650e52` shows a partial outcome in RulesView. | UNVERIFIED |
+| A51 | R-E | FIXED | `646e5214` Startup recovery retains execution ownership when journal mapping is unknown. Organization recovery test passed. | UNVERIFIED |
+| A52 | R-E | FIXED | `08a848fa` One-off request cancellation interrupts a server stalled before headers. `17d7d975` keeps policy validation separate. | UNVERIFIED |
+| A53 | R-C | FIXED | `5f7487f4` Settings save tests preserve drive roots, UNC shares and native spelling. | UNVERIFIED |
+| A54 | R-E | FIXED | `5fd36e43` Shortcut registration and settings writes are serialized. Hotkey and runtime tests cover stale compensation. | UNVERIFIED |
+| A55 | R-E | FIXED | `44ec0f6e` Browse selection generation rejects late Select All completion after another selection. | UNVERIFIED |
+| A56 | R-E | FIXED | `44ec0f6e` Shift ranges use visible members. Browse tests exclude hidden entries. | UNVERIFIED |
+| A57 | R-E | FIXED | `44ec0f6e` Browse owner and listing generation agree across page requests. Stale listings are rejected. | UNVERIFIED |
+| A58 | R-B | PARTIAL | `50059f84` Portable coordinator test releases degradation only on confirmed Spotlight recovery. Native restart pending. | UNVERIFIED |
+| A59 | R-B | PARTIAL | `50059f84` Subscription receipt precedes Ready. Event startup and handoff checks cover owner state. FSEvents startup pending. | UNVERIFIED |
+| A60 | R-B | FIXED | `44c36a0e` USN accumulated close reasons retain the new name without resurrecting deleted files. Combined flag test passed. | UNVERIFIED |
+| A61 | R-F | PARTIAL | `6d7e5a48` NSIS retains the original service handle and rechecks stopped state and path. Installer lifecycle tests passed. Live SCM replacement is unverified. | UNVERIFIED |
+| A62 | R-F | UNVERIFIED | `e1f74f36` macOS cleanup checks the root, children and leaf descriptors. Native exchanged-tree and symlink tests require Apple Silicon. | UNVERIFIED |
+| A63 | R-F | PARTIAL | `e1f74f36` Each extra cleanup failure reports completed, failed and unattempted scopes. Portable failure injection passed. LoginItems and preferences pending. | UNVERIFIED |
+| A64 | R-E | FIXED | `75f756ad` AllMatching freezes the original set in one transaction. Query V2 test verifies both tag removals and one revision advance. | UNVERIFIED |
+| A65 | R-E | NOT_APPLICABLE | No active two-row Saved View reorder action was found. No new reorder feature or change to other save paths. | — |
+| A66 | R-E | FIXED | `42650e52` Early comparison cancellation survives registration. comparison_cancel_before_admission_cannot_be_lost passed. | UNVERIFIED |
+| A67 | R-A | UNVERIFIED | `d1274806` bound_tree verifies opened ancestors and children before descent. macOS root, child, leaf and cancellation tests await APFS. | UNVERIFIED |
+| A68 | R-A | PARTIAL | `32352d56` Windows source and stage guards block simultaneous writers before retirement. Injected publication failure retains the claim. Separate-device failure and power loss pending. | UNVERIFIED |
+| A69 | R-A | FIXED | `ab7ddecb` Batch completion updates aggregate state only. Storage tests guard concurrent Restore decisions and stale retries. | UNVERIFIED |
+| A70 | R-A | FIXED | `ab7ddecb` Parent cleanup does not inherit eligibility over a database or sidecar. Directory exclusion regression passed. | UNVERIFIED |
+| A71 | R-B | FIXED | `44c36a0e` Service frames use encoded bytes with the existing 1 MiB ceiling. Unicode frame splitting precedes checkpoint. | UNVERIFIED |
+| A72 | R-A | FIXED | `bee1a224` Basket freezes target pane and directory. Workflow tests reject a destination change during collection. | UNVERIFIED |
+| A73 | R-A | FIXED | `bee1a224` Basket freezes IDs and revisions across pages. Workflow tests reject changed membership and stale queue owners. | UNVERIFIED |
+| A74 | R-B | FIXED | `c2b6e1a1` Delayed FTS recovery leaves a live writer flag intact. Restart and successor tests reject the obsolete owner. | UNVERIFIED |
+| A75 | R-B | FIXED | `bd3654fa` Dedupe prehash, checkpoint and terminal writes compare owner revision. Cancelled workers cannot overwrite them. | UNVERIFIED |
+| A76 | R-D | FIXED | `6ed8cb23` The mixed-low-cid PDF exercises low CID ToUnicode priority over the ASCII shortcut. | UNVERIFIED |
+| A77 | R-D | FIXED | `144b591d` Office extraction distinguishes exact part and document limits. Omitted parts still flag truncation. | UNVERIFIED |
+| A78 | R-D | FIXED | `144b591d` Index and preview share visibility rules. Tests exclude hidden spreadsheet cells and deleted Word runs. | UNVERIFIED |
+| A79 | R-E | FIXED | `08a848fa` Classification cancelled before late admission never reaches the queue. Deferred admission test passed. | UNVERIFIED |
+| A80 | R-F | NOT_REPRODUCED | `b934fb12` Retain the withdrawal of the original normal-batch claim. Authentic 35 history and pending-recovery retention pass within this fixture. | UNVERIFIED |
+| A81 | R-E | ALIAS | A54 shares the same shortcut registration and settings rollback race and tests. | UNVERIFIED |
+| A82 | R-E | FIXED | `db747862` Failed Library scope resolution clears executable selection and spec. Retry must reacquire the scope. | UNVERIFIED |
+| A83 | R-E | ALIAS | A50 shares the same committed-prefix error and projection checked by SQLite failure injection and RulesView. | UNVERIFIED |
+| A84 | R-E | FIXED | `db747862` Selection summaries and results exclude deselected members. Backend count authority remains intact. | UNVERIFIED |
+| A85 | R-C | FIXED | `1b212334` The first managed read checks the indexed SourceUID. Equal-byte replacement acquires no lease. Editing the original remains possible. | UNVERIFIED |
+| A86 | R-B | FIXED | `bd3654fa` Missing Dedupe coverage returns unavailable. It cannot appear as a normal empty page. | UNVERIFIED |
+| A87 | R-B | ALIAS | A12 covers the same unrecorded subscription gap, registration and stale-worker tests. | UNVERIFIED |
+| A88 | R-D | FIXED | `5fc4ef3d` Policy conflict refresh keeps only restrictive edits and requires renewed consent for expansion. Independent content review tests passed. | UNVERIFIED |
+| A89 | R-E | FIXED | `9e231206` History and timeline preserve manual review and unresolved outcomes. Tests keep these out of successful and unchanged results. | UNVERIFIED |
+| CI-01 | R-G | UNVERIFIED | Original job title unavailable. No exact hosted result assigned. | — |
+| CI-02 | R-G | UNVERIFIED | Original job title unavailable. No exact hosted result assigned. | — |
+| CI-03 | R-G | UNVERIFIED | Original job title unavailable. No exact hosted result assigned. | — |
+| CI-04 | R-G | UNVERIFIED | Original job title unavailable. No exact hosted result assigned. | — |
+| CI-05 | R-G | UNVERIFIED | Earlier non-reproduction cannot establish a pass. Original job title unavailable. | — |
+| CI-06 | R-G | UNVERIFIED | Keep the original gate ID for hosted qualification. Original job title unavailable. | — |
+| QA-01 | R-G | UNVERIFIED | The handoff does not identify the original test. No inferred replacement. | — |
+| QA-02 | R-G | PARTIAL | Browser doubles exercise projections. Managed worker, SQLite, HTTP and cancellation tests carry separate evidence. Installed IPC is open. | UNVERIFIED |
+| QA-03 | R-G | UNVERIFIED | The handoff does not identify the original test. No inferred replacement. | — |
+| QA-04 | R-G | FIXED | `d7c8dac6` scanManager checks actual deferred event order and invocation counts. | — |
+| QA-05 | R-G | FIXED | `d7c8dac6` and `232bc359` use a running admission DTO. Verify cancellation of a late job across generations. | — |
+| QA-06 | R-G | FIXED | `b934fb12` uses the compressed historical 35 database from `d7c96c14`. Synthetic fixtures remain separate compatibility tests. | — |
+| QA-07 | R-G | UNVERIFIED | The handoff does not identify the original test. No inferred replacement. | — |
+| QA-08 | R-G | FIXED | `b934fb12` and `d7b5042f` test constraints on the same upgraded and reopened database with committed WAL rows. | — |
+| QA-09 | R-G | FIXED | `d7c8dac6` fileLibraryV2 asserts a cursor exists and verifies the next page. | — |
+| QA-10 | R-G | FIXED | `2cd136c1` runs the real scan worker and writer contention checks. FTS owner transfer and Copy Undo restart use production APIs. Installed cross-process acceptance is separate. | UNVERIFIED |
+
 ## Review rule
 
 The V4.3 renderer and backend authorities remain singular while these paths exist. Compatibility code may translate into the authoritative store or ledger, but it must not introduce a second decision, query, queue, execution, or recovery authority.

@@ -323,6 +323,26 @@ fn persisted_file_basket_survives_runtime_restart_and_revalidates_replaced_paths
         })
         .expect("read replaced basket row");
     assert_eq!(changed.entries[0].status, "changed");
+    assert!(basket.membership_revision.is_some());
+    assert_eq!(basket.membership_revision, changed.membership_revision);
+    restarted
+        .inner
+        .database
+        .conn()
+        .unwrap()
+        .execute(
+            "UPDATE file_workspace_basket SET id='equal-count-replacement' WHERE id=?1",
+            [&basket.entries[0].id],
+        )
+        .unwrap();
+    let changed = restarted
+        .basket_page(BasketPageRequest {
+            offset: 0,
+            limit: 40,
+        })
+        .unwrap();
+    assert_eq!(changed.total, basket.total);
+    assert_ne!(changed.membership_revision, basket.membership_revision);
     assert_eq!(
         restarted
             .basket_capture(BasketEntriesRequest {

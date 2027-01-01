@@ -11,9 +11,9 @@ export interface TransferTicket { id: string; name: string; path: string; isDire
 export interface PersistentBasketEntry {
   id: string; name: string; path: string; isDirectory: boolean;
   status: "available" | "changed" | "unavailable" | "offline";
-  size?: number | null; modifiedMs?: number | null;
+  size?: number | null; modifiedMs?: number | null; revision?: string;
 }
-export interface PersistentBasketPage { entries: PersistentBasketEntry[]; total: number }
+export interface PersistentBasketPage { entries: PersistentBasketEntry[]; total: number; membershipRevision?: string | null }
 export interface TransferPreviewRequest {
   ticketIds: string[];
   action: TransferAction;

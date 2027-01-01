@@ -84,6 +84,7 @@ pub struct BasketEntryDto {
     pub status: String,
     pub size: Option<u64>,
     pub modified_ms: Option<i64>,
+    pub revision: String,
     #[serde(skip)]
     pub(crate) expected_object: Option<(String, String, Option<i128>)>,
 }
@@ -93,6 +94,7 @@ pub struct BasketEntryDto {
 pub struct BasketPageDto {
     pub entries: Vec<BasketEntryDto>,
     pub total: usize,
+    pub membership_revision: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -521,17 +523,37 @@ impl FileWorkspaceRuntime {
             .database
             .conn()
             .map_err(|error| error.to_string())?;
-        let total: i64 = conn
+        let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+        let total: i64 = tx
             .query_row("SELECT COUNT(*) FROM file_workspace_basket", [], |row| {
                 row.get(0)
             })
             .map_err(|error| error.to_string())?;
+        // Each page-zero snapshot covers the whole ordered membership, including
+        // equal-count replacements. Moving an earlier batch keeps its member IDs.
+        let membership_revision = if request.offset == 0 {
+            let mut stmt = tx
+                .prepare("SELECT id FROM file_workspace_basket ORDER BY added_at,id")
+                .map_err(|e| e.to_string())?;
+            let mut digest = blake3::Hasher::new();
+            let mut rows = stmt.query([]).map_err(|e| e.to_string())?;
+            while let Some(row) = rows.next().map_err(|e| e.to_string())? {
+                let id: String = row.get(0).map_err(|e| e.to_string())?;
+                digest.update(&(id.len() as u64).to_le_bytes());
+                digest.update(id.as_bytes());
+            }
+            Some(digest.finalize().to_hex().to_string())
+        } else {
+            None
+        };
+        // basket_rows releases this snapshot before inspecting filesystem objects.
         let entries = Self::basket_rows(
-            conn,
+            tx,
             "ORDER BY added_at,id LIMIT ?1 OFFSET ?2",
             params![request.limit as i64, request.offset as i64],
         )?;
         Ok(BasketPageDto {
+            membership_revision,
             entries,
             total: total as usize,
         })
@@ -607,6 +629,7 @@ impl FileWorkspaceRuntime {
                             _ => "changed".to_string(),
                         };
                     BasketEntryDto {
+                        revision: blake3::hash(identity_json.as_bytes()).to_hex().to_string(),
                         size,
                         modified_ms,
                         expected_object,

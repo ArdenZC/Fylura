@@ -59,17 +59,19 @@ export function useArchiveActions(ctx: ManagementPane) {
       if (useOperationQueueStore.getState().activeOperationKind) throw Error("operation_already_running");
       const tickets = await capturedSelection();
       if (!tickets.length) return;
+      const owner = Symbol("archive");
       try {
-        useOperationQueueStore.setState({ activeOperationKind: "execute", isOperationCanceling: false, operationProgress: null });
+        if (useOperationQueueStore.getState().activeOperationKind) throw Error("operation_already_running");
+        useOperationQueueStore.setState({ operationOwner: owner, activeOperationKind: "execute", isOperationCanceling: false, operationProgress: null });
         const result = await api.createZip({ ticketIds: tickets.map((ticket) => ticket.id), outputPath, compressionLevel: 6 });
         useFileManagementStore.setState({ results: result.logs });
         await useOperationQueueStore.getState().refreshOperationLogs();
         setNotice(t("fmZipCreated"));
       } finally {
-        await releaseUnused(tickets.map((ticket) => ticket.id));
-        if (useOperationQueueStore.getState().activeOperationKind === "execute") {
-          useOperationQueueStore.setState({ activeOperationKind: null, isOperationCanceling: false, operationProgress: null });
+        if (useOperationQueueStore.getState().operationOwner === owner) {
+          useOperationQueueStore.setState({ operationOwner: null, activeOperationKind: null, isOperationCanceling: false, operationProgress: null });
         }
+        await releaseUnused(tickets.map((ticket) => ticket.id));
       }
     });
   }
@@ -86,17 +88,19 @@ export function useArchiveActions(ctx: ManagementPane) {
         await releaseUnused(tickets.map((ticket) => ticket.id));
         throw Error("zip_archive_required");
       }
+      const owner = Symbol("archive");
       try {
-        useOperationQueueStore.setState({ activeOperationKind: "execute", isOperationCanceling: false, operationProgress: null });
+        if (useOperationQueueStore.getState().activeOperationKind) throw Error("operation_already_running");
+        useOperationQueueStore.setState({ operationOwner: owner, activeOperationKind: "execute", isOperationCanceling: false, operationProgress: null });
         const result = await api.extractZip({ ticketId: tickets[0].id, target, destinationDirectory, conflictPolicy });
         useFileManagementStore.setState({ results: result.logs });
         await useOperationQueueStore.getState().refreshOperationLogs();
         setNotice(t("fmZipExtracted"));
       } finally {
-        await releaseUnused(tickets.map((ticket) => ticket.id));
-        if (useOperationQueueStore.getState().activeOperationKind === "execute") {
-          useOperationQueueStore.setState({ activeOperationKind: null, isOperationCanceling: false, operationProgress: null });
+        if (useOperationQueueStore.getState().operationOwner === owner) {
+          useOperationQueueStore.setState({ operationOwner: null, activeOperationKind: null, isOperationCanceling: false, operationProgress: null });
         }
+        await releaseUnused(tickets.map((ticket) => ticket.id));
       }
     });
   }

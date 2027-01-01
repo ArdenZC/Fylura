@@ -403,7 +403,17 @@ fn schema36_migration_preserves_populated35_and_constraints() {
         );
     }
     drop(reopened);
-    std::fs::remove_file(db_path).unwrap();
+    // The pool can still be closing its last handle on Windows. Limit the
+    // retry to fixture teardown and require the same file to be removed.
+    for attempt in 0..=10 {
+        match std::fs::remove_file(&db_path) {
+            Ok(()) => return,
+            Err(error) if cfg!(windows) && error.raw_os_error() == Some(32) && attempt < 10 => {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            Err(error) => panic!("remove migrated fixture {}: {error}", db_path.display()),
+        }
+    }
 }
 
 #[test]

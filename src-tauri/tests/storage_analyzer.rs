@@ -24,6 +24,8 @@ fn schema_18_adds_safe_trash_identity_columns() {
         )
         .expect("inspect Schema42 teardown including FTS shadows and indexes");
     assert_eq!(remaining, 0, "historical fixture retains Schema42 objects");
+    conn.execute_batch(include_str!("support/before_journal_claims.sql"))
+        .expect("remove journal claims and later volume columns from the legacy fixture");
     conn.execute_batch(
         r#"
         ALTER TABLE cleanup_trash_items DROP COLUMN source_modified_ns;

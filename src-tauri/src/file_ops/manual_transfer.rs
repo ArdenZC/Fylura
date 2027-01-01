@@ -3967,11 +3967,10 @@ pub(crate) async fn create_zip_registered<R: Runtime>(
             )
         });
         match result {
-            Ok(output) => {
-                emit_terminal_zip_progress(&emitter, &batch_id, "completed");
-                if let Ok(output_identity) = file_namespace_fingerprint(&output) {
-                    apply_target_fingerprint(&mut log, &output_identity);
-                }
+            Ok((output, receipt)) => {
+                log.target_platform_file_id = receipt.platform_file_id;
+                log.target_platform_volume_id = receipt.platform_volume_id;
+                log.target_full_hash = receipt.full_hash;
                 log.status = "success".into();
                 log.operation_phase = "completed".into();
                 log.path_after = normalize_path(&output);
@@ -3981,6 +3980,7 @@ pub(crate) async fn create_zip_registered<R: Runtime>(
                     .map_err(|error| {
                         format!("zip_history_finalize_failed:{}:{error}", log.path_after)
                     })?;
+                emit_terminal_zip_progress(&emitter, &batch_id, "completed");
                 Ok(ExecuteMovesResult {
                     logs: vec![log],
                     batch_id,
@@ -3988,12 +3988,18 @@ pub(crate) async fn create_zip_registered<R: Runtime>(
             }
             Err(error) => {
                 emit_terminal_zip_progress(&emitter, &batch_id, "failed");
-                log.status = "failed".into();
-                log.operation_phase = if error == "transfer_cancelled" {
-                    "rolled_back".into()
+                let review = error.starts_with("zip_extract_partial:")
+                    || error.starts_with("zip_publish_committed:")
+                    || error.starts_with("zip_publish_review:");
+                log.status = if review { "manual_review" } else { "failed" }.into();
+                log.operation_phase = if error.starts_with("zip_publish_committed:") {
+                    "target_committed"
+                } else if review {
+                    "manual_review"
                 } else {
-                    "completed".into()
-                };
+                    "rolled_back"
+                }
+                .into();
                 log.error_message = Some(error.clone());
                 db.save_operation_logs(&batch_id, std::slice::from_ref(&log))
                     .map_err(|save_error| {
@@ -4089,7 +4095,6 @@ pub(crate) async fn extract_zip_registered<R: Runtime>(
         });
         match result {
             Ok(_) => {
-                emit_terminal_zip_progress(&emitter, &batch_id, "completed");
                 log.status = "success".into();
                 log.operation_phase = "completed".into();
                 log.error_message = None;
@@ -4097,6 +4102,7 @@ pub(crate) async fn extract_zip_registered<R: Runtime>(
                     .map_err(|error| {
                         format!("zip_history_finalize_failed:{}:{error}", log.path_after)
                     })?;
+                emit_terminal_zip_progress(&emitter, &batch_id, "completed");
                 Ok(ExecuteMovesResult {
                     logs: vec![log],
                     batch_id,
@@ -4104,12 +4110,18 @@ pub(crate) async fn extract_zip_registered<R: Runtime>(
             }
             Err(error) => {
                 emit_terminal_zip_progress(&emitter, &batch_id, "failed");
-                log.status = "failed".into();
-                log.operation_phase = if error.starts_with("zip_extract_partial:") {
-                    "manual_review".into()
+                let review = error.starts_with("zip_extract_partial:")
+                    || error.starts_with("zip_publish_committed:")
+                    || error.starts_with("zip_publish_review:");
+                log.status = if review { "manual_review" } else { "failed" }.into();
+                log.operation_phase = if error.starts_with("zip_publish_committed:") {
+                    "target_committed"
+                } else if review {
+                    "manual_review"
                 } else {
-                    "rolled_back".into()
-                };
+                    "rolled_back"
+                }
+                .into();
                 log.error_message = Some(error.clone());
                 db.save_operation_logs(&batch_id, std::slice::from_ref(&log))
                     .map_err(|save_error| {

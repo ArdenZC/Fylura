@@ -69,7 +69,7 @@ pub(crate) fn create_zip(
     compression_level: i32,
     cancel: &AtomicBool,
     mut progress: impl FnMut(ZipProgress),
-) -> Result<PathBuf, String> {
+) -> Result<(PathBuf, crate::fs_safety::ExpectedFileIdentity), String> {
     if !cfg!(test) {
         crate::fs_safety::platform_support::ensure_supported_file_mutation()
             .map_err(|error| error.to_string())?;
@@ -147,17 +147,12 @@ pub(crate) fn create_zip(
     access::check_creation_space(parent, &entries)?;
     check_cancel(cancel)?;
     let temp = temp_path_for(&output)?;
-    let file = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create_new(true)
-        .open(&temp)
-        .map_err(|error| format!("zip_temp_create_failed: {error}"))?;
+    let mut stage = ZipStage::create(temp)?;
     let result = (|| {
         let options = SimpleFileOptions::default()
             .compression_method(CompressionMethod::Deflated)
             .compression_level(Some(i64::from(compression_level.clamp(0, 9))));
-        let mut writer = ZipWriter::new(file);
+        let mut writer = ZipWriter::new(&stage.file);
         let mut buffer = vec![0; IO_BUFFER_BYTES];
         let mut processed_bytes = 0u64;
         for (index, entry) in entries.iter().enumerate() {
@@ -241,12 +236,9 @@ pub(crate) fn create_zip(
         for source in sources {
             verify_zip_source(source)?;
         }
-        publish_temp(&temp, &output, cancel)?;
-        Ok(output.clone())
+        let identity = stage.publish(&output, cancel)?;
+        Ok((output.clone(), identity))
     })();
-    if result.is_err() {
-        let _ = fs::remove_file(&temp);
-    }
     result
 }
 
@@ -446,20 +438,17 @@ pub(crate) fn extract_zip(
                 error,
             )
         })?;
-        let mut output = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temp)
-            .map_err(|error| {
-                extract_failure(
-                    &written,
-                    &created_directories,
-                    total_files,
-                    &entry.path,
-                    format!("zip_temp_create_failed: {error}"),
-                )
-            })?;
-        let result = (|| {
+        let mut stage = ZipStage::create(temp).map_err(|error| {
+            extract_failure(
+                &written,
+                &created_directories,
+                total_files,
+                &entry.path,
+                error,
+            )
+        })?;
+        let result: Result<(), String> = (|| {
+            let output = &mut stage.file;
             let mut input = archive
                 .by_index(entry.index)
                 .map_err(format_zip_read_error)?;
@@ -496,12 +485,13 @@ pub(crate) fn extract_zip(
             output
                 .sync_all()
                 .map_err(|error| format!("zip_sync_failed: {error}"))?;
-            drop(output);
-            publish_temp(&temp, &target, cancel)?;
+            stage.publish(&target, cancel)?;
             Ok(())
         })();
         if let Err(error) = result {
-            let _ = fs::remove_file(&temp);
+            if error.starts_with("zip_publish_committed:") {
+                written.push(target.clone());
+            }
             return Err(extract_failure(
                 &written,
                 &created_directories,
@@ -1079,30 +1069,117 @@ fn validate_test_output_path(path: &Path) -> Result<PathBuf, String> {
     Ok(parent.join(name))
 }
 
-fn publish_temp(temp: &Path, target: &Path, cancel: &AtomicBool) -> Result<(), String> {
-    check_cancel(cancel)?;
-    if cfg!(any(target_os = "windows", target_os = "macos")) {
-        let identity = super::file_operation_fingerprint(temp, "move")?;
-        let expected = crate::fs_safety::ExpectedFileIdentity {
-            size: identity.size,
-            modified_ns: identity.modified_ns,
-            platform_volume_id: identity.platform_volume_id,
-            platform_file_id: identity.platform_file_id,
-            sample_hash: identity.quick_hash,
-            full_hash: identity.full_hash,
-        };
-        crate::fs_safety::atomic_move::atomic_move_noreplace(
-            temp,
-            target,
-            Some(&expected),
-            Some(cancel),
-        )
-        .map_err(|error| format!("zip_publish_failed: {error}"))?;
-    } else {
-        fs::hard_link(temp, target).map_err(|error| format!("zip_publish_failed: {error}"))?;
-        fs::remove_file(temp).map_err(|error| format!("zip_temp_cleanup_failed: {error}"))?;
+struct ZipStage {
+    file: File,
+    path: PathBuf,
+    cleanup: bool,
+}
+
+impl ZipStage {
+    fn create(path: PathBuf) -> Result<Self, String> {
+        let mut options = OpenOptions::new();
+        options.read(true).write(true).create_new(true);
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_DELETE, FILE_SHARE_READ};
+            options.share_mode(FILE_SHARE_READ | FILE_SHARE_DELETE);
+        }
+        let file = options
+            .open(&path)
+            .map_err(|e| format!("zip_temp_create_failed: {e}"))?;
+        Ok(Self {
+            file,
+            path,
+            cleanup: true,
+        })
     }
-    Ok(())
+
+    fn publish(
+        &mut self,
+        target: &Path,
+        cancel: &AtomicBool,
+    ) -> Result<crate::fs_safety::ExpectedFileIdentity, String> {
+        use crate::fs_safety::{self, FileOperationEvent};
+        check_cancel(cancel)?;
+        let expected =
+            fs_safety::identity::capture_identity_from_handle(&self.file, &self.path, Some(cancel))
+                .map_err(|e| format!("zip_stage_unreadable: {e}"))?;
+        let mut published = None;
+        let mut observe = |event| {
+            if let FileOperationEvent::Published(receipt) = event {
+                published = Some(receipt.identity);
+            }
+            Ok(())
+        };
+        if cfg!(any(windows, target_os = "macos")) {
+            if let Err(error) =
+                fs_safety::atomic_move::atomic_move_noreplace_with_claim_path_and_observer(
+                    &self.path,
+                    target,
+                    Some(&expected),
+                    None,
+                    Some(cancel),
+                    Some(&mut observe),
+                )
+            {
+                if error.is_post_commit() {
+                    self.cleanup = false;
+                    return Err(format!(
+                        "zip_publish_committed:{}:{error}",
+                        target.display()
+                    ));
+                }
+                if error.commit_state() != fs_safety::AtomicMoveCommitState::RolledBack {
+                    self.cleanup = false;
+                    return Err(format!(
+                        "zip_publish_review:{}:{error}",
+                        self.path.display()
+                    ));
+                }
+                return Err(format!("zip_publish_failed: {error}"));
+            }
+            self.cleanup = false;
+            published.ok_or_else(|| {
+                format!("zip_publish_committed:{}:missing receipt", target.display())
+            })
+        } else {
+            // The unsupported host path is only reachable by isolated test fixtures.
+            if fs_safety::capture_identity(&self.path, Some(cancel)).ok() != Some(expected.clone())
+            {
+                return Err("zip_stage_replaced".into());
+            }
+            fs::hard_link(&self.path, target).map_err(|e| format!("zip_publish_failed: {e}"))?;
+            Ok(expected)
+        }
+    }
+}
+
+impl Drop for ZipStage {
+    fn drop(&mut self) {
+        if !self.cleanup {
+            return;
+        }
+        let Ok(expected) = crate::fs_safety::identity::capture_namespace_identity_from_handle(
+            &self.file, &self.path, None,
+        ) else {
+            return;
+        };
+        if expected.platform_file_id.is_none() || expected.platform_volume_id.is_none() {
+            return;
+        }
+        if cfg!(any(windows, target_os = "macos")) {
+            if let Ok(mut claim) =
+                crate::fs_safety::claim_source(&self.path, &expected, "zip-stage-cleanup", None)
+            {
+                let _ = claim.delete_claim();
+            }
+        } else if crate::fs_safety::capture_namespace_identity_only(&self.path, None).ok()
+            == Some(expected)
+        {
+            let _ = fs::remove_file(&self.path);
+        }
+    }
 }
 
 fn path_exists(path: &Path) -> Result<bool, String> {
@@ -1180,6 +1257,21 @@ mod tests {
             writer.write_all(contents).expect("write fixture entry");
         }
         writer.finish().expect("finish fixture ZIP");
+    }
+
+    #[test]
+    fn zip_stage_swap_never_publishes_or_unlinks_the_incoming_object() {
+        let temp = TestDir::new("rebound-stage");
+        let path = temp.path().join("stage.tmp");
+        let output = temp.path().join("final.zip");
+        let mut stage = ZipStage::create(path.clone()).unwrap();
+        stage.file.write_all(b"equal").unwrap();
+        fs::rename(&path, temp.path().join("detached")).unwrap();
+        fs::write(&path, b"equal").unwrap();
+        assert!(stage.publish(&output, &AtomicBool::new(false)).is_err());
+        drop(stage);
+        assert!(!output.exists());
+        assert_eq!(fs::read(&path).unwrap(), b"equal");
     }
 
     #[test]

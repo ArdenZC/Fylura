@@ -570,7 +570,10 @@ impl Database {
         let executing = {
             let mut stmt = tx.prepare(
                 "SELECT id, active_execution_id, active_operation_batch_id
-                 FROM organization_plans WHERE status = 'executing' ORDER BY id",
+                 FROM organization_plans WHERE status = 'executing'
+                 OR (status = 'stale' AND last_error_code = 'organization_journal_mapping_unknown'
+                      AND active_execution_id IS NOT NULL AND active_operation_batch_id IS NOT NULL)
+                 ORDER BY id",
             )?;
             let rows = stmt.query_map([], |row| {
                 Ok((
@@ -584,8 +587,7 @@ impl Database {
         for (plan_id, execution_id, batch_id) in executing {
             let (Some(execution_id), Some(batch_id)) = (execution_id, batch_id) else {
                 tx.execute(
-                    "UPDATE organization_plans SET status = 'failed',
-                            active_execution_id = NULL, active_operation_batch_id = NULL,
+                    "UPDATE organization_plans SET status = 'executing',
                             revision = revision + 1, updated_at = ?2,
                             last_error_code = 'organization_execution_owner_missing',
                             last_error_detail = 'Execution owner metadata was incomplete.'
@@ -600,7 +602,12 @@ impl Database {
                 params![batch_id],
                 |row| row.get(0),
             )?;
-            if log_count == 0 {
+            let has_batch: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM operation_batches WHERE id = ?1)",
+                params![batch_id],
+                |row| row.get(0),
+            )?;
+            if log_count == 0 && !has_batch {
                 tx.execute(
                     "UPDATE organization_plan_items SET validity = 'ready', execution_id = NULL,
                             revision = revision + 1, updated_at = ?2
@@ -629,30 +636,30 @@ impl Database {
                 })?;
                 rows.collect::<Result<Vec<_>, _>>()?
             };
-            let mut unknown = 0_i64;
+            let mut unknown = i64::from(log_count == 0 || !has_batch);
             for (item_id, preview_id) in executing_items {
                 let Some(preview_id) = preview_id else {
                     unknown += 1;
                     continue;
                 };
-                let log = tx
-                    .query_row(
-                        "SELECT id, status, operation_phase FROM operation_logs
-                         WHERE batch_id = ?1 AND substr(id, -length(?2)) = ?2 ORDER BY created_at DESC LIMIT 1",
-                        params![batch_id, format!("-{preview_id}")],
-                        |row| {
-                            Ok((
-                                row.get::<_, String>(0)?,
-                                row.get::<_, String>(1)?,
-                                row.get::<_, String>(2)?,
-                            ))
-                        },
-                    )
-                    .optional()?;
-                let Some((log_id, status, phase)) = log else {
+                // Suffixes and persisted ids must resolve to exactly one
+                // journal row owned by this batch. Ambiguity cannot release it.
+                let mut stmt = tx.prepare_cached(
+                    "SELECT id, status, operation_phase FROM operation_logs
+                     WHERE batch_id = ?1 AND substr(id, -length(?2)) = ?2 LIMIT 2",
+                )?;
+                let mut rows = stmt.query(params![batch_id, format!("-{preview_id}")])?;
+                let Some(row) = rows.next()? else {
                     unknown += 1;
                     continue;
                 };
+                let log_id: String = row.get(0)?;
+                let status: String = row.get(1)?;
+                let phase: String = row.get(2)?;
+                if rows.next()?.is_some() {
+                    unknown += 1;
+                    continue;
+                }
                 let validity = execution_item_validity(&status, &phase);
                 tx.execute(
                     "UPDATE organization_plan_items SET validity = ?2,
@@ -1662,8 +1669,10 @@ fn project_organization_plan(
     now: i64,
 ) -> Result<OrganizationPlanProjection, DbError> {
     if unknown_mapping {
+        // Keep the execution claim and its journal address. "stale"
+        // would reopen mutation and cancel paths for unresolved work.
         return Ok(OrganizationPlanProjection {
-            status: "stale",
+            status: "executing",
             completed_at: None,
         });
     }
@@ -5888,6 +5897,39 @@ pub(crate) mod tests {
             .expect("recovered items");
         assert_eq!(page.items[0].validity, "ready");
         assert!(page.items[0].execution_id.is_none());
+        drop(db);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn startup_recovery_keeps_owner_when_a_journal_mapping_is_unknown() {
+        let (db, path) = test_database();
+        seed_plan(&db, "executing");
+        db.conn().unwrap().execute_batch(
+            "UPDATE organization_plans SET active_execution_id='execution-test', active_operation_batch_id='batch-test' WHERE id='plan-test';
+             UPDATE organization_plan_items SET validity='executing', execution_id='execution-test', authoritative_preview_id='missing' WHERE id='item-test';
+             INSERT INTO operation_batches (id, created_at, status) VALUES ('batch-test', 1, 'completed');",
+        ).unwrap();
+        for _ in 0..2 {
+            db.recover_organization_plans().unwrap();
+            let plan = db.get_organization_plan("plan-test").unwrap();
+            assert_eq!(plan.status, "executing");
+            assert_eq!(plan.active_execution_id.as_deref(), Some("execution-test"));
+            assert_eq!(
+                plan.active_operation_batch_id.as_deref(),
+                Some("batch-test")
+            );
+            assert_eq!(
+                plan.last_error_code.as_deref(),
+                Some("organization_journal_mapping_unknown")
+            );
+            assert!(db
+                .cancel_organization_plan(OrganizationPlanRevisionRequest {
+                    plan_id: plan.id,
+                    expected_plan_revision: plan.revision
+                })
+                .is_err());
+        }
         drop(db);
         let _ = std::fs::remove_file(path);
     }

@@ -15,7 +15,7 @@ import { resolveLegacyLibraryScope } from "../useFileLibraryV2Store";
 import { useRulesStore } from "../useRulesStore";
 import {
   MAX_OPERATION_LOGS,
-  mergeOperationLogs,
+  distinctPreviews, mergeOperationLogs,
   requiresExplicitMaterialization,
   resolveExecutableSelectedPreviews,
   type PreviewExecutionIntent
@@ -101,9 +101,7 @@ async function reacquireStaleOperationPreviews(
     return;
   }
 
-  const previews = refreshedPermanent.filter(
-    (preview, index, all) => all.findIndex((candidate) => candidate.id === preview.id) === index
-  );
+  const previews = distinctPreviews(refreshedPermanent);
   get().setPreviewResult(
     {
       previews,
@@ -152,7 +150,7 @@ export async function executeSelected(
   confirmed: boolean
 ): Promise<OperationLog[]> {
   const t = makeTranslator(useAppStore.getState().language);
-  if (!confirmed) return [];
+  if (!confirmed || get().activeOperationKind) return [];
   const { displayPreviews, selectedOperationIds, executionIntent } = get();
   let { operations } = resolveExecutableSelectedPreviews(
     displayPreviews,
@@ -163,8 +161,10 @@ export async function executeSelected(
 
   const materializationTargets = operations.filter(requiresExplicitMaterialization);
 
+  const owner = Symbol("execute");
+  const canceled = () => get().operationOwner !== owner || get().isOperationCanceling;
   set({
-    activeOperationKind: materializationTargets.length ? "materialize" : "execute",
+    operationOwner: owner, activeOperationKind: materializationTargets.length ? "materialize" : "execute",
     lastExecutionLogs: [],
     executionError: "",
     isOperationCanceling: false,
@@ -191,7 +191,9 @@ export async function executeSelected(
           currentPath: preview.source_path
         }
       });
+      if (canceled()) return [];
       const materialized = await tauriApi.materializeProviderPreview(preview);
+      if (canceled()) return [];
       if (materialized.previewId !== preview.id || materialized.fileId !== preview.fileId) {
         throw new Error("The authoritative preview changed during materialization; refresh it before executing.");
       }
@@ -218,6 +220,7 @@ export async function executeSelected(
         );
       }
 
+      if (canceled()) return [];
       const freshById = new Map(freshPreviews.map((preview) => [preview.id, preview]));
       for (const original of operations) {
         const fresh = freshById.get(original.id);
@@ -270,9 +273,11 @@ export async function executeSelected(
         }
       });
     }
+    if (canceled()) return [];
     const result = await tauriApi.executeMoves(operations as OperationPreview[]);
+    if (get().operationOwner !== owner) return result.logs;
     set((state) => ({
-      operationLogs: mergeOperationLogs(state.operationLogs, result.logs).slice(0, MAX_OPERATION_LOGS),
+      operationLogs: mergeOperationLogs(result.logs, [...result.logs, ...state.operationLogs]).slice(0, MAX_OPERATION_LOGS),
       lastExecutionLogs: result.logs,
       selectedOperationIds: new Set()
     }));
@@ -313,6 +318,7 @@ export async function executeSelected(
     }
     return result.logs;
   } catch (error) {
+    if (get().operationOwner !== owner) return [];
     const stale = isAuthoritativePreviewStale(error);
     if (stale) {
       if (operations.some((operation) => operation.id.startsWith("op-manual-rename-") || operation.id.startsWith("op-manual-move-"))) {
@@ -327,8 +333,8 @@ export async function executeSelected(
     useAppStore.getState().showError(message);
     return [];
   } finally {
-    set({
-      activeOperationKind: null,
+    if (get().operationOwner === owner) set({
+      operationOwner: null, activeOperationKind: null,
       isOperationCanceling: false,
       operationProgress: null
     });

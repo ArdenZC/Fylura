@@ -510,6 +510,18 @@ describe("operation queue store callbacks", () => {
     expect(useOperationQueueStore.getState().selectedOperationIds).toEqual(new Set([operation.id]));
   });
 
+  it("keeps a newer exact selection when an old scope reply arrives last", async () => {
+    let finish!: (result: ReturnType<typeof previewResult>) => void;
+    apiMocks.getOperationPreviewsForScope.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+    const old = useOperationQueueStore.getState().refreshPreviewsForScope({ kind: "all" });
+    const wanted = preview("current", true);
+    apiMocks.getOperationPreviewsByFileIds.mockResolvedValueOnce([wanted, wanted]);
+    await useOperationQueueStore.getState().refreshPreviewsForFiles({ kind: "all" }, new Set([wanted.fileId]));
+    finish(previewResult([preview("obsolete", true)]));
+    await old;
+    expect(useOperationQueueStore.getState().previews).toEqual([wanted]);
+  });
+
   it("loads exact operation previews for selected file ids", async () => {
     const wanted = preview("wanted", true);
     apiMocks.getOperationPreviewsByFileIds.mockResolvedValue([wanted]);

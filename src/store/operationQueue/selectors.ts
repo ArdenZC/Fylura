@@ -143,13 +143,23 @@ export function operationConfirmationTone(previews: readonly OperationPreview[])
   return "default";
 }
 
+export function distinctPreviews(previews: OperationPreview[]) {
+  const seen = new Set<string>();
+  return previews.filter(({ id }) => {
+    if (seen.has(id)) return false;
+    seen.add(id);
+    return true;
+  });
+}
+
 export function mergeOperationLogs(persisted: OperationLog[], current: OperationLog[]): OperationLog[] {
   const seen = new Set<string>();
   const merged: OperationLog[] = [];
+  const authoritative = new Map(persisted.map((log) => [log.id, log]));
   for (const log of [...current, ...persisted]) {
     if (seen.has(log.id)) continue;
     seen.add(log.id);
-    merged.push(log);
+    merged.push(authoritative.get(log.id) ?? log);
   }
   return merged.slice(0, MAX_OPERATION_LOGS);
 }

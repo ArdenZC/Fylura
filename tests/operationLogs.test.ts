@@ -12,14 +12,14 @@ describe("mergeOperationLogs", () => {
     expect(merged.map((log) => log.id)).toEqual(["current", "persisted"]);
   });
 
-  it("deduplicates logs by id with current session logs winning", () => {
-    const persisted = [operationLog("same-id", "persisted/path.txt")];
+  it("deduplicates logs by id with the latest persisted restore state winning", () => {
+    const persisted = [{ ...operationLog("same-id", "persisted/path.txt"), restore_status: "restored" as const, can_restore: false }];
     const current = [operationLog("same-id", "current/path.txt")];
 
     const merged = mergeOperationLogs(persisted, current);
 
     expect(merged).toHaveLength(1);
-    expect(merged[0].path_after).toBe("current/path.txt");
+    expect(merged[0]).toEqual(persisted[0]);
   });
 
   it("does not exceed the maximum retained logs", () => {

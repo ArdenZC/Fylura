@@ -27,6 +27,8 @@ use std::{
 use tauri::{AppHandle, Emitter, Manager, Runtime, State, WebviewWindow};
 
 pub(crate) mod cleanup_proof;
+#[cfg(all(test, any(windows, target_os = "macos")))]
+mod restore_publication_tests;
 mod trash_identity;
 use crate::fs_safety::atomic_move::AtomicMoveMethod;
 use trash_identity::*;
@@ -2479,6 +2481,27 @@ fn restore_cleanup_item(
     original_item: CleanupTrashItem,
     cancel: &AtomicBool,
 ) -> Result<CleanupRestoreLog, DbError> {
+    restore_cleanup_item_with(db, original_item, cancel, move_path_to_restore_location)
+}
+
+struct RestoreTransfer<'a> {
+    trash: &'a Path,
+    original: &'a Path,
+    claim: &'a Path,
+    expected: SafeTrashExpectedIdentity,
+    cancel: &'a AtomicBool,
+}
+
+fn restore_cleanup_item_with(
+    db: &Database,
+    original_item: CleanupTrashItem,
+    cancel: &AtomicBool,
+    transfer: impl FnOnce(
+        RestoreTransfer<'_>,
+        &mut crate::fs_safety::PhaseObserver<'_>,
+        &mut crate::fs_safety::ActualPathObserver<'_>,
+    ) -> Result<AtomicMoveMethod, SafeTrashMutationError>,
+) -> Result<CleanupRestoreLog, DbError> {
     let log = |status: &str, message: &str| {
         cleanup_restore_log(&original_item.id, Some(&original_item), status, message)
     };
@@ -2589,18 +2612,54 @@ fn restore_cleanup_item(
             quick_hash: item.trash_quick_hash.clone(),
             full_hash: item.trash_full_hash.clone(),
         };
+        // Coordination may rebind the claim. Persist changed paths via the
+        // same compare-and-swap before allowing the filesystem to proceed.
+        let journal = std::cell::RefCell::new((&mut expected, &mut item));
+        let mut actual_paths = |source: &Path, target: &Path, claim: Option<&Path>| {
+            let mut journal = journal.borrow_mut();
+            let (expected, item) = &mut *journal;
+            item.trash_path = normalize_path(source);
+            item.original_path = normalize_path(target);
+            if let Some(claim) = claim {
+                item.source_claim_path = Some(normalize_path(claim));
+            }
+            if item != expected {
+                db.save_cleanup_restore_transition(expected, item)
+                    .map_err(|error| {
+                        crate::fs_safety::AtomicMoveError::SourceClaimRecoveryRequired(format!(
+                            "safe-trash restore path persistence failed: {error}"
+                        ))
+                    })?;
+            }
+            Ok(())
+        };
         let mut phase_observer = |event: crate::fs_safety::FileOperationEvent| {
+            use crate::fs_safety::{AtomicMoveError, FileOperationEvent};
+            let mut journal = journal.borrow_mut();
+            let (expected, item) = &mut *journal;
             let phase = match event {
-                crate::fs_safety::FileOperationEvent::Phase(phase) => phase,
-                crate::fs_safety::FileOperationEvent::Published(receipt) => {
+                FileOperationEvent::Phase(phase) => phase,
+                FileOperationEvent::Published(receipt) => {
+                    if publication.is_some() {
+                        return Err(AtomicMoveError::TargetCommittedIdentityMismatch);
+                    }
+                    validate_restore_publication(item, trash_is_dir, &receipt)?;
+                    // A copied destination has no dedicated identity fields on
+                    // this journal. Keep both historical identity pairs intact
+                    // and record the recovery boundary before source retirement.
+                    if receipt.method == AtomicMoveMethod::CrossVolumeCopyCommit {
+                        // Only the live receipt can clear this review state.
+                        item.status = "manual_review".into();
+                        item.identity_status = "restore_pending_recovery".into();
+                    }
                     publication = Some(receipt);
-                    return Ok(());
+                    "target_committed".to_owned()
                 }
                 _ => return Ok(()),
             };
             item.operation_phase = phase.to_string();
             item.message = Some(format!("Safe Trash restore phase: {phase}."));
-            db.save_cleanup_restore_transition(&mut expected, &item)
+            db.save_cleanup_restore_transition(expected, item)
                 .map_err(|error| {
                     if matches!(
                         phase.as_str(),
@@ -2614,23 +2673,26 @@ fn restore_cleanup_item(
                     }
                 })
         };
-        move_path_to_restore_location(
-            trash_path,
-            original,
-            expected_identity,
-            Some(&restore_claim_path),
-            Some(&mut phase_observer),
-            cancel,
+        transfer(
+            RestoreTransfer {
+                trash: trash_path,
+                original,
+                expected: expected_identity,
+                claim: &restore_claim_path,
+                cancel,
+            },
+            &mut phase_observer,
+            &mut actual_paths,
         )
     };
     match restore_result {
-        Ok(()) => {
+        Ok(method) => {
             let phase = if item.operation_phase == "source_cleanup_pending" {
                 "source_cleanup_pending"
             } else {
                 "target_committed"
             };
-            let message = match safe_trash_restore_identity_check(&item, original, trash_is_dir, publication.as_deref()) {
+            let message = match safe_trash_restore_identity_check(&item, Path::new(&item.original_path), trash_is_dir, method, publication.as_deref()) {
                 Ok(_) => match db.finalize_successful_cleanup_restore(&mut expected, &item) {
                     Ok(()) => return Ok(already_restored(&expected)),
                     Err(error) => format!(
@@ -2651,8 +2713,13 @@ fn restore_cleanup_item(
             // Cancellation describes this request, not the object. A retry is
             // safe only after verifying all three paths and the original proof.
             let rolled_back = !error.requires_recovery()
+                && item.original_path == original_item.original_path
+                && item.trash_path == original_item.trash_path
                 && path_confirmed_missing(original)
-                && path_confirmed_missing(&restore_claim_path)
+                && item
+                    .source_claim_path
+                    .as_deref()
+                    .is_some_and(|path| path_confirmed_missing(Path::new(path)))
                 && safe_trash_restore_source_identity_check(&original_item, trash_path).is_ok();
             let status = if rolled_back {
                 item = original_item.clone();
@@ -2736,6 +2803,12 @@ pub fn reconcile_pending_cleanup_journal(db: &Database) -> Result<usize, String>
             "restore_pending" | "restore_pending_recovery"
         ) {
             let previous_phase = item.operation_phase.clone();
+            // Missing claim metadata is not evidence that the claim is gone.
+            let claim_state = if restore_claim_proof_complete(item) {
+                claim_state
+            } else {
+                JournalPathState::Unreadable
+            };
             let decision = classify_cleanup_restore_reconciliation(
                 original_state,
                 trash_state,
@@ -2919,8 +2992,8 @@ fn classify_cleanup_restore_reconciliation(
     trash_state: JournalPathState,
     claim_state: JournalPathState,
     current_phase: &str,
-    _current_status: &str,
-    _current_identity_status: &str,
+    current_status: &str,
+    current_identity_status: &str,
 ) -> CleanupRestoreReconciliationDecision {
     if matches!(
         claim_state,
@@ -2973,7 +3046,9 @@ fn classify_cleanup_restore_reconciliation(
     }
 
     match (original_state, trash_state, claim_state) {
-        (JournalPathState::Matches, JournalPathState::Missing, JournalPathState::Missing) => {
+        (JournalPathState::Matches, JournalPathState::Missing, JournalPathState::Missing)
+            if current_status == "pending"
+                && matches!(current_phase, "completed" | "target_committed" | "source_cleanup_pending") => {
             CleanupRestoreReconciliationDecision {
                 status: "restored",
                 operation_phase: "completed",
@@ -2983,7 +3058,10 @@ fn classify_cleanup_restore_reconciliation(
                 restored: true,
             }
         }
-        (JournalPathState::Missing, JournalPathState::Matches, JournalPathState::Missing) => {
+        (JournalPathState::Missing, JournalPathState::Matches, JournalPathState::Missing)
+            if current_status == "pending"
+                && current_identity_status == "restore_pending"
+                && matches!(current_phase, "prepared" | "source_claimed" | "copying" | "rolled_back") => {
             CleanupRestoreReconciliationDecision {
                 status: "moved",
                 operation_phase: "rolled_back",
@@ -4685,10 +4763,10 @@ impl Database {
                OR (
                     status = 'manual_review'
                     AND identity_status IN ('pending_recovery', 'restore_pending', 'restore_pending_recovery')
-                    AND operation_phase IN (
+                    AND (operation_phase IN (
                         'prepared', 'source_claimed', 'copying',
                         'target_committed', 'source_cleanup_pending', 'manual_review'
-                    )
+                    ) OR (identity_status = 'restore_pending_recovery' AND operation_phase = 'completed'))
                )
             ORDER BY moved_at ASC
             "#,
@@ -4929,6 +5007,22 @@ struct SafeTrashExpectedIdentity {
     full_hash: Option<String>,
 }
 
+impl From<&SafeTrashExpectedIdentity> for crate::fs_safety::ExpectedFileIdentity {
+    fn from(expected_identity: &SafeTrashExpectedIdentity) -> Self {
+        Self {
+            size: expected_identity.size,
+            modified_ns: expected_identity
+                .modified_ns
+                .as_deref()
+                .and_then(|value| value.parse::<i128>().ok()),
+            platform_volume_id: expected_identity.platform_volume_id.clone(),
+            platform_file_id: expected_identity.platform_file_id.clone(),
+            sample_hash: expected_identity.quick_hash.clone(),
+            full_hash: expected_identity.full_hash.clone(),
+        }
+    }
+}
+
 enum SafeTrashOperation<'a> {
     MoveToTrash,
     Restore(&'a AtomicBool),
@@ -4954,23 +5048,19 @@ fn move_path_to_safe_trash(
 }
 
 fn move_path_to_restore_location(
-    trash_path: &Path,
-    original: &Path,
-    expected: SafeTrashExpectedIdentity,
-    planned_claim_path: Option<&Path>,
-    phase_observer: Option<&mut crate::fs_safety::PhaseObserver<'_>>,
-    cancel: &AtomicBool,
-) -> Result<(), SafeTrashMutationError> {
+    request: RestoreTransfer<'_>,
+    phase_observer: &mut crate::fs_safety::PhaseObserver<'_>,
+    actual_paths: &mut crate::fs_safety::ActualPathObserver<'_>,
+) -> Result<AtomicMoveMethod, SafeTrashMutationError> {
     move_path_with_copy_fallback(
-        trash_path,
-        original,
-        &expected,
-        planned_claim_path,
-        phase_observer,
-        None,
-        SafeTrashOperation::Restore(cancel),
+        request.trash,
+        request.original,
+        &request.expected,
+        Some(request.claim),
+        Some(phase_observer),
+        Some(actual_paths),
+        SafeTrashOperation::Restore(request.cancel),
     )
-    .map(|_| ())
 }
 
 fn move_path_with_copy_fallback(
@@ -4992,17 +5082,7 @@ fn move_path_with_copy_fallback(
     if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
         return Err(crate::fs_safety::AtomicMoveError::Cancelled.into());
     }
-    let expected = crate::fs_safety::ExpectedFileIdentity {
-        size: expected_identity.size,
-        modified_ns: expected_identity
-            .modified_ns
-            .as_deref()
-            .and_then(|value| value.parse::<i128>().ok()),
-        platform_volume_id: expected_identity.platform_volume_id.clone(),
-        platform_file_id: expected_identity.platform_file_id.clone(),
-        sample_hash: expected_identity.quick_hash.clone(),
-        full_hash: expected_identity.full_hash.clone(),
-    };
+    let expected = crate::fs_safety::ExpectedFileIdentity::from(expected_identity);
     if let Some(parent) = target.parent() {
         #[cfg(target_os = "macos")]
         {
@@ -5501,7 +5581,7 @@ mod temp_safety_tests {
         fs::remove_dir_all(root).unwrap();
     }
 
-    fn safe_trash_restore_test_item() -> CleanupTrashItem {
+    pub(super) fn safe_trash_restore_test_item() -> CleanupTrashItem {
         CleanupTrashItem {
             id: "safe-trash-test-item".to_string(),
             batch_id: "safe-trash-test-batch".to_string(),
@@ -5548,7 +5628,7 @@ mod temp_safety_tests {
             &same_volume,
             false,
             false,
-            "trash-full"
+            AtomicMoveMethod::SameVolumeNoReplace
         )
         .is_ok());
 
@@ -5562,7 +5642,7 @@ mod temp_safety_tests {
             &cross_volume,
             false,
             false,
-            "trash-full"
+            AtomicMoveMethod::CrossVolumeCopyCommit
         )
         .is_ok());
 
@@ -5576,9 +5656,9 @@ mod temp_safety_tests {
             &unknown_volume,
             false,
             false,
-            "trash-full"
+            AtomicMoveMethod::CrossVolumeCopyCommit
         )
-        .is_ok());
+        .is_err());
 
         let hash_mismatch = crate::file_ops::FileIdentityFingerprint {
             full_hash: Some("wrong-full".to_string()),
@@ -5589,7 +5669,7 @@ mod temp_safety_tests {
             &hash_mismatch,
             false,
             false,
-            "trash-full",
+            AtomicMoveMethod::CrossVolumeCopyCommit,
         )
         .expect_err("cross-volume hash mismatch must fail closed");
         assert_eq!(
@@ -5606,7 +5686,7 @@ mod temp_safety_tests {
             &unreadable,
             false,
             false,
-            "trash-full",
+            AtomicMoveMethod::CrossVolumeCopyCommit,
         )
         .expect_err("unreadable cross-volume identity must fail closed");
         assert_eq!(
@@ -5623,7 +5703,7 @@ mod temp_safety_tests {
             &same_volume_mismatch,
             false,
             false,
-            "trash-full",
+            AtomicMoveMethod::SameVolumeNoReplace,
         )
         .expect_err("same-volume file-id mismatch must fail closed");
         assert_eq!(
@@ -5636,7 +5716,7 @@ mod temp_safety_tests {
             &cross_volume,
             false,
             true,
-            "trash-full",
+            AtomicMoveMethod::CrossVolumeCopyCommit,
         )
         .expect_err("restored object type mismatch must fail closed");
         assert_eq!(

@@ -232,6 +232,7 @@ pub(super) fn safe_trash_restore_source_identity_check(
         )
     })?;
     let matches = actual.size == item.size
+        && restore_version_matches(item, &actual)
         && item
             .trash_quick_hash
             .as_deref()
@@ -260,12 +261,53 @@ pub(super) fn safe_trash_restore_source_identity_check(
     Ok(metadata.is_dir())
 }
 
+// A receipt is produced by the filesystem publisher. Validate it before
+// the copy path is allowed to retire the claimed Trash object.
+pub(super) fn validate_restore_publication(
+    item: &CleanupTrashItem,
+    expected_is_dir: bool,
+    receipt: &crate::fs_safety::PublishedObjectReceipt,
+) -> Result<(), crate::fs_safety::AtomicMoveError> {
+    let id = &receipt.identity;
+    let method_ok = match receipt.method {
+        AtomicMoveMethod::SameVolumeNoReplace => {
+            id.platform_volume_id == item.trash_platform_volume_id
+                && id.platform_file_id == item.trash_platform_file_id
+        }
+        AtomicMoveMethod::CrossVolumeCopyCommit => true,
+        AtomicMoveMethod::PermanentDeleteQuarantine => false,
+    };
+    if !method_ok
+        || expected_is_dir != receipt.is_directory
+        || (!expected_is_dir && id.size != item.size)
+        || !valid_ids(
+            id.platform_volume_id.as_deref(),
+            id.platform_file_id.as_deref(),
+        )
+    {
+        return Err(crate::fs_safety::AtomicMoveError::TargetCommittedIdentityMismatch);
+    }
+    Ok(())
+}
+
 pub(super) fn safe_trash_restore_identity_check(
     item: &CleanupTrashItem,
     path: &Path,
     expected_is_dir: bool,
+    method: AtomicMoveMethod,
     publication: Option<&crate::fs_safety::PublishedObjectReceipt>,
 ) -> Result<(), crate::recovery::RecoveryFailure> {
+    if !path_confirmed_missing(Path::new(&item.trash_path))
+        || item
+            .source_claim_path
+            .as_deref()
+            .is_none_or(|path| !path_confirmed_missing(Path::new(path)))
+    {
+        return Err(crate::recovery::RecoveryFailure::new(
+            crate::recovery::RecoveryErrorCode::TargetCommittedSourceCleanupPending,
+            "Safe Trash source or restore claim is still present or cannot be checked",
+        ));
+    }
     if !cfg!(target_os = "macos") && item.trash_full_hash.is_none() {
         return Err(crate::recovery::RecoveryFailure::new(
             crate::recovery::RecoveryErrorCode::TargetCommittedIdentityUnreadable,
@@ -285,11 +327,8 @@ pub(super) fn safe_trash_restore_identity_check(
     })?;
     if !publication.is_some_and(|receipt| {
         let id = &receipt.identity;
-        receipt.is_directory == expected_is_dir
-            && valid_ids(
-                id.platform_volume_id.as_deref(),
-                id.platform_file_id.as_deref(),
-            )
+        receipt.method == method
+            && validate_restore_publication(item, expected_is_dir, receipt).is_ok()
             && id.platform_volume_id == actual.platform_volume_id
             && id.platform_file_id == actual.platform_file_id
             && id.modified_ns == actual.modified_ns
@@ -312,7 +351,7 @@ pub(super) fn safe_trash_restore_identity_check(
         &actual,
         actual_is_dir,
         expected_is_dir,
-        item.trash_full_hash.as_deref().unwrap_or_default(),
+        method,
     )
 }
 
@@ -321,7 +360,7 @@ pub(super) fn safe_trash_restore_target_identity_matches(
     actual: &crate::file_ops::FileIdentityFingerprint,
     actual_is_dir: bool,
     expected_is_dir: bool,
-    expected_hash: &str,
+    method: AtomicMoveMethod,
 ) -> Result<(), crate::recovery::RecoveryFailure> {
     if actual.size != item.size || actual_is_dir != expected_is_dir {
         return Err(crate::recovery::RecoveryFailure::new(
@@ -329,7 +368,7 @@ pub(super) fn safe_trash_restore_target_identity_matches(
             "restored target content or object type does not match the Safe Trash journal",
         ));
     }
-    if !expected_hash.is_empty() {
+    if let Some(expected_hash) = item.trash_full_hash.as_deref() {
         let Some(actual_full_hash) = actual.full_hash.as_deref() else {
             return Err(crate::recovery::RecoveryFailure::new(
                 crate::recovery::RecoveryErrorCode::TargetCommittedIdentityUnreadable,
@@ -358,33 +397,64 @@ pub(super) fn safe_trash_restore_target_identity_matches(
         }
     }
 
-    let volume_relation = match (
-        item.trash_platform_volume_id.as_deref(),
+    // LocalPortable can Copy-Commit on one volume. The live receipt pins
+    // the destination. Only a rename must preserve the source's file ID.
+    if !valid_ids(
         actual.platform_volume_id.as_deref(),
+        actual.platform_file_id.as_deref(),
+    ) || !valid_ids(
+        item.trash_platform_volume_id.as_deref(),
+        item.trash_platform_file_id.as_deref(),
     ) {
-        (Some(expected), Some(actual)) if expected == actual => Some(true),
-        (Some(_), Some(_)) => Some(false),
-        _ => None,
-    };
-    if volume_relation == Some(true) {
-        if item.trash_platform_file_id.is_none() || actual.platform_file_id.is_none() {
-            return Err(crate::recovery::RecoveryFailure::new(
-                crate::recovery::RecoveryErrorCode::TargetCommittedIdentityUnreadable,
-                "restored target file identity is unavailable on a proven same-volume restore",
-            ));
-        }
-        if !cleanup_physical_identity_matches(
-            item.trash_platform_volume_id.as_deref(),
-            item.trash_platform_file_id.as_deref(),
-            actual,
-        ) {
-            return Err(crate::recovery::RecoveryFailure::new(
-                crate::recovery::RecoveryErrorCode::TargetCommittedIdentityMismatch,
-                "restored target physical identity does not match the same-volume Safe Trash journal",
-            ));
-        }
+        return Err(crate::recovery::RecoveryFailure::new(
+            crate::recovery::RecoveryErrorCode::TargetCommittedIdentityUnreadable,
+            "restored target or Safe Trash physical identity is unavailable",
+        ));
+    }
+    if method != AtomicMoveMethod::CrossVolumeCopyCommit
+        && (method != AtomicMoveMethod::SameVolumeNoReplace
+            || !cleanup_physical_identity_matches(
+                item.trash_platform_volume_id.as_deref(),
+                item.trash_platform_file_id.as_deref(),
+                actual,
+            ))
+    {
+        return Err(crate::recovery::RecoveryFailure::new(
+            crate::recovery::RecoveryErrorCode::TargetCommittedIdentityMismatch,
+            "restored target physical identity does not match the Safe Trash rename",
+        ));
     }
     Ok(())
+}
+
+// macOS may journal a namespace version without reading file contents.
+// Do not treat a missing or changed version as evidence for a restart.
+fn restore_version_matches(
+    item: &CleanupTrashItem,
+    actual: &crate::file_ops::FileIdentityFingerprint,
+) -> bool {
+    item.trash_full_hash.is_some()
+        || item
+            .trash_modified_ns
+            .as_deref()
+            .and_then(|ns| ns.parse::<i128>().ok())
+            .is_some_and(|ns| actual.modified_ns == Some(ns))
+}
+
+pub(super) fn restore_claim_proof_complete(item: &CleanupTrashItem) -> bool {
+    valid_ids(
+        item.trash_platform_volume_id.as_deref(),
+        item.trash_platform_file_id.as_deref(),
+    ) && item.claim_platform_file_id == item.trash_platform_file_id
+        && item.claim_full_hash == item.trash_full_hash
+        && item
+            .source_claim_path
+            .as_deref()
+            .is_some_and(|path| Path::new(path).is_absolute())
+        && item
+            .claim_created_at
+            .as_deref()
+            .is_some_and(|stamp| !stamp.is_empty())
 }
 
 pub(super) fn pending_safe_trash_source_identity_matches(
@@ -397,6 +467,9 @@ pub(super) fn pending_safe_trash_source_identity_matches(
         item.identity_status.as_str(),
         "restore_pending" | "restore_pending_recovery"
     ) {
+        // Schema 53 has no independent slot for a restored copy. Neither
+        // the old original-path fingerprint nor equal bytes prove publication.
+        // Only the very same journaled Trash object can prove continuity.
         return pending_safe_trash_target_identity_matches(item, path);
     }
     pending_identity_matches(
@@ -472,7 +545,12 @@ fn pending_identity_matches(
         return Err(());
     }
     let actual = safe_trash_operation_fingerprint(path, full, quick).map_err(|_| ())?;
+    let restoring = matches!(
+        item.identity_status.as_str(),
+        "restore_pending" | "restore_pending_recovery"
+    );
     Ok(actual.size == item.size
+        && (!restoring || restore_version_matches(item, &actual))
         && full.is_none_or(|hash| actual.full_hash.as_deref() == Some(hash))
         && quick.is_none_or(|hash| actual.quick_hash.as_deref() == Some(hash))
         && cleanup_physical_identity_matches(volume, file, &actual))

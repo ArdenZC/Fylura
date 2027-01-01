@@ -1721,9 +1721,20 @@ impl Database {
                         .as_deref()
                         .is_some_and(|code| code.ends_with("retry_exhausted"))
                 {
-                    root.watcher_last_error_code = Some("watcher_registration_failed".to_string());
-                    root.watcher_last_error_message =
-                        Some("No active file watcher. Retry from settings.".to_string());
+                    let (code, message) = if self.watcher_coverage.registered(&root.normalized_path)
+                    {
+                        (
+                            "watcher_batch_not_recorded",
+                            "Watcher event loss is awaiting reconciliation.",
+                        )
+                    } else {
+                        (
+                            "watcher_registration_failed",
+                            "No active file watcher. Retry from settings.",
+                        )
+                    };
+                    root.watcher_last_error_code = Some(code.to_string());
+                    root.watcher_last_error_message = Some(message.to_string());
                 }
             }
         }
@@ -3350,10 +3361,15 @@ impl Database {
 
         // A completed snapshot is valid evidence for the run only. It cannot
         // certify continuous coverage when the native subscription is absent.
-        let unmonitored = durable_success
+        let missing_coverage = durable_success
             && requires_listener
-            && (!self.watcher_coverage.covers(&record.dto.root_path)
-                || crate::settings::check_managed_root(&tx, &record.dto.root_path).is_err());
+            && !self.watcher_coverage.covers(&record.dto.root_path);
+        let pending_gap =
+            missing_coverage && self.watcher_coverage.registered(&record.dto.root_path);
+        let unmonitored = missing_coverage
+            || (durable_success
+                && requires_listener
+                && crate::settings::check_managed_root(&tx, &record.dto.root_path).is_err());
         let health = if watcher_changed_during_scan || rule_failure_pending || unmonitored {
             "reconciliation_required"
         } else if success {
@@ -3393,6 +3409,7 @@ impl Database {
                     ELSE watcher_last_applied_at
                 END,
                 watcher_last_error_code = CASE
+                    WHEN ?17 = 1 THEN 'watcher_batch_not_recorded'
                     WHEN ?16 = 1 THEN 'watcher_registration_failed'
                     WHEN ?14 = 1 THEN NULL
                     WHEN ?13 = 1 THEN COALESCE(?5, watcher_last_error_code)
@@ -3400,6 +3417,7 @@ impl Database {
                     ELSE watcher_last_error_code
                 END,
                 watcher_last_error_message = CASE
+                    WHEN ?17 = 1 THEN 'Watcher event loss is awaiting reconciliation.'
                     WHEN ?16 = 1 THEN 'No active file watcher. Retry from settings.'
                     WHEN ?14 = 1 THEN NULL
                     WHEN ?13 = 1 THEN COALESCE(?6, watcher_last_error_message)
@@ -3441,6 +3459,7 @@ impl Database {
                 bool_to_i64(rule_recovery_succeeded),
                 bool_to_i64(rule_failure_pending),
                 bool_to_i64(unmonitored),
+                bool_to_i64(pending_gap),
             ],
         )?;
         if root_changed != 1 {

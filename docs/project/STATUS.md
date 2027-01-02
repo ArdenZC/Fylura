@@ -1,10 +1,14 @@
 # Fylura Project Status
 
+2027-01-02 · [Draft #666](https://github.com/ArdenZC/Fylura/pull/666) on `codex/p67-integrated`. The [code candidate](https://github.com/ArdenZC/Fylura/compare/f3707e6d43dfdaf6ea1103cba871cd98f1eb0319...0006f41ebb31a822f25b2d19080016e000533df2) is `0006f41ebb31a822f25b2d19080016e000533df2`, tree `8ab164452b7bc26cdabe0ff0a333af20d08ab8c1`. The [review ledger](../remediation/LEGACY_RETIREMENT_PLAN.md#pr-666-audit-continuation) records the original CI failures, the following two fixture failures and 32 additional findings. This retains Schema 53, SQLite, Operation Journal, Safe Trash, provider consent, window permissions and required checks. The current #665 branch tip `d1d6a816` gives the same simulated merge tree.
+
+Of the 1,329 outstanding paths at `f3707e6d`, 283 have full follow-up review and [these 1046 remain](../qa/evidence/pr666-v4/remaining.tsv). All 21 L3 gaps have file evidence. The 105 historical dispositions still include 15 partial and eight unverified. Whole-source review, current hosted gates, [native acceptance](https://github.com/ArdenZC/Fylura/issues/487) and Owner review remain required. Preserve [#637](https://github.com/ArdenZC/Fylura/pull/637) for independent SIGBUS investigation. RELEASE=NO_GO.
+
+## Earlier candidate snapshots
+
 2027-01-02 · [Draft #666](https://github.com/ArdenZC/Fylura/pull/666) remains the sole phase 6–7 candidate on `codex/p67-integrated`. [Source review and regression evidence](../remediation/LEGACY_RETIREMENT_PLAN.md#pr-666-source-review-and-regression-evidence) covers fixes through `5f2097ab` from `1c2e6d21`. Phase 3 is `28738fde`. The latest #665 tip `d1d6a816` adds no tree change in a merge simulation. Schema 53, Operation Journal, Safe Trash, permissions and required checks are unchanged.
 
 The [historical dispositions](../remediation/LEGACY_RETIREMENT_PLAN.md#historical-dispositions) cover 105 records. Fourteen additional findings have targeted changes. Whole-source review remains incomplete with 1,329 partial or pending paths. Fresh hosted checks, Apple Silicon, Windows symlinks, ordinary accounts, isolated installer/service work, interruption and installed acceptance remain open under [#487](https://github.com/ArdenZC/Fylura/issues/487). Keep [#637](https://github.com/ArdenZC/Fylura/pull/637) separate for SIGBUS. Owner and ChatGPT review pending. RELEASE=NO_GO.
-
-## Earlier candidate snapshots
 
 2027-01-02 · [Draft #666](https://github.com/ArdenZC/Fylura/pull/666) applies the [targeted Restore, macOS removal and CI follow-up](../remediation/LEGACY_RETIREMENT_PLAN.md#pr-666-targeted-review-and-ci-follow-up) through `402ca6ec` on `codex/p67-integrated`. It started at `632fd8e1`. Current upstream branch tips are [#665](https://github.com/ArdenZC/Fylura/pull/665) at `d1d6a816` and [#664](https://github.com/ArdenZC/Fylura/pull/664) at `4e31bb0c`. The common fixture changes are included separately. Keep Schema 53, the original Journal and all gates. No release or merge approval.
 

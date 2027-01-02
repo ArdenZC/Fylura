@@ -264,6 +264,14 @@ pub trait ContentHasher {
             .unwrap_or(0);
         Ok((hash, bytes))
     }
+
+    fn hash_observed_file(
+        &mut self,
+        path: &Path,
+        _expected: &PhysicalFileIdentity,
+    ) -> Result<(String, u64), DedupeError> {
+        self.hash_file_with_bytes(path)
+    }
 }
 
 pub struct Blake3ContentHasher;
@@ -275,6 +283,14 @@ impl ContentHasher for Blake3ContentHasher {
 
     fn hash_file_with_bytes(&mut self, path: &Path) -> Result<(String, u64), DedupeError> {
         hash_file_blake3_with_bytes(path)
+    }
+
+    fn hash_observed_file(
+        &mut self,
+        path: &Path,
+        expected: &PhysicalFileIdentity,
+    ) -> Result<(String, u64), DedupeError> {
+        hash_file_blake3_observed(path, expected)
     }
 }
 
@@ -773,7 +789,7 @@ fn process_claimed_dedupe(
             let before = capture_analysis_identity(&subject.path);
             let result = match before {
                 Ok(identity) if identity == subject.members[0].identity => {
-                    hasher.hash_file_with_bytes(&subject.path)
+                    hasher.hash_observed_file(&subject.path, &identity)
                 }
                 Ok(_) => Err(DedupeError::Db(DbError::Validation(
                     "file_changed_before_hash".to_string(),
@@ -1078,9 +1094,33 @@ fn hash_error_code(error: &DedupeError) -> &'static str {
     }
 }
 
-#[allow(dead_code)]
+fn hash_source_identity(path: &Path) -> Result<PhysicalFileIdentity, DedupeError> {
+    capture_analysis_identity(path).map_err(|error| DedupeError::Io {
+        path: path.to_string_lossy().into_owned(),
+        source: std::io::Error::other(error),
+    })
+}
+
+// A path may briefly name another object between the two path checks.
+// Keep both observations bound to the exact descriptor supplying the bytes.
+fn verify_hash_reader(
+    path: &Path,
+    file: &File,
+    expected: &PhysicalFileIdentity,
+) -> Result<(), DedupeError> {
+    let io_error = |source| DedupeError::Io {
+        path: path.to_string_lossy().into_owned(),
+        source,
+    };
+    #[cfg(windows)]
+    crate::platform::windows::cloud_metadata::ensure_local_content(file).map_err(io_error)?;
+    crate::fs_safety::physical::verify_content_handle(path, file, expected).map_err(io_error)
+}
+
+#[cfg(test)]
 fn hash_file_prehash(path: &Path, expected_size: i64) -> Result<String, DedupeError> {
-    hash_file_prehash_bytes(path, expected_size).map(|(hash, _)| hash)
+    hash_file_prehash_with_identity(path, expected_size, &hash_source_identity(path)?)
+        .map(|(hash, _)| hash)
 }
 
 fn hash_file_prehash_with_identity(
@@ -1102,7 +1142,7 @@ fn hash_file_prehash_with_identity(
             })
         }
     }
-    let result = hash_file_prehash_bytes(path, expected_size)?;
+    let result = hash_file_prehash_bytes(path, expected_size, expected_identity)?;
     match capture_analysis_identity(path) {
         Ok(identity) if identity == *expected_identity => Ok(result),
         Ok(_) => Err(DedupeError::Db(DbError::Validation(
@@ -1115,15 +1155,13 @@ fn hash_file_prehash_with_identity(
     }
 }
 
-fn hash_file_prehash_bytes(path: &Path, expected_size: i64) -> Result<(String, u64), DedupeError> {
+fn hash_file_prehash_bytes(
+    path: &Path,
+    expected_size: i64,
+    expected_identity: &PhysicalFileIdentity,
+) -> Result<(String, u64), DedupeError> {
     let mut file = open_content_file(path)?;
-    #[cfg(windows)]
-    crate::platform::windows::cloud_metadata::ensure_local_content(&file).map_err(|source| {
-        DedupeError::Io {
-            path: path.to_string_lossy().into_owned(),
-            source,
-        }
-    })?;
+    verify_hash_reader(path, &file, expected_identity)?;
     let file_size = u64::try_from(expected_size.max(0)).unwrap_or(0);
     let sample = if (0..PREHASH_MIN_SIZE).contains(&expected_size) {
         u64::try_from(expected_size).unwrap_or(0)
@@ -1152,13 +1190,7 @@ fn hash_file_prehash_bytes(path: &Path, expected_size: i64) -> Result<(String, u
                 source,
             })?;
     }
-    #[cfg(windows)]
-    crate::platform::windows::cloud_metadata::ensure_local_content(&file).map_err(|source| {
-        DedupeError::Io {
-            path: path.to_string_lossy().into_owned(),
-            source,
-        }
-    })?;
+    verify_hash_reader(path, &file, expected_identity)?;
     let mut hasher = blake3::Hasher::new();
     hasher.update(b"zen-canvas-prehash:v1\0");
     hasher.update(&expected_size.to_le_bytes());
@@ -1360,7 +1392,7 @@ fn hash_subject_with_identity(
     let before = capture_analysis_identity(path);
     let result = match before {
         Ok(identity) if identity == *expected_identity => {
-            hash_file_blake3_cancellable_with_bytes(path, cancel_flag)
+            hash_file_blake3_cancellable_with_bytes(path, expected_identity, cancel_flag)
         }
         Ok(_) => Err(DedupeError::Db(DbError::Validation(
             "file_changed_before_hash".to_string(),
@@ -1400,16 +1432,11 @@ fn dedupe_hash_workers_override(current: Option<String>, legacy: Option<String>)
 
 fn hash_file_blake3_cancellable_with_bytes(
     path: &Path,
+    expected_identity: &PhysicalFileIdentity,
     cancel_flag: &AtomicBool,
 ) -> Result<(String, u64), DedupeError> {
     let mut file = open_content_file(path)?;
-    #[cfg(windows)]
-    crate::platform::windows::cloud_metadata::ensure_local_content(&file).map_err(|source| {
-        DedupeError::Io {
-            path: path.to_string_lossy().into_owned(),
-            source,
-        }
-    })?;
+    verify_hash_reader(path, &file, expected_identity)?;
     let mut hasher = blake3::Hasher::new();
     let mut buffer = [0_u8; 1024 * 1024];
     let mut bytes_read = 0_u64;
@@ -1429,13 +1456,7 @@ fn hash_file_blake3_cancellable_with_bytes(
         hasher.update(&buffer[..read]);
         bytes_read = bytes_read.saturating_add(read as u64);
     }
-    #[cfg(windows)]
-    crate::platform::windows::cloud_metadata::ensure_local_content(&file).map_err(|source| {
-        DedupeError::Io {
-            path: path.to_string_lossy().into_owned(),
-            source,
-        }
-    })?;
+    verify_hash_reader(path, &file, expected_identity)?;
     Ok((hasher.finalize().to_hex().to_string(), bytes_read))
 }
 
@@ -1807,14 +1828,15 @@ fn hash_file_blake3(path: &Path) -> Result<String, DedupeError> {
 }
 
 fn hash_file_blake3_with_bytes(path: &Path) -> Result<(String, u64), DedupeError> {
+    hash_file_blake3_observed(path, &hash_source_identity(path)?)
+}
+
+fn hash_file_blake3_observed(
+    path: &Path,
+    expected: &PhysicalFileIdentity,
+) -> Result<(String, u64), DedupeError> {
     let mut file = open_content_file(path)?;
-    #[cfg(windows)]
-    crate::platform::windows::cloud_metadata::ensure_local_content(&file).map_err(|source| {
-        DedupeError::Io {
-            path: path.to_string_lossy().into_owned(),
-            source,
-        }
-    })?;
+    verify_hash_reader(path, &file, expected)?;
     let mut hasher = blake3::Hasher::new();
     hasher
         .update_reader(&mut file)
@@ -1822,19 +1844,18 @@ fn hash_file_blake3_with_bytes(path: &Path) -> Result<(String, u64), DedupeError
             path: path.to_string_lossy().into_owned(),
             source,
         })?;
-    #[cfg(windows)]
-    crate::platform::windows::cloud_metadata::ensure_local_content(&file).map_err(|source| {
-        DedupeError::Io {
-            path: path.to_string_lossy().into_owned(),
-            source,
-        }
-    })?;
-    let bytes_read = file.metadata().map(|metadata| metadata.len()).unwrap_or(0);
+    verify_hash_reader(path, &file, expected)?;
+    let bytes_read = expected.size;
 
     Ok((hasher.finalize().to_hex().to_string(), bytes_read))
 }
 
 fn open_content_file(path: &Path) -> Result<File, DedupeError> {
+    #[cfg(test)]
+    if job_manager_tests::SWAP_DURING_OPEN.replace(false) {
+        return job_manager_tests::open_replacement_and_restore_path(path);
+    }
+
     #[cfg(target_os = "macos")]
     {
         crate::platform::macos::file_semantics::open_content_read(path)
@@ -1859,6 +1880,66 @@ mod job_manager_tests {
     use super::*;
     use crate::scheduler::{PermissiveResourcePolicy, ResourceCapacities, SchedulerConfig};
     use std::{fs, io::Write, path::PathBuf};
+
+    thread_local! {
+        pub(super) static SWAP_DURING_OPEN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    // A real platform open on B between two observations of A. The hook is
+    // consumed once, so the recursive call uses the ordinary content gate.
+    pub(super) fn open_replacement_and_restore_path(path: &Path) -> Result<File, DedupeError> {
+        let parked = path.with_extension("parked");
+        let other = path.with_extension("other");
+        fs::rename(path, &parked).unwrap();
+        fs::rename(&other, path).unwrap();
+        let file = open_content_file(path);
+        fs::rename(path, other).unwrap();
+        fs::rename(parked, path).unwrap();
+        file
+    }
+
+    #[test]
+    fn dedupe_hashes_reject_an_opened_replacement_even_when_the_path_is_restored() {
+        let root =
+            crate::path_filter::managed_test_temp_dir().join(uuid::Uuid::new_v4().to_string());
+        fs::create_dir_all(&root).unwrap();
+        let path = root.join("subject.bin");
+        let other = path.with_extension("other");
+        let size = PREHASH_MIN_SIZE;
+        let original = vec![1; size as usize];
+        fs::write(&path, &original).unwrap();
+        fs::write(&other, vec![2; size as usize]).unwrap();
+        let expected = capture_analysis_identity(&path).unwrap();
+        assert_ne!(
+            expected.physical_key,
+            capture_analysis_identity(&other).unwrap().physical_key
+        );
+        let cancel = AtomicBool::new(false);
+        let sample = || hash_file_prehash_with_identity(&path, size, &expected);
+        let full = || hash_subject_with_identity(&path, &expected, &cancel);
+        let legacy = || hash_file_blake3_with_bytes(&path);
+        let expected_hash = blake3::hash(&original).to_hex().to_string();
+        assert_eq!(sample().unwrap().1, (PREHASH_SAMPLE_BYTES * 2) as u64);
+        assert_eq!(full().unwrap().0, expected_hash);
+        assert_eq!(legacy().unwrap().0, expected_hash);
+
+        SWAP_DURING_OPEN.set(true);
+        let sampled = sample();
+        SWAP_DURING_OPEN.set(true);
+        let hashed = full();
+        SWAP_DURING_OPEN.set(true);
+        let direct = legacy();
+        assert_eq!(capture_analysis_identity(&path).unwrap(), expected);
+        assert_eq!(fs::read(&path).unwrap(), original);
+        fs::remove_dir_all(&root).unwrap();
+        for result in [sampled, hashed, direct] {
+            let error = result.expect_err("must reject a different opened object");
+            assert!(
+                error.to_string().contains("content_source_changed"),
+                "{error}"
+            );
+        }
+    }
 
     #[test]
     fn scan_jobs_map_to_independent_dedupe_jobs() {

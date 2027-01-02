@@ -1090,6 +1090,13 @@ pub(crate) fn restore_claim_identity_matches(
     log: &OperationLogDto,
     path: &Path,
 ) -> Result<bool, ()> {
+    verified_restore_claim_identity(log, path).map(|proof| proof.is_some())
+}
+
+pub(super) fn verified_restore_claim_identity(
+    log: &OperationLogDto,
+    path: &Path,
+) -> Result<Option<crate::fs_safety::ExpectedFileIdentity>, ()> {
     let Some(size) = log.source_size else {
         return Err(());
     };
@@ -1106,10 +1113,8 @@ pub(crate) fn restore_claim_identity_matches(
         sample_hash: log.source_quick_hash.clone(),
         full_hash,
     };
-    let capture = capture_recovery_identity(path, &expected);
-    capture
-        .map(|actual| crate::fs_safety::recovery_identity_matches(&expected, &actual))
-        .map_err(|_| ())
+    let actual = capture_recovery_identity(path, &expected).map_err(|_| ())?;
+    Ok(crate::fs_safety::recovery_identity_matches(&expected, &actual).then_some(actual))
 }
 
 pub(crate) fn operation_restore_final_identity_check(

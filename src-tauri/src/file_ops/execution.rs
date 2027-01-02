@@ -74,6 +74,7 @@ pub(crate) enum OperationPrecondition<'a> {
     #[cfg(windows)]
     StreamCopy,
     ExpectedIdentity(crate::fs_safety::ExpectedFileIdentity),
+    SourceRetirement(crate::fs_safety::ExpectedFileIdentity, &'a OperationLogDto),
     TreeSync(&'a manual_transfer::tree_sync::Step),
     Duplicate(&'a crate::dedupe::review::DuplicateReview),
 }
@@ -98,6 +99,7 @@ pub(crate) fn execute_moves_with_precondition(
         Some(OperationPrecondition::ContinueCopy(..) | OperationPrecondition::StreamCopy)
     );
     let mut image_copy = None;
+    let mut retirement = None;
     let (duplicate_review, expected_identity) = match precondition {
         Some(OperationPrecondition::ImageCopy(runtime, plan)) => {
             let [op] = request.operations.as_slice() else {
@@ -147,6 +149,15 @@ pub(crate) fn execute_moves_with_precondition(
             (Some((db, review)), None)
         }
         Some(OperationPrecondition::ExpectedIdentity(identity)) => (None, Some(identity)),
+        Some(OperationPrecondition::SourceRetirement(identity, original)) => {
+            if !matches!(request.operations.as_slice(), [op] if op.operation_type == "permanent_delete")
+            {
+                return Err("recovery_action_unknown".into());
+            }
+            super::verify_retirement_target(original, &identity, &cancel_flag)?;
+            retirement = Some(original);
+            (None, Some(identity))
+        }
         None => (None, None),
     };
     let operations = request.operations.clone();
@@ -211,6 +222,7 @@ pub(crate) fn execute_moves_with_precondition(
             enable_range,
             prepared_operations: Some(&prepared_operations),
             journal_db: Some(db),
+            retirement,
             duplicate_review,
             image_copy,
         },
@@ -389,6 +401,7 @@ pub(crate) fn execute_moves_core_with_progress_and_app_data(
             enable_range: false,
             prepared_operations: None,
             journal_db: None,
+            retirement: None,
             duplicate_review: None,
             image_copy: None,
         },
@@ -401,6 +414,7 @@ pub(crate) struct OperationPersistenceContext<'a> {
     enable_range: bool,
     prepared_operations: Option<&'a std::collections::HashMap<String, PreparedOperation>>,
     journal_db: Option<&'a Database>,
+    retirement: Option<&'a OperationLogDto>,
     duplicate_review: Option<(&'a Database, &'a crate::dedupe::review::DuplicateReview)>,
 }
 
@@ -514,6 +528,18 @@ fn execute_moves_core_with_identity(
                         *log = next;
                     }
                     crate::fs_safety::FileOperationEvent::Phase(phase) => {
+                        // The macOS quarantine can still return the claim to its
+                        // owner at this point. Never treat a later phase as reversible.
+                        if let Some(parent) =
+                            persistence.retirement.filter(|_| phase == "source_claimed")
+                        {
+                            let source = expected_identity
+                                .as_ref()
+                                .ok_or(crate::fs_safety::AtomicMoveError::UnsafePath)?;
+                            super::verify_retirement_target(parent, source, &cancel_flag).map_err(
+                                |_| crate::fs_safety::AtomicMoveError::TargetIdentityChanged,
+                            )?;
+                        }
                         observed_phase = Some(phase.clone());
                         if let Some(db) = journal_db {
                             let mut phase_log = phase_log.borrow_mut();
